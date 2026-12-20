@@ -1,0 +1,210 @@
+<!-- title: Composer and dock | width: 1800 | height: 3060 | dark: yes | dark-title: Composer and dock, dark | dark-width: 1800 | dark-height: 1250 -->
+<div class="sheet L" style="width: {W}px; height: {H}px">
+<h1 class="T" data-light-only>Composer and dock</h1>
+<h1 class="T" data-dark-only>Composer and dock, dark</h1>
+<p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). The dock is everything at the bottom edge of a conversation. It works well today, so most of it stays. The changes make its surfaces come from one set: <b>the composer is the one glass capsule, anything that asks for a decision is a card, and nothing is said twice.</b> Each phone below shows only the bottom of the screen.</p>
+<div class="pans lo">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>Radii and buttons come from board 15.</b> Option rows 12 (today 14), attachment chips 8, Steer a 44 pt quiet capsule (today a hand-built 34). Why: four loose radii and one re-implemented button become tokens.</li>
+<li><b>A queued message shows once, in the dock.</b> The dashed bubble in the transcript goes. Why: the same sentence is on screen twice today, and the dock copy is the one with the actions. Decided; see the right.</li>
+<li><b>"Something else…" sits with the options</b> and the note comes after. Why: the choices read as one list.</li>
+<li><b>Model and effort carry the pick-a-value mark</b>, the up-down chevrons. Why: Session info marks the same two settings that way; today the composer uses a down chevron.</li>
+<li><b>The failure bar does not repeat a failed turn's card.</b> It shows only when the transcript has no card to say it. Why: a row never repeats the line above it.</li>
+<li><b>A path under the home folder reads from <code>~</code>.</b> Why: the long prefix pushes the file name to a second line. Needs data; see the middle panel.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">What stays</p>
+<ul class="ul">
+<li>The composer at rest and while a turn runs: + at the leading end, the placeholder, Send or Stop in the disc.</li>
+<li>Focused: the field above its footer row, the context ring, the six-line cap, the + menu.</li>
+<li>Completions for <code>/</code> and <code>@</code> inside the capsule, above the field.</li>
+<li>The question card and the approval card as they are built, including "1 more waiting" and the pager on a batch.</li>
+<li><b>A question or approval replaces the composer.</b> Stop and Send take no room while a decision is up. Stopping from an approval stays two taps.</li>
+<li>The queued card's layout, Steer now, and its menu.</li>
+<li>The Needs you button at the trailing edge above the composer, and its hold menu.</li>
+<li>The model and effort sheets.</li>
+</ul>
+<p class="h" style="padding-top:8px">Data the app may not have</p>
+<ul class="ul">
+<li><b>The <code>~</code> path.</b> The app would need the host's home folder, or the hub would need to send the short form. Without it the path stays as today.</li>
+<li><b>The failure bar.</b> The audit lists the bar showing for a provider failure as a surprise. Whether that is intended is a question for whoever owns <code>HarnessFailureBar</code>; the drawing assumes the card speaks and the bar stays down.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">Decided</p>
+<ul class="ul">
+<li><b>A queued message.</b> <span class="pick">decided</span> Once, in the dock. Today.s second copy, the dashed bubble in the transcript, goes.</li>
+</ul>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Composer/</code>.</li>
+<li>Two pieces drawn here live in <code>Transcript/</code>: the approval card (<code>TranscriptApproval.swift</code>) and the dashed pending bubble (<code>MessageBubbles.swift</code>). The integrator hands those two edits to the transcript's owner.</li>
+<li>The liveness line's code is in this folder but it is drawn on the frame board (18).</li>
+<li>Card, button and radius rules: board 15. The failed turn's card: board 4.</li>
+</ul>
+<p class="h" style="padding-top:8px">A capture I do not have</p>
+<ul class="ul">
+<li>Attachment chips. No capture in the 2026-12-17 set shows a draft with a file or photo attached, so that scene has no "today".</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc">
+<p class="h">At rest, and while a turn runs</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:330px" data-today><img src="@@u-c06@@" style="margin-top:-544px" alt="Today: the bottom of a working conversation with the Needs you button and the composer"></div>
+<div class="ph sp" style="padding-top:16px">
+<p class="p">The race run is still going, and nothing has failed yet.</p>
+<div class="dock">
+<div class="flo">@@needs@@</div>
+@@cmp-work@@
+</div>
+<p class="m" style="padding:18px 0 2px">At rest</p>
+<div class="dock">
+@@cmp-rest@@
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays. The capsule's corner is <code>Radius.surface</code> and the disc is the existing 34 pt ink disc.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Focused, with a draft</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:300px" data-today><img src="@@u-c02@@" style="margin-top:-250px" alt="Today: the focused composer with a short draft and the model and effort controls"></div>
+<div class="ph sp" style="padding-top:16px">
+<p class="p">Committed as <span class="c">4e1b7c2</span> on <span class="c">fix/replay-signatures</span>. The budget change for replays is still open.</p>
+<div class="dock">
+<div class="cmp tall"><p class="tx">Check the receiver logs too</p><div class="ft">@@ic-plus@@<span class="gap"></span><span class="cx" role="img" aria-label="Context used"></span><span>meridian-large-2@@ud@@</span><span>High@@ud@@</span><span class="disc">@@ic-up@@</span></div></div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Model and effort stay two controls that open their sheets. Only the mark after each changes, and the dot between them goes because the marks already separate them.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Completions</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:374px" data-today><img src="@@u-c03@@" style="margin-top:-500px" alt="Today: slash command completions listed inside the composer above the field"></div>
+<div class="ph sp" style="padding-top:16px">
+<div class="dock">
+<div class="cmp tall" style="padding-top:6px">
+<div class="r n big">@@ic-cpu@@/model</div>
+<div class="r n big">@@ic-gear@@/reasoning-effort</div>
+<div class="r n big">@@ic-flag@@/goal</div>
+<div class="r n big">@@ic-shrink@@/compact</div>
+<div class="r n big">@@ic-erase@@/clear</div>
+<p class="tx">/</p>
+<div class="ft">@@ic-plus@@<span class="gap"></span><span class="cx" role="img" aria-label="Context used"></span><span>meridian-large-2@@ud@@</span><span>High@@ud@@</span><span class="disc off">@@ic-up@@</span></div>
+</div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays, on the shared row: 44 pt slot, glyph in the mark column, words at the text edge.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Attachments</p>
+@@lb@@
+<div class="pr">
+<div class="none" data-today>No capture of a draft with attachments in the 2026-12-17 set.</div>
+<div class="ph sp" style="padding-top:16px">
+<div class="dock">
+<div class="cmp tall">
+<div class="row" style="padding:10px 4px 0;gap:8px;flex-wrap:wrap"><span class="thumb" role="img" aria-label="Attached photo"></span><span class="chip">@@ic-doc@@replay.go<button aria-label="Remove replay.go">@@ic-close@@</button></span><span class="chip">@@ic-doc@@receiver.log<button aria-label="Remove receiver.log">@@ic-close@@</button></span></div>
+<p class="tx">Does this trace match what replay.go does?</p>
+<div class="ft">@@ic-plus@@<span class="gap"></span><span class="cx" role="img" aria-label="Context used"></span><span>meridian-large-2@@ud@@</span><span>High@@ud@@</span><span class="disc">@@ic-up@@</span></div>
+</div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Chips sit inside the capsule above the draft. A file is its name in SF Mono on wash; a photo is a 56 pt thumbnail. Both use <code>Radius.chip</code>, 8.</li>
+<li>Each chip's remove control keeps a 44 pt target even though its glyph is small.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">A queued message, and Steer</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:474px" data-today><img src="@@u-c01@@" style="margin-top:-400px" alt="Today: a queued message shown as a dashed bubble in the transcript and again as a card in the dock, under an approval card"></div>
+<div class="ph sp" style="padding-top:16px">
+<p class="p">Adding the field to the shared schema. That file lives outside this project, so the sandbox will ask you first.</p>
+<div class="dock">
+<div class="card">
+<p class="st"><span class="dot"></span><span class="amb">Approval needed</span><span class="m">1 more waiting</span></p>
+<p class="rt">Edit a file outside this project?</p>
+<p class="c">~/src/shared-schemas/billing/v2/tax.proto</p>
+<p class="s">Allows one edit to this file.</p>
+<div class="row end"><button class="btn">Deny</button><button class="btn go">Allow once</button></div>
+</div>
+<div class="card">
+<p class="big" style="color:var(--ink)">Update the billing client changelog.</p><p class="m">Queued · sends when this turn ends</p><div class="row end"><button class="btn">Steer now</button><button class="btn sq" style="background:none" aria-label="More">@@ic-more@@</button></div>
+</div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Today the message is in the transcript as a dashed bubble marked Queued and in the dock as a card. Proposed, the dock card is the only copy until it sends.</li>
+<li>The approval replaces the composer, as today. The queued card stays under it so Steer now is still reachable.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">The question card</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:554px" data-today><img src="@@u-c04@@" style="margin-top:-320px" alt="Today: the question card with three options, a note field, Something else and Send answer"></div>
+<div class="ph sp" style="padding-top:16px">
+<div class="dock">
+<div class="card">
+<p class="st"><span class="dot"></span><span class="amb">Question</span></p>
+<p class="m">Cache policy</p>
+<p class="p">How should the app keep tide tables for offline use?</p>
+<button class="opt"><i class="on"></i>Keep the next 14 days for saved stations</button>
+<button class="opt"><i></i>Least recently used, capped at 50 MB</button>
+<button class="opt"><i></i>Only the station on screen</button>
+<button class="opt">Something else…</button>
+<p class="fld">Add a note (optional)</p>
+<div class="row end"><button class="btn go">Send answer</button></div>
+</div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The prompt stays New York: the agent wrote it. The caption above it is a label, SF 13.</li>
+<li>Option rows are wash at <code>Radius.block</code>. The one filled button answers the question.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">A failed turn</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:454px" data-today><img src="@@u-c05@@" style="margin-top:-420px" alt="Today: a failed turn with its Retry button, and a bar above the composer repeating the failure's title"></div>
+<div class="ph sp" style="padding-top:16px">
+<div class="r">@@ic-doc@@<span class="t i">Read the scheduler</span><i class="cv"></i></div>
+<div class="card">
+<p class="st"><span class="dia"></span><span class="red">The model provider is overloaded</span></p>
+<p class="s">meridian returned 529 Overloaded after 3 retries. Retry in a few minutes.</p>
+<div class="row"><button class="btn go">Retry</button></div>
+</div>
+<div class="dock" style="padding-top:28px">
+<div class="flo">@@needs@@</div>
+@@cmp-rest@@
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The card is round one's (board 4). The bar that repeats its title above the composer is gone, so the composer sits where it always does.</li>
+</ul>
+</section>
+</div>
+</div>

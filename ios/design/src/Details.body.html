@@ -1,0 +1,233 @@
+<!-- title: Session details | width: 1800 | height: 4090 | dark: yes | dark-title: Session details, dark | dark-width: 1800 | dark-height: 2160 -->
+<div class="sheet L" style="width: {W}px; height: {H}px">
+<h1 class="T" data-light-only>Session details</h1>
+<h1 class="T" data-dark-only>Session details, dark</h1>
+<p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). Session details is the sheet behind the toolbar's list button: what the session has running, and what it is. Its structure stays. <b>Every list in it becomes the same row the Board uses</b>, weight comes to mean "running", and the things that go somewhere all say so the same way.</p>
+<div class="pans lo">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>Agents, jobs, watches, tasks and links share the list row</b> of board 15, with the age on the title line. Why: today each section builds its own row.</li>
+<li><b>Semibold means running or in progress.</b> Finished things are regular. Why: on the Board weight means live or unread; here every title is bold today.</li>
+<li><b>"1 finished agent" and "2 finished tasks"</b> carry the chevron after the words, in secondary ink, at the text edge. Why: board 2's mark for "opens here"; today it is an accent chevron in the mark column.</li>
+<li><b>"Finished" loses its check icon.</b> Why: no icon inside the words, and a finished thing carries no mark.</li>
+<li><b>A section's title stands alone, centred.</b> Why: the session's name under every title is cut off, and the landing already names it.</li>
+<li><b>A saved link is a row that leaves Evener:</b> link glyph, title in ink, address in SF Mono, the arrow at the trailing edge. Why: no accent-blue titles, and the arrow says what a tap does.</li>
+<li><b>Session info's settings are plain rows</b>, like the workspace facts under them. The white cards go. Why: one kind of row on the page.</li>
+<li><b>The session's name wraps to two lines</b> on Session info. Why: this is the page for reading it whole.</li>
+<li><b>"Session actions"</b> takes the chevron after the words.</li>
+<li><b>The context meter is the system's linear progress view.</b> Why: it is two capsules drawn by hand today. It looks the same.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">What stays</p>
+<ul class="ul">
+<li>The sheet, its landing page, and the two groups: Activity and Session.</li>
+<li>A landing row: glyph, name, count or "1 of 2 running", chevron.</li>
+<li>A section's bar: Back, the sections menu and Close.</li>
+<li>Search fields on Agents, Jobs and Saved links.</li>
+<li>Task marks: empty, half and filled circles in the mark column.</li>
+<li>Notes: the person's note in SF and editable, the agent's in New York under its label.</li>
+<li>What every Session info row opens, and the Goal and Context fields.</li>
+<li>Row menus, swipe to remove a link, the Stop dialog for an agent, and the Files browser. They are the system's.</li>
+<li>The empty states of each section keep their words.</li>
+</ul>
+<p class="h" style="padding-top:8px">Data the app may not have</p>
+<ul class="ul">
+<li><b>A watch's "Notifies".</b> Today it shows a raw reference. Naming the session ("This session", or its title) needs the app to resolve that reference. If it cannot, the row is left out; a raw id is never shown.</li>
+<li><b>The working directory from <code>~</code>.</b> The same need as the approval card on board 17: the host's home folder, or the short form from the hub.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Overview/</code>.</li>
+<li>The list row, the link row, the leaves-Evener arrow and the pick-a-value mark are on board 15. The fold's chevron is board 2's.</li>
+<li>Session info's rows: label in secondary ink at the leading edge, value in ink at the trailing edge. A value that a machine made (a path, a repository, a branch) is SF Mono. A row that goes somewhere ends in the chevron; a row that picks a value ends in the up-down mark.</li>
+</ul>
+<p class="h" style="padding-top:8px">Captures left out or cropped</p>
+<ul class="ul">
+<li>Watch details: today's capture shows a raw reference id.</li>
+<li>Saved links: the only capture is mid-swipe.</li>
+<li>Session info: cropped above its workspace rows, which show a path from the root of the disk.</li>
+</ul>
+<p class="h" style="padding-top:8px">Your call</p>
+<ul class="ul">
+<li>Nothing on this board needs a decision. It applies rules you have already set.</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc">
+<p class="h">Landing</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:620px" data-today><img src="@@u-d01@@" style="margin-top:-50px" alt="Today: the Session details landing page with Activity and Session groups"></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><div class="gap"><p class="rt" style="font-size:15px;line-height:20px">Session details</p><p class="m">Add a retry budget to the webhook dispatcher</p></div><button class="gb" aria-label="Close">@@ic-close@@</button></div>
+<p class="lab" style="padding-top:6px">Activity</p>
+<div class="lr">@@ic-agents@@<p class="l1 row"><span class="ti">Agents</span><span class="m">1 of 2 running</span><i class="cv"></i></p></div>
+<div class="lr">@@ic-job@@<p class="l1 row"><span class="ti">Jobs</span><span class="m">1 of 2 running</span><i class="cv"></i></p></div>
+<div class="lr">@@ic-eye@@<p class="l1 row"><span class="ti">Watches</span><span class="m">1</span><i class="cv"></i></p></div>
+<div class="lr">@@ic-tasks@@<p class="l1 row"><span class="ti">Tasks</span><span class="m">5</span><i class="cv"></i></p></div>
+<div class="lr">@@ic-folder@@<p class="l1 row"><span class="ti">Files</span><i class="cv"></i></p></div>
+<p class="lab">Session</p>
+<div class="lr">@@ic-info@@<p class="l1 row"><span class="ti">Session info</span><i class="cv"></i></p></div>
+<div class="lr">@@ic-link@@<p class="l1 row"><span class="ti">Saved links</span><span class="m">1</span><i class="cv"></i></p></div>
+<div class="lr">@@ic-note@@<p class="l1 row"><span class="ti">Notes</span><span class="m">2</span><i class="cv"></i></p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays. It is already the list row: glyph in the mark column, name at the text edge, count and chevron at the trailing edge.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Agents</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:380px" data-today><img src="@@u-d02@@" style="margin-top:-50px" alt="Today: the Agents section with one running agent and a fold for one finished agent"></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Agents</p><div class="gp"><button aria-label="Sections">@@ic-list@@</button><button aria-label="Close">@@ic-close@@</button></div></div>
+<div class="cmp" style="margin-bottom:4px">@@ic-search@@<span>Search agents</span></div>
+<div class="lr"><span class="ring"></span><p class="l1 row"><span class="ti hv">backoff-load-test</span><span class="m">18m</span><i class="cv"></i></p><p class="l2">Run the backoff load test against a failing receiver</p></div>
+<div class="r hr"><span class="t">1 finished agent</span><i class="cv"></i></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The age joins the title line, as on the Board. The fold starts at the text edge with its chevron after the words.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Jobs</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:480px" data-today><img src="@@u-d03@@" style="margin-top:-50px" alt="Today: the Jobs section with every title bold and a check icon before Finished"></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Jobs</p><div class="gp"><button aria-label="Sections">@@ic-list@@</button><button aria-label="Close">@@ic-close@@</button></div></div>
+<div class="cmp" style="margin-bottom:4px">@@ic-search@@<span>Search jobs</span></div>
+<div class="lr"><span class="ring"></span><p class="l1 row"><span class="ti hv">Run the dispatcher tests under the race detector</span><span class="m">3m</span><i class="cv"></i></p><p class="l2 c" style="color:var(--ink2)">go test ./internal/dispatch/... -race -count=5</p></div>
+<div class="lr"><p class="l1 row"><span class="ti">Run the retry tests twenty times</span><i class="cv"></i></p><p class="l2 c" style="color:var(--ink2)">go test ./internal/dispatch/... -run 'TestRetry' -count=20</p><p class="l3">Finished</p></div>
+<div class="lr"><p class="l1 row"><span class="ti">Vet the dispatcher package</span><i class="cv"></i></p><p class="l2 c" style="color:var(--ink2)">go vet ./...</p><p class="l3">Finished</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Only the running job is semibold and marked. The command stays SF Mono.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Watches</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:330px" data-today><img src="@@u-d04@@" style="margin-top:-50px" alt="Today: the Watches section with one watch"></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Watches</p><div class="gp"><button aria-label="Sections">@@ic-list@@</button><button aria-label="Close">@@ic-close@@</button></div></div>
+<div class="lr">@@ic-eye@@<p class="l1 row"><span class="ti hv">Tell me if the race run fails</span><i class="cv"></i></p><p class="l2">Run the dispatcher tests under the race detector</p><p class="l2 c c1" style="color:var(--ink2)">(?m)^(?:--- FAIL:|WARNING: DATA RACE)[^\n]*</p><p class="l3">Watching</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>An armed watch is live, so its title is semibold. Its chevron is the standard one; today's is paler than the other sections'.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Watch details</p>
+@@lb@@
+<div class="pr">
+<div class="none" data-today>Capture left out: it shows a raw reference id on the Notifies row. Today the page lists the watch, a Job link row, Notifies, Created and the output rule.</div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Watch</p><span style="width:44px"></span></div>
+<div class="lr">@@ic-eye@@<p class="l1"><span class="ti hv">Tell me if the race run fails</span></p><p class="l3">Watching</p></div>
+<div class="r l hr">@@ic-job@@<span class="k">Job</span><span class="t n">Run the dispatcher tests under the race detector</span></div>
+<div class="kv hr"><span>Notifies</span><span class="v">This session</span></div>
+<div class="kv hr"><span>Created</span><span class="v">Dec 17, 2026 at 10:12 PM</span></div>
+<p class="lab">Output rule</p>
+<div class="b"><p class="c">(?m)^(?:--- FAIL:|WARNING: DATA RACE)[^\n]*</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The Job row is the one link row. The rule is a machine's text, so it sits in a block.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Tasks</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:330px" data-today><img src="@@u-d05@@" style="margin-top:-50px" alt="Today: the Tasks section with three open tasks and a fold for two finished tasks"></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Tasks</p><div class="gp"><button aria-label="Sections">@@ic-list@@</button><button aria-label="Close">@@ic-close@@</button></div></div>
+<div class="lr"><span class="half" role="img" aria-label="In progress"></span><p class="l1 row"><span class="ti hv">Wire the budget into the retry scheduler</span><i class="cv"></i></p></div>
+<div class="lr"><span class="open" role="img" aria-label="Not started"></span><p class="l1 row"><span class="ti">Load test backoff against a failing receiver</span><i class="cv"></i></p></div>
+<div class="lr"><span class="open" role="img" aria-label="Not started"></span><p class="l1 row"><span class="ti">Document the budget settings</span><i class="cv"></i></p></div>
+<div class="r hr"><span class="t">2 finished tasks</span><i class="cv"></i></div>
+</div>
+</div>
+</section>
+<section class="sc">
+<p class="h">Saved links</p>
+@@lb@@
+<div class="pr">
+<div class="none" data-today>The only capture of this section is mid-swipe. Today a link is its title in accent blue over its address in SF Mono, with no mark for leaving the app.</div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Saved links</p><div class="gp"><button aria-label="Sections">@@ic-list@@</button><button aria-label="Close">@@ic-close@@</button></div></div>
+<div class="cmp" style="margin-bottom:4px">@@ic-search@@<span>Search saved links</span></div>
+<div class="lr">@@ic-link@@<p class="l1"><span class="ti">Retry budget pull request</span>@@out@@</p><p class="l3 c" style="color:var(--ink3)">git.harbor.example/harbor/harbor/pulls/412</p></div>
+</div>
+</div>
+</section>
+<section class="sc">
+<p class="h">Notes</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:330px" data-today><img src="@@u-d06@@" style="margin-top:-50px" alt="Today: the Notes section with the person's note and the agent's note"></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Notes</p><div class="gp"><button aria-label="Sections">@@ic-list@@</button><button aria-label="Close">@@ic-close@@</button></div></div>
+<div class="lr">@@ic-person@@<p class="big" style="color:var(--ink)">Keep the default generous; ops will tune it per customer.</p></div>
+<div class="lr">@@ic-spark@@<p class="l3">The agent's note</p><p class="p">Budget lives in <span style="color:var(--link);text-decoration:underline">internal/dispatch/budget.go</span>. Default: 20 retries per endpoint per 10 minutes.</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays. It already follows the faces: SF for what you wrote, New York for what the agent wrote.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Session info</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:600px" data-today><img src="@@u-d07@@" style="margin-top:-50px" alt="Today: Session info with the name cut to one line and the Agent and Board settings in white cards"></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Session info</p><div class="gp"><button aria-label="Sections">@@ic-list@@</button><button aria-label="Close">@@ic-close@@</button></div></div>
+<p class="lab" style="padding-top:4px">Name</p>
+<div class="row" style="align-items:flex-start"><h2 class="ct gap">Add a retry budget to the webhook dispatcher</h2><button class="pl" style="margin:-8px -10px 0 0" aria-label="Rename">@@ic-pencil@@</button></div>
+<p class="lab">Goal · Active</p>
+<p class="p">Every outbound webhook respects a per-endpoint retry budget</p>
+<p class="lab">Agent</p>
+<div class="kv"><span>Model</span><span class="v">meridian-large-2<i class="cv"></i></span></div>
+<div class="kv hr"><span>Reasoning effort</span><span class="v">Model default (High)@@ud@@</span></div>
+<p class="lab">Board</p>
+<div class="kv"><span>Pinned section</span><span class="v">Not pinned@@ud@@</span></div>
+<div class="r hr" style="margin-top:6px"><span class="t n big" style="font-weight:600;margin-left:-20px">Session actions</span><i class="cv"></i></div>
+<p class="lab">Context</p>
+<div class="gauge" role="img" aria-label="8 percent of the context used"><i></i></div>
+<p class="m" style="padding-top:6px">17K of 200K tokens · 8%</p>
+<p class="lab">Workspace</p>
+<div class="kv"><span>Working directory</span><span class="v c">~/src/harbor<i class="cv"></i></span></div>
+<div class="kv hr"><span>Host</span><span class="v">Demo</span></div>
+<div class="kv hr"><span>Repository</span><span class="v c">harbor/harbor</span></div>
+<div class="kv hr"><span>Branch</span><span class="v c">retry-budget</span></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The three settings lose their white cards and line up with the workspace facts. Model goes to a page, so it ends in the chevron; effort and pinned section pick a value in place, so they end in the up-down mark, as today.</li>
+<li>The name is shown whole.</li>
+</ul>
+</section>
+</div>
+</div>

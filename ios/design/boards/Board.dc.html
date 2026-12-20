@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The Board</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--sel:#B1C2FF;--desk:#E9ECF1;--glass:rgba(255,255,255,.82)}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--sel:#454C74;--desk:#060607;--glass:rgba(37,41,49,.86)}
+.D [data-today],.D [data-light-only],.D .lo{display:none}
+.sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
+.sheet *{box-sizing:border-box}
+.sheet p,.sheet h1,.sheet h2,.sheet ul{margin:0}
+.sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
+.T{font:700 34px/40px var(--ny)}
+.lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
+.lede b{color:var(--ink);font-weight:600}
+.h{font:600 15px/20px var(--sf);color:var(--ink)}
+.w{font:13px/18px var(--sf);color:var(--ink2)}
+.w b,.ul b{color:var(--ink);font-weight:600}
+.w code,.ul code,.tk code,.lede code{font:12px/18px var(--mono);color:var(--ink)}
+.m{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.pans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;align-items:start}
+.pans.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pan{background:var(--paper);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.ul{padding-left:16px;display:flex;flex-direction:column;gap:6px;font:13px/18px var(--sf);color:var(--ink2)}
+.pick{display:inline-block;padding:0 6px;border-radius:8px;background:var(--accent);color:var(--onaccent);font:600 11px/16px var(--sf);vertical-align:1px}
+.scs{display:flex;flex-wrap:wrap;gap:44px 32px;align-items:flex-start}
+.sc{display:flex;flex-direction:column;gap:10px}
+.lb,.pr{display:flex;gap:24px;align-items:flex-start}
+.lb .m{width:402px}
+.sc>.ul{max-width:828px}
+.cap{width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap img{display:block;width:402px;height:874px}
+.none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
+.tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
+.tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
+.tk thead th{border-top:0;color:var(--ink3);padding-top:0}
+.tk tbody th{color:var(--ink);font-weight:600;white-space:nowrap}
+
+.ph{width:402px;flex:none;position:relative;overflow:hidden;background:var(--paper);color:var(--ink);padding:0 16px 16px;font:15px/20px var(--sf)}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tb{display:flex;align-items:center;gap:8px;height:60px}
+.gap{flex:1}
+.tt{flex:1;min-width:0;text-align:center;font:600 17px/22px var(--sf);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .gb,.gp{height:44px;border-radius:22px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);display:flex;align-items:center;justify-content:center;flex:none;color:var(--ink)}
+.sheet .gb{width:44px}
+.gp{padding:0 4px}
+.sheet .gp button{width:40px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--link)}
+.sheet .gb.new{background:var(--accent);color:var(--onaccent);box-shadow:none}
+.sheet .gb.wd{width:auto;padding:0 16px;gap:8px;font:600 15px/20px var(--sf)}
+.mh{font:700 34px/41px var(--ny);display:flex;align-items:center;gap:10px;padding:2px 0 10px}
+.dn::after{content:"";width:9px;height:9px;border:solid var(--ink2);border-width:0 2.4px 2.4px 0;transform:rotate(45deg);margin-top:-6px}
+.ct{font:700 22px/27px var(--ny)}
+.ct.dn{display:flex;align-items:center;gap:8px}
+.ct.dn::after{width:7px;height:7px;border-width:0 2px 2px 0;margin-top:-4px}
+.sh{font:600 20px/25px var(--ny);padding:24px 0 4px}
+.strip{display:flex;gap:22px;border-block:1px solid var(--hair);padding:8px 0;white-space:nowrap}
+.strip span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}.strip b{display:flex;align-items:center;font:600 17px/22px var(--sf);color:var(--ink)}
+.strip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim);margin-right:6px}
+
+.lr{position:relative;display:flex;flex-direction:column;gap:2px;min-height:44px;padding:12px 0 12px 20px;justify-content:center}
+.lr+.lr::before,.hr::before{content:"";position:absolute;left:20px;right:0;top:0;height:1px;background:var(--hair)}
+.l1{display:flex;align-items:flex-start;gap:10px}
+.ti{flex:1;min-width:0;font:17px/22px var(--sf);color:var(--ink)}
+.hv{font-weight:600}
+.l1 .m{flex:none;padding-top:3px}
+.l2{font:15px/20px var(--sf);color:var(--ink2)}
+.l3{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.nest{margin-left:16px}
+.dim .ti{color:var(--ink3)}
+.lr>.ic,.r>.ic{position:absolute;left:-2px;top:15px;width:16px;height:16px;color:var(--ink3)}
+.dot,.dia,.ring,.un,.half,.open,.done{position:absolute;left:1px;top:18px;width:11px;height:11px;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:19px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.ring{border:1.8px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green);transform:rotate(40deg)}
+.un{left:2.5px;top:19.5px;width:8px;height:8px;background:var(--ink)}
+.open,.half,.done{left:0;top:17px;width:13px;height:13px;border:1.6px solid var(--ink2)}
+.half{background:linear-gradient(90deg,var(--ink2) 50%,transparent 50%)}
+.done{background:var(--ink2)}
+.st .dot,.st .dia,.st .ring,.ll .dot,.ll .dia,.ll .ring{position:static;flex:none}
+.pt{display:flex;align-items:flex-end;gap:3px;height:20px;flex:none;margin-top:1px}
+.pt i{width:3px;height:3px;border-radius:1.5px;background:var(--green)}
+.pt .z{background:var(--ink3);opacity:.6}
+
+.p{font:17px/25.5px var(--ny);color:var(--ink)}
+.a{font:15px/21px var(--ny);color:var(--ink2)}
+.s{font:15px/20px var(--sf);color:var(--ink2)}
+.c{font:13px/19.5px var(--mono);color:var(--ink)}
+.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;font:15px/20px var(--sf);color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.k{flex:none}
+.n{color:var(--ink)}
+.i{font:italic 15px/20px var(--ny)}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}
+.l::after{margin-left:auto;margin-right:3px}
+.out::after{content:"";flex:none;margin-left:auto;margin-right:2px;width:8px;height:8px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;background:linear-gradient(to top right,transparent calc(50% - .8px),var(--ink3) calc(50% - .8px),var(--ink3) calc(50% + .8px),transparent calc(50% + .8px))}
+.ud{width:8px;height:14px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-left:3px}
+.bub{margin-left:auto;width:fit-content;max-width:310px;padding:10px 14px;border-radius:20px;background:#4F5BF5;color:#fff;font:17px/23.5px var(--sf)}
+.red{color:var(--redink)}
+.amb{color:var(--amberink)}
+.hl{background:var(--sel);border-radius:4px;padding:1px 0}
+.hl.cur{background:var(--accent);color:var(--onaccent)}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
+.st .m{margin-left:auto;font-weight:400}
+.rt{font:600 17px/22px var(--sf);color:var(--ink)}
+.row{display:flex;align-items:center;gap:12px}
+.end{justify-content:flex-end}
+.sheet .btn{height:44px;padding:0 20px;border-radius:22px;background:var(--wash);color:var(--ink);font:600 17px/22px var(--sf);flex:none;display:flex;align-items:center;gap:8px}
+.sheet .btn.go{background:var(--accent);color:var(--onaccent)}
+.sheet .btn.sq{width:44px;padding:0;justify-content:center}
+.sheet .opt{display:flex;align-items:center;gap:12px;min-height:44px;padding:11px 12px;border-radius:12px;background:var(--wash);font:500 17px/22px var(--sf);color:var(--ink);width:100%}
+.opt i{flex:none;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.opt i.on{background:var(--accent);box-shadow:inset 0 0 0 5px var(--accent),inset 0 0 0 20px var(--onaccent)}
+.fld{min-height:44px;padding:11px 12px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--edge);font:17px/22px var(--sf);color:var(--ink3)}
+.dock{display:flex;flex-direction:column;gap:8px;padding-top:8px}
+.flo{display:flex;align-items:center;justify-content:flex-end;height:44px;position:relative}
+.flo .mid{position:absolute;left:50%;transform:translateX(-50%)}
+.cmp{display:flex;align-items:center;gap:10px;min-height:44px;border-radius:22px;padding:0 5px 0 12px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);font:17px/22px var(--sf);color:var(--ink3)}
+.cmp.tall{flex-direction:column;align-items:stretch;gap:0;padding:0 5px 5px 12px}
+.cmp .tx{color:var(--ink);padding:11px 4px 6px}
+.cmp .ft{display:flex;align-items:center;gap:8px;min-height:34px;font:15px/20px var(--sf);color:var(--ink2)}
+.cmp .ic{color:var(--ink)}
+.disc{width:34px;height:34px;border-radius:17px;background:var(--accent);color:var(--onaccent);display:flex;align-items:center;justify-content:center;flex:none;margin-left:auto}
+.cmp .disc .ic{color:var(--onaccent);width:18px;height:18px}
+.disc.off{opacity:.35}
+.cx{width:16px;height:16px;border-radius:50%;border:2px solid var(--wash);border-top-color:var(--accent);flex:none}
+.chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px 0 8px;border-radius:8px;background:var(--wash);font:13px/18px var(--mono);color:var(--ink)}
+.chip .ic{width:14px;height:14px;color:var(--ink3)}
+.thumb{width:56px;height:56px;border-radius:8px;background:linear-gradient(135deg,var(--wash),var(--edge));flex:none}
+.lab{font:600 13px/18px var(--sf);color:var(--ink2);padding:16px 0 6px}
+.b{background:var(--inset);border-radius:12px;padding:10px 12px;overflow:hidden}
+.b .c{white-space:pre-wrap;word-break:break-word}
+.bh{display:flex;align-items:center;gap:8px;padding-bottom:8px;color:var(--ink3)}
+.bh .c{color:var(--ink2);flex:1;min-width:0}
+.bh .ic{width:16px;height:16px}
+.dl{margin:0 -12px;padding:0 12px}
+.da{background:var(--add)}
+.dd{background:var(--del)}
+.ll{display:flex;align-items:center;gap:8px;min-height:44px;font:15px/20px var(--sf);color:var(--ink2)}
+.kv{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:11px 0;font:15px/20px var(--sf);color:var(--ink2)}
+.kv .v{color:var(--ink);text-align:right;min-width:0}
+.gauge{height:4px;border-radius:2px;background:var(--wash);overflow:hidden}
+.gauge i{display:block;height:4px;width:8%;background:var(--ink2);border-radius:2px}
+.tog{width:51px;height:31px;border-radius:16px;background:var(--accent);position:relative;flex:none}
+.tog::after{content:"";position:absolute;right:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--edge);margin:6px auto 0}
+.sw{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.sw div{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.sw i{display:block;width:96px;height:60px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)}
+
+.ax .ti{font-size:53px;line-height:62px}
+.ax .l2{font-size:49px;line-height:58px}
+.ax .l3,.ax .m{font-size:44px;line-height:52px}
+.ax .mh{font-size:58px;line-height:66px}
+.ax .sh{font-size:55px;line-height:62px;padding-top:28px}
+.ax .lr{padding-left:28px;gap:4px}
+.ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:33px}
+.ax .dia{width:16px;height:16px;left:2px;top:35px;border-radius:3px}
+.ax .ring{border-width:3px}
+.ax .st{font-size:49px;line-height:58px;gap:14px}
+.ax .rt{font-size:53px;line-height:62px}
+.ax .s{font-size:49px;line-height:58px}
+.sheet .ax .btn{height:auto;min-height:88px;padding:12px 28px;border-radius:44px;font-size:53px;line-height:62px;justify-content:center;width:100%;flex-wrap:wrap}
+.ax .card{padding:20px;gap:12px}
+.ax .strip{font-size:44px;line-height:52px;min-height:76px}
+.l2 b{font-weight:600}
+.c2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cv{display:inline-block;flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin:0 2px 1px 6px}
+.cv.op{transform:rotate(135deg);margin-bottom:3px}
+.big{font:17px/22px var(--sf)}
+.sheet .pl{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--ink2);margin:-12px -10px -12px 0;flex:none}
+.stk{display:flex;gap:26px;border-block:1px solid var(--hair);padding:8px 0;width:370px}
+.stk span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}
+.stk b{font:700 20px/24px var(--ny);color:var(--ink)}
+.fold{position:absolute;left:0;right:0;top:812px;height:0;border-top:1px dashed var(--edge);z-index:2}
+.fold::after{content:"bottom of the screen";position:absolute;right:8px;top:-17px;font:11px/14px var(--sf);color:var(--ink3);background:var(--paper);padding:0 4px;border-radius:4px}
+.sheet .chip button{display:flex;color:var(--ink3)}
+.sheet .pill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:17px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 4px 12px rgba(0,0,0,.06);font:15px/20px var(--sf);color:var(--ink)}
+.pill .ring,.pill .dot,.pill .dia{position:static;flex:none}
+.pill .ic{width:16px;height:16px;color:var(--ink3)}
+.fadetop{-webkit-mask-image:linear-gradient(transparent,#000 30px);mask-image:linear-gradient(transparent,#000 30px)}
+.r>.dot,.r>.ring{top:17px}
+.r>.dia{top:18px}
+.blk{background:var(--wash);border-radius:12px;margin:0 -8px;padding:8px}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ax .ti{flex:none}
+.ax .pt{zoom:1.6}
+.ax .cv{width:14px;height:14px;border-width:3.5px 3.5px 0 0}
+.ax.ph{padding-bottom:24px}
+.tile{display:flex;flex-direction:column;gap:8px}
+.tile>div:first-child{height:96px;display:flex;align-items:center;justify-content:center;padding:12px}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px}
+.rad{display:flex;gap:20px;align-items:flex-end}
+.rad div{display:flex;flex-direction:column;gap:6px}
+.rad i{display:block;width:88px;height:56px;background:var(--raised);box-shadow:0 0 0 1px var(--edge)}
+.sheet .pill{max-width:100%;white-space:nowrap}
+.ou{width:12px;height:12px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin:5px 2px 0 auto}
+.kv.hr::before{left:0}
+.tk.wr tbody th{white-space:normal;width:48%}
+</style>
+</helmet>
+<div class="sheet L" style="width: 1800px; height: 4650px">
+<h1 class="T" data-light-only>The Board</h1>
+<p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). The Board keeps its sections, its order and everything a row says. What changes is how much room each thing takes and which things are cards: <b>a card is kept for something you press</b>, and every other session is the same three-line row with one mark.</p>
+<div class="pans lo">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>Questions and approvals in Needs you are rows.</b> A card stays where there is something to press: Retry. Why: today four entries fit the first screen; as rows and Retry cards, six do.</li>
+<li><b>The failed card puts Retry beside the reason</b>, with project and age at the end of the state line. Why: it reads state, name, reason, action, and is about 40 pt shorter.</li>
+<li><b>The jump strip's counts are SF</b>, 17 semibold over the 13 label, with the amber dot beside the Needs you count. Why: counts are the app's words, and serif numerals compete with the hub name.</li>
+<li><b>A section header drops its count</b> where the strip gives it. Search keeps its count because it has no strip. Why: one place for a number.</li>
+<li><b>The folder icon before a project name goes.</b> Why: one mark per row, and it sits in the mark column.</li>
+<li><b>"Archived sessions" and project rows</b> carry the chevron after the words, in secondary ink. Why: board 2's mark for "opens here". No accent-blue links.</li>
+<li><b>The notification offer is a card under the strip</b>, outside Needs you. Why: it has a button, and it is about the app, not a session.</li>
+<li><b>Empty-state prose is SF.</b> Why: the app is speaking. New York is for an agent's words and for titles.</li>
+<li><b>Search marks a match with the selection ground.</b> Why: the same mark as Find. Bold already means unread here.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">What stays</p>
+<ul class="ul">
+<li>The toolbar and its three buttons. New session is the only filled button on the screen.</li>
+<li>The hub name in New York 34 with its menu, and section names in New York 20.</li>
+<li>The sections and their order: Needs you, Working, Waiting, Recent, Projects.</li>
+<li>The jump strip keeps count over label. I tried one line of "3 Needs you" pairs: five of them do not fit 370 pt.</li>
+<li>What a row says: title, one line of what it is doing or last said (two lines in Recent), project, age.</li>
+<li>The pulse trace at the end of a working row's title line, and the green ring in the mark column.</li>
+<li>Unread: the ink dot and a semibold title.</li>
+<li>"Nothing needs you." when nothing does.</li>
+<li>The + on a project row. It is an action; the row itself only opens in place.</li>
+<li>Swipe to archive, the row menu, and the projects menu. They are the system's.</li>
+<li>Search at the bottom edge with Include subagents, and a parent row dimmed above a nested result.</li>
+<li>The density setting: 12 pt above and below a row, or 8.</li>
+</ul>
+<p class="h" style="padding-top:8px">Data the app may not have</p>
+<ul class="ul">
+<li>A question or approval row cannot quote the question. The Board's row carries the state word, project and age. Quoting the prompt needs the hub to send it, so it is not drawn.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">Decided</p>
+<ul class="ul">
+<li><b>Needs you.</b> <span class="pick">decided</span> Rows, with a card only for Retry, as drawn on the right of Standard and Busy. Today.s every entry a card, shown on the left, goes.</li>
+<li><b>Jump strip numerals.</b> <span class="pick">decided</span> SF, as drawn. Today.s New York bold, for comparison:</li>
+</ul>
+<div class="ph sp" style="padding:12px 16px;width:auto"><div class="stk"><span><b>3</b>Needs you</span><span><b>2</b>Working</span><span><b>1</b>Waiting</span><span><b>15</b>Recent</span><span><b>5</b>Projects</span></div></div>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Board/</code>. Row and card anatomy, radii and button roles are on board 15.</li>
+<li>The row is the list row of board 15: marks at 16, words at 36, title <code>rowTitle</code> or <code>message</code> weight, line <code>supporting</code>, project <code>caption</code>.</li>
+<li>Order inside Needs you is unchanged: the app's own order, cards and rows mixed.</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc">
+<p class="h">Standard</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" data-today><img src="/_blob/975f98f03967eca63bc6aea04063efa4" alt="Today: the Board with three sessions that need you, each a card"></div>
+<div class="ph sp">
+<i class="fold" aria-hidden="true"></i>
+<div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
+<h2 class="mh dn">Demo</h2>
+<div class="strip"><span><b><i></i>3</b>Needs you</span><span><b>2</b>Working</span><span><b>1</b>Waiting</span><span><b>15</b>Recent</span><span><b>5</b>Projects</span></div>
+<h2 class="sh">Needs you</h2>
+<div class="card">
+<p class="st"><span class="dia"></span><span class="red">Failed</span><span class="m">orchard · 37m</span></p>
+<p class="rt row l"><span class="gap">Move the scheduler onto the new job queue</span></p>
+<div class="row"><p class="s gap">The model provider is overloaded</p><button class="btn go">Retry</button></div>
+</div>
+<div class="lr"><span class="dot"></span><p class="l1"><span class="ti hv">Add offline support for tide tables</span><span class="m">20m</span></p><p class="l2"><b class="amb">Question</b> · tidewater</p></div>
+<div class="lr"><span class="dot"></span><p class="l1"><span class="ti hv">Regenerate the billing API client</span><span class="m">10m</span></p><p class="l2"><b class="amb">Approval</b> · ledgerline</p></div>
+<h2 class="sh">Working</h2>
+<div class="lr"><span class="ring"></span><p class="l1"><span class="ti">Stream invoice exports instead of buffering them</span><span class="pt" aria-hidden="true"><i class="z"></i><i class="z"></i><i style="height:8px;opacity:.5"></i><i class="z"></i><i style="height:12px;opacity:.7"></i><i style="height:6px;opacity:.85"></i><i style="height:18px"></i></span></p><p class="l2">Read the export handler</p><p class="l3">ledgerline</p></div>
+<div class="lr"><span class="ring"></span><p class="l1"><span class="ti">Add a retry budget to the webhook dispatcher</span><span class="pt" aria-hidden="true"><i class="z"></i><i style="height:6px;opacity:.5"></i><i class="z"></i><i class="z"></i><i class="z"></i><i style="height:10px;opacity:.85"></i><i style="height:14px"></i></span></p><p class="l2">1 agent running</p><p class="l3">harbor</p></div>
+<h2 class="sh">Waiting</h2>
+<div class="lr"><p class="l1"><span class="ti">Watch the ticker job</span><span class="m">25m</span></p><p class="l2">1 watch armed</p><p class="l3">harbor</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The dashed line is the bottom of an iPhone 18 Pro screen. Today it falls partway through the second working row. Proposed, both working rows are above it. On a quiet Board the gain is about one row; it grows with every question or approval.</li>
+<li>A needs-you row: amber dot, semibold title, age; then the state word in amber ink and the project. The state word keeps its colour because it is paired with the dot.</li>
+<li>The card's title keeps its trailing chevron: the card has two things to press, Retry and the session.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Busy: six need you</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" data-today><img src="/_blob/e0518ea6205653e2b07eeb57cd9e2de2" alt="Today: a busy Board where the fifth card is cut off by the bottom of the screen"></div>
+<div class="ph sp">
+<i class="fold" aria-hidden="true"></i>
+<div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
+<h2 class="mh dn">Demo</h2>
+<div class="strip"><span><b><i></i>6</b>Needs you</span><span><b>4</b>Working</span><span><b>1</b>Waiting</span><span><b>15</b>Recent</span><span><b>6</b>Projects</span></div>
+<h2 class="sh">Needs you</h2>
+<div class="card">
+<p class="st"><span class="dia"></span><span class="red">Failed</span><span class="m">beacon-docs · 43m</span></p>
+<p class="rt row l"><span class="gap">Check links across the docs</span></p>
+<div class="row"><p class="s gap">The model provider refused the request</p><button class="btn go">Retry</button></div>
+</div>
+<div class="card" style="margin-top:8px">
+<p class="st"><span class="dia"></span><span class="red">Failed</span><span class="m">orchard · 37m</span></p>
+<p class="rt row l"><span class="gap">Move the scheduler onto the new job queue</span></p>
+<div class="row"><p class="s gap">The model provider is overloaded</p><button class="btn go">Retry</button></div>
+</div>
+<div class="lr"><span class="dot"></span><p class="l1"><span class="ti hv">Rate limit the deliveries API</span><span class="m">32m</span></p><p class="l2"><b class="amb">Question</b> · harbor</p></div>
+<div class="lr"><span class="dot"></span><p class="l1"><span class="ti hv">Add offline support for tide tables</span><span class="m">20m</span></p><p class="l2"><b class="amb">Question</b> · tidewater</p></div>
+<div class="lr"><span class="dot"></span><p class="l1"><span class="ti hv">Regenerate the billing API client</span><span class="m">10m</span></p><p class="l2"><b class="amb">Approval</b> · ledgerline</p></div>
+<div class="lr"><span class="dot"></span><p class="l1"><span class="ti hv">Prune stale queue entries</span><span class="m">4m</span></p><p class="l2"><b class="amb">Approval</b> · orchard</p></div>
+<h2 class="sh">Working</h2>
+<div class="lr"><span class="ring"></span><p class="l1"><span class="ti">Stream invoice exports instead of buffering them</span><span class="pt" aria-hidden="true"><i class="z"></i><i class="z"></i><i style="height:8px;opacity:.5"></i><i class="z"></i><i style="height:12px;opacity:.7"></i><i style="height:6px;opacity:.85"></i><i style="height:18px"></i></span></p><p class="l2">Read the export handler</p><p class="l3">ledgerline</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Today four of the six fit and the fifth is cut. Proposed, all six are above the dashed line, the bottom of the screen.</li>
+<li>Two cards in a row keep 8 pt between them. A card and a row keep the row's own 12 pt.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Recent and Projects</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" data-today><img src="/_blob/c060afe564440aa19fb4f03b053fc33e" alt="Today: Recent rows, a blue Archived sessions link with a leading chevron, and project rows with leading chevrons"></div>
+<div class="ph sp">
+<h2 class="sh" style="padding-top:12px">Recent</h2>
+<div class="lr"><span class="un"></span><p class="l1"><span class="ti hv">Fix dead-letter replays that drop signatures</span><span class="m">52m</span></p><p class="l2 c2">Committed as 4e1b7c2 on fix/replay-signatures. The budget change for replays is still open.</p><p class="l3">harbor</p></div>
+<div class="lr"><p class="l1"><span class="ti">Fix flaky TestDispatchOrder</span><span class="m">2h</span></p><p class="l2 c2">The test assumed two goroutines finish in start order. I made it wait on a channel per delivery; fifty runs pass.</p><p class="l3">harbor</p></div>
+<div class="lr"><p class="l1"><span class="ti">Chart the webhook retry flow</span><span class="m">4h</span></p><p class="l2 c2">Here is the retry path as one flowchart:</p><p class="l3">harbor</p></div>
+<div class="lr"><p class="l1"><span class="ti">Review the rate limiter pull request</span><span class="m">7h</span></p><p class="l2 c2">The limiter is sound. Two notes: the bucket map never shrinks, and the test sleeps instead of using a fake clock.</p><p class="l3">harbor</p></div>
+<div class="lr"><p class="l1"><span class="ti">Write the receiver signing guide</span><span class="m">5d</span></p><p class="l2 c2">Done; the notes are in the pull request.</p><p class="l3">harbor</p></div>
+<div class="r hr"><span class="t">Archived sessions</span><i class="cv"></i></div>
+<h2 class="sh row">Projects<span class="gap"></span><button class="pl" style="margin:-10px -10px -10px 0" aria-label="Sort and filter projects"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M7.500 12h9M10 17h4"/></svg></button></h2>
+<div class="r"><span class="t n big">ledgerline</span><i class="cv"></i><span class="gap"></span><span class="m">4</span><button class="pl" aria-label="New session in ledgerline"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+<div class="r hr"><span class="t n big">orchard</span><i class="cv"></i><span class="gap"></span><span class="m">3</span><button class="pl" aria-label="New session in orchard"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+<div class="r hr"><span class="t n big">tidewater</span><i class="cv"></i><span class="gap"></span><span class="m">2</span><button class="pl" aria-label="New session in tidewater"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The capture is inside an opened project, so its rows show no project line. On the Board itself each Recent row ends with its project, drawn here without the folder icon.</li>
+<li>Project names start at the text edge with the chevron after the name. Today the chevron sits in the mark column and Archived sessions is an accent-blue link.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">The notification offer</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" data-today><img src="/_blob/d11a66ed84fc35f30b211e1ad753426e" alt="Today: the notification offer sits inside the Needs you section, above the cards"></div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
+<h2 class="mh dn">Demo</h2>
+<div class="strip"><span><b><i></i>3</b>Needs you</span><span><b>2</b>Working</span><span><b>1</b>Waiting</span><span><b>15</b>Recent</span><span><b>5</b>Projects</span></div>
+<div class="card" style="margin-top:12px">
+<div class="row" style="align-items:flex-start"><p class="s gap" style="color:var(--ink)">Get a notification when a session needs you or fails.</p><button class="pl" style="margin:-12px -12px -12px 0" aria-label="Not now"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<div class="row"><button class="btn">Turn on notifications</button></div>
+</div>
+<h2 class="sh">Needs you</h2>
+<div class="card">
+<p class="st"><span class="dia"></span><span class="red">Failed</span><span class="m">orchard · 38m</span></p>
+<p class="rt row l"><span class="gap">Move the scheduler onto the new job queue</span></p>
+<div class="row"><p class="s gap">The model provider is overloaded</p><button class="btn go">Retry</button></div>
+</div>
+<div class="lr"><span class="dot"></span><p class="l1"><span class="ti hv">Add offline support for tide tables</span><span class="m">21m</span></p><p class="l2"><b class="amb">Question</b> · tidewater</p></div>
+<div class="lr"><span class="dot"></span><p class="l1"><span class="ti hv">Regenerate the billing API client</span><span class="m">11m</span></p><p class="l2"><b class="amb">Approval</b> · ledgerline</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The offer's button stays quiet. A filled button is for answering something that is waiting; an offer nobody asked for does not get one.</li>
+<li>The bell goes: a card has no mark column, and the sentence says it.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Empty hub</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:360px" data-today><img src="/_blob/39492e62487a8e363fb06ef13d361a88" alt="Today: an empty Board with a serif heading, serif prose and a New session button"></div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
+<h2 class="mh dn">Demo</h2>
+<h2 class="sh" style="padding-top:6px">No sessions yet</h2>
+<p class="s" style="padding:2px 0 14px">Start one, and an agent gets to work on your computer while you do something else.</p>
+<div class="row"><button class="btn go"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg>New session</button></div>
+</div>
+</div>
+</section>
+<section class="sc">
+<p class="h">Nothing running, projects kept</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:440px" data-today><img src="/_blob/ba93f8d5e86c54e8334dc9a8f2d292d4" alt="Today: Nothing is running, with one project listed below"></div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
+<h2 class="mh dn">Demo</h2>
+<h2 class="sh" style="padding-top:6px">Nothing is running</h2>
+<p class="s" style="padding:2px 0 14px">Start one, and an agent gets to work on your computer while you do something else.</p>
+<div class="row"><button class="btn go"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg>New session</button></div>
+<h2 class="sh row">Projects<span class="gap"></span><button class="pl" style="margin:-10px -10px -10px 0" aria-label="Sort and filter projects"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M7.500 12h9M10 17h4"/></svg></button></h2>
+<div class="r"><span class="t n big">harbor</span><i class="cv"></i><span class="gap"></span><span class="m">1</span><button class="pl" aria-label="New session in harbor"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Both empty states share one shape: a section-size title, one line in SF, one filled button. The title moves from a bold 17 to the section title style so it matches the headers it stands in for.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Search</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" data-today><img src="/_blob/b8f215a1ba06e4717e6f7e5607acf460" alt="Today: Board search with a nested subagent result under its dimmed parent"></div>
+<div class="ph sp" style="min-height:560px;display:flex;flex-direction:column">
+<div class="kv" style="margin-top:14px"><span style="color:var(--ink)">Include subagents</span><span class="tog" role="img" aria-label="On"></span></div>
+<h2 class="sh" style="padding-top:10px">Sessions <span class="m">2</span></h2>
+<div class="lr dim"><p class="l1"><span class="ti">Add a retry budget to the webhook dispatcher</span><span class="m">now</span></p></div>
+<div class="lr nest"><p class="l1"><span class="ti"><span class="hl">Survey retry</span> call sites</span><span class="m">now</span></p><p class="l3">harbor</p></div>
+<span class="gap"></span>
+<div class="row"><div class="cmp gap"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><span style="color:var(--ink)">Survey retry</span></div><button class="gb" aria-label="Close search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Results are the Board's own row. The matched words sit on the selection ground, the mark Find uses in a conversation.</li>
+</ul>
+</section>
+<section class="sc lo">
+<p class="h">Archive</p>
+<div class="lb"><p class="m">Today, captured 2026-12-17</p><p class="m">Proposed</p></div>
+<div class="pr">
+<div class="cap" style="height:520px"><img src="/_blob/b31bb915e709187b25581148c775fdf9" style="margin-top:-354px" alt="Today: a Recent row swiped to show the Archive action"></div>
+<div class="none"><b style="color:var(--ink)">Stays as it is.</b> Swipe to archive, the row's menu, the Archived view of Projects and the archive confirmation are system controls and keep their look. Only the "Archived sessions" row changes, as drawn under Recent and Projects.</div>
+</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":4650}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

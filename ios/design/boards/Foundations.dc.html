@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Foundations: type, space, edges, rhythm, chevrons, colour</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--desk:#E9ECF1}
+.sheet{background:var(--desk);color:var(--ink);font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;box-sizing:border-box}
+.T{font:700 34px/40px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0}
+.h{font:600 15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink);margin:0}
+.w{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}.w b{color:var(--ink);font-weight:600}
+.pan{background:var(--paper);border-radius:16px;padding:20px;box-sizing:border-box;display:flex;flex-direction:column;gap:14px}
+.ph{width:402px;background:var(--paper);color:var(--ink);padding:0 16px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif}
+.p{font:17px/25.5px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0;color:var(--ink)}
+.a{font:15px/21px ui-serif,"New York","Iowan Old Style",Georgia,serif;color:var(--ink2);margin:0}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}.k{flex:none}.n{color:var(--ink)}
+.i{font:italic 15px/20px ui-serif,"New York","Iowan Old Style",Georgia,serif}
+.m{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink3);font-variant-numeric:tabular-nums;margin:0}
+.c{font:13px/19.5px ui-monospace,"SF Mono",Menlo,monospace;margin:0}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}.l::after{margin-left:auto;margin-right:3px}
+.dot,.dia,.ring{position:absolute;left:1px;top:17px;width:11px;height:11px;box-sizing:border-box;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:18px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.gy{position:absolute;left:-1px;top:13px;width:14px;height:14px;padding:2px 0;box-sizing:content-box;background:var(--paper);color:var(--ink3)}
+.ring{border:2px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green)}
+.x{margin:-8px 0 12px 20px}.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.red{color:var(--redink)}.amb{color:var(--amberink)}
+.ty{width:100%;border-collapse:separate;border-spacing:0;overflow:clip}
+.ty th,.ty td{text-align:left;vertical-align:top;padding:9px 12px 9px 0;border-bottom:1px solid var(--hair);font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2)}
+.ty thead th{font-weight:600;color:var(--ink);border-bottom-color:var(--edge)}.ty tbody tr:last-child td,.ty tbody tr:last-child th{border-bottom:0}
+.ty code,.w code{font:12px/18px ui-monospace,"SF Mono",Menlo,monospace;color:var(--ink)}
+.sw{width:18px;height:18px;border-radius:5px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12);flex:none}
+.gd{position:absolute;top:0;bottom:0;width:1px;background:#E3474C;opacity:.55}
+</style>
+</helmet>
+<div class="sheet L" style="width: 1560px; height: 2170px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h1 class="T">Foundations</h1>
+<p class="w" style="font-size: 15px; line-height: 21px; max-width: 940px">Everything the conversation's rows are built from. Existing tokens keep their names; new ones are marked new. Sizes are the iOS defaults at Large, and every style stays on a Dynamic Type text style, so the in-app and system text sizes keep working.</p>
+</div>
+
+<div class="pan">
+<p class="h">Type: three faces, three sizes, one meaning each</p>
+<p class="w" style="max-width: 1100px"><b>The face says who wrote it.</b> New York: an agent. SF: the app, or the person. SF Mono: a machine printed it. <b>The size says who it is for.</b> 17: said to someone. 15: the work. 13: a label. Why: today five faces at four sizes are assigned by wire item, so neither face nor size tells the reader anything.</p>
+<table class="ty">
+<thead><tr>
+<th scope="col" style="width: 12%">Role</th><th scope="col" style="width: 13%">Token</th><th scope="col" style="width: 9%">Face</th><th scope="col" style="width: 10%">Text style</th><th scope="col" style="width: 6%">Size</th><th scope="col" style="width: 8%">Weight</th><th scope="col" style="width: 7%">Leading</th><th scope="col" style="width: 16%">Specimen</th><th scope="col" style="width: 19%">Used for</th>
+</tr></thead>
+<tbody>
+<tr><th scope="row">Voice</th><td><code>prose</code></td><td>New York</td><td>.body</td><td>17</td><td>regular</td><td>25.5</td><td><span class="p">The survey is back.</span></td><td>Replies, quiet notes, question prompts. Ink for a reply, <code>inkSecondary</code> for a quiet note.</td></tr>
+<tr><th scope="row">Aside</th><td><code>aside</code></td><td>New York</td><td>.subheadline</td><td>15</td><td>regular; italic on a one-line label</td><td>21</td><td><span class="a">Four retry call sites.</span><br><span class="i" style="color: var(--ink2)">Read the retry scheduler</span></td><td>An agent's words that are not addressed to the person: thoughts, intents, reports between agents, notes.</td></tr>
+<tr><th scope="row">Person</th><td><code>message</code></td><td>SF</td><td>.body</td><td>17</td><td>regular</td><td>23.5</td><td><span style="font: 17px/23.5px -apple-system,system-ui,sans-serif; color: var(--ink)">Commit it on its own branch.</span></td><td>What the person wrote: bubbles, the composer.</td></tr>
+<tr><th scope="row">Row</th><td><code>row</code> <span class="amb">new</span></td><td>SF</td><td>.subheadline</td><td>15</td><td>regular</td><td>20</td><td><span style="font: 15px/20px -apple-system,system-ui,sans-serif">Job finished</span> <span style="font: 15px/20px -apple-system,system-ui,sans-serif; color: var(--ink)">Lint</span></td><td>The app's words on a row. Same as <code>supporting</code> with a fixed 20 pt line, so a row's height is known. Event words in <code>inkSecondary</code>, names in <code>ink</code>.</td></tr>
+<tr><th scope="row">Row, strong</th><td><code>state</code></td><td>SF</td><td>.subheadline</td><td>15</td><td>semibold</td><td>20</td><td><span style="font: 600 15px/20px -apple-system,system-ui,sans-serif" class="amb">Approval needed</span></td><td>The state word that heads a card. Nowhere else in the transcript.</td></tr>
+<tr><th scope="row">Label</th><td><code>caption</code></td><td>SF, tabular digits</td><td>.footnote</td><td>13</td><td>regular; semibold for a field name</td><td>18</td><td><span class="m">8:54 PM</span> <span class="m">· Exit 0 · 2 sec</span></td><td>Times, counts, field names inside an opened row. Never a sentence.</td></tr>
+<tr><th scope="row">Code</th><td><code>code</code></td><td>SF Mono</td><td>.footnote</td><td>13</td><td>regular</td><td>19.5</td><td><span class="c" style="color: var(--ink)">internal/signing/keys.go</span></td><td>Paths, commands, output, diffs. Follows the code size.</td></tr>
+<tr><th scope="row">Chevron</th><td><code>mark</code> <span class="amb">new</span></td><td>SF Symbols</td><td>.footnote</td><td>13</td><td>semibold</td><td><br></td><td><span class="r f" style="display: inline-flex; min-height: 0; padding: 0"><span>opens here</span></span></td><td>Every chevron and row glyph, set through <code>textStyle</code> so it scales with the words beside it.</td></tr>
+</tbody>
+</table>
+<p class="w"><b>Retired from the transcript:</b> SF 12, SF Mono 12, SF 11, New York 13, and SF 17 for agent text. Headings inside a reply keep <code>heading1</code> to <code>heading4</code> unchanged.</p>
+</div>
+
+<div style="display: grid; grid-template-columns: 500px minmax(0, 1fr); gap: 24px">
+
+<div class="pan">
+<p class="h">Left edges: two, and what sits between them</p>
+<div style="position: relative; align-self: flex-start">
+<div class="ph" style="padding-top: 26px; padding-bottom: 14px; border-radius: 12px; box-shadow: 0 0 0 1px var(--hair)">
+<p class="p" style="margin-bottom: 4px">I'll plan this as five tasks and start a delegate on the survey.</p>
+<div class="r o"><span class="t">3 actions</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Find the endpoint key</span></div>
+<div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t i">Save what I learned</span><span class="k red">· failed</span></div>
+<div class="r l"><span class="k">Agent reported</span><span class="t n">retry-survey</span></div>
+<p class="a x c3">Four retry call sites. Only dispatch.Scheduler.ScheduleRetry retries webhooks; the others are email, probes and dead-letter replay.</p>
+<div style="margin-left: auto; width: fit-content; max-width: 300px; padding: 10px 14px; border-radius: 20px; background: #4F5BF5; color: #fff; font: 17px/23.5px -apple-system,system-ui,sans-serif; margin-top: 12px">Good. Put the budget there.</div>
+</div>
+<span class="gd" style="left: 16px"></span><span class="gd" style="left: 36px"></span><span class="gd" style="left: 386px"></span>
+<span class="m red" style="position: absolute; top: 4px; left: 6px">16</span><span class="m red" style="position: absolute; top: 4px; left: 40px">36</span><span class="m red" style="position: absolute; top: 4px; left: 344px">402 − 16</span>
+</div>
+<p class="w"><b>16, the voice edge</b> (<code>Metrics.pageMargin</code>). Prose, headings, markers, cards. A status mark's left side also sits here.</p>
+<p class="w"><b>36, the work edge</b> (<code>Metrics.rowTextInset</code>, the Board's own inset). Every row's words, and everything a row opens. Why: indentation alone now separates what was said from what was done, and a mark never pushes words sideways.</p>
+<p class="w"><b>The 20 pt between them is the mark column.</b> It holds at most one thing: a tool call's glyph, or the failed diamond, needs-you dot or working ring that takes its place.</p>
+<p class="w"><b>Trailing: 16.</b> A link chevron's right side sits on it. Bubbles keep <code>BubbleMetrics.leadingRoom</code> 44.</p>
+<p class="w"><b>Removed:</b> <code>Metrics.listMemberIndent</code> (14), <code>StepColumn</code> (16 + 6), the 21 pt mark shift.</p>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 24px">
+
+<div class="pan">
+<p class="h">Space, radius and rhythm</p>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 32px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<p class="w"><b>Space</b> <span class="amb">new</span>, a 4 pt scale. Why: 156 literal paddings today, with 3, 5, 6, 7, 10 and 14 all in use.</p>
+<div style="display: flex; align-items: flex-end; gap: 14px; height: 58px">
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 2px; height: 2px; background: var(--accent)"></span><span class="m">2</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 4px; height: 4px; background: var(--accent)"></span><span class="m">4</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 8px; height: 8px; background: var(--accent)"></span><span class="m">8</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 12px; height: 12px; background: var(--accent)"></span><span class="m">12</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 16px; height: 16px; background: var(--accent)"></span><span class="m">16</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 24px; height: 24px; background: var(--accent)"></span><span class="m">24</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 32px; height: 32px; background: var(--accent)"></span><span class="m">32</span></div>
+</div>
+<p class="w"><code>Space.xxs</code> 2 · <code>xs</code> 4 · <code>s</code> 8 · <code>m</code> 12 · <code>l</code> 16 · <code>xl</code> 24 · <code>xxl</code> 32. All scale with body text and take the Compact multiplier, as the gap table does now.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<p class="w"><b>Radius</b> <span class="amb">new</span>. Why: 4, 8, 10, 12, 14, 17, 20 and 22 are all in use.</p>
+<div style="display: flex; align-items: flex-end; gap: 12px; height: 58px">
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 40px; height: 32px; border-radius: 8px; background: var(--wash)"></span><span class="m">8</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 40px; height: 32px; border-radius: 12px; background: var(--wash)"></span><span class="m">12</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 40px; height: 32px; border-radius: 20px 20px 20px 20px; background: var(--wash)"></span><span class="m">20</span></div>
+<div style="display: flex; flex-direction: column; align-items: center; gap: 4px"><span style="width: 44px; height: 32px; border-radius: 22px 22px 0 0; background: var(--wash)"></span><span class="m">22</span></div>
+</div>
+<p class="w"><code>Radius.chip</code> 8 (small fills) · <code>block</code> 12 (code, diff, output, opened row, images, answer options) · <code>bubble</code> 20 · <code>surface</code> 22 (cards, composer; equals <code>Metrics.surfaceCorner</code>) · capsule.</p>
+</div>
+</div>
+<table class="ty">
+<thead><tr><th scope="col" style="width: 34%">Vertical rhythm</th><th scope="col" style="width: 16%">Value</th><th scope="col" style="width: 50%">Why</th></tr></thead>
+<tbody>
+<tr><th scope="row">A row</th><td>one 44 pt slot: 12 + a 20 pt line + 12</td><td>Tappable or not. A run of rows has one pitch, and the slot is the tap target (<code>Metrics.minimumTarget</code>).</td></tr>
+<tr><th scope="row">Row to row</th><td>0</td><td>Slots touch. The slot's own 12 + 12 is the air.</td></tr>
+<tr><th scope="row">Prose to a row, a row to prose</th><td>4 (<code>xs</code>)</td><td>With the slot's padding that reads as 16, close to a paragraph gap.</td></tr>
+<tr><th scope="row">What a row opens</th><td>starts 4 under the line, ends 12 above the next slot</td><td>The opened part belongs to its line, not to the next row.</td></tr>
+<tr><th scope="row">Turn to turn</th><td>24 (<code>xl</code>), was 22</td><td>Above a person's message, above a time marker.</td></tr>
+<tr><th scope="row">New day, unread divider</th><td>32 (<code>xxl</code>), was 28</td><td>The only larger break.</td></tr>
+<tr><th scope="row">Markdown inside a reply</th><td>unchanged</td><td>Out of scope this round.</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="pan">
+<p class="h">Chevrons: one glyph, one size, two places</p>
+<div style="display: grid; grid-template-columns: 402px minmax(0, 1fr); gap: 8px 28px; align-items: center">
+<div class="ph" style="border-radius: 12px; box-shadow: 0 0 0 1px var(--hair)"><div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the retry scheduler</span></div></div>
+<p class="w"><b>After the words: it opens here.</b> <code>chevron.forward</code>, in the same line of text, so it wraps and truncates with the words. For what the agent thought or did, and for notices with more to say.</p>
+<div class="ph" style="border-radius: 12px; box-shadow: 0 0 0 1px var(--hair)"><div class="r o"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the retry scheduler</span></div></div>
+<p class="w"><b>Open:</b> the same chevron turned down, in the same place. Nothing else on the line changes.</p>
+<div class="ph" style="border-radius: 12px; box-shadow: 0 0 0 1px var(--hair)"><div class="r l"><span class="k">Job finished</span><span class="t n">Repeat the dead-letter tests</span></div></div>
+<p class="w"><b>At the trailing edge: it goes somewhere else.</b> The same glyph at the same size. For a job, a watch, an agent, or the full evidence for a step. One destination per row.</p>
+<div class="ph" style="border-radius: 12px; box-shadow: 0 0 0 1px var(--hair)"><div class="r"><span class="t">Context compacted · 48K to 12K tokens</span></div></div>
+<p class="w"><b>No chevron: nothing more to show.</b> The row is not a button.</p>
+</div>
+<p class="w">Why: four chevrons today (SF 12, 13 semibold, 11 semibold, 11 regular). One <code>TextStyle.mark</code> chevron in <code>inkTertiary</code> replaces all four, including the liveness pill's and the header's. Position alone carries the meaning, which is the rule already agreed.</p>
+</div>
+
+</div>
+</div>
+
+<div class="pan">
+<p class="h">Where colour is allowed in the transcript</p>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 28px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; gap: 6px"><span class="sw" style="background: #1A1D23"></span><span class="sw" style="background: #555B66"></span><span class="sw" style="background: #5C626D"></span></div>
+<p class="w"><b>Ink carries everything by default.</b> <code>ink</code>: replies, names, code. <code>inkSecondary</code>: quiet notes, asides, row words. <code>inkTertiary</code>: labels, chevrons, output lines under a link row.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; gap: 6px"><span class="sw" style="background: #E3474C; border-radius: 2px; transform: rotate(45deg) scale(.72)"></span><span class="sw" style="background: #BD1B21"></span></div>
+<p class="w"><b>Red is a failure.</b> A <code>Signal.failed</code> diamond in the mark column, and the fact ("failed", "exit 1", "Job failed") in <code>Signal.failed.ink</code>. Never a background, never a second line.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; gap: 6px"><span class="sw" style="background: #F59E0B; border-radius: 50%; box-shadow: inset 0 0 0 1px #B36C00"></span><span class="sw" style="background: #9C4908"></span></div>
+<p class="w"><b>Amber is a concern or a decision.</b> A <code>Signal.needsYou</code> dot and the words in <code>needsYou.ink</code>: a warning, a report with concerns, a card's state word. The warning chip and its tint ground go.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; gap: 6px"><span class="sw" style="background: #189A4D; border-radius: 50%; box-shadow: none; border: 3px solid #189A4D; background: transparent; box-sizing: border-box"></span><span class="sw" style="background: #4F5BF5"></span><span class="sw" style="background: #3A44D6"></span></div>
+<p class="w"><b>Green is only the working ring. Indigo is only action.</b> <code>accentFill</code> for the person's bubble and a card's primary button, <code>accentInk</code> for links. No tinted row titles, no coloured glyphs.</p>
+</div>
+</div>
+<p class="w"><b>No new colours.</b> Every value above is an existing token with its four variants, and each pairing already passes in the gallery's contrast table. Dark uses the same roles; the row sheets show it.</p>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1560,"height":2170}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

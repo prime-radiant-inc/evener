@@ -1,0 +1,239 @@
+<!-- title: Evidence pages | width: 1800 | height: 3290 | dark: yes | dark-title: Evidence pages, dark | dark-width: 1800 | dark-height: 1410 -->
+<div class="sheet L" style="width: {W}px; height: {H}px">
+<h1 class="T" data-light-only>Evidence pages</h1>
+<h1 class="T" data-dark-only>Evidence pages, dark</h1>
+<p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). An evidence page is the full record of one call, reached from a row's Full details. Today each tool lays its page out its own way. Proposed, <b>every page has one shape: the title, the subject in SF Mono, the intent as the row showed it, one line of facts, then labelled blocks.</b> It reads as the row opened all the way. The six-line windows are the transcript's; here nothing is cut.</p>
+<div class="pans lo">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>One head for every page:</b> subject in SF Mono, intent in New York italic, then one facts line. Why: the intent is the agent's sentence and the row set it that way; today the page resets it in SF.</li>
+<li><b>Everything a machine wrote sits in an inset block</b> at <code>Radius.block</code>: command output and search results too. Why: today a diff has a ground and output has none.</li>
+<li><b>Going somewhere is the standard quiet row:</b> glyph in the mark column, words in secondary ink, trailing chevron. Open working file, Agent, Identifiers and Open in Safari all use it; Safari's row ends with the leaves-Evener arrow. Why: no accent-blue links and no icon inside the words.</li>
+<li><b>A failure is the diamond and words on the facts line.</b> A section label is never red. Why: red always comes with its shape.</li>
+<li><b>Running is the ring and plain words.</b> Why: green is the ring's colour only; today "Running for 1 min" is green text.</li>
+<li><b>A one-file edit's block does not repeat the path.</b> Why: the subject line directly above it is the path.</li>
+<li><b>The job log has the same head</b> as a command: command, intent, state. Its title is "Job log". Why: today the title is the intent, cut off.</li>
+<li><b>The file reader's path reads from the working directory.</b> Why: the root-of-disk prefix is the same on every file.</li>
+<li><b>An agent's status moves to the facts line</b> with its ring. Why: today it is a field at the bottom under "Result".</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">What stays</p>
+<ul class="ul">
+<li>The toolbar: Back, the inline title, Copy and Share in one glass group. Copy's menu stays.</li>
+<li>What each page shows and the names of its sections: Output, Results, Assignment, Result, Recorded result, Arguments, Error.</li>
+<li>Syntax colour inside a block, and the add and remove grounds of a diff.</li>
+<li>The copy control on a block, and the language or line counts in its header.</li>
+<li>The job log follows its output, and keeps Jump to the end.</li>
+<li>The file reader's three controls: source or rendered, Share, Save. Markdown renders as in a reply.</li>
+<li>An agent's transcript is the conversation frame of board 18. Its name keeps the down chevron: it opens the agent's identity.</li>
+<li>Folds on a page ("Arguments", "Result details") keep their place. They take board 2's chevron after the words, in secondary ink.</li>
+</ul>
+<p class="h" style="padding-top:8px">Data the app may not have</p>
+<ul class="ul">
+<li>None new. The working directory the file reader needs is already on Session info.</li>
+<li>Not proposed: grouping search results by file. The app has the tool's text, not parsed matches.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">Titles</p>
+<p class="w">A title is always a short past-tense phrase. A tool's raw name is a machine's word, so it goes in the subject line in SF Mono and never in the title.</p>
+<table class="tk">
+<thead><tr><th scope="col">Today</th><th scope="col">Proposed</th></tr></thead>
+<tbody>
+<tr><td>Command</td><th scope="row">Ran a command</th></tr>
+<tr><td>Started a delegate</td><th scope="row">Started an agent</th></tr>
+<tr><td>Message</td><th scope="row">Sent a message</th></tr>
+<tr><td><code>memory_write</code></td><th scope="row">Used a tool</th></tr>
+<tr><td>The job's intent, cut off</td><th scope="row">Job log</th></tr>
+<tr><td>Edited a file, Read a file, Wrote a file, Searched files, Fetched a page, Listed jobs</td><th scope="row">Unchanged</th></tr>
+</tbody>
+</table>
+<p class="w">"Started a delegate" is the one place these pages say delegate; everywhere else the app says agent. Decided: the page reads "Started an agent".</p>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Evidence/</code>. The agent's transcript is the frame's (board 18).</li>
+<li>The head is one view shared by <code>EvidenceView</code>, <code>JobLogView</code> and the agent evidence.</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc">
+<p class="h">A command that failed</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:420px" data-today><img src="@@u-e01@@" alt="Today: the evidence page for a failed command, its output set straight on the page"></div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Ran a command</p><div class="gp"><button aria-label="Copy">@@ic-copy@@</button><button aria-label="Share">@@ic-share@@</button></div></div>
+<p class="c">go test ./internal/deadletter/...</p>
+<p class="a" style="font-style:italic;padding-top:4px">Run the dead-letter tests</p>
+<p class="ll"><span class="dia"></span><b class="red" style="font-weight:600">Exited with status 1</b><span class="m">· 3 sec</span></p>
+<p class="lab" style="padding-top:8px">Output</p>
+<div class="b"><p class="c">--- <span class="red">FAIL</span>: TestReplayCopiesHeaders (0.00s)
+    replay_test.go:41: unexpected header "X-Harbor-Signature"
+<span class="red">FAIL</span>
+<span class="red">FAIL</span>    github.example/harbor/internal/deadletter    0.311s
+<span class="red">FAIL</span></p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The diamond, the words and the time share the facts line. Output is in a block, the same block the row opens in the transcript.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">An edit, with its diff</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:520px" data-today><img src="@@u-e02@@" alt="Today: the evidence page for an edit, with a blue Open working file link and the path repeated in the diff header"></div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Edited a file</p><div class="gp"><button aria-label="Copy">@@ic-copy@@</button><button aria-label="Share">@@ic-share@@</button></div></div>
+<p class="c">internal/deadletter/replay.go</p>
+<p class="a" style="font-style:italic;padding-top:4px">Sign replays with a fresh timestamp</p>
+<p class="ll"><span class="m">3 sec</span></p>
+<div class="r l hr" style="margin-top:-6px">@@ic-doc@@<span class="t">Open working file</span></div>
+<div class="b" style="margin-top:8px">
+<div class="bh"><span class="m gap">+3 −4</span><button aria-label="Copy the diff">@@ic-copy@@</button></div>
+<p class="c dl dd">-     req.Header.Set("Content-Type", letter.Header.Get("Content-Type"))</p>
+<p class="c dl dd">-     req.Header.Set("X-Harbor-Event", letter.Header.Get("X-Harbor-Event"))</p>
+<p class="c dl dd">-     _, err = http.DefaultClient.Do(req)</p>
+<p class="c dl dd">-     return err</p>
+<p class="c dl da">+     req.Header = letter.Header.Clone()</p>
+<p class="c dl da">+     r.signer.Sign(req, letter.Body, r.now())</p>
+<p class="c dl da">+     return r.client.Do(req)</p>
+</div>
+<p class="lab">Recorded result</p>
+<p class="s" style="color:var(--ink)">Applied 1 edit to internal/deadletter/replay.go.</p>
+</div>
+</div>
+<ul class="ul lo">
+<li>Open working file is a row: the document glyph in the mark column, the chevron at the trailing edge.</li>
+<li>The block's header keeps the counts and Copy. A patch that touches several files keeps a path in each block's header.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">A file that was read</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:400px" data-today><img src="@@u-e03@@" alt="Today: the evidence page for reading a file"></div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Read a file</p><div class="gp"><button aria-label="Copy">@@ic-copy@@</button><button aria-label="Share">@@ic-share@@</button></div></div>
+<p class="c">config/harbor.yaml</p>
+<p class="a" style="font-style:italic;padding-top:4px">Read the service config</p>
+<p class="ll"><span class="m">Lines 1–3 · 1 sec</span></p>
+<div class="r l hr" style="margin-top:-6px">@@ic-doc@@<span class="t">Open working file</span></div>
+<div class="b" style="margin-top:8px">
+<div class="bh"><span class="m gap">yaml</span><button aria-label="Copy the lines">@@ic-copy@@</button></div>
+<p class="c">deadletter:
+  retention: 168h
+  max_per_endpoint: 5000</p>
+</div>
+</div>
+</div>
+</section>
+<section class="sc">
+<p class="h">A search</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:400px" data-today><img src="@@u-e04@@" alt="Today: the evidence page for a file search with Pattern and In as labelled fields"></div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Searched files</p><div class="gp"><button aria-label="Copy">@@ic-copy@@</button><button aria-label="Share">@@ic-share@@</button></div></div>
+<p class="c">ep_7Q2M</p>
+<p class="a" style="font-style:italic;padding-top:4px">Look up the busiest failing endpoint</p>
+<p class="ll"><span class="m">1 match in <span class="c" style="color:inherit">config</span> · 3 sec</span></p>
+<p class="lab" style="padding-top:8px">Results</p>
+<div class="b"><p class="c">config/receivers.yaml:88:  - id: ep_7Q2M  # warehouse scanner bridge, retries aggressively</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The pattern is the subject, like a command or a path. Where it looked joins the facts line, so the two labelled fields go.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Starting an agent</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:460px" data-today><img src="@@u-e05@@" alt="Today: the evidence page for starting a delegate, with its status under Result and two link rows with different chevrons"></div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Started an agent</p><div class="gp"><button aria-label="Copy">@@ic-copy@@</button><button aria-label="Share">@@ic-share@@</button></div></div>
+<p class="c">retry-survey</p>
+<p class="a" style="font-style:italic;padding-top:4px">Survey retry call sites</p>
+<p class="ll"><span class="ring"></span><span>Running</span><span class="m">· 1 sec</span></p>
+<p class="lab" style="padding-top:8px">Assignment</p>
+<p class="p">List every place harbor retries an outbound request.</p>
+<div class="r l" style="margin-top:8px">@@ic-agents@@<span class="k">Agent</span><span class="t n">retry-survey</span></div>
+<div class="r l hr">@@ic-info@@<span class="t">Identifiers</span></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The agent's name is the subject. Its state sits on the facts line with the ring, and the "Result / Status" field goes.</li>
+<li>Both rows are the one link row. Today their chevrons differ in weight and colour.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">The job log</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:460px" data-today><img src="@@u-e06@@" alt="Today: the job log, titled with the job's intent cut off, and Running for 1 min in green text"></div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">Job log</p><button class="gb" aria-label="Copy">@@ic-copy@@</button></div>
+<p class="c">go test ./internal/dispatch/... -race -count=5</p>
+<p class="a" style="font-style:italic;padding-top:4px">Run the dispatcher tests under the race detector</p>
+<p class="ll"><span class="ring"></span><span>Running for 1 min</span></p>
+<p class="lab" style="padding-top:8px">Output</p>
+<div class="b"><p class="c">=== RUN   TestRetryBudget/endpoint_01
+=== RUN   TestRetryBudget/endpoint_02
+=== RUN   TestRetryBudget/endpoint_03
+=== RUN   TestRetryBudget/endpoint_04
+=== RUN   TestRetryBudget/endpoint_05
+=== RUN   TestRetryBudget/endpoint_06
+=== RUN   TestRetryBudget/endpoint_07
+=== RUN   TestRetryBudget/endpoint_08</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The intent is shown whole under the command. Finished, the facts line reads "Exited with status 0 after 2 min, 20 sec", as today, with no mark.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">The file reader</p>
+@@lb@@
+<div class="pr">
+<div class="none" data-today>Capture left out: its path line starts at the root of the disk. Today the reader shows the file's name as the title, three controls in a glass group, the full path in small grey text, then the file.</div>
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt">retry-budget.md</p><div class="gp"><button aria-label="Show source">@@ic-code@@</button><button aria-label="Share">@@ic-share@@</button><button aria-label="Save">@@ic-save@@</button></div></div>
+<p class="c" style="color:var(--ink2)">docs/retry-budget.md</p>
+<h2 class="ct" style="padding-top:14px">Retry budget</h2>
+<p class="p" style="padding-top:6px">A receiver may retry up to 20 times per ten-minute window.</p>
+</div>
+</div>
+<ul class="ul lo">
+<li>The path is a machine's word, so it is SF Mono, and it starts at the session's working directory. A file outside it keeps its full path.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">An agent's transcript</p>
+@@lb@@
+<div class="pr">
+<div class="cap" style="height:500px" data-today><img src="@@u-e07@@" alt="Today: an agent's transcript with its name as the title, a Parent line and the liveness capsule"></div>
+<div class="ph sp">
+@@tb-conv@@
+<h2 class="ct dn">backoff-load-test</h2>
+<p class="m" style="padding:2px 0 8px">Parent: Add a retry budget to the webhook dispatcher</p>
+<button class="pill"><span class="ring"></span>Working · writing a reply</button>
+<p class="bub" style="margin-top:18px">Run the dispatcher against a receiver that fails half its requests and report retry volume per endpoint.</p>
+<p class="p" style="padding-top:16px">Starting a local receiver that fails every other request.</p>
+<div class="r">@@ic-job@@<span class="t i">Start the failing receiver</span><i class="cv"></i></div>
+<p class="p">The failing receiver is up. Next I'll point 40 test endpoints at it and drive traffic.</p>
+<div class="dock">
+<div class="flo">@@needs@@</div>
+@@cmp-work@@
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays. It is the frame of board 18 with the agent's name where the session's name goes.</li>
+</ul>
+</section>
+</div>
+</div>

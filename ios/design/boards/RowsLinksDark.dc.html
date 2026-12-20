@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Row system: link rows, markers and cards (dark)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--desk:#E9ECF1}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--desk:#060607}
+.sheet{background:var(--desk);color:var(--ink);font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;box-sizing:border-box}
+.T{font:700 34px/40px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0}
+.h{font:600 15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink);margin:0}
+.w{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}.w b{color:var(--ink);font-weight:600}
+.w code{font:12px/18px ui-monospace,"SF Mono",Menlo,monospace;color:var(--ink)}
+.e{display:grid;grid-template-columns:170px 402px 402px minmax(0,1fr);gap:0 24px;align-items:start;padding:18px 0;border-top:1px solid var(--hair)}
+.ph{width:402px;background:var(--paper);color:var(--ink);padding:0 16px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.p{font:17px/25.5px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0;color:var(--ink)}
+.a{font:15px/21px ui-serif,"New York","Iowan Old Style",Georgia,serif;color:var(--ink2);margin:0}
+.s{font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}.k{flex:none}.n{color:var(--ink)}
+.i{font:italic 15px/20px ui-serif,"New York","Iowan Old Style",Georgia,serif}
+.m{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink3);font-variant-numeric:tabular-nums;margin:0}
+.c{font:13px/19.5px ui-monospace,"SF Mono",Menlo,monospace;margin:0}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}.l::after{margin-left:auto;margin-right:3px}
+.dot,.dia,.ring,.gy{position:absolute;left:1px;top:17px;width:11px;height:11px;box-sizing:border-box;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:18px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.gy{left:-1px;top:13px;width:14px;height:14px;padding:2px 0;box-sizing:content-box;border-radius:0;background:var(--paper);color:var(--ink3)}
+.x{margin:-8px 0 12px 20px}.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.c2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.g{position:relative}.g::before{content:"";position:absolute;left:6px;top:0;bottom:14px;width:1px;background:var(--hair)}
+.bub{margin-left:auto;width:fit-content;max-width:310px;padding:10px 14px;border-radius:20px;background:#4F5BF5;color:#fff;font:17px/23.5px -apple-system,system-ui,"Helvetica Neue",sans-serif}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.st{display:flex;align-items:center;gap:8px;font:600 15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;margin:0}.st span{position:static}
+.rt{font:600 17px/22px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink);margin:0}
+.btn{height:44px;padding:0 20px;border-radius:22px;border:0;font:600 17px/22px -apple-system,system-ui,"Helvetica Neue",sans-serif;background:var(--wash);color:var(--ink)}
+.go{background:var(--accent);color:var(--onaccent)}
+.opt{display:flex;align-items:center;gap:12px;min-height:44px;padding:11px 14px;border-radius:12px;border:0;background:var(--wash);font:500 17px/22px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink);text-align:left;box-sizing:border-box;width:100%}
+.opt i{flex:none;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.red{color:var(--redink)}.amb{color:var(--amberink)}
+</style>
+</helmet>
+<div class="sheet D" style="width: 1480px; height: 3016px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h1 class="T">The row system, part 2: link rows, markers and cards, dark</h1>
+<p class="w" style="font-size: 15px; line-height: 21px; max-width: 980px">What lives somewhere else, what separates, and what needs the person. Link rows keep the form already agreed: what happened, then the name, one tap, chevron at the trailing edge.</p>
+</div>
+
+<div style="display: flex; flex-direction: column">
+<div class="e" style="border-top: 0; padding: 0 0 8px"><p class="m">Link rows</p><p class="m">Usual</p><p class="m">Failed, or at its largest</p><p class="m">What changed and why</p></div>
+
+<div class="e">
+<div><p class="h">Job</p><p class="m">Link row. Goes to the job's log.</p></div>
+<div class="ph sp"><div class="r l"><span class="k">Job finished</span><span class="t n">Repeat the dead-letter tests</span></div>
+<p class="c x c1" style="color: var(--ink3)">ok    github.example/harbor/internal/deadletter    2.917s</p></div>
+<div class="ph sp"><div class="r l"><span class="dia" role="img" aria-label="Failed"></span><span class="k red">Job failed · exit 1</span><span class="t n">Lint the signing package</span></div>
+<p class="c x c1" style="color: var(--ink3)">3 issues.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>The mark no longer moves the words.</b> A failed job's words start on the same edge as a finished job's, with the diamond in the mark column. Why: today a mark shifts the row and its output line 21 pt.</p><p class="w">One line of output at most, the last line, in the code style and <code>inkTertiary</code>. Truncation: the event words never truncate, the name is cut at the tail (a job's title can run long, issue 8765), the output line is cut at the tail.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Watch</p><p class="m">Link row. Goes to the watch.</p></div>
+<div class="ph sp"><div class="r l"><span class="k">Watch update</span><span class="t n">Tell me if the race run fails</span></div></div>
+<div class="ph sp"><div class="r l"><span class="k">Watch matched</span><span class="t n">Tell me as soon as the race run reports a failing test in the dispatcher package, and include the endpoint</span></div>
+<p class="c x c1" style="color: var(--ink3)">--- FAIL: TestRetryBudget/endpoint_07 (0.02s)</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A watch's note is its name, on one line.</b> It can be a paragraph; the row shows the start and the watch page shows all of it. Why: two lines of note made this row a different height from its siblings.</p><p class="w">Data: once a watch ages out the hub no longer has the full note (issue 8785). The row still works; the page behind it needs the hub to keep the text.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Agent report</p><p class="m">Link row with the agent's words. Goes to that agent's conversation.</p></div>
+<div class="ph sp"><div class="r l"><span class="k">Agent reported</span><span class="t n">retry-survey</span></div>
+<p class="a x c3">Four retry call sites. Only dispatch.Scheduler.ScheduleRetry retries webhooks; the others are email, probes and dead-letter replay.</p></div>
+<div class="ph sp"><div class="r l"><span class="dot" role="img" aria-label="Needs you"></span><span class="k amb">Agent finished</span><span class="t n">replay-budget-audit</span></div>
+<p class="a x c3" style="margin-bottom: 2px">Replays bypass the per-endpoint retry limit. The bulk path in deadletter/replay.go posts every letter straight to the receiver, and nothing throttles it. The dispatcher path is not affected.</p>
+<p class="a amb c2" style="margin: 0 0 12px 20px">Bulk replays (--all) were not run against a live receiver.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>Three lines of the agent's words, as ruled; never four.</b> New York at the aside size, on the work edge. Concerns add at most two lines in <code>Signal.needsYou.ink</code>, with the dot in the mark column. The whole block is one tap target.</p><p class="w">Why New York 15 and not 17: these words were written for the parent agent, not for the person. See the voice sheet.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Agent started</p><p class="m">Link row</p></div>
+<div class="ph sp"><div class="r l"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 4.5c.6 2.6 1.4 3.4 4 4-2.6.6-3.4 1.4-4 4-.6-2.6-1.4-3.4-4-4 2.6-.6 3.4-1.4 4-4z"></path><path d="M12 2c.3 1.3.7 1.7 2 2-1.3.3-1.7.7-2 2-.3-1.3-.7-1.7-2-2 1.3-.3 1.7-.7 2-2z"></path></svg><span class="k">Started agent</span><span class="t n">replay-budget-audit</span></div></div>
+<div style="display: flex; align-items: center; min-height: 44px"><p class="w">No second state.</p></div>
+<div><p class="w"><b>Starting a delegate is a link row.</b> Why: today it is a fold row ("Audit the replay worker's budget use") whose opened body holds a second row with the link. That is two taps and two rows for one destination. The agent's brief is on the agent's own page.</p><p class="w"><b>It keeps its own row,</b> as today: it ends the stretch before it, is not counted, and is hidden at Chat. Decided.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Message to an agent or a job</p><p class="m">Link row with the agent's words. Goes to the recipient.</p></div>
+<div class="ph sp"><div class="r l"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L2 7l4.5 2 2 5L14 2z"></path><path d="M6.5 9L14 2"></path></svg><span class="k">Message to</span><span class="t n">backoff-load-test</span></div>
+<p class="a x c3">Check all 40 endpoints. Does any receiver use up another receiver's retry budget?</p></div>
+<div class="ph sp"><div class="r l"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L2 7l4.5 2 2 5L14 2z"></path><path d="M6.5 9L14 2"></path></svg><span class="k">Message to</span><span class="t n">Repeat the dead-letter tests</span></div>
+<p class="a x c3">Stop after the first failure and print the endpoint.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>The mirror of a report:</b> a link row and up to three lines of what was said. Always New York. Why: today the face depends on whether the text has a line break, and the message sits behind a fold.</p><p class="w"><b>A message is a call like any other,</b> as today: it sits inside its stretch's group and is counted. Decided.</p><p class="w">Needs: <code>ToolPayload</code> to read the message of <code>job_send_message</code>, which shows raw arguments today. No hub change.</p></div>
+</div>
+
+<div class="e" style="border-top: 0; padding: 28px 0 8px"><p class="m">Markers</p><p class="m">In place</p><p class="m">Spacing</p><p class="m">What changed and why</p></div>
+
+<div class="e">
+<div><p class="h">Time, new day, unread, a turn's numbers</p><p class="m">Marker</p></div>
+<div class="ph sp" style="padding-top: 16px; padding-bottom: 6px">
+<p class="m" style="margin-bottom: 8px">Sat, Dec 12 at 9:05 PM</p>
+<div class="bub">Write the receiver signing guide.</div>
+<p class="m" style="text-align: right; margin-top: 4px">Sent while the agent worked</p>
+<p class="p" style="margin-top: 16px">Done; the notes are in the pull request.</p>
+<p class="m" style="margin-top: 8px">1 min 42 sec · 18.2K tokens · $0.21</p>
+<div style="display: flex; align-items: center; gap: 8px; margin-top: 32px"><span class="m" style="font-weight: 600; color: var(--ink)">New</span><span style="flex: 1; height: 1px; background: var(--hair)"></span></div>
+<p class="m" style="margin-top: 24px; margin-bottom: 8px">9:50 PM</p>
+<div class="r f" style="margin-top: -8px"><span class="t">Goal restated</span></div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px; padding-top: 12px"><p class="w">A time: 24 above, 8 below.</p><p class="w">A new day or the unread line: 32 above.</p><p class="w">A turn's numbers: 8 under the turn's last line.</p><p class="w">A bubble's own caption: 4 under the bubble, at the trailing edge.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>Markers are the only 13 pt lines in the list.</b> They sit on the voice edge and separate; they are not rows and take no slot. Why: with notices promoted to rows, 13 pt now means one thing here.</p><p class="w">A turn's numbers (round timings, token counts, cost) were 15 pt in <code>inkSecondary</code>. They are a marker now, shown only when the Diagnostics switches are on.</p></div>
+</div>
+
+<div class="e" style="border-top: 0; padding: 28px 0 8px"><p class="m">Cards</p><p class="m">While it needs the person</p><p class="m">After</p><p class="m">What changed and why</p></div>
+
+<div class="e">
+<div><p class="h">Question</p><p class="m">Card, then a fold row</p></div>
+<div class="ph sp" style="padding-top: 12px; padding-bottom: 12px"><div class="card">
+<p class="st amb"><span class="dot" role="img" aria-label="Needs you"></span>Question</p>
+<p class="m" style="font-weight: 600; color: var(--ink2)">Cache policy</p>
+<p class="p">How should the app keep tide tables for offline use?</p>
+<button class="opt"><i></i>Keep the next 14 days for saved stations</button>
+<button class="opt"><i></i>Least recently used, capped at 50 MB</button>
+<button class="opt"><i></i>Only the station on screen</button>
+<button class="opt">Something else…</button>
+<div style="display: flex; justify-content: flex-end; margin-top: 4px"><button class="btn go" style="opacity: .35">Send answer</button></div>
+</div></div>
+<div class="ph sp"><div class="r o"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z"></path><path d="M6.6 5.6a1.5 1.5 0 1 1 2.2 1.3c-.5.3-.8.6-.8 1.1M8 9.3v.1"></path></svg><span class="t">Asked a question</span></div>
+<p class="a x" style="margin-bottom: 4px">How should the app keep tide tables for offline use?</p>
+<p class="s x" style="margin-top: 0"><span class="m" style="font-weight: 600">You answered</span> <span class="n">Keep the next 14 days for saved stations</span></p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A card exists only while it needs the person.</b> It is the one container in the list, on the voice edge, with a state word and the needs-you dot. Resolved, it leaves a row. Why: the saved copy draws a pending question as a finished step today; one rule covers both.</p><p class="w">The prompt is the agent speaking to the person, so it is prose at 17. Answer options take <code>Radius.block</code> (12, was 14). Little else changes here; the card was already the most consistent thing in the list.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Approval</p><p class="m">Card, then a plain row</p></div>
+<div class="ph sp" style="padding-top: 12px; padding-bottom: 12px"><div class="card">
+<p class="st amb"><span class="dot" role="img" aria-label="Needs you"></span>Approval needed</p>
+<p class="rt">Edit a file outside this project?</p>
+<p class="c" style="color: var(--ink); overflow-wrap: anywhere">../shared-schemas/billing/v2/invoice.proto</p>
+<p class="m">Allows one edit to this file.</p>
+<div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px"><button class="btn">Deny</button><button class="btn go">Allow once</button></div>
+</div></div>
+<div class="ph sp"><div class="r"><span class="k">Allowed once ·</span><span class="t c n">…/billing/v2/invoice.proto</span></div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>The decision stays in the list in every view</b>, as a plain row. Why: the Chat level drops it today, though the README says it stays.</p><p class="w">A path wraps at its slashes and never mid-name. At the largest text sizes the buttons stack full width (see the text-size sheet).</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Failed turn</p><p class="m">Card, then a fold row with a failed mark</p></div>
+<div class="ph sp" style="padding-top: 12px; padding-bottom: 12px"><div class="card">
+<p class="st red"><span class="dia" role="img" aria-label="Failed"></span>Failed</p>
+<p class="rt">The model provider is overloaded</p>
+<p class="s">meridian returned 529 Overloaded after 3 retries.</p>
+<p class="m">Retry in a few minutes.</p>
+<div style="display: flex; justify-content: flex-end; margin-top: 4px"><button class="btn go">Retry</button></div>
+</div></div>
+<div class="ph sp"><div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="k red">Turn failed</span><span class="t">The model provider is overloaded</span></div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A failed turn that can be retried is a card</b>, the same card the Board's deck shows for it. Why: it needs the person exactly as a question does, and the hairline cap was a fourth container style. Older failed turns are a row with the diamond.</p><p class="w">Decided: a card, because retrying is an action. The hairline cap goes.</p></div>
+</div>
+
+<div class="e" style="border-top: 0; padding: 28px 0 8px"><p class="m">Alternative</p><p class="m">Drawn</p><p class="m"><br></p><p class="m">Trade-off</p></div>
+
+<div class="e">
+<div><p class="h">Tool glyphs</p><p class="m">Kept, in the mark column</p></div>
+<div class="ph sp"><div class="r o"><span class="dia" role="img" aria-label="Failed"></span><span class="t">4 actions</span><span class="k red">· 1 failed</span></div><div class="g">
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the hook notes</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for other mentions</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Retitle the notes</span></div>
+<div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t i">Save what I learned</span><span class="k red">· failed</span></div>
+</div></div>
+<div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>The glyph goes in the mark column, and a status mark takes its place.</b> The words keep one edge either way.</p><p class="w">Decided: kept. Every tool call has one, from today's set of nineteen, in <code>inkTertiary</code>. That includes the link rows that are calls: starting an agent, sending a message. Rows that report (a job finished, a watch matched, an agent reported) are not calls and have none. The line that names the tool, one tap deeper, has none either.</p></div>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1480,"height":3016}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

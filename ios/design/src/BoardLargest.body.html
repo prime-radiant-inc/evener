@@ -1,0 +1,127 @@
+<!-- title: The Board at the largest text size | width: 1800 | height: 2840 | dark: yes | dark-title: The Board at the largest text size, dark | dark-width: 1800 | dark-height: 1230 -->
+<div class="sheet L" style="width: {W}px; height: {H}px">
+<h1 class="T" data-light-only>The Board at the largest text size</h1>
+<h1 class="T" data-dark-only>The Board at the largest text size, dark</h1>
+<p class="lede" data-light-only>Build this with board 16. This is the Board at the largest accessibility size, where body text is 53 pt on a 402 pt screen. Nothing new is added for this size. <b>Each row gives its width to its title, and the things that sat beside the title move under it.</b> Sizes are the system's own for this setting: 58, 55, 53, 49 and 44.</p>
+<div class="pans lo">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>A card's state line holds only the mark and the state word.</b> Project and age move to a label line under the reason. Why: today "Failed", the project and the age wrap into three lines above the title.</li>
+<li><b>A row's age leaves the title line</b> and joins the row's last line. The pulse trace does the same. Why: at 53 pt the title needs the full width.</li>
+<li><b>A title stops at three lines on a card and two on a row.</b> Why: today one title runs to five lines and one card fills the screen. Decided; see the right.</li>
+<li><b>The jump menu reads "Sections".</b> Why: "Jump to section" wraps onto two lines at this size; the strip already becomes a menu here.</li>
+<li><b>A button takes the full width and may wrap.</b> Why: "Turn on notifications" does not fit on one line at 53 pt.</li>
+<li><b>The notification offer has no icon beside its sentence.</b> Why: the bell leaves a column so narrow that "notification" is hyphenated today. Board 16 already drops the bell.</li>
+<li><b>An empty state scrolls.</b> Why: today its button is cut off by the bottom of the screen.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">What stays</p>
+<ul class="ul">
+<li>The toolbar's buttons keep their 44 pt size; the system shows them large on a long press.</li>
+<li>The mark column grows with the text up to its cap of 28 pt, and marks up to 20 pt. That is today's <code>MarkColumn</code>.</li>
+<li>The strip turning into one menu at accessibility sizes.</li>
+<li>Row padding stays 12 pt. It is fixed so it takes nothing from the words.</li>
+<li>Everything on board 16 that is not about width: which things are cards, the marks, the order.</li>
+</ul>
+<p class="h" style="padding-top:8px">Data the app may not have</p>
+<ul class="ul">
+<li>None.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">Decided</p>
+<ul class="ul">
+<li><b>How many lines a title gets at this size.</b> <span class="pick">decided</span> Three on a card, two on a row, then it is cut with an ellipsis; the session shows the whole name once opened. Today has no limit, which keeps every word and shows about one session per screen.</li>
+</ul>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Board/</code>, the same owner as board 16.</li>
+<li>Switch on <code>dynamicTypeSize.isAccessibilitySize</code>, as the strip does today. No point sizes in feature code.</li>
+<li>Round one's board 13 covers the transcript at this size.</li>
+</ul>
+<p class="h" style="padding-top:8px">A capture I do not have</p>
+<ul class="ul">
+<li>Board rows at this size. The 2026-12-17 capture ends inside the first card, so the rows scene has no "today".</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc">
+<p class="h">Top of the Board</p>
+@@lb@@
+<div class="pr">
+<div class="cap" data-today><img src="@@u-x01@@" alt="Today at the largest text size: the jump menu wraps and the first card's title runs past the bottom of the screen"></div>
+<div class="ph sp ax">
+@@tb-board@@
+<h2 class="mh dn">Demo</h2>
+<div class="strip" style="gap:14px;align-items:center;color:var(--ink)"><svg class="ic" style="width:34px;height:34px" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg>Sections</div>
+<h2 class="sh">Needs you</h2>
+<div class="card">
+<p class="st"><span class="dia"></span><span class="red">Failed</span></p>
+<p class="rt c3">Move the scheduler onto the new job queue</p>
+<p class="s">The model provider is overloaded</p>
+<p class="m">orchard · 37m</p>
+<button class="btn go">Retry</button>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Today the screen ends in the middle of the title, before the reason or Retry. Proposed, the whole card is about 650 pt, so one scroll shows all of it: state, three lines of title, the reason, where and when, Retry.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Rows</p>
+@@lb@@
+<div class="pr">
+<div class="none" data-today>No capture of Board rows at this size in the 2026-12-17 set.</div>
+<div class="ph sp ax" style="padding-top:8px">
+<div class="lr"><span class="dot"></span><p class="ti hv c2">Add offline support for tide tables</p><p class="l2"><b class="amb">Question</b> · tidewater · 20m</p></div>
+<div class="lr"><span class="ring"></span><p class="ti c2">Stream invoice exports instead of buffering them</p><p class="l2 c1">Read the export handler</p><div class="row"><p class="l3 gap">ledgerline</p>@@pulse-a@@</div></div>
+<div class="lr"><span class="un"></span><p class="ti hv c2">Fix dead-letter replays that drop signatures</p><p class="l2 c2">Committed as 4e1b7c2 on fix/replay-signatures. The budget change for replays is still open.</p><p class="l3">harbor · 52m</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>A needs-you row, a working row and an unread recent row. Each keeps its mark in the mark column and stacks everything else under the title.</li>
+<li>The one-line "what it is doing" stays one line and is cut; the recent preview keeps two.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">The notification offer</p>
+@@lb@@
+<div class="pr">
+<div class="cap" data-today><img src="@@u-x02@@" alt="Today at the largest text size: the notification offer beside its bell icon"></div>
+<div class="ph sp ax">
+@@tb-board@@
+<h2 class="mh dn">Demo</h2>
+<div class="card">
+<p class="s" style="color:var(--ink)">Get a notification when a session needs you or fails.</p>
+<button class="btn">Turn on notifications</button>
+<button class="btn">Not now</button>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>At this size the close control becomes a second quiet button with words. Beside the sentence, a close glyph would take a column from it the way the bell does today.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Empty hub</p>
+@@lb@@
+<div class="pr">
+<div class="cap" data-today><img src="@@u-x03@@" alt="Today at the largest text size: the empty Board with its button near the bottom of the screen"></div>
+<div class="ph sp ax">
+@@tb-board@@
+<h2 class="mh dn">Demo</h2>
+<h2 class="sh" style="padding-top:6px">No sessions yet</h2>
+<p class="s" style="padding:4px 0 16px">Start one, and an agent gets to work on your computer while you do something else.</p>
+<button class="btn go">New session</button>
+</div>
+</div>
+<ul class="ul lo">
+<li>The page scrolls, so the button is always reachable. The toolbar's New session button is on screen the whole time as well.</li>
+</ul>
+</section>
+</div>
+</div>

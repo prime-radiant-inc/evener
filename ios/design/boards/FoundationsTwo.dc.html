@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Foundations addendum</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--sel:#B1C2FF;--desk:#E9ECF1;--glass:rgba(255,255,255,.82)}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--sel:#454C74;--desk:#060607;--glass:rgba(37,41,49,.86)}
+.D [data-today],.D [data-light-only],.D .lo{display:none}
+.sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
+.sheet *{box-sizing:border-box}
+.sheet p,.sheet h1,.sheet h2,.sheet ul{margin:0}
+.sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
+.T{font:700 34px/40px var(--ny)}
+.lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
+.lede b{color:var(--ink);font-weight:600}
+.h{font:600 15px/20px var(--sf);color:var(--ink)}
+.w{font:13px/18px var(--sf);color:var(--ink2)}
+.w b,.ul b{color:var(--ink);font-weight:600}
+.w code,.ul code,.tk code,.lede code{font:12px/18px var(--mono);color:var(--ink)}
+.m{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.pans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;align-items:start}
+.pans.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pan{background:var(--paper);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.ul{padding-left:16px;display:flex;flex-direction:column;gap:6px;font:13px/18px var(--sf);color:var(--ink2)}
+.pick{display:inline-block;padding:0 6px;border-radius:8px;background:var(--accent);color:var(--onaccent);font:600 11px/16px var(--sf);vertical-align:1px}
+.scs{display:flex;flex-wrap:wrap;gap:44px 32px;align-items:flex-start}
+.sc{display:flex;flex-direction:column;gap:10px}
+.lb,.pr{display:flex;gap:24px;align-items:flex-start}
+.lb .m{width:402px}
+.sc>.ul{max-width:828px}
+.cap{width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap img{display:block;width:402px;height:874px}
+.none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
+.tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
+.tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
+.tk thead th{border-top:0;color:var(--ink3);padding-top:0}
+.tk tbody th{color:var(--ink);font-weight:600;white-space:nowrap}
+
+.ph{width:402px;flex:none;position:relative;overflow:hidden;background:var(--paper);color:var(--ink);padding:0 16px 16px;font:15px/20px var(--sf)}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tb{display:flex;align-items:center;gap:8px;height:60px}
+.gap{flex:1}
+.tt{flex:1;min-width:0;text-align:center;font:600 17px/22px var(--sf);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .gb,.gp{height:44px;border-radius:22px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);display:flex;align-items:center;justify-content:center;flex:none;color:var(--ink)}
+.sheet .gb{width:44px}
+.gp{padding:0 4px}
+.sheet .gp button{width:40px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--link)}
+.sheet .gb.new{background:var(--accent);color:var(--onaccent);box-shadow:none}
+.sheet .gb.wd{width:auto;padding:0 16px;gap:8px;font:600 15px/20px var(--sf)}
+.mh{font:700 34px/41px var(--ny);display:flex;align-items:center;gap:10px;padding:2px 0 10px}
+.dn::after{content:"";width:9px;height:9px;border:solid var(--ink2);border-width:0 2.4px 2.4px 0;transform:rotate(45deg);margin-top:-6px}
+.ct{font:700 22px/27px var(--ny)}
+.ct.dn{display:flex;align-items:center;gap:8px}
+.ct.dn::after{width:7px;height:7px;border-width:0 2px 2px 0;margin-top:-4px}
+.sh{font:600 20px/25px var(--ny);padding:24px 0 4px}
+.strip{display:flex;gap:22px;border-block:1px solid var(--hair);padding:8px 0;white-space:nowrap}
+.strip span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}.strip b{display:flex;align-items:center;font:600 17px/22px var(--sf);color:var(--ink)}
+.strip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim);margin-right:6px}
+
+.lr{position:relative;display:flex;flex-direction:column;gap:2px;min-height:44px;padding:12px 0 12px 20px;justify-content:center}
+.lr+.lr::before,.hr::before{content:"";position:absolute;left:20px;right:0;top:0;height:1px;background:var(--hair)}
+.l1{display:flex;align-items:flex-start;gap:10px}
+.ti{flex:1;min-width:0;font:17px/22px var(--sf);color:var(--ink)}
+.hv{font-weight:600}
+.l1 .m{flex:none;padding-top:3px}
+.l2{font:15px/20px var(--sf);color:var(--ink2)}
+.l3{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.nest{margin-left:16px}
+.dim .ti{color:var(--ink3)}
+.lr>.ic,.r>.ic{position:absolute;left:-2px;top:15px;width:16px;height:16px;color:var(--ink3)}
+.dot,.dia,.ring,.un,.half,.open,.done{position:absolute;left:1px;top:18px;width:11px;height:11px;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:19px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.ring{border:1.8px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green);transform:rotate(40deg)}
+.un{left:2.5px;top:19.5px;width:8px;height:8px;background:var(--ink)}
+.open,.half,.done{left:0;top:17px;width:13px;height:13px;border:1.6px solid var(--ink2)}
+.half{background:linear-gradient(90deg,var(--ink2) 50%,transparent 50%)}
+.done{background:var(--ink2)}
+.st .dot,.st .dia,.st .ring,.ll .dot,.ll .dia,.ll .ring{position:static;flex:none}
+.pt{display:flex;align-items:flex-end;gap:3px;height:20px;flex:none;margin-top:1px}
+.pt i{width:3px;height:3px;border-radius:1.5px;background:var(--green)}
+.pt .z{background:var(--ink3);opacity:.6}
+
+.p{font:17px/25.5px var(--ny);color:var(--ink)}
+.a{font:15px/21px var(--ny);color:var(--ink2)}
+.s{font:15px/20px var(--sf);color:var(--ink2)}
+.c{font:13px/19.5px var(--mono);color:var(--ink)}
+.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;font:15px/20px var(--sf);color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.k{flex:none}
+.n{color:var(--ink)}
+.i{font:italic 15px/20px var(--ny)}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}
+.l::after{margin-left:auto;margin-right:3px}
+.out::after{content:"";flex:none;margin-left:auto;margin-right:2px;width:8px;height:8px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;background:linear-gradient(to top right,transparent calc(50% - .8px),var(--ink3) calc(50% - .8px),var(--ink3) calc(50% + .8px),transparent calc(50% + .8px))}
+.ud{width:8px;height:14px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-left:3px}
+.bub{margin-left:auto;width:fit-content;max-width:310px;padding:10px 14px;border-radius:20px;background:#4F5BF5;color:#fff;font:17px/23.5px var(--sf)}
+.red{color:var(--redink)}
+.amb{color:var(--amberink)}
+.hl{background:var(--sel);border-radius:4px;padding:1px 0}
+.hl.cur{background:var(--accent);color:var(--onaccent)}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
+.st .m{margin-left:auto;font-weight:400}
+.rt{font:600 17px/22px var(--sf);color:var(--ink)}
+.row{display:flex;align-items:center;gap:12px}
+.end{justify-content:flex-end}
+.sheet .btn{height:44px;padding:0 20px;border-radius:22px;background:var(--wash);color:var(--ink);font:600 17px/22px var(--sf);flex:none;display:flex;align-items:center;gap:8px}
+.sheet .btn.go{background:var(--accent);color:var(--onaccent)}
+.sheet .btn.sq{width:44px;padding:0;justify-content:center}
+.sheet .opt{display:flex;align-items:center;gap:12px;min-height:44px;padding:11px 12px;border-radius:12px;background:var(--wash);font:500 17px/22px var(--sf);color:var(--ink);width:100%}
+.opt i{flex:none;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.opt i.on{background:var(--accent);box-shadow:inset 0 0 0 5px var(--accent),inset 0 0 0 20px var(--onaccent)}
+.fld{min-height:44px;padding:11px 12px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--edge);font:17px/22px var(--sf);color:var(--ink3)}
+.dock{display:flex;flex-direction:column;gap:8px;padding-top:8px}
+.flo{display:flex;align-items:center;justify-content:flex-end;height:44px;position:relative}
+.flo .mid{position:absolute;left:50%;transform:translateX(-50%)}
+.cmp{display:flex;align-items:center;gap:10px;min-height:44px;border-radius:22px;padding:0 5px 0 12px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);font:17px/22px var(--sf);color:var(--ink3)}
+.cmp.tall{flex-direction:column;align-items:stretch;gap:0;padding:0 5px 5px 12px}
+.cmp .tx{color:var(--ink);padding:11px 4px 6px}
+.cmp .ft{display:flex;align-items:center;gap:8px;min-height:34px;font:15px/20px var(--sf);color:var(--ink2)}
+.cmp .ic{color:var(--ink)}
+.disc{width:34px;height:34px;border-radius:17px;background:var(--accent);color:var(--onaccent);display:flex;align-items:center;justify-content:center;flex:none;margin-left:auto}
+.cmp .disc .ic{color:var(--onaccent);width:18px;height:18px}
+.disc.off{opacity:.35}
+.cx{width:16px;height:16px;border-radius:50%;border:2px solid var(--wash);border-top-color:var(--accent);flex:none}
+.chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px 0 8px;border-radius:8px;background:var(--wash);font:13px/18px var(--mono);color:var(--ink)}
+.chip .ic{width:14px;height:14px;color:var(--ink3)}
+.thumb{width:56px;height:56px;border-radius:8px;background:linear-gradient(135deg,var(--wash),var(--edge));flex:none}
+.lab{font:600 13px/18px var(--sf);color:var(--ink2);padding:16px 0 6px}
+.b{background:var(--inset);border-radius:12px;padding:10px 12px;overflow:hidden}
+.b .c{white-space:pre-wrap;word-break:break-word}
+.bh{display:flex;align-items:center;gap:8px;padding-bottom:8px;color:var(--ink3)}
+.bh .c{color:var(--ink2);flex:1;min-width:0}
+.bh .ic{width:16px;height:16px}
+.dl{margin:0 -12px;padding:0 12px}
+.da{background:var(--add)}
+.dd{background:var(--del)}
+.ll{display:flex;align-items:center;gap:8px;min-height:44px;font:15px/20px var(--sf);color:var(--ink2)}
+.kv{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:11px 0;font:15px/20px var(--sf);color:var(--ink2)}
+.kv .v{color:var(--ink);text-align:right;min-width:0}
+.gauge{height:4px;border-radius:2px;background:var(--wash);overflow:hidden}
+.gauge i{display:block;height:4px;width:8%;background:var(--ink2);border-radius:2px}
+.tog{width:51px;height:31px;border-radius:16px;background:var(--accent);position:relative;flex:none}
+.tog::after{content:"";position:absolute;right:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--edge);margin:6px auto 0}
+.sw{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.sw div{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.sw i{display:block;width:96px;height:60px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)}
+
+.ax .ti{font-size:53px;line-height:62px}
+.ax .l2{font-size:49px;line-height:58px}
+.ax .l3,.ax .m{font-size:44px;line-height:52px}
+.ax .mh{font-size:58px;line-height:66px}
+.ax .sh{font-size:55px;line-height:62px;padding-top:28px}
+.ax .lr{padding-left:28px;gap:4px}
+.ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:33px}
+.ax .dia{width:16px;height:16px;left:2px;top:35px;border-radius:3px}
+.ax .ring{border-width:3px}
+.ax .st{font-size:49px;line-height:58px;gap:14px}
+.ax .rt{font-size:53px;line-height:62px}
+.ax .s{font-size:49px;line-height:58px}
+.sheet .ax .btn{height:auto;min-height:88px;padding:12px 28px;border-radius:44px;font-size:53px;line-height:62px;justify-content:center;width:100%;flex-wrap:wrap}
+.ax .card{padding:20px;gap:12px}
+.ax .strip{font-size:44px;line-height:52px;min-height:76px}
+.l2 b{font-weight:600}
+.c2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cv{display:inline-block;flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin:0 2px 1px 6px}
+.cv.op{transform:rotate(135deg);margin-bottom:3px}
+.big{font:17px/22px var(--sf)}
+.sheet .pl{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--ink2);margin:-12px -10px -12px 0;flex:none}
+.stk{display:flex;gap:26px;border-block:1px solid var(--hair);padding:8px 0;width:370px}
+.stk span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}
+.stk b{font:700 20px/24px var(--ny);color:var(--ink)}
+.fold{position:absolute;left:0;right:0;top:812px;height:0;border-top:1px dashed var(--edge);z-index:2}
+.fold::after{content:"bottom of the screen";position:absolute;right:8px;top:-17px;font:11px/14px var(--sf);color:var(--ink3);background:var(--paper);padding:0 4px;border-radius:4px}
+.sheet .chip button{display:flex;color:var(--ink3)}
+.sheet .pill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:17px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 4px 12px rgba(0,0,0,.06);font:15px/20px var(--sf);color:var(--ink)}
+.pill .ring,.pill .dot,.pill .dia{position:static;flex:none}
+.pill .ic{width:16px;height:16px;color:var(--ink3)}
+.fadetop{-webkit-mask-image:linear-gradient(transparent,#000 30px);mask-image:linear-gradient(transparent,#000 30px)}
+.r>.dot,.r>.ring{top:17px}
+.r>.dia{top:18px}
+.blk{background:var(--wash);border-radius:12px;margin:0 -8px;padding:8px}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ax .ti{flex:none}
+.ax .pt{zoom:1.6}
+.ax .cv{width:14px;height:14px;border-width:3.5px 3.5px 0 0}
+.ax.ph{padding-bottom:24px}
+.tile{display:flex;flex-direction:column;gap:8px}
+.tile>div:first-child{height:96px;display:flex;align-items:center;justify-content:center;padding:12px}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px}
+.rad{display:flex;gap:20px;align-items:flex-end}
+.rad div{display:flex;flex-direction:column;gap:6px}
+.rad i{display:block;width:88px;height:56px;background:var(--raised);box-shadow:0 0 0 1px var(--edge)}
+.sheet .pill{max-width:100%;white-space:nowrap}
+.ou{width:12px;height:12px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin:5px 2px 0 auto}
+.kv.hr::before{left:0}
+.tk.wr tbody th{white-space:normal;width:48%}
+</style>
+</helmet>
+<div class="sheet L" style="width: 1560px; height: 2330px">
+<h1 class="T">Foundations addendum for round two</h1>
+<p class="lede">This adds to board 2 and changes nothing on it. Faces, sizes, the two edges, the mark column, the chevrons and the four colours all stand. Round two's screens need six more things written down: two spacing steps, a radius scale, the surfaces, one list row, three more marks, and the buttons. <b>Each section names a token an engineer can add to <code>EvenerDesign</code>.</b> Token names are proposals; the values and the rules are what the boards depend on.</p>
+<div class="pans">
+<div class="pan">
+<p class="h">1. Spacing: two steps added</p>
+<p class="w"><code>Space</code> on main has five steps. The screens use two more, written as numbers today.</p>
+<table class="tk">
+<thead><tr><th scope="col">Token</th><th scope="col">Points</th><th scope="col">Used for</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>Space.xxs</code> <span class="pick">new</span></th><td>2</td><td>Between the lines of one row</td></tr>
+<tr><th scope="row"><code>Space.xs</code></th><td>4</td><td>Under a section title; between a label and its value</td></tr>
+<tr><th scope="row"><code>Space.s</code></th><td>8</td><td>Between the parts of a card; between cards in the dock; between a mark and words</td></tr>
+<tr><th scope="row"><code>Space.m</code></th><td>12</td><td>Above and below a row's words; between two buttons</td></tr>
+<tr><th scope="row"><code>Space.l</code> <span class="pick">new</span></th><td>16</td><td>The inside of a card, on all four sides</td></tr>
+<tr><th scope="row"><code>Space.xl</code></th><td>24</td><td>Above a section title</td></tr>
+<tr><th scope="row"><code>Space.xxl</code></th><td>32</td><td>Between an empty state and the next group</td></tr>
+</tbody>
+</table>
+<p class="w"><code>Metrics.pageMargin</code> (16) stays the name for the page edge and <code>Metrics.rowTextInset</code> (36) for the text edge. A card's inside is the same number as the page edge and a different thing, so it gets its own name.</p>
+</div>
+<div class="pan">
+<p class="h">2. Radius: one scale</p>
+<p class="w">Main has no radius scale. Radii in use today: 4, 8, 10, 12, 14, 17, 20 and 22. Proposed, four steps and the capsule.</p>
+<div class="rad">
+<div><i style="border-radius:8px"></i><span class="m">chip · 8</span></div>
+<div><i style="border-radius:12px"></i><span class="m">block · 12</span></div>
+<div><i style="border-radius:20px"></i><span class="m">bubble · 20</span></div>
+<div><i style="border-radius:22px"></i><span class="m">surface · 22</span></div>
+</div>
+<table class="tk">
+<thead><tr><th scope="col">Token</th><th scope="col">Used for</th><th scope="col">Replaces</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>Radius.chip</code> 8</th><td>Attachment chips and thumbnails, small tags inside a line</td><td>4, 8 and 10; the chip's 12</td></tr>
+<tr><th scope="row"><code>Radius.block</code> 12</th><td>Code, diff and output blocks, images, option rows, a field, a selected row's wash</td><td><code>BlockSurface.corner</code>, the six literal 12s, the four 14s and <code>OptionButtonStyle</code>'s 14</td></tr>
+<tr><th scope="row"><code>Radius.bubble</code> 20</th><td>Message bubbles</td><td><code>BubbleMetrics.corner</code></td></tr>
+<tr><th scope="row"><code>Radius.surface</code> 22</th><td>Cards, banners, dock cards</td><td><code>Metrics.surfaceCorner</code></td></tr>
+<tr><th scope="row">Capsule</th><td>Every button, the composer, anything that floats</td><td>The 17 on the 34 pt Steer control, which becomes a 44 pt quiet button</td></tr>
+</tbody>
+</table>
+<p class="w">All corners are continuous. A shape inside a card uses block or chip, never the card's own 22.</p>
+</div>
+<div class="pan">
+<p class="h">3. Surfaces: five, each with one job</p>
+<div class="L" style="display:flex;gap:10px;padding:12px;border-radius:12px;background:var(--paper);box-shadow:0 0 0 1px var(--hair)">
+<div style="flex:1"><i style="display:block;height:44px;border-radius:8px;background:var(--paper);box-shadow:0 0 0 1px var(--hair)"></i><span class="m">paper</span></div>
+<div style="flex:1"><i style="display:block;height:44px;border-radius:8px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)"></i><span class="m">raised</span></div>
+<div style="flex:1"><i style="display:block;height:44px;border-radius:8px;background:var(--inset)"></i><span class="m">inset</span></div>
+<div style="flex:1"><i style="display:block;height:44px;border-radius:8px;background:var(--wash)"></i><span class="m">wash</span></div>
+<div style="flex:1"><i style="display:block;height:44px;border-radius:22px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07)"></i><span class="m">glass</span></div>
+</div>
+<div class="D" style="display:flex;gap:10px;padding:12px;border-radius:12px;background:var(--paper)">
+<div style="flex:1"><i style="display:block;height:44px;border-radius:8px;background:var(--paper);box-shadow:0 0 0 1px var(--hair)"></i><span class="m">paper</span></div>
+<div style="flex:1"><i style="display:block;height:44px;border-radius:8px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)"></i><span class="m">raised</span></div>
+<div style="flex:1"><i style="display:block;height:44px;border-radius:8px;background:var(--inset)"></i><span class="m">inset</span></div>
+<div style="flex:1"><i style="display:block;height:44px;border-radius:8px;background:var(--wash)"></i><span class="m">wash</span></div>
+<div style="flex:1"><i style="display:block;height:44px;border-radius:22px;background:var(--glass);box-shadow:0 0 0 1px var(--hair)"></i><span class="m">glass</span></div>
+</div>
+<table class="tk">
+<tbody>
+<tr><th scope="row">Paper</th><td>The page. Rows sit straight on it, split by a hairline that starts at the text edge. Lists get no cards and no grouped ground.</td></tr>
+<tr><th scope="row">Raised</th><td>A card: something you act on (board 4's rule). Hairline edge, <code>Radius.surface</code>, <code>Space.l</code> inside. No card inside a card.</td></tr>
+<tr><th scope="row">Inset</th><td>A block: what a machine wrote. <code>Radius.block</code>. It can sit on paper or in a card.</td></tr>
+<tr><th scope="row">Wash</th><td>The fill of a control you can press: a quiet button, an option row, a chip, a selected row.</td></tr>
+<tr><th scope="row">Glass</th><td>Only what floats over content that scrolls: toolbar buttons, the composer, the liveness capsule, Jump to latest, Needs you, the Find bar. Nothing that scrolls with the page is glass.</td></tr>
+</tbody>
+</table>
+<p class="w">No new colour. All five are tokens today.</p>
+</div>
+<div class="pan">
+<p class="h">4. One list row, outside the transcript</p>
+<p class="w">The Board, search, and every list in Session details use this row. It is board 2's row with a title line added.</p>
+<div class="ph sp" style="padding-top:4px;padding-bottom:4px">
+<div class="lr"><span class="ring"></span><p class="l1"><span class="ti">Stream invoice exports</span><span class="m">4m</span></p><p class="l2">Read the export handler</p><div class="row"><p class="l3 gap">ledgerline</p><span class="pt" aria-hidden="true"><i class="z"></i><i class="z"></i><i style="height:8px;opacity:.5"></i><i class="z"></i><i style="height:12px;opacity:.7"></i><i style="height:6px;opacity:.85"></i><i style="height:18px"></i></span></div></div>
+<div class="lr"><span class="dot"></span><p class="l1"><span class="ti hv">Add offline support for tide tables</span><span class="m">20m</span></p><p class="l2"><b class="amb">Question</b> · tidewater</p></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10l3 2-3 2M12.5 15H16"/></svg><p class="l1 row"><span class="ti">Jobs</span><span class="m">1 of 2 running</span><i class="cv"></i></p></div>
+</div>
+<ul class="ul">
+<li><b>Edges.</b> The mark at 16, the words at 36, the trailing end at 16. Board 2's edges.</li>
+<li><b>Lines.</b> Title: <code>message</code>, or <code>rowTitle</code> when the thing is live, unread or needs you. Then at most one line in <code>supporting</code> and one in <code>caption</code>.</li>
+<li><b>Trailing end of the title line.</b> One short fact in <code>caption</code>: an age, a count, a state.</li>
+<li><b>Height.</b> <code>Space.m</code> above and below the words, <code>Space.xxs</code> between lines, never under 44.</li>
+<li><b>Hairline.</b> Between rows, from the text edge to the trailing edge. None above the first row or under the last.</li>
+<li><b>Chevron.</b> A session row has none: every row on the Board opens its session. Any other row that goes to a page ends in the trailing chevron.</li>
+<li><b>No icon inside the words.</b> A glyph goes in the mark column or nowhere.</li>
+</ul>
+<p class="w"><code>MarkedRow</code> in the design module already places a mark and content this way. The row above is that, with the lines named.</p>
+</div>
+<div class="pan">
+<p class="h">5. Marks: one per row, and what ends a row</p>
+<p class="w"><b>The mark column holds one mark.</b> When a row could carry several, the first that applies wins: failed (red diamond), needs you (amber dot), working (ring), unread (ink dot), then the row's glyph.</p>
+<table class="tk">
+<thead><tr><th scope="col">At the end of a row</th><th scope="col">Means</th></tr></thead>
+<tbody>
+<tr><th scope="row">Chevron after the words <i class="cv"></i></th><td>Opens here. Board 2.</td></tr>
+<tr><th scope="row">Chevron at the trailing edge</th><td>Goes to another page. Board 2.</td></tr>
+<tr><th scope="row">Arrow up and right, trailing <span class="pick">new</span></th><td>Leaves Evener: Safari, another app. <code>arrow.up.right</code></td></tr>
+<tr><th scope="row">Up-down chevron after a value <svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></th><td>Picks a value in place. <code>chevron.up.chevron.down</code>. Session info draws it today; this makes it the rule, and the composer follows.</td></tr>
+<tr><th scope="row">Down chevron after a title</th><td>The title is a menu: the hub&#39;s name, an agent&#39;s name. Both draw it today; the rule is that nothing else does.</td></tr>
+</tbody>
+</table>
+<div class="ph sp" style="padding-top:0;padding-bottom:0">
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1"/><path d="M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1"/></svg><p class="l1"><span class="ti">Retry budget pull request</span><svg class="ou" viewBox="0 0 12 12" role="img" aria-label="Opens outside Evener"><path d="M3 9l6-6M4 3h5v5"/></svg></p></div>
+<div class="kv hr"><span>Reasoning effort</span><span class="v">High<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></span></div>
+</div>
+<p class="w">All of them are in tertiary ink at the size of <code>TextStyle.mark</code>. None is accent blue: a mark says what a tap does, and the row is the control.</p>
+</div>
+<div class="pan">
+<p class="h">6. Titles</p>
+<table class="tk wr">
+<thead><tr><th scope="col">Where</th><th scope="col">Style</th></tr></thead>
+<tbody>
+<tr><th scope="row">The hub's name on the Board</th><td>New York 34 bold. <code>largeTitle</code></td></tr>
+<tr><th scope="row">A session's or agent's name over its conversation, and on Session info</th><td>New York 22 bold. <code>heading1</code></td></tr>
+<tr><th scope="row">A section of the Board; an empty state's title</th><td>New York 20 semibold. <code>sectionTitle</code></td></tr>
+<tr><th scope="row">A page reached by Back; a section of a sheet</th><td>The system's inline title, SF 17 semibold. Never a second line under it.</td></tr>
+<tr><th scope="row">A label over a group inside a page: Output, Activity, Workspace</th><td>SF 13 semibold, secondary ink. Never coloured.</td></tr>
+</tbody>
+</table>
+<p class="w">New York is for a name someone gave something, at the top of the screen that is about it. SF is for the app naming its own pages.</p>
+<p class="w"><b>One style to add.</b> No text style has the group label's role today; <code>mark</code> has its font and names a chevron. Proposed: <code>TextStyle.groupLabel</code>, footnote, semibold.</p>
+<p class="w"><b>Section counts.</b> <code>SectionHeader</code> takes an optional count. The Board passes none (the strip has the counts); search results pass one.</p>
+</div>
+<div class="pan">
+<p class="h">7. Buttons</p>
+<div class="row" style="flex-wrap:wrap"><button class="btn go">Allow once</button><button class="btn">Deny</button><button class="btn">Steer now</button></div>
+<table class="tk">
+<tbody>
+<tr><th scope="row">Primary</th><td>Accent fill. It answers something that is waiting: Allow once, Send answer, Retry on a failure, New session on an empty Board. One per surface. <code>.ink</code></td></tr>
+<tr><th scope="row">Quiet</th><td>Wash fill, ink words. Everything else, offers included: Deny, Steer now, Turn on notifications. <code>.quiet</code></td></tr>
+<tr><th scope="row">Option</th><td>A full-width row on wash at <code>Radius.block</code>, for picking one answer. <code>.option</code></td></tr>
+</tbody>
+</table>
+<ul class="ul">
+<li>All three are 44 pt high. Primary and quiet are capsules that hug their words. At accessibility sizes they take the full width and may wrap.</li>
+<li>Two buttons side by side sit at the trailing end, the primary last.</li>
+<li>There is no red button. Deleting and stopping live in menus, swipe actions and dialogs, which are the system's and already red.</li>
+<li>No button is drawn as accent-blue words on the page. Words alone that go somewhere are a row with its mark.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">8. The bottom of a conversation, in order</p>
+<p class="w">From the bottom edge up. The frame and the composer boards both draw this stack, so its order is fixed here.</p>
+<table class="tk">
+<tbody>
+<tr><th scope="row">1</th><td><b style="color:var(--ink)">The composer, or the question card in its place.</b> Never both. An approval card is the transcript's last item; while it waits there is no composer under it.</td></tr>
+<tr><th scope="row">2</th><td><b style="color:var(--ink)">Queued messages</b>, each a dock card, oldest at the top.</td></tr>
+<tr><th scope="row">3</th><td><b style="color:var(--ink)">What floats</b>: Jump to latest, and Needs you at the trailing edge. On glass, <code>Space.s</code> above whatever is under them.</td></tr>
+</tbody>
+</table>
+<div class="ph sp" style="padding-top:8px">
+<div class="dock" style="padding-top:0">
+<div class="flo"><button class="gb mid" aria-label="Jump to latest"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button><button class="gb" aria-label="Needs you: open the next session that needs you"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
+<div class="card"><p class="big" style="color:var(--ink)">Update the changelog.</p><p class="m">Queued · sends when this turn ends</p><div class="row end"><button class="btn">Steer now</button></div></div>
+<div class="cmp"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Queue a message</span><span class="disc"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5" style="fill:currentColor;stroke:none"/></svg></span></div>
+</div>
+</div>
+<p class="w">Bars are the system's: the top in <code>.toolbar</code> and <code>safeAreaBar</code>, the bottom in the bottom inset. Nothing is placed by hand.</p>
+</div>
+<div class="pan">
+<p class="h">9. Marking a match</p>
+<div class="ph sp" style="padding-top:12px;padding-bottom:12px">
+<p class="p">The replay <span class="hl">budget</span> is checked before each batch.</p>
+<p class="p blk" style="margin-top:8px">The <span class="hl cur">budget</span> change for replays is still open.</p>
+</div>
+<table class="tk">
+<tbody>
+<tr><th scope="row">A match</th><td>The words on <code>Theme.selection</code>, ink unchanged. Find, Find's list of results, and Board search.</td></tr>
+<tr><th scope="row">The current match</th><td>The words on the accent fill, in <code>onAccent</code> ink.</td></tr>
+<tr><th scope="row">Its block</th><td>On wash at <code>Radius.block</code>, so the eye finds the paragraph before the word.</td></tr>
+</tbody>
+</table>
+<p class="w">Today Find grounds the current block in the link colour at 20 percent, a colour outside the tokens. Board search sets the matched word in bold, and bold means unread on that screen.</p>
+<p class="h" style="padding-top:10px">What round two does not add</p>
+<ul class="ul">
+<li>No colour. No face. No size outside 34, 22, 20, 17, 15 and 13.</li>
+<li>Nothing that moves. The three moving things stay the ring, the pulse trace and the caret.</li>
+<li>No control the system does not have: sheets, menus, swipe actions, pickers and search fields stay the system's.</li>
+</ul>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1560,"height":2330}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
