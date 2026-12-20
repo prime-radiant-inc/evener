@@ -151,8 +151,9 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
   changing UI. The boards in `design/boards/` say how the app looks (the
   design spec above says what it does), and the guide maps them to
   `EvenerDesign`.
-- A token a board names lives in `EvenerDesign` from the change that lands
-  the board, ahead of its first caller. This is the one exception to the
+- A token a board names (a colour role, spacing step, radius or text style)
+  lives in `EvenerDesign` from the change that lands the board, ahead of
+  its first caller. This is the one exception to the
   root rule that every production symbol needs a production caller.
 - Colors come from `EvenerDesign`. No color literals in feature code.
 - Match the roles in `appwire-client/typescript/palette.ts`. Use indigo for

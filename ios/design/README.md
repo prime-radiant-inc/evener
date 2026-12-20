@@ -17,12 +17,42 @@ collects the gaps in one place. "Not in code" means no `EvenerDesign`
 symbol carries the value.
 
 Read this before adding or changing UI. The rules in
-[ios/AGENTS.md](../AGENTS.md) ("Look") still apply.
+[ios/AGENTS.md](../AGENTS.md) ("Look") still apply. Where "Look" says red
+marks a destructive action, that red is the system's own, in menus, swipe
+actions and dialogs; the app draws no red button.
 
-Two words need care. **The Board** (capitalised) is the app's home screen:
-the list of a hub's sessions. A **board** is one design file here, such as
-board 16, which draws the Board. The **hub** is the Evener server the app
-pairs with and reads its sessions from.
+## Terms
+
+- **The Board** (capitalised): the app's home screen, the list of a hub's
+  sessions.
+- **Board** (lower case): one design file here, such as board 16, which
+  draws the Board.
+- **Hub:** the Evener server the app pairs with and reads its sessions from.
+- **Needs you:** the Board's first section, the sessions waiting on the
+  person; also the floating button that opens the next of them.
+- **Jump strip:** the row of section counts under the hub's name on the
+  Board; each count jumps to its section.
+- **Turn:** the agent's work in answer to one message or wake, from its
+  start to its end.
+- **Stretch:** the work between two things the agent said, inside one turn.
+- **Count line:** the row that heads a stretch: "3 actions".
+- **Fold row:** a row that opens in place to show more, with a chevron
+  after its words.
+- **Plain row:** a fold row with nothing behind it; not a button.
+- **Link row:** a row that goes to another page (a job, a watch, an agent),
+  with a chevron at the trailing edge.
+- **Marker:** a 13 pt line that separates: a time, a change of day, unread.
+- **Card:** a raised container for something the person acts on.
+- **Voice edge, work edge:** the two left edges, 16 and 36 pt in.
+- **Mark column:** the 20 pt between the two edges, which holds one mark.
+- **Levels:** the Transcript verbosity setting in Settings: Chat, Intent,
+  Tools, Activity, Full and Custom. See [How the levels
+  work](#how-the-levels-work).
+- **`Signal`:** the code's three state colours: needs you, working, failed.
+- **Token:** a named constant in `EvenerDesign`: a colour role, a spacing
+  step, a radius or a text style.
+- **Design canvas:** the design tool the boards were drawn in.
+- **Today:** on a board, the app as it was when the board was drawn.
 
 ## Looking at a board
 
@@ -31,17 +61,15 @@ straight from disk. Boards are drawn at a fixed width (1320 to 2684 px), so
 scroll sideways on a narrow window. A phone on a board is 402 px wide, and
 one CSS pixel is one point.
 
-The boards were drawn in a design canvas: the design tool that lays them
-out side by side. The files in this repository are the source of truth; the
-canvas is not needed to read or change them.
+The files in this repository are the source of truth; the design canvas is
+not needed to read or change them.
 [boards/canvas.json](boards/canvas.json) is the canvas's index: each
 board's number, title, size and place. Boards 3 and 4 have dark copies (5
 and 6), which sit to their right in the same row. Boards 16 to 21 have dark
 copies (22 to 27), which sit under them.
 
-A panel or phone marked **Today** or **Current build** shows the app as it
-was when the board was drawn. It is the before picture and does not follow
-the app.
+A panel or phone marked "Today" or "Current build" is the before picture.
+It does not follow the app.
 
 Two things do not load from disk:
 
@@ -117,9 +145,8 @@ and links. The one other place indigo appears is Find's current match,
 which sits on the accent fill (board 15). There are no tinted row titles
 and no coloured glyphs.
 
-In code, `Theme` holds the page and ink colours, and `Signal` holds the
-three state colours (needs you, working, failed), each with a `mark` colour
-for its shape and an `ink` colour for its words.
+In code, `Theme` holds the page and ink colours, and each `Signal` has a
+`mark` colour for its shape and an `ink` colour for its words.
 
 | Board property | Light | Dark | Role on the boards | `EvenerDesign` |
 |---|---|---|---|---|
@@ -187,9 +214,9 @@ New York is for a name someone gave something, at the top of the screen
 that is about it. SF is for the app naming its own pages. Headings inside a
 reply keep `heading1` to `heading4`.
 
-A section header on the Board (`SectionHeader`) takes an optional count. The
-Board passes none, because the jump strip carries the counts; search
-results pass one.
+`SectionHeader` takes an optional count. Board 16 shows no count on the
+Board's section headers, because the jump strip carries the counts; search
+results keep theirs.
 
 At the default text size the boards use only six sizes: 34, 22, 20, 17, 15
 and 13. Board 2 removes five older settings from the transcript: SF at 12
@@ -201,15 +228,15 @@ wrote.
 Space comes in seven steps. From 4 up they follow a 4 pt grid; the
 smallest step is 2.
 
-| Step | Points | Used for (board 15) | `EvenerDesign` |
+| Step | Points | Used for | `EvenerDesign` |
 |---|---|---|---|
-| xxs | 2 | Between the lines of one row | `Space.xxs` |
-| xs | 4 | Under a section title; between a label and its value; prose to a row | `Space.xs` |
-| s | 8 | Between the parts of a card; between cards in the dock; between a mark and words | `Space.s` |
-| m | 12 | Above and below a row's words; between two buttons | `Space.m` |
-| l | 16 | The inside of a card, on all four sides | `Space.l` |
-| xl | 24 | Above a section title; turn to turn | `Space.xl` |
-| xxl | 32 | Between an empty state and the next group; a change of day; the unread divider | `Space.xxl` |
+| xxs | 2 | Between the lines of one row (board 15) | `Space.xxs` |
+| xs | 4 | Under a section title; between a label and its value (board 15); prose to a row (board 2) | `Space.xs` |
+| s | 8 | Between the parts of a card; between cards in the dock; between a mark and words (board 15) | `Space.s` |
+| m | 12 | Above and below a row's words; between two buttons (board 15) | `Space.m` |
+| l | 16 | The inside of a card, on all four sides (board 15) | `Space.l` |
+| xl | 24 | Above a section title (board 15); turn to turn (board 2) | `Space.xl` |
+| xxl | 32 | Between an empty state and the next group (board 15); a change of day, the unread divider (board 2) | `Space.xxl` |
 
 Board 2 says every step scales with body text and takes the Compact spacing
 multiplier. In code `Space` holds fixed numbers.
@@ -220,12 +247,10 @@ separate measures that may change apart, so each has its own name:
 
 ### Fixed measures
 
-The **voice edge** is 16 pt from the screen's edge. What is said starts
-there: prose, headings, markers, cards. The **work edge** (also called the
-text edge) is 36 pt in. Every row's words, and everything a row opens,
-start there. The 20 pt between them is the **mark column**: it holds at
-most one mark, a tool glyph or a status mark, and a mark never pushes words
-sideways.
+What is said starts at the voice edge: prose, headings, markers, cards.
+Every row's words, and everything a row opens, start at the work edge (also
+called the text edge). The mark column holds at most one mark, a tool glyph
+or a status mark, and a mark never pushes words sideways.
 
 | Measure | Board | `EvenerDesign` |
 |---|---|---|
@@ -252,8 +277,7 @@ Vertical rhythm in the transcript (board 2):
 | Turn and turn | 24 (`xl`) | Above a person's message, above a time marker. |
 | A change of day, the unread divider | 32 (`xxl`) | The only larger break. |
 
-A **turn** is the agent's work in answer to one message or wake, from its
-start to its end. Markers (board 4): a time has 24 above and 8 below; a
+Markers (board 4): a time has 24 above and 8 below; a
 change of day or the unread line has 32 above; a turn's numbers sit 8 under
 the turn's last line; a bubble's own caption sits 4 under the bubble at the
 trailing edge. Markdown spacing inside a reply is not set by the boards.
@@ -328,32 +352,26 @@ the end of a working row's title line on the Board) and the streaming caret
 Everything in a conversation that is not a chat message is one of five row
 types (board 3):
 
-- A **fold row** is a row that opens in place to show more: what the agent
-  thought or did, or a notice with more to say. One line, with a chevron
-  after the words.
-- A **plain row** is a fold row with nothing behind it: same slot, same
-  type, no chevron, not a button.
-- A **link row** is something that lives elsewhere: a job, a watch, an
-  agent. What happened, then the name, with a chevron at the trailing edge.
-  One tap, one destination.
-- A **marker** is a 13 pt line on the voice edge that separates: a time, a
-  change of day, unread, a turn's numbers. It is not a row and takes no
-  slot. Markers are the only lines in the list that stand on their own at
-  13 pt; other 13 pt text (`caption`, `code`) sits inside an opened row or
-  a card.
-- A **card** is the only container. It exists while something needs the
+- **Fold row:** what the agent thought or did, or a notice with more to
+  say. One line.
+- **Plain row:** same slot and type as a fold row, no chevron.
+- **Link row:** what happened, then the name. One tap, one destination.
+- **Marker:** on the voice edge. It is not a row and takes no slot. Markers
+  are the only lines in the list that stand on their own at 13 pt; other
+  13 pt text (`caption`, `code`) sits inside an opened row or a card. A
+  turn's numbers are a marker too.
+- **Card:** the only container. It exists while something needs the
   person, then leaves a row behind.
 
-A **stretch** is the work between two things the agent said, inside one
-turn: its tool calls, its thoughts, and the notices that arrive in the
-middle of it. Its **count line** heads it ("3 actions", with "· 1 failed"
-when something failed). The count is of the rows the stretch opens to at
-the current level, among tool calls, hook results and notes handed over, so
-at Chat, which hides hook context and handed-over notes, they are not
-counted. A failed hook is shown and counted at every level. Thoughts,
-nudges and reminders sit inside uncounted. Members stay on the work edge,
-joined by a one-hairline **rail** in the mark column. A fold never hides a
-failure: the diamond and the failure count come up to the count line. A
+A stretch holds its tool calls, its thoughts, and the notices that arrive
+in the middle of it. Its count line reads "3 actions", with "· 1 failed"
+when something failed. Tool calls, hook results and notes handed over are
+counted; thoughts, nudges and reminders sit inside uncounted. The count
+covers only the rows the stretch opens to at the current level. Chat hides
+hook context and handed-over notes, so at Chat they are not counted. A
+failed hook is shown and counted at every level. Members stay on the work
+edge, joined by a one-hairline **rail** in the mark column. A fold never
+hides a failure: the diamond and the failure count come up to the count line. A
 running call is in the list from its start, with the working ring, in start
 order.
 
@@ -402,11 +420,13 @@ sets every mark in tertiary ink.
 
 A session row on the Board has no chevron: every row there opens its
 session. A fold row's words are in secondary ink and its chevron in
-tertiary ink. Boards 16, 19 and 20 say the fold rows they add ("Archived
-sessions", project rows, "1 finished agent", "Arguments") carry the
-chevron after the words "in secondary ink"; their own drawings set those
-rows' words in secondary ink and the chevron in tertiary, as boards 2 and
-15 do. Read the phrase as describing the words.
+tertiary ink.
+
+The boards disagree on the chevron after the words. Boards 16, 19 and 20
+write that the fold rows they add ("Archived sessions", project rows, "1
+finished agent", "Arguments") carry it "in secondary ink". Their own
+markup draws it in tertiary ink, as boards 2 and 15 do. The drawing wins:
+the chevron is tertiary.
 
 ### Hairlines
 
@@ -414,17 +434,15 @@ A hairline is one pixel in `Theme.hairline` (`Hairline`). Between list rows
 it runs from the text edge to the trailing edge, with none above the first
 row or under the last (`RowSeparator` starts at `Metrics.rowTextInset`, so
 a mark is never underlined). A card has a hairline edge. A stretch's rail is
-one hairline in the mark column. The Board's **jump strip** (the row of
-section counts under the hub's name, each a tap to its section) sits
-between two hairlines.
+one hairline in the mark column. The Board's jump strip sits between two
+hairlines.
 
 ### Cards and rows
 
 A card is for something you act on. In a conversation there are three: a
 question, an approval, and a failed turn that can be retried. On the Board,
 a failure with Retry and the notification offer are cards. Questions and
-approvals in the Board's **Needs you** section (its first section: the
-sessions waiting on the person) are rows. Everything else is a row.
+approvals in Needs you are rows. Everything else is a row.
 
 A card is raised, with a hairline edge, `surface` radius, 16 inside and 8
 between its parts. It sits on the voice edge and opens with a state word in
@@ -484,6 +502,24 @@ opening words are not shown twice.
 A fold on another page ("Arguments", "Result details", "1 finished agent")
 takes the same chevron after the words, at the text edge.
 
+### How the levels work
+
+The level sets how a stretch arrives (board 8):
+
+| Level | A stretch arrives as |
+|---|---|
+| Chat | Its count line, closed |
+| Intent | Its intents |
+| Tools | Each intent with its tool call |
+| Activity | Each step opened: its call and preview |
+| Full | The same, with thoughts opened |
+| Custom | What its five switches say |
+
+Custom's switches are rungs of the same ladder: Tool calls is on at Tools,
+Activity and Full; Expand tool details at Activity and Full; Reasoning and
+Open thinking at Full (board 12). From where a stretch arrives, a tap takes
+one row one step deeper.
+
 ### Buttons
 
 | Button | Look | When | `EvenerDesign` |
@@ -538,11 +574,12 @@ change.
 | Board | Code |
 |---|---|
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
-| Corners come from the radius scale | Literal corners remain: `OptionButtonStyle` 14, attachment chips 12 (board: 8), `BlockSurface.corner` 12, `BubbleMetrics.corner` 20, `BlockUnderRow` 12, and `Metrics.surfaceCorner` 22, which board 15 replaces with `Radius.surface` |
+| Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
 | The current match's block at `block` radius, 12 | `TranscriptBlockView` draws it at corner 10 |
+| The Board's section headers show no count; the jump strip carries them (board 16) | `BoardDeck.swift` and `BoardSections.swift` pass a count to `SectionHeader` |
 | A block is 12 inside at the sides | `BlockSurface` is 14 (`BlockMetrics.inset`) |
 | `aside` is italic on a one-line label | `aside` and `rowAside` are regular |
-| `state` on a 20 pt line, `caption` on 18; the list row's title on 22 and supporting line on 20 | `state`, `caption`, `rowTitle` and `supporting` set no leading |
+| `state` on a 20 pt line, `caption` on 18; the list row's title on 22 and supporting line on 20; a group label on 18 (`.lab` in `shared.css`) | `state`, `caption`, `rowTitle`, `supporting` and `groupLabel` set no leading |
 | A selected row is wash | `Theme.selectedRow` (`#E1E8FF` light, `#2B3041` dark, mixed 20% with paper). [ios/AGENTS.md](../AGENTS.md) "Look" also gives indigo to selection. |
 | No warning chip and no tint grounds (board 2) | `SignalChip` and `Signal.tint` |
 | Status marks: dot 11, diamond 9 square, ring 11 with 1.8 stroke | `StatusMark` side 13 with proportional shapes (see the marks table) |
@@ -555,6 +592,38 @@ change.
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks | Not in `EvenerDesign` |
+
+Corners set outside the `Radius` scale (every file under
+`ios/Packages/EvenerUI/Sources` that sets one by a number, or by a
+constant that is not a `Radius` step):
+
+| File | Corner | Board step |
+|---|---|---|
+| `EvenerDesign/Buttons.swift` (`OptionButtonStyle`) | 14 | block, 12 |
+| `EvenerDesign/Markdown/BlockSurface.swift` (`BlockSurface.corner`, also used by `MermaidBlockView`) | 12 | block |
+| `EvenerDesign/Layout.swift` (`Metrics.surfaceCorner`, used by `Surfaces.swift`, `DockLayout.swift`, `ConnectionState.swift`, `ComparisonCodeView.swift`, `CodeScanner.swift`, `SessionInfoFields.swift`) | 22 | surface; board 15 replaces it with `Radius.surface` |
+| `EvenerDesign/Gallery/GalleryConversation.swift` | 17 | |
+| `EvenerDesign/Gallery/GalleryFrameRecorder.swift` | 14 | block, 12 |
+| `EvenerDesign/Gallery/GalleryParts.swift` | 12 and 8 | block for the 12 |
+| `EvenerDesign/Gallery/GallerySamples.swift` | 21 | |
+| `EvenerUI/Board/BoardSessionRow.swift` | 14 | block, 12 |
+| `EvenerUI/Composer/AttachmentChips.swift` | 12 | chip, 8 |
+| `EvenerUI/Composer/ComposerBar.swift` (the Steer control) | 17 | capsule: board 15 makes Steer a 44 pt quiet button |
+| `EvenerUI/Composer/QuestionDock.swift` | 14 | block, 12 |
+| `EvenerUI/Evidence/EvidenceImages.swift` | 12 | block |
+| `EvenerUI/Evidence/JobLogView.swift` | 12 | block |
+| `EvenerUI/Shell/CommandPalette.swift` | 12 | block |
+| `EvenerUI/Transcript/MessageBubbles.swift` (`BubbleMetrics.corner`) | 20 | bubble |
+| `EvenerUI/Transcript/RowSlot.swift` (`BlockUnderRow`) | 12 | block |
+| `EvenerUI/Transcript/TranscriptBlockView.swift` (the current match) | 10 | block, 12 |
+| `EvenerUI/Transcript/TranscriptImages.swift` | 12 | block |
+| `EvenerUI/Transcript/TranscriptMeasure.swift` | 14 | block, 12 |
+
+Board 15 moves every literal 14 and 12 to `block` (except the attachment
+chip's 12, which becomes `chip`) and the Steer control's 17 to a capsule.
+An empty "Board step" means the boards do not name a step for that value.
+Corners computed from a size (a capsule from half the height, the status
+mark's diamond, the pulse trace's ticks) are left out.
 
 ## Largest text sizes
 
@@ -629,10 +698,6 @@ case in the type. What changes is layout.
   Transcript verbosity: Chat, Intent, Tools, Activity, Full, Custom and its
   five switches, the three scopes, "Use mobile default", editing the hub's
   defaults, and Diagnostics.
-- The level sets how a stretch arrives. Chat: its count line. Intent: its
-  intents. Tools: each intent with its tool call. Activity: each step opened
-  to its call and preview. Full: the same, with thoughts opened. Custom:
-  what its switches say.
 - The taps are unchanged: actions open to their intents, an intent opens
   its tool call and body together, and the call opens its full details.
 - A tap opens the one row tapped.
@@ -654,12 +719,16 @@ case in the type. What changes is layout.
 - "Started agent" keeps its own row: it ends the stretch before it, is not
   counted, and is hidden at Chat. "Message to" is a counted member of its
   stretch.
-- Going to a job, a watch or an agent is one standard quiet row, one tap.
+- There is one standard way to go to a job, a watch or an agent, and it is
+  one tap.
 - An opened call with no file or command to name (an MCP tool, a job call,
   an unknown tool) shows its arguments, capped at a few lines.
 
-Boards 4 and 14 apply the quiet-row rule to "Started agent" and "Message
-to": each is one link row with a glyph, one tap to the agent.
+The boards give that standard way its form, following Jesse's suggestion
+of "a quietish inline row": the link row. Boards 4 and 14 apply it to
+"Started agent" and "Message to": each is one link row with a glyph, one
+tap to the agent. How the levels behave is in [How the levels
+work](#how-the-levels-work).
 
 ### Recommended for boards 16 to 21, accepted as a set
 
@@ -679,8 +748,7 @@ Jesse accepted them together:
 
 ### Ruled while building
 
-The people building the transcript, and the designer, made these calls
-while building it and told Jesse; most are on no board.
+The builders and the designer made these calls; most are on no board.
 
 - A stretch counts the rows it opens to under the current level and
   settings. A failure is never hidden by a level or setting: "A hook
@@ -704,11 +772,13 @@ while building it and told Jesse; most are on no board.
 A change to the look starts on a board. The checked-in boards and sources
 change in the same pull request as the code that builds them.
 
-Every token a board names lives in `EvenerDesign` from the change that
-lands the board, under the board's name, ahead of its first caller. This
-is the one exception to the repository's rule that every production symbol
-needs a production caller. The tables in this guide are updated in the
-same change.
+A token is a colour role, a spacing step, a radius or a text style. Every
+token a board names lives in `EvenerDesign` from the change that lands the
+board, under the board's name, ahead of its first caller. This is the one
+exception to the repository's rule that every production symbol needs a
+production caller. Marks, glyphs and line metrics that this guide lists as
+not in `EvenerDesign` are not tokens under that rule. The tables in this
+guide are updated in the same change.
 
 Boards come two ways:
 
@@ -723,7 +793,9 @@ Boards come two ways:
   CI runs the check. `ios/scripts/build-design-boards.py --help` describes
   the source format: the metadata line at the top of each body, the
   fragments a body pulls in as `@@NAME@@`, and the attributes that keep a
-  line out of the light or dark copy.
+  line out of the light or dark copy. The check cannot see a board whose
+  source is gone: removing a `*.body.html`, or setting `dark: no`, means
+  deleting the built board, or its dark copy, by hand in the same change.
 - **Hand-written:** boards 1 to 14 have no sources. Edit the `.dc.html`
   file itself. Boards 5 and 6 are copies of 3 and 4 with the root class
   `sheet L` changed to `sheet D` and the title and heading marked dark;
@@ -732,5 +804,5 @@ Boards come two ways:
 Every board has an entry in [boards/canvas.json](boards/canvas.json): its
 file name, a title that starts with the board's number, its place (`x`,
 `y`) and size (`w`, `h`) on the canvas, and its place in `order`.
-`ios/scripts/build-design-boards.py --check-canvas ios/design/boards/canvas.json`
-compares the built boards' sizes with it.
+`ios/scripts/build-design-boards.py --check --check-canvas ios/design/boards/canvas.json`
+compares the built boards' sizes with it and writes nothing.
