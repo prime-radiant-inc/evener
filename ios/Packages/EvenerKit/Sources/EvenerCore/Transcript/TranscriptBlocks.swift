@@ -732,7 +732,14 @@ extension TranscriptBlock {
 
 extension UnplacedWarning {
     /// The id of the warning's block.
-    var blockID: String { "warning:\(id)" }
+    var blockID: String { Self.blockIDPrefix + String(id) }
+
+    /// Whether `blockID` names an unplaced warning's block. Its id counts
+    /// up from zero in each thread store, so it names nothing past that
+    /// store's life.
+    static func isBlockID(_ blockID: String) -> Bool { blockID.hasPrefix(blockIDPrefix) }
+
+    private static let blockIDPrefix = "warning:"
 
     /// What the warning says, folded or open; Find opens it to what it
     /// hides (`TranscriptPresentation`).

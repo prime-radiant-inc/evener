@@ -471,6 +471,39 @@ struct FoldStateTests {
         await wire.close()
     }
 
+    /// A warning the thread could not place in a turn is known only to the
+    /// thread store it reached, which numbers them from zero, so what the
+    /// person opened of one goes with that store.
+    @Test func aWarningOpenedWithNoPlaceInATurnOpensNoLaterOne() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(on: storage)
+        func warn(_ wire: BoardHarness) {
+            wire.notify(.warning, WarningParams(threadId: Kit.threadId, ref: Kit.ref, message: "The disk is nearly full",
+                                                title: "Low disk space", hint: "Free space on the host"))
+        }
+        func warning(in presentation: TranscriptPresentation) -> (id: String, isOpen: Bool)? {
+            for block in presentation.blocks {
+                if case .warning(_, let isOpen) = block.content { return (block.id, isOpen) }
+            }
+            return nil
+        }
+        warn(wire)
+        try await settled("the warning is arranged") { warning(in: scope.presentation) != nil }
+        let opened = try #require(warning(in: scope.presentation))
+        try #require(!opened.isOpen)
+        scope.presentation.toggle(opened.id)
+        try #require(warning(in: scope.presentation)?.isOpen == true)
+        hub.shutDown()
+        await wire.close()
+
+        let (again, relaunched, reopened) = try await readConversation(on: storage, hub: wire.session.hub)
+        defer { relaunched.shutDown() }
+        warn(again)
+        try await settled("a new warning is arranged") { warning(in: reopened.presentation) != nil }
+        #expect(warning(in: reopened.presentation)?.isOpen == false)
+        await again.close()
+    }
+
     @Test func aGrownPreviewIsKeptAndResetAsFoldsAre() async throws {
         let storage = InMemoryPersistence()
         let (wire, hub, scope) = try await readConversation(on: storage)

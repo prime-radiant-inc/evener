@@ -986,10 +986,14 @@ public final class TranscriptPresentation {
         continueBoardHit()
     }
 
+    /// Saves what the person opened, except the warnings the thread could
+    /// not place in a turn: those stay in `opened` while this thread store
+    /// lives, and a later store's warnings reuse their ids.
     private func saveFolds() {
         guard let foldsChecked else { return }
-        transcript.folds = opened.isEmpty && previewGrowth.isEmpty
-            ? nil : SessionTranscript.Folds(phoneLevelChanges: foldsChecked, opened: opened, grown: previewGrowth)
+        let kept = opened.filter { !UnplacedWarning.isBlockID($0.key) }
+        transcript.folds = kept.isEmpty && previewGrowth.isEmpty
+            ? nil : SessionTranscript.Folds(phoneLevelChanges: foldsChecked, opened: kept, grown: previewGrowth)
     }
 
     /// The turn whose failure Retry can act on: the latest turn, while it is
