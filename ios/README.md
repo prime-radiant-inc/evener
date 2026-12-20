@@ -691,6 +691,15 @@ ios/scripts/capture-screen.sh --appearance dark --out ios/build/screenshots/boar
 Run `ios/scripts/capture-screen.sh --help` for text sizes, the Duo's two
 displays, and capturing without relaunching.
 
+The design boards in `ios/design/boards/` that have sources in
+`ios/design/src/` are built from them. After editing a source, rebuild the
+boards and commit both; CI runs the check:
+
+```sh
+ios/scripts/build-design-boards.py           # rebuild the boards from their sources
+ios/scripts/build-design-boards.py --check   # write nothing; name each board that differs
+```
+
 ## Look at pairing
 
 A debug build opens each pairing screen directly in a scripted state:
