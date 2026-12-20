@@ -49,9 +49,8 @@ struct StepLine: View, Equatable {
                         // its errands read quieter than its replies.
                         FoldLine(
                             words: Text(verbatim: words.intent).italic(),
-                            kept: failed
-                                ? Text("· failed", comment: "After a tool call's words in the transcript, when the call failed.")
-                                    .foregroundStyle(Signal.failed.ink)
+                            failure: failed
+                                ? Text("failed", comment: "After a tool call's words in the transcript and a dot, when the call failed.")
                                 : nil,
                             style: .rowAside, isOpen: isOpen)
                     }
@@ -447,7 +446,7 @@ struct CountLineWords: View {
                 }
             }
         } else {
-            FoldLine(words: Self.count(tally), kept: dotted, isOpen: isOpen)
+            FoldLine(words: Self.count(tally), failure: Self.failed(tally), isOpen: isOpen)
         }
     }
 
@@ -481,16 +480,17 @@ struct CountLineWords: View {
 /// secondary ink; `style` says whose words they are.
 ///
 /// At ordinary text sizes a folded row is one line. Words too long for it
-/// are cut at their end, and what follows them stays: `kept`, then the
-/// chevron. An open row shows all of its words. At accessibility sizes,
-/// where a line holds only a few, a folded row's words wrap to
-/// `foldedLines` before they are cut. Words that wrap and are not cut carry
-/// the chevron after the last of them.
+/// are cut at their end, and what follows them stays: the failure after
+/// its dot, then the chevron. An open row shows all of its words. At
+/// accessibility sizes, where a line holds only a few, a folded row's words
+/// wrap to `foldedLines` before they are cut. Words that wrap and are not
+/// cut carry the chevron after the last of them.
 struct FoldLine: View {
     let words: Text
-    /// Words after `words` that are never cut, in the app's own voice: that
-    /// a call failed.
-    var kept: Text?
+    /// How the row failed, in the app's own voice: "failed", "2 failed".
+    /// It is never cut, and follows the words after a dot, in the failed
+    /// ink.
+    var failure: Text?
     var style = TextStyle.row
     let isOpen: Bool
     /// At accessibility sizes, the most lines the words keep while folded.
@@ -507,7 +507,7 @@ struct FoldLine: View {
         } else if textSize.isAccessibilitySize {
             // Unseen, the whole run held to its lines sets the room the row
             // takes. The run shows whole when it fits that room, and cut,
-            // with what is kept and the chevron after the cut, when not.
+            // with the failure and the chevron after the cut, when not.
             whole.lineLimit(foldedLines).hidden().accessibilityHidden(true)
                 .overlay(alignment: .topLeading) {
                     ViewThatFits(in: .vertical) {
@@ -520,18 +520,18 @@ struct FoldLine: View {
         }
     }
 
-    /// The words, what is kept and the chevron as one run, every word shown.
+    /// The words, the failure and the chevron as one run, every word shown.
     private var whole: some View {
         Self.text(run, style: style, isOpen: isOpen)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// The words held to `lines`, cut at their end, then what is kept and
+    /// The words held to `lines`, cut at their end, then the failure and
     /// the chevron.
     private func cut(lines: Int) -> some View {
         HStack(alignment: .lastTextBaseline, spacing: Self.spacing) {
             words.textStyle(style).lineLimit(lines)
-            kept?.textStyle(.row).fixedSize()
+            dottedFailure?.textStyle(.row).fixedSize()
             FoldMark(isOpen: isOpen).image
                 .textStyle(.mark)
                 .foregroundStyle(FoldMark.ink)
@@ -540,10 +540,18 @@ struct FoldLine: View {
         .foregroundStyle(Theme.inkSecondary)
     }
 
-    /// The words and what is kept after them as one run of text.
+    /// The words and the failure after them as one run of text.
     private var run: Text {
-        guard let kept else { return words }
-        return Text("\(words) \(kept.font(TextStyle.row.font.scaled(by: readingScale)))")
+        guard let dottedFailure else { return words }
+        return Text("\(words) \(dottedFailure.font(TextStyle.row.font.scaled(by: readingScale)))")
+    }
+
+    /// The failure after its dot, as it follows the words on their line.
+    private var dottedFailure: Text? {
+        failure.map {
+            Text("· \($0)", comment: "After a row's words in the transcript, before how the row failed.")
+                .foregroundStyle(Signal.failed.ink)
+        }
     }
 
     /// The row's words and its chevron as one text, so the chevron follows
