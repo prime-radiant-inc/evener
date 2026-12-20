@@ -1100,17 +1100,23 @@ final class TranscriptTests: EvenerUITestCase {
         let opened = steer.descendants(matching: .any)["transcript.opened"].firstMatch
         XCTAssertFalse(opened.exists)
 
+        // The job's ending still goes to its job's log. It is checked first:
+        // at the live end the opened reminder pushes the ending up, under
+        // the conversation's heading.
+        first("transcript.go.job", in: steer).tap()
+        waitFor("jobLog.command")
+        tap("BackButton")
+        waitFor(fold)
+        XCTAssertFalse(opened.exists)
+
         fold.tap()
         waitFor(opened)
         XCTAssertEqual(steer.descendants(matching: .any).matching(identifier: "transcript.opened").count, 1,
                        "opening the reminder opened another row")
         shot("reminder-open-beside-a-jobs-ending")
-        // The job's ending still goes to its job's log.
-        let ending = first("transcript.go.job", in: steer)
-        ending.tap()
-        waitFor("jobLog.command")
-        tap("BackButton")
-        waitFor(opened)
+        // At the live end the opened words push the reminder's line up,
+        // under the conversation's heading; reading back brings it into view.
+        drag(waitFor("transcript"), by: 160)
         fold.tap()
         waitUntilGone(opened)
         shot("reminder-folded-beside-a-jobs-ending")
