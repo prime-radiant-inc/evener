@@ -184,23 +184,14 @@ private struct AgentRow: View {
             MarkedRow {
                 mark
             } content: {
-                OverviewRowLines(end: target != nil ? .push : .none) {
-                    // Semibold only while it runs.
-                    Text(verbatim: row.title)
-                        .textStyle(.rowTitle)
-                        .fontWeight(row.state == .running ? .semibold : .regular)
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(3)
-                } fact: {
-                    if row.state == .running { RunningAge(row: row) }
-                } lines: {
-                    if let doing {
-                        doing
-                            .textStyle(.supporting)
-                            .foregroundStyle(row.state == .failed ? Signal.failed.ink : Theme.inkSecondary)
-                            .lineLimit(4)
+                // A running row's age and quiet time come from one timing,
+                // measured again every second; a finished row has no clock.
+                if row.state == .running {
+                    TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
+                        lines(timing: row.timing(now: context.date))
                     }
-                    AgentCaption(row: row, nesting: nesting)
+                } else {
+                    lines(timing: nil)
                 }
             }
             .padding(.leading, indent)
@@ -212,6 +203,44 @@ private struct AgentRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityHint(target == nil ? Text("Transcript unavailable") : Text("Opens its transcript."))
         .accessibilityIdentifier("overview.agent")
+    }
+
+    /// The row's words. `timing` is a running row's, else nil.
+    private func lines(timing: DelegateTiming?) -> some View {
+        OverviewRowLines(end: target != nil ? .push : .none) {
+            // Semibold only while it runs.
+            Text(verbatim: row.title)
+                .textStyle(.rowTitle)
+                .fontWeight(row.state == .running ? .semibold : .regular)
+                .foregroundStyle(Theme.ink)
+                .lineLimit(3)
+        } fact: {
+            timing?.duration?.shortly
+        } lines: {
+            if let doing {
+                doing
+                    .textStyle(.supporting)
+                    .foregroundStyle(row.state == .failed ? Signal.failed.ink : Theme.inkSecondary)
+                    .lineLimit(4)
+            }
+            if let caption = caption(timing: timing) {
+                caption
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkTertiary)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    /// The row's one caption line: how long a running delegate has been
+    /// quiet, once that is long enough to notice, else the delegate that
+    /// started it. Quiet wins because it may mean the run is stuck; the
+    /// row's indent still shows the nesting.
+    private func caption(timing: DelegateTiming?) -> Text? {
+        if let quiet = timing?.quietFor, quiet >= delegateQuietAfter {
+            return Text("Quiet for \(quiet.shortly)", comment: "How long a running delegate has been silent.")
+        }
+        return nesting
     }
 
     @ViewBuilder private var mark: some View {
@@ -273,47 +302,5 @@ private struct AgentRow: View {
             }
             return nil
         }
-    }
-}
-
-/// How long a running delegate has run, for the end of its title line.
-/// Measured again every second.
-private struct RunningAge: View {
-    let row: SubagentRow
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
-            row.timing(now: context.date).duration?.shortly
-        }
-    }
-}
-
-/// A delegate row's one caption line: how long a running delegate has been
-/// quiet, once that is long enough to notice, else the delegate that
-/// started it. Quiet wins because it may mean the run is stuck; the row's
-/// indent still shows the nesting. Measured again every second.
-private struct AgentCaption: View {
-    let row: SubagentRow
-    let nesting: Text?
-
-    var body: some View {
-        if row.state == .running {
-            TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
-                if let quiet = row.timing(now: context.date).quietFor, quiet >= delegateQuietAfter {
-                    caption(Text("Quiet for \(quiet.shortly)", comment: "How long a running delegate has been silent."))
-                } else if let nesting {
-                    caption(nesting)
-                }
-            }
-        } else if let nesting {
-            caption(nesting)
-        }
-    }
-
-    private func caption(_ text: Text) -> some View {
-        text
-            .textStyle(.caption)
-            .foregroundStyle(Theme.inkTertiary)
-            .lineLimit(2)
     }
 }
