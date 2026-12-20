@@ -163,7 +163,7 @@ func runPluginLoaderProgram(t *testing.T, mode byte, token string) pluginLoaderP
 	if err != nil || len(parsedDiag[HookPreToolUse]) != 2 || !unsupported[HookEvent("WorktreeCreate")] || !unknown["FuturePluginEvent"] {
 		t.Fatalf("parsePluginHooksDiag(alpha inline): hooks=%#v unsupported=%#v unknown=%#v err=%v", parsedDiag, unsupported, unknown, err)
 	}
-	fileHooks, _, _, err := discoverPluginHooksDiag(fx.beta, json.RawMessage(`"hooks/custom.json"`), "beta")
+	fileHooks, _, _, err := discoverPluginHooksDiag(fx.beta, json.RawMessage(`"hooks/custom.json"`), "beta", nil)
 	if err != nil || len(fileHooks[HookPostToolUse]) != 1 {
 		t.Fatalf("discoverPluginHooksDiag(file): hooks=%#v err=%v", fileHooks, err)
 	}
@@ -477,11 +477,11 @@ func assertPluginLoaderProgramErrorPaths(t *testing.T, fx pluginLoaderProgramFix
 	if err != nil || len(detailed.Tasks) != 1 || detailed.Tasks[0].ReasoningEffort != "high" || detailed.Tasks[0].Insert != "append" {
 		t.Fatalf("detailed agent parse = %#v, %v", detailed, err)
 	}
-	directAgents, _, err := discoverPluginAgents(fx.alpha, json.RawMessage(`"agents/helper.md"`), "alpha")
+	directAgents, _, err := discoverPluginAgents(fx.alpha, json.RawMessage(`"agents/helper.md"`), "alpha", nil)
 	if err != nil || len(directAgents) == 0 {
 		t.Fatalf("agents direct-file override = %#v, %v", directAgents, err)
 	}
-	directCommands, _, err := discoverPluginCommands(fx.alpha, json.RawMessage(`"commands/hello.md"`), "alpha")
+	directCommands, _, err := discoverPluginCommands(fx.alpha, json.RawMessage(`"commands/hello.md"`), "alpha", nil)
 	if err != nil || len(directCommands) == 0 {
 		t.Fatalf("commands direct-file override = %#v, %v", directCommands, err)
 	}
@@ -490,10 +490,16 @@ func assertPluginLoaderProgramErrorPaths(t *testing.T, fx pluginLoaderProgramFix
 		name string
 		fn   func() error
 	}{
-		{"agents malformed override", func() error { _, _, err := discoverPluginAgents(fx.alpha, json.RawMessage(`{`), "alpha"); return err }},
-		{"commands malformed override", func() error { _, _, err := discoverPluginCommands(fx.alpha, json.RawMessage(`{`), "alpha"); return err }},
+		{"agents malformed override", func() error {
+			_, _, err := discoverPluginAgents(fx.alpha, json.RawMessage(`{`), "alpha", nil)
+			return err
+		}},
+		{"commands malformed override", func() error {
+			_, _, err := discoverPluginCommands(fx.alpha, json.RawMessage(`{`), "alpha", nil)
+			return err
+		}},
 		{"missing specified hooks file", func() error {
-			_, _, _, err := discoverPluginHooksDiag(fx.beta, json.RawMessage(`"hooks/missing.json"`), "beta")
+			_, _, _, err := discoverPluginHooksDiag(fx.beta, json.RawMessage(`"hooks/missing.json"`), "beta", nil)
 			return err
 		}},
 	} {
@@ -501,13 +507,13 @@ func assertPluginLoaderProgramErrorPaths(t *testing.T, fx pluginLoaderProgramFix
 			t.Fatalf("%s unexpectedly succeeded", check.name)
 		}
 	}
-	if agents, _, err := discoverPluginAgents(fx.alpha, json.RawMessage(`"missing-agents"`), "alpha"); err != nil || len(agents) != 1 {
+	if agents, _, err := discoverPluginAgents(fx.alpha, json.RawMessage(`"missing-agents"`), "alpha", nil); err != nil || len(agents) != 1 {
 		t.Fatalf("agents missing override = %#v, %v", agents, err)
 	}
-	if commands, _, err := discoverPluginCommands(fx.alpha, json.RawMessage(`"missing-commands"`), "alpha"); err != nil || len(commands) != 1 {
+	if commands, _, err := discoverPluginCommands(fx.alpha, json.RawMessage(`"missing-commands"`), "alpha", nil); err != nil || len(commands) != 1 {
 		t.Fatalf("commands missing override = %#v, %v", commands, err)
 	}
-	if _, _, _, err := discoverPluginHooksDiag(fx.alpha, json.RawMessage(`"unterminated`), "alpha"); err == nil {
+	if _, _, _, err := discoverPluginHooksDiag(fx.alpha, json.RawMessage(`"unterminated`), "alpha", nil); err == nil {
 		t.Fatal("malformed hooks path unexpectedly succeeded")
 	}
 	assertPluginLoaderProgramInjectedFailures(t, fx)
@@ -528,7 +534,7 @@ func assertPluginLoaderProgramErrorPaths(t *testing.T, fx pluginLoaderProgramFix
 	if err := os.MkdirAll(hookPathAsDir, 0o700); err != nil {
 		t.Fatalf("mkdir hook path-as-dir: %v", err)
 	}
-	if _, _, _, err := discoverPluginHooksDiag(filepath.Join(fx.root, "hook-path-as-dir"), nil, "bad-hooks"); err == nil {
+	if _, _, _, err := discoverPluginHooksDiag(filepath.Join(fx.root, "hook-path-as-dir"), nil, "bad-hooks", nil); err == nil {
 		t.Fatal("default hooks directory path unexpectedly loaded")
 	}
 
@@ -563,18 +569,18 @@ func assertPluginLoaderProgramInjectedFailures(t *testing.T, fx pluginLoaderProg
 	pluginAbs = origAbs
 
 	pluginStat = func(string) (os.FileInfo, error) { return nil, fault }
-	if _, err := componentMarkdownFiles([]string{"component"}); err == nil {
+	if _, err := componentMarkdownFilesWithReadSet([]string{"component"}, nil); err == nil {
 		t.Fatal("component stat fault did not propagate")
 	}
-	if _, _, err := discoverPluginAgents(fx.alpha, json.RawMessage(`"component"`), "alpha"); err == nil {
+	if _, _, err := discoverPluginAgents(fx.alpha, json.RawMessage(`"component"`), "alpha", nil); err == nil {
 		t.Fatal("agent component fault did not propagate")
 	}
-	if _, _, err := discoverPluginCommands(fx.alpha, json.RawMessage(`"component"`), "alpha"); err == nil {
+	if _, _, err := discoverPluginCommands(fx.alpha, json.RawMessage(`"component"`), "alpha", nil); err == nil {
 		t.Fatal("command component fault did not propagate")
 	}
 	pluginStat = origStat
 	pluginReadDir = func(string) ([]os.DirEntry, error) { return nil, fault }
-	if _, err := componentMarkdownFiles([]string{fx.alpha}); err == nil {
+	if _, err := componentMarkdownFilesWithReadSet([]string{fx.alpha}, nil); err == nil {
 		t.Fatal("component directory read fault did not propagate")
 	}
 	pluginReadDir = origReadDir
@@ -582,7 +588,7 @@ func assertPluginLoaderProgramInjectedFailures(t *testing.T, fx pluginLoaderProg
 	if err := os.MkdirAll(filepath.Join(componentDir, "nested"), 0o755); err != nil {
 		t.Fatalf("mkdir component filter: %v", err)
 	}
-	if files, err := componentMarkdownFiles([]string{componentDir}); err != nil || len(files) != 0 {
+	if files, err := componentMarkdownFilesWithReadSet([]string{componentDir}, nil); err != nil || len(files) != 0 {
 		t.Fatalf("component directory filter = %#v, %v", files, err)
 	}
 
@@ -592,25 +598,25 @@ func assertPluginLoaderProgramInjectedFailures(t *testing.T, fx pluginLoaderProg
 		}
 		return origReadFile(path)
 	}
-	if _, skipped, err := discoverPluginAgents(fx.alpha, json.RawMessage(`"agents/helper.md"`), "alpha"); err != nil || len(skipped) == 0 {
+	if _, skipped, err := discoverPluginAgents(fx.alpha, json.RawMessage(`"agents/helper.md"`), "alpha", nil); err != nil || len(skipped) == 0 {
 		t.Fatalf("agent file read fault = skipped %v, err %v, want the file skipped", skipped, err)
 	}
-	if _, skipped, err := discoverPluginCommands(fx.alpha, json.RawMessage(`"commands/hello.md"`), "alpha"); err != nil || len(skipped) == 0 {
+	if _, skipped, err := discoverPluginCommands(fx.alpha, json.RawMessage(`"commands/hello.md"`), "alpha", nil); err != nil || len(skipped) == 0 {
 		t.Fatalf("command file read fault = skipped %v, err %v, want the file skipped", skipped, err)
 	}
 	pluginReadFile = origReadFile
 
-	pluginDiscoverAgents = func(string, json.RawMessage, string) (map[string]Agent, []SkippedComponent, error) {
+	pluginDiscoverAgents = func(string, json.RawMessage, string, *readRecorder) (map[string]Agent, []SkippedComponent, error) {
 		return nil, nil, fault
 	}
 	assertLoaderProgramFailure(t, fx.alpha, "agent discovery fault")
 	pluginDiscoverAgents = origAgents
-	pluginDiscoverCommands = func(string, json.RawMessage, string) (map[string]Command, []SkippedComponent, error) {
+	pluginDiscoverCommands = func(string, json.RawMessage, string, *readRecorder) (map[string]Command, []SkippedComponent, error) {
 		return nil, nil, fault
 	}
 	assertLoaderProgramFailure(t, fx.alpha, "command discovery fault")
 	pluginDiscoverCommands = origCommands
-	pluginDiscoverHooks = func(string, json.RawMessage, string) (map[HookEvent][]RegisteredHook, map[HookEvent]bool, map[string]bool, error) {
+	pluginDiscoverHooks = func(string, json.RawMessage, string, *readRecorder) (map[HookEvent][]RegisteredHook, map[HookEvent]bool, map[string]bool, error) {
 		return nil, nil, nil, fault
 	}
 	assertLoaderProgramFailure(t, fx.alpha, "hook discovery fault")

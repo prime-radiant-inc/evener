@@ -445,6 +445,12 @@ type ListItem struct {
 	InstalledAt     time.Time `json:"installedAt"`               //nolint:tagliatelle // matches Claude Code plugin/marketplace JSON schema
 	LastUpdated     time.Time `json:"lastUpdated"`               //nolint:tagliatelle // matches Claude Code plugin/marketplace JSON schema
 	UpdateAvailable bool      `json:"updateAvailable,omitempty"` //nolint:tagliatelle // matches the camelCase keys beside it
+
+	// ReadSet is the validation read set ListWithReadSet recorded with Broken:
+	// every manifest, component, and hook input that can change it, including
+	// the class of a failed stat. Ordinary List leaves it nil; it is in-process
+	// data for the hub's notices gate and never part of the CLI JSON.
+	ReadSet []ReadStamp `json:"-"`
 }
 
 func splitKey(key string) (plugin, marketplace string) {
@@ -462,7 +468,7 @@ func splitKey(key string) (plugin, marketplace string) {
 // RegistryStamp is the stat identity of the installed-plugin registry file:
 // it moves on every install, uninstall, enable, or upgrade that changes what
 // List reads. It does not cover in-place changes to installed files — pair
-// it with the installed directories' own identity when caching what
+// it with the validation read set ListWithReadSet returns when caching what
 // validation reads. A periodic reader re-reads the plugin world only when it
 // moves.
 type RegistryStamp struct {
@@ -487,6 +493,19 @@ func (m *Manager) RegistryStamp() RegistryStamp {
 }
 
 func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
+	return m.list(ctx, func(dir string) ([]ReadStamp, error) {
+		return nil, installValidateDir(dir)
+	})
+}
+
+// ListWithReadSet is List plus the validation read set each plugin's Broken
+// answer was derived from, for the hub's notices gate. Ordinary List validates
+// with Load and records no read set.
+func (m *Manager) ListWithReadSet(ctx context.Context) ([]ListItem, error) {
+	return m.list(ctx, validatePluginDirReadSet)
+}
+
+func (m *Manager) list(ctx context.Context, validate func(string) ([]ReadStamp, error)) ([]ListItem, error) {
 	mk, err := m.loadMigratedMarketplaces(ctx, installAcquireLock)
 	if err != nil {
 		return nil, err
@@ -497,7 +516,9 @@ func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
 	}
 	out := registryListItems(reg, mk)
 	for i := range out {
-		out[i].Broken = installValidateDir(out[i].InstallPath) != nil
+		reads, err := validate(out[i].InstallPath)
+		out[i].Broken = err != nil
+		out[i].ReadSet = reads
 		out[i].UpdateAvailable = m.updateAvailable(registryKey(out[i].Plugin, out[i].Marketplace), out[i].GitCommitSha)
 	}
 	return out, nil
