@@ -414,7 +414,9 @@ private struct WatchedJobRow: View {
         } content: {
             DestinationRow(kind: .job, name: name, identifier: DestinationKind.job.identifier("overview.watch"), go: go)
         }
-        .overviewRow()
+        // A hairline starts at the text of the row under it: the facts that
+        // follow this row start at the page margin.
+        .overviewRow(textInset: Metrics.pageMargin)
     }
 
     private var go: (() -> Void)? {
