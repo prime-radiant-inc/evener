@@ -82,8 +82,8 @@ export function limitOutlineTurns(
   const excess = turns.reduce((count, turn) => count + turn.items.length, 0) - limit;
   if (excess <= 0) return turns;
   let skip = keep === "newest" ? excess : 0;
-  const { interleaved } = outlineBounds(turns);
-  if (interleaved || preserveBefore) {
+  const { interleaved, first } = outlineBounds(turns);
+  if (interleaved || (preserveBefore && comparePositions(first, preserveBefore) < 0)) {
     const ordered = turns.flatMap((turn) => turn.items);
     if (interleaved) ordered.sort((a, b) => comparePositions(a.position, b.position));
     const selected = new Set(ordered.slice(skip, skip + limit));

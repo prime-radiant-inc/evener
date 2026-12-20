@@ -559,6 +559,14 @@ function featureClient(): never {
 }
 
 describe("cached outline open", () => {
+  function outlineRow(entry: number, version = 1) {
+    return itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 }, version });
+  }
+
+  function versionedRow(entry: number, version = 1) {
+    return { ...outlineRow(entry, version), text: `${entry}:${version}` };
+  }
+
   async function seedLocalPages(
     count: number,
     identityOnly = false,
@@ -858,9 +866,7 @@ describe("cached outline open", () => {
     resetThreadsStoreForTests();
     const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
     setTranscriptCachePortForTests(disk);
-    const row = (entry: number, version = 1) =>
-      itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 }, version });
-    const rows = Array.from({ length: 125 }, (_, entry) => row(entry));
+    const rows = Array.from({ length: 125 }, (_, entry) => outlineRow(entry));
     const client = connectOutlineClient((fake) =>
       fake.on("thread/read", () =>
         responseFixture({ turns: turnsFromRows(rows), snapshot: { incarnation: INCARNATION, length: rows.length } }),
@@ -873,7 +879,7 @@ describe("cached outline open", () => {
     const shown = () => result.current.model?.turns.flatMap((turn) => turn.items);
     const edit = () =>
       act(() => {
-        emitHistory(client, { length: 126, items: [row(2, 2)] });
+        emitHistory(client, { length: 126, items: [outlineRow(2, 2)] });
         client.emitStateChange("reconnecting");
       });
     try {
@@ -1512,9 +1518,7 @@ describe("cached outline open", () => {
     resetThreadsStoreForTests();
     const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
     setTranscriptCachePortForTests(disk);
-    const row = (entry: number, version = 1) =>
-      itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 }, version });
-    const rows = Array.from({ length: 85 }, (_, entry) => row(entry));
+    const rows = Array.from({ length: 85 }, (_, entry) => outlineRow(entry));
     const snapshot = { incarnation: INCARNATION, length: rows.length };
     const initial = responseFixture({
       snapshot,
@@ -1542,7 +1546,7 @@ describe("cached outline open", () => {
       expect(requests).toEqual([{ before: { entry: 45, item: 0 }, cursor: olderCursor }]);
       expect(shown()).toEqual(rows.map((row) => row.id));
       await act(async () => {
-        emitHistory(client, { length: 86, items: [row(84, 2)] });
+        emitHistory(client, { length: 86, items: [outlineRow(84, 2)] });
         await settleOutlineWritesForTests();
       });
       expect(result.current.model?.turns[0]?.items.at(-1)?.version).toBe(2);
@@ -1565,14 +1569,7 @@ describe("cached outline open", () => {
       resetThreadsStoreForTests();
       const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
       setTranscriptCachePortForTests(disk);
-      const row = (entry: number, version = 1) =>
-        itemFixture({
-          id: `row_${entry}`,
-          turnId: "turn",
-          position: { entry, item: 0 },
-          version,
-          text: `${entry}:${version}`,
-        });
+      const row = versionedRow;
       const rows = Array.from({ length: 85 }, (_, index) => row(index));
       const snapshot = { incarnation: INCARNATION, length: rows.length };
       const client = connectOutlineClient((fake) => {
@@ -1643,14 +1640,7 @@ describe("cached outline open", () => {
     resetThreadsStoreForTests();
     const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
     setTranscriptCachePortForTests(disk);
-    const row = (entry: number, version = 1) =>
-      itemFixture({
-        id: `row_${entry}`,
-        turnId: "turn",
-        position: { entry, item: 0 },
-        version,
-        text: `${entry}:${version}`,
-      });
+    const row = versionedRow;
     const client = connectOutlineClient((fake) =>
       fake.on("thread/read", () =>
         responseFixture({

@@ -181,8 +181,9 @@ function useReaderWindow(
   const turns = tail?.history?.turns;
   const fallback = historyFallback(tail?.servingFacts);
   const saved = useMemo(() => {
-    if (fallback && oldest && turns && comparePositions(outlineBounds(turns).first, oldest) < 0)
-      return { turns, items: turns.flatMap((turn) => turn.items) };
+    if (!fallback || !oldest || !turns) return;
+    const { first } = outlineBounds(turns);
+    if (comparePositions(first, oldest) < 0) return { first, turns, items: turns.flatMap((turn) => turn.items) };
   }, [fallback, oldest, turns]);
   const visible = useMemo(() => {
     if (!turns) return;
@@ -191,12 +192,10 @@ function useReaderWindow(
     // Leave the local page key on the live tail until this pane reaches the
     // oldest cached row. A saved prefix alone cannot bridge the missing rows.
     let newer = 0;
-    for (const turn of turns) {
-      for (const item of turn.items) {
-        const order = comparePositions(item.position, oldest);
-        if (order === 0) return;
-        if (order > 0) newer++;
-      }
+    for (const item of saved.items) {
+      const order = comparePositions(item.position, oldest);
+      if (order === 0) return;
+      if (order > 0) newer++;
     }
     return { turns: limitOutlineTurns(turns, newer, "newest"), hasNewer: false };
   }, [turns, page, saved, oldest, fallback]);
@@ -226,7 +225,7 @@ function useReaderWindow(
       }
       model = withDisplay(tail, { ...tail.history, turns: visible.turns }, overlay);
     }
-    const start = saved ? outlineBounds(saved.turns).first : oldest;
+    const start = saved?.first ?? oldest;
     const localKey = first && start && comparePositions(start, first) < 0 ? `local:${positionKey(first)}` : undefined;
     return { model, hasNewer, first, last, localKey, saved };
   }, [tail, oldest, visible, saved]);
