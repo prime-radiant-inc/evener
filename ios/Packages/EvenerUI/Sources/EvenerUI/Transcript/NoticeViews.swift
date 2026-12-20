@@ -131,7 +131,8 @@ private struct FoldingCaption: View {
             if words.opens {
                 FoldedNotice(
                     caption: words.caption, folded: words.folded, isLiteral: words.foldedIsLiteral,
-                    isAgentNotes: words.foldedIsAgentNotes, mark: words.mark, isOpen: isOpen, toggle: toggle)
+                    isAgentNotes: words.foldedIsAgentNotes, mark: words.mark, wholeText: words.wholeText,
+                    isOpen: isOpen, toggle: toggle)
             } else {
                 PlainNotice(text: words.caption, target: words.target, mark: words.mark)
                 if let body = words.body {
@@ -161,6 +162,8 @@ private struct FoldedNotice: View {
     var isAgentNotes = false
     /// The status mark in the column ahead of the line, if any.
     var mark: Signal?
+    /// The notice's whole text, when the line is that text opening in place.
+    var wholeText: String?
     let isOpen: Bool
     let toggle: () -> Void
 
@@ -170,14 +173,16 @@ private struct FoldedNotice: View {
                 if let mark {
                     RowSlotMark(signal: mark, identifier: mark.markIdentifier)
                 }
-                Button(action: toggle) {
-                    // Folded at accessibility sizes, a notice keeps at most
-                    // three lines of its words.
-                    RowSlot { FoldLine(words: caption, isOpen: isOpen, foldedLines: 3) }
+                if let wholeText {
+                    // A line that is the notice's own words offers on touch
+                    // and hold what a message offers: Copy takes the whole
+                    // notice, and Select text picks a range of it. The
+                    // context menu holds no selection once it closes, so
+                    // the next tap reaches the button and folds the line.
+                    line.messageMenu(text: wholeText)
+                } else {
+                    line
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(caption)
-                .accessibilityValue(foldedValue(isOpen))
             }
             if isOpen, let folded {
                 // What a failed hook printed is code in full ink; notes an
@@ -202,6 +207,18 @@ private struct FoldedNotice: View {
                 .underRow()
             }
         }
+    }
+
+    /// The fold line: one button that opens and folds the notice.
+    private var line: some View {
+        Button(action: toggle) {
+            // Folded at accessibility sizes, a notice keeps at most three
+            // lines of its words.
+            RowSlot { FoldLine(words: caption, isOpen: isOpen, foldedLines: 3) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(caption)
+        .accessibilityValue(foldedValue(isOpen))
     }
 }
 
