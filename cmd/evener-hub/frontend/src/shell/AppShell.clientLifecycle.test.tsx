@@ -368,17 +368,7 @@ test.each([
       live: false,
       archived: true,
     }) as unknown as NavigationSessionSummary;
-    archivedListStore.setState({
-      lists: {
-        [archivedListKey("archived_projects", "proj1")]: {
-          rows: [archivedRow],
-          total: 1,
-          loaded: true,
-          loading: false,
-          error: null,
-        },
-      },
-    });
+    const archivedListName = archivedListKey("archived_projects", "proj1");
     const recentRow = { ...archivedRow, archived: false };
     const liveRow = completeSession({
       ref: "local:live-other",
@@ -430,6 +420,7 @@ test.each([
     const view = render(<AppShell client={client} />);
     try {
       await waitFor(() => {
+        expect(connectionStore.getState().state).toBe("ready");
         const project = [...navigationStore.getState().resources.values()].find(
           (resource) => resource.key.kind === "project" && resource.key.projectKey === "proj1",
         );
@@ -446,8 +437,24 @@ test.each([
         expect(liveRefs).toContain("local:live-other");
         expect(liveRefs).not.toContain(ref);
       });
+      act(() => {
+        archivedListStore.setState({
+          lists: {
+            [archivedListName]: {
+              rows: [archivedRow],
+              total: 1,
+              loaded: true,
+              loading: false,
+              error: null,
+            },
+          },
+        });
+      });
       await waitFor(async () => {
-        expect((await cache.getSessionByRef(hub, ref)).session?.meta.archived).toBe(expectedArchived);
+        const session = await cache.getSessionByRef(hub, ref);
+        const archivedList = archivedListStore.getState().lists[archivedListName];
+        expect(archivedList?.rows.map((row) => row.ref)).toContain(ref);
+        expect(session.session?.meta.archived).toBe(expectedArchived);
       });
     } finally {
       view.unmount();
