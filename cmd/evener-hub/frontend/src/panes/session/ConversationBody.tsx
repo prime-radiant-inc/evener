@@ -335,6 +335,7 @@ function LiveConversationBody({
   const ownerDocument = transcriptContainerRef.current === null ? (paneDocument ?? mountedDocument) : mountedDocument;
   const {
     model,
+    tail,
     hasOlder,
     olderPageKey,
     readerActive,
@@ -502,7 +503,7 @@ function LiveConversationBody({
   // The seen divider is its own row (transcriptRows.ts), so the boundary has
   // to be known before the row list is built - and the same boundary the body
   // is handed, or the list it scrolls to would not contain the marker.
-  const seenBoundary = useSeenDivider(ref, model);
+  const seenBoundary = useSeenDivider(ref, model, tail);
   const dividerTurnId = seenBoundary.dividerTurnId ?? undefined;
   const renderRows = useMemo(
     () => (projection ? transcriptRowsForProjection(projection, dividerTurnId) : []),

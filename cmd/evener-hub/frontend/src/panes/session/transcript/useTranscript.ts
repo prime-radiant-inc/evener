@@ -29,6 +29,7 @@ import type { TranscriptReaderPage as ReaderPage, TranscriptReadView } from "./t
 
 export interface UseTranscriptResult {
   model: ThreadModel | undefined;
+  tail: ThreadModel | undefined;
   // Capture the scheduling key with loadingOlder so consumers cannot combine
   // an older idle snapshot with a cursor advanced by an unfinished page.
   olderPageKey: string | null | undefined;
@@ -395,6 +396,7 @@ function useTranscriptInternal(
   }, [committedEntry, findConsumer, cancelLocal]);
   return {
     model,
+    tail,
     hasNewer,
     returnToLive:
       held === undefined
