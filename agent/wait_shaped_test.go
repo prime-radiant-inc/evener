@@ -147,18 +147,41 @@ func TestSleepOnlyShellCommandIsRefused(t *testing.T) {
 
 func TestSleepOnlyShellRefusalNamesSupportedWakeAndQuietYield(t *testing.T) {
 	t.Parallel()
-	s := newTestSession(t)
-	res := callTool(s, "shell", map[string]any{"command": "sleep 30"})
-	if !isWaitRefused(res) {
-		t.Fatalf("sleep-only shell was not refused: %+v", res)
-	}
-	for _, token := range []string{"job_watch", "after_seconds", tool.CommunicateNextLogQuietlyAndEndTurn} {
-		if !strings.Contains(res.Output, token) {
-			t.Fatalf("sleep-only refusal = %q, missing API token %q", res.Output, token)
-		}
-	}
-	if strings.Contains(res.Output, tool.CommunicateNextSendAndEndTurn) {
-		t.Fatalf("sleep-only refusal = %q, must not prescribe final report", res.Output)
+	for _, tc := range []struct {
+		name    string
+		oneShot bool
+	}{
+		{name: "persistent"},
+		{name: "one-shot", oneShot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, withConfig(SessionConfig{TurnEndsProcess: tc.oneShot}))
+			res := callTool(s, "shell", map[string]any{"command": "sleep 30"})
+			if !isWaitRefused(res) {
+				t.Fatalf("sleep-only shell was not refused: %+v", res)
+			}
+			for _, token := range []string{
+				"job_watch",
+				"after_seconds",
+				"output_match",
+				tool.CommunicateNextLogQuietlyAndEndTurn,
+				tool.CommunicateNextSendAndEndTurn,
+			} {
+				if !strings.Contains(res.Output, token) {
+					t.Fatalf("sleep-only refusal = %q, missing API token %q", res.Output, token)
+				}
+			}
+			if tc.oneShot {
+				handoff := callTool(s, "communicate", map[string]any{
+					"content": "Check back in ten minutes.",
+					"next":    tool.CommunicateNextSendAndEndTurn,
+				})
+				if handoff.IsError {
+					t.Fatalf("one-shot timer handoff was refused: %+v", handoff)
+				}
+			}
+		})
 	}
 }
 

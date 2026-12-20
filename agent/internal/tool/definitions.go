@@ -626,7 +626,7 @@ func DefJobStatus() llm.ToolDefinition {
 // It is the one wording shared by the job tool descriptions and the refusals of
 // wait-shaped calls.
 func EndTurnToWait(resultTool string) string {
-	return "While idle on background work, arrange a supported wake (`job_watch(after_seconds=...)` or `job_watch(output_match)`), then yield with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"` + brief wait note; `next=\"send_and_continue\"` to update first). Reserve a final reply for completed work or a necessary handoff."
+	return "While idle on background work, yield quietly with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"`, brief wait note; `next=\"send_and_continue\"` to update) if existing work can wake this session, with no extra watch. Otherwise arm a supported wake: `job_watch(after_seconds=...)` (persistent sessions only) or `job_watch(output_match)` on an observable shell job. For a one-shot timer request, include timing and purpose in the handoff (`" + resultTool + "(next=\"send_and_end_turn\", content=\"...\")`). Reserve a final reply for completed work or handoff."
 }
 
 // DefJobStatusNamed is DefJobStatus for a session whose result tool is named
