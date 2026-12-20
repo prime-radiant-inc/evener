@@ -57,12 +57,14 @@ export const OUTLINE_ITEM_LIMIT = 1000;
 export const TRANSCRIPT_ITEM_PAGE_SIZE = 40;
 
 /** Items are ordered within each turn, but a reopened turn can overlap later ones. */
-export function outlineBounds(turns: readonly TurnModel[]) {
+export function outlineBounds(turns: readonly TurnModel[], from?: ThreadItemPosition) {
   let first: ThreadItemPosition | undefined;
   let last: ThreadItemPosition | undefined;
   let interleaved = false;
   for (const turn of turns) {
-    const start = turn.items[0]?.position;
+    const start = from
+      ? turn.items.find((item) => comparePositions(item.position, from) >= 0)?.position
+      : turn.items[0]?.position;
     if (!start) continue;
     const end = turn.items.at(-1)?.position ?? latestPosition(turn.items);
     if (last && comparePositions(start, last) < 0) interleaved = true;
@@ -701,7 +703,8 @@ export function clearedOutlineGap(ref: string, model: ThreadModel) {
     history.epoch !== session.storedAuthority.epoch
   )
     return;
-  const before = outlineBounds(history.turns).first;
+  // A saved prefix precedes the cleared range and cannot prove its middle is loaded.
+  const before = outlineBounds(history.turns, session.oldest).first;
   if (before && comparePositions(session.oldest, before) < 0) return { session, before };
 }
 

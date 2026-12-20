@@ -4675,9 +4675,10 @@ async function cancelUnattemptedMutations(ref: string): Promise<void> {
 function savedFallbackPageParams(
   model: ThreadModel,
   ref: string,
+  gapBefore?: ThreadItemPosition,
 ): { ref: string; itemsView: "full"; itemLimit: number; before: ThreadItemPosition } | undefined {
   if (!historyFallback(model.servingFacts)) return undefined;
-  const before = oldestHeldPosition(model);
+  const before = gapBefore ?? oldestHeldPosition(model);
   if (before === undefined) return undefined;
   return { ref, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE, before };
 }
@@ -8938,7 +8939,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (!stillOwned()) return;
       // Never manufacture a wire cursor from a display-only boundary.
       if (!capturedCursor && !gap) return;
-      const savedPageRequest = savedFallbackPageParams(model, ref);
+      const savedPageRequest = savedFallbackPageParams(model, ref, gap?.before);
       const prefetched =
         !capturedCursor || gap || savedPageRequest ? undefined : takePrefetchedOlderPage(ref, capturedCursor);
       const local = localOutlineSession(ref);
@@ -8984,8 +8985,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         const current = threadsStore.getState().threads.get(ref);
         if (!current) return;
         const merged = mergeOlderItemPage(current, resp);
-        // An accepted page now names the display's own cursor or end.
-        if (gap && merged !== current && merged.history?.invalidatedAtGeneration === undefined)
+        // A short page can still leave a gap between the saved prefix and the tail.
+        if (gap && !resp.nextCursor && merged !== current && merged.history?.invalidatedAtGeneration === undefined)
           gap.session.oldest = undefined;
         advanceOlderPageGeneration(ref, capturedPageGeneration);
         putThreadModel(ref, merged);

@@ -567,6 +567,19 @@ describe("cached outline open", () => {
     return { ...outlineRow(entry, version), text: `${entry}:${version}` };
   }
 
+  function savedPage(rows: ThreadItem[], end: number) {
+    const start = Math.max(end - 40, 0);
+    return {
+      data: turnsFromRows(rows.slice(start, end)),
+      nextCursor: start ? `before_${start}` : undefined,
+      snapshot: { incarnation: INCARNATION, length: rows.length },
+      bootGeneration: "daemonless",
+      epoch: 0,
+      servedFrom: "saved-index",
+      fallbackReason: "live-read-failed",
+    } as const;
+  }
+
   async function seedLocalPages(
     count: number,
     identityOnly = false,
@@ -1514,15 +1527,16 @@ describe("cached outline open", () => {
     }
   });
 
-  it.each([undefined, "earlier"])("pages back trimmed rows after Settings Clear (cursor: %s)", async (olderCursor) => {
+  it.each([undefined, "earlier", "saved"])("pages trimmed rows after Settings Clear (%s)", async (olderCursor) => {
     resetThreadsStoreForTests();
     const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
     setTranscriptCachePortForTests(disk);
+    const saved = olderCursor === "saved";
     const rows = Array.from({ length: 85 }, (_, entry) => outlineRow(entry));
     const snapshot = { incarnation: INCARNATION, length: rows.length };
     const initial = responseFixture({
       snapshot,
-      turns: turnsFromRows(olderCursor ? rows.slice(5) : rows),
+      turns: turnsFromRows(olderCursor ? rows.slice(1) : rows),
       response: olderCursor ? { olderCursor } : {},
     });
     initial.thread.evener.capabilities = { ...initial.thread.evener.capabilities, pageBefore: true };
@@ -1531,7 +1545,9 @@ describe("cached outline open", () => {
       fake.on("thread/read", () => initial);
       fake.on("thread/turns/list", ({ before, cursor }) => {
         requests.push({ before, cursor });
-        return { data: turnsFromRows(rows.slice(0, before?.entry ?? 5)), bootGeneration: "1", epoch: 1, snapshot };
+        const end = before?.entry ?? 1;
+        if (saved) return savedPage(rows, end);
+        return { data: turnsFromRows(rows.slice(0, end)), bootGeneration: "1", epoch: 1, snapshot };
       });
     });
     await threadsStore.getState().ensureThread(REF);
@@ -1540,13 +1556,28 @@ describe("cached outline open", () => {
     const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
     try {
       expect(shown()).toEqual(rows.slice(45).map((row) => row.id));
+      if (saved) {
+        await act(() => result.current.loadOlder());
+        await act(() => result.current.loadOlder());
+        await act(async () => {
+          emitHistory(client, { length: 86, items: [outlineRow(80, 2)] });
+          await flushLiveWrite(liveSession());
+        });
+        await abortSettingsClear();
+        expect(shown()).toEqual(rows.map((row) => row.id));
+        expect(result.current.hasOlder).toBe(false);
+        expect(requests.splice(0)).toEqual([{ cursor: "saved" }]);
+      }
       await act(async () => expect((await clearCachedSessions()).committed).toBe(true));
-      expect(result.current.hasOlder).toBe(true);
-      await act(() => result.current.loadOlder());
-      expect(requests).toEqual([{ before: { entry: 45, item: 0 }, cursor: olderCursor }]);
+      for (const entry of saved ? [45, 5] : [45]) {
+        expect(result.current.hasOlder).toBe(true);
+        expect(shown()).toEqual(rows.slice(entry).map((row) => row.id));
+        await act(() => result.current.loadOlder());
+        expect(requests.splice(0)).toEqual([{ before: { entry, item: 0 }, cursor: saved ? undefined : olderCursor }]);
+      }
       expect(shown()).toEqual(rows.map((row) => row.id));
       await act(async () => {
-        emitHistory(client, { length: 86, items: [outlineRow(84, 2)] });
+        emitHistory(client, { length: 87, items: [outlineRow(84, 2)] });
         await settleOutlineWritesForTests();
       });
       expect(result.current.model?.turns[0]?.items.at(-1)?.version).toBe(2);
@@ -1580,14 +1611,7 @@ describe("cached outline open", () => {
             snapshot,
           }),
         );
-        fake.on("thread/turns/list", () => ({
-          data: turnsFromRows(rows.slice(0, 1)),
-          snapshot,
-          bootGeneration: "daemonless",
-          epoch: 0,
-          servedFrom: "saved-index",
-          fallbackReason: "live-read-failed",
-        }));
+        fake.on("thread/turns/list", () => savedPage(rows, 1));
       });
       const pane: OpenPaneRecord = { id: "background-return", type: "session", params: { ref: REF }, slot: "main" };
       const view = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
@@ -1787,16 +1811,7 @@ describe("cached outline open", () => {
       client.on("thread/turns/list", ({ before }) => {
         const end = before?.entry ?? 125;
         requests.push(end);
-        const start = Math.max(end - 40, 0);
-        return {
-          data: turnsFromRows(rows.slice(start, end)),
-          nextCursor: start ? `before_${start}` : undefined,
-          snapshot,
-          bootGeneration: "daemonless",
-          epoch: 0,
-          servedFrom: "saved-index",
-          fallbackReason: "live-read-failed",
-        };
+        return savedPage(rows, end);
       });
     });
     await threadsStore.getState().ensureThread(REF);

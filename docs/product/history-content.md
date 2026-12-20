@@ -496,9 +496,10 @@ reconstructible transcript data. Drafts and the outbox are separate.
 
 While Clear is pending, open panes keep their pages and live writes wait.
 If the transaction aborts, local paging resumes and queued edits commit in
-order. After a successful Clear, an open pane can retrieve trimmed rows from a hub that
-supports position reads. It asks for the page before the first item in
-memory and leaves cache writes suppressed.
+order. After a successful Clear, an open pane can retrieve trimmed rows from
+a hub that supports position reads. It pages back from the first item in
+the contiguous tail. Earlier saved rows stay out of view until the intervening
+rows arrive. Cache writes remain suppressed.
 
 Opening a conversation immediately protects it from local eviction. The lookup
 is read-only. On a hit from an earlier hour, the browser queues the preview's

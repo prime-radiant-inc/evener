@@ -18,6 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useConnectionStore } from "../../../stores/connection";
 import { olderTranscriptPageKey } from "../../../stores/entryTranscriptRoutes";
 import {
+  clearedOutlineGap,
   limitOutlineTurns,
   outlineBounds,
   readerOutlineSession,
@@ -174,17 +175,19 @@ function savedOutlinePage(
 
 function useReaderWindow(
   tail: ThreadModel | undefined,
-  oldest: ThreadItemPosition | undefined,
+  localOldest: ThreadItemPosition | undefined,
   page: ReaderPage | undefined,
   publish: (page: ReaderPage) => void,
 ) {
   const turns = tail?.history?.turns;
   const fallback = historyFallback(tail?.servingFacts);
+  // Clear leaves a display boundary, but only the hub can fill the gap.
+  const oldest = localOldest ?? (tail && clearedOutlineGap(tail.ref, tail)?.session.oldest);
   const saved = useMemo(() => {
-    if (!fallback || !oldest || !turns) return;
+    if (!oldest || !turns || (localOldest && !fallback)) return;
     const { first } = outlineBounds(turns);
     if (comparePositions(first, oldest) < 0) return { first, turns, items: turns.flatMap((turn) => turn.items) };
-  }, [fallback, oldest, turns]);
+  }, [fallback, localOldest, oldest, turns]);
   const visible = useMemo(() => {
     if (!turns) return;
     if (page) return mergeReaderChanges(page, saved ?? { items: turns.flatMap((turn) => turn.items), turns }, fallback);
@@ -225,10 +228,10 @@ function useReaderWindow(
       }
       model = withDisplay(tail, { ...tail.history, turns: visible.turns }, overlay);
     }
-    const start = saved?.first ?? oldest;
+    const start = localOldest && (saved?.first ?? localOldest);
     const localKey = first && start && comparePositions(start, first) < 0 ? `local:${positionKey(first)}` : undefined;
     return { model, hasNewer, first, last, localKey, saved };
-  }, [tail, oldest, visible, saved]);
+  }, [tail, localOldest, visible, saved]);
 }
 
 export function useTranscript(
