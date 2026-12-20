@@ -503,10 +503,11 @@ test("an unlabeled static delegate keeps its ending and Open control", () => {
 // A validated result with no record shape (a top-level array or scalar schema)
 // renders through the card's value grammar rather than vanishing.
 test("a validated non-record result renders through the value grammar", () => {
-  render(
+  renderTools(
     <NotificationCard
       notification={notif({
         type: "delegate",
+        outcome: "completed",
         title: "Delegate completed",
         tone: "success",
         name: "corpus-sweep",

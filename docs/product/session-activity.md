@@ -587,6 +587,12 @@ and end reasons remain useful, and retained watch history has a bounded lifetime
 
 ## Delegate reports and run identity
 
+Where the web transcript shows delegate notifications, a completed delegate’s
+report opens inside its card by default. The manager’s next note appears
+outside the card. Readers can collapse the report. Progress updates and job
+notifications follow the usual detail setting. Chat stays conversation-only
+and omits these cards.
+
 Delegate rows carry an optional compact `name` from the immutable caller-supplied
 name in the durable delegate descriptor. The domain read caps it at 200 Unicode
 code points, including an ellipsis when truncated. Browser and native activity

@@ -11,7 +11,10 @@ import type {
 import * as appwireClient from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { notificationWireItem } from "@evener/appwire-client/testing/notificationWireFixtures";
+import {
+  type NotificationWireCase,
+  notificationWireItem,
+} from "@evener/appwire-client/testing/notificationWireFixtures";
 import {
   subagentOutcomesDelegatesResponse,
   subagentWireStep,
@@ -2544,6 +2547,59 @@ describe("consecutive quiet_yield cross-turn grouping", () => {
     if (!summary) throw new Error("missing summary");
     fireEvent.click(summary);
     expect(collapsed.open).toBe(true);
+  });
+
+  function notificationThenNote(kind: NotificationWireCase, level: "chat" | "intent" | "tools") {
+    const { steeringKind, text } = notificationWireItem(kind);
+    const model: ThreadModel = {
+      ...fixture,
+      turns: [
+        {
+          id: "delivery",
+          status: "completed",
+          items: [{ id: "notice", turnId: "delivery", type: "steering", steeringKind, text: text ?? "" }],
+        },
+        quietTurn("manager"),
+      ],
+    };
+    return <TranscriptBody model={model} config={preset(level)} surface="preview" disclosureScope="report" />;
+  }
+
+  test.each(["intent", "tools"] as const)(
+    "%s shows the delegate answer separately from the manager's note",
+    (level) => {
+      const view = notificationThenNote("delegate-reported", level);
+      const { unmount } = render(view);
+      const card = screen.getByTestId("notification-card");
+      const note = screen.getByTestId("system-notice-line");
+      expect(card.contains(screen.getByTestId("notification-message"))).toBe(true);
+      expect(card.contains(note)).toBe(false);
+      expect(card.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+      const summary = card.querySelector("summary");
+      if (!summary) throw new Error("missing summary");
+      fireEvent.click(summary);
+      unmount();
+      render(view);
+      expect(screen.queryByTestId("notification-message")).toBeNull();
+      expect(screen.getByTestId("system-notice-line")).toBeTruthy();
+    },
+  );
+
+  test("Chat keeps the manager's note without the delegate card", () => {
+    render(notificationThenNote("delegate-reported", "chat"));
+    expect(screen.queryByTestId("notification-card")).toBeNull();
+    expect(screen.getByTestId("system-notice-line")).toBeTruthy();
+  });
+
+  test("Tools leaves a one-line delegate failure without a report static", () => {
+    render(notificationThenNote("delegate-failed-unnamed", "tools"));
+    expect(screen.getByTestId("notification-card").querySelector("details")).toBeNull();
+  });
+
+  test.each(["delegate-update", "job-shell-completed"] as const)("Tools keeps %s compact", (kind) => {
+    render(notificationThenNote(kind, "tools"));
+    expect(screen.getByTestId("notification-card").querySelector("details")?.open).toBe(false);
   });
 
   test.each(["chat", "intent", "tools", "activity", "full"] as const)(
