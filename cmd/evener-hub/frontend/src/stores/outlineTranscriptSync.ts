@@ -391,6 +391,8 @@ export interface OutlineSession {
   readonly readers: Set<(changes?: { items: ItemModel[]; turns: TurnModel[] }) => void>;
   pending: PendingLive;
   paused: boolean;
+  /** True while this session is hidden for a full-clear transaction in flight. */
+  clearing: boolean;
 }
 
 const sessions = new Map<string, OutlineSession>();
@@ -659,9 +661,9 @@ function validatedWindow(cached: CachedSessionOutline): boolean {
 /** A refused write pauses new reads but leaves already displayed pages usable. */
 export function readerOutlineSession(ref: string): OutlineSession | undefined {
   const session = sessions.get(ref);
-  return session?.cacheWritten && !suppressionReader(ref) && tryCurrentTranscriptCachePort()?.readOutlineWindow
-    ? session
-    : undefined;
+  if (session === undefined || !tryCurrentTranscriptCachePort()?.readOutlineWindow) return undefined;
+  if (session.clearing) return session;
+  return session.cacheWritten && !suppressionReader(ref) ? session : undefined;
 }
 
 /** The durable frontier belongs to the session, not to a pane's visible rows. */
@@ -997,6 +999,7 @@ function ensureSession(input: {
       headerDirty: false,
     },
     paused: false,
+    clearing: false,
   };
   sessions.set(input.ref, session);
   return session;
@@ -1077,6 +1080,10 @@ function clearPendingLive(session: OutlineSession): void {
   pending.headerDirty = false;
 }
 
+function hasPendingLive(session: OutlineSession): boolean {
+  return session.pending.items.size > 0 || session.pending.turns.size > 0 || session.pending.headerDirty;
+}
+
 function scheduleLiveWrite(session: OutlineSession): void {
   if (session.pending.timer !== undefined) return;
   session.pending.timer = setTimeout(() => {
@@ -1090,6 +1097,9 @@ function pauseOutlineSession(
   client: AppwireClientLike | undefined,
   outcome: CacheWriteOutcome,
 ): void {
+  // A write that already crossed the clear gate owns the session's cache state.
+  // Its failure or success must not be overwritten when the clear settles.
+  session.clearing = false;
   const newlyPaused = !session.paused;
   session.paused = true;
   if (outcome === "stale-fence") {
@@ -1111,16 +1121,34 @@ function pauseOutlineSession(
  * repairs the cache, while live frames keep publishing in memory.
  */
 export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutcome> {
+  if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return Promise.resolve("skipped");
   const pending = session.pending;
-  const items = [...pending.items.values()];
-  const turns = [...pending.turns.values()];
+  const itemEntries = [...pending.items.entries()];
+  const turnEntries = [...pending.turns.entries()];
+  const items = itemEntries.map(([, item]) => item);
+  const turns = turnEntries.map(([, turn]) => turn);
   const headerDirty = pending.headerDirty;
   const pendingAuthority = { ...pending.authority };
   // Detach this batch at queue entry so a waiting flush never scoops up rows or
   // watermarks arriving after an intervening refresh read.
   clearPendingLive(session);
   return serializeRefWrite(session.ref, async (): Promise<CacheWriteOutcome> => {
-    if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return "skipped";
+    if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) {
+      if (session.clearing || (!session.paused && session.cacheWritten)) {
+        // The clear has not decided yet; keep this batch for an aborted clear.
+        const wasEmpty = !hasPendingLive(session);
+        for (const [key, item] of itemEntries) {
+          if (!session.pending.items.has(key)) session.pending.items.set(key, item);
+        }
+        for (const [id, turn] of turnEntries) {
+          if (!session.pending.turns.has(id)) session.pending.turns.set(id, turn);
+        }
+        if (headerDirty) session.pending.headerDirty = true;
+        if (wasEmpty) session.pending.authority = pendingAuthority;
+        if (!session.clearing) scheduleLiveWrite(session);
+      }
+      return "skipped";
+    }
     const headerOnly = items.length === 0 && turns.length === 0;
     if (headerOnly && !headerDirty) return "applied";
     if (!headerOnly) {
@@ -1367,6 +1395,7 @@ async function commitOutlineReadNow(
       session.prefetchedOlder.clear();
     }
     session.paused = false;
+    session.clearing = false;
     publishCommitted(session, write);
   } else if (outcome !== "session-missing" && outcome !== "source-authority" && outcome !== "ignored") {
     pauseOutlineSession(session, input.client, outcome);
@@ -1679,6 +1708,14 @@ export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
   session.hydrator.requestItems(omitted, "visible");
 }
 
+async function readClearEpoch(port: TranscriptCachePort, hubScope: string): Promise<number | undefined> {
+  try {
+    return (await port.readFence(hubScope, [])).clearEpoch;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Clears the whole cache, bumping the durable epoch. */
 export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: number }> {
   const sessionsBefore = [...sessions.values()].map((session) => ({
@@ -1689,28 +1726,65 @@ export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: 
   for (const session of sessions.values()) {
     session.paused = true;
     session.cacheWritten = false;
-    clearPendingLive(session);
+    session.clearing = true;
   }
-  // An uncommitted clear left the durable rows intact; restore the sessions'
-  // paging state so open readers keep using them.
-  const restoreSessions = () => {
-    for (const { session, paused, cacheWritten } of sessionsBefore) {
-      if (sessions.get(session.ref) !== session) continue;
-      if (!session.paused || session.cacheWritten) continue;
-      session.paused = paused;
-      session.cacheWritten = cacheWritten;
+  const port = tryCurrentTranscriptCachePort();
+  if (port === undefined) {
+    for (const { session } of sessionsBefore) {
+      if (sessions.get(session.ref) === session) session.clearing = false;
     }
-  };
-  try {
-    const result = await currentTranscriptCachePort().clear(transcriptCacheHubScope());
-    if (!result.committed) restoreSessions();
-    return result;
-  } catch {
-    // A runtime without IndexedDB has no durable clear to commit; the
-    // settings row must report the uncertain outcome, never claim success.
-    restoreSessions();
     return { committed: false, epoch: 0 };
   }
+  const hubScope = transcriptCacheHubScope();
+  const epochBefore = await readClearEpoch(port, hubScope);
+  let result: { committed: boolean; epoch: number; cacheIntact?: boolean };
+  try {
+    result = await port.clear(hubScope);
+  } catch {
+    // A rejected clear could have committed after the rejection; the settings
+    // row must report the uncertain outcome, never claim success.
+    result = { committed: false, epoch: 0 };
+  }
+  if (result.committed) {
+    for (const { session } of sessionsBefore) {
+      if (sessions.get(session.ref) !== session) continue;
+      session.clearing = false;
+      clearPendingLive(session);
+    }
+    return result;
+  }
+  // Restore open readers only when the durable rows are known to survive. A
+  // timed-out write may still commit, so an unreadable or changed epoch is not
+  // evidence that the old rows can be trusted.
+  const durableIntact =
+    result.cacheIntact === true ||
+    (result.cacheIntact === undefined &&
+      epochBefore !== undefined &&
+      (await readClearEpoch(port, hubScope)) === epochBefore);
+  const interrupted: Array<[AppwireClientLike, string]> = [];
+  for (const { session, paused, cacheWritten } of sessionsBefore) {
+    if (sessions.get(session.ref) !== session) continue;
+    if (session.clearing) {
+      session.clearing = false;
+      if (!durableIntact) continue;
+      session.paused = paused;
+      session.cacheWritten = cacheWritten;
+      if (!paused && cacheWritten && hasPendingLive(session)) scheduleLiveWrite(session);
+      continue;
+    }
+    // A genuine pause or commit took ownership while the clear was in flight.
+    // Never restore over it; an intact abort lets a repair read resume it.
+    if (durableIntact && session.paused && !session.cacheWritten && session.client !== undefined) {
+      interrupted.push([session.client, session.ref]);
+    }
+  }
+  if (interrupted.length > 0) {
+    // Defer until clearCachedSessions has dropped its in-flight suppression.
+    setTimeout(() => {
+      for (const [client, ref] of interrupted) repairRequester?.(client, ref);
+    }, 0);
+  }
+  return result;
 }
 
 /** Counts the sessions the cache stores. */
@@ -1740,6 +1814,7 @@ export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<v
     if (session !== undefined) {
       session.paused = true;
       session.cacheWritten = false;
+      session.clearing = false;
       clearPendingLive(session);
     }
   }

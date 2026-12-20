@@ -80,6 +80,13 @@ const HOUSEKEEPING_INTERVAL_MS = 60 * 60 * 1000;
 const HOUSEKEEPING_MAX_SESSIONS = 16;
 const OPTIONAL_COOLDOWN_MS = 60 * 1000;
 
+class TranscriptCacheTimeoutError extends Error {
+  constructor() {
+    super("transcript cache operation timed out; durable outcome is unknown");
+    this.name = "TranscriptCacheTimeoutError";
+  }
+}
+
 export function isQuotaExceededError(error: unknown): boolean {
   return error instanceof Error && error.name === "QuotaExceededError";
 }
@@ -196,7 +203,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        reject(new Error("transcript cache operation timed out; durable outcome is unknown"));
+        reject(new TranscriptCacheTimeoutError());
         if (transaction !== undefined) {
           tryAbortTransaction(transaction);
           if (database !== undefined && mode !== "readonly") this.#connection.retire(database);
@@ -840,7 +847,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     if (changed) this.#notify();
   }
 
-  async clear(hubScope: string): Promise<{ committed: boolean; epoch: number }> {
+  async clear(hubScope: string): Promise<{ committed: boolean; epoch: number; cacheIntact?: boolean }> {
     try {
       const epoch = await this.#run(
         TRANSCRIPT_CACHE_STORES,
@@ -861,14 +868,14 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
       );
       this.#notify();
       return { committed: true, epoch };
-    } catch {
+    } catch (error) {
       let epoch = 0;
       try {
         epoch = (await this.readFence(hubScope, [])).clearEpoch;
       } catch {
         // Storage is unreadable; epoch 0 is only a diagnostic fallback.
       }
-      return { committed: false, epoch };
+      return { committed: false, epoch, cacheIntact: !(error instanceof TranscriptCacheTimeoutError) };
     }
   }
 

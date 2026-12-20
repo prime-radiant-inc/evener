@@ -804,6 +804,290 @@ describe("cached outline open", () => {
     }
   });
 
+  it("keeps a paged-up reader's window when a render lands during an aborted clear", async () => {
+    const keys = await seedLocalPages(125);
+    await previewCachedThread(REF);
+    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    try {
+      await act(() => result.current.loadOlder());
+      expect(shown()).toEqual(keys);
+      const disk = currentTranscriptCachePort();
+      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+      const originalClear = disk.clear.bind(disk);
+      const clearGate = deferred<void>();
+      const clearSpy = vi.spyOn(disk, "clear").mockImplementationOnce(async (scope) => {
+        await clearGate.promise;
+        return originalClear(scope);
+      });
+      const originalPut = IDBObjectStore.prototype.put;
+      let aborted = 0;
+      let cleared = { committed: true };
+      const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore["put"]>
+      ) {
+        const request = originalPut.apply(this, args);
+        this.transaction.abort();
+        aborted += 1;
+        return request;
+      });
+      try {
+        let clearing!: Promise<{ committed: boolean }>;
+        act(() => {
+          clearing = clearCachedSessions();
+        });
+        // A live delta or parent update can rerender the pane while Clear is pending.
+        await act(async () => {
+          rerender();
+          await Promise.resolve();
+        });
+        expect(shown()).toEqual(keys);
+        clearGate.resolve();
+        await act(async () => {
+          cleared = await clearing;
+        });
+      } finally {
+        putSpy.mockRestore();
+        clearSpy.mockRestore();
+      }
+      expect(aborted).toBeGreaterThan(0);
+      expect(cleared).toEqual({ committed: false });
+      expect(shown()).toEqual(keys);
+      rerender();
+      expect(shown()).toEqual(keys);
+    } finally {
+      unmount();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("retains a buffered live batch across an aborted clear and flushes it afterward", async () => {
+    const itemLive = itemFixture({
+      id: "item_live",
+      turnId: "turn_1",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_live",
+      text: "buffered live row",
+      version: 1,
+    });
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", async (params) => {
+        if (params.heldSnapshot?.length === undefined) return servedOutline(port);
+        return responseFixture({
+          turns: [],
+          response: { deltaOnly: true, snapshot: { incarnation: INCARNATION, length: 40 } },
+        });
+      });
+    });
+    await seedCachedOutline(port, 40);
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = liveSession();
+    emitHistory(fake, { length: 41, items: [itemLive] });
+    expect(session.pending.items.has("key_live")).toBe(true);
+    session.pending.headerDirty = true;
+    const clearGate = deferred<void>();
+    const clearSpy = vi.spyOn(port, "clear").mockImplementationOnce(async () => {
+      await clearGate.promise;
+      return { committed: false, epoch: 0 };
+    });
+    try {
+      const clearing = clearCachedSessions();
+      expect(session.pending.items.has("key_live")).toBe(true);
+      expect(session.pending.headerDirty).toBe(true);
+      expect(await flushLiveWrite(session)).toBe("skipped");
+      expect(session.pending.items.has("key_live")).toBe(true);
+      expect(session.pending.headerDirty).toBe(true);
+      clearGate.resolve();
+      expect(await clearing).toEqual({ committed: false });
+    } finally {
+      clearSpy.mockRestore();
+    }
+    expect(session.paused).toBe(false);
+    expect(session.cacheWritten).toBe(true);
+    expect(session.pending.items.has("key_live")).toBe(true);
+    expect(await flushLiveWrite(session)).toBe("applied");
+    expect((await port.getSessionByRef(HUB, REF)).session?.items.map((row) => row.transcriptKey)).toContain("key_live");
+    expect(session.pending.headerDirty).toBe(false);
+  });
+
+  it("does not restore a session whose fence failed while a clear was in flight", async () => {
+    const itemFence = itemFixture({
+      id: "item_fence",
+      turnId: "turn_1",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_fence",
+      text: "stale fence row",
+      version: 1,
+    });
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", async (params) => {
+        if (params.heldSnapshot?.length === undefined) return servedOutline(port);
+        return responseFixture({
+          turns: [],
+          response: { deltaOnly: true, snapshot: { incarnation: INCARNATION, length: 40 } },
+        });
+      });
+    });
+    await seedCachedOutline(port, 40);
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = liveSession();
+    const putStarted = deferred<void>();
+    const putGate = deferred<void>();
+    const putSpy = vi.spyOn(port, "putOutline").mockImplementationOnce(async () => {
+      putStarted.resolve();
+      await putGate.promise;
+      return "stale-fence";
+    });
+    let repairs = 0;
+    setOutlineRepairRequester(() => {
+      repairs += 1;
+    });
+    emitHistory(fake, { length: 41, items: [itemFence] });
+    const flushing = flushLiveWrite(session);
+    await putStarted.promise;
+    const clearGate = deferred<void>();
+    const clearSpy = vi.spyOn(port, "clear").mockImplementationOnce(async () => {
+      await clearGate.promise;
+      return { committed: false, epoch: 0 };
+    });
+    try {
+      const clearing = clearCachedSessions();
+      expect(session.clearing).toBe(true);
+      putGate.resolve();
+      expect(await flushing).toBe("stale-fence");
+      expect(session.paused).toBe(true);
+      expect(session.cacheWritten).toBe(false);
+      expect(session.fence.clearEpoch).toBe(-1);
+      clearGate.resolve();
+      expect(await clearing).toEqual({ committed: false });
+    } finally {
+      putSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+    expect(session.paused).toBe(true);
+    expect(session.cacheWritten).toBe(false);
+    expect(session.fence.clearEpoch).toBe(-1);
+    await flushUntil(() => repairs === 1, "outline cache repair after aborted clear");
+  });
+
+  it("does not restore cached rows when a failed clear actually advanced the epoch", async () => {
+    const keys = await seedLocalPages(125);
+    await previewCachedThread(REF);
+    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    try {
+      await act(() => result.current.loadOlder());
+      expect(shown()).toEqual(keys);
+      const disk = currentTranscriptCachePort();
+      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+      const originalClear = disk.clear.bind(disk);
+      const clearSpy = vi.spyOn(disk, "clear").mockImplementationOnce(async (scope) => {
+        await originalClear(scope);
+        return { committed: false, epoch: 0 };
+      });
+      let cleared = { committed: true };
+      try {
+        await act(async () => {
+          cleared = await clearCachedSessions();
+        });
+      } finally {
+        clearSpy.mockRestore();
+      }
+      expect(cleared).toEqual({ committed: false });
+      const session = outlineSessionForTests(REF);
+      expect(session?.paused).toBe(true);
+      expect(session?.cacheWritten).toBe(false);
+      rerender();
+      expect(shown()).toEqual(keys.slice(-40));
+    } finally {
+      unmount();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("does not restore cached rows when the port reports an unknown durable outcome", async () => {
+    const keys = await seedLocalPages(125);
+    await previewCachedThread(REF);
+    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    try {
+      await act(() => result.current.loadOlder());
+      expect(shown()).toEqual(keys);
+      const disk = currentTranscriptCachePort();
+      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+      const clearSpy = vi
+        .spyOn(disk, "clear")
+        .mockResolvedValueOnce({ committed: false, epoch: 0, cacheIntact: false });
+      let cleared = { committed: true };
+      try {
+        await act(async () => {
+          cleared = await clearCachedSessions();
+        });
+      } finally {
+        clearSpy.mockRestore();
+      }
+      expect(cleared).toEqual({ committed: false });
+      const session = outlineSessionForTests(REF);
+      expect(session?.paused).toBe(true);
+      expect(session?.cacheWritten).toBe(false);
+      rerender();
+      expect(shown()).toEqual(keys.slice(-40));
+    } finally {
+      unmount();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("keeps an open cached reader paging locally when the cache clear rejects without changing rows", async () => {
+    const keys = await seedLocalPages(125);
+    await previewCachedThread(REF);
+    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    try {
+      expect(shown()).toEqual(keys.slice(-40));
+      const disk = currentTranscriptCachePort();
+      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+      const clearSpy = vi.spyOn(disk, "clear").mockRejectedValueOnce(new Error("clear failed before commit"));
+      let cleared = { committed: true };
+      try {
+        await act(async () => {
+          cleared = await clearCachedSessions();
+        });
+      } finally {
+        clearSpy.mockRestore();
+      }
+      expect(cleared).toEqual({ committed: false });
+      expect(result.current.hasOlder).toBe(true);
+      await act(() => result.current.loadOlder());
+      expect(shown()).toEqual(keys);
+      expect(result.current.hasOlder).toBe(false);
+      rerender();
+      expect(shown()).toEqual(keys);
+    } finally {
+      unmount();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("does not trust cached rows when durable storage is unavailable for clear", async () => {
+    await seedLocalPages(125);
+    await previewCachedThread(REF);
+    setTranscriptCachePortForTests(undefined);
+    const savedIndexedDB = globalThis.indexedDB;
+    Object.defineProperty(globalThis, "indexedDB", { value: undefined, configurable: true });
+    try {
+      expect(await clearCachedSessions()).toEqual({ committed: false });
+      expect(outlineSessionForTests(REF)?.paused).toBe(true);
+      expect(outlineSessionForTests(REF)?.cacheWritten).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, "indexedDB", { value: savedIndexedDB, configurable: true });
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
   it("withholds the predecessor when the stored tail is missing", async () => {
     const factory = new IDBFactory();
     await seedLocalPages(42, false, factory);

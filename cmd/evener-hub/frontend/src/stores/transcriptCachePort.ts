@@ -102,7 +102,11 @@ export interface TranscriptCachePort {
   ): Promise<CacheWriteOutcome>;
   deleteSessionsByRefs(hubScope: string, refs: readonly string[]): Promise<void>;
   setSessionArchived?(hubScope: string, refs: readonly string[], archived: boolean): Promise<void>;
-  clear(hubScope: string): Promise<{ committed: boolean; epoch: number }>;
+  /**
+   * On an uncommitted clear, `cacheIntact` reports whether the stored rows are
+   * known to survive. Absent means callers must verify the durable epoch.
+   */
+  clear(hubScope: string): Promise<{ committed: boolean; epoch: number; cacheIntact?: boolean }>;
   count(hubScope: string): Promise<number | undefined>;
   subscribeWrites(listener: () => void): () => void;
   close(): void;
