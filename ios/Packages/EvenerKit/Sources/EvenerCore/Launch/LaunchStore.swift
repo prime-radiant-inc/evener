@@ -594,8 +594,15 @@ public final class LaunchStore {
             }
             return .uncertain(hubMessage: nil, retrySafe: true)
         }
-        if problem == .uncertain(hubMessage: nil, retrySafe: true), LaunchHost.isLocal(source) || sources != nil {
+        guard LaunchHost.isLocal(source) || sources != nil else { return nil }
+        if problem == .uncertain(hubMessage: nil, retrySafe: true) {
             return .earlierUnconfirmed
+        }
+        // The start reported its own failure, so the problem keeps that detail
+        // and only stops promising a safe retry.
+        if case .uncertain(let hubMessage, true, let diagnostic, let diagnosticText) = problem {
+            return .uncertain(
+                hubMessage: hubMessage, retrySafe: false, diagnostic: diagnostic, diagnosticText: diagnosticText)
         }
         return nil
     }

@@ -1575,6 +1575,37 @@ struct LaunchStoreTests {
         await hub.shutDown()
     }
 
+    @Test func anUncertainRetryStopsPromisingASafeRetryWhenTheSourcesRemoveRetrySupport() async throws {
+        let hub = try LaunchHub(features: idempotentHub, auto: quietRun)
+        await hub.connect()
+        let store = makeStore(hub)
+        let run = try await running(store, hub)
+        let local = Source(id: "local", kind: "local", online: true, threadStartIdempotency: true)
+        store.setSources([local, Source(id: "remote", kind: "appwire", online: true, threadStartIdempotency: true)])
+        let moving = Task { await store.changeHost("remote") }
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        await moving.value
+        await store.setCwd("/remote", refresh: false)
+        store.setPrompt("go")
+        let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
+        let starting = Task { await store.start() }
+        hub.fail(
+            try await hub.request("thread/start"),
+            message: "harness uncertain",
+            data: #"{"mutationOutcome":"unknown","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+        )
+        #expect(await starting.value == .failed)
+        #expect(store.problem == .uncertain(
+            hubMessage: "harness uncertain", retrySafe: true, diagnostic: expected, diagnosticText: "TEXT-MARKER"))
+        store.setSources([local, Source(id: "remote", kind: "appwire", online: true, threadStartIdempotency: false)])
+        #expect(store.problem == .uncertain(
+            hubMessage: "harness uncertain", retrySafe: false, diagnostic: expected, diagnosticText: "TEXT-MARKER"))
+        #expect(store.startMayRepeat)
+        run.cancel()
+        await hub.shutDown()
+    }
+
     @Test(arguments: [-32602, -32000])
     func isHeldWhenTheHubFailedItWithoutSayingNoSessionExisted(code: Int) async throws {
         let hub = try LaunchHub()
