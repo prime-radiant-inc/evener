@@ -132,13 +132,24 @@ const attic = hostRow("attic", {
 it("titles the page for its host and fills every field from the host's row", async () => {
 	const page = await mount(scriptedFleet([attic]), "attic");
 	expect(page.options().title).toBe("Edit attic");
-	expect(page.field("SSH address").props.value).toBe("attic.lan");
-	expect(page.field("User").props.value).toBe("jesse");
+	expect(page.field("SSH address").props.value).toBe("jesse@attic.lan");
 	expect(page.field("Key path").props.value).toBe("~/.ssh/attic");
 	expect(page.field("Evener path").props.value).toBe("");
 	expect(page.field("Roots").props.value).toBe("/srv/b\n/srv/a");
 	expect(page.field("Roots").props.multiline).toBe(true);
 	expect(testIDSuffixes(page.tree, "host-field-")).toContain("configPath");
+});
+
+it("names the SSH user only in the address, folding a hand-edited user into user@host", async () => {
+	const fleet = scriptedFleet([attic]);
+	const page = await mount(fleet, "attic");
+	expect(page.tree.root.findAllByProps({ accessibilityLabel: "User", editable: true })).toHaveLength(0);
+	await page.save();
+	const sent = fleet.calls.find((call) => call.method === "evener/host/update")?.params;
+	expect(sent).toMatchObject({
+		name: "attic",
+		entry: { address: "jesse@attic.lan", user: "" },
+	});
 });
 
 /** The page's own reports in render order: field containers, help and errors. */
@@ -160,7 +171,7 @@ it("says once that only the SSH address is required, and what each empty field m
 	expect(inField(page, "address")).toEqual(["help"]);
 	expect(page.field("SSH address").props.placeholder).toBeUndefined();
 	// Each optional field says in its own placeholder what empty means.
-	const placeholders = ["User", "Key path", "Evener path", "Hub config path", "Hub address", "Roots"].map(
+	const placeholders = ["Key path", "Evener path", "Hub config path", "Hub address", "Roots"].map(
 		(label) => page.field(label).props.placeholder,
 	);
 	for (const placeholder of placeholders) expect(placeholder).toBeTruthy();
@@ -178,7 +189,7 @@ it("saves every field trimmed and the roots one per line, then goes back", async
 		name: "attic",
 		entry: {
 			address: "attic.local",
-			user: "jesse",
+			user: "",
 			keyPath: "~/.ssh/attic",
 			evenerPath: "",
 			configPath: "",
@@ -362,7 +373,7 @@ it("leaves at once when nothing was changed", async () => {
 it("asks before a Cancel, a swipe or Back throws away an edit (spec 6)", async () => {
 	alertRequests.length = 0;
 	const page = await mount(scriptedFleet([attic]), "attic");
-	page.type("User", "root");
+	page.type("Evener path", "/opt/evener");
 	expect(guard.prevented).toBe(true);
 	// The stack routes Cancel's goBack, a swipe and Back through the guard.
 	act(() => guard.onPrevent?.({ data: { action: leave } }));
@@ -381,15 +392,15 @@ it("asks before a Cancel, a swipe or Back throws away an edit (spec 6)", async (
 
 it("stops asking once an edit is typed back to what the host had", async () => {
 	const page = await mount(scriptedFleet([attic]), "attic");
-	page.type("User", "root");
-	page.type("User", "jesse");
+	page.type("Evener path", "/opt/evener");
+	page.type("Evener path", "");
 	expect(guard.prevented).toBe(false);
 });
 
 it("leaves without asking once its save lands", async () => {
 	alertRequests.length = 0;
 	const page = await mount(scriptedFleet([attic]), "attic");
-	page.type("User", "root");
+	page.type("Evener path", "/opt/evener");
 	await page.save();
 	expect(page.navigation.goBack).toHaveBeenCalledTimes(1);
 	// The save's own leaving passes the guard untouched.
@@ -401,7 +412,7 @@ it("holds Back and a swipe while its save is in flight, without asking", async (
 	alertRequests.length = 0;
 	const fleet = scriptedFleet([attic]);
 	const page = await mount(fleet, "attic");
-	page.type("User", "root");
+	page.type("Evener path", "/opt/evener");
 	fleet.client.request = (() => new Promise(() => {})) as never;
 	await act(async () => page.header("headerRight").props.onPress());
 	expect(guard.prevented).toBe(true);

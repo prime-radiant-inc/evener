@@ -404,6 +404,7 @@ export {
   HOST_GATE_TIMEOUT_MS,
   HOST_POLL_MS,
   hostChangedSinceOpened,
+  hostEntryAddress,
   rootsFromText,
   rootsToText,
 } from "./hostMutations";
