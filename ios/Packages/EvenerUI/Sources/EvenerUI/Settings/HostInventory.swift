@@ -81,9 +81,14 @@ private extension HostRow {
         if midAttach { return String(localized: "Connecting") }
         return attached ? String(localized: "Connected") : String(localized: "Disconnected")
     }
+}
 
+extension HostRow {
+    /// The form's entry: the SSH address is its only user surface. Mirrors
+    /// appwire-client's `hostEntryAddress` fold rule and clears the separate user.
     var entry: HostEntry {
-        HostEntry(name: name, address: address, user: user, keyPath: keyPath, evenerPath: evenerPath,
+        let foldedAddress = !user.isEmpty && !address.contains("@") ? "\(user)@\(address)" : address
+        return HostEntry(name: name, address: foldedAddress, user: "", keyPath: keyPath, evenerPath: evenerPath,
             configPath: configPath, addr: addr, roots: roots)
     }
 }
@@ -224,7 +229,6 @@ private struct HostEditor: View {
                     if row == nil { TextField("Name", text: $entry.name) }
                     TextField("SSH address", text: $entry.address)
                     DisclosureGroup("Connection options and roots") {
-                        TextField("SSH user", text: $entry.user)
                         TextField("Private key path on hub", text: $entry.keyPath)
                         TextField("Evener executable", text: $entry.evenerPath)
                         TextField("Configuration path", text: $entry.configPath)
