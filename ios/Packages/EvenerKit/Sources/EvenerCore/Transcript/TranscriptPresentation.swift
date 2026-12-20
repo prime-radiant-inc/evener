@@ -1054,11 +1054,12 @@ public final class TranscriptPresentation {
             if let group, !row.revealedByFind { result[group] = true }
             guard !find.manuallyToggledCalls.contains(row.key) else { return }
             if case .notice(let notice) = row.content, let fragments = notice.notifications {
-                // Each notification a steer delivers folds on its own.
+                // A notification that folds opens apart from the others the
+                // steer delivers; one that goes somewhere has nothing to open.
                 for (index, fragment) in fragments.enumerated() {
-                    guard case .notification(let notification) = fragment,
-                          TranscriptMatch.exists(for: query, in: NotificationRowFacts(notification).searchText)
-                    else { continue }
+                    guard case .notification(let notification) = fragment else { continue }
+                    let facts = NotificationRowFacts(notification)
+                    guard facts.isNotice, TranscriptMatch.exists(for: query, in: facts.searchText) else { continue }
                     result[TranscriptBlock.notificationFoldID(steer: row.key, index)] = true
                 }
             } else if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {

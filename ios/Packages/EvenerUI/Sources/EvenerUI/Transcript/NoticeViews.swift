@@ -9,7 +9,8 @@ import SwiftUI
 // turn as a card or a row, time markers, and the seen divider.
 
 /// A system notice or a steer: a row. One that holds text for the agent
-/// opens to it in place. Each notification a steer delivers folds on its own.
+/// opens to it in place. Each notification a steer delivers is a row of its
+/// own, and one that folds opens apart from the others.
 struct NoticeView: View {
     let notice: Notice
     let isOpen: Bool
@@ -45,8 +46,8 @@ struct NoticeView: View {
         }
     }
 
-    /// A steer's fragments: each notification a row that folds on its own,
-    /// and the text between them.
+    /// A steer's fragments: each notification a row of its own, and the text
+    /// between them.
     private func notifications(_ fragments: [SteeringFragment]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(fragments.enumerated()), id: \.offset) { index, fragment in
@@ -304,8 +305,8 @@ struct AlertRow: View {
 /// watch to its details, which reach the job it watches.
 struct NotificationRow: View {
     let notification: SteeringNotification
-    /// Whether a row that is a notice is open. Each notification folds on
-    /// its own.
+    /// Whether a row that is a notice is open, apart from the other
+    /// notifications of its steer.
     let isOpen: Bool
     let toggle: () -> Void
     let scope: SessionScope
