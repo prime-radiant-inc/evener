@@ -26,6 +26,10 @@ export class HistoryPaging {
 
   getSnapshot = (): HistoryPagingState => this.state;
 
+  hasDemand(consumer: string): boolean {
+    return this.consumers.has(consumer);
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {

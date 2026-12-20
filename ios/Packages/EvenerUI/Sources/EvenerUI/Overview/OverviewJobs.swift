@@ -26,6 +26,7 @@ struct OverviewJobs<SearchStatus: View>: View {
                     .accessibilityIdentifier("overview.more.jobs")
                 }
             }
+            .overviewSection()
         }
         if query.isActive { searchStatus(!jobs.isEmpty) }
     }
@@ -47,21 +48,25 @@ struct OverviewWatches: View {
         let watches = store.watches.rows.map {
             WatchRow($0, jobs: store.jobs.rows, delegates: scope.delegates.delegates.rows)
         }
-        ForEach(watches, id: \.id) { watch in
-            NavigationLink {
-                WatchDetail(scope: scope, receiverRef: watch.watch.receiverRef, id: watch.watch.watch.id)
-            } label: {
-                WatchRowView(row: watch)
+        Section {
+            ForEach(watches, id: \.id) { watch in
+                NavigationLink {
+                    WatchDetail(scope: scope, receiverRef: watch.watch.receiverRef, id: watch.watch.watch.id)
+                } label: {
+                    WatchRowView(row: watch, goes: true)
+                }
+                .navigationLinkIndicatorVisibility(.hidden)
+                .accessibilityIdentifier("overview.watch")
+                .overviewRow()
             }
-            .accessibilityIdentifier("overview.watch")
-            .overviewRow()
-        }
-        if store.watches.hasMore {
-            MoreActivity(title: "More watches", loading: store.watches.read.loading) {
-                await store.loadMore(.watches)
+            if store.watches.hasMore {
+                MoreActivity(title: "More watches", loading: store.watches.read.loading) {
+                    await store.loadMore(.watches)
+                }
+                .accessibilityIdentifier("overview.more.watches")
             }
-            .accessibilityIdentifier("overview.more.watches")
         }
+        .overviewSection()
     }
 }
 
@@ -81,22 +86,23 @@ private struct JobRow: View {
                 case .done: EmptyView()
                 }
             } content: {
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: row.title)
-                            .textStyle(.rowTitle)
-                            .foregroundStyle(Theme.ink)
+                OverviewRowLines(end: .push) {
+                    // Semibold only while it runs.
+                    Text(verbatim: row.title)
+                        .textStyle(.rowTitle)
+                        .fontWeight(row.state == .running ? .semibold : .regular)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(3)
+                } fact: {
+                    if row.state == .running { JobAge(row: row) }
+                } lines: {
+                    if let command {
+                        Text(verbatim: command)
+                            .textStyle(.code)
+                            .foregroundStyle(Theme.inkSecondary)
                             .lineLimit(3)
-                        if let command {
-                            Text(verbatim: command)
-                                .textStyle(.code)
-                                .foregroundStyle(Theme.inkSecondary)
-                                .lineLimit(3)
-                        }
-                        JobProgress(row: row)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    PushChevron()
+                    JobOutcome(row: row)
                 }
             }
             .inspectorRowPadding()
@@ -117,21 +123,29 @@ private struct JobRow: View {
     }
 }
 
-/// How a job is going: how long a running one has run, how a failed one
-/// ended, and that a finished one finished.
-private struct JobProgress: View {
+/// How long a running job has run, for the end of its title line. Measured
+/// again every second.
+private struct JobAge: View {
+    let row: ShellJobRow
+
+    var body: some View {
+        if let started = row.startedAt {
+            TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
+                Duration.seconds(max(0, context.date.timeIntervalSince(started))).shortly
+            }
+        }
+    }
+}
+
+/// How a job ended: how a failed one failed, and that a finished one
+/// finished. A running job's title line says how long it has run.
+private struct JobOutcome: View {
     let row: ShellJobRow
 
     var body: some View {
         switch row.state {
         case .running:
-            if let started = row.startedAt {
-                TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
-                    Duration.seconds(max(0, context.date.timeIntervalSince(started))).shortly
-                        .textStyle(.caption)
-                        .foregroundStyle(Theme.inkTertiary)
-                }
-            }
+            EmptyView()
         case .failed:
             Group {
                 if let code = row.job.exitCode, code != 0 {
@@ -143,14 +157,9 @@ private struct JobProgress: View {
             .textStyle(.caption)
             .foregroundStyle(Signal.failed.ink)
         case .done:
-            // A symbol and a word, so the state never rests on color.
-            HStack(spacing: 4) {
-                Image(systemName: "checkmark")
-                    .accessibilityHidden(true)
-                Text("Finished", comment: "A shell job ended without failing.")
-            }
-            .textStyle(.caption)
-            .foregroundStyle(Theme.inkTertiary)
+            Text("Finished", comment: "A shell job ended without failing.")
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkTertiary)
         }
     }
 }
@@ -158,6 +167,8 @@ private struct JobProgress: View {
 /// One watch: what it watches and how often it has fired.
 private struct WatchRowView: View {
     let row: WatchRow
+    /// Whether the row opens the watch's details.
+    var goes = false
     var showsOutputRule = true
     /// Whether a watch with a note names what it watches under it; not where
     /// a row right after it already does.
@@ -168,23 +179,23 @@ private struct WatchRowView: View {
 
     var body: some View {
         MarkedRow {
-            Image(systemName: row.armed ? "eye" : "eye.slash")
-                .font(.system(.footnote, design: .default, weight: .medium))
-                .foregroundStyle(row.armed ? Theme.inkSecondary : Theme.inkTertiary)
-                .accessibilityHidden(true)
+            RowGlyph(symbol: row.armed ? "eye" : "eye.slash")
         } content: {
-            VStack(alignment: .leading, spacing: 3) {
-                if let note = row.note {
-                    Text(verbatim: note)
-                        .textStyle(.rowTitle)
-                        .foregroundStyle(row.armed ? Theme.ink : Theme.inkSecondary)
-                        .lineLimit(showsWholeNote ? nil : 3)
-                } else {
-                    subject
-                        .textStyle(.rowTitle)
-                        .foregroundStyle(row.armed ? Theme.ink : Theme.inkSecondary)
-                        .lineLimit(3)
+            OverviewRowLines(end: goes ? .push : .none) {
+                // An armed watch is live, so only it is semibold.
+                Group {
+                    if let note = row.note {
+                        Text(verbatim: note)
+                            .lineLimit(showsWholeNote ? nil : 3)
+                    } else {
+                        subject
+                            .lineLimit(3)
+                    }
                 }
+                .textStyle(.rowTitle)
+                .fontWeight(row.armed ? .semibold : .regular)
+                .foregroundStyle(Theme.ink)
+            } lines: {
                 if row.note != nil, showsSubject {
                     subject
                         .textStyle(.supporting)
@@ -195,7 +206,7 @@ private struct WatchRowView: View {
                     Text(verbatim: match)
                         .textStyle(.code)
                         .foregroundStyle(Theme.inkSecondary)
-                        .lineLimit(2)
+                        .lineLimit(1)
                 }
                 status
                     .textStyle(.caption)
@@ -269,9 +280,13 @@ struct WatchDetail: View {
                     Section("Recorded watch") {
                         WatchToolRows(result: recorded, scope: scope, showsDestinations: false)
                     }
+                    .overviewSection()
                 }
                 if let watchedJob {
-                    WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
+                    Section {
+                        WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
+                    }
+                    .overviewSection()
                 }
             }
         }
@@ -295,6 +310,7 @@ private struct WatchDetailRows: View {
             // The job row names the job it watches, so the summary does not.
             WatchRowView(row: row, showsOutputRule: false, showsSubject: !watchesAJob, showsWholeNote: true)
                 .accessibilityIdentifier("overview.watch.summary")
+                .overviewRow()
             if watchesAJob {
                 WatchedJobRow(scope: scope, id: row.watch.watch.source, sourceRef: row.watch.sourceRef)
             } else if let watchedJob {
@@ -302,28 +318,34 @@ private struct WatchDetailRows: View {
                 // notification says which one.
                 WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
             }
-            if !row.watch.receiverRef.isEmpty {
-                LabeledContent("Notifies", value: row.watch.receiverRef)
-            }
-            if let created = row.createdAt {
-                LabeledContent("Created") {
-                    Text(created, format: .dateTime.year().month().day().hour().minute())
-                }
-            }
-            if !row.watch.watch.endReason.isEmpty {
-                LabeledContent("Ended", value: row.watch.watch.endReason)
-            }
+            FactRow(label: "Notifies", value: recipient, identifier: "overview.watch.notifies", copyable: false)
+            FactRow(label: "Created",
+                    value: row.createdAt?.formatted(.dateTime.year().month().day().hour().minute()),
+                    identifier: "overview.watch.created", copyable: false)
+            FactRow(label: "Ended", value: row.watch.watch.endReason, identifier: "overview.watch.ended",
+                    copyable: false)
         }
+        .overviewSection()
         if let outputRule = row.outputMatch {
-            Section("Output rule") {
+            Section {
                 Text(verbatim: outputRule)
                     .textStyle(.code)
+                    .foregroundStyle(Theme.ink)
                     .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Space.m)
+                    .background(Theme.inset, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
                     .accessibilityIdentifier("overview.watch.outputRule")
+                    .padding(.horizontal, Metrics.pageMargin)
+                    .overviewRow(textInset: Metrics.pageMargin)
+                    .listRowSeparator(.hidden)
+            } header: {
+                GroupLabel("Output rule")
             }
+            .overviewSection()
         }
         if !row.watch.watch.cadence.isEmpty {
-            Section("Conditions") {
+            Section {
                 ForEach(Array(row.watch.watch.cadence.enumerated()), id: \.offset) { _, cadence in
                     VStack(alignment: .leading, spacing: 4) {
                         condition(cadence)
@@ -335,7 +357,10 @@ private struct WatchDetailRows: View {
                         }
                     }
                 }
+            } header: {
+                GroupLabel("Conditions")
             }
+            .overviewSection()
         }
         if !row.deliveryTimes.isEmpty {
             Section {
@@ -344,12 +369,22 @@ private struct WatchDetailRows: View {
                 }
             } header: {
                 if row.deliveries > row.deliveryTimes.count {
-                    Text("Last \(row.deliveryTimes.count) of \(row.deliveries) deliveries")
+                    GroupLabel("Last \(row.deliveryTimes.count) of \(row.deliveries) deliveries")
                 } else {
-                    Text("Deliveries")
+                    GroupLabel("Deliveries")
                 }
             }
+            .overviewSection()
         }
+    }
+
+    /// Whom the watch notifies. A watch lives in its receiver's collection,
+    /// and this page reads the collection of the session it shows, so the
+    /// receiver is that session. Should that ever not hold, the fact is left
+    /// out: no row is right, and a raw reference or a wrong name is not.
+    private var recipient: String? {
+        guard row.watch.receiverRef == scope.ref else { return nil }
+        return String(localized: "This session", comment: "Whom a watch notifies: the session on screen.")
     }
 
     /// Whether what the watch watches is a job, listed in the session or not.
@@ -386,7 +421,38 @@ private struct WatchedJobRow: View {
     var body: some View {
         let name: String =
             if case .job(let title) = scope.activity.watchSubject(id) { title } else { id }
-        DestinationRow(kind: .job, name: name, identifier: DestinationKind.job.identifier("overview.watch"), go: go)
+        let identifier = DestinationKind.job.identifier("overview.watch")
+        Group {
+            if let go {
+                // One button over the glyph, the words and the chevron, so a
+                // tap anywhere on the row opens the log. The words inside are
+                // the destination row's, drawn without a button of their own.
+                Button(action: go) {
+                    row(name: name, identifier: identifier, goes: true)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(Text("Opens the job log"))
+                .accessibilityIdentifier(identifier)
+            } else {
+                row(name: name, identifier: identifier, goes: false)
+            }
+        }
+        // A hairline starts at the text of the row under it: the facts that
+        // follow this row start at the page margin.
+        .overviewRow(textInset: Metrics.pageMargin)
+    }
+
+    private func row(name: String, identifier: String, goes: Bool) -> some View {
+        MarkedRow {
+            RowGlyph(symbol: OverviewSection.jobs.symbol)
+        } content: {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                DestinationRow(kind: .job, name: name, identifier: identifier, go: nil)
+                if goes { PushChevron() }
+            }
+        }
     }
 
     private var go: (() -> Void)? {

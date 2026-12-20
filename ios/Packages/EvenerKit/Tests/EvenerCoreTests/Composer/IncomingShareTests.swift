@@ -60,10 +60,10 @@ struct IncomingShareTests {
         let opening = Task { await reopened.open() }
         defer { opening.cancel() }
         try await settled("the shared draft takes its remembered host") { reopened.source == setup.host }
-        let catalog = await hub.request("evener/host/request", forwarded: "model/list")
+        let catalog = try await hub.request("evener/host/request", forwarded: "model/list")
         #expect(catalog.host == setup.host)
         hub.reply(catalog, try modelList([modelA]))
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([setup.cwd]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([setup.cwd]))
         await opening.value
         #expect(reopened.cwd == setup.cwd)
         #expect(reopened.model.map(LaunchModelChoice.init) == setup.model)

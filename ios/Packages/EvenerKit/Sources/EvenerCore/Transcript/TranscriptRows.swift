@@ -262,6 +262,9 @@ public struct Failure: Hashable, Sendable {
     /// For a thought, the round key it took while it was a trace row, so
     /// the thought keeps its row when its turn's end redacts it.
     public var displayKey: String? = nil
+    /// For a turn's failure, whether Retry can still act on it, which makes
+    /// it a card rather than a row. Arranging the transcript decides it.
+    public internal(set) var isRetryable = false
 }
 
 /// One image a row produced.
@@ -655,10 +658,11 @@ private func timelineEntries(
                 row: row, clusterFamily: clusterFamily(row, itemType: entry.item.type),
                 images: redactedThought ? [] : itemImages(entry.item)))
     }
-    guard !verbosity.chatOnly else { return entries }
+    // A failed turn shows at every level; Chat leaves out the turn's numbers.
     if let error = turn.error {
         entries.append(TimelineEntry(row: turnFailureRow(error, turnId: turn.id), clusterFamily: nil, images: []))
     }
+    guard !verbosity.chatOnly else { return entries }
     let flags = verbosity.advanced
     let duration = flags.roundTimings ? turn.durationMs : nil
     let usage = flags.tokenCounts ? turn.usage : nil

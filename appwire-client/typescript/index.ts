@@ -896,11 +896,13 @@ export {
 } from "./toolCallText";
 export {
   backgroundJobIdOf,
+  backgroundReceiptOf,
   type CodeCallEvidence,
   codeCallCounts,
   codeCallEvidence,
   codeCallSucceeded,
   liveCodeCallRaw,
+  OUTLINE_COMMAND_OUTPUT_LIMIT,
   paintedJSONText,
   prettyJSON,
   type ShellOutput,
@@ -1073,6 +1075,7 @@ export {
   ITEM_OMISSION_TOLERANT_FIELDS,
   invalidateHistory,
   issueLatestWindowRead,
+  mergeHistory,
   mergeOlderItemPage,
   mergeSavedViewPage,
   mergeTailTurns,
@@ -1087,6 +1090,7 @@ export {
   readWindowBounds,
   withDisplay,
   withOlderFrontier,
+  withoutEphemeralFlushRows,
 } from "./transcriptHistory";
 export {
   copyItemTextPresence,

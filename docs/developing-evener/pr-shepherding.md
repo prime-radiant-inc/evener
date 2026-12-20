@@ -94,7 +94,9 @@ Repeat the command while it prints `MERGEQ timeout`.
 
 ## Handling merge-queue drops
 
-When the queue removes a PR, `MERGEQ dropped` prints the removal reason and the PR's merge-group run:
+If a fresh queue removal says `merged` while the PR still appears open, the waiter checks the PR once more. It reports `MERGEQ merged` only when the PR confirms the merge. If confirmation fails, `MERGEQ lookup failed` (exit 2) means to check the PR state before acting.
+
+When a PR leaves the queue unmerged, `MERGEQ dropped` prints the removal reason and the PR's merge-group run:
 
 - **`failed_checks`:** inspect the named merge-group run. Another candidate in the group or a transient lane may have caused the failure; re-enqueue when the failing lanes are unrelated to your change or transient.
 - **`checks_timed_out`:** confirm that the named merge-group run completed green, then re-enqueue the same head.

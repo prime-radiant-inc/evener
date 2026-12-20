@@ -50,6 +50,14 @@ const MINUTE = 60_000;
 const PLAN = "docs/superpowers/plans/settle-race.md";
 const DESIGN = "docs/design/flake-triage.md";
 const CODE = "agent/retirement.go";
+const ARTIFACTS_DIR = "/state/sessions/local-fix/artifacts";
+const ARTIFACT_REFERENCE = {
+	path: "report.md",
+	cwd: ARTIFACTS_DIR,
+	readTarget: `${ARTIFACTS_DIR}/report.md`,
+	provenance: "absolute" as const,
+	root: "artifacts" as const,
+};
 const bodies: Record<string, string> = {
 	[PLAN]: `# Fix the settle/drain race\n\n${Array.from({ length: 140 }, (_, index) => `Line ${index + 1}.`).join("\n")}\n`,
 	[DESIGN]: "# Flake triage\n\nOne line.\n",
@@ -210,6 +218,64 @@ it("captures literal raw-space artifact paths from this sheet's owning cwd", asy
 		sessionTitle: "Fix race",
 		updatedAt: undefined,
 	});
+});
+
+it("opens a retained-root document with its binding and reads its summary by full target", async () => {
+	const tree = await sheet([{ path: "report.md", kind: "Doc", reference: ARTIFACT_REFERENCE }]);
+	const requested = vi
+		.mocked(globalThis.fetch)
+		.mock.calls.map(([input]) => new URL(String(input)).searchParams.get("path"));
+	expect(requested).toContain(ARTIFACT_REFERENCE.readTarget);
+	expect(renderedText(tree)).toContain(ARTIFACT_REFERENCE.readTarget);
+	act(() => rows(tree)[0]?.props.onPress());
+	expect(sheetNavigation.navigate).toHaveBeenCalledWith("Reader", {
+		hubId: "studio",
+		sessionRef: "local:fix",
+		path: "report.md",
+		reference: ARTIFACT_REFERENCE,
+		sessionTitle: "Fix race",
+		updatedAt: undefined,
+	});
+});
+
+it("keys a retained-root document's freshness by its root, not the folder file of the same name", async () => {
+	const written = ago(10);
+	memory.left(
+		{ sessionRef: "local:fix", path: "report.md", root: "artifacts" },
+		{ title: "report", blocks: [], position: null, sessionTitle: "Fix race", updatedAt: written },
+	);
+	const tree = await sheet([
+		{ path: "report.md", kind: "Doc", updatedAt: written },
+		{ path: "report.md", kind: "Doc", updatedAt: written, reference: ARTIFACT_REFERENCE },
+	]);
+	expect(rows(tree).map(dotted)).toEqual([true, false]);
+});
+
+it("keys and opens a folder file and a retained-root file of the same name separately", async () => {
+	const cwdDocument: SessionDocument = { path: "report.md", kind: "Doc" };
+	const artifactDocument: SessionDocument = { path: "report.md", kind: "Doc", reference: ARTIFACT_REFERENCE };
+	const tree = await sheet([cwdDocument, artifactDocument]);
+	const list = tree.root.find((node) => typeof node.props.keyExtractor === "function");
+	expect(list.props.keyExtractor(cwdDocument)).toBe("report.md");
+	expect(list.props.keyExtractor(artifactDocument)).toBe(ARTIFACT_REFERENCE.readTarget);
+	act(() => rows(tree)[0]?.props.onPress());
+	expect(sheetNavigation.navigate).toHaveBeenLastCalledWith(
+		"Reader",
+		expect.objectContaining({
+			path: "report.md",
+			reference: {
+				path: "report.md",
+				cwd: "/work/owner",
+				readTarget: "/work/owner/report.md",
+				provenance: "relative",
+			},
+		}),
+	);
+	act(() => rows(tree)[1]?.props.onPress());
+	expect(sheetNavigation.navigate).toHaveBeenLastCalledWith(
+		"Reader",
+		expect.objectContaining({ path: "report.md", reference: ARTIFACT_REFERENCE }),
+	);
 });
 
 it("says so when the session has no documents", async () => {

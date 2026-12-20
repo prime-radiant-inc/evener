@@ -16,20 +16,23 @@ import (
 	"primeradiant.com/evener/internal/testfs"
 )
 
-// TestResolveProjectMapStrictRejectsAnUnresolvableLivePath pins that strict
-// resolution fails the whole capture, returning no map, when a live entry's
-// working directory cannot be resolved.
-func TestResolveProjectMapStrictRejectsAnUnresolvableLivePath(t *testing.T) {
-	missingPath := filepath.Join(t.TempDir(), "missing", "project")
-	live := []LiveEntry{
-		{SessionID: "02wMz5Txv1C3Hut0M8GCeB", WorkingDir: missingPath},
+// TestResolveProjectMapSkippingMissingRejectsAnUnresolvableLivePath pins that
+// skipping resolution fails the whole capture, returning no map, when a live
+// entry's working directory fails for a reason other than absence.
+func TestResolveProjectMapSkippingMissingRejectsAnUnresolvableLivePath(t *testing.T) {
+	notDirectory := filepath.Join(t.TempDir(), "regular-file")
+	if err := os.WriteFile(notDirectory, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	projects, err := ResolveProjectMapStrict(nil, live)
+	live := []LiveEntry{
+		{SessionID: "02wMz5Txv1C3Hut0M8GCeB", WorkingDir: notDirectory},
+	}
+	projects, err := ResolveProjectMapSkippingMissing(nil, live)
 	if err == nil {
-		t.Fatal("ResolveProjectMapStrict accepted an unresolvable live working directory")
+		t.Fatal("ResolveProjectMapSkippingMissing accepted an unresolvable live working directory")
 	}
 	if projects != nil {
-		t.Fatalf("ResolveProjectMapStrict projects = %v, want nil on error", projects)
+		t.Fatalf("ResolveProjectMapSkippingMissing projects = %v, want nil on error", projects)
 	}
 }
 
@@ -159,24 +162,100 @@ func TestResolveProjectMapRetriesOnNextCapture(t *testing.T) {
 	}
 }
 
-// TestResolveProjectMapStrictStillRejectsBeforeCarriedIdentity proves strict
-// mode returns its first resolution error before any carried identity is
-// consulted.
-func TestResolveProjectMapStrictStillRejectsBeforeCarriedIdentity(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "missing")
+// TestResolveProjectMapSkippingMissingRejectsBeforeCarriedIdentity proves
+// skipping mode returns its first non-absent resolution error before any
+// carried identity is consulted.
+func TestResolveProjectMapSkippingMissingRejectsBeforeCarriedIdentity(t *testing.T) {
+	failing := filepath.Join(t.TempDir(), "regular-file")
+	if err := os.WriteFile(failing, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	carried := identifier.ProjectFromCanonicalPath(filepath.Join(t.TempDir(), "carried"))
 	metas := []schema.SessionMeta{
-		{ID: "meta", EnvInfo: schema.EnvironmentInfo{WorkingDir: missing}},
+		{ID: "meta", EnvInfo: schema.EnvironmentInfo{WorkingDir: failing}},
 	}
 	live := []LiveEntry{
-		{SessionID: "live", WorkingDir: missing, Project: carried},
+		{SessionID: "live", WorkingDir: failing, Project: carried},
 	}
-	projects, err := ResolveProjectMapStrict(metas, live)
+	projects, err := ResolveProjectMapSkippingMissing(metas, live)
 	if err == nil {
-		t.Fatal("ResolveProjectMapStrict accepted a missing path")
+		t.Fatal("ResolveProjectMapSkippingMissing accepted an unresolvable path")
 	}
 	if projects != nil {
-		t.Fatalf("ResolveProjectMapStrict projects = %#v, want nil", projects)
+		t.Fatalf("ResolveProjectMapSkippingMissing projects = %#v, want nil", projects)
+	}
+}
+
+// TestResolveProjectMapSkippingMissingDropsOnlyMissingPaths proves the
+// skipping resolver omits a path that no longer exists, continues the walk to
+// keep a resolvable project that follows it.
+func TestResolveProjectMapSkippingMissingDropsOnlyMissingPaths(t *testing.T) {
+	root := t.TempDir()
+	present := filepath.Join(root, "project")
+	if err := os.MkdirAll(present, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := identifier.ResolveProject(present)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(root, "missing")
+	metas := []schema.SessionMeta{
+		{ID: "missing", EnvInfo: schema.EnvironmentInfo{WorkingDir: missing}},
+		{ID: "present", EnvInfo: schema.EnvironmentInfo{WorkingDir: present}},
+	}
+	projects, err := ResolveProjectMapSkippingMissing(metas, nil)
+	if err != nil {
+		t.Fatalf("ResolveProjectMapSkippingMissing rejected a missing path: %v", err)
+	}
+	want := map[string]identifier.Project{present: resolved}
+	if !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %#v, want %#v", projects, want)
+	}
+}
+
+// TestResolveProjectMapSkippingMissingRejectsNonAbsentFailures proves only a
+// path that is itself absent is skipped: a non-ENOENT resolution failure, a
+// dangling symlink, and an existing worktree whose gitdir target is missing
+// all stay fatal.
+func TestResolveProjectMapSkippingMissingRejectsNonAbsentFailures(t *testing.T) {
+	root := t.TempDir()
+	regular := filepath.Join(root, "regular-file")
+	if err := os.WriteFile(regular, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(root, "dangling-link")
+	if err := os.Symlink(filepath.Join(root, "missing-target"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	brokenWorktree := filepath.Join(root, "broken-worktree")
+	if err := os.MkdirAll(brokenWorktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missingGitdir := filepath.Join(root, ".git", "worktrees", "gone")
+	if err := os.WriteFile(filepath.Join(brokenWorktree, ".git"), []byte("gitdir: "+missingGitdir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "regular file", path: regular},
+		{name: "dangling symlink", path: dangling},
+		{name: "worktree with missing gitdir", path: brokenWorktree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metas := []schema.SessionMeta{
+				{ID: "session", EnvInfo: schema.EnvironmentInfo{WorkingDir: tc.path}},
+			}
+			projects, err := ResolveProjectMapSkippingMissing(metas, nil)
+			if err == nil {
+				t.Fatalf("ResolveProjectMapSkippingMissing accepted %q: %#v", tc.path, projects)
+			}
+			if projects != nil {
+				t.Fatalf("ResolveProjectMapSkippingMissing projects = %#v, want nil on error", projects)
+			}
+		})
 	}
 }
 

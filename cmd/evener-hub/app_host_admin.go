@@ -20,8 +20,9 @@ import (
 // the AppWire host-request catalog: the forwarded methods that change the remote host's
 // durable state — provider instances, launch layers and repo trust,
 // marketplaces and plugins (including the on-demand auto-upgrade pass behind
-// plugin/checkNow), credentials and login state, the personal AGENTS.md, and
-// the spawn form's directory creation.
+// plugin/checkNow), credentials and login state (including MCP server OAuth
+// sign-in state), the personal AGENTS.md, and the spawn form's directory
+// creation.
 //
 // The proxy forwards these on the outcome-unknown error mapping instead of the
 // read methods' SessionUnavailable mapping. A transport failure mid-call cannot
@@ -42,10 +43,10 @@ import (
 // The read-only remainder — the families whose effect is a lookup or a
 // refetch, so an identical retry is harmless: instance/list, launch/{resolve,
 // schema,getLayer}, marketplace/{list,browse,refresh}, plugin/{list,components,
-// preview,checkUpdates}, auth/{status,test,list}, settings/agentsDoc/get, the
-// discovery helpers (paths/complete, path/validate, projects/recent,
-// harnesses/list, harness/diagnostic, spawn/slashCatalog, git/head), and
-// model/list — stays on AdminCall.
+// preview,checkUpdates}, auth/{status,test,list}, mcp/overview,
+// settings/agentsDoc/get, the discovery helpers (paths/complete,
+// path/validate, projects/recent, harnesses/list, harness/diagnostic,
+// spawn/slashCatalog, git/head), and model/list — stays on AdminCall.
 var remoteHostAdminMutationMethods = map[string]struct{}{
 	appwire.MethodEvenerHarnessAction: {},
 
@@ -95,6 +96,13 @@ var remoteHostAdminMutationMethods = map[string]struct{}{
 	appwire.MethodEvenerAuthDeviceStart:          {},
 	appwire.MethodEvenerAuthDevicePoll:           {},
 
+	// MCP server OAuth: starting or retrying login, exchanging a code, and
+	// logout change the host's flows or stored credentials. The overview is a
+	// read and stays on AdminCall.
+	appwire.MethodMCPServerOAuthLogin:    {},
+	appwire.MethodMCPServerOAuthComplete: {},
+	appwire.MethodMCPServerOAuthLogout:   {},
+
 	// The personal AGENTS.md, and the spawn form's directory creation.
 	appwire.MethodEvenerSettingsAgentsDocSet: {},
 	appwire.MethodEvenerDirsCreate:           {},
@@ -125,6 +133,7 @@ var remoteHostConfigNotifications = map[string]struct{}{
 	appwire.NotifyEvenerMarketplaceUpdated:       {},
 	appwire.NotifyEvenerPluginUpdated:            {},
 	appwire.NotifyEvenerSettingsAgentsDocChanged: {},
+	appwire.NotifyMCPServerOAuthLoginCompleted:   {},
 }
 
 const (

@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Evidence pages, dark</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--sel:#B1C2FF;--desk:#E9ECF1;--glass:rgba(255,255,255,.82)}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--sel:#454C74;--desk:#060607;--glass:rgba(37,41,49,.86)}
+.D [data-today],.D [data-light-only],.D .lo{display:none}
+.sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
+.sheet *{box-sizing:border-box}
+.sheet :where(p,h1,h2,ul){margin:0}
+.sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
+.T{font:700 34px/40px var(--ny)}
+.lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
+.lede b{color:var(--ink);font-weight:600}
+.h{font:600 15px/20px var(--sf);color:var(--ink)}
+.w{font:13px/18px var(--sf);color:var(--ink2)}
+.w b,.ul b{color:var(--ink);font-weight:600}
+.w code,.ul code,.tk code,.lede code{font:12px/18px var(--mono);color:var(--ink)}
+.m{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.pans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;align-items:start}
+.pans.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pan{background:var(--paper);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.ul{padding-left:16px;display:flex;flex-direction:column;gap:6px;font:13px/18px var(--sf);color:var(--ink2)}
+.pick{display:inline-block;padding:0 6px;border-radius:8px;background:var(--accent);color:var(--onaccent);font:600 11px/16px var(--sf);vertical-align:1px}
+.scs{display:flex;flex-wrap:wrap;gap:44px 32px;align-items:flex-start}
+.sc{display:flex;flex-direction:column;gap:10px}
+.lb,.pr{display:flex;gap:24px;align-items:flex-start}
+.lb .m{width:402px}
+.sc>.ul{max-width:828px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
+.none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
+.tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
+.tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
+.tk thead th{border-top:0;color:var(--ink3);padding-top:0}
+.tk tbody th{color:var(--ink);font-weight:600;white-space:nowrap}
+
+.ph{width:402px;flex:none;position:relative;overflow:hidden;background:var(--paper);color:var(--ink);padding:0 16px 16px;font:15px/20px var(--sf)}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tb{display:flex;align-items:center;gap:8px;height:60px}
+.gap{flex:1}
+.tt{flex:1;min-width:0;text-align:center;font:600 17px/22px var(--sf);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .gb,.gp{height:44px;border-radius:22px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);display:flex;align-items:center;justify-content:center;flex:none;color:var(--ink)}
+.sheet .gb{width:44px}
+.gp{padding:0 4px}
+.sheet .gp button{width:40px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--link)}
+.sheet .gb.new{background:var(--accent);color:var(--onaccent);box-shadow:none}
+.sheet .gb.wd{width:auto;padding:0 16px;gap:8px;font:600 15px/20px var(--sf)}
+.mh{font:700 34px/41px var(--ny);display:flex;align-items:center;gap:10px;padding:2px 0 10px}
+.dn::after{content:"";width:9px;height:9px;border:solid var(--ink2);border-width:0 2.4px 2.4px 0;transform:rotate(45deg);margin-top:-6px}
+.ct{font:700 22px/27px var(--ny)}
+.ct.dn{display:flex;align-items:center;gap:8px}
+.ct.dn::after{width:7px;height:7px;border-width:0 2px 2px 0;margin-top:-4px}
+.sh{font:600 20px/25px var(--ny);padding:24px 0 4px}
+.strip{display:flex;gap:22px;border-block:1px solid var(--hair);padding:8px 0;white-space:nowrap}
+.strip span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}.strip b{display:flex;align-items:center;font:600 17px/22px var(--sf);color:var(--ink)}
+.strip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim);margin-right:6px}
+
+.lr{position:relative;display:flex;flex-direction:column;gap:2px;min-height:44px;padding:12px 0 12px 20px;justify-content:center}
+.lr+.lr::before,.hr::before{content:"";position:absolute;left:20px;right:0;top:0;height:1px;background:var(--hair)}
+.l1{display:flex;align-items:flex-start;gap:10px}
+.ti{flex:1;min-width:0;font:17px/22px var(--sf);color:var(--ink)}
+.hv{font-weight:600}
+.l1 .m{flex:none;padding-top:3px}
+.l2{font:15px/20px var(--sf);color:var(--ink2)}
+.l3{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.nest{margin-left:16px}
+.dim .ti{color:var(--ink3)}
+.lr>.ic,.r>.ic{position:absolute;left:-2px;top:15px;width:16px;height:16px;color:var(--ink3)}
+.dot,.dia,.ring,.un,.half,.open,.done{position:absolute;left:1px;top:18px;width:11px;height:11px;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:19px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.ring{border:1.8px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green);transform:rotate(40deg)}
+.un{left:2.5px;top:19.5px;width:8px;height:8px;background:var(--ink)}
+.open,.half,.done{left:0;top:17px;width:13px;height:13px;border:1.6px solid var(--ink2)}
+.half{background:linear-gradient(90deg,var(--ink2) 50%,transparent 50%)}
+.done{background:var(--ink2)}
+.st .dot,.st .dia,.st .ring,.ll .dot,.ll .dia,.ll .ring{position:static;flex:none}
+.pt{display:flex;align-items:flex-end;gap:3px;height:20px;flex:none;margin-top:1px}
+.pt i{width:3px;height:3px;border-radius:1.5px;background:var(--green)}
+.pt .z{background:var(--ink3);opacity:.6}
+
+.p{font:17px/25.5px var(--ny);color:var(--ink)}
+.a{font:15px/21px var(--ny);color:var(--ink2)}
+.s{font:15px/20px var(--sf);color:var(--ink2)}
+.c{font:13px/19.5px var(--mono);color:var(--ink)}
+.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;font:15px/20px var(--sf);color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.k{flex:none}
+.n{color:var(--ink)}
+.i{font:italic 15px/20px var(--ny)}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}
+.l::after{margin-left:auto;margin-right:3px}
+.out::after{content:"";flex:none;margin-left:auto;margin-right:2px;width:8px;height:8px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;background:linear-gradient(to top right,transparent calc(50% - .8px),var(--ink3) calc(50% - .8px),var(--ink3) calc(50% + .8px),transparent calc(50% + .8px))}
+.ud{width:8px;height:14px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-left:3px}
+.bub{margin-left:auto;width:fit-content;max-width:310px;padding:10px 14px;border-radius:20px;background:#4F5BF5;color:#fff;font:17px/23.5px var(--sf)}
+.red{color:var(--redink)}
+.amb{color:var(--amberink)}
+.hl{background:var(--sel);border-radius:4px;padding:1px 0}
+.hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
+.st .m{margin-left:auto;font-weight:400}
+.rt{font:600 17px/22px var(--sf);color:var(--ink)}
+.row{display:flex;align-items:center;gap:12px}
+.end{justify-content:flex-end}
+.sheet .btn{height:44px;padding:0 20px;border-radius:22px;background:var(--wash);color:var(--ink);font:600 17px/22px var(--sf);flex:none;display:flex;align-items:center;gap:8px}
+.sheet .btn.go{background:var(--accent);color:var(--onaccent)}
+.sheet .btn.sq{width:44px;padding:0;justify-content:center}
+.sheet .opt{display:flex;align-items:center;gap:12px;min-height:44px;padding:11px 12px;border-radius:12px;background:var(--wash);font:500 17px/22px var(--sf);color:var(--ink);width:100%}
+.opt i{flex:none;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.opt i.on{background:var(--accent);box-shadow:inset 0 0 0 5px var(--accent),inset 0 0 0 20px var(--onaccent)}
+.fld{min-height:44px;padding:11px 12px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--edge);font:17px/22px var(--sf);color:var(--ink3)}
+.dock{display:flex;flex-direction:column;gap:8px;padding-top:8px}
+.flo{display:flex;align-items:center;justify-content:flex-end;height:44px;position:relative}
+.flo .mid{position:absolute;left:50%;transform:translateX(-50%)}
+.cmp{display:flex;align-items:center;gap:10px;min-height:44px;border-radius:22px;padding:0 5px 0 12px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);font:17px/22px var(--sf);color:var(--ink3)}
+.cmp.tall{flex-direction:column;align-items:stretch;gap:0;padding:0 5px 5px 12px}
+.cmp .tx{color:var(--ink);padding:11px 4px 6px}
+.cmp .ft{display:flex;align-items:center;gap:8px;min-height:34px;font:15px/20px var(--sf);color:var(--ink2)}
+.cmp .ic{color:var(--ink)}
+.disc{width:34px;height:34px;border-radius:17px;background:var(--accent);color:var(--onaccent);display:flex;align-items:center;justify-content:center;flex:none;margin-left:auto}
+.cmp .disc .ic{color:var(--onaccent);width:18px;height:18px}
+.disc.off{opacity:.35}
+.cx{width:16px;height:16px;border-radius:50%;border:2px solid var(--wash);border-top-color:var(--accent);flex:none}
+.chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px 0 8px;border-radius:8px;background:var(--wash);font:13px/18px var(--mono);color:var(--ink)}
+.chip .ic{width:14px;height:14px;color:var(--ink3)}
+.thumb{width:56px;height:56px;border-radius:8px;background:linear-gradient(135deg,var(--wash),var(--edge));flex:none}
+.lab{font:600 13px/18px var(--sf);color:var(--ink2);padding:16px 0 6px}
+.b{background:var(--inset);border-radius:12px;padding:10px 12px;overflow:hidden}
+.b .c{white-space:pre-wrap;word-break:break-word}
+.bh{display:flex;align-items:center;gap:8px;padding-bottom:8px;color:var(--ink3)}
+.bh .c{color:var(--ink2);flex:1;min-width:0}
+.bh .ic{width:16px;height:16px}
+.dl{margin:0 -12px;padding:0 12px}
+.da{background:var(--add)}
+.dd{background:var(--del)}
+.ll{display:flex;align-items:center;gap:8px;min-height:44px;font:15px/20px var(--sf);color:var(--ink2)}
+.kv{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:11px 0;font:15px/20px var(--sf);color:var(--ink2)}
+.kv .v{color:var(--ink);text-align:right;min-width:0}
+.gauge{height:4px;border-radius:2px;background:var(--wash);overflow:hidden}
+.gauge i{display:block;height:4px;width:8%;background:var(--ink2);border-radius:2px}
+.tog{width:51px;height:31px;border-radius:16px;background:var(--accent);position:relative;flex:none}
+.tog::after{content:"";position:absolute;right:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--edge);margin:6px auto 0}
+.sw{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.sw div{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.sw i{display:block;width:96px;height:60px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)}
+
+.ax .ti{font-size:53px;line-height:62px}
+.ax .l2{font-size:49px;line-height:58px}
+.ax .l3,.ax .m{font-size:44px;line-height:52px}
+.ax .mh{font-size:58px;line-height:66px}
+.ax .sh{font-size:55px;line-height:62px;padding-top:28px}
+.ax .lr{padding-left:28px;gap:4px}
+.ax .lr+.lr::before{left:28px}
+.ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:33px}
+.ax .dia{width:16px;height:16px;left:2px;top:35px;border-radius:3px}
+.ax .ring{border-width:3px}
+.ax .st{font-size:49px;line-height:58px;gap:14px}
+.ax .rt{font-size:53px;line-height:62px}
+.ax .s{font-size:49px;line-height:58px}
+.sheet .ax .btn{height:auto;min-height:88px;padding:12px 28px;border-radius:44px;font-size:53px;line-height:62px;justify-content:center;width:100%;flex-wrap:wrap}
+.ax .card{padding:20px;gap:12px}
+.ax .strip{font-size:44px;line-height:52px;min-height:76px}
+.l2 b{font-weight:600}
+.c2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cv{display:inline-block;flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin:0 2px 1px 6px}
+.cv.op{transform:rotate(135deg);margin-bottom:3px}
+.big{font:17px/22px var(--sf)}
+.sheet .pl{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--ink2);margin:-12px -10px -12px 0;flex:none}
+.stk{display:flex;gap:26px;border-block:1px solid var(--hair);padding:8px 0;width:370px}
+.stk span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}
+.stk b{font:700 20px/24px var(--ny);color:var(--ink)}
+.fold{position:absolute;left:0;right:0;top:812px;height:0;border-top:1px dashed var(--edge);z-index:2}
+.fold::after{content:"bottom of the screen";position:absolute;right:8px;top:-17px;font:11px/14px var(--sf);color:var(--ink3);background:var(--paper);padding:0 4px;border-radius:4px}
+.sheet .chip button{display:flex;color:var(--ink3)}
+.sheet .pill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:17px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 4px 12px rgba(0,0,0,.06);font:15px/20px var(--sf);color:var(--ink)}
+.pill .ring,.pill .dot,.pill .dia{position:static;flex:none}
+.pill .ic{width:16px;height:16px;color:var(--ink3)}
+.fadetop{-webkit-mask-image:linear-gradient(transparent,#000 30px);mask-image:linear-gradient(transparent,#000 30px)}
+.r>.dot,.r>.ring{top:17px}
+.r>.dia{top:18px}
+.blk{background:var(--wash);border-radius:12px;margin:0 -8px;padding:8px}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ax .ti{flex:none}
+.ax .pt{zoom:1.6}
+.ax .cv{width:14px;height:14px;border-width:3.5px 3.5px 0 0}
+.ax.ph{padding-bottom:24px}
+.tile{display:flex;flex-direction:column;gap:8px}
+.tile>div:first-child{height:96px;display:flex;align-items:center;justify-content:center;padding:12px}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px}
+.rad{display:flex;gap:20px;align-items:flex-end}
+.rad div{display:flex;flex-direction:column;gap:6px}
+.rad i{display:block;width:88px;height:56px;background:var(--raised);box-shadow:0 0 0 1px var(--edge)}
+.sheet .pill{max-width:100%;white-space:nowrap}
+.ou{width:12px;height:12px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin:5px 2px 0 auto}
+.kv.hr::before{left:0}
+.tk.wr tbody th{white-space:normal;width:48%}
+</style>
+</helmet>
+<div class="sheet D" style="width: 1800px; height: 1410px">
+<h1 class="T" data-dark-only>Evidence pages, dark</h1>
+<div class="pans lo">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>One head for every page:</b> subject in SF Mono, intent in New York italic, then one facts line. Why: the intent is the agent's sentence and the row set it that way; today the page resets it in SF.</li>
+<li><b>Everything a machine wrote sits in an inset block</b> at <code>Radius.block</code>: command output and search results too. Why: today a diff has a ground and output has none.</li>
+<li><b>Going somewhere is the standard quiet row:</b> glyph in the mark column, words in secondary ink, trailing chevron. Open working file, Agent, Identifiers and Open in Safari all use it; Safari's row ends with the leaves-Evener arrow. Why: no accent-blue links and no icon inside the words.</li>
+<li><b>A failure is the diamond and words on the facts line.</b> A section label is never red. Why: red always comes with its shape.</li>
+<li><b>Running is the ring and plain words.</b> Why: green is the ring's colour only; today "Running for 1 min" is green text.</li>
+<li><b>A one-file edit's block does not repeat the path.</b> Why: the subject line directly above it is the path.</li>
+<li><b>The job log has the same head</b> as a command: command, intent, state. Its title is "Job log". Why: today the title is the intent, cut off.</li>
+<li><b>The file reader's path reads from the working directory.</b> Why: the root-of-disk prefix is the same on every file.</li>
+<li><b>An agent's status moves to the facts line</b> with its ring. Why: today it is a field at the bottom under "Result".</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">What stays</p>
+<ul class="ul">
+<li>The toolbar: Back, the inline title, Copy and Share in one glass group. Copy's menu stays.</li>
+<li>What each page shows and the names of its sections: Output, Results, Assignment, Result, Recorded result, Arguments, Error.</li>
+<li>Syntax colour inside a block, and the add and remove grounds of a diff.</li>
+<li>The copy control on a block, and the language or line counts in its header.</li>
+<li>The job log follows its output, and keeps Jump to the end.</li>
+<li>The file reader's three controls: source or rendered, Share, Save. Markdown renders as in a reply.</li>
+<li>An agent's transcript is the conversation frame of board 18. Its name keeps the down chevron: it opens the agent's identity.</li>
+<li>Folds on a page ("Arguments", "Result details") keep their place. They take board 2's chevron after the words: the words in secondary ink, the chevron in tertiary.</li>
+</ul>
+<p class="h" style="padding-top:8px">Data the app may not have</p>
+<ul class="ul">
+<li>None new. The working directory the file reader needs is already on Session info.</li>
+<li>Not proposed: grouping search results by file. The app has the tool's text, not parsed matches.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">Titles</p>
+<p class="w">A title is always a short past-tense phrase. A tool's raw name is a machine's word, so it goes in the subject line in SF Mono and never in the title.</p>
+<table class="tk">
+<thead><tr><th scope="col">Today</th><th scope="col">Proposed</th></tr></thead>
+<tbody>
+<tr><td>Command</td><th scope="row">Ran a command</th></tr>
+<tr><td>Started a delegate</td><th scope="row">Started an agent</th></tr>
+<tr><td>Message</td><th scope="row">Sent a message</th></tr>
+<tr><td><code>memory_write</code></td><th scope="row">Used a tool</th></tr>
+<tr><td>The job's intent, cut off</td><th scope="row">Job log</th></tr>
+<tr><td>Edited a file, Read a file, Wrote a file, Searched files, Fetched a page, Listed jobs</td><th scope="row">Unchanged</th></tr>
+</tbody>
+</table>
+<p class="w">"Started a delegate" is the one place these pages say delegate; everywhere else the app says agent. Decided: the page reads "Started an agent".</p>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Evidence/</code>. The agent's transcript is the frame's (board 18).</li>
+<li>The head is one view shared by <code>EvidenceView</code>, <code>JobLogView</code> and the agent evidence.</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc">
+<p class="h">A command that failed</p>
+<div class="lb">
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Ran a command</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
+<p class="c">go test ./internal/deadletter/...</p>
+<p class="a" style="font-style:italic;padding-top:4px">Run the dead-letter tests</p>
+<p class="ll"><span class="dia"></span><b class="red" style="font-weight:600">Exited with status 1</b><span class="m">· 3 sec</span></p>
+<p class="lab" style="padding-top:8px">Output</p>
+<div class="b"><p class="c">--- <span class="red">FAIL</span>: TestReplayCopiesHeaders (0.00s)
+    replay_test.go:41: unexpected header "X-Harbor-Signature"
+<span class="red">FAIL</span>
+<span class="red">FAIL</span>    github.example/harbor/internal/deadletter    0.311s
+<span class="red">FAIL</span></p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The diamond, the words and the time share the facts line. Output is in a block, the same block the row opens in the transcript.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">An edit, with its diff</p>
+<div class="lb">
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Edited a file</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
+<p class="c">internal/deadletter/replay.go</p>
+<p class="a" style="font-style:italic;padding-top:4px">Sign replays with a fresh timestamp</p>
+<p class="ll"><span class="m">3 sec</span></p>
+<div class="r l hr" style="margin-top:-6px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg><span class="t">Open working file</span></div>
+<div class="b" style="margin-top:8px">
+<div class="bh"><span class="m gap">+3 −4</span><button aria-label="Copy the diff"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button></div>
+<p class="c dl dd">-     req.Header.Set("Content-Type", letter.Header.Get("Content-Type"))</p>
+<p class="c dl dd">-     req.Header.Set("X-Harbor-Event", letter.Header.Get("X-Harbor-Event"))</p>
+<p class="c dl dd">-     _, err = http.DefaultClient.Do(req)</p>
+<p class="c dl dd">-     return err</p>
+<p class="c dl da">+     req.Header = letter.Header.Clone()</p>
+<p class="c dl da">+     r.signer.Sign(req, letter.Body, r.now())</p>
+<p class="c dl da">+     return r.client.Do(req)</p>
+</div>
+<p class="lab">Recorded result</p>
+<p class="s" style="color:var(--ink)">Applied 1 edit to internal/deadletter/replay.go.</p>
+</div>
+</div>
+<ul class="ul lo">
+<li>Open working file is a row: the document glyph in the mark column, the chevron at the trailing edge.</li>
+<li>The block's header keeps the counts and Copy. A patch that touches several files keeps a path in each block's header.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">A file that was read</p>
+<div class="lb">
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Read a file</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
+<p class="c">config/harbor.yaml</p>
+<p class="a" style="font-style:italic;padding-top:4px">Read the service config</p>
+<p class="ll"><span class="m">Lines 1–3 · 1 sec</span></p>
+<div class="r l hr" style="margin-top:-6px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg><span class="t">Open working file</span></div>
+<div class="b" style="margin-top:8px">
+<div class="bh"><span class="m gap">yaml</span><button aria-label="Copy the lines"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button></div>
+<p class="c">deadletter:
+  retention: 168h
+  max_per_endpoint: 5000</p>
+</div>
+</div>
+</div>
+</section>
+<section class="sc">
+<p class="h">A search</p>
+<div class="lb">
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Searched files</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
+<p class="c">ep_7Q2M</p>
+<p class="a" style="font-style:italic;padding-top:4px">Look up the busiest failing endpoint</p>
+<p class="ll"><span class="m">1 match in <span class="c" style="color:inherit">config</span> · 3 sec</span></p>
+<p class="lab" style="padding-top:8px">Results</p>
+<div class="b"><p class="c">config/receivers.yaml:88:  - id: ep_7Q2M  # warehouse scanner bridge, retries aggressively</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The pattern is the subject, like a command or a path. Where it looked joins the facts line, so the two labelled fields go.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Starting an agent</p>
+<div class="lb">
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Started an agent</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
+<p class="c">retry-survey</p>
+<p class="a" style="font-style:italic;padding-top:4px">Survey retry call sites</p>
+<p class="ll"><span class="ring"></span><span>Running</span><span class="m">· 1 sec</span></p>
+<p class="lab" style="padding-top:8px">Assignment</p>
+<p class="p">List every place harbor retries an outbound request.</p>
+<div class="r l" style="margin-top:8px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19c0-3.3 2.7-5 6-5s6 1.7 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14c2.5 0 4 1.5 4 4"/></svg><span class="k">Agent</span><span class="t n">retry-survey</span></div>
+<div class="r l hr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/></svg><span class="t">Identifiers</span></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The agent's name is the subject. Its state sits on the facts line with the ring, and the "Result / Status" field goes.</li>
+<li>Both rows are the one link row. Today their chevrons differ in weight and colour.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">The job log</p>
+<div class="lb">
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Job log</p><button class="gb" aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button></div>
+<p class="c">go test ./internal/dispatch/... -race -count=5</p>
+<p class="a" style="font-style:italic;padding-top:4px">Run the dispatcher tests under the race detector</p>
+<p class="ll"><span class="ring"></span><span>Running for 1 min</span></p>
+<p class="lab" style="padding-top:8px">Output</p>
+<div class="b"><p class="c">=== RUN   TestRetryBudget/endpoint_01
+=== RUN   TestRetryBudget/endpoint_02
+=== RUN   TestRetryBudget/endpoint_03
+=== RUN   TestRetryBudget/endpoint_04
+=== RUN   TestRetryBudget/endpoint_05
+=== RUN   TestRetryBudget/endpoint_06
+=== RUN   TestRetryBudget/endpoint_07
+=== RUN   TestRetryBudget/endpoint_08</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The intent is shown whole under the command. Finished, the facts line reads "Exited with status 0 after 2 min, 20 sec", as today, with no mark.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">The file reader</p>
+<div class="lb">
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">retry-budget.md</p><div class="gp"><button aria-label="Show source"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.500 7l-5 5 5 5M15.500 7l5 5-5 5M13.500 5l-3 14"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button><button aria-label="Save"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11M8 10l4 4 4-4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
+<p class="c" style="color:var(--ink2)">docs/retry-budget.md</p>
+<h2 class="ct" style="padding-top:14px">Retry budget</h2>
+<p class="p" style="padding-top:6px">A receiver may retry up to 20 times per ten-minute window.</p>
+</div>
+</div>
+<ul class="ul lo">
+<li>The path is a machine's word, so it is SF Mono, and it starts at the session's working directory. A file outside it keeps its full path.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">An agent's transcript</p>
+<div class="lb">
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="ph sp">
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><span class="gap"></span><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<h2 class="ct dn">backoff-load-test</h2>
+<p class="m" style="padding:2px 0 8px">Parent: Add a retry budget to the webhook dispatcher</p>
+<button class="pill"><span class="ring"></span>Working · writing a reply</button>
+<p class="bub" style="margin-top:18px">Run the dispatcher against a receiver that fails half its requests and report retry volume per endpoint.</p>
+<p class="p" style="padding-top:16px">Starting a local receiver that fails every other request.</p>
+<div class="r"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10l3 2-3 2M12.5 15H16"/></svg><span class="t i">Start the failing receiver</span><i class="cv"></i></div>
+<p class="p">The failing receiver is up. Next I'll point 40 test endpoints at it and drive traffic.</p>
+<div class="dock">
+<div class="flo"><button class="gb" aria-label="Needs you: open the next session that needs you"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
+<div class="cmp"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Queue a message</span><span class="disc"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5" style="fill:currentColor;stroke:none"/></svg></span></div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays. It is the frame of board 18 with the agent's name where the session's name goes.</li>
+</ul>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":1410}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

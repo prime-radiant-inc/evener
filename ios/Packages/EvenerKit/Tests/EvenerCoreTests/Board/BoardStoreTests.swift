@@ -127,13 +127,16 @@ final class BoardHarness {
     /// Every frame the client sent before a probe call made now, that no
     /// test has asked for yet: what went out, with nothing still on its way.
     func sentBeforeProbe() async -> [SentFrame] {
-        let probe = Task { [session] in
+        // A child task, so the test's time limit ends the probe's call too. A
+        // cancelled `next` returns without answering it, and the call's own
+        // timeout runs on a clock nothing advances.
+        async let probe: Void = { [session] in
             _ = try? await session.call(.threadUnsubscribe, ThreadUnsubscribeParams(ref: "probe"))
-        }
+        }()
         if let id = await next(WireMethod.threadUnsubscribe.name)?.id {
             socket?.deliver(#"{"id":\#(id),"result":{}}"#)
         }
-        await probe.value
+        await probe
         return unclaimed
     }
 

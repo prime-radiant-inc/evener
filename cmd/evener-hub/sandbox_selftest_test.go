@@ -240,3 +240,25 @@ func TestSandboxContainsPluginStore(t *testing.T) {
 		t.Fatalf("plugin store escaped the sandbox: wrote to the default root %s instead", escapedRegistry)
 	}
 }
+
+// TestSandboxContainsMCPOAuthStore proves the fuzz sandbox keeps its MCP OAuth
+// credential store inside s.Root rather than falling back to XDG_STATE_HOME.
+func TestSandboxContainsMCPOAuthStore(t *testing.T) {
+	fakeStateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", fakeStateHome)
+	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
+	installDenyTransport(t)
+	s := newSandbox(t)
+
+	wantStore := filepath.Join(s.Root, "mcp-oauth")
+	if s.Config.MCPOAuthStoreRoot != wantStore {
+		t.Fatalf("sandbox MCPOAuthStoreRoot = %q, want %q", s.Config.MCPOAuthStoreRoot, wantStore)
+	}
+	if _, err := os.Stat(filepath.Join(wantStore, "tokens")); err != nil {
+		t.Fatalf("MCP OAuth store missing inside sandbox root %s: %v", wantStore, err)
+	}
+	escapedStore := filepath.Join(fakeStateHome, "evener", "mcp-oauth")
+	if _, err := os.Stat(escapedStore); err == nil {
+		t.Fatalf("MCP OAuth store escaped the sandbox into default XDG state root %s", escapedStore)
+	}
+}

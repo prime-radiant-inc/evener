@@ -579,6 +579,7 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/marketplace/list":                 true,
 		"evener/marketplace/refresh":              true,
 		"evener/marketplace/remove":               true,
+		"evener/mcp/overview":                     true,
 		"evener/mobile/pairing":                   false,
 		"evener/navigation/read":                  false,
 		"evener/notices/list":                     false,
@@ -644,6 +645,9 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/hub/schedule/delete":      false,
 		"evener/upgrade":                  false,
 		"goal/set":                        false,
+		"mcpServer/oauth/complete":        true,
+		"mcpServer/oauth/login":           true,
+		"mcpServer/oauth/logout":          true,
 		"model/list":                      true, // discovery: the host's own model inventory (ScopeBoth)
 		"notes/human/set":                 false,
 		"thread/clear":                    false,
@@ -785,6 +789,10 @@ func TestHostAdminAllowListNamesEverySettingsPaneMethod(t *testing.T) {
 		appwire.MethodEvenerHarnessDiagnostic,
 		appwire.MethodEvenerSpawnSlashCatalog,
 		appwire.MethodEvenerGitHead,
+		appwire.MethodEvenerMCPOverview,
+		appwire.MethodMCPServerOAuthLogin,
+		appwire.MethodMCPServerOAuthComplete,
+		appwire.MethodMCPServerOAuthLogout,
 		appwire.MethodModelList,
 	} {
 		if !appwire.IsHostRequestMethod(name) {
@@ -1876,6 +1884,7 @@ func TestHostAdminMutationClassificationMatchesAllowList(t *testing.T) {
 		appwire.MethodEvenerHarnessOptions:       true,
 		appwire.MethodEvenerSpawnSlashCatalog:    true,
 		appwire.MethodEvenerGitHead:              true,
+		appwire.MethodEvenerMCPOverview:          true,
 		appwire.MethodModelList:                  true,
 	}
 
@@ -1907,6 +1916,53 @@ func TestHostAdminMutationClassificationMatchesAllowList(t *testing.T) {
 	}
 	if _, ok := remoteHostAdminMutationMethods[appwire.MethodEvenerHostAttach]; ok {
 		t.Errorf("%q must not be classified as a forwarded mutation: it is a controller-local method", appwire.MethodEvenerHostAttach)
+	}
+}
+
+// TestHostAdminMCPOAuthRoutingClassification pins the remote-admin boundary
+// for MCP server overview and OAuth sign-in: the overview is a forwarded read,
+// the three OAuth methods are forwarded non-idempotent mutations, and the
+// login-completed notification is relayed as a host-owned config notification.
+func TestHostAdminMCPOAuthRoutingClassification(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		appwire.MethodEvenerMCPOverview,
+		appwire.MethodMCPServerOAuthLogin,
+		appwire.MethodMCPServerOAuthComplete,
+		appwire.MethodMCPServerOAuthLogout,
+	} {
+		if !appwire.IsHostRequestMethod(name) {
+			t.Errorf("%q is not on the host-request allow-list", name)
+		}
+	}
+	if isRemoteHostAdminMutation(appwire.MethodEvenerMCPOverview) {
+		t.Errorf("%q is classified as a mutation; the overview is a read", appwire.MethodEvenerMCPOverview)
+	}
+	for _, name := range []string{
+		appwire.MethodMCPServerOAuthLogin,
+		appwire.MethodMCPServerOAuthComplete,
+		appwire.MethodMCPServerOAuthLogout,
+	} {
+		if !isRemoteHostAdminMutation(name) {
+			t.Errorf("%q is not classified as a non-idempotent forwarded mutation", name)
+		}
+	}
+	if !isRemoteHostConfigNotification(appwire.NotifyMCPServerOAuthLoginCompleted) {
+		t.Errorf("%q is not relayed as a host-owned config notification", appwire.NotifyMCPServerOAuthLoginCompleted)
+	}
+	shared := map[string]bool{}
+	for _, name := range readSharedHostRequestMethods(t) {
+		shared[name] = true
+	}
+	for _, name := range []string{
+		appwire.MethodEvenerMCPOverview,
+		appwire.MethodMCPServerOAuthLogin,
+		appwire.MethodMCPServerOAuthComplete,
+		appwire.MethodMCPServerOAuthLogout,
+	} {
+		if !shared[name] {
+			t.Errorf("%q is missing from %s", name, sharedHostRequestMethodsPath)
+		}
 	}
 }
 

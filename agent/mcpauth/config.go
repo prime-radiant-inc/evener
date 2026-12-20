@@ -155,6 +155,26 @@ func isLoopbackRedirectHost(host string) bool {
 	}
 }
 
+// urlAllowsOAuth reports whether target may carry OAuth credentials or enter
+// OAuth discovery: https, or http on a loopback host.
+func urlAllowsOAuth(target *url.URL) bool {
+	if target == nil {
+		return false
+	}
+	return strings.EqualFold(target.Scheme, "https") ||
+		(strings.EqualFold(target.Scheme, "http") && isLoopbackRedirectHost(target.Hostname()))
+}
+
+// EndpointAllowsOAuth reports whether canonicalEndpoint may use OAuth,
+// matching the HTTPS-or-loopback rule login and discovery enforce.
+func EndpointAllowsOAuth(canonicalEndpoint string) bool {
+	parsed, err := url.Parse(canonicalEndpoint)
+	if err != nil {
+		return false
+	}
+	return urlAllowsOAuth(parsed)
+}
+
 // EndpointFingerprint identifies a canonical endpoint together with the
 // non-secret parts of its OAuth configuration. Length-delimited fields keep
 // adjacent values distinct, scopes are order-independent, and clientSecret is

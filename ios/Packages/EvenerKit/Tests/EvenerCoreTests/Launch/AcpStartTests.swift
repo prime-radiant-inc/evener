@@ -24,7 +24,7 @@ struct AcpStartTests {
     ) async throws -> LaunchStore {
         let store = makeStore(hub, persistence: persistence ?? InMemoryPersistence())
         let load = Task { try await store.loadHarnesses() }
-        await hub.answer("evener/harnesses/list", #"{"data":[{"id":"codex","kind":"acp","fileInput":true}]}"#)
+        try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"codex","kind":"acp","fileInput":true}]}"#)
         try await load.value
         if selecting { await store.selectHarness("codex") }
         return store
@@ -44,7 +44,7 @@ struct AcpStartTests {
         #expect(store.startBlockReason == nil)
 
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         let params = try startParams(start)
         #expect(params.harness == "codex")
         #expect(params.input == [InputItem(type: "text", text: "hello")])
@@ -83,7 +83,7 @@ struct AcpStartTests {
         #expect(store.heldHarnessConfinement == nil)
         #expect(store.startBlockReason == nil)
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         #expect(try startParams(start).launchOverrides == nil)
         hub.reply(start, startedThread())
         #expect(createdRef(await starting.value) != nil)
@@ -119,7 +119,7 @@ struct AcpStartTests {
         store.setStagedAttachments([])
         #expect(!store.attachmentsUnsupported)
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         #expect(try startParams(start).input == [InputItem(type: "text", text: "hello")])
         hub.reply(start, startedThread())
         #expect(createdRef(await starting.value) != nil)
@@ -150,7 +150,7 @@ struct AcpStartTests {
         #expect(store.promptMentions.isEmpty)
         #expect(!store.selectionsUnsupported)
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         #expect(try startParams(start).input == [InputItem(type: "text", text: "hello")])
         hub.reply(start, startedThread())
         #expect(createdRef(await starting.value) != nil)
@@ -176,7 +176,7 @@ struct AcpStartTests {
         // draft's hold keys on the descriptor that names this harness
         // installed, so the test loads it the way the sheet does.
         let load = Task { try await store.loadHarnesses() }
-        await hub.answer("evener/harnesses/list", #"{"data":[{"id":"codex","kind":"acp","fileInput":true}]}"#)
+        try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"codex","kind":"acp","fileInput":true}]}"#)
         try await load.value
         #expect(store.harness == "codex")
         #expect(store.manager)
@@ -188,7 +188,7 @@ struct AcpStartTests {
         #expect(store.startBlockReason == .harnessConfinement(.readOnly))
         store.setAccessMode(nil)
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         let params = try startParams(start)
         #expect(params.harness == "codex")
         #expect(params.modelProvider.isEmpty && params.model.isEmpty && params.reasoningEffort.isEmpty)

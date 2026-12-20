@@ -2404,7 +2404,7 @@ describe("document chips under the agent's messages (spec 8.2)", () => {
 						toolName: "write_file",
 						status: "completed",
 						// A wire Thread's times are epoch milliseconds; the reducer's
-						// epochMsToISO hands documentReferences the ISO string.
+						// epochMsToISO hands scanSession the ISO string.
 						completedAt: Date.parse(WROTE_AT),
 						argumentsJson: JSON.stringify({ file_path: `/home/jesse/git/evener/${PLAN_PATH}`, content: "# Plan" }),
 					},
@@ -2460,6 +2460,97 @@ describe("document chips under the agent's messages (spec 8.2)", () => {
 			title: "Session",
 			cwd: "/home/jesse/git/evener",
 			documents: [{ path: PLAN_PATH, kind: "Plan", updatedAt: WROTE_AT }],
+		});
+	});
+
+	it("lists and opens documents written under the artifacts and scratch roots", async () => {
+		const artifactsDir = "/state/sessions/served/artifacts";
+		const scratchDir = "/tmp/evener-scratch/served";
+		const artifactAt = "2026-09-26T11:45:00.000Z";
+		const scratchAt = "2026-09-26T11:39:00.000Z";
+		const artifactReference = {
+			path: "report.md",
+			cwd: artifactsDir,
+			readTarget: `${artifactsDir}/report.md`,
+			provenance: "absolute" as const,
+			root: "artifacts" as const,
+		};
+		const scratchReference = {
+			path: "notes.txt",
+			cwd: scratchDir,
+			readTarget: `${scratchDir}/notes.txt`,
+			provenance: "absolute" as const,
+			root: "scratch" as const,
+		};
+		const served = thread("ref-served-documents", "idle");
+		(served as unknown as { cwd: string }).cwd = "/home/jesse/git/evener";
+		const evener = (served as unknown as { evener: Record<string, unknown> }).evener;
+		evener.artifactsDir = artifactsDir;
+		evener.scratchDir = scratchDir;
+		(served as unknown as { turns: unknown[] }).turns = [
+			{
+				id: "t1",
+				status: "completed",
+				itemsView: "default",
+				items: [
+					{
+						id: "write-artifact",
+						turnId: "t1",
+						type: "commandExecution",
+						toolName: "write_file",
+						status: "completed",
+						completedAt: Date.parse(artifactAt),
+						argumentsJson: JSON.stringify({ file_path: artifactReference.readTarget, content: "# Report" }),
+					},
+					{
+						id: "write-scratch",
+						turnId: "t1",
+						type: "commandExecution",
+						toolName: "write_file",
+						status: "completed",
+						completedAt: Date.parse(scratchAt),
+						argumentsJson: JSON.stringify({ file_path: scratchReference.readTarget, content: "notes" }),
+					},
+					{
+						id: "said-served",
+						turnId: "t1",
+						type: "agentMessage",
+						status: "completed",
+						text: `See [the report](file://${artifactReference.readTarget}) and \`${scratchReference.readTarget}\`.`,
+					},
+				],
+			},
+		];
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("# Report\n"));
+		vi.mocked(navigation.navigate).mockClear();
+		const { tree } = await mount(served);
+		await settle();
+		const chip = tree.root.findAll(
+			(node) => String(node.type) === "Pressable" && String(node.props.accessibilityLabel).startsWith("Doc, "),
+		)[0];
+		if (!chip) throw new Error("no retained-root document chip");
+		act(() => chip.props.onPress());
+		expect(navigation.navigate).toHaveBeenCalledWith("Reader", {
+			hubId: "hub-1",
+			sessionRef: "ref-served-documents",
+			path: "report.md",
+			reference: artifactReference,
+			sessionTitle: "Session",
+			updatedAt: artifactAt,
+		});
+		vi.mocked(navigation.navigate).mockClear();
+		const files = pressable(tree, "Files, 2, new or changed");
+		if (!files) throw new Error("no Files chip");
+		act(() => files.props.onPress());
+		expect(navigation.navigate).toHaveBeenCalledWith("FilesSheet", {
+			hubId: "hub-1",
+			ref: "ref-served-documents",
+			title: "Session",
+			cwd: "/home/jesse/git/evener",
+			documents: [
+				{ path: "report.md", kind: "Doc", updatedAt: artifactAt, reference: artifactReference },
+				{ path: "notes.txt", kind: "Code", updatedAt: scratchAt, reference: scratchReference },
+			],
 		});
 	});
 });

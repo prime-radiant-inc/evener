@@ -12,7 +12,7 @@ struct WorkspaceFileTests {
         await hub.connect()
         let settings = HostSettings(session: hub.session, host: "builder")
         let first = Task { try await settings.directoryEntries(in: "/work", limit: 2) }
-        let request = await hub.request("evener/host/request", forwarded: "evener/paths/complete")
+        let request = try await hub.request("evener/host/request", forwarded: "evener/paths/complete")
         #expect(request.host == "builder")
         #expect(try request.params(as: PathsCompleteParams.self) == PathsCompleteParams(prefix: "/work/", limit: 3, includeFiles: true))
         hub.reply(request, #"{"data":["/work/A.swift","/work/Build/","/work/Z.md"]}"#)
@@ -22,7 +22,7 @@ struct WorkspaceFileTests {
         #expect(page.hasMore && page.directory == "/work")
 
         let more = Task { try await settings.directoryEntries(in: "/work", limit: 10) }
-        let next = await hub.request("evener/host/request", forwarded: "evener/paths/complete")
+        let next = try await hub.request("evener/host/request", forwarded: "evener/paths/complete")
         hub.reply(next, #"{"data":["/work/A.swift","/work/Build/","/work/Z.md","/worker/other","/work/../outside","/work/nested/deep","/work/Z.md"]}"#)
         let all = try await more.value
         #expect(all.entries.map(\.path) == ["/work/A.swift", "/work/Build", "/work/Z.md"])
@@ -35,12 +35,12 @@ struct WorkspaceFileTests {
         await hub.connect()
         let settings = HostSettings(session: hub.session, host: "builder")
         let page = Task { try await settings.directoryEntries(in: "/", includeFiles: false) }
-        let first = await hub.request("evener/host/request", forwarded: "evener/paths/complete")
+        let first = try await hub.request("evener/host/request", forwarded: "evener/paths/complete")
         #expect(try first.params(as: PathsCompleteParams.self) == PathsCompleteParams(prefix: "/", limit: 101, includeFiles: false))
         hub.reply(first, #"{"data":["/src"]}"#)
         #expect(try await page.value.entries.first?.isDirectory == true)
         let next = Task { try await settings.directoryEntries(in: "/src", includeFiles: false) }
-        hub.fail(await hub.request("evener/host/request", forwarded: "evener/paths/complete"), code: -32601)
+        hub.fail(try await hub.request("evener/host/request", forwarded: "evener/paths/complete"), code: -32601)
         await #expect(throws: WireCallError.self) { try await next.value }
         #expect(!hub.sent.contains { $0.method == "evener/paths/complete" })
         await hub.shutDown()
@@ -52,8 +52,8 @@ struct WorkspaceFileTests {
         let host = HostSettings(session: hub.session, host: LaunchHost.local)
         for limit in [2, 6] {
             let result = Task { try await host.directoryEntries(in: "/work", limit: limit, showHidden: true) }
-            let first = await hub.request("evener/paths/complete")
-            let second = await hub.request("evener/paths/complete")
+            let first = try await hub.request("evener/paths/complete")
+            let second = try await hub.request("evener/paths/complete")
             for request in [first, second] {
                 let params = try request.params(as: PathsCompleteParams.self)
                 let candidates = params.prefix == "/work/." ? ["/work/.env.example", "/work/.github/", "/work/a.md", "/work/b.md"] : ["/work/a.md", "/work/b.md"]
@@ -72,18 +72,18 @@ struct WorkspaceFileTests {
         await hub.connect()
         let settings = HostSettings(session: hub.session, host: LaunchHost.local)
         let home = Task { try await settings.directoryEntries(matching: ".") }
-        let validation = await hub.request("evener/path/validate")
+        let validation = try await hub.request("evener/path/validate")
         #expect(try validation.params(as: PathValidateParams.self) == PathValidateParams(path: "~", kind: "dir"))
         hub.reply(validation, #"{"path":"/Users/a","valid":true}"#)
-        let listing = await hub.request("evener/paths/complete")
+        let listing = try await hub.request("evener/paths/complete")
         #expect(try listing.params(as: PathsCompleteParams.self).prefix == "/Users/a/.")
         hub.reply(listing, #"{"data":["/Users/a/.config/"]}"#)
         let page = try await home.value
         #expect(page.directory == "/Users/a" && page.entries.first?.path == "/Users/a/.config")
 
         let gone = Task { try await settings.directoryEntries(in: "/gone") }
-        hub.reply(await hub.request("evener/paths/complete"), #"{"data":[]}"#)
-        hub.reply(await hub.request("evener/path/validate"), #"{"path":"/gone","valid":false}"#)
+        hub.reply(try await hub.request("evener/paths/complete"), #"{"data":[]}"#)
+        hub.reply(try await hub.request("evener/path/validate"), #"{"path":"/gone","valid":false}"#)
         await #expect(throws: WorkspaceFileError.directoryUnavailable) { try await gone.value }
         await hub.shutDown()
     }

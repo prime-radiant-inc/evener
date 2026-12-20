@@ -1098,8 +1098,9 @@ var navigationStatsLogFor = hubLogFor
 // per ref host so a stalled peer fills only its own pool and fails fast with
 // Unavailable; forwardedDaemonControl admits a daemon retire forwarded to the
 // local daemon (#4080, #3921); forwardedProvisionPlan admits a plan whose
-// remote inventory reply can stall. Each predicate keeps malformed or invalid
-// params inline so error order stays deterministic.
+// remote inventory reply can stall; forwardedMCPOverview admits the bare MCP
+// overview probe into the local pool. Each predicate keeps malformed or
+// invalid params inline so error order stays deterministic.
 func concurrentForwardedRequest(method string, params json.RawMessage) (pool string, ok bool) {
 	if pool, ok := forwardedHostRead(method, params); ok {
 		return pool, true
@@ -1108,6 +1109,9 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 		return pool, true
 	}
 	if pool, ok := forwardedHarnessOptions(method, params); ok {
+		return pool, true
+	}
+	if pool, ok := forwardedMCPOverview(method, params); ok {
 		return pool, true
 	}
 	if pool, ok := forwardedMutationStatus(method, params); ok {
@@ -1216,6 +1220,21 @@ func forwardedHarnessOptions(method string, params json.RawMessage) (string, boo
 	return appwire.LocalSourceID, true
 }
 
+// forwardedMCPOverview admits the bare evener/mcp/overview probe into the
+// local concurrent pool so a stalled MCP server cannot block unrelated requests
+// on the browser connection's serial worker. Malformed params stay inline so
+// validation error ordering is unchanged.
+func forwardedMCPOverview(method string, params json.RawMessage) (string, bool) {
+	if method != appwire.MethodEvenerMCPOverview {
+		return "", false
+	}
+	var overview appwire.MCPOverviewParams
+	if len(params) > 0 && json.Unmarshal(params, &overview) != nil {
+		return "", false
+	}
+	return appwire.LocalSourceID, true
+}
+
 func newHubAppServer(cfg hubcore.WebConfig, sources *appsource.Registry) *appserver.Server {
 	return newHubAppServerWithNavigation(cfg, sources, nil, nil)
 }
@@ -1234,11 +1253,11 @@ func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Reg
 // (most tests, and any embedder calling this constructor's exported
 // wrappers directly).
 func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings) {
-	server, hostAdmin, hostManage, notices, authController, pairings, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
+	server, hostAdmin, hostManage, notices, authController, pairings, _, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
 	return server, hostAdmin, hostManage, notices, authController, pairings
 }
 
-func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings, *hubSchedules) {
+func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *devicePairings, *hubSchedules, *hubMCPAuthController) {
 	// One fallback registry when cfg carries no live one, built once here so
 	// every host surface below — attach, management, and the admin proxy —
 	// validates against the same instance: a host added at runtime must be
@@ -1439,6 +1458,13 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		wirePluginStoreBroadcast(mgr, server)
 	}
 	cfg.PluginManager = mgr
+	mcpAuth, mcpAuthErr := newHubMCPAuthController(cfg)
+	if mcpAuthErr != nil {
+		hubLog.Warn("MCP OAuth credential store unavailable; MCP server overview runs degraded")
+	}
+	registerMCPOAuthHandlers(server, mcpAuth, func(params appwire.NotifyMCPServerOAuthLoginCompletedParams) {
+		server.BroadcastAll(appwire.NotifyMCPServerOAuthLoginCompleted, params)
+	})
 	pluginsController := &hubPluginsController{mgr: mgr, launchConfigRoot: hubLaunchConfigRoot(cfg), log: hubLog}
 	relay := newHubRelay(server, cfg, sources)
 	if observeHubRelay != nil {
@@ -1490,7 +1516,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	registerDaemonHandlers(server, cfg, sources)
 	registerPinSectionHandlers(server, cfg, navigation, resolve)
 	registerSessionSeenHandler(server, cfg, navigation)
-	registerMiscHandlers(server, cfg, sources)
+	registerMiscHandlers(server, cfg, sources, mcpAuth)
 	// Component 08's host registry surface (add/list/status/remove from slice
 	// 1; update from slice 2). Controller-local, never dials; add and remove
 	// invalidate the manifest's sources, and an edit that changes the roots
@@ -1579,7 +1605,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		configRoot: hubLaunchConfigRoot(cfg),
 		userRoot:   hubUserConfigRoot(cfg),
 	})
-	return server, hostAdmin, hostManage, notices, authController, pairings, schedules
+	return server, hostAdmin, hostManage, notices, authController, pairings, schedules, mcpAuth
 }
 
 func normalizedAdmissionRef(params appwire.ThreadReadParams) string {
@@ -2322,7 +2348,7 @@ const recentProjectDirsLimit = 15
 
 // registerMiscHandlers registers hub RPC handlers that are not owned by a
 // focused controller registration.
-func registerMiscHandlers(server *appserver.Server, cfg hubcore.WebConfig, sources *appsource.Registry) {
+func registerMiscHandlers(server *appserver.Server, cfg hubcore.WebConfig, sources *appsource.Registry, mcpAuth *hubMCPAuthController) {
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerUpgrade, hubUpgrade)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerUpdateCheck, hubUpdateCheck)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerUpdateApply, hubUpdateApply)
@@ -2392,7 +2418,7 @@ func registerMiscHandlers(server *appserver.Server, cfg hubcore.WebConfig, sourc
 		return hubSpawnSlashCatalog(ctx, cfg, params)
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSettingsOverview, func(ctx context.Context, _ appwire.EmptyParams) (appwire.SettingsOverviewResponse, error) {
-		return hubSettingsOverview(ctx, cfg)
+		return hubSettingsOverview(ctx, cfg, mcpAuth)
 	})
 }
 

@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,14 +11,13 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/mcpconfig"
-	"primeradiant.com/evener/agent/mcpprobe"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/internal/launchconfig"
+	"primeradiant.com/evener/internal/mcpresolve"
 )
 
 // hubSettingsOverview answers evener/settings/overview: the field bag behind
@@ -27,12 +25,12 @@ import (
 // appwire.SettingsOverviewResponse's doc comment for the exact web_settings.go
 // field citations this mirrors — it is the JSON-RPC replacement for that file's
 // settingsData construction, for exactly those five sections.
-func hubSettingsOverview(ctx context.Context, cfg hubcore.WebConfig) (appwire.SettingsOverviewResponse, error) {
+func hubSettingsOverview(ctx context.Context, cfg hubcore.WebConfig, mcpAuth *hubMCPAuthController) (appwire.SettingsOverviewResponse, error) {
 	return appwire.SettingsOverviewResponse{
 		Hub:           settingsHubOverview(cfg),
 		Storage:       &appwire.SettingsStorageOverview{StateDir: cfg.StateDir},
 		Agents:        settingsAgentRoster(),
-		McpDiscovered: settingsMCPOverview(ctx, cfg),
+		McpDiscovered: settingsMCPOverview(ctx, mcpAuth),
 	}, nil
 }
 
@@ -112,51 +110,43 @@ func settingsAgentRoster() []appwire.SettingsAgentEntry {
 	return agents
 }
 
-// settingsMCPOverview probes the merged MCP configuration a session would use,
-// through the same mcpconfig.Discover path as Session.initMCP: the user-global
-// config, the project config at the discovery directory's git root, and the
-// launch configuration's MCP files and inline servers (the argv sources a
-// spawned session receives), with later layers shadowing earlier ones by
-// server name — with one deliberate difference from a session: the
-// checkout-controlled launch.local.toml is never applied (mcpOverviewResolveLaunch
-// resolves trusted layers only), because the probe runs with no launch or
-// trust decision behind it. An explicitly supplied cfg.MCPConfigPath, when it
-// exists, is appended as the highest-precedence file.
-//
-// A missing file is the empty state, not an error. A malformed explicit
-// session-local file surfaces as Error, as it does for a session (Discover
-// treats CLI-supplied files as fatal). A malformed user-global or project
-// layer is skipped by Discover with a warning, exactly as a session skips it;
-// those warnings stay in Error alongside the successfully discovered Servers
-// so a shrinking server list has a visible cause. Each probe
-// (agent/mcpprobe.Probe) runs under its own bounded timeout in parallel with
-// the others, so this never blocks the response beyond that per-probe bound
-// regardless of how many servers are configured.
-func settingsMCPOverview(ctx context.Context, cfg hubcore.WebConfig) *appwire.SettingsMCPOverview {
-	dir := mcpOverviewDiscoveryDir(cfg)
-	extraFiles, inlineSpecs, launchEnv, diagnostics := mcpOverviewLaunchSources(cfg, dir)
-	if cfg.MCPConfigPath != "" {
-		if _, err := os.Stat(cfg.MCPConfigPath); err == nil {
-			extraFiles = append(extraFiles, cfg.MCPConfigPath)
-		}
+// settingsMCPOverview shares the MCP OAuth controller's overview so the
+// mobile/iOS read-only settings field and evener/mcp/overview agree exactly.
+func settingsMCPOverview(ctx context.Context, mcpAuth *hubMCPAuthController) *appwire.SettingsMCPOverview {
+	if mcpAuth == nil {
+		return &appwire.SettingsMCPOverview{Error: "MCP OAuth is unavailable on this host"}
 	}
-	configs, warnings, err := mcpconfig.DiscoverWithLaunchEnv(mcpOverviewDiscoveryEnv(dir), extraFiles, inlineSpecs, launchEnv)
+	overview, err := mcpAuth.Overview(ctx, appwire.MCPOverviewParams{})
 	if err != nil {
 		return &appwire.SettingsMCPOverview{Error: err.Error()}
 	}
-	diagnostics = append(diagnostics, warnings...)
-	results := mcpprobe.Probe(ctx, configs)
-	servers := make([]appwire.SettingsMCPServerEntry, 0, len(configs))
-	for i, c := range configs {
-		servers = append(servers, appwire.SettingsMCPServerEntry{
-			Name:      c.Name,
-			Transport: results[i].Transport,
-			Status:    results[i].Status,
-			Error:     results[i].Error,
-		})
+	return &overview
+}
+
+// mcpOverviewResolveInputs builds the shared MCP resolver inputs for dir:
+// trusted launch-layer MCP files, inline servers, launch env, and plugin
+// dirs, plus an existing explicit cfg.MCPConfigPath. tolerantOAuth selects
+// logout discovery for targetServer. A launch-layer resolution error is
+// returned alongside the partial inputs so callers that delete credentials can
+// refuse while the overview can still show its partial rows and diagnostic.
+func mcpOverviewResolveInputs(cfg hubcore.WebConfig, dir string, tolerantOAuth bool, targetServer string) (mcpresolve.Inputs, []string, error) {
+	configFiles, inlineSpecs, launchEnv, pluginDirs, diagnostics, launchErr := mcpOverviewLaunchSources(cfg, dir)
+	if cfg.MCPConfigPath != "" {
+		if _, err := os.Stat(cfg.MCPConfigPath); err == nil {
+			configFiles = append(configFiles, cfg.MCPConfigPath)
+		}
 	}
-	slices.SortFunc(servers, func(a, b appwire.SettingsMCPServerEntry) int { return cmp.Compare(a.Name, b.Name) })
-	return &appwire.SettingsMCPOverview{Servers: servers, Error: strings.Join(diagnostics, "\n")}
+	return mcpresolve.Inputs{
+		CWD:            dir,
+		Env:            mcpOverviewDiscoveryEnv(dir),
+		LaunchEnv:      launchEnv,
+		MCPConfigFiles: configFiles,
+		MCPInline:      inlineSpecs,
+		PluginManager:  cfg.PluginManager,
+		PluginDirs:     pluginDirs,
+		TolerantOAuth:  tolerantOAuth,
+		TargetServer:   targetServer,
+	}, diagnostics, launchErr
 }
 
 // mcpOverviewDiscoveryDir is the working directory whose project and launch
@@ -181,39 +171,40 @@ func mcpOverviewDiscoveryEnv(dir string) execenv.ExecutionEnvironment {
 }
 
 // mcpOverviewLaunchSources resolves the launch configuration for dir and
-// returns the MCP file list, inline servers, effective env, and diagnostics a
-// session spawned there receives (launchconfig.ToArgs and ToEnv render the
-// same values). A resolution failure is a diagnostic, not a failed overview:
-// the user-global and project layers are still discovered and reported.
-func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir string) (extraFiles, inlineSpecs []string, launchEnv map[string]string, diagnostics []string) {
+// returns the MCP file list, inline servers, effective env, plugin dirs,
+// diagnostics, and any launch-resolution error. A resolution failure still
+// returns the diagnostic for the overview's partial rows; named logout must
+// propagate the error so a malformed launch layer cannot hide an overriding
+// server.
+func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir string) (configFiles, inlineSpecs []string, launchEnv map[string]string, pluginDirs []string, diagnostics []string, err error) {
 	root := hubLaunchConfigRoot(cfg)
 	if root == "" {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil
 	}
 
 	resolved, err := mcpOverviewResolveLaunch(root, dir)
 	if err != nil {
-		return nil, nil, nil, []string{fmt.Sprintf("launch config: %v", err)}
+		return nil, nil, nil, nil, []string{fmt.Sprintf("launch config: %v", err)}, err
 	}
 
-	extraFiles = append(extraFiles, resolved.Effective.MCPConfigs...)
+	configFiles = slices.Clone(resolved.Effective.MCPConfigs)
 	for _, server := range resolved.Effective.MCPs {
 		inlineSpecs = append(inlineSpecs, launchconfig.MCPSpecArg(server))
 	}
-	return extraFiles, inlineSpecs, resolved.Effective.Env, launchMCPDiagnostics(resolved.Diagnostics)
+	return configFiles, inlineSpecs, resolved.Effective.Env, slices.Clone(resolved.Effective.PluginDirs), launchMCPDiagnostics(resolved.Diagnostics), nil
 }
 
 // launchMCPDiagnostics renders the launch-resolution diagnostics that concern
 // the fields this probe consumes: the MCP fields themselves (mcp_configs,
-// mcps), the env map — including a key the credential blocklist dropped, whose
-// Field carries the key (env.NAME) — the repo layer's own file, whose read,
-// hash or decode failure means it contributes nothing to the merged set, and
-// the local launch.local.toml the probe deliberately never applies, whose
-// exclusion note says why the probed list may differ from a launched
-// session's. A resolution can succeed while dropping, blocking or excluding
-// any of these, and that must surface beside the servers that did load rather
-// than silently shrinking the list; diagnostics about other fields belong to
-// the sections that read them.
+// mcps), the plugin dirs and selection, the env map — including a key the
+// credential blocklist dropped, whose Field carries the key (env.NAME) — the
+// repo layer's own file, whose read, hash or decode failure means it
+// contributes nothing to the merged set, and the local launch.local.toml the
+// probe deliberately never applies, whose exclusion note says why the probed
+// list may differ from a launched session's. A resolution can succeed while
+// dropping, blocking or excluding any of these, and that must surface beside
+// the servers that did load rather than silently shrinking the list;
+// diagnostics about other fields belong to the sections that read them.
 func launchMCPDiagnostics(diags []launchconfig.Diagnostic) []string {
 	var out []string
 	for _, d := range diags {
@@ -222,6 +213,8 @@ func launchMCPDiagnostics(diags []launchconfig.Diagnostic) []string {
 			d.Field == launchconfig.MCPsField,
 			d.Field == launchconfig.EnvField,
 			strings.HasPrefix(d.Field, launchconfig.EnvField+"."),
+			d.Field == "plugin_dirs",
+			d.Field == "enabled_plugins",
 			d.Field == launchconfig.RepoLaunchConfigFile,
 			d.Field == launchconfig.ProjectLaunchConfigFile:
 			out = append(out, fmt.Sprintf("launch config %s %s: %s", d.Layer, d.Field, d.Message))
@@ -234,13 +227,20 @@ func launchMCPDiagnostics(diags []launchconfig.Diagnostic) []string {
 // probe may treat as user authorization: ResolveTrustedOnly keeps the
 // global and trust-approved repo layers and excludes the
 // checkout-controlled launch.local.toml, which must never reach the probe
-// as trusted input (see its doc). Without a usable directory only the user
-// layers exist, which ResolveUserOnly answers.
+// as trusted input (see its doc). A non-empty directory that does not exist
+// or is not a directory is refused so a stale path cannot silently narrow the
+// launch layers to the user-global ones; only a genuinely empty directory
+// uses ResolveUserOnly.
 func mcpOverviewResolveLaunch(root, dir string) (launchconfig.Resolved, error) {
-	if dir != "" {
-		if info, err := os.Stat(dir); err == nil && info.IsDir() {
-			return launchconfig.ResolveTrustedOnly(root, dir, launchconfig.Layer{})
-		}
+	if dir == "" {
+		return launchconfig.ResolveUserOnly(root, launchconfig.Layer{})
 	}
-	return launchconfig.ResolveUserOnly(root, launchconfig.Layer{})
+	info, err := os.Stat(dir)
+	if err != nil {
+		return launchconfig.Resolved{}, errors.New("MCP working directory could not be opened")
+	}
+	if !info.IsDir() {
+		return launchconfig.Resolved{}, errors.New("MCP working directory is not a directory")
+	}
+	return launchconfig.ResolveTrustedOnly(root, dir, launchconfig.Layer{})
 }

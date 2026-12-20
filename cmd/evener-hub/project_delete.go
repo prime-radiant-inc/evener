@@ -202,19 +202,22 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 	}
 
 	// Resolve every distinct candidate path before deleting anything. This uses
-	// the same canonical identity map as tree building, but fails closed rather
-	// than presenting an unresolvable path in the no-project bucket.
+	// the same canonical identity map as tree building, but fails closed on any
+	// resolution error other than a path that no longer exists. A missing home
+	// resolves to no project and is attributed to the project state directory
+	// that holds it, so one stale path cannot block deletion.
 	all := s.cfg.Past.All()
 	metas := make([]schema.SessionMeta, 0, len(all))
 	for _, e := range all {
 		metas = append(metas, e.Row().Meta())
 	}
-	projects, err := hubcore.ResolveProjectMapStrict(metas, nil)
+	projects, err := hubcore.ResolveProjectMapSkippingMissing(metas, nil)
 	if err != nil {
 		return appwire.ProjectDeleteResponse{}, appwire.InternalError("resolve project membership: " + err.Error())
 	}
 	entries, err := projectDeleteEntries(ctx, all, func(e hubcore.PastEntry) bool {
-		return projects[hubcore.EffectiveWorkingDir(e.Row().Meta())].ID == params.Key
+		project, ok := pastEntryProject(e, projects)
+		return ok && project.ID == params.Key
 	})
 	if err != nil {
 		return appwire.ProjectDeleteResponse{}, appwire.InternalError("expand project deletion set: " + err.Error())

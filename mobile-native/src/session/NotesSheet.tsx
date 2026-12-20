@@ -5,7 +5,7 @@ import { canWriteSharedNotes } from "@evener/appwire-client";
 // controller and provides it here through notesHosts, so a save the sheet
 // starts as it closes finishes after the sheet has gone.
 import type { ThreadModel } from "@evener/appwire-client";
-import { bindFilePath, cwdRelative, fileURLToPath } from "@evener/appwire-client/docContent";
+import { type FileReference, resolveFileLink } from "@evener/appwire-client/docContent";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import * as Clipboard from "expo-clipboard";
 import { SymbolView } from "expo-symbols";
@@ -42,8 +42,12 @@ export interface NotesHost {
 	notes: NotesController;
 	/** The sheet closed and its save settled: the screen confirms it. */
 	saved(outcome: SaveOutcome): void;
-	/** The session's folder, which a file link must be inside to open. */
+	/** The session's folder, the first served root a file link may open from. */
 	cwd: string;
+	/** The session's retained artifacts directory, the second served root. */
+	artifactsDir?: string;
+	/** The session's named scratch directory, the third served root. */
+	scratchDir?: string;
 	/** The session's title as its screen shows it, where a review goes. */
 	title: string;
 }
@@ -115,9 +119,7 @@ export function NotesSheet({ route, navigation }: NativeStackScreenProps<Routes,
 					toast={toast}
 					// A document opens in the Reader over the session, once the
 					// sheet has gone (ruling 26); closing saves the note as usual.
-					openDocument={(path) => {
-						const reference = bindFilePath(path, host.cwd);
-						if (!reference) return;
+					openDocument={(reference) => {
 						sheet.finish(() => {
 							navigation.goBack();
 							navigation.navigate("Reader", {
@@ -145,7 +147,7 @@ function NotesBody({
 	host: NotesHost;
 	focusEditor: boolean;
 	toast: ToastController;
-	openDocument(path: string): void;
+	openDocument(reference: FileReference): void;
 }) {
 	const { session } = host;
 	const writable = canWriteSharedNotes(session);
@@ -200,6 +202,8 @@ function NotesBody({
 						notes={host.notes}
 						toast={toast}
 						cwd={host.cwd}
+						artifactsDir={host.artifactsDir}
+						scratchDir={host.scratchDir}
 						openDocument={openDocument}
 						onRemoved={() => setRemoved((previous) => new Set(previous).add(link.id))}
 					/>
@@ -351,6 +355,8 @@ function LinkRow({
 	notes,
 	toast,
 	cwd,
+	artifactsDir,
+	scratchDir,
 	openDocument,
 	onRemoved,
 }: {
@@ -359,30 +365,28 @@ function LinkRow({
 	notes: NotesController;
 	toast: ToastController;
 	cwd: string;
-	openDocument(path: string): void;
+	artifactsDir?: string;
+	scratchDir?: string;
+	openDocument(reference: FileReference): void;
 	onRemoved(): void;
 }) {
 	const { palette } = useColors();
 	const scale = useTextScale();
 	const kind = linkKind(link.url);
 	const label = link.label?.trim();
-	// A file link opens in the Reader only when it names a file inside the
-	// session's folder, the only place the hub serves documents from. Another
-	// machine, a malformed escape or a file elsewhere keeps its text, as on
-	// the web. Other schemes don't open.
-	const absolutePath = kind === "file" ? fileURLToPath(link.url) : undefined;
-	const document = absolutePath === undefined ? undefined : cwdRelative(absolutePath, cwd);
+	// A file link opens in the Reader only when it names a file inside one of
+	// the session's served roots (its folder, retained artifacts or scratch).
+	// Another machine, a malformed escape or a file elsewhere keeps its text,
+	// as on the web. Other schemes don't open.
+	const reference = kind === "file" ? resolveFileLink(link.url, cwd, { artifactsDir, scratchDir }) : undefined;
 	const open = () =>
 		void WebBrowser.openBrowserAsync(link.url, {
 			dismissButtonStyle: "done",
 			controlsColor: palette.accentInk,
 		}).catch(() => toast.show({ text: "Couldn't open that link." }));
-	const press =
-		kind === "web"
-			? open
-			: document !== undefined && absolutePath !== undefined
-				? () => openDocument(absolutePath)
-				: undefined;
+	let press: (() => void) | undefined;
+	if (kind === "web") press = open;
+	else if (reference !== undefined) press = () => openDocument(reference);
 	const remove = () =>
 		void notes.removeLink(link.id).then((removed) => {
 			if (removed) {

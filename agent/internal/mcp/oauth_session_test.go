@@ -2804,6 +2804,10 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 		var getAttempts atomic.Int32
 		secondGetServed := make(chan struct{})
 		var secondOnce sync.Once
+		firstGetRelease := make(chan struct{})
+		var releaseFirstOnce sync.Once
+		releaseFirstGet := func() { releaseFirstOnce.Do(func() { close(firstGetRelease) }) }
+		t.Cleanup(releaseFirstGet)
 		srv := newManagerTestMCPTLSServer(t, "http", newManagerEchoServer("bgcfg", "ok", nil), func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
@@ -2813,6 +2817,10 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 						_, _ = io.WriteString(w, "retry: 1\n\n")
 						if flusher, ok := w.(http.Flusher); ok {
 							flusher.Flush()
+						}
+						select {
+						case <-r.Context().Done():
+						case <-firstGetRelease:
 						}
 						return
 					}
@@ -2834,6 +2842,7 @@ func TestManager_StandaloneGETConfigurationAndSetupAbortErrors(t *testing.T) {
 		if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 			t.Fatalf("RegisterTools outcomes = %+v", regOutcomes)
 		}
+		releaseFirstGet()
 		select {
 		case <-secondGetServed:
 		case <-time.After(5 * time.Second):

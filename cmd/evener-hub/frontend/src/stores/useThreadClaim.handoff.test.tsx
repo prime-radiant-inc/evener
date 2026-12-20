@@ -139,7 +139,7 @@ function observePruning() {
 test("same logical pane keeps item-backed source through ConversationBody host replacement", async () => {
   const fixture = await mountedConversation();
   const { pruned } = observePruning();
-  const localRead = vi.spyOn(cache, "getSessionByRef");
+  const localRead = vi.spyOn(cache, "readOutlineWindow");
   const reads = fixture.client.calls.filter((call) => call.method === "thread/read").length;
   const publications: { state: ReturnType<typeof snapshot>; model: appwire.ThreadModel | undefined }[] = [];
   const unsubscribe = threadsStore.subscribe((state, previous) => {

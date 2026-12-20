@@ -403,6 +403,8 @@ final class TranscriptTests: EvenerUITestCase {
         visibleTranscriptAction("transcript.watch.progress", searchEarlier: true).tap()
         let detail = waitFor("overview.watch.detail")
         waitFor("overview.watch.summary")
+        // The notice's watch is this session's own, so its details say whom it notifies.
+        waitFor("overview.watch.notifies")
         XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)
         shot("watch-notice-detail")
         tap("overview.watch.go.job")
@@ -986,6 +988,203 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(notices(inGroupUnder: header).isEmpty, "the hook stays when its group folds")
     }
 
+    /// A hook that failed carries the failed mark in the column ahead of its
+    /// words, as the failed call above it does, and still opens to what its
+    /// command printed.
+    func testAFailedHookCarriesTheFailedMark() throws {
+        let header = try openFailingActionGroup("intent")
+        let hook = try XCTUnwrap(notices(inGroupUnder: header).first, "the failed hook is not inside the group")
+        shot("failed-hook-mark")
+        let failed = hook.descendants(matching: .any)["transcript.mark.failed"]
+        XCTAssertTrue(failed.exists, "the failed hook has no failed mark")
+        XCTAssertTrue(mark(failed.frame, isOn: hook.frame), "the failed mark is not in the hook's mark column")
+        XCTAssertEqual(hook.frame.height, Self.rowSlot, accuracy: 0.5, "the failed hook is not one row")
+
+        hook.buttons.firstMatch.tap()
+        waitFor(hook.descendants(matching: .any)["transcript.opened"].firstMatch)
+        // The mark stays on the hook's line as it opens.
+        XCTAssertLessThan(failed.frame.midY, hook.frame.minY + Self.rowSlot, "the failed mark left the hook's line")
+    }
+
+    /// The transcript-rows conversation's last turn holds a system notice too
+    /// long for one line, then a short one, then an error and a warning. The
+    /// long one is a row that folds
+    /// behind its own first words and opens in its own line, with nothing
+    /// opened under it. The short one is a plain row with nothing to open.
+    func testALongNoticeOpensInItsOwnLineAndAShortOneHasNothingToOpen() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        let notices = onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'"))
+            .filter { $0.frame.maxY <= warning.frame.minY + 0.5 }
+        XCTAssertGreaterThanOrEqual(notices.count, 2, "the last turn's notices are not on screen")
+        let long = notices[notices.count - 2]
+        let short = notices[notices.count - 1]
+        shot("notices-long-and-short")
+
+        // The short one: one plain row, no button, never cut.
+        XCTAssertEqual(short.frame.height, Self.rowSlot, accuracy: 0.5, "the short notice is not one row")
+        XCTAssertEqual(short.buttons.count, 0, "the short notice opens")
+
+        // The long one: one row folded, its line a button.
+        XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the long notice is not folded to one row")
+        let line = long.buttons.firstMatch
+        XCTAssertTrue(line.exists, "the long notice does not open")
+        let folded = try XCTUnwrap(line.value as? String)
+        // The transcript keeps its end in view, so what grows near the end
+        // moves up the screen; the notice's place is measured from the quiet
+        // note above it.
+        let above = waitFor("transcript.row.quietNote")
+        let top = long.frame.minY - above.frame.maxY
+        line.tap()
+        waitUntil("the long notice opens") { line.value as? String != folded }
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        shot("notice-long-open")
+        // It opens in place: the same top, taller, its line holding all it
+        // says, with nothing opened under the line.
+        XCTAssertEqual(long.frame.minY - above.frame.maxY, top, accuracy: 0.5, "the notice moved as it opened")
+        XCTAssertEqual(line.frame.minY, long.frame.minY, accuracy: 0.5, "the notice opened below its line")
+        XCTAssertGreaterThan(line.frame.height, Self.rowSlot, "the opened line does not show the rest of the notice")
+        XCTAssertFalse(long.descendants(matching: .any)["transcript.opened"].exists, "the notice opens to text under its line")
+
+        line.tap()
+        waitUntil("the long notice folds") { line.value as? String == folded }
+        XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the notice does not fold back to one row")
+    }
+
+    /// At the largest text size the long notice, folded, keeps at most three
+    /// lines of its words; open, it shows all of them.
+    func testAtTheLargestSizeALongNoticeFoldsToThreeLines() throws {
+        let size = UIContentSizeCategory.accessibilityExtraExtraExtraLarge
+        launch("-demo", "transcript-rows", "-session", "transcript-rows",
+               "-UIPreferredContentSizeCategoryName", size.rawValue)
+        let transcript = waitFor("transcript")
+        waitUntilStill(transcript, "the transcript is at rest")
+        // Read back from the end: the first notice that opens is the long one.
+        // At this size the conversation's header covers the transcript's
+        // upper half, so the notice is taken only where its line starts
+        // below the header, high enough for a tap to reach it, and the drags
+        // start under the header.
+        let heading = element("conversation.heading")
+        let opening = { () -> XCUIElement? in
+            let top = heading.exists ? heading.frame.maxY : 0
+            let bottom = self.readableArea().maxY - 200
+            return self.onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'"))
+                .last { $0.buttons.count > 0 && $0.frame.minY >= top && $0.frame.minY <= bottom }
+        }
+        let low = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        for _ in 0..<24 where opening() == nil {
+            low.press(forDuration: 0.05, thenDragTo: low.withOffset(CGVector(dx: 0, dy: 150)),
+                      withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        let line = try XCTUnwrap(opening(), "the long notice never came into view").buttons.firstMatch
+        waitUntilStill(transcript, "the transcript is at rest")
+        // A row's line is a third taller than its letters, with the slot's
+        // inset above and below: 20 points of line in a 44-point slot.
+        let letters = UIFont.preferredFont(
+            forTextStyle: .subheadline, compatibleWith: UITraitCollection(preferredContentSizeCategory: size)).pointSize
+        let threeLines = 3 * letters * 4 / 3 + (Self.rowSlot - 20)
+        let folded = line.frame.height
+        shot("notice-long-folded-largest-size")
+        XCTAssertLessThanOrEqual(folded, threeLines + 0.5, "the folded notice is taller than three lines")
+
+        let value = line.value as? String
+        line.tap()
+        waitUntil("the long notice opens") { line.value as? String != value }
+        waitUntilStill(transcript, "the transcript is at rest")
+        shot("notice-long-open-largest-size")
+        XCTAssertGreaterThan(line.frame.height, threeLines, "the open notice does not show all it says")
+    }
+
+    /// The transcript-rows conversation's last turn reports an error, then
+    /// warns about the host. Each is a row like the notices above it, on
+    /// their edge and at least a slot tall. The error, which says something
+    /// failed, carries the failed mark in the column ahead of its words; the
+    /// warning, where nothing has failed yet, carries the needs-you mark.
+    func testAnErrorCarriesTheFailedMarkAndAWarningTheNeedsYouMark() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        let error = waitFor("transcript.row.error")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        shot("error-and-warning")
+        let notice = try XCTUnwrap(
+            onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'")).last { $0.frame.maxY <= error.frame.minY + 0.5 },
+            "no notice is on screen above the error")
+        for (row, markID, name) in [(error, "transcript.mark.failed", "error"),
+                                    (warning, "transcript.mark.needsYou", "warning")] {
+            XCTAssertEqual(row.frame.minX, notice.frame.minX, accuracy: 0.5, "the \(name) is not on the notices' edge")
+            XCTAssertGreaterThanOrEqual(row.frame.height, Self.rowSlot - 0.5, "the \(name) is not a row")
+            let mark = row.descendants(matching: .any)[markID]
+            XCTAssertTrue(mark.exists, "the \(name) has not its mark")
+            XCTAssertTrue(
+                self.mark(mark.frame, isOn: CGRect(x: row.frame.minX, y: row.frame.minY,
+                                                   width: row.frame.width, height: Self.rowSlot)),
+                "the \(name)'s mark is not in the column ahead of its first line")
+        }
+        XCTAssertFalse(error.descendants(matching: .any)["transcript.mark.needsYou"].exists, "the error is drawn as a concern")
+        XCTAssertFalse(warning.descendants(matching: .any)["transcript.mark.failed"].exists, "the warning is drawn as a failure")
+    }
+
+    /// The agent ends a turn of the transcript-rows conversation quietly,
+    /// with a note and commentary. At every level the note is said as a
+    /// reply is: on the replies' edge, with no mark column ahead of it and
+    /// nothing to tap, its commentary under it on the same edge.
+    func testAQuietNoteSitsOnTheRepliesEdgeAtEveryLevel() throws {
+        for preset in ["chat", "intent"] {
+            launch("-demo", "transcript-rows", "-session", "transcript-rows", "-sheet", "settings")
+            setTranscriptVerbosity(preset)
+            let note = scrollBack(to: "transcript.row.quietNote")
+            waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+            shot("quiet-note-\(preset)")
+            XCTAssertEqual(note.buttons.count, 0, "the quiet note folds at \(preset)")
+            let texts = note.staticTexts.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty }
+            XCTAssertGreaterThanOrEqual(texts.count, 2, "the note or its commentary is missing at \(preset)")
+            let said = try XCTUnwrap(texts.first)
+            let commentary = try XCTUnwrap(texts.last)
+            XCTAssertGreaterThanOrEqual(commentary.frame.minY, said.frame.maxY - 0.5, "the commentary is not under the note at \(preset)")
+            XCTAssertEqual(commentary.frame.minX, said.frame.minX, accuracy: 0.5, "the commentary is on another edge at \(preset)")
+            // On the replies' edge, which is where a row's mark column
+            // starts, with no column for a mark ahead of the words. A reply's
+            // own frame reaches past its words, so the error row under the
+            // note, which every level keeps, gives the edge.
+            let error = waitFor("transcript.row.error")
+            let errorWords = try XCTUnwrap(
+                error.staticTexts.allElementsBoundByIndex.first { $0.exists && !$0.frame.isEmpty },
+                "the error row has no words at \(preset)")
+            XCTAssertEqual(said.frame.minX, error.frame.minX, accuracy: 0.5, "the note is not on the replies' edge at \(preset)")
+            XCTAssertLessThan(said.frame.minX, errorWords.frame.minX - Self.markColumn + 0.5,
+                              "the note stands behind a mark column at \(preset)")
+        }
+    }
+
+    /// The warning about the host, in the transcript-rows conversation's
+    /// last turn, has a title, what it says and what to do about it. Folded
+    /// it is one row; its line opens what else it says under it,
+    /// and folds it again.
+    func testAWarningOpensUnderItsLine() {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        XCTAssertEqual(warning.frame.height, Self.rowSlot, accuracy: 0.5, "the folded warning is not one row")
+        let line = warning.buttons.firstMatch
+        XCTAssertTrue(line.exists, "the warning does not open")
+
+        line.tap()
+        let opened = waitFor(warning.descendants(matching: .any)["transcript.opened"].firstMatch)
+        shot("warning-open")
+        // Text that can be selected reports a frame that starts above its
+        // first line, inside the line's own slot. So what opens is held to
+        // starting under the line's top and ending under its end.
+        XCTAssertGreaterThan(opened.frame.minY, line.frame.minY, "what the warning opens is not under its line")
+        XCTAssertGreaterThan(opened.frame.maxY, line.frame.maxY, "what the warning opens is not under its line")
+        let mark = warning.descendants(matching: .any)["transcript.mark.needsYou"]
+        XCTAssertLessThan(mark.frame.midY, line.frame.maxY, "the needs-you mark left the warning's line")
+
+        line.tap()
+        waitUntilGone(opened)
+        XCTAssertEqual(warning.frame.height, Self.rowSlot, accuracy: 0.5, "the warning does not fold back to one row")
+    }
+
     /// Whether a mark framed `mark` stands on the line of a count line
     /// framed `line`, in the column ahead of its words.
     private func mark(_ mark: CGRect, isOn line: CGRect) -> Bool {
@@ -1223,7 +1422,7 @@ final class TranscriptTests: EvenerUITestCase {
     private static let proseToRow: CGFloat = 4
 
     func testATurnThatOpensWithARowStandsATurnsGapFromTheReplyAbove() throws {
-        // The last turn opens with the race run's ending, straight under the
+        // A turn opens with the race run's ending, straight under the
         // turn before's reply; in that turn the watch's match sits under its
         // own turn's reply.
         launch("-fresh", "-demo", "transcript-rows", "-session", "transcript-rows")
@@ -2278,17 +2477,31 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: A failed turn
 
-    func testChatOffersRetryOutsideTheTranscript() {
+    /// Chat shows the failed turn's card in the transcript, as every level
+    /// does, and Retry is on the card. The dock offers no second Retry. Find
+    /// hides Retry with the composer, and closing Find brings it back.
+    func testChatOffersRetryOnTheCardInTheTranscript() {
         launch("-demo", "-session", "failed", "-sheet", "settings")
         setTranscriptVerbosity("chat")
         let transcript = waitFor("transcript")
-        waitFor("transcript.retry")
-
-        let dock = waitFor("conversation.dock.bar")
-        let retry = waitFor(dock.buttons.matching(identifier: "transcript.retry").firstMatch)
+        let card = waitFor(transcript.descendants(matching: .any).matching(identifier: "transcript.row.failure").firstMatch)
+        let retry = waitFor(card.descendants(matching: .any).matching(identifier: "transcript.retry").firstMatch)
         XCTAssertTrue(retry.isEnabled)
-        XCTAssertFalse(transcript.descendants(matching: .any).matching(identifier: "transcript.row.failure").firstMatch.exists)
+        let dock = waitFor("conversation.dock.bar")
+        XCTAssertFalse(dock.descendants(matching: .any).matching(identifier: "transcript.retry").firstMatch.exists,
+                       "the dock offers a second Retry")
+        assertOneEnabledRetry()
         shot("transcript-chat-failed", wholeScreen: true)
+
+        // At Chat, Find hides Retry with the composer; the card stays.
+        tap("conversation.find")
+        waitFor("find.field")
+        waitUntilGone(element("transcript.retry"))
+        XCTAssertTrue(element("transcript.row.failure").exists, "Find took the failed turn's card away")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitFor("transcript.retry")
+        assertOneEnabledRetry()
 
         retry.tap()
         waitUntilGone(retry)
@@ -2304,17 +2517,71 @@ final class TranscriptTests: EvenerUITestCase {
         tap("sheet.settings.done")
     }
 
-    func testAFailedTurnEndsInACapThatRetries() {
+    /// A failure Retry can act on has one Retry on screen, enabled.
+    private func assertOneEnabledRetry(file: StaticString = #filePath, line: UInt = #line) {
+        let retries = app.descendants(matching: .any).matching(identifier: "transcript.retry")
+        XCTAssertEqual(retries.count, 1, "Retry is not offered exactly once", file: file, line: line)
+        XCTAssertEqual(retries.matching(NSPredicate(format: "isEnabled == true")).count, 1,
+                       "the one Retry is not enabled", file: file, line: line)
+    }
+
+    /// At Intent the failed turn's card keeps its one Retry, with Find open
+    /// too, and Retry takes the turn up again.
+    func testAFailedTurnEndsInACardThatRetries() {
         launch("-demo", "-session", "failed")
         waitFor("transcript")
         let retry = waitFor("transcript.retry")
         XCTAssertTrue(retry.isEnabled)
+        assertOneEnabledRetry()
         shot("transcript-failed")
+
+        // Above Chat the card keeps its Retry while Find is open.
+        tap("conversation.find")
+        waitFor("find.field")
+        assertOneEnabledRetry()
+        tap("find.done")
+        waitUntilGone(element("find.field"))
 
         retry.tap()
         // The agent takes the turn up again, and there is nothing left to
         // retry.
         waitUntilGone(retry)
+    }
+
+    /// The failed session failed twice. The latest failure, which Retry can
+    /// still act on, is a card on the replies' edge with Retry on it. The
+    /// older one is a row: the failed mark in the column ahead of its words,
+    /// nothing to retry, and its details open in place.
+    func testARetryableFailedTurnIsACardAndAnOlderOneIsARow() throws {
+        launch("-demo", "-session", "failed")
+        let card = waitFor("transcript.row.failure")
+        let retry = waitFor(card.descendants(matching: .any).matching(identifier: "transcript.retry").firstMatch)
+        XCTAssertTrue(retry.isEnabled)
+        XCTAssertGreaterThan(card.frame.height, Self.rowSlot * 2, "the retryable failure is not a card")
+        // A reply's own frame reaches past its words, so the replies' edge is
+        // taken from the count line above the card, whose mark column starts
+        // on it.
+        let countLine = try XCTUnwrap(onScreen("transcript.actionGroup"), "no count line is on screen above the card")
+        let edge = countLine.frame.minX
+        XCTAssertEqual(card.frame.minX, edge, accuracy: 0.5, "the card is not on the replies' edge")
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "transcript.row.failure").count, 1,
+            "more than one failure is a card")
+        shot("failed-turn-card")
+
+        let row = scrollBack(to: "transcript.row.failedTurn")
+        shot("failed-turn-row")
+        XCTAssertEqual(row.frame.height, Self.rowSlot, accuracy: 0.5, "the older failure is not one row")
+        XCTAssertFalse(row.descendants(matching: .any)["transcript.retry"].exists, "the older failure offers Retry")
+        let failed = row.descendants(matching: .any)["transcript.mark.failed"]
+        XCTAssertTrue(failed.exists, "the older failure has no failed mark")
+        XCTAssertTrue(mark(failed.frame, isOn: row.frame), "the failed mark is not in the row's mark column")
+        XCTAssertEqual(row.frame.minX, edge, accuracy: 0.5, "the row's mark column does not start at the replies' edge")
+
+        row.buttons.firstMatch.tap()
+        let opened = waitFor(row.descendants(matching: .any)["transcript.opened"].firstMatch)
+        XCTAssertGreaterThan(opened.frame.minY, row.buttons.firstMatch.frame.minY, "the details are not under the row")
+        XCTAssertFalse(row.descendants(matching: .any)["transcript.retry"].exists, "the opened older failure offers Retry")
     }
 
     // MARK: A delegate's transcript

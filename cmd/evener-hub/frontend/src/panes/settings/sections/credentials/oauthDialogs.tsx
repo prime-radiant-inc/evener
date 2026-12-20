@@ -16,7 +16,7 @@ import { CONNECTION_REPLACED_ERROR, errorText } from "@evener/appwire-client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { openInNewTab } from "../../../../shell/openInNewTab";
 import { credentialsStore, devicePollOnHost, fetchHost, isStaleListingRefusal } from "../../../../stores/credentials";
-import { Button, CopyButton, Dialog, FormRow, Input, OpenButton, useToasts } from "../../../../widgets";
+import { Button, CopyButton, Dialog, FormRow, Input, OpenButton, useFocusRehome, useToasts } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./oauthDialogs.module.css";
 import { refreshListingAfterMutation } from "./reconcileListing";
@@ -32,6 +32,134 @@ const CLASS = {
 };
 
 const RESTARTED_ERROR = "This sign-in could not be checked against its endpoint — start again.";
+
+export type RedirectFormOutcome = "done" | "restart";
+
+export interface OAuthRedirectFormProps {
+  name: string;
+  authUrl: string;
+  /** The redirect URL field's id, distinct for each caller's dialog. */
+  redirectUrlId: string;
+  openLabel: string;
+  submitAction?: string;
+  cancelAction?: string;
+  autoComplete?: string;
+  /** Completes the sign-in with the pasted URL. Resolve "restart" when the hub
+   * discarded the flow unchecked; throw on failure. */
+  onSubmit: (redirectUrl: string, isActive: () => boolean) => Promise<RedirectFormOutcome>;
+  /** Maps a submit failure to the inline error, or null when the caller
+   * already handled it. */
+  onError: (err: unknown, isActive: () => boolean) => string | null;
+  onRestart: () => void;
+  onCancel: () => void;
+  onSuccess?: () => void;
+  /** Locks Cancel and dialog dismissal while completion is in flight, so a
+   * provider sign-in cannot be dismissed between saving credentials and
+   * reporting the completed authorization. */
+  disableCancelWhileBusy?: boolean;
+}
+
+/** The browser-redirect flow's paste-back editor: shared by Settings sign-in
+ * callers, each supplying its own completion and error mapping. */
+export function OAuthRedirectForm({
+  name,
+  authUrl,
+  redirectUrlId,
+  openLabel,
+  submitAction,
+  cancelAction,
+  autoComplete,
+  onSubmit,
+  onError,
+  onRestart,
+  onCancel,
+  onSuccess,
+  disableCancelWhileBusy,
+}: OAuthRedirectFormProps) {
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // True once the hub discarded this flow unchecked: Finish would resubmit a
+  // flow that no longer exists, so the editor offers Start again instead.
+  const [discarded, setDiscarded] = useState(false);
+  const submitting = useRef(false);
+  const active = useEditorLifetime();
+  const formRef = useRef<HTMLFormElement>(null);
+  useFocusRehome(formRef);
+  const cancelLocked = disableCancelWhileBusy === true && busy;
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (submitting.current) return;
+    const trimmed = value.trim();
+    if (!trimmed) {
+      onCancel(); // empty submit silently cancels, no RPC - matches Set-key's identical rule
+      return;
+    }
+    submitting.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = await onSubmit(trimmed, () => active.current);
+      if (!active.current) return;
+      if (outcome === "restart") {
+        setDiscarded(true);
+        setError(RESTARTED_ERROR);
+        onRestart();
+        return;
+      }
+      onSuccess?.();
+    } catch (err) {
+      if (!active.current) return;
+      const message = onError(err, () => active.current);
+      if (message !== null) setError(message);
+    } finally {
+      submitting.current = false;
+      if (active.current) setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onClose={() => {
+        if (!cancelLocked) onCancel();
+      }}
+      title={`Sign in to ${name}`}
+    >
+      <form ref={formRef} className={CLASS.body} onSubmit={(event) => void handleSubmit(event)}>
+        <p className={CLASS.help}>
+          Authorize in browser, then paste the full redirect URL back here.{" "}
+          <OpenButton href={authUrl} word={openLabel} />
+        </p>
+        <FormRow label="Redirect URL" htmlFor={redirectUrlId} error={error ?? undefined}>
+          <Input
+            id={redirectUrlId}
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            placeholder="https://…"
+            disabled={busy || discarded}
+            autoComplete={autoComplete}
+          />
+        </FormRow>
+        <div className={CLASS.actions}>
+          {discarded ? (
+            <Button type="button" onClick={onRestart}>
+              Start again
+            </Button>
+          ) : (
+            <Button type="submit" data-action={submitAction} disabled={busy}>
+              Finish
+            </Button>
+          )}
+          <Button type="button" variant="quiet" data-action={cancelAction} disabled={cancelLocked} onClick={onCancel}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
 
 export interface OAuthRedirectDialogProps {
   name: string;
@@ -59,97 +187,53 @@ export function OAuthRedirectDialog({
   onSuccess,
   onRestart,
 }: OAuthRedirectDialogProps) {
-  const [value, setValue] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  // True once the hub discarded this flow unchecked: Finish would resubmit a
-  // flow that no longer exists, so the editor offers Start again instead.
-  const [discarded, setDiscarded] = useState(false);
   const toast = useToasts();
-  const active = useEditorLifetime();
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    const trimmed = value.trim();
-    if (!trimmed) {
-      onCancel(); // empty submit silently cancels, no RPC - matches Set-key's identical rule
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const completed = await credentialsStore.getState().loginComplete(name, flowId, trimmed);
-      if (!active.current) return;
-      if (completed.restart === true) {
-        // Nothing was saved. The error stays up if the replacement start is
-        // refused and this editor remains.
-        setDiscarded(true);
-        setError(RESTARTED_ERROR);
-        onRestart();
-        return;
-      }
-      onAuthorized?.();
-      await refreshListingAfterMutation();
-      if (!active.current) return;
-      toast.push("success", `Signed in to ${name}`);
-      onSuccess();
-    } catch (err) {
-      if (!active.current) return;
-      // A completion the store refused because the listing on screen belongs to
-      // a replaced connection (requireWritableClient): the flow this editor is
-      // completing was started on the connection that is gone, so nothing was
-      // sent. The pasted URL is not a secret and is kept, so Finish is the
-      // retry once this connection's listing lands; what it must not do is show
-      // the store's own words or report a failed sign-in.
-      if (isStaleListingRefusal(err)) {
-        setError(CONNECTION_REPLACED_ERROR);
-        toast.push("warning", CONNECTION_REPLACED_ERROR);
-        void credentialsStore
-          .getState()
-          .fetch()
-          .catch(() => {});
-        return;
-      }
-      const message = errorText(err);
-      setError(message);
-      toast.push("error", `Sign-in failed: ${message}`);
-    } finally {
-      if (active.current) setBusy(false);
-    }
-  }
 
   return (
-    <Dialog open onClose={onCancel} title={`Sign in to ${name}`}>
-      <form className={CLASS.body} onSubmit={(event) => void handleSubmit(event)}>
-        <p className={CLASS.help}>
-          Authorize in browser, then paste the full redirect URL back here.{" "}
-          <OpenButton href={authUrl} word="Re-open authorize URL" />
-        </p>
-        <FormRow label="Redirect URL" htmlFor="oauth-redirect-url" error={error ?? undefined}>
-          <Input
-            id="oauth-redirect-url"
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            placeholder="https://…"
-            disabled={busy || discarded}
-          />
-        </FormRow>
-        <div className={CLASS.actions}>
-          {discarded ? (
-            <Button type="button" onClick={onRestart}>
-              Start again
-            </Button>
-          ) : (
-            <Button type="submit" disabled={busy}>
-              Finish
-            </Button>
-          )}
-          <Button type="button" variant="quiet" onClick={onCancel} disabled={busy}>
-            Cancel
-          </Button>
-        </div>
-      </form>
-    </Dialog>
+    <OAuthRedirectForm
+      name={name}
+      authUrl={authUrl}
+      redirectUrlId="oauth-redirect-url"
+      openLabel="Re-open authorize URL"
+      onSubmit={async (redirectUrl, isActive) => {
+        const completed = await credentialsStore.getState().loginComplete(name, flowId, redirectUrl);
+        if (!isActive()) return "done";
+        if (completed.restart === true) {
+          // Nothing was saved. The error stays up if the replacement start is
+          // refused and this editor remains.
+          return "restart";
+        }
+        onAuthorized?.();
+        await refreshListingAfterMutation();
+        if (!isActive()) return "done";
+        toast.push("success", `Signed in to ${name}`);
+        return "done";
+      }}
+      onError={(err, isActive) => {
+        if (!isActive()) return null;
+        // A completion the store refused because the listing on screen belongs
+        // to a replaced connection (requireWritableClient): the flow this
+        // editor is completing was started on the connection that is gone, so
+        // nothing was sent. The pasted URL is not a secret and is kept, so
+        // Finish is the retry once this connection's listing lands; what it
+        // must not do is show the store's own words or report a failed sign-in.
+        if (isStaleListingRefusal(err)) {
+          toast.push("warning", CONNECTION_REPLACED_ERROR);
+          void credentialsStore
+            .getState()
+            .fetch()
+            .catch(() => {});
+          return CONNECTION_REPLACED_ERROR;
+        }
+        const message = errorText(err);
+        toast.push("error", `Sign-in failed: ${message}`);
+        return message;
+      }}
+      onRestart={onRestart}
+      onCancel={onCancel}
+      onSuccess={onSuccess}
+      disableCancelWhileBusy
+    />
   );
 }
 

@@ -1,34 +1,49 @@
-// mcp.tsx is the "MCP servers" settings section (#15 - parity-m7-
-// settings.md §15): a read-only "Discovered servers" probed block (T4's
-// evener/settings/overview interface, injected - see McpSectionProps below)
-// above two editable lists on the global launch layer - "MCP config files"
-// (mcpConfigs: string[], reusing dirListSetting.tsx's PathListEditor) and
-// "Inline MCP servers" (mcps: MCPServerSpec[], a CollectionEditor taking
-// "name command [args...]" entries, the same syntax the launch-config form's
-// McpServerListField uses, with no picker assistance, matching the legacy).
+// mcp.tsx is the "MCP servers" settings section: a host-scoped "Discovered
+// servers" block (evener/mcp/overview, with OAuth sign-in and sign-out
+// controls) above two editable lists on the selected host's global launch
+// layer - "MCP config files" (mcpConfigs: string[], reusing
+// dirListSetting.tsx's PathListEditor) and "Inline MCP servers" (mcps:
+// MCPServerSpec[], a CollectionEditor taking "name command [args...]" entries,
+// the same syntax the launch-config form's McpServerListField uses, with no
+// picker assistance, matching the legacy).
 //
 // Config files browse as kind="file", so the picker lists the JSON files
 // themselves and clicking one fills the field - beyond parity, where the
 // legacy gave the directory lists (plugins/skills) a picker and left config
 // files typeahead-only, an asymmetry with no principled reason.
 
-import type { MCPServerSpec, SettingsOverviewResponse } from "@evener/appwire-client";
-import { friendlyErrorMessage, isLocalHost, LOCAL_HOST } from "@evener/appwire-client";
-import { useEffect, useState } from "react";
+import type {
+  MCPServerOAuthCompleteResponse,
+  MCPServerOAuthLoginResponse,
+  MCPServerSpec,
+  SettingsMCPServerEntry,
+} from "@evener/appwire-client";
+import { friendlyErrorMessage, isEndpointConflict, LOCAL_HOST } from "@evener/appwire-client";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { openInNewTab } from "../../../shell/openInNewTab";
 import { extensionsStoreForHost, useExtensionsStoreForHost } from "../../../stores/extensions";
 import surfaceStyles from "../../../styles/surface.module.css";
 import {
+  Button,
   Chip,
   type CollectionAddResult,
   CollectionEditor,
   ConfirmDialog,
+  Dialog,
   EmptyState,
+  FormRow,
   InlineNotice,
+  Input,
   ListRow,
+  PropertyList,
   Skeleton,
+  type StackedPropertyListRow,
   useToasts,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
+import type { RedirectFormOutcome } from "./credentials/oauthDialogs";
+import { OAuthRedirectForm } from "./credentials/oauthDialogs";
+import { useEditorLifetime } from "./credentials/useEditorLifetime";
 import { PathListEditor } from "./dirListSetting";
 import { HostScopedSurface } from "./hostScopedSurface";
 import {
@@ -39,8 +54,16 @@ import {
 } from "./launchShared/collectionFields";
 import { launchFormPaths } from "./launchShared/fields";
 import styles from "./mcp.module.css";
+import {
+  completeMCPOAuth,
+  loginMCPOAuth,
+  logoutMCPOAuth,
+  type MCPLoginOptions,
+  mcpLoginParams,
+  useMCPOverview,
+} from "./mcpOAuth";
 import { SectionGate } from "./sectionGate";
-import { useHostScopedLoad, useLaunchConfigRefresh } from "./useConnectedEffect";
+import { useHostScopedLoad } from "./useConnectedEffect";
 
 const CLASS = {
   page: requireClass(styles.page, "mcp.module.css", "page"),
@@ -49,68 +72,60 @@ const CLASS = {
   sectionHelp: requireClass(styles.sectionHelp, "mcp.module.css", "sectionHelp"),
   list: requireClass(styles.list, "mcp.module.css", "list"),
   serverName: requireClass(styles.serverName, "mcp.module.css", "serverName"),
+  rowActions: requireClass(styles.rowActions, "mcp.module.css", "rowActions"),
+  dialog: requireClass(styles.dialog, "mcp.module.css", "dialog"),
+  dialogActions: requireClass(styles.dialogActions, "mcp.module.css", "dialogActions"),
 };
 
 const PANE_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingPaneTitle}`;
 const BODY_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`;
 
-/**
- * The pinned interface T4's stores/settingsOverview.ts implements
- * (useSettingsOverviewStore()) - defined locally rather than imported,
- * since that store lands at merge time, after this task. Injected via
- * McpSectionProps so this component compiles and is fully testable today
- * against a local double; the controller wires the real hook in at merge
- * (see this task's report).
- */
-export interface SettingsOverviewLike {
-  data: SettingsOverviewResponse | null;
-  loading: boolean;
-  error: string | null;
-  /** Loads once: a no-op while `data` is already populated. */
-  fetch(): Promise<void>;
-  /** Always re-requests, joining an in-flight request when there is one. */
-  refresh(): Promise<void>;
-}
-
 export interface McpSectionProps {
-  useOverviewStore: () => SettingsOverviewLike;
   /** The host whose own global launch layer this section edits (component
-   * 07b). Defaults to the local hub, so a direct render is today's local
+   * 07b). Defaults to the local hub, so a direct render is the local
    * section. */
   host?: string;
 }
 
-export function McpSection({ useOverviewStore, host = LOCAL_HOST }: McpSectionProps) {
+interface OAuthPromptBase {
+  row: SettingsMCPServerEntry;
+  login: MCPLoginOptions;
+  issuer?: string;
+  redirectUri?: string;
+}
+
+type OAuthPrompt =
+  | ({ kind: "client-required"; continuation?: string } & OAuthPromptBase)
+  | ({ kind: "redirect"; flowId: string; authUrl: string } & OAuthPromptBase);
+
+interface ActionNotice {
+  tone: "neutral" | "danger";
+  reason: string;
+  text: string;
+}
+
+export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
   // The extensions instance for the selected host: the controller's own store
   // for the local hub, a per-host instance (over evener/host/request) for a
   // remote one, so the global launch layer this section edits - and the path
   // helpers it validates an entry with - are that host's own. Same seam as
   // dirListSetting.tsx, which edits two other fields of this same layer.
   const store = extensionsStoreForHost(host);
-  const overview = useOverviewStore();
+  const overview = useMCPOverview(host);
   const layer = useExtensionsStoreForHost(host, (s) => s.launchLayer);
   const launchLayerError = useExtensionsStoreForHost(host, (s) => s.launchLayerError);
   const toasts = useToasts();
 
   const [pendingRemoveServerIndex, setPendingRemoveServerIndex] = useState<number | null>(null);
   const [removeServerBusy, setRemoveServerBusy] = useState(false);
+  const [oauthPrompt, setOAuthPrompt] = useState<OAuthPrompt | null>(null);
+  const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
+  const [mutationInFlight, setMutationInFlight] = useState(false);
 
-  // evener/settings/overview is this hub's own read (stores/settingsOverview.ts
-  // is built on the controller's client) and is NOT on the proxy allow-list, so
-  // there is nothing honest to fetch or show for a remote host: the discovered
-  // block below renders only for the local hub, and so does this fetch. The
-  // injected hook's actions are stable store actions (every useXStore() here
-  // defines its actions once in the store creator), so this fires on mount and
-  // re-fires only when the selected host changes. A first open loads;
-  // a REOPEN re-probes rather than replaying the fetch-once cache, so an edit
-  // made through any other launch surface - or the file on disk - cannot leave
-  // the discovered list stale until an app reload.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: host-keyed fetch against an injected store hook - see comment above.
-  useEffect(() => {
-    if (!isLocalHost(host)) return;
-    if (overview.data !== null) void overview.refresh();
-    else void overview.fetch();
-  }, [host]);
+  const alive = useEditorLifetime();
+  const operationCounter = useRef(0);
+  const activeMutation = useRef<number | null>(null);
+  const mutationInFlightRef = useRef(false);
 
   // useHostScopedLoad, not a bare mount-once effect: a direct deep link to
   // /settings/mcp can mount this section before AppShell's connect() handshake
@@ -119,37 +134,11 @@ export function McpSection({ useOverviewStore, host = LOCAL_HOST }: McpSectionPr
   // leaving this one's on screen (or its own failure standing).
   useHostScopedLoad(host, () => store.getState().fetchLaunchLayer(), [store]);
 
-  // The launch layer the probe resolves also changes under this section from
-  // places other than its own editors - the Session-defaults pane's schema
-  // form edits the same global layer's mcps and env, another tab may save, a
-  // trust decision can land - and the hub fans every successful setLayer out
-  // as evener/launch/updated. The same convergence hook the other launch-backed
-  // panes use re-probes the discovered list on any of those writes, so the
-  // probe cannot go stale beside freshly converged editors. The subscription
-  // keys on the LOCAL hub - the discovered block describes this hub only - and
-  // a remote host's config updates arrive wrapped in evener/host/notification,
-  // which never fires it.
-  useLaunchConfigRefresh(LOCAL_HOST, overview.refresh);
-
-  // The launch layer the probe resolves also changes under this section from
-  // places other than its own editors - the Session-defaults pane's schema
-  // form edits the same global layer's mcps and env, another tab may save, a
-  // trust decision can land - and the hub fans every successful setLayer out
-  // as evener/launch/updated. The same convergence hook the other launch-backed
-  // panes use re-probes the discovered list on any of those writes, so the
-  // probe cannot go stale beside freshly converged editors. The subscription
-  // keys on the LOCAL hub - the discovered block describes this hub only - and
-  // a remote host's config updates arrive wrapped in evener/host/notification,
-  // which never fires it.
-
-  // A successful local MCP edit changes the set a spawned session discovers,
-  // so the probed block re-probes immediately rather than waiting for the
-  // debounced broadcast echo above (inrepo.tsx's belt-and-suspenders shape).
-  // Only the LOCAL layer can change THIS hub's probe (the discovered block is
-  // local-only, the same scoping as the mount fetch above), so a remote
-  // host's edit never re-probes it.
+  // A successful MCP edit changes the set a spawned session discovers, so the
+  // selected host's overview re-probes immediately rather than waiting for the
+  // debounced launch-config notification echo.
   function refreshDiscoveredAfterEdit() {
-    if (isLocalHost(host)) void overview.refresh();
+    void overview.refresh();
   }
 
   // The layer on screen may be stale after a failed refresh, and stays stale
@@ -236,9 +225,311 @@ export function McpSection({ useOverviewStore, host = LOCAL_HOST }: McpSectionPr
     }
   }
 
+  function showActionError(reason: string, message: string): void {
+    setActionNotice({ tone: "danger", reason, text: message });
+    toasts.push("error", message, reason);
+  }
+
+  function showActionWarning(reason: string, message: string): void {
+    setActionNotice({ tone: "neutral", reason, text: message });
+    toasts.push("warning", message, reason);
+  }
+
+  function isCurrentOperation(op: number): boolean {
+    return alive.current && operationCounter.current === op;
+  }
+
+  function beginOperation(): number | null {
+    if (mutationInFlightRef.current) return null;
+    const op = ++operationCounter.current;
+    activeMutation.current = op;
+    mutationInFlightRef.current = true;
+    setMutationInFlight(true);
+    return op;
+  }
+
+  function finishOperation(op: number): void {
+    if (activeMutation.current !== op) return;
+    activeMutation.current = null;
+    mutationInFlightRef.current = false;
+    if (alive.current) setMutationInFlight(false);
+  }
+
+  function closeOAuthPrompt(): void {
+    // Closing the prompt invalidates any in-flight request: a late response
+    // must not open a tab, reopen the prompt, or report against a fresh list.
+    operationCounter.current += 1;
+    activeMutation.current = null;
+    mutationInFlightRef.current = false;
+    if (alive.current) setMutationInFlight(false);
+    setOAuthPrompt(null);
+  }
+
+  function applyLoginResponse(
+    row: SettingsMCPServerEntry,
+    login: MCPLoginOptions,
+    response: MCPServerOAuthLoginResponse,
+    retained?: { issuer?: string; redirectUri?: string },
+  ): void {
+    const issuer = response.issuer ?? retained?.issuer;
+    const redirectUri = response.redirectUri ?? retained?.redirectUri;
+    setActionNotice(null);
+    if (response.clientRequired) {
+      setOAuthPrompt({
+        kind: "client-required",
+        row,
+        login,
+        continuation: response.continuation,
+        issuer,
+        redirectUri,
+      });
+      return;
+    }
+    if (response.authUrl === undefined || response.authUrl === "" || response.flowId === undefined) {
+      throw new Error("MCP sign-in did not return an authorization URL");
+    }
+    openInNewTab(response.authUrl);
+    setOAuthPrompt({
+      kind: "redirect",
+      row,
+      login,
+      flowId: response.flowId,
+      authUrl: response.authUrl,
+      issuer,
+      redirectUri,
+    });
+  }
+
+  async function startLogin(row: SettingsMCPServerEntry, login: MCPLoginOptions = {}): Promise<void> {
+    const op = beginOperation();
+    if (op === null) return;
+    setActionNotice(null);
+    try {
+      const response = await loginMCPOAuth(host, mcpLoginParams(row, login));
+      if (!isCurrentOperation(op)) return;
+      applyLoginResponse(row, login, response);
+    } catch (err) {
+      if (!isCurrentOperation(op)) return;
+      const stale = isEndpointConflict(err);
+      showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-login-failed", friendlyErrorMessage(err));
+      if (stale) void overview.refresh();
+    } finally {
+      finishOperation(op);
+    }
+  }
+
+  async function handleClientSubmit(clientId: string, clientSecret: string): Promise<void> {
+    const prompt = oauthPrompt;
+    if (prompt?.kind !== "client-required") return;
+    const op = beginOperation();
+    if (op === null) return;
+    setActionNotice(null);
+    const login: MCPLoginOptions = {
+      ...prompt.login,
+      clientId,
+      ...(clientSecret !== "" ? { clientSecret } : {}),
+      ...(prompt.continuation !== undefined ? { continuation: prompt.continuation } : {}),
+    };
+    try {
+      const response = await loginMCPOAuth(host, mcpLoginParams(prompt.row, login));
+      if (!isCurrentOperation(op)) return;
+      applyLoginResponse(prompt.row, prompt.login, response, prompt);
+    } catch (err) {
+      if (!isCurrentOperation(op)) return;
+      const stale = isEndpointConflict(err);
+      showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-login-failed", friendlyErrorMessage(err));
+      if (stale) {
+        closeOAuthPrompt();
+        void overview.refresh();
+        return;
+      }
+      throw err;
+    } finally {
+      finishOperation(op);
+    }
+  }
+
+  async function handleCompleteSubmit(
+    prompt: Extract<OAuthPrompt, { kind: "redirect" }>,
+    redirectUrl: string,
+    isActive: () => boolean,
+  ): Promise<RedirectFormOutcome> {
+    const op = beginOperation();
+    if (op === null) return "done";
+    setActionNotice(null);
+    try {
+      const response: MCPServerOAuthCompleteResponse = await completeMCPOAuth(host, {
+        name: prompt.row.name,
+        flowId: prompt.flowId,
+        redirectUrl,
+      });
+      if (!isCurrentOperation(op) || !isActive()) return "done";
+      if (response.clientRequired) {
+        setOAuthPrompt({
+          kind: "client-required",
+          row: prompt.row,
+          login: prompt.login,
+          continuation: response.continuation,
+          issuer: prompt.issuer,
+          redirectUri: prompt.redirectUri,
+        });
+        return "done";
+      }
+      if (response.restart) {
+        const freshRow: SettingsMCPServerEntry = {
+          ...prompt.row,
+          endpointFingerprint: undefined,
+          logoutEndpointFingerprint: undefined,
+        };
+        const freshLogin: MCPLoginOptions =
+          prompt.login.scopes !== undefined && prompt.login.scopes.length > 0 ? { scopes: prompt.login.scopes } : {};
+        try {
+          const loginResponse = await loginMCPOAuth(host, mcpLoginParams(freshRow, freshLogin));
+          if (!isCurrentOperation(op) || !isActive()) return "done";
+          applyLoginResponse(freshRow, freshLogin, loginResponse);
+          void overview.refresh();
+        } catch (err) {
+          if (!isCurrentOperation(op) || !isActive()) return "done";
+          const stale = isEndpointConflict(err);
+          showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-login-failed", friendlyErrorMessage(err));
+          closeOAuthPrompt();
+          void overview.refresh();
+        }
+        return "done";
+      }
+      setActionNotice(null);
+      setOAuthPrompt(null);
+      return "done";
+    } finally {
+      finishOperation(op);
+    }
+  }
+
+  function handleCompleteError(err: unknown, isActive: () => boolean): string | null {
+    if (!isActive()) return null;
+    const stale = isEndpointConflict(err);
+    showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-complete-failed", friendlyErrorMessage(err));
+    if (stale) {
+      closeOAuthPrompt();
+      void overview.refresh();
+      return null;
+    }
+    return friendlyErrorMessage(err);
+  }
+
+  async function handleSignOut(row: SettingsMCPServerEntry): Promise<void> {
+    const op = beginOperation();
+    if (op === null) return;
+    setActionNotice(null);
+    try {
+      const response = await logoutMCPOAuth(host, {
+        name: row.name,
+        ...(row.logoutEndpointFingerprint !== undefined
+          ? { expectedEndpointFingerprint: row.logoutEndpointFingerprint }
+          : {}),
+      });
+      if (!isCurrentOperation(op)) return;
+      if (response.warning !== undefined && response.warning !== "") {
+        showActionWarning("mcp-oauth-revocation-warning", response.warning);
+      }
+      await overview.refresh();
+    } catch (err) {
+      if (!isCurrentOperation(op)) return;
+      const stale = isEndpointConflict(err);
+      showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-logout-failed", friendlyErrorMessage(err));
+      if (stale) await overview.refresh();
+    } finally {
+      finishOperation(op);
+    }
+  }
+
+  function handleGrantScopes(row: SettingsMCPServerEntry): void {
+    void startLogin(row, { scopes: row.requiredScopes ?? [], issuer: row.issuer });
+  }
+
+  const oauthActionsDisabled = mutationInFlight || oauthPrompt !== null;
+
+  function rowAction(row: SettingsMCPServerEntry): ReactNode {
+    if (!row.oauthEligible) return undefined;
+    if (row.oauthNeedsReset) {
+      if (row.logoutEndpointFingerprint === undefined || row.logoutEndpointFingerprint === "") {
+        return undefined;
+      }
+      return (
+        <Button
+          size="sm"
+          variant="quiet"
+          data-action="clear-oauth"
+          aria-label={`Clear OAuth credentials ${row.name}`}
+          disabled={oauthActionsDisabled}
+          onClick={() => void handleSignOut(row)}
+        >
+          Clear credentials
+        </Button>
+      );
+    }
+    if (row.oauthState === "signed_in" || row.oauthState === "refreshing") {
+      return (
+        <Button
+          size="sm"
+          variant="quiet"
+          data-action="sign-out"
+          aria-label={`Sign out ${row.name}`}
+          disabled={oauthActionsDisabled}
+          onClick={() => void handleSignOut(row)}
+        >
+          Sign out
+        </Button>
+      );
+    }
+    if (row.oauthState === "reauth_required") {
+      return (
+        <span className={CLASS.rowActions}>
+          <Button
+            size="sm"
+            data-action="reconnect"
+            aria-label={`Reconnect ${row.name}`}
+            disabled={oauthActionsDisabled}
+            onClick={() => void startLogin(row)}
+          >
+            Reconnect
+          </Button>
+          <Button
+            size="sm"
+            variant="quiet"
+            data-action="sign-out"
+            aria-label={`Sign out ${row.name}`}
+            disabled={oauthActionsDisabled}
+            onClick={() => void handleSignOut(row)}
+          >
+            Sign out
+          </Button>
+        </span>
+      );
+    }
+    if (
+      row.oauthState !== "unsigned" &&
+      row.oauthState !== "needs_auth" &&
+      (row.endpointFingerprint === undefined || row.endpointFingerprint === "")
+    ) {
+      return undefined;
+    }
+    return (
+      <Button
+        size="sm"
+        data-action="sign-in"
+        aria-label={`Sign in ${row.name}`}
+        disabled={oauthActionsDisabled}
+        onClick={() => void startLogin(row)}
+      >
+        Sign in
+      </Button>
+    );
+  }
+
   const mcps = layer?.mcps ?? [];
   const pendingServer = pendingRemoveServerIndex !== null ? mcps[pendingRemoveServerIndex] : undefined;
-  const discovered = overview.data?.mcpDiscovered;
+  const discovered = overview.data;
   const discoveredServers = discovered?.servers ?? [];
 
   return (
@@ -246,34 +537,60 @@ export function McpSection({ useOverviewStore, host = LOCAL_HOST }: McpSectionPr
       <h2 className={PANE_HEADING}>MCP servers</h2>
       <p className={CLASS.help}>MCP servers evener spawns alongside each session. Stored in the global launch layer.</p>
 
-      {/* Reachability probed from THIS hub: settings/overview is not on the
-          proxy allow-list, so it can only ever describe the controller, never a
-          remote host. Under a remote selection the block is omitted rather than
-          presenting this hub's probe as the selected host's own. */}
-      {isLocalHost(host) && (
-        <section className={CLASS.section} data-section="mcp-discovered">
-          <h3 className={BODY_HEADING}>Discovered servers</h3>
-          <p className={CLASS.sectionHelp}>Reachability, as probed from the hub.</p>
-          {discovered?.error !== undefined && <InlineNotice tone="danger">{discovered.error}</InlineNotice>}
-          {overview.loading && overview.data === null ? (
-            <Skeleton />
-          ) : discoveredServers.length === 0 &&
-            discovered?.error !== undefined ? // The diagnostic already says why nothing was discovered.
-          null : (
-            <ul aria-label="Discovered MCP servers" className={CLASS.list}>
-              {discoveredServers.length === 0 ? (
-                <li data-testid="mcp-discovered-empty">
-                  <EmptyState size="compact" title="No MCP servers yet" />
-                </li>
-              ) : (
-                discoveredServers.map((s) => (
-                  <li key={s.name}>
+      <section className={CLASS.section} data-section="mcp-discovered">
+        <h3 className={BODY_HEADING}>Discovered servers</h3>
+        <p className={CLASS.sectionHelp}>Reachability and sign-in state, as probed from the selected host.</p>
+        {overview.error !== null && (
+          <InlineNotice
+            tone="danger"
+            live="status"
+            data-reason="mcp-overview-error"
+            action={
+              <Button size="sm" onClick={() => void overview.refresh()}>
+                Retry
+              </Button>
+            }
+          >
+            {overview.error}
+          </InlineNotice>
+        )}
+        {discovered?.error !== undefined && <InlineNotice tone="danger">{discovered.error}</InlineNotice>}
+        {actionNotice !== null && (
+          <InlineNotice tone={actionNotice.tone} data-reason={actionNotice.reason}>
+            {actionNotice.text}
+          </InlineNotice>
+        )}
+        {overview.loading && overview.data === null ? (
+          <Skeleton />
+        ) : discoveredServers.length === 0 &&
+          (discovered?.error !== undefined ||
+            overview.error !== null) ? // The diagnostic already says why nothing was discovered.
+        null : (
+          <ul aria-label="Discovered MCP servers" className={CLASS.list}>
+            {discoveredServers.length === 0 ? (
+              <li data-testid="mcp-discovered-empty">
+                <EmptyState size="compact" title="No MCP servers yet" />
+              </li>
+            ) : (
+              discoveredServers.map((s) => {
+                const requiredScopes = s.requiredScopes ?? [];
+                const grantedScopes = s.grantedScopes ?? [];
+                const deniedScopeSets = (s.deniedScopeSets ?? []).filter((set) => set.length > 0);
+                return (
+                  <li
+                    key={s.name}
+                    data-mcp-server={s.name}
+                    data-mcp-status={s.status ?? ""}
+                    data-oauth-state={s.oauthState ?? ""}
+                    data-oauth-eligible={s.oauthEligible ? "true" : "false"}
+                  >
                     {/* The name is the label alone and wraps in full; the
                         transport is the meta. */}
                     <ListRow
                       label={<span className={CLASS.serverName}>{s.name}</span>}
                       chips={<Chip tone={s.status === "available" ? "alive" : "danger"}>{s.status}</Chip>}
                       meta={s.transport}
+                      action={rowAction(s)}
                     />
                     {/* A probe error wraps in full under its row: the row's meta
                         is one truncated line, and this read-only row has no
@@ -283,13 +600,50 @@ export function McpSection({ useOverviewStore, host = LOCAL_HOST }: McpSectionPr
                         {s.error}
                       </InlineNotice>
                     )}
+                    {grantedScopes.length > 0 && (
+                      <InlineNotice tone="neutral" live="off" data-reason="mcp-oauth-granted-scopes">
+                        {`Granted scopes: ${grantedScopes.join(", ")}`}
+                      </InlineNotice>
+                    )}
+                    {requiredScopes.length > 0 && (
+                      <InlineNotice
+                        tone="neutral"
+                        live="off"
+                        data-reason="mcp-oauth-required-scopes"
+                        action={
+                          s.oauthNeedsReset ? undefined : (
+                            <Button
+                              size="sm"
+                              data-action="grant-scopes"
+                              aria-label={`Grant scopes for ${s.name}`}
+                              disabled={oauthActionsDisabled}
+                              onClick={() => handleGrantScopes(s)}
+                            >
+                              Grant scopes
+                            </Button>
+                          )
+                        }
+                      >
+                        {`Required scopes: ${requiredScopes.join(", ")}`}
+                      </InlineNotice>
+                    )}
+                    {deniedScopeSets.length > 0 && (
+                      <InlineNotice
+                        tone="danger"
+                        live="off"
+                        data-reason="mcp-oauth-denied-scopes"
+                        data-denied-scopes={deniedScopeSets.map((set) => set.join(" ")).join(",")}
+                      >
+                        {`Denied scopes: ${deniedScopeSets.map((set) => set.join(" ")).join(", ")}`}
+                      </InlineNotice>
+                    )}
                   </li>
-                ))
-              )}
-            </ul>
-          )}
-        </section>
-      )}
+                );
+              })
+            )}
+          </ul>
+        )}
+      </section>
 
       {/* The editors need a loaded layer: adding to one that never loaded
           would save a layer holding only the new entry. Once loaded, a failed
@@ -347,7 +701,141 @@ export function McpSection({ useOverviewStore, host = LOCAL_HOST }: McpSectionPr
       >
         {pendingServer !== undefined ? `Remove "${pendingServer.name}"?` : ""}
       </ConfirmDialog>
+
+      {oauthPrompt?.kind === "client-required" && (
+        <ClientRequiredDialog
+          key={`client:${oauthPrompt.row.name}:${oauthPrompt.continuation ?? ""}`}
+          name={oauthPrompt.row.name}
+          issuer={oauthPrompt.issuer}
+          redirectUri={oauthPrompt.redirectUri}
+          onSubmit={handleClientSubmit}
+          onCancel={closeOAuthPrompt}
+        />
+      )}
+      {oauthPrompt?.kind === "redirect" && (
+        <OAuthRedirectForm
+          key={`redirect:${oauthPrompt.flowId}`}
+          name={oauthPrompt.row.name}
+          authUrl={oauthPrompt.authUrl}
+          redirectUrlId="mcp-oauth-redirect-url"
+          openLabel="Open authorize URL"
+          submitAction="oauth-complete"
+          cancelAction="oauth-cancel"
+          autoComplete="off"
+          onSubmit={(redirectUrl, isActive) => handleCompleteSubmit(oauthPrompt, redirectUrl, isActive)}
+          onError={handleCompleteError}
+          onRestart={() => void startLogin(oauthPrompt.row)}
+          onCancel={closeOAuthPrompt}
+        />
+      )}
     </section>
+  );
+}
+
+function ClientRequiredDialog({
+  name,
+  issuer,
+  redirectUri,
+  onSubmit,
+  onCancel,
+}: {
+  name: string;
+  issuer?: string;
+  redirectUri?: string;
+  onSubmit: (clientId: string, clientSecret: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submitting = useRef(false);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (submitting.current) return;
+    const id = clientId.trim();
+    const secret = clientSecret;
+    // Clear the form before the request: a secret is submitted once and never
+    // rendered back, including if the retry needs another round or fails.
+    setClientId("");
+    setClientSecret("");
+    if (id === "") {
+      setError("A client ID is required.");
+      return;
+    }
+    submitting.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit(id, secret);
+    } catch (err) {
+      setError(friendlyErrorMessage(err));
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
+  }
+
+  const registrationRows: StackedPropertyListRow[] = [];
+  if (issuer !== undefined && issuer !== "") {
+    registrationRows.push({ label: "Issuer", value: issuer, rowProps: { "data-field": "mcp-oauth-issuer" } });
+  }
+  if (redirectUri !== undefined && redirectUri !== "") {
+    registrationRows.push({
+      label: "Redirect URI",
+      value: redirectUri,
+      rowProps: { "data-field": "mcp-oauth-redirect-uri" },
+    });
+  }
+
+  return (
+    <Dialog
+      open
+      onClose={() => {
+        if (!busy) onCancel();
+      }}
+      title={`Register ${name}`}
+    >
+      <form className={CLASS.dialog} onSubmit={(event) => void handleSubmit(event)}>
+        <p className={CLASS.sectionHelp}>
+          The authorization server requires a client registration for this server. Enter the client details to continue
+          sign-in.
+        </p>
+        {registrationRows.length > 0 && <PropertyList layout="stacked" rows={registrationRows} />}
+        <FormRow label="Client ID" htmlFor="mcp-oauth-client-id" error={error ?? undefined}>
+          <Input
+            id="mcp-oauth-client-id"
+            value={clientId}
+            onChange={(event) => setClientId(event.target.value)}
+            disabled={busy}
+            autoComplete="off"
+          />
+        </FormRow>
+        <FormRow
+          label="Client secret"
+          htmlFor="mcp-oauth-client-secret"
+          help="Optional — leave empty if the authorization server does not require a secret."
+        >
+          <Input
+            id="mcp-oauth-client-secret"
+            type="password"
+            value={clientSecret}
+            onChange={(event) => setClientSecret(event.target.value)}
+            disabled={busy}
+            autoComplete="off"
+          />
+        </FormRow>
+        <div className={CLASS.dialogActions}>
+          <Button type="submit" data-action="oauth-client-submit" disabled={busy}>
+            Continue
+          </Button>
+          <Button type="button" variant="quiet" data-action="oauth-cancel" onClick={onCancel}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -357,8 +845,6 @@ export function McpSection({ useOverviewStore, host = LOCAL_HOST }: McpSectionPr
  * GLOBAL launch layer, which the launch-evener, plugins-dirs and skills-dirs
  * sections already host-scope - so without this the same layer would be a
  * different host's depending on which pane the user opened. */
-export function McpSectionHostScope({ useOverviewStore }: McpSectionProps) {
-  return (
-    <HostScopedSurface>{(host) => <McpSection useOverviewStore={useOverviewStore} host={host} />}</HostScopedSurface>
-  );
+export function McpSectionHostScope() {
+  return <HostScopedSurface>{(host) => <McpSection host={host} />}</HostScopedSurface>;
 }

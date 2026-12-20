@@ -250,8 +250,9 @@ other hosts use `evener/host/request`. Parameters, results, errors, and caller
 timeouts pass through unchanged. AppWire owns the explicit forwarding catalog;
 the hub enforces it and owns retry-safety classification. `LOCAL_HOST`,
 `isLocalHost`, and `normalizeHost` provide the shared host spelling rules, and
-`HOST_DEPENDENT_DISCOVERY_METHODS` names the discovery calls used by the
-new-session forms.
+`HOST_DEPENDENT_DISCOVERY_METHODS` lists the host-dependent browser calls: the
+new-session discovery and validation calls, plus the Settings MCP servers
+overview and OAuth sign-in, completion, and sign-out calls.
 
 `RequestPort<Methods>` is the shared structural request interface, including
 per-call timeouts. `LaunchConfigClient`, `MarketplacesClient`, `PluginsClient`,

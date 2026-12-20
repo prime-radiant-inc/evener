@@ -32,7 +32,7 @@ import { requestComposerFocus } from "../../panes/session/composer/composerFocus
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
 import { findableItemIds, isOverlay } from "../../panes/session/find/findHits";
 import { useOlderSearchDemand } from "../../panes/session/find/useOlderSearchDemand";
-import { hydrateThreadModel, useHydratedThreadModel } from "../../panes/session/transcript/bodyHydration";
+import { useHydratedThreadModel } from "../../panes/session/transcript/bodyHydration";
 import type { TranscriptReader } from "../../panes/session/transcript/transcriptPaging";
 import { type UseTranscriptResult, useTranscriptReader } from "../../panes/session/transcript/useTranscript";
 import { useCommandCatalog } from "../../stores/commandCatalog";
@@ -43,7 +43,6 @@ import {
   selectSectionRemaining,
 } from "../../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
-import { outlineHydratorFor } from "../../stores/outlineTranscriptSync";
 import { threadsStore, useOutlineHydrator } from "../../stores/threads";
 import { transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import {
@@ -520,6 +519,7 @@ function PaletteBody({
   const hasOlder = Boolean(sessionHistory?.hasOlder);
   const olderLoading = Boolean(sessionHistory?.loadingOlder);
   const olderError = sessionHistory?.olderError ?? null;
+  const retryError = sessionHistory?.olderRetryRequired ? olderError : null;
   const olderPermanent = Boolean(sessionHistory?.olderPermanent);
   const readerActive = sessionHistory?.readerActive ?? true;
   const findOlder = sessionHistory?.findOlder;
@@ -732,7 +732,7 @@ function PaletteBody({
     return findMatchBeforeBoundary(activeThread, findableOnlyIds, olderSearch, olderPageKey);
   }, [seekingOlder, activeThread, olderPreviewMatchId, findableOnlyIds, olderSearch, olderPageKey]);
   const olderSearchMatched = olderPreviewMatchId !== null || olderRawMatchId !== null;
-  const olderSearchSettled = !seekingOlder || olderSearchMatched || historyEnded;
+  const olderSearchSettled = !seekingOlder || olderSearchMatched || historyEnded || retryError !== null;
 
   const findInSessionItemId = useMemo(() => {
     if (mode !== "search" || !trimmedQuery || !activeThread) return null;
@@ -770,10 +770,11 @@ function PaletteBody({
       setOlderSearch(null);
       return;
     }
-    if (historyEnded) {
+    if (historyEnded || retryError !== null) {
+      if (retryError !== null) setError(retryError);
       setOlderSearch(null);
     }
-  }, [olderSearch, seekingOlder, olderSearchMatched, olderRawMatchId, trimmedQuery, historyEnded]);
+  }, [olderSearch, seekingOlder, olderSearchMatched, olderRawMatchId, trimmedQuery, historyEnded, retryError]);
 
   useOlderSearchDemand({
     active: seekingOlder,
@@ -1026,14 +1027,12 @@ function PaletteBody({
       // listing and only closes the palette.
       const { sessionRef } = runContext();
       const words = query.trim();
-      const rawModel = focusedModel(sessionRef);
-      const model =
-        rawModel === undefined
-          ? undefined
-          : hydrateThreadModel(rawModel, sessionRef === null ? undefined : outlineHydratorFor(sessionRef));
+      const focused = focusedModel(sessionRef);
       const landable =
-        model !== undefined &&
-        findableItemIds(model, transcriptDisplayStore.getState().effective(), words).has(item.match.itemId);
+        focused !== undefined &&
+        activeThread?.ref === focused.ref &&
+        activeThread.instanceId === focused.instanceId &&
+        findableItemIds(activeThread, transcriptDisplayStore.getState().effective(), words).has(item.match.itemId);
       if (sessionRef !== null && landable) handoffToFind(sessionRef, { query: words, itemId: item.match.itemId });
       else closePalette();
       return;
@@ -1212,6 +1211,7 @@ function PaletteBody({
         value={query}
         onChange={(e) => {
           const next = e.target.value;
+          if (next !== query) sessionHistory?.returnToLive?.();
           setQuery(next);
           // Typing anything leaves the help panel and resumes filtering
           // (§2.8) - EXCEPT a bare "?" in Cmd-K (FIX 2), which opens it: a

@@ -58,6 +58,7 @@ public enum WireProtocol {
         "evener/marketplace/list",
         "evener/marketplace/refresh",
         "evener/marketplace/remove",
+        "evener/mcp/overview",
         "evener/path/validate",
         "evener/paths/complete",
         "evener/plugin/checkNow",
@@ -76,6 +77,9 @@ public enum WireProtocol {
         "evener/settings/agentsDoc/set",
         "evener/settings/skillDirs/get",
         "evener/spawn/slashCatalog",
+        "mcpServer/oauth/complete",
+        "mcpServer/oauth/login",
+        "mcpServer/oauth/logout",
         "model/list",
     ]
 }
@@ -785,6 +789,26 @@ extension WireMethod where Params == SpawnSlashCatalogParams, Result == SpawnSla
     public static var evenerSpawnSlashCatalog: WireMethod<SpawnSlashCatalogParams, SpawnSlashCatalogResponse> { WireMethod<SpawnSlashCatalogParams, SpawnSlashCatalogResponse>("evener/spawn/slashCatalog") }
 }
 
+extension WireMethod where Params == MCPOverviewParams, Result == SettingsMCPOverview {
+    /// Returns the host-scoped MCP server overview for a working directory (default: the host's configured discovery directory), including probe status and optional OAuth eligibility, state, scopes, issuer, and endpoint fingerprint.
+    public static var evenerMcpOverview: WireMethod<MCPOverviewParams, SettingsMCPOverview> { WireMethod<MCPOverviewParams, SettingsMCPOverview>("evener/mcp/overview") }
+}
+
+extension WireMethod where Params == MCPServerOAuthLoginParams, Result == MCPServerOAuthLoginResponse {
+    /// Starts or retries an MCP OAuth sign-in for one resolved server, returning an authorize URL and flow ID, or clientRequired with an expiring continuation when the authorization server needs user-entered client details.
+    public static var mcpServerOauthLogin: WireMethod<MCPServerOAuthLoginParams, MCPServerOAuthLoginResponse> { WireMethod<MCPServerOAuthLoginParams, MCPServerOAuthLoginResponse>("mcpServer/oauth/login") }
+}
+
+extension WireMethod where Params == MCPServerOAuthCompleteParams, Result == MCPServerOAuthCompleteResponse {
+    /// Completes an MCP OAuth sign-in from the pasted redirect URL, exchanging the code on the serving host and emitting mcpServer/oauthLogin/completed; returns name, plus restart, clientRequired, and continuation when the caller must start over.
+    public static var mcpServerOauthComplete: WireMethod<MCPServerOAuthCompleteParams, MCPServerOAuthCompleteResponse> { WireMethod<MCPServerOAuthCompleteParams, MCPServerOAuthCompleteResponse>("mcpServer/oauth/complete") }
+}
+
+extension WireMethod where Params == MCPServerOAuthLogoutParams, Result == MCPServerOAuthLogoutResponse {
+    /// Signs out an MCP OAuth server on the serving host by deleting its token and challenge records, returning whether credentials were removed and a sanitized warning when best-effort revocation failed.
+    public static var mcpServerOauthLogout: WireMethod<MCPServerOAuthLogoutParams, MCPServerOAuthLogoutResponse> { WireMethod<MCPServerOAuthLogoutParams, MCPServerOAuthLogoutResponse>("mcpServer/oauth/logout") }
+}
+
 extension WireMethod where Params == NoParams, Result == SettingsOverviewResponse {
     /// Returns the settings overview field bag: hub/runtime, storage, agent roster, and probed MCP servers — the five template-only settings sections' data.
     public static var evenerSettingsOverview: WireMethod<NoParams, SettingsOverviewResponse> { WireMethod<NoParams, SettingsOverviewResponse>("evener/settings/overview") }
@@ -1048,6 +1072,11 @@ extension WireNotification where Params == JobsTreeUpdatedParams {
 extension WireNotification where Params == EvenerAuthUpdatedParams {
     /// Broadcast after a successful auth mutation or provider-instance CRUD/live-model change, including a launch model list refresh that changed what a picker showed. Clients refresh auth state, the instance list and their model list.
     public static var evenerAuthUpdated: WireNotification<EvenerAuthUpdatedParams> { WireNotification<EvenerAuthUpdatedParams>("evener/auth/updated") }
+}
+
+extension WireNotification where Params == NotifyMCPServerOAuthLoginCompletedParams {
+    /// Broadcast after an MCP OAuth login completion attempt; carries the server name, success flag, and a sanitized error description when completion failed.
+    public static var mcpServerOauthLoginCompleted: WireNotification<NotifyMCPServerOAuthLoginCompletedParams> { WireNotification<NotifyMCPServerOAuthLoginCompletedParams>("mcpServer/oauthLogin/completed") }
 }
 
 extension WireNotification where Params == EvenerLaunchUpdatedParams {

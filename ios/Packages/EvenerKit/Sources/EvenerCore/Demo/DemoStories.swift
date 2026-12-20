@@ -646,10 +646,18 @@ extension DemoWorld {
         ])])
     }
 
-    /// orchard: a turn that failed when the model provider was overloaded.
+    /// orchard: a turn that failed when the model provider was overloaded,
+    /// after an earlier turn that failed when it timed out. Only the latest
+    /// failure can be retried.
     func addSchedulerFailure() {
         let session = addSession(.failed, minutesAgo: 38, model: Self.models[0])
         addHistory(session, [DemoTurnScript(input: .user(
+            "Find what runs the nightly jobs."), rounds: [
+            DemoRound(prose: "Looking for the nightly entry point."),
+        ], ending: .failed(DemoFailure(
+            title: "The model provider timed out", message: "meridian did not answer within 120 seconds.",
+            hint: "Retry when the provider is back.", provider: "meridian", status: 504))),
+        DemoTurnScript(input: .user(
             "Move the nightly scheduler from cron onto the new job queue."), rounds: [
             DemoRound(prose: "Reading the scheduler entry point.", tools: [
                 DemoTools.read("orchard/scheduler.py", "Read the scheduler", """

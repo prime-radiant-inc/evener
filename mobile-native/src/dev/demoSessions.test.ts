@@ -7,6 +7,7 @@ import { canWriteSharedNotes } from "@evener/appwire-client";
 import { describe, expect, it } from "vitest";
 import { hydrateThread, type Thread } from "@evener/appwire-client";
 import type { ContentLevel } from "@evener/appwire-client";
+import { bindFilePath } from "@evener/appwire-client/docContent";
 import { liveAsksFor, noteFromSteer, projectConversation } from "../projectedRows.js";
 import { projectNativeTranscript } from "../transcriptPresentation.js";
 import { groupTimeline, type TimelineRow } from "../timeline.js";
@@ -14,7 +15,7 @@ import { displayForLevel } from "../session/detailLevels.js";
 import { EVIDENCE_PREVIEW_LINES, stepEvidence } from "../session/evidence.js";
 import { ghosts, shownGhosts } from "../session/ghosts.js";
 import { modelChipLabel, notesSummary } from "../session/sessionFacts.js";
-import { documentReferences } from "../reader/documentReferences.js";
+import { scanSession } from "../reader/documentReferences.js";
 import { notesBarPreview } from "../session/sessionNotes.js";
 import { contextChips, sessionStateLine } from "../session/sessionState.js";
 import { subagentLine } from "../session/subagentLine.js";
@@ -338,8 +339,8 @@ describe("the demo sessions behind Appendix A's Session frames", () => {
 
 	it("frame 17: Get PR 2138 Test Clean names the settle-race plan it wrote, so its chip shows with an age", () => {
 		const { thread, model } = open("s-pr2138");
-		expect(documentReferences(model.turns, thread.cwd)).toContainEqual({
-			path: "docs/superpowers/plans/2026-09-25-settle-race.md",
+		expect(scanSession(model.turns, thread.cwd).references).toContainEqual({
+			reference: bindFilePath("docs/superpowers/plans/2026-09-25-settle-race.md", thread.cwd),
 			updatedAt: expect.any(String),
 		});
 	});

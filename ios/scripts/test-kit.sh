@@ -6,9 +6,9 @@ usage() {
   cat <<'EOF'
 Usage: ios/scripts/test-kit.sh [--filter PATTERN] [--build-only]
 
-Runs `swift test` for ios/Packages/EvenerKit on this Mac. Prints compiler
-errors, failing tests, and a one-line verdict. The full log is written to
-ios/build/logs/.
+Runs `swift test` for ios/Packages/EvenerKit on this Mac, one test at a
+time. Prints compiler errors, failing tests, each test target's run summary,
+and a one-line verdict. The full log is written to ios/build/logs/.
 
 Options:
   --filter PATTERN  Run only tests whose identifier matches, for example
@@ -44,11 +44,13 @@ status=0
 if $build_only; then
   swift build --package-path Packages/EvenerKit --build-tests >"$log" 2>&1 || status=$?
 else
-  swift test --package-path Packages/EvenerKit ${filter[@]+"${filter[@]}"} >"$log" 2>&1 || status=$?
+  # One test at a time: a suite's time limit then covers the test it guards,
+  # and not that test's wait behind the rest of the run.
+  swift test --package-path Packages/EvenerKit --no-parallel ${filter[@]+"${filter[@]}"} >"$log" 2>&1 || status=$?
 fi
 
 grep -E '(error:|✘|failed|recorded an issue)' "$log" | sed -E -e $'s/\x1b\\[[0-9;]*m//g' -e "s#$ios_dir/##" | sort -u | head -60 || true
-grep -E '(Test run with|Executed [0-9]+ tests)' "$log" | tail -2 || true
+grep -E '(Test run with|Executed [1-9][0-9]* tests)' "$log" || true
 
 if [ "$status" -ne 0 ]; then
   echo "TESTS FAILED. Full log: $ios_dir/$log"

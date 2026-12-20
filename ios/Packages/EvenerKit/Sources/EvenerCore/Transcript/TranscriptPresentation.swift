@@ -914,6 +914,9 @@ public final class TranscriptPresentation {
             dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
             warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
+            // The live tail's failure, wherever it shows: a located window
+            // that reaches the end holds the same turn.
+            retryableFailureTurnId: retryableFailureTurnId,
             reply: { [replies] in replies[$0]?.content })
         // If the preset hides the passage itself, keep the nearest surviving
         // passage. This work is only needed when the person changes presets.
@@ -940,6 +943,14 @@ public final class TranscriptPresentation {
         refreshFind()
         continueSearchingEarlier()
         continueBoardHit()
+    }
+
+    /// The turn whose failure Retry can act on: the latest turn, while it is
+    /// the conversation's live tail and failed.
+    private var retryableFailureTurnId: String? {
+        guard let model = thread.model, let turn = model.turns.last, turn.error != nil,
+              isLatestRetryTurn(model, failedTurnId: turn.id) else { return nil }
+        return turn.id
     }
 
     /// Keep the reading preset's normal rows. Find can temporarily reveal a
@@ -1000,6 +1011,12 @@ public final class TranscriptPresentation {
             case .group(let id, let members):
                 for member in members { reveal(member, group: id) }
             }
+        }
+        // A warning with no place in a turn folds what it says under its
+        // line, and Find opens it as it opens a notice.
+        for warning in showingLocatedHistory ? [] : thread.unplacedWarnings
+        where warning.facts?.opens == true && TranscriptMatch.exists(for: query, in: warning.searchText) {
+            result[warning.blockID] = true
         }
         return result
     }

@@ -17,7 +17,7 @@ struct HostRoutingTests {
         let hub = try LaunchHub()
         await hub.connect()
         let head = Task { try await hub.session.call(.evenerGitHead, onHost: LaunchHost.local, GitHeadParams(cwd: "/srv/app")) }
-        let request = await hub.request("evener/git/head")
+        let request = try await hub.request("evener/git/head")
         #expect(try request.params(as: GitHeadParams.self) == GitHeadParams(cwd: "/srv/app"))
         #expect(request.frame.object["params"] == ["cwd": "/srv/app"])
         hub.reply(request, #"{"head":"main"}"#)
@@ -30,7 +30,7 @@ struct HostRoutingTests {
         await hub.connect()
         let params = PathValidateParams(path: "/srv/app", kind: "dir")
         let validated = Task { try await hub.session.call(.evenerPathValidate, onHost: "alpha", params) }
-        let request = await hub.request("evener/host/request", forwarded: "evener/path/validate")
+        let request = try await hub.request("evener/host/request", forwarded: "evener/path/validate")
         #expect(request.frame.object["params"] == [
             "host": "alpha",
             "method": "evener/path/validate",
@@ -46,7 +46,7 @@ struct HostRoutingTests {
         let hub = try LaunchHub()
         await hub.connect()
         let models = Task { try await hub.session.call(.modelList, onHost: "paradise-park", ModelListParams()) }
-        let request = await hub.request("evener/host/request", forwarded: "model/list")
+        let request = try await hub.request("evener/host/request", forwarded: "model/list")
         #expect(request.frame.object["params"]?["params"] == [:])
         hub.reply(request, try modelList([modelB]))
         #expect(try await models.value.data == [modelB])
@@ -57,7 +57,7 @@ struct HostRoutingTests {
         let hub = try LaunchHub()
         await hub.connect()
         let recent = Task { try await hub.session.call(.evenerProjectsRecent, onHost: "alpha", ProjectsRecentParams()) }
-        hub.fail(await hub.request("evener/host/request", forwarded: "evener/projects/recent"), code: -32601)
+        hub.fail(try await hub.request("evener/host/request", forwarded: "evener/projects/recent"), code: -32601)
         await #expect(throws: WireCallError.self) { try await recent.value }
         await hub.shutDown()
     }

@@ -2941,22 +2941,28 @@ describe("late content growth with no scroll event", () => {
 // tone rendering this state drives (precedence: error > needs-you > plain
 // count, resolved there, not here - the hook exposes independent booleans).
 describe("the error anchor (failed turn)", () => {
-  test("a failed source turn targets its transformed row, not its source-turn index", () => {
+  test.each([false, true])("a failed source turn targets its transformed row (detached: %s)", (detached) => {
     const { ref, scrollToIndex } = makeListHandle();
     const { measure } = makeMeasure(SCROLLED_AWAY);
+    const earlier = model([turn("past", ["old"], { status: "failed" })]);
+    const returnToLive = vi.fn();
     const { result, rerender } = renderHook(
-      ({ m, rowCount, rowIndexes }) =>
+      ({ m, rowCount, rowIndexes, hasNewer }) =>
         useTranscriptScroll({
           ref: "ref_a",
-          model: m,
+          model: hasNewer ? earlier : m,
+          tail: m,
+          hasNewer,
+          returnToLive: hasNewer ? returnToLive : undefined,
           listRef: ref,
           loadOlder: vi.fn(() => Promise.resolve()),
           measure,
-          renderedRowCount: rowCount,
-          sourceTurnRowIndexes: rowIndexes,
+          renderedRowCount: hasNewer ? 1 : rowCount,
+          sourceTurnRowIndexes: hasNewer ? new Map([["past", 0]]) : rowIndexes,
         }),
       {
         initialProps: {
+          hasNewer: detached,
           m: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]),
           rowCount: 1,
           rowIndexes: new Map([
@@ -2968,7 +2974,8 @@ describe("the error anchor (failed turn)", () => {
       },
     );
 
-    rerender({
+    expect(result.current.pillError).toBe(false);
+    const failed = {
       m: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"], { status: "failed" })]),
       rowCount: 2,
       rowIndexes: new Map([
@@ -2976,11 +2983,19 @@ describe("the error anchor (failed turn)", () => {
         ["t2", 0],
         ["t3", 1],
       ]),
-    });
+    };
+    rerender({ ...failed, hasNewer: detached });
 
     expect(result.current.pillError).toBe(true);
+    scrollToIndex.mockClear();
     act(() => result.current.jumpToBottom());
+    if (detached) {
+      expect(returnToLive).toHaveBeenCalledTimes(1);
+      expect(scrollToIndex).not.toHaveBeenCalled();
+      rerender({ ...failed, hasNewer: false });
+    }
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "start" });
+    expect(result.current.pillError).toBe(true);
   });
 
   test("a failed turn appended while scrolled away becomes the error anchor", () => {
@@ -6319,5 +6334,125 @@ describe("prepend detection across the first item's identity", () => {
     expect(result.current.pillError).toBe(false);
     expect(result.current.pillCount).toBe(0);
     expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+});
+
+describe("bounded reader window bindings", () => {
+  test("a bounded window stays off-tail and jump to latest waits for the warm view", () => {
+    const { ref, scrollToIndex } = makeListHandle();
+    const { measure, set } = makeMeasure({ scrollTop: 700, scrollHeight: 1000, clientHeight: 300 });
+    const returnToLive = vi.fn();
+    const live = (...ids: string[]) => model([turn("live", ids)]);
+    const initial = live("i1", "i2", "i3");
+    const older = model([turn("past", ["a", "b", "c"])], { olderCursor: "cursor" });
+    const initialProps: { tail: ThreadModel; page?: ThreadModel } = { tail: initial };
+    const { result, rerender } = renderHook(
+      ({ tail, page }) =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: page ?? tail,
+          tail,
+          listRef: ref,
+          loadOlder: vi.fn(() => Promise.resolve()),
+          measure,
+          hasNewer: !!page,
+          returnToLive: page ? returnToLive : undefined,
+          renderedRowCount: 3,
+        }),
+      { initialProps },
+    );
+    expect(result.current.isFollowingBottom()).toBe(true);
+    expect(result.current.pillVisible).toBe(false);
+
+    rerender({ tail: initial, page: older });
+    expect(result.current.isFollowingBottom()).toBe(false);
+    expect(result.current.pillVisible).toBe(true);
+    expect(result.current.pillCount).toBe(0);
+
+    set({ scrollTop: 700 });
+    act(() => {
+      ref.current?.getScrollElement()?.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.isFollowingBottom()).toBe(false);
+    expect(result.current.pillVisible).toBe(true);
+    set({ scrollTop: 100 });
+    act(() => {
+      ref.current?.getScrollElement()?.dispatchEvent(new Event("scroll"));
+    });
+    rerender({ tail: live("i2", "i3", "i4"), page: older });
+    expect(result.current.pillCount).toBe(1);
+    const edited = live("i2", "i3", "i4");
+    edited.turns[0]!.items[2]!.text = "updated";
+    rerender({ tail: edited, page: model([turn("past", ["a", "b", "c", "d"])]) });
+    expect(result.current.pillCount).toBe(1);
+    rerender({ tail: live("i4", "i5", "i6"), page: older });
+    const latest = live("i5", "i6", "i7");
+    rerender({ tail: latest, page: older });
+    expect(result.current.pillCount).toBe(4);
+    scrollToIndex.mockClear();
+
+    act(() => result.current.jumpToBottom());
+    expect(returnToLive).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+
+    rerender({ tail: latest });
+    expect(result.current.pillCount).toBe(0);
+    expect(returnToLive).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "end" });
+  });
+
+  test("a row jump still lands on its row while newer history exists", () => {
+    const { ref, scrollToIndex } = makeListHandle();
+    const { measure } = makeMeasure({ scrollTop: 100, scrollHeight: 1000, clientHeight: 300 });
+    const returnToLive = vi.fn();
+    const { result } = renderHook(() =>
+      useTranscriptScroll({
+        ref: "ref_a",
+        model: model([turn("t1", ["i1", "i2", "i3"])]),
+        listRef: ref,
+        loadOlder: vi.fn(() => Promise.resolve()),
+        measure,
+        hasNewer: true,
+        returnToLive,
+      }),
+    );
+    scrollToIndex.mockClear();
+
+    act(() => result.current.jumpToRow(1));
+
+    expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "start" });
+    expect(returnToLive).not.toHaveBeenCalled();
+    expect(result.current.holdsPlace).toBe(true);
+    expect(result.current.pillVisible).toBe(true);
+  });
+
+  test("jump to latest releases a held page that still includes the tail", () => {
+    const { ref, scrollToIndex } = makeListHandle();
+    const { measure } = makeMeasure({ scrollTop: 100, scrollHeight: 1000, clientHeight: 300 });
+    const returnToLive = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ expanded }: { expanded: boolean }) =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: model([turn("t1", expanded ? ["i1", "i2", "i3", "i4", "i5"] : ["i3", "i4", "i5"])]),
+          listRef: ref,
+          loadOlder: vi.fn(() => Promise.resolve()),
+          measure,
+          hasNewer: false,
+          returnToLive: expanded ? returnToLive : undefined,
+          renderedRowCount: expanded ? 5 : 3,
+        }),
+      { initialProps: { expanded: true } },
+    );
+    scrollToIndex.mockClear();
+
+    act(() => result.current.jumpToBottom());
+    expect(returnToLive).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+
+    rerender({ expanded: false });
+    expect(returnToLive).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "end" });
   });
 });

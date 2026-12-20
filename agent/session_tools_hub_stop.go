@@ -132,5 +132,5 @@ func (s *Session) invokeHubStop(ctx context.Context, args map[string]any) (any, 
 	if !enabled || client == nil {
 		return nil, appwire.InvalidRequest("Manager tool unavailable")
 	}
-	return client.Invoke(ctx, appwire.SessionOperationRequest{Stop: &request})
+	return invokeHubResult(client.Invoke(ctx, appwire.SessionOperationRequest{Stop: &request}))
 }

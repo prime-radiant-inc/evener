@@ -15,6 +15,7 @@ import {
   outlineSessionForTests,
   setTranscriptCachePortForTests,
   settleOutlineWritesForTests,
+  TRANSCRIPT_ITEM_PAGE_SIZE,
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
 import { versionedReadResponse as readResponse } from "./threadHydrationTestUtils";
@@ -330,10 +331,10 @@ test("unmounting a pre-ready cache preview cleans up the preview model and outli
   // and an immediate re-open paints cleanly from its own lookup.
   const midRef = "ref_preview_unmount_mid_lookup";
   await seedCachedOutlineWithBody(cache, midRef, { cachedBodyText: "BODY_MID" });
-  const origGet = cache.getSessionByRef.bind(cache);
+  const origGet = cache.readOutlineWindow.bind(cache);
   const gate = deferred<Awaited<ReturnType<typeof origGet>>>();
   let calls = 0;
-  vi.spyOn(cache, "getSessionByRef").mockImplementation((...args) => {
+  vi.spyOn(cache, "readOutlineWindow").mockImplementation((...args) => {
     calls += 1;
     if (calls === 1) return gate.promise;
     return origGet(...args);
@@ -343,7 +344,7 @@ test("unmounting a pre-ready cache preview cleans up the preview model and outli
   act(() => {
     midView.unmount();
   });
-  gate.resolve(await origGet(HUB, midRef));
+  gate.resolve(await origGet(HUB, midRef, TRANSCRIPT_ITEM_PAGE_SIZE));
   await flushUntil(() => false, 10);
   expect(threadsStore.getState().threads.has(midRef)).toBe(false);
   expect(outlineSessionForTests(midRef)).toBeUndefined();
@@ -784,12 +785,12 @@ test("clearing cached sessions or deleting a ref drops active pre-ready previews
 
   // An in-flight pre-Clear lookup that resolves after Clear never paints.
   await seedCachedOutlineWithBody(cache, clearRef);
-  const origGet = cache.getSessionByRef.bind(cache);
+  const origGet = cache.readOutlineWindow.bind(cache);
   const clearGate = deferred<Awaited<ReturnType<typeof origGet>>>();
-  const getSpy = vi.spyOn(cache, "getSessionByRef").mockImplementationOnce(() => clearGate.promise);
+  const getSpy = vi.spyOn(cache, "readOutlineWindow").mockImplementationOnce(() => clearGate.promise);
   const inflightClearView = render(<ClaimingSession ref={clearRef} />);
   await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
-  const staleResult = await origGet(HUB, clearRef);
+  const staleResult = await origGet(HUB, clearRef, TRANSCRIPT_ITEM_PAGE_SIZE);
   expect(await clearCachedSessions()).toEqual({ committed: true });
   clearGate.resolve(staleResult);
   await flushUntil(() => false, 10);
@@ -820,7 +821,7 @@ test("clearing cached sessions or deleting a ref drops active pre-ready previews
 
   // A deleted ref mounting before readiness never reads or paints from cache.
   markCacheSessionsDeleted([blockedRef]);
-  const getSessionSpy = vi.spyOn(cache, "getSessionByRef");
+  const getSessionSpy = vi.spyOn(cache, "readOutlineWindow");
   await previewCachedThread(blockedRef);
   releaseCachedThreadPreview(blockedRef);
   const blockedView = render(<ClaimingSession ref={blockedRef} />);
@@ -862,12 +863,12 @@ test("aborted clearCachedSessions preserves already-painted pre-ready previews w
   await vi.waitFor(() => expect(threadsStore.getState().threads.has(paintedRef)).toBe(true));
   expect(outlineSessionForTests(paintedRef)).toBeDefined();
 
-  const origGet = cache.getSessionByRef.bind(cache);
+  const origGet = cache.readOutlineWindow.bind(cache);
   const gate = deferred<Awaited<ReturnType<typeof origGet>>>();
-  const getSpy = vi.spyOn(cache, "getSessionByRef").mockImplementationOnce(() => gate.promise);
+  const getSpy = vi.spyOn(cache, "readOutlineWindow").mockImplementationOnce(() => gate.promise);
   const inflightView = render(<ClaimingSession ref={inflightRef} />);
   await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(1));
-  const staleResult = await origGet(HUB, inflightRef);
+  const staleResult = await origGet(HUB, inflightRef, TRANSCRIPT_ITEM_PAGE_SIZE);
 
   const clearSpy = vi.spyOn(cache, "clear").mockResolvedValueOnce({ committed: false, epoch: 0 });
   expect(await clearCachedSessions()).toEqual({ committed: false });

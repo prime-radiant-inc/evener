@@ -2536,3 +2536,45 @@ public struct NoticesListResponse: Codable, Hashable, Sendable {
         try container.encode(self.notices, forKey: .notices)
     }
 }
+
+public struct NotifyMCPServerOAuthLoginCompletedParams: Codable, Hashable, Sendable {
+    public var name: String
+    public var success: Bool
+    public var error: String
+
+    public init(
+        name: String = "",
+        success: Bool = false,
+        error: String = ""
+    ) {
+        self.name = name
+        self.success = success
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case success
+        case error
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = NotifyMCPServerOAuthLoginCompletedParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.success = try container.decodeIfPresent(Bool.self, forKey: .success) ?? false
+        self.error = try container.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.success, forKey: .success)
+        if !self.error.isEmpty {
+            try container.encode(self.error, forKey: .error)
+        }
+    }
+}

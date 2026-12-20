@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,10 +15,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -831,5 +834,134 @@ func TestRunMainShutsDownAppRPCWithoutTracing(t *testing.T) {
 	defer cancel()
 	if err := web.appRPC.Shutdown(shutdownCtx); err != nil {
 		t.Fatalf("second Shutdown: %v", err)
+	}
+}
+
+func TestRunMainDrainsPendingMCPOAuthRefreshesOnShutdown(t *testing.T) {
+	root, cfg, deps := newTraceMainTestDeps(t)
+
+	tokenStarted := make(chan struct{})
+	releaseToken := make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	unblockToken := func() { releaseOnce.Do(func() { close(releaseToken) }) }
+
+	var srvURL, endpoint string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+srvURL+`/prm"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/prm":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"resource":"`+endpoint+`","authorization_servers":["`+srvURL+`"],"scopes_supported":["files:read"]}`)
+		case "/.well-known/oauth-authorization-server":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"issuer":"`+srvURL+`","authorization_endpoint":"`+srvURL+`/authorize","token_endpoint":"`+srvURL+`/token","code_challenge_methods_supported":["S256"]}`)
+		case "/token":
+			_, _ = io.Copy(io.Discard, r.Body)
+			startOnce.Do(func() { close(tokenStarted) })
+			select {
+			case <-releaseToken:
+			case <-r.Context().Done():
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"access_token":"rotated-hub-shutdown","refresh_token":"refresh-2","token_type":"Bearer","expires_in":3600}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(unblockToken)
+	srvURL = srv.URL
+	endpoint = srvURL + "/mcp"
+
+	storeRoot := mcpauth.StoreRootForStateDir(filepath.Join(root, "state", "evener"))
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	past := time.Now().Add(-time.Minute)
+	lock, err := store.AcquireTokenLock(context.Background(), srvURL, endpoint)
+	if err != nil {
+		t.Fatalf("AcquireTokenLock: %v", err)
+	}
+	if err := lock.Save(mcpauth.TokenRecord{
+		Version:          1,
+		Issuer:           srvURL,
+		Endpoint:         endpoint,
+		Resource:         endpoint,
+		TokenEndpoint:    srvURL + "/token",
+		ClientID:         "hub-shutdown-client",
+		ClientSource:     mcpauth.ClientSourceConfig,
+		GrantedScopes:    []string{"files:read"},
+		SignInGeneration: 1,
+		SignInID:         "signin-hub-shutdown",
+		AccessToken:      "expired-hub-access",
+		RefreshToken:     "refresh-1",
+		Expiry:           &past,
+		State:            mcpauth.TokenStateOK,
+	}); err != nil {
+		lock.Unlock()
+		t.Fatalf("Save token: %v", err)
+	}
+	lock.Unlock()
+
+	var web *WebServer
+	webReady := make(chan struct{})
+	deps.afterWeb = func(created *WebServer) {
+		web = created
+		web.mcpAuth.httpClient = srv.Client()
+		web.mcpAuth.tokens = mcpauth.NewTokenManager(web.mcpAuth.store, mcpauth.ManagerOptions{HTTPClient: srv.Client()})
+		web.mcpAuth.auth.HTTPClient = srv.Client()
+		web.mcpAuth.auth.Manager = web.mcpAuth.tokens
+		close(webReady)
+	}
+	deps.serve = func(context.Context, hubHTTPServer) error {
+		client, err := web.mcpAuth.auth.NewHTTPClient(srv.Client(), endpoint, mcpauth.Config{ClientID: "hub-shutdown-client"}, mcpauth.ClientOptions{})
+		if err != nil {
+			return err
+		}
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		probeDone := make(chan error, 1)
+		go func() {
+			req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+			if reqErr != nil {
+				probeDone <- reqErr
+				return
+			}
+			resp, doErr := client.Do(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			probeDone <- doErr
+		}()
+		<-tokenStarted
+		cancelReq()
+		<-probeDone
+		return nil
+	}
+
+	var stderr bytes.Buffer
+	mainDone := make(chan error, 1)
+	go func() {
+		mainDone <- runMain([]string{"-addr", cfg.Addr, "-evener", "/bin/evener"}, &stderr, deps)
+	}()
+	<-webReady
+	<-web.appRPC.Lifetime().Done()
+
+	select {
+	case runErr := <-mainDone:
+		t.Fatalf("runMain returned before detached MCP OAuth refresh settled (err=%v)", runErr)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	unblockToken()
+	if runErr := <-mainDone; runErr != nil {
+		t.Fatalf("runMain: %v, stderr=%s", runErr, stderr.String())
+	}
+	stored, found, err := store.LoadToken(srvURL, endpoint)
+	if err != nil || !found || stored.State != mcpauth.TokenStateOK || stored.AccessToken != "rotated-hub-shutdown" {
+		t.Fatalf("stored token after hub shutdown = (%+v, found=%v, err=%v), want ok rotated-hub-shutdown", stored, found, err)
 	}
 }

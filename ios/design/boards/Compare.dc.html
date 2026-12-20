@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Today beside the proposal</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--desk:#E9ECF1}
+.sheet{background:var(--desk);color:var(--ink);font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;box-sizing:border-box}
+.T{font:700 34px/40px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0}
+.h{font:600 15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink);margin:0}
+.w{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}.w b{color:var(--ink);font-weight:600}
+.pr{display:grid;grid-template-columns:402px 402px;gap:8px 16px;align-items:start}
+.pr>.h,.pr>.w{grid-column:1 / -1}
+.cap{position:relative;width:402px;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px var(--hair);background:var(--paper)}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2)}
+.cap img{position:relative;width:402px;height:874px;display:block}
+.ph{width:402px;background:var(--paper);color:var(--ink);padding:0 16px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.p{font:17px/25.5px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0;color:var(--ink)}
+.q{color:var(--ink2)}
+.a{font:15px/21px ui-serif,"New York","Iowan Old Style",Georgia,serif;color:var(--ink2);margin:0}
+.s{font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}.k{flex:none}.n{color:var(--ink)}
+.i{font:italic 15px/20px ui-serif,"New York","Iowan Old Style",Georgia,serif}
+.m{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink3);font-variant-numeric:tabular-nums;margin:0}
+.c{font:13px/19.5px ui-monospace,"SF Mono",Menlo,monospace;margin:0}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}.l::after{margin-left:auto;margin-right:3px}
+.gy{position:absolute;left:-1px;top:13px;width:14px;height:14px;padding:2px 0;box-sizing:content-box;background:var(--paper);color:var(--ink3)}
+.g{position:relative}.g::before{content:"";position:absolute;left:6px;top:0;bottom:14px;width:1px;background:var(--hair)}
+.dot,.dia{position:absolute;left:1px;top:17px;width:11px;height:11px;box-sizing:border-box;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:18px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.x{margin:-8px 0 12px 20px}.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.b{margin:-4px 0 12px 8px;padding:0 12px;background:var(--inset);border-radius:12px;overflow:hidden}
+.dl{margin:0 -12px;padding:0 12px;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}.da{background:var(--add)}.dd{background:var(--del)}
+.red{color:var(--redink)}.amb{color:var(--amberink)}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.st{display:flex;align-items:center;gap:8px;font:600 15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;margin:0}.st span{position:static}
+.rt{font:600 17px/22px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink);margin:0}
+.btn{height:44px;padding:0 20px;border-radius:22px;border:0;font:600 17px/22px -apple-system,system-ui,"Helvetica Neue",sans-serif;background:var(--accent);color:var(--onaccent)}
+.pan{background:var(--paper);border-radius:16px;padding:20px;box-sizing:border-box;display:flex;flex-direction:column;gap:10px}
+.ul{margin:0;padding:0 0 0 16px;display:flex;flex-direction:column;gap:6px;font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2)}.ul b{color:var(--ink);font-weight:600}
+</style>
+</helmet>
+<div class="sheet L" style="width: 2684px; height: 2150px; padding: 48px; display: flex; flex-direction: column; gap: 40px">
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h1 class="T">Today beside the proposal</h1>
+<p class="w" style="font-size: 15px; line-height: 21px; max-width: 1060px">Left of each pair: the current build, captured and cropped to the rows in question. Right: the same rows as proposed, at the same width. Under the pairs is every change from today, in four lists. The Diagnosis sheet has two whole screens compared the same way.</p>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(3, 820px); gap: 40px 64px; align-items: start">
+
+<div class="pr">
+<p class="h">1. A run of work, folded</p>
+<p class="m">Today</p><p class="m">Proposed</p>
+<div class="cap" style="height: 462px" role="img" aria-label="Current build: folded steps, a failed step with a second red line, hook notices and a thought, at three different left edges"><img src="/_blob/9b4c8a78676e0a9c1c1b599d12ee227e" alt="" style="margin-top: -264px"></div>
+<div class="ph sp">
+<div class="r o"><span class="dia" role="img" aria-label="Failed"></span><span class="t">5 actions</span><span class="k red">· 2 failed</span></div>
+<div class="g">
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the hook notes</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the watch notes</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for other mentions</span></div>
+<div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t i">Save what I learned</span><span class="k red">· failed</span></div>
+<div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t red">A hook failed</span></div>
+</div>
+<p class="p" style="margin: 4px 0">Editing the hook notes.</p>
+<div class="r o"><span class="t">4 actions</span></div>
+<div class="g">
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Retitle the notes</span></div>
+<div class="r f"><span class="t">A hook added context</span></div>
+<div class="r f"><span class="t">A hook added context</span></div>
+<div class="r f"><span class="t">Notes handed over</span></div>
+<div class="r f"><span class="t i">The notes are tidy. What is left is to see whether the race run</span><span class="k">· ~20 tokens</span></div>
+</div>
+</div>
+<p class="w"><b>Changed:</b> every row's words start on one edge, with the glyph or a failed mark before them. Each stretch has a count line, and a failure inside it shows there. A hook's result, failed or not, and a notes hand-over are actions: inside the group, and counted. "Failed" is a mark and one word on the row. A failed hook is red. Every row is one 44 pt slot. <b>Cost:</b> the two count lines make the same rows about 55 pt taller. The crop starts at the second step.</p>
+</div>
+
+<div class="pr">
+<p class="h">2. Job and agent rows</p>
+<p class="m">Today</p><p class="m">Proposed</p>
+<div class="cap" style="height: 489px" role="img" aria-label="Current build: agent reported, job finished, job failed and agent finished rows, where a status mark pushes its row's words to the right"><img src="/_blob/6d473276316109b08a542fe589687dfb" alt="" style="margin-top: -125px"></div>
+<div class="ph sp">
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for budget checks in replays</span></div>
+<div class="r l"><span class="k">Agent reported</span><span class="t n">replay-budget-audit</span></div>
+<p class="a x c3">Replayer never consults the budget. Bulk replays (harbor deadletter replay --all) can send 5,000 requests to one endpoint in under a minute.</p>
+<div class="r l"><span class="k">Job finished</span><span class="t n">Repeat the dead-letter tests</span></div>
+<p class="c x c1" style="color: var(--ink3)">ok    github.example/harbor/internal/deadletter  2.917s</p>
+<div class="r l"><span class="dia" role="img" aria-label="Failed"></span><span class="k red">Job failed · exit 1</span><span class="t n">Lint the signing package</span></div>
+<p class="c x c1" style="color: var(--ink3)">3 issues.</p>
+<div class="r f"><span class="t">Jobs still running</span></div>
+<div class="r l"><span class="dot" role="img" aria-label="Needs you"></span><span class="k amb">Agent finished</span><span class="t n">replay-budget-audit</span></div>
+<p class="a x c3" style="margin-bottom: 2px">Replays bypass the per-endpoint retry limit. The bulk path in deadletter/replay.go posts every letter straight to the receiver, and nothing throttles it.</p>
+<p class="a amb" style="margin: 0 0 12px 20px">Bulk replays (--all) were not run against a live receiver.</p>
+</div>
+<p class="w"><b>Changed:</b> a failed or needs-you mark sits before the words and no longer pushes them in. Reports and output hang from the same edge as the row's words. <b>Same:</b> what each row says, its three-line report, and the one tap to the job or agent.</p>
+</div>
+
+<div class="pr">
+<p class="h">3. A step, opened</p>
+<p class="m">Today</p><p class="m">Proposed</p>
+<div class="cap" style="height: 423px" role="img" aria-label="Current build: an opened edit step, with the call's line, a magnifier button and seven wrapped diff lines"><img src="/_blob/0487b2370b00900e4a8c2d8ceaab082f" alt="" style="margin-top: -107px"></div>
+<div class="ph sp">
+<div class="g">
+<div class="r o"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Sign replays with a fresh timestamp</span></div>
+<div class="b">
+<div class="r" style="padding-left: 0"><span class="k m" style="font-weight: 600; color: var(--ink2)">Edit</span><span class="t c" style="color: var(--link)">internal/deadletter/replay.go</span><span class="k m">+3 −4</span></div>
+<p class="c dl dd">−   req.Header.Set("Content-Type", letter.Header.Get("Content-Type"))</p>
+<p class="c dl dd">−   req.Header.Set("X-Harbor-Event", letter.Header.Get("X-Harbor-Event"))</p>
+<p class="c dl dd">−   _, err = http.DefaultClient.Do(req)</p>
+<p class="c dl dd">−   return err</p>
+<p class="c dl da">+   req.Header = letter.Header.Clone()</p>
+<p class="c dl da">+   r.signer.Sign(req, letter.Body, r.now())</p>
+<div class="r l" style="padding-left: 0"><span class="t">Full details</span><span class="k m">· 1 more line</span></div>
+</div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="M4.5 6.2l2.3 1.8-2.3 1.8M8.6 10.2h2.9"></path></svg><span class="t i">Run the dead-letter tests</span></div>
+</div>
+</div>
+<p class="w"><b>Same:</b> one tap on the intent opens the call and its body together, and the file's name opens the file. <b>Changed:</b> code lines are cut at the edge and no longer wrap. The preview stops at six lines and says how many more. The magnifier button is a "Full details" row.</p>
+</div>
+
+<div class="pr">
+<p class="h">4. A failed step, opened</p>
+<p class="m">Today</p><p class="m">Proposed</p>
+<div class="cap" style="height: 322px" role="img" aria-label="Current build: a failed step with a red Failed line under it, opened to its arguments and its error set as serif prose"><img src="/_blob/8e1e80f0839eb9465d31912b0819d601" alt="" style="margin-top: -348px"></div>
+<div class="ph sp">
+<div class="g">
+<div class="r o"><span class="dia" role="img" aria-label="Failed"></span><span class="t i">Save what I learned</span><span class="k red">· failed</span></div>
+<div class="b">
+<div class="r" style="padding-left: 0"><span class="t m" style="font-weight: 600; color: var(--ink2)">memory_write</span></div>
+<p class="m">Arguments</p>
+<p class="m">Scope</p>
+<p class="s" style="color: var(--ink); margin-bottom: 8px">personal</p>
+<p class="c" style="color: var(--ink)">arguments did not match the schema. Required arguments: file_path (string), when (string)</p>
+<div class="r l" style="padding-left: 0"><span class="t">Full details</span><span class="k m red">· error</span></div>
+</div>
+<div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t red">A hook failed</span></div>
+</div>
+</div>
+<p class="w"><b>Same:</b> one tap on the intent reaches the error. <b>Changed:</b> the failure is one line, a diamond and one word. The error is set as machine text. The arguments stay, as today. Decided.</p>
+</div>
+
+<div class="pr">
+<p class="h">5. A thought, opened, and a stretch of work</p>
+<p class="m">Today</p><p class="m">Proposed</p>
+<div class="cap" style="height: 293px" role="img" aria-label="Current build: an opened thought, a reply, then a count line with two steps indented under it"><img src="/_blob/b60b758f7437a0ac2e59950fbbaae686" alt="" style="margin-top: -355px"></div>
+<div class="ph sp">
+<div class="r o"><span class="t">Thought</span><span class="k">· ~20 tokens</span></div>
+<p class="a x">Replays probably rebuild the request without going through the signer.</p>
+<p class="p" style="margin: 4px 0">I'll find where replays are built and compare them with first deliveries.</p>
+<div class="r o"><span class="t">2 actions</span></div>
+<div class="g">
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Find the replay path</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the replay path</span></div>
+</div>
+</div>
+<p class="w"><b>Changed:</b> the thought, the count line and the steps all start on the work edge, 36 pt in, so only replies sit at the screen's edge. Steps hang from a rail with their glyphs in the mark column instead of a deeper indent. <b>Same:</b> the words, the token count and what each tap opens.</p>
+</div>
+
+<div class="pr">
+<p class="h">6. Starting an agent</p>
+<p class="m">Today</p><p class="m">Proposed</p>
+<div class="cap" style="height: 184px" role="img" aria-label="Current build: a delegate step opened to a block that holds Started a delegate, a magnifier button and a link row to the agent"><img src="/_blob/9e67d86fdf6494a6efb1c4129df7bd68" alt="" style="margin-top: -469px"></div>
+<div class="ph sp">
+<div class="r l"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 4.5c.6 2.6 1.4 3.4 4 4-2.6.6-3.4 1.4-4 4-.6-2.6-1.4-3.4-4-4 2.6-.6 3.4-1.4 4-4z"></path><path d="M12 2c.3 1.3.7 1.7 2 2-1.3.3-1.7.7-2 2-.3-1.3-.7-1.7-2-2 1.3-.3 1.7-.7 2-2z"></path></svg><span class="k">Started agent</span><span class="t n">replay-budget-audit</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for budget checks in replays</span></div>
+</div>
+<p class="w"><b>A tap does something different here.</b> Today the step unfolds to a second row that holds the link: two taps. Proposed, it is one link row straight to the agent. The brief's title, "Audit the replay worker's budget use", leaves the list and is on the agent's page. A message to an agent becomes a link row too. Where each sits does not change. Decided: a started agent keeps its own row outside the stretch, and a message stays a counted member of its stretch.</p>
+</div>
+
+<div class="pr">
+<p class="h">7. A failed turn you can retry</p>
+<p class="m">Today</p><p class="m">Proposed</p>
+<div class="cap" style="height: 167px" role="img" aria-label="Current build: a failed turn under a hairline, with a red title, the reason and a Retry button"><img src="/_blob/a5dc83c9bee89d947301993c0d70aac9" alt="" style="margin-top: -419px"></div>
+<div class="ph sp" style="padding-top: 12px; padding-bottom: 12px"><div class="card">
+<p class="st red"><span class="dia" role="img" aria-label="Failed"></span>Failed</p>
+<p class="rt">The model provider is overloaded</p>
+<p class="s">meridian returned 529 Overloaded after 3 retries.</p>
+<p class="m">Retry in a few minutes.</p>
+<div style="display: flex; justify-content: flex-end; margin-top: 4px"><button class="btn">Retry</button></div>
+</div></div>
+<p class="w"><b>Same:</b> the words and the Retry button. <b>Changed:</b> it is a card, the same container a question uses, instead of a hairline cap. Decided: a card, because retrying is an action.</p>
+</div>
+
+<div class="pr">
+<p class="h">8. A quiet note</p>
+<p class="m">Today, rebuilt from the code. No capture exists.</p><p class="m">Proposed</p>
+<div class="ph sp" style="padding-top: 12px; padding-bottom: 12px"><p class="p">I've set a watch on the race run. I'll stay out of your way until it finishes.</p><p class="m" style="margin-top: 12px">The race run is at 40 of 100 passes with no failures. Nothing to do yet.</p></div>
+<div class="ph sp" style="padding-top: 12px; padding-bottom: 12px"><p class="p">I've set a watch on the race run. I'll stay out of your way until it finishes.</p><p class="p q" style="margin-top: 12px">The race run is at 40 of 100 passes with no failures. Nothing to do yet.</p></div>
+<p class="w"><b>Changed:</b> a quiet note has a reply's face, size and edge, in secondary ink. Today it is set like a timestamp. It is also shown at the Chat level, which hides it today. Chosen to try; full ink is the fallback.</p>
+</div>
+
+<div class="pan" style="align-self: stretch">
+<p class="h">Reading the pairs</p>
+<p class="w">The crops are the current build at its default text size, light. The proposals are drawings, not builds: nothing here has run in a simulator.</p>
+<p class="w">Pairs 1 to 5 and 7 keep what a tap does and change how rows are drawn. Pair 1 also adds the count lines. Pair 6 changes what a tap does. Pair 8 changes how a row is drawn and when it is shown.</p>
+</div>
+
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; align-items: start">
+
+<div class="pan">
+<p class="h">How every row looks</p>
+<ul class="ul">
+<li><b>Face says who wrote it:</b> New York an agent, SF the app, mono a machine.</li>
+<li><b>Three sizes:</b> 17 said to you, 15 the work, 13 a label. Today a notice changes size with its length.</li>
+<li><b>Two left edges,</b> 16 and 36. Today there are five.</li>
+<li><b>Every row is one 44 pt slot.</b> Today short notices are 18 pt tall between 44 pt rows.</li>
+<li><b>Tool glyphs and status marks share one column</b> before the words, and never move them.</li>
+<li><b>One chevron.</b> After the words it opens here; at the edge it goes elsewhere.</li>
+<li><b>One drawing for failure</b> (red diamond) and one for needs-you (amber dot). Today failure has four.</li>
+<li><b>One spacing scale and one set of corner radii.</b></li>
+</ul>
+</div>
+
+<div class="pan">
+<p class="h">Rows drawn differently</p>
+<ul class="ul">
+<li><b>Failed step:</b> one line. Its error is machine text.</li>
+<li><b>Opened step:</b> code is cut at the edge, six lines then a count, and a "Full details" row for the magnifier button. A patch shows a diff.</li>
+<li><b>Notices:</b> each is a full row. A failed hook is red. A warning is a row with a dot, not a chip.</li>
+<li><b>Job, watch, agent:</b> one link row. A watch's note is one line.</li>
+<li><b>Cards:</b> a question, an approval and a failed turn share one card. Answered, a card leaves a row.</li>
+<li><b>Quiet note:</b> a reply in secondary ink, with both of its parts shown.</li>
+<li><b>Whiteboard and hand-over notes:</b> always the agent's face.</li>
+<li><b>Largest text:</b> rows wrap to three lines; marks stop at 20 pt.</li>
+</ul>
+</div>
+
+<div class="pan">
+<p class="h">What a tap or an event does differently</p>
+<ul class="ul">
+<li><b>Starting an agent, or messaging one:</b> one link row. Today each is a fold with the link inside. Where each sits is as today: a started agent has its own row, and a message is counted in its stretch.</li>
+<li><b>Several notifications:</b> each folds alone. Today one fold opens all.</li>
+<li><b>A stretch of work</b> belongs to one turn. It holds and counts tool calls, hook results and handed-over notes. Today a notice ends a group, and a later turn's calls join one.</li>
+<li><b>The count line</b> is there from the first call, at every level. Decided.</li>
+<li><b>A running call</b> is in the list from its start, with the working ring.</li>
+<li><b>What you opened stays open</b> across leaving, reopening and a relaunch. Closing a stretch keeps what was open inside it.</li>
+<li><b>A level change from the hub</b> waits for the next open. Decided.</li>
+<li><b>The Chat level</b> shows decisions, warnings, errors and quiet notes.</li>
+<li><b>Custom</b> follows its switches.</li>
+</ul>
+</div>
+
+<div class="pan">
+<p class="h">Not changed</p>
+<ul class="ul">
+<li><b>The taps:</b> actions, then intents, then a tool call with its body, then the full details.</li>
+<li><b>The levels and all of Settings,</b> Transcript verbosity included.</li>
+<li><b>A level change you make</b> resets every row.</li>
+<li><b>The set of tool glyphs.</b></li>
+<li><b>Your messages, replies, Markdown and code blocks.</b></li>
+<li><b>The full details page and every other screen.</b> None is redrawn this round.</li>
+</ul>
+</div>
+
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":2684,"height":2150}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

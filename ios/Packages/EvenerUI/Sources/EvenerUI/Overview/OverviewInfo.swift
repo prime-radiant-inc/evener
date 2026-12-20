@@ -19,17 +19,25 @@ struct OverviewInfo: View {
 
     var body: some View {
         let row = scope.boardRow?.summary ?? location?.session ?? (boardRow?.ref == scope.ref ? boardRow : nil)
-        SessionInfoFields(scope: scope, hub: hub, row: row, pinID: $pinID)
-            .task(id: hub.reach) { await loadLocation() }
-        if let locationError {
-            Text(verbatim: locationError).textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+        // The hairline between the settings and Session actions sets the
+        // actions apart.
+        Section {
+            SessionInfoFields(scope: scope, hub: hub, row: row, pinID: $pinID)
+                .task(id: hub.reach) { await loadLocation() }
+            if let locationError {
+                Text(verbatim: locationError).textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+            }
+            SessionInfoActions(scope: scope, hub: hub, row: row, allowsArchive: allowsArchive)
         }
-        SessionInfoActions(scope: scope, hub: hub, row: row, allowsArchive: allowsArchive)
+        .overviewSection()
         if let model = scope.thread.model {
             workspace(model, host: row.flatMap { LaunchHost.isLocal($0.hostId) ? app.hubName : $0.hostId })
-            OverviewDisclosure(isExpanded: $showsTechnical) { Text("Technical details") }
-                .accessibilityIdentifier("overview.info.technical")
-            if showsTechnical { technical(model) }
+            Section {
+                OverviewDisclosure(isExpanded: $showsTechnical, leading: Metrics.pageMargin, label: Text("Technical details"))
+                    .accessibilityIdentifier("overview.info.technical")
+                if showsTechnical { technical(model) }
+            }
+            .overviewSection()
         }
     }
 
@@ -43,8 +51,10 @@ struct OverviewInfo: View {
                 )
                 .overviewRow(textInset: Metrics.pageMargin)
             }
-            Text("Workspace").font(.footnote.weight(.semibold)).foregroundStyle(Theme.inkSecondary)
+            GroupLabel("Workspace")
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Metrics.pageMargin)
+                .padding(.top, Space.s)
                 .overviewRow(textInset: Metrics.pageMargin)
                 .listRowSeparator(.hidden)
             FactRow(
@@ -69,6 +79,7 @@ struct OverviewInfo: View {
                 .accessibilityIdentifier("overview.info.share")
             }
         }
+        .overviewSection()
         .task(id: request) {
             guard let request, let response = await scope.readRepository(request), !Task.isCancelled else { return }
             checkout = (request, response)
@@ -109,36 +120,27 @@ struct OverviewInfo: View {
     }
 }
 
-/// How much of the model's context the session has used: a quiet ink bar
-/// and its numbers.
+/// How much of the model's context the session has used: the system's
+/// linear progress in a quiet ink, and its numbers.
 private struct ContextMeter: View {
     let used: Int
     let window: Int
     /// The window is the hub's assumption, not a size the model reported.
     let assumed: Bool
 
-    @ScaledMetric(relativeTo: .footnote) private var barHeight: CGFloat = 4
-
     var body: some View {
         let fraction = min(1, max(0, Double(used) / Double(window)))
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.s) {
             Text("Context", comment: "Overview: label over how full the session's context is.")
-                .textStyle(.caption)
-                .foregroundStyle(Theme.inkTertiary)
-            Capsule()
-                .fill(Theme.wash)
-                .frame(height: barHeight)
-                .overlay(alignment: .leading) {
-                    GeometryReader { proxy in
-                        Capsule()
-                            .fill(Theme.inkSecondary)
-                            .frame(width: proxy.size.width * fraction)
-                    }
-                }
+                .textStyle(.groupLabel)
+                .foregroundStyle(Theme.inkSecondary)
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+                .tint(Theme.inkSecondary)
                 .accessibilityHidden(true)
             numbers(fraction: fraction)
-                .textStyle(.supporting)
-                .foregroundStyle(Theme.inkSecondary)
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkTertiary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Metrics.pageMargin)
@@ -161,21 +163,24 @@ private struct ContextMeter: View {
     }
 }
 
-/// Short facts read across the row. A long path or larger type gets the
-/// full width beneath its label.
-private struct FactRow: View {
+/// Short facts read across the row: the label in secondary ink at the
+/// leading edge, the value in ink at the trailing edge. A long path or
+/// larger type gets the full width beneath its label.
+struct FactRow: View {
     let label: LocalizedStringResource
     let value: String?
     var monospaced = false
     let identifier: String
     var open: (() -> Void)?
     var link: URL?
+    /// Whether a long press offers Copy for the value.
+    var copyable = true
 
     var body: some View {
         if let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
             let name = Text(label).textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
             let fact = Text(verbatim: value).textStyle(monospaced ? .code : .supporting)
-                .foregroundStyle(link == nil ? Theme.ink : Theme.accentInk)
+                .foregroundStyle(Theme.ink)
             let contents = ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     name.fixedSize()
@@ -189,9 +194,11 @@ private struct FactRow: View {
             }
             let row = HStack {
                 contents.frame(maxWidth: .infinity, alignment: .leading)
+                // A row that leaves Evener ends in the arrow; one that goes to
+                // a page of the sheet, in the chevron.
                 if open != nil || link != nil {
                     Image(systemName: link == nil ? "chevron.forward" : "arrow.up.right")
-                        .font(.footnote.weight(.semibold)).foregroundStyle(link == nil ? Theme.inkTertiary : Theme.accentInk)
+                        .textStyle(.mark).foregroundStyle(Theme.inkTertiary)
                         .accessibilityHidden(true)
                 }
             }
@@ -200,7 +207,7 @@ private struct FactRow: View {
             .frame(minHeight: Metrics.minimumTarget)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
-            Group {
+            let target = Group {
                 if let link {
                     Link(destination: link) { row }.buttonStyle(.plain)
                 } else if let open {
@@ -211,7 +218,9 @@ private struct FactRow: View {
                     row
                 }
             }
-            .copiesOnLongPress(value)
+            Group {
+                if copyable { target.copiesOnLongPress(value) } else { target }
+            }
             .accessibilityIdentifier(identifier)
             .overviewRow(textInset: Metrics.pageMargin)
         }

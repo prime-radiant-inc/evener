@@ -9,6 +9,7 @@ import {
   configFingerprint,
   itemIsIdentityOnly,
   itemTextPresence,
+  positionKey,
   projectThread,
   scopedDisclosureId,
 } from "@evener/appwire-client";
@@ -17,7 +18,7 @@ import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "rea
 import { useStore } from "zustand";
 import { workspaceStore } from "../../../shell/workspace";
 import type { BodyHydrator } from "../../../stores/bodyHydrator";
-import { prefetchOlderOutlineAtMidpoint } from "../../../stores/outlineTranscriptSync";
+import { outlineBounds, prefetchOlderOutlineAtMidpoint } from "../../../stores/outlineTranscriptSync";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import {
   createTranscriptRenderContext,
@@ -38,6 +39,7 @@ import { BodyHydrationProvider, useBodyHydratorRevision, useHydratedThreadModel 
 import { exchangeClosersFor } from "./exchangeClosers";
 import { exchangeOpenersFor } from "./exchangeOpeners";
 import { FlowOverlay } from "./flow/FlowOverlay";
+import { isAtBottom, readScrollMetrics } from "./flow/scrollMetrics";
 import type { CapturedTranscriptView } from "./flow/transcriptViewRegistry";
 import { useTranscriptViewRegistration } from "./flow/useTranscriptViewRegistration";
 import { readingEntryPoint } from "./flow/viewAnchor";
@@ -109,24 +111,41 @@ function disclosurelessHydrationItem(item: ItemModel): boolean {
   return item.type === "systemMessage" && !SCAFFOLD_SYSTEM_KINDS.has(item.eventKind ?? "");
 }
 
-function rowItemPosition(row: TranscriptBodyRow | undefined): ThreadItemPosition | undefined {
+type RowEdge = "first" | "last";
+
+function edgeEntry<T>(values: readonly T[], edge: RowEdge): T | undefined {
+  return values.at(edge === "first" ? 0 : -1);
+}
+
+function rowEdgeItemPosition(row: TranscriptBodyRow | undefined, edge: RowEdge): ThreadItemPosition | undefined {
   if (row === undefined) return undefined;
   switch (row.kind) {
     case "item":
       return row.item.position;
     case "toolRun":
-      return row.run.entries[0]?.item.position;
+      return edgeEntry(row.run.entries, edge)?.item.position;
     case "systemGroup":
-      return row.items[0]?.position;
+      return edgeEntry(row.items, edge)?.position;
+    case "intentGroup":
+    case "quietYieldGroup":
+      return edgeEntry<(typeof row.entries)[number]>(row.entries, edge)?.item.position;
     default:
       return undefined;
   }
 }
 
-/** The position of the first row at or below `from` that carries an item. */
-function firstVisiblePosition(rows: readonly TranscriptBodyRow[], from: number): ThreadItemPosition | undefined {
-  for (let index = Math.max(0, from); index < rows.length; index += 1) {
-    const position = rowItemPosition(rows[index]);
+/** The position of the first or last item carried by rows within [from, to]. */
+function visiblePosition(
+  rows: readonly TranscriptBodyRow[],
+  from: number,
+  edge: RowEdge,
+  to: number = rows.length - 1,
+): ThreadItemPosition | undefined {
+  const start = Math.max(0, from);
+  const end = Math.min(rows.length - 1, to);
+  const step = edge === "first" ? 1 : -1;
+  for (let index = edge === "first" ? start : end; index >= start && index <= end; index += step) {
+    const position = rowEdgeItemPosition(rows[index], edge);
     if (position !== undefined) return position;
   }
   return undefined;
@@ -293,6 +312,12 @@ export interface TranscriptBodyProps {
    * still keeps their place across older pages arriving above it. */
   holdsPlace?: boolean;
   onAnnounceViewChange?: (summary: string) => void;
+  /** Reports the first and last positioned items in the visible range and whether the port is at its measured end. */
+  onVisiblePosition?: (
+    first: ThreadItemPosition | undefined,
+    last: ThreadItemPosition | undefined,
+    measuredEnd?: boolean,
+  ) => void;
 }
 
 // Every rendered row carries the same identity attributes, and every live
@@ -376,6 +401,7 @@ export function TranscriptBody({
   followingBottom,
   holdsPlace = false,
   onAnnounceViewChange,
+  onVisiblePosition,
 }: TranscriptBodyProps) {
   const inheritedSourcePaneId = useContext(TranscriptSourcePaneContext);
   const sourcePaneId = explicitSourcePaneId ?? inheritedSourcePaneId;
@@ -384,6 +410,7 @@ export function TranscriptBody({
   const preparedHydrated =
     preparedView !== undefined && (hydrator === undefined || preparedView.hydrationRevision === hydrationRevision);
   const hydratedModel = useHydratedThreadModel(model, preparedHydrated ? undefined : hydrator) ?? model;
+  const boundaryPosition = onVisiblePosition && outlineBounds(hydratedModel.history?.turns ?? hydratedModel.turns).last;
   const {
     entities,
     ownerRef: entityOwnerRef,
@@ -444,6 +471,7 @@ export function TranscriptBody({
     [itemRenderFingerprint],
   );
   const displayViewport = useStore(transcriptDisplayStore, (state) => state.viewport);
+  const reportedVisibleRangeRef = useRef<string | null>(null);
   // The end inset is the list's last row after the trailing row when one is
   // present (one synthetic row past every transcript row, keyed by its own
   // stable id so the list's append-following and measurement treat it like
@@ -493,14 +521,41 @@ export function TranscriptBody({
   // only, so a collapsed transcript costs zero body reads.
   const requestViewportHydration = () => {
     const range = listRef?.current?.getVisibleRange();
-    if (range === null || range === undefined) return;
+    const port = listRef?.current?.getScrollElement();
+    const layoutCurrent = listRef?.current?.isLayoutCurrent() === true;
+    if (onVisiblePosition === undefined) {
+      reportedVisibleRangeRef.current = null;
+    } else if (layoutCurrent && (rows.length === 0 || (range !== null && range !== undefined))) {
+      // Report the measured end even with no visible rows: a forward page
+      // whose rows the display hides can still advance the outline boundary.
+      const live = !holdsPlace && followingBottom?.() === true;
+      const withoutVisibleRange = live || range === null || range === undefined;
+      const first = withoutVisibleRange ? undefined : visiblePosition(rows, range.startIndex, "first", range.endIndex);
+      const last = withoutVisibleRange ? undefined : visiblePosition(rows, range.startIndex, "last", range.endIndex);
+      const measuredEnd = port !== null && port !== undefined && isAtBottom(readScrollMetrics(port));
+      // A forward page can advance the model boundary without changing the
+      // visible positions, so the boundary is part of the report key and the
+      // measured-end trigger rechecks against the new boundary.
+      const boundaryKey = live || boundaryPosition === undefined ? "" : positionKey(boundaryPosition);
+      const rangeKey = `${first === undefined ? "" : positionKey(first)}\0${
+        last === undefined ? "" : positionKey(last)
+      }\0${measuredEnd ? "end" : "start"}\0${boundaryKey}`;
+      if (reportedVisibleRangeRef.current !== rangeKey) {
+        reportedVisibleRangeRef.current = rangeKey;
+        onVisiblePosition(first, last, measuredEnd);
+      }
+    } else {
+      reportedVisibleRangeRef.current = null;
+    }
+    if (range === null || range === undefined) {
+      return;
+    }
     // Crossing the midpoint of the oldest loaded outline chunk pages in the
     // chunk above it; the store deduplicates per chunk, so the readable
     // pre-render scan below and every later layout share one request.
     // A list that has not scrolled yet is still settling its first paint; the
     // live surface anchors to the end after mount, so only a reader who has
     // moved the port can be said to be reading at the midpoint.
-    const port = listRef?.current?.getScrollElement();
     // A place Find or another jump placed the reader at is not history they
     // scrolled into: a programmatic landing near the oldest chunk's midpoint
     // must not page older turns. The hold lifts when the reader moves.
@@ -515,7 +570,7 @@ export function TranscriptBody({
       port !== undefined &&
       port.scrollTop > 0
     ) {
-      prefetchOlderOutlineAtMidpoint(sessionRef ?? model.ref, model, firstVisiblePosition(rows, range.startIndex));
+      prefetchOlderOutlineAtMidpoint(sessionRef ?? model.ref, model, visiblePosition(rows, range.startIndex, "first"));
     }
     if (hydrator === undefined) return;
     const disclosureless: ItemModel[] = [];
@@ -760,7 +815,7 @@ export function TranscriptBody({
         ref={listRef}
         dynamic
         anchorToEnd={!viewRegistration.hasRetainedPlacement() && !opensAtRow}
-        followEnd={!holdsPlace}
+        followEnd={!holdsPlace && followingBottom?.() !== false}
         readingPoint={readingPoint}
         count={endInsetIndex + 1}
         estimateSize={estimateSize}

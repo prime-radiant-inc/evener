@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The row system at the largest text size</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--desk:#E9ECF1}
+.sheet{background:var(--desk);color:var(--ink);font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;box-sizing:border-box}
+.T{font:700 34px/40px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0}
+.h{font:600 15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink);margin:0}
+.w{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}.w b{color:var(--ink);font-weight:600}
+.w code{font:12px/18px ui-monospace,"SF Mono",Menlo,monospace;color:var(--ink)}
+.pan{background:var(--paper);border-radius:16px;padding:20px;box-sizing:border-box;display:flex;flex-direction:column;gap:10px}
+.ph{width:402px;background:var(--paper);color:var(--ink);padding:0 16px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif}
+.scr{height:874px;position:relative;overflow:hidden;border-radius:40px;box-shadow:0 0 0 1px var(--hair)}
+.gl{height:44px;border-radius:22px;background:var(--raised);border:1px solid var(--hair);box-shadow:0 2px 8px rgba(20,24,32,.06);display:flex;align-items:center;justify-content:center;padding:0;color:var(--ink);box-sizing:border-box}
+.gl button{background:none;border:0;width:44px;height:42px;padding:0;color:var(--link);display:flex;align-items:center;justify-content:center}
+.p{font:53px/79.5px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0;color:var(--ink)}
+.q{color:var(--ink2)}
+.a{font:49px/69px ui-serif,"New York","Iowan Old Style",Georgia,serif;color:var(--ink2);margin:0}
+.m{font:44px/58px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink3);font-variant-numeric:tabular-nums;margin:0}
+.c{font:44px/66px ui-monospace,"SF Mono",Menlo,monospace;margin:0}
+.r{position:relative;padding:12px 0 12px 28px;font:49px/65px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2)}
+.n{color:var(--ink)}
+.i{font:italic 49px/65px ui-serif,"New York","Iowan Old Style",Georgia,serif}
+.cv{display:inline-block;width:14px;height:14px;border:solid var(--ink3);border-width:4.5px 4.5px 0 0;transform:rotate(45deg);margin:0 4px 8px 12px}
+.dn{transform:rotate(135deg);margin:0 8px 14px 16px}
+.l{padding-right:36px}.l::after{content:"";position:absolute;right:8px;top:35px;width:14px;height:14px;border:solid var(--ink3);border-width:4.5px 4.5px 0 0;transform:rotate(45deg)}
+.dia{position:absolute;left:3px;top:37px;width:15px;height:15px;border-radius:2.5px;background:var(--red);transform:rotate(45deg)}
+.dot{position:absolute;left:0;top:34px;width:20px;height:20px;border-radius:50%;background:var(--amber);box-shadow:inset 0 0 0 1.5px var(--rim)}
+.ring{position:absolute;left:0;top:34px;width:20px;height:20px;box-sizing:border-box;border-radius:50%;border:3.5px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green)}
+.gy{position:absolute;left:0;top:32px;width:20px;height:20px;padding:2px 0;box-sizing:content-box;background:var(--paper);color:var(--ink3)}
+.x{margin:-8px 0 12px 28px}
+.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.g{position:relative}.g::before{content:"";position:absolute;left:10px;top:0;bottom:14px;width:1px;background:var(--hair)}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.btn{min-height:44px;padding:14px 20px;border-radius:22px;border:0;font:600 53px/66px -apple-system,system-ui,"Helvetica Neue",sans-serif;background:var(--wash);color:var(--ink);width:100%}
+.go{background:var(--accent);color:var(--onaccent)}
+.red{color:var(--redink)}.amb{color:var(--amberink)}
+</style>
+</helmet>
+<div class="sheet L" style="width: 1800px; height: 1344px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h1 class="T">The row system at the largest text size</h1>
+<p class="w" style="font-size: 15px; line-height: 21px; max-width: 1060px">iOS accessibility size 5: body 53, subheadline 49, footnote 44. Every role follows its text style, so nothing here is a special case in the type. What changes is layout: rows wrap, marks stop growing, and buttons stack. The composer is left out; it is not part of this round.</p>
+</div>
+
+<div style="display: flex; gap: 32px; align-items: flex-start">
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<p class="h">Rows</p>
+<div class="ph scr">
+<div style="display: flex; justify-content: space-between; padding-top: 58px; margin-bottom: 12px">
+<button class="gl" aria-label="Back" style="width: 44px"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"></path></svg></button>
+<div class="gl" style="padding: 0 4px"><button aria-label="Session details"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10M3 5h.01M3 10h.01M3 15h.01"></path></svg></button><button aria-label="Find"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"></circle><path d="m13.5 13.5 3.5 3.5"></path></svg></button></div>
+</div>
+<p class="p">Editing the hook notes.</p>
+<div class="r" style="margin-top: 4px"><span class="dia" role="img" aria-label="Failed"></span>4 actions <span class="red">· 1 failed</span><span class="cv"></span></div>
+<div class="r l"><span>Job finished</span> <span class="n">Race run</span></div>
+<p class="c x c1" style="color: var(--ink3)">ok  internal/deadletter  2.917s</p>
+<div class="r">A hook added context<span class="cv"></span></div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<p class="h">An open stretch</p>
+<div class="ph scr">
+<div style="display: flex; justify-content: space-between; padding-top: 58px; margin-bottom: 12px">
+<button class="gl" aria-label="Back" style="width: 44px"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"></path></svg></button>
+<div class="gl" style="padding: 0 4px"><button aria-label="Session details"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10M3 5h.01M3 10h.01M3 15h.01"></path></svg></button><button aria-label="Find"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"></circle><path d="m13.5 13.5 3.5 3.5"></path></svg></button></div>
+</div>
+<div class="r"><span class="ring" role="img" aria-label="Working"></span>3 actions<span class="cv dn"></span></div>
+<div class="g">
+<div class="r"><span class="i">While the survey runs, check what a budget…</span><span class="cv"></span></div>
+<div class="r"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="i">Find the endpoint key</span><span class="cv"></span></div>
+<div class="r"><span class="ring" role="img" aria-label="Working"></span><span class="i">Read the retry scheduler</span><span class="cv"></span></div>
+</div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<p class="h">A report and a quiet note</p>
+<div class="ph scr">
+<div style="display: flex; justify-content: space-between; padding-top: 58px; margin-bottom: 12px">
+<button class="gl" aria-label="Back" style="width: 44px"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"></path></svg></button>
+<div class="gl" style="padding: 0 4px"><button aria-label="Session details"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10M3 5h.01M3 10h.01M3 15h.01"></path></svg></button><button aria-label="Find"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"></circle><path d="m13.5 13.5 3.5 3.5"></path></svg></button></div>
+</div>
+<p class="m">10:31 PM</p>
+<div class="r l"><span>Agent reported</span> <span class="n">retry-survey</span></div>
+<p class="a x c3">Four retry call sites. Only dispatch.Scheduler.ScheduleRetry retries webhooks; the others are email, probes and dead-letter replay.</p>
+<p class="p q" style="margin-top: 4px">Nothing to do yet.</p>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<p class="h">A card</p>
+<div class="ph scr">
+<div style="display: flex; justify-content: space-between; padding-top: 58px; margin-bottom: 12px">
+<button class="gl" aria-label="Back" style="width: 44px"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"></path></svg></button>
+<div class="gl" style="padding: 0 4px"><button aria-label="Session details"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10M3 5h.01M3 10h.01M3 15h.01"></path></svg></button><button aria-label="Find"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"></circle><path d="m13.5 13.5 3.5 3.5"></path></svg></button></div>
+</div>
+<div class="card">
+<p class="amb" style="font: 600 49px/65px -apple-system,system-ui,sans-serif; margin: 0; position: relative; padding-left: 28px"><span class="dot" role="img" aria-label="Needs you" style="top: 22px"></span>Approval needed</p>
+<p style="font: 600 53px/66px -apple-system,system-ui,sans-serif; margin: 0">Edit a file outside this project?</p>
+<p class="c" style="color: var(--ink); overflow-wrap: anywhere">…/v2/invoice.proto</p>
+<button class="btn go" style="margin-top: 4px">Allow once</button>
+<button class="btn">Deny</button>
+</div>
+</div>
+</div>
+
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px">
+<div class="pan"><p class="h">Rows wrap, then cut</p><p class="w">At accessibility sizes a row's words wrap to three lines before they truncate. Why: one line holds about thirteen characters at this size, so a one-line rule would cut every row to nothing.</p><p class="w">The slot keeps its 12 pt above and below. Its height follows the lines.</p></div>
+<div class="pan"><p class="h">The chevron keeps its meaning</p><p class="w">A fold chevron is part of the text run, so it follows the last word onto whatever line that is. A link chevron stays at the trailing edge, on the first line. Why: position is the only thing that tells the two apart.</p><p class="w">A folded thought shows its first words, cut at a word so the chevron is never truncated away, and leaves its token count for the opened line.</p></div>
+<div class="pan"><p class="h">Marks and edges stop growing</p><p class="w">Chevrons scale with the text through <code>textStyle</code>. Status marks and tool glyphs scale to 20 pt and stop, so the mark column is 28 and the work edge is 44, not 100. Why: an edge that scaled with the text would leave eight characters a line.</p><p class="w">The voice edge stays 16. The rail stays one hairline.</p></div>
+<div class="pan"><p class="h">Previews keep their line counts</p><p class="w">An agent's words stay three lines and an output line stays one. Why: they are previews of something one tap away, and holding the count keeps a report from filling two screens.</p><p class="w">In a card, buttons stack full width with the primary first, and a path breaks at a slash or a dot, never inside a word.</p></div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":1344}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

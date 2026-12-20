@@ -223,6 +223,21 @@ func outlineParityCases() []outlineParityCase {
 			},
 		},
 		{
+			name: "shell oversized output keeps its background receipt",
+			item: appwire.ThreadItem{
+				ID:            "item_shell_background",
+				TurnID:        "turn_1",
+				Type:          "commandExecution",
+				ToolName:      "shell",
+				ArgumentsJSON: `{"command":"sleep 100"}`,
+				Output: strings.Repeat("working\n", 100) +
+					"[running in background as job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5]\n13132 bytes",
+				Status:   "completed",
+				Position: &appwire.ThreadItemPosition{Entry: 14, Item: 0},
+				Version:  2,
+			},
+		},
+		{
 			name: "agentMessage keeps its first substantive line",
 			item: appwire.ThreadItem{
 				ID:       "item_message",
