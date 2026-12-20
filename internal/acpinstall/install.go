@@ -26,13 +26,7 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-type artifact struct {
-	name, version, url, sha256, member, format string
-	// replaceOnly marks a release that cannot replace an older receipt-backed
-	// publication in place; an old receipt is repairable damage that requires
-	// explicit removal before installation.
-	replaceOnly bool
-}
+type artifact struct{ name, version, url, sha256, member, format string }
 
 // Recipe lists each component to disclose before installing it on this host.
 type Recipe struct {
@@ -236,14 +230,6 @@ func LaunchBlocked(stateDir, id string) bool {
 		return false // Operator-provided executable without an installer receipt.
 	}
 	arts := components(id)
-	// A receipt written for an earlier release of a replace-only recipe stays
-	// refused before launch until it is replaced. Reading only the receipt
-	// avoids hashing retired dependency files on the launch path.
-	if sums, err := readReceipt(dst); err == nil {
-		if replaceOnlyPublication(arts, sums) != nil {
-			return true
-		}
-	}
 	for _, a := range arts {
 		if _, err := exec.LookPath(filepath.Join(dst, "bin", a.name)); err != nil {
 			if !known {
@@ -258,7 +244,8 @@ func LaunchBlocked(stateDir, id string) bool {
 	// account, or the start dies mid-launch and the keyed draft stays blocked
 	// after the file is restored. The check is the same readable recorded
 	// shape the ambient scan compares.
-	if RecordedFilesFingerprint(stateDir, id) == "" {
+	sums, err := recordedFiles(dst)
+	if err != nil || stalePi(arts, sums) || fingerprint(dst, arts, sums) == "" {
 		return true
 	}
 	if !known {
@@ -390,8 +377,8 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := replaceOnlyPublication(arts, sums); err != nil {
-		return false, err
+	if stalePi(arts, sums) {
+		return false, repair("pi-acp")
 	}
 	got, err := snapshot(bin, arts)
 	if err != nil {
@@ -434,22 +421,10 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	return true, nil
 }
 
-// replaceOnlyPublication rejects a receipt written for an earlier release of a
-// replace-only recipe. The retired Pi npm-lock adapter pins a different
-// tarball, and both it and the pre-split private-Node bundle name removed
-// components; their launchers are not the release executable the ZIP extracts.
-// Reading only the receipt refuses the publication before any dependency bytes
-// are hashed.
-func replaceOnlyPublication(arts []artifact, sums map[string]string) error {
-	for _, a := range arts {
-		if !a.replaceOnly {
-			continue
-		}
-		if sums["@"+a.name] != a.sha256 || removedReceipt([]artifact{a}, sums) {
-			return repair(a.name)
-		}
-	}
-	return nil
+// Both npm launchers use the same executable name as the standalone Pi
+// connector. Check the release pin before trusting either launcher's files.
+func stalePi(arts []artifact, sums map[string]string) bool {
+	return len(arts) == 1 && arts[0].name == "pi-acp" && sums["@pi-acp"] != arts[0].sha256
 }
 
 // removedReceipt reports whether the receipt names a component the current
@@ -524,16 +499,23 @@ func RecordedFilesFingerprint(stateDir, id string) string {
 	if err != nil {
 		return ""
 	}
-	for _, dir := range []string{dst, filepath.Join(dst, "bin")} {
-		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-			return ""
-		}
-	}
-	sums, err := readReceipt(dst)
+	sums, err := recordedFiles(dst)
 	if err != nil {
 		return ""
 	}
-	arts := components(id)
+	return fingerprint(dst, components(id), sums)
+}
+
+func recordedFiles(dst string) (map[string]string, error) {
+	for _, dir := range []string{dst, filepath.Join(dst, "bin")} {
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+			return nil, errors.New("unrecognized installation")
+		}
+	}
+	return readReceipt(dst)
+}
+
+func fingerprint(dst string, arts []artifact, sums map[string]string) string {
 	stale := removedReceipt(arts, sums)
 	dropRemoved(sums, arts, stale)
 	for _, a := range arts {

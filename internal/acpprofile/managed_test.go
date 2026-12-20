@@ -54,6 +54,17 @@ func TestManagedConnectorResolvesPrivatelyWhileAgentUsesPath(t *testing.T) {
 	if env := p.Environment(nil); !slices.Contains(env, "PATH=/usr/bin:/bin") {
 		t.Fatalf("missing operator PATH fallback: %v", env)
 	}
+	t.Setenv("PI_ACP_PI_BIN", filepath.Join(managed, "pi"))
+	t.Setenv("PI_ACP_SUBAGENTS", "1")
+	if err := os.WriteFile(connector, []byte("#!/bin/sh\nexec \"$PI_ACP_PI_BIN\" \"$PI_ACP_SUBAGENTS\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agent, []byte("#!/bin/sh\nprintf '%s:%s' \"$0\" \"$1\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := p.NewCommand(t.Context(), t.TempDir()).CombinedOutput(); err != nil || string(out) != agent+":0" {
+		t.Fatalf("managed Pi launched %q, err = %v", out, err)
+	}
 
 	row := inventoryByID(t, root, "pi")
 	if !row.BuiltIn || !row.Registered || !row.Installed || !row.ManagedConnector || row.LaunchBlocked || row.Leftover {
@@ -68,8 +79,27 @@ func TestManagedConnectorResolvesPrivatelyWhileAgentUsesPath(t *testing.T) {
 		t.Fatalf("a missing manual entry did not win over the managed row: %v", err)
 	}
 	row = inventoryByID(t, root, "pi")
-	if !row.Manual || row.Installed || row.AgentSource != "manual" {
+	if !row.Manual || row.Installed || row.AgentSource != "manual" || row.LoginCommand != "" {
 		t.Fatalf("manual precedence row = %+v", row)
+	}
+}
+
+func TestManualPiKeepsConfiguredEnvironment(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, name := range []string{"pi-acp", "pi", "node"} {
+		installAdapter(t, bin, name)
+	}
+	parent := []string{"PATH=" + bin, "PI_ACP_PI_BIN=/operator/pi", "PI_ACP_SUBAGENTS=1"}
+	for _, command := range []string{"", "command='/bin/sh'\n"} {
+		writeRegistry(t, root, "[[harness]]\nid='pi'\n"+command+"env=['PI_ACP_PI_BIN','PI_ACP_SUBAGENTS']\n")
+		p, err := Lookup(root, "pi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env := p.Environment(parent); !slices.Equal(env, parent) {
+			t.Fatalf("manual Pi environment = %v, want %v", env, parent)
+		}
 	}
 }
 
@@ -143,6 +173,9 @@ func TestLookupReportsTheMissingProgramForARegisteredHarness(t *testing.T) {
 		}
 	}
 	wantMissing("pi")
+	if row := inventoryByID(t, root, "pi"); row.LoginCommand != "" {
+		t.Fatalf("login without operator pi = %q", row.LoginCommand)
+	}
 	installAdapter(t, pathDir, "pi")
 	wantMissing("node")
 	installAdapter(t, pathDir, "node")

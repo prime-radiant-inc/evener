@@ -92,6 +92,12 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 						return
 					}
 					cmd := exec.Command("/bin/sh", "-c", loginCommand)
+					if source == "private" && tc.id == "pi" {
+						// The terminal can have a different Pi and companions than the service.
+						terminal = t.TempDir()
+						write(filepath.Join(terminal, tc.cli), "#!/bin/sh\nexit 22\n")
+						write(filepath.Join(terminal, "fixture-companion"), "#!/bin/sh\nexit 23\n")
+					}
 					cmd.Env = []string{"PATH=" + terminal, "HOME=" + home}
 					cmd.Dir = home
 					if out, err := cmd.CombinedOutput(); err != nil || string(out) != tc.args {

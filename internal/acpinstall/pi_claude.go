@@ -24,7 +24,7 @@ func piClaude(id, goos, goarch string) []artifact {
 			name: "pi-acp", version: "0.1.23",
 			url:    "https://github.com/atrium-cloud/pi-acp/releases/download/v0.1.23/pi-acp.zip",
 			sha256: "fa6cb4db168a0f850f8416b2a13de9d0969aa1811f4ab6018cc21f26546889ef",
-			member: "pi-acp", format: "zip", replaceOnly: true,
+			member: "pi-acp", format: "zip",
 		}}
 	case "claude":
 		ext, format := ".tar.gz", "tgz"

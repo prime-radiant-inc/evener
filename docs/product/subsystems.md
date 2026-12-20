@@ -458,10 +458,13 @@ See [ACP harnesses](acp-harnesses.md) for the two-layer harness split: External
 harnesses in Settings install and repair only Evener's pinned ACP connector
 (`claude-agent-acp`, `codex-acp`, `pi-acp`), while the operator's own agent and
 Node resolve on the host service's `PATH`, and OpenCode and Antigravity speak
-ACP natively. The guide covers manual profile precedence, detached session
+ACP natively. Managed Pi runs Atrium’s connector with the host’s `pi` and
+leaves delegation to Evener. Replace a managed npm launcher with **Remove**
+then **Install connector**; the selection and saved sessions survive.
+The guide covers manual profile precedence, detached session
 ownership, permission requests on connected hubs, vendor session recovery,
-leftover pre-upgrade managed files and their confirm-guarded Remove action, and
-the optional MCP tool surface, and [diagnosing a harness that will not
+leftover pre-upgrade managed files and their confirm-guarded Remove action,
+independent MCP tool and child grants, and [diagnosing a harness that will not
 start](acp-harnesses.md#diagnose-a-harness-that-will-not-start). New Session offers a harness's advertised config
 option selectors, and a `thread/start` for an ACP harness carries the chosen
 values to its worker.
