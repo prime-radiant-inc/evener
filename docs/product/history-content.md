@@ -544,14 +544,19 @@ reader's older-page midpoint prefetches the next outline chunk into the cache,
 so that page can paint locally when the reader asks for it.
 
 Each pane walks the local range in either direction, even offline. Its window
-holds at most two chunks of 1,000 items each, before body hydration, folding
-or anchor calculation. An edit updates the readers holding that row. A reader
-away from the tail keeps its own position; returning to Live drops its pages.
-Closing Find cancels only Find's demand. A local page must still belong to
-the same reader, session, committed snapshot and alias fences when it arrives.
+holds at most two chunks of 1,000 items each, selected by transcript position
+across turns before body hydration, folding or anchor calculation. An edit
+updates the readers holding that row. Only the live tail supplies temporary
+previews. The pane keeps its window across layout changes and drops it on a
+jump to Live. Selecting a palette match asks Find to restore that item in the
+destination pane. Closing Find cancels only Find's demand. A local page must
+still belong to the same reader, session, committed snapshot and alias fences
+when it arrives.
 
-Beyond the cached outline the request uses an existing server
-cursor or a supported position-based request for missing ranges. The paging
+Beyond the cached outline the request uses an existing server cursor or a
+supported position-based request for missing ranges. If storage is full, the
+requesting reader can display the returned page in memory. The durable cursor
+stays in place until the retry commits that page. The paging
 scheduler (`HistoryPaging` in
 [`historyPaging.ts`](../../appwire-client/typescript/historyPaging.ts)) and the
 pane's load-older control are part of the guarantee, not just the sync and

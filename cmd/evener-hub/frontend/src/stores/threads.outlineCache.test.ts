@@ -899,6 +899,56 @@ describe("cached outline open", () => {
     }
   });
 
+  it("retires a temporary communicate preview from pinned and paged readers and Find", async () => {
+    resetThreadsStoreForTests();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));
+    const rows = Array.from({ length: 41 }, (_, entry) =>
+      itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 } }),
+    );
+    const preview = itemFixture({
+      id: "preview",
+      turnId: "turn",
+      position: { entry: 40, item: 0xffffffff },
+      ephemeralFlush: true,
+    });
+    const client = connectOutlineClient((fake) =>
+      fake.on("thread/read", () =>
+        responseFixture({
+          snapshot: { incarnation: INCARNATION, length: rows.length },
+          turns: turnsFromRows([...rows, preview]),
+        }),
+      ),
+    );
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const { result, unmount } = renderHook(() => [useTranscript(REF, "pinned"), useTranscript(REF, "paged")] as const);
+    const ids = (model?: ThreadModel) => model?.turns[0]?.items.map((item) => item.id);
+    try {
+      act(() => result.current[0].onVisiblePosition?.(rows[10]?.position, rows[20]?.position));
+      await act(async () => {
+        result.current[0].findWindow?.step("older");
+        await result.current[1].loadOlder();
+      });
+      await waitFor(() => expect(ids(result.current[0].findWindow?.model)?.[0]).toBe(rows[0]?.id));
+      for (const reader of result.current) expect(ids(reader.model)?.at(-1)).toBe(preview.id);
+      const recorded = itemFixture({ id: "recorded", turnId: "turn", position: { entry: 41, item: 0 } });
+      await act(async () => {
+        emitHistory(client, { length: 42, items: [recorded] });
+        await flushLiveWrite(liveSession());
+      });
+      for (const model of [
+        threadsStore.getState().threads.get(REF),
+        ...result.current.map((r) => r.model),
+        result.current[0].findWindow?.model,
+      ]) {
+        expect(ids(model)?.slice(-2)).toEqual([rows.at(-1)?.id, recorded.id]);
+      }
+    } finally {
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
   it("finishes a local older step during a live edit and keeps later edits and appends current", async () => {
     resetThreadsStoreForTests();
     const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });

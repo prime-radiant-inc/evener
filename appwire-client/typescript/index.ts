@@ -1088,6 +1088,7 @@ export {
   readWindowBounds,
   withDisplay,
   withOlderFrontier,
+  withoutEphemeralFlushRows,
 } from "./transcriptHistory";
 export {
   copyItemTextPresence,

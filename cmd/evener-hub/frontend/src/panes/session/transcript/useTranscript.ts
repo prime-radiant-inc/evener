@@ -12,6 +12,7 @@ import {
   positionKey,
   sessionActionError,
   withDisplay,
+  withoutEphemeralFlushRows,
 } from "@evener/appwire-client";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useConnectionStore } from "../../../stores/connection";
@@ -102,6 +103,12 @@ import { adoptRemovedConsumers, cancelRemovedConsumers } from "./workspaceTransc
 
 export type { TranscriptReader } from "./transcriptPaging";
 export { resetTranscriptPagingForTests };
+
+// Only the live tail owns temporary previews. The next recorded item can
+// retire one without ever updating its position in a held page.
+function holdPage(session: ReaderPage["session"], viewId: string, turns: TurnModel[], hasNewer: boolean): ReaderPage {
+  return { session, viewId, turns: withoutEphemeralFlushRows(turns), offEnd: true, hasNewer };
+}
 
 // A detached page accepts edits to its own rows. A page joined to the tail
 // also takes appends before the shared tail rolls past them.
@@ -242,7 +249,7 @@ function useTranscriptInternal(
       const merged = mergeOlderItemPage(base, page.response).history?.turns;
       if (!merged || merged === base.history?.turns) return current;
       const turns = limitOutlineTurns(merged, 2 * session.readerPageSize, "oldest");
-      return { session, viewId, turns, offEnd: true, hasNewer: !!held?.hasNewer || turns !== merged };
+      return holdPage(session, viewId, turns, !!held?.hasNewer || turns !== merged);
     };
     if (paging.hasDemand(viewId) || (!probing && paging.hasDemand(findConsumer))) setPage(prepend);
     if (probing && paging.hasDemand(findConsumer)) setProbe(prepend);
@@ -351,13 +358,8 @@ function useTranscriptInternal(
             const merged = mergeTranscriptReaderWindow(base, result.turns).history?.turns;
             if (!merged) return current;
             const turns = limitOutlineTurns(merged, 2 * session.readerPageSize, forward ? "newest" : "oldest");
-            return {
-              session,
-              viewId,
-              turns,
-              offEnd: true,
-              hasNewer: forward ? result.more : (latest?.hasNewer ?? hasNewer) || turns !== merged,
-            };
+            const newer = forward ? result.more : (latest?.hasNewer ?? hasNewer) || turns !== merged;
+            return holdPage(session, viewId, turns, newer);
           });
         })
         .finally(() => {
@@ -408,7 +410,7 @@ function useTranscriptInternal(
             // the entire shared tail before the reader asks for another page.
             const offEnd = visibleStart !== undefined;
             if (offEnd !== (held?.offEnd ?? false)) {
-              setPage(held ? { ...held, offEnd } : { session, viewId, turns: tailTurns, offEnd, hasNewer: false });
+              setPage(held ? { ...held, offEnd } : holdPage(session, viewId, tailTurns, false));
             }
             // Chat can hide rows beyond the outline midpoint, so the last
             // visible position may never cross it while the port is at its
@@ -460,7 +462,7 @@ function useTranscriptInternal(
         const local = readPage(findConsumer, direction, true);
         if (local) void local.catch(() => {});
         else if (direction === "older") {
-          if (!searching && tailTurns) setProbe(held ?? { session, viewId, turns: tailTurns, offEnd: true, hasNewer });
+          if (!searching && tailTurns) setProbe(held ?? holdPage(session, viewId, tailTurns, hasNewer));
           void committedEntry()
             .paging.request(findConsumer)
             .catch(() => {});
