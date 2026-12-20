@@ -229,6 +229,7 @@ owner; a presentation classifier is not another transaction owner.
 | Provider sign-in (phone) | `idle`, `starting`, `device`, `browser`, `authorized`, `expired`, `error` | [`mobile-native/providerSignIn.ts`](../../mobile-native/src/providerSignIn.ts) |
 | Provider credential editor (web) | `idle`, `saving`, `refreshing`, `checking`, `review`, `result`; push state `idle`, `pending`, outcome | [`ProviderConnection.tsx`](../../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ProviderConnection.tsx) |
 | Plugin display classification (web) | `failed` (broken), `ended` (disabled), `idle` (installed and enabled) | [`PluginRow.tsx`](../../cmd/evener-hub/frontend/src/panes/plugins/PluginRow.tsx), not plugin installation or removal authority |
+| MCP OAuth credential | Record state `ok`, `refresh_pending`, `reauth_required`; visible state `unsigned`, `signed_in`, `needs_auth`, `reauth_required`, `refreshing`; pending required scopes and denied scope sets | [`agent/mcpauth`](../../agent/mcpauth) token store and `TokenManager`; hub and CLI login services, daemon and probe readers |
 | Workspace, pane lifetime, user interface reading demand | Client runtime records | [`shell/workspace.ts`](../../cmd/evener-hub/frontend/src/shell/workspace.ts), [`shell/paneLifetime.ts`](../../cmd/evener-hub/frontend/src/shell/paneLifetime.ts) |
 | Composer outbox and pending send | Outbox `submitting`, `blockedUnknown`, `canceled`, `superseded`; pending turn also `accepted`, `claimed`; recovery `rejected`, `orphaned`, `editing` | Shared [`state/mutation`](../../appwire-client/typescript/state/mutation); web [IndexedDB storage](../../cmd/evener-hub/frontend/src/stores/mutationOutboxIndexedDB.ts) and [thread store](../../cmd/evener-hub/frontend/src/stores/threads.ts); native [SQLite-backed runtime](../../mobile-native/src/nativeMutationRuntime.ts) |
 
@@ -237,6 +238,78 @@ and attempt evidence remain available to settle a late receipt or refusal.
 The [record types](../../appwire-client/typescript/state/mutation/records.ts)
 separate local outbox state, accepted copies and recovery kind from the daemon's
 mutation admission and transcript projection.
+
+### MCP OAuth
+
+The credential record for one `(issuer, canonical endpoint)` is owned by
+[`agent/mcpauth`](../../agent/mcpauth) on the host where the MCP server is
+reached. Its record state is `ok`, `refresh_pending`, or `reauth_required`; the
+visible state is `unsigned`, `signed_in`, `needs_auth`, `reauth_required`, or
+`refreshing`, with grantable pending required scopes and generation-bound
+denied scope sets reported separately. Status readers (`StatusForConfig`) filter
+credentials by configured OAuth client and choose deterministically by newest
+sign-in generation, then state rank (`ok` > `refresh_pending` >
+`reauth_required`), then lexical issuer order, reporting an expired
+non-refreshable `ok` record as `reauth_required`.
+
+- Anonymous cold handshakes remain allowed on non-loopback HTTP/SSE endpoints;
+  HTTPS-or-loopback enforcement applies when entering OAuth challenge/metadata
+  handling or attaching a bearer token. Only HTTP 401 and step-up HTTP 403
+  Bearer insufficient-scope challenges enter the auth state machine; plain or
+  non-step-up 403 responses pass through unchanged without metadata discovery or
+  `needs_auth` lockout.
+- A cold 401 challenge attaches an unexpired `ok` record or refreshes an expired
+  `ok` record before retrying, persisting fresh challenge metadata even when the
+  authenticated retry succeeds. With no usable record it records the endpoint
+  challenge under the per-endpoint challenge lock (merging/preserving existing
+  scopes) and reports `needs_auth` without starting interactive sign-in.
+  Interactive login sends one transport-appropriate anonymous probe (with
+  configured non-`Authorization` static headers) when no live challenge exists,
+  then falls back to well-known discovery. A completed login replaces the
+  credential and clears pending scopes
+  the new grant covers and any prior generation's denied scope sets.
+- A 401 on a presented token checks for a newer unexpired `ok` record first and
+  gets one bounded refresh under the per-record lock; an expired newer record is
+  refreshed rather than reused directly, and a reused record rejected with 401
+  still attempts one refresh rather than marking `reauth_required` without a
+  refresh attempt. The record is written `refresh_pending` before the token
+  request and returns to `ok` on success, retaining the previous refresh token
+  when the response omits one. An ambiguous or rejected refresh, an interrupted
+  `refresh_pending` rotation seen by the next lock holder, or a missing required
+  refresh client secret becomes `reauth_required`. A probe timeout while a
+  rotation is already dispatched returns `unreachable` without canceling the
+  rotation or marking `reauth_required`. A lock-free status reader reports
+  `refreshing` while a holder owns the lock.
+- A 403 insufficient-scope challenge on a presented token records pending
+  required scopes under the per-record lock without invalidating the granted
+  token or dropping same-sign-in cross-process token rotations; a cold anonymous
+  403 records only the challenge required scopes and never modifies an
+  unpresented stored token. The refused call fails with a typed error carrying
+  sanitized required scope names and is never retried automatically. When the
+  refused scopes were already in that sign-in generation's requested scopes, the
+  record keeps a denied scope set tied to the generation and surfaces it
+  distinctly from grantable pending scopes; a new sign-in replaces both.
+- A live refusal returns the typed auth error for that call and preserves
+  existing tool registrations (including discovered tools whose connection hit a
+  background refusal before registration). Call outcomes, scope updates,
+  `reauth_required` marks, and cached-credential `DELETE` and non-`DELETE`
+  requests are fenced to the active sign-in identity and generation so late
+  responses or background SSE `GET` reconnects after logout or an account/issuer
+  switch cannot transmit an old token, resurrect deleted challenges, or
+  contaminate the replacement credential. `needs_auth` remains cached for the
+  same credential fingerprint and clears after a successful call or a changed
+  endpoint credential fingerprint that replaces the transport; replacing or
+  failing to replace closes the old session, cancels its lifetime context,
+  detaches its observer, and honors reconnect backoff after a failed replacement
+  attempt. A standalone `GET` auth refusal during replacement fails replacement
+  rather than swapping in a dead session. A 403 insufficient-scope refusal fails
+  only that call; when the transport latched (legacy SSE or a terminally failed
+  SDK session), the next call replaces the session even with the same token.
+  Standalone streamable SSE `GET` response
+  headers share the server setup deadline without capping healthy stream
+  lifetimes and stop after one attempt on non-transient typed auth refusals.
+  Round-boundary redial bypasses backoff when the endpoint's credential store
+  changes, so a sign-in restores the server without restarting the session.
 
 ## Recovery and preservation ownership
 
@@ -260,6 +333,7 @@ check.
 | Composer work — [web source state](../../cmd/evener-hub/frontend/src/panes/session/composer/sourceState.ts) and [native draft document](../../mobile-native/src/draftDocument.ts) | Captured submissions do not clear newer edits. Automatic browser recovery restores only eligible work owned by that pane's seat; the transcript pending rows' explicit actions can reach other-owned rows. Native drafts checkpoint before transport and reconcile exact recovery sources. See [message recovery](message-recovery.md). | [Web submit preservation](../../cmd/evener-hub/frontend/src/panes/session/composer/Composer.submit.test.tsx), [own-seat restore](../../cmd/evener-hub/frontend/src/panes/session/composer/Composer.recovery.test.tsx), [native draft preservation](../../mobile-native/src/draftDocument.test.ts) |
 | Host configuration publication — [host record store](../../cmd/evener-hub/app_host_record_store.go) | Staged records coordinate configuration publication and runtime replacement. Recovery keeps rollback evidence until the compensating file write is durable; operation completion is not connection readiness. | [Host mutation crash boundaries](../../cmd/evener-hub/app_host_crash_matrix_test.go) |
 | Voice intake — [hub voice journal](../../cmd/evener-hub/internal/hubcore/voice_journal.go) | Intent is durable before an attempt; uncertain delivery requires original-instance reconciliation. Valid late receipts survive binding retirement. Generated or queued audio is not played evidence; [voice](voice.md) names the separate native playback owner. | [Lost acknowledgment, reopen and late receipt](../../cmd/evener-hub/internal/hubcore/voice_journal_intake_test.go) |
+| MCP OAuth — [credential store and authenticator](../../agent/mcpauth) | Refresh serializes per credential record with a context-aware lock; expired `ok` records refresh instead of being reused, a durable `refresh_pending` precedes dispatch, and an ambiguous, rejected, interrupted, or missing-secret rotation requires sign-in rather than reusing the old refresh token. Only 401 and step-up 403 insufficient-scope challenges enter the auth state machine; plain/non-step-up 403 responses pass through unchanged. Call outcomes and scope updates are fenced to the active credential's token, generation, and fingerprint so logout or account switches cannot be poisoned by late responses. A live refusal preserves registered tools, is not replayed, and replaces the transport on credential change. Logout removes corrupt or loose-permission records individually while continuing cleanup. Round-boundary redial bypasses backoff when the endpoint credential store changes. | [Refresh, concurrency and pending scopes](../../agent/mcpauth/refresh_test.go), [transport session isolation and 403/anonymous HTTP rules](../../agent/mcpauth/transport_session_test.go), [cold-connect refresh and session auth recovery](../../agent/internal/mcp/manager_test.go), [in-flight switches, standalone GET bounds and background refusal recovery](../../agent/internal/mcp/oauth_session_test.go), [hub overview and resolver scope](../../cmd/evener-hub/mcp_overview_test.go), [OAuth RPCs, stale-fingerprint logout and remote forwarding](../../cmd/evener-hub/app_mcp_oauth_test.go) |
 | OAuth refresh — [OpenAI credential service](../../auth/openai/service.go) | Refresh serializes by stored record and rereads under the lock. Transient failure retains the record for retry but returns no usable credentials and does not fall back to environment access. Permanent refusal requires sign-in rather than silently changing credential source. | [Refresh, concurrency and refusal behavior](../../auth/openai/service_test.go) |
 
 ## Known implicit relationships

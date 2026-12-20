@@ -303,6 +303,14 @@ for the background queue.
   scopes configuration reads and writes. Launch settings, [extensions](../../cmd/evener-hub/frontend/src/stores/extensions.ts)
   and agent instructions keep host-specific views. Change notifications,
   including forwarded host events, and reconnects refresh those views.
+  The [MCP servers section](../../cmd/evener-hub/frontend/src/panes/settings/sections/mcpOAuth.ts)
+  reads the selected host's `evener/mcp/overview` through host routing and
+  refreshes on launch-config changes and that host's
+  `mcpServer/oauthLogin/completed` notification. Sign-in start, completion,
+  and sign-out are forwarded to the same host, and a stale endpoint refusal
+  refreshes the row. Overview rows project grantable `requiredScopes`
+  separately from generation-bound `deniedScopeSets`, which render as a
+  persistent danger notice without a grant action.
 - **Operations.** Host pickers, provisioning, harness inventory and resident
   daemons use [visible-window polling](../../cmd/evener-hub/frontend/src/panes/settings/sections/useSettingsPoll.ts).
   The harness inventory poll carries only each failure's Summary; expanding a

@@ -32,9 +32,6 @@ schema is rewritten cleanly.
   remote operation and provides false comfort.
 - **Keyring backends.** The storage layer is small and pluggable; revisit if a
   user asks.
-- **MCP-mediated OAuth.** Reserved shape `mcpServer/oauth/login` and
-  `mcpServer/oauthLogin/completed` documented in §5.3 (mirroring Codex's
-  names exactly), not implemented in v1.
 - **Raw TOML editing in the UI.** Both UIs render form-based editors.
 - **Auto-walking parent directories** to find a project layer. A project layer
   applies if and only if `cwd` exactly matches a registered project.
@@ -345,12 +342,11 @@ Emitted over the existing SSE event stream:
 - `evener/launch/updated`: `{cwd, layer}` — fired on `evener/launch/setLayer`
   and `evener/launch/trustRepo`. Listeners refetch via `evener/launch/resolve`.
 
-**Reserved but not implemented in v1** (forward compatibility for MCP
-OAuth — mirror of Codex's `mcpServer/oauth/login`):
-
-- `mcpServer/oauth/login` (top-level, matching Codex's name) →
-  `{name, authUrl, flowId}`
-- `mcpServer/oauthLogin/completed` notification — `{name, success, error?}`
+MCP server OAuth is specified separately in the
+[MCP OAuth design](2026-12-16-mcp-oauth-design.md): `evener/mcp/overview`,
+`mcpServer/oauth/login`, `mcpServer/oauth/complete`,
+`mcpServer/oauth/logout`, and the `mcpServer/oauthLogin/completed`
+notification.
 
 ### 5.4 `ThreadStartParams` extension
 
@@ -530,7 +526,6 @@ call and on each spawn. Cheap; avoids fs watchers in v1.
 
 ## 10. Out of scope; deferred to follow-up specs
 
-- MCP-mediated OAuth (`mcps.startOAuth` / `mcps/updated`).
 - Bulk import/export of layers as "presets."
 - Auto-walking parent directories to find a project layer.
 - Encryption at rest / keyring backends for credentials.
