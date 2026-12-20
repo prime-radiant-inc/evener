@@ -1591,12 +1591,13 @@ describe("cached outline open", () => {
   });
 
   it.each([
-    [0, false],
-    [45, false],
-    [45, true],
+    ["background", 0, false],
+    ["background", 45, false],
+    ["background", 45, true],
+    ["closed", 0, true],
   ] as const)(
-    "refreshes a background-owned reader after edits and %i appends (saved prefix: %s)",
-    async (count, saved) => {
+    "restores a %s reader on remount after edits and %i appends (saved prefix: %s)",
+    async (owner, count, saved) => {
       resetThreadsStoreForTests();
       const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
       setTranscriptCachePortForTests(disk);
@@ -1616,9 +1617,10 @@ describe("cached outline open", () => {
       const pane: OpenPaneRecord = { id: "background-return", type: "session", params: { ref: REF }, slot: "main" };
       const view = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
       await threadsStore.getState().ensureThread(REF);
-      const lease = acquireBackgroundThread(REF);
-      await lease.ready;
+      const lease = owner === "background" ? acquireBackgroundThread(REF) : undefined;
+      await lease?.ready;
       await settleOutlineWritesForTests();
+      const session = liveSession();
       const first = renderHook(() => useTranscript(REF, view));
       try {
         await act(() => first.result.current.loadOlder());
@@ -1629,16 +1631,25 @@ describe("cached outline open", () => {
         first.unmount();
         threadsStore.getState().releaseThread(REF);
       }
-      const session = liveSession();
       expect(session.readers.size).toBe(0);
       const appended = Array.from({ length: count }, (_, i) => row(85 + i));
-      emitHistory(client, { length: 86 + count, items: [row(2, 2), row(84, 2), ...appended] });
-      await flushLiveWrite(session);
+      if (lease) {
+        emitHistory(client, { length: 86 + count, items: [row(2, 2), row(84, 2), ...appended] });
+        await flushLiveWrite(session);
+      } else {
+        expect(outlineSessionForTests(REF)).toBeUndefined();
+        rows[2] = row(2, 2);
+        rows[84] = row(84, 2);
+        await threadsStore.getState().ensureThread(REF);
+        expect(liveSession()).not.toBe(session);
+      }
       await settleOutlineWritesForTests();
       const stored = await disk.readOutlineWindow(HUB, REF, 1, { after: { entry: 1, item: 0 } });
       expect(stored.window?.items[0]).toMatchObject({ transcriptKey: "row_2", version: 2 });
-      await threadsStore.getState().ensureThread(REF);
-      expect(liveSession()).toBe(session);
+      if (lease) {
+        await threadsStore.getState().ensureThread(REF);
+        expect(liveSession()).toBe(session);
+      }
       const returned = renderHook(() => useTranscript(REF, view));
       try {
         const shown = () => returned.result.current.model?.turns[0]?.items;
@@ -1655,7 +1666,7 @@ describe("cached outline open", () => {
         returned.unmount();
         view.dispose();
         threadsStore.getState().releaseThread(REF);
-        await lease.release();
+        await lease?.release();
       }
     },
   );

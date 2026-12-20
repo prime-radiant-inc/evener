@@ -740,13 +740,16 @@ export async function restoreOutlinePage(previous: OutlineSession, session: Outl
   const limit = turns.reduce((count, turn) => count + turn.items.length, 0);
   const result = await readLocalOutlinePage(session, { before }, limit);
   if (!result) return;
-  // A warm pane can also hold a saved prefix with no copy on disk.
-  if (previous === session && comparePositions(first, session.oldest) < 0) {
-    const items = result.turns.flatMap((turn) => turn.items);
-    return mergeHistory(turns, { items, turns: result.turns }, true, false);
-  }
+  // Saved rows precede the disk range. Only carry them across the same boundary.
+  const { oldest } = previous;
+  const saved = oldest && comparePositions(first, oldest) < 0 && comparePositions(oldest, session.oldest) === 0;
+  const held = saved ? outlineBounds(turns, oldest) : { first, last };
   const bounds = outlineBounds(result.turns);
-  if (comparePositions(first, bounds.first) === 0 && comparePositions(last, bounds.last) === 0) return result.turns;
+  if (comparePositions(held.first, bounds.first) !== 0 || comparePositions(held.last, bounds.last) !== 0) return;
+  if (!saved) return result.turns;
+  const prefix = limitOutlineTurns(turns, 0, "newest", oldest);
+  const items = result.turns.flatMap((turn) => turn.items);
+  return mergeHistory(prefix, { items, turns: result.turns }, false, false);
 }
 
 async function readFencedOutlinePage(

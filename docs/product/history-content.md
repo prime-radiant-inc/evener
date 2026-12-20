@@ -566,7 +566,9 @@ previews. The pane keeps its window across layout changes and drops it on a
 jump to Live. If the cache advanced while the pane was away, the pane rereads
 its window on return and pages through any intervening rows before rejoining
 the live tail. If the last subscriber left, the pane restores that window only
-when the snapshot and fences still match. Otherwise it shows the fresh tail.
+when the snapshot, fences and cached range still match. It rereads the cached
+rows and keeps any saved rows that still border them. Otherwise it shows the
+fresh tail.
 Selecting a palette match asks Find to restore that item in the
 destination pane. Closing Find cancels only Find's demand. A local page must
 still belong to the same reader, session, committed snapshot and alias fences
