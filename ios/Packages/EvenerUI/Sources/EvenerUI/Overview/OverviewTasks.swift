@@ -55,11 +55,13 @@ private struct TaskRow: View {
                 .accessibilityHidden(true)
         } content: {
             OverviewRowLines(end: goes ? .push : .none) {
-                // Semibold only while it is in progress.
+                // Semibold only while it is in progress. A finished task's
+                // title stays in ink, as a finished job's does; its mark and,
+                // for a cancelled one, the strikethrough say it is done.
                 Text(verbatim: task.description)
                     .textStyle(.rowTitle)
                     .fontWeight(task.status == .inProgress ? .semibold : .regular)
-                    .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
+                    .foregroundStyle(Theme.ink)
                     .strikethrough(task.status == .cancelled, color: Theme.inkTertiary)
                     .lineLimit(6)
             }
