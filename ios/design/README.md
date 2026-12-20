@@ -22,7 +22,9 @@ symbol carries the value.
 Read this before adding or changing UI. The rules in
 [ios/AGENTS.md](../AGENTS.md) ("Look") still apply. Where "Look" says red
 marks a destructive action, that red is the system's own, in menus, swipe
-actions and dialogs; the app draws no red button.
+actions and dialogs; the app draws no red button. Stopping a running turn
+is not one of those actions: Stop keeps its place in the composer's disc
+(see [Buttons](#buttons)).
 
 ## Terms
 
@@ -82,8 +84,11 @@ Two things do not load from disk:
   The board renders without it.
 - The screenshots of the app. Ten boards (1, 8, 14, 16, 17, 18, 19, 20, 21
   and 22) show 43 distinct screenshots through addresses of the form
-  `/_blob/<id>`. The images exist only inside the design canvas. Each
-  image's `alt` text says what it shows.
+  `/_blob/<id>`. The images exist only inside the design canvas. On boards
+  14 and 16 to 22, each screenshot's panel carries its description
+  (`role="img"` and `aria-label` on `.cap`) and draws it behind the image,
+  so where the image does not load the panel shows what it showed. On
+  boards 1 and 8 the image's own `alt` text says what it shows.
 
 The CSS at the top of a board is its specification: sizes, insets and
 colours are written there as numbers. The colour values are CSS custom
@@ -147,8 +152,8 @@ never a second line, and always with its shape (the diamond). A section
 label is never red. Amber is a concern or a decision. Green is only the
 working ring. Indigo is only action: the person's bubble, a primary button,
 and links. The one other place indigo appears is Find's current match,
-which sits on the accent fill (board 15). There are no tinted row titles
-and no coloured glyphs.
+which sits on the accent fill on the page surface (board 15). There are no
+tinted row titles and no coloured glyphs.
 
 In code, `Theme` holds the page and ink colours, and each `Signal` has a
 `mark` colour for its shape and an `ink` colour for its words.
@@ -555,8 +560,13 @@ button grows to hold its lines (board 21; `shared.css` sets its height to
 `auto` with a minimum). In code the button face sets
 `minHeight: Metrics.minimumTarget`. Two buttons side by side sit at the
 trailing end, the primary last; at the largest sizes they stack full
-width, the primary first. There is no red button: deleting and stopping live in menus, swipe actions and
-dialogs, which are the system's and already red. No button is drawn as
+width, the primary first. There is no red button. Destructive actions,
+"such as removing a hub or force-stopping a daemon, live in menus, swipe
+actions and dialogs, which are the system's and already red" (board 15).
+"Stopping a running turn is not one of those. Stop keeps its place in the
+composer's disc, one tap away, and in the separate cases board 17 lists"
+(board 15); those cases are in [The bottom of a
+conversation](#the-bottom-of-a-conversation). No button is drawn as
 accent-blue words on the page; words alone that go somewhere are a row with
 its mark.
 
@@ -602,8 +612,13 @@ corner 22.
 | What | Drawn as | `EvenerDesign` |
 |---|---|---|
 | A match (Find, Find's results, Board search) | The words on the selection ground, ink unchanged | `Theme.selection` |
-| The current match | The words on the accent fill, in `onAccent` ink | `Theme.accent`, `Theme.onAccent` |
-| The current match's block | On wash at `block` radius, so the eye finds the paragraph first | `Theme.wash` |
+| The current match | "The words on the accent fill, in onAccent ink. On the page surface only." | `Theme.accent`, `Theme.onAccent` |
+| The current match's block | On wash at `block` radius, so the eye finds the paragraph first. "The block marks only the current match." | `Theme.wash` |
+| Any match inside a sent message | "Every mark is reversed, as today: the words on onFill in accentFill ink. Light and dark are the same." The current match gets no second colour there; its block marks it. | `Theme.onFill`, `Theme.accentFill` |
+
+The rows quote board 15; board 18 says the same. In code
+`SessionMarkdownText` (`SessionMarkdownLinks.swift`) marks a match in the
+person's bubble on `Theme.onFill` in `Theme.accentFill`.
 
 Bold is not a match mark: on the Board, bold means unread.
 

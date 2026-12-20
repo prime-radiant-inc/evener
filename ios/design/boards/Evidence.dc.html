@@ -35,8 +35,9 @@ body{margin:0}
 .lb,.pr{display:flex;gap:24px;align-items:flex-start}
 .lb .m{width:402px}
 .sc>.ul{max-width:828px}
-.cap{width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
-.cap img{display:block;width:402px;height:874px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
 .none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
 .tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
 .tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
@@ -109,6 +110,7 @@ body{margin:0}
 .amb{color:var(--amberink)}
 .hl{background:var(--sel);border-radius:4px;padding:1px 0}
 .hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
 .card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
 .st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
 .st .m{margin-left:auto;font-weight:400}
@@ -276,7 +278,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:420px" data-today><img src="/_blob/ec0e8a6d043fc9e984bb79d8d0db2409" alt="Today: the evidence page for a failed command, its output set straight on the page"></div>
+<div class="cap" style="height:420px" data-today role="img" aria-label="Today: the evidence page for a failed command, its output set straight on the page"><img src="/_blob/ec0e8a6d043fc9e984bb79d8d0db2409" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Ran a command</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
 <p class="c">go test ./internal/deadletter/...</p>
@@ -301,7 +303,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:520px" data-today><img src="/_blob/e3f81e5044db2a31a65b37497fbeafad" alt="Today: the evidence page for an edit, with a blue Open working file link and the path repeated in the diff header"></div>
+<div class="cap" style="height:520px" data-today role="img" aria-label="Today: the evidence page for an edit, with a blue Open working file link and the path repeated in the diff header"><img src="/_blob/e3f81e5044db2a31a65b37497fbeafad" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Edited a file</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
 <p class="c">internal/deadletter/replay.go</p>
@@ -334,7 +336,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:400px" data-today><img src="/_blob/1d102a0cad1c20dd6981f58adb7b914c" alt="Today: the evidence page for reading a file"></div>
+<div class="cap" style="height:400px" data-today role="img" aria-label="Today: the evidence page for reading a file"><img src="/_blob/1d102a0cad1c20dd6981f58adb7b914c" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Read a file</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
 <p class="c">config/harbor.yaml</p>
@@ -357,7 +359,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:400px" data-today><img src="/_blob/fa00360585dd7fe2e547891b0ca7ef2f" alt="Today: the evidence page for a file search with Pattern and In as labelled fields"></div>
+<div class="cap" style="height:400px" data-today role="img" aria-label="Today: the evidence page for a file search with Pattern and In as labelled fields"><img src="/_blob/fa00360585dd7fe2e547891b0ca7ef2f" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Searched files</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
 <p class="c">ep_7Q2M</p>
@@ -378,7 +380,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:460px" data-today><img src="/_blob/7185b2de18b5999d693c94b08b058437" alt="Today: the evidence page for starting a delegate, with its status under Result and two link rows with different chevrons"></div>
+<div class="cap" style="height:460px" data-today role="img" aria-label="Today: the evidence page for starting a delegate, with its status under Result and two link rows with different chevrons"><img src="/_blob/7185b2de18b5999d693c94b08b058437" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Started an agent</p><div class="gp"><button aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button><button aria-label="Share"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M7 11H5v9h14v-9h-2"/></svg></button></div></div>
 <p class="c">retry-survey</p>
@@ -402,7 +404,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:460px" data-today><img src="/_blob/562e62b6831b343dab829579ab747e78" alt="Today: the job log, titled with the job's intent cut off, and Running for 1 min in green text"></div>
+<div class="cap" style="height:460px" data-today role="img" aria-label="Today: the job log, titled with the job's intent cut off, and Running for 1 min in green text"><img src="/_blob/562e62b6831b343dab829579ab747e78" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Job log</p><button class="gb" aria-label="Copy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="7" width="11" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button></div>
 <p class="c">go test ./internal/dispatch/... -race -count=5</p>
@@ -449,7 +451,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:500px" data-today><img src="/_blob/c144900f9dfed9241987d0fc58845029" alt="Today: an agent's transcript with its name as the title, a Parent line and the liveness capsule"></div>
+<div class="cap" style="height:500px" data-today role="img" aria-label="Today: an agent's transcript with its name as the title, a Parent line and the liveness capsule"><img src="/_blob/c144900f9dfed9241987d0fc58845029" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><span class="gap"></span><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
 <h2 class="ct dn">backoff-load-test</h2>

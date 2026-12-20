@@ -35,8 +35,9 @@ body{margin:0}
 .lb,.pr{display:flex;gap:24px;align-items:flex-start}
 .lb .m{width:402px}
 .sc>.ul{max-width:828px}
-.cap{width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
-.cap img{display:block;width:402px;height:874px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
 .none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
 .tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
 .tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
@@ -109,6 +110,7 @@ body{margin:0}
 .amb{color:var(--amberink)}
 .hl{background:var(--sel);border-radius:4px;padding:1px 0}
 .hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
 .card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
 .st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
 .st .m{margin-left:auto;font-weight:400}
@@ -210,7 +212,7 @@ body{margin:0}
 .tk.wr tbody th{white-space:normal;width:48%}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1800px; height: 3370px">
+<div class="sheet L" style="width: 1800px; height: 3425px">
 <h1 class="T" data-light-only>Conversation frame</h1>
 <p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). The frame is what stays put around a conversation: the toolbar, the heading, the liveness line, the controls that float over the transcript, and Find. The rows inside are round one's and are not reopened here. <b>The frame keeps its parts and its behaviour.</b> The changes give the transcript more room and stop the frame covering or cutting it.</p>
 <div class="pans lo">
@@ -221,7 +223,8 @@ body{margin:0}
 <li><b>The heading sits in the system's top bar</b>, so text fades under it. Why: today a line of prose is cut in half at the heading's lower edge.</li>
 <li><b>Jump to latest sits centred above the composer.</b> Why: at the trailing edge it stacks on the Needs you button and covers the ends of rows, where chevrons and ages are. Decided; see the right.</li>
 <li><b>While Find is open the heading folds to the inline title.</b> Why: with the keyboard up the transcript has about 285 pt today; this gives it about 75 more.</li>
-<li><b>Find's marks come from the tokens.</b> Every match sits on the selection ground, the current match on the accent fill, and its block on wash. Why: today's block ground is the link colour at 20 percent, a colour outside the set, and Board search now uses the same marks.</li>
+<li><b>The current match gets its own colour.</b> Every match sits on the selection ground and the current match's block on wash, as today; the current match moves to the accent fill. Inside a sent message the marks stay reversed, as today (board 15). Why: today the current match looks like every other match, and only its block tells it apart.</li>
+<li><b>Find's list of results uses the same marks.</b> Why: today it sets the matched words in bold on the link colour at 20 percent, a colour outside the set. Board search now uses the same marks too.</li>
 <li><b>The liveness capsule's chevron is the mark chevron</b> of board 2. Why: one chevron, one size.</li>
 </ul>
 </div>
@@ -267,7 +270,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/9780b5ec8b0705b7646614efeb545ac3" alt="Today: a long conversation at its end, with a line of prose cut off under the heading"></div>
+<div class="cap" data-today role="img" aria-label="Today: a long conversation at its end, with a line of prose cut off under the heading"><img src="/_blob/9780b5ec8b0705b7646614efeb545ac3" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><span class="gap"></span><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
 <h2 class="ct">Fix dead-letter replays that drop signatures</h2>
@@ -325,7 +328,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:300px" data-today><img src="/_blob/38ed3262ea6b9ab815d8b80971b326b8" alt="Today: the heading with the liveness capsule reading 1 agent running"></div>
+<div class="cap" style="height:300px" data-today role="img" aria-label="Today: the heading with the liveness capsule reading 1 agent running"><img src="/_blob/38ed3262ea6b9ab815d8b80971b326b8" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><span class="gap"></span><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
 <h2 class="ct">Add a retry budget to the webhook dispatcher</h2>
@@ -382,7 +385,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/3774f48c534935d756d7520a282d4328" alt="Today: Find open with the keyboard up, the full heading above the Find bar"></div>
+<div class="cap" data-today role="img" aria-label="Today: Find open with the keyboard up, the full heading above the Find bar"><img src="/_blob/3774f48c534935d756d7520a282d4328" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt" style="text-align:left;padding-left:4px">Fix dead-letter replays that drop signatures</p></div>
 <div class="row" style="gap:8px;padding-bottom:10px"><div class="cmp gap" style="padding-right:12px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><span style="color:var(--ink)">budget</span><span class="gap"></span><span class="m" style="color:var(--link)">16 of 16</span><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></div><div class="gp"><button aria-label="Previous match" style="color:var(--ink)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button><button aria-label="Next match" style="color:var(--ink)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button></div><button class="gb" aria-label="Close Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
@@ -398,12 +401,13 @@ body{margin:0}
 <ul class="ul lo">
 <li>The two-line heading folds to the inline title while Find is open. The Find bar keeps every part it has today.</li>
 <li>Other matches sit on the selection ground. The current match is on the accent fill, inside a block on wash.</li>
+<li>A match inside a sent message is reversed, as today: on <code>onFill</code> in <code>accentFill</code> ink, the same in light and dark (board 15).</li>
 </ul>
 </section>
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3370}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3425}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};

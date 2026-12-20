@@ -35,8 +35,9 @@ body{margin:0}
 .lb,.pr{display:flex;gap:24px;align-items:flex-start}
 .lb .m{width:402px}
 .sc>.ul{max-width:828px}
-.cap{width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
-.cap img{display:block;width:402px;height:874px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
 .none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
 .tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
 .tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
@@ -109,6 +110,7 @@ body{margin:0}
 .amb{color:var(--amberink)}
 .hl{background:var(--sel);border-radius:4px;padding:1px 0}
 .hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
 .card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
 .st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
 .st .m{margin-left:auto;font-weight:400}
@@ -270,7 +272,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:330px" data-today><img src="/_blob/8788e432b210dd2bf4af16f8c16b949d" style="margin-top:-544px" alt="Today: the bottom of a working conversation with the Needs you button and the composer"></div>
+<div class="cap" style="height:330px" data-today role="img" aria-label="Today: the bottom of a working conversation with the Needs you button and the composer"><img src="/_blob/8788e432b210dd2bf4af16f8c16b949d" style="margin-top:-544px" alt=""></div>
 <div class="ph sp" style="padding-top:16px">
 <p class="p">The race run is still going, and nothing has failed yet.</p>
 <div class="dock">
@@ -294,7 +296,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:300px" data-today><img src="/_blob/075845acdf7a479ab8003f3c6f3bc660" style="margin-top:-250px" alt="Today: the focused composer with a short draft and the model and effort controls"></div>
+<div class="cap" style="height:300px" data-today role="img" aria-label="Today: the focused composer with a short draft and the model and effort controls"><img src="/_blob/075845acdf7a479ab8003f3c6f3bc660" style="margin-top:-250px" alt=""></div>
 <div class="ph sp" style="padding-top:16px">
 <p class="p">Committed as <span class="c">4e1b7c2</span> on <span class="c">fix/replay-signatures</span>. The budget change for replays is still open.</p>
 <div class="dock">
@@ -313,7 +315,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:374px" data-today><img src="/_blob/44df67d985b8fdbabc8324470beb515f" style="margin-top:-500px" alt="Today: slash command completions listed inside the composer above the field"></div>
+<div class="cap" style="height:374px" data-today role="img" aria-label="Today: slash command completions listed inside the composer above the field"><img src="/_blob/44df67d985b8fdbabc8324470beb515f" style="margin-top:-500px" alt=""></div>
 <div class="ph sp" style="padding-top:16px">
 <div class="dock">
 <div class="cmp tall" style="padding-top:6px">
@@ -362,7 +364,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:474px" data-today><img src="/_blob/5b34ab34391deac9e1f7b3f329e2bcae" style="margin-top:-400px" alt="Today: a queued message shown as a dashed bubble in the transcript and again as a card in the dock, under an approval card"></div>
+<div class="cap" style="height:474px" data-today role="img" aria-label="Today: a queued message shown as a dashed bubble in the transcript and again as a card in the dock, under an approval card"><img src="/_blob/5b34ab34391deac9e1f7b3f329e2bcae" style="margin-top:-400px" alt=""></div>
 <div class="ph sp" style="padding-top:16px">
 <p class="p">Adding the field to the shared schema. That file lives outside this project, so the sandbox will ask you first.</p>
 <div class="card" style="margin-top:8px">
@@ -391,7 +393,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:554px" data-today><img src="/_blob/1c64bdc64f5b99601d75c5e9c74c468a" style="margin-top:-320px" alt="Today: the question card with three options, a note field, Something else and Send answer"></div>
+<div class="cap" style="height:554px" data-today role="img" aria-label="Today: the question card with three options, a note field, Something else and Send answer"><img src="/_blob/1c64bdc64f5b99601d75c5e9c74c468a" style="margin-top:-320px" alt=""></div>
 <div class="ph sp" style="padding-top:16px">
 <div style="padding-top:8px">
 <div class="card">
@@ -421,7 +423,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:454px" data-today><img src="/_blob/62b06980e30aaa4b1ce589b1f777f33f" style="margin-top:-420px" alt="Today: a failed turn with its Retry button, and a bar above the composer repeating the failure's title"></div>
+<div class="cap" style="height:454px" data-today role="img" aria-label="Today: a failed turn with its Retry button, and a bar above the composer repeating the failure's title"><img src="/_blob/62b06980e30aaa4b1ce589b1f777f33f" style="margin-top:-420px" alt=""></div>
 <div class="ph sp" style="padding-top:16px">
 <div class="r"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg><span class="t i">Read the scheduler</span><i class="cv"></i></div>
 <div class="card">

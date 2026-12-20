@@ -35,8 +35,9 @@ body{margin:0}
 .lb,.pr{display:flex;gap:24px;align-items:flex-start}
 .lb .m{width:402px}
 .sc>.ul{max-width:828px}
-.cap{width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
-.cap img{display:block;width:402px;height:874px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
 .none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
 .tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
 .tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
@@ -109,6 +110,7 @@ body{margin:0}
 .amb{color:var(--amberink)}
 .hl{background:var(--sel);border-radius:4px;padding:1px 0}
 .hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
 .card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
 .st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
 .st .m{margin-left:auto;font-weight:400}
@@ -276,7 +278,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:620px" data-today><img src="/_blob/ecb3037dff249eeec0cd7d59ce0dcd1e" style="margin-top:-50px" alt="Today: the Session details landing page with Activity and Session groups"></div>
+<div class="cap" style="height:620px" data-today role="img" aria-label="Today: the Session details landing page with Activity and Session groups"><img src="/_blob/ecb3037dff249eeec0cd7d59ce0dcd1e" style="margin-top:-50px" alt=""></div>
 <div class="ph sp">
 <div class="grab"></div>
 <div class="tb"><div class="gap"><p class="rt" style="font-size:15px;line-height:20px">Session details</p><p class="m">Add a retry budget to the webhook dispatcher</p></div><button class="gb" aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
@@ -303,7 +305,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:380px" data-today><img src="/_blob/a234414c5d5d7c3944c1132248eb7399" style="margin-top:-50px" alt="Today: the Agents section with one running agent and a fold for one finished agent"></div>
+<div class="cap" style="height:380px" data-today role="img" aria-label="Today: the Agents section with one running agent and a fold for one finished agent"><img src="/_blob/a234414c5d5d7c3944c1132248eb7399" style="margin-top:-50px" alt=""></div>
 <div class="ph sp">
 <div class="grab"></div>
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Agents</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
@@ -323,7 +325,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:480px" data-today><img src="/_blob/56bb6927d896ae8baae7599b8566f950" style="margin-top:-50px" alt="Today: the Jobs section with every title bold and a check icon before Finished"></div>
+<div class="cap" style="height:480px" data-today role="img" aria-label="Today: the Jobs section with every title bold and a check icon before Finished"><img src="/_blob/56bb6927d896ae8baae7599b8566f950" style="margin-top:-50px" alt=""></div>
 <div class="ph sp">
 <div class="grab"></div>
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Jobs</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
@@ -344,7 +346,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:330px" data-today><img src="/_blob/d00f64f30d63854637d5d57aaeab7377" style="margin-top:-50px" alt="Today: the Watches section with one watch"></div>
+<div class="cap" style="height:330px" data-today role="img" aria-label="Today: the Watches section with one watch"><img src="/_blob/d00f64f30d63854637d5d57aaeab7377" style="margin-top:-50px" alt=""></div>
 <div class="ph sp">
 <div class="grab"></div>
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Watches</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
@@ -385,7 +387,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:330px" data-today><img src="/_blob/f5fbf3c6b2fbc80840865a4f8c060f34" style="margin-top:-50px" alt="Today: the Tasks section with three open tasks and a fold for two finished tasks"></div>
+<div class="cap" style="height:330px" data-today role="img" aria-label="Today: the Tasks section with three open tasks and a fold for two finished tasks"><img src="/_blob/f5fbf3c6b2fbc80840865a4f8c060f34" style="margin-top:-50px" alt=""></div>
 <div class="ph sp">
 <div class="grab"></div>
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Tasks</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
@@ -419,7 +421,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:330px" data-today><img src="/_blob/e048a8cae9511826c0a37deb3c9ca0be" style="margin-top:-50px" alt="Today: the Notes section with the person's note and the agent's note"></div>
+<div class="cap" style="height:330px" data-today role="img" aria-label="Today: the Notes section with the person's note and the agent's note"><img src="/_blob/e048a8cae9511826c0a37deb3c9ca0be" style="margin-top:-50px" alt=""></div>
 <div class="ph sp">
 <div class="grab"></div>
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Notes</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
@@ -438,7 +440,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:600px" data-today><img src="/_blob/68c8c43fc7c43feae6359554b92e1797" style="margin-top:-50px" alt="Today: Session info with the name cut to one line and the Agent and Board settings in white cards"></div>
+<div class="cap" style="height:600px" data-today role="img" aria-label="Today: Session info with the name cut to one line and the Agent and Board settings in white cards"><img src="/_blob/68c8c43fc7c43feae6359554b92e1797" style="margin-top:-50px" alt=""></div>
 <div class="ph sp">
 <div class="grab"></div>
 <div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Session info</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>

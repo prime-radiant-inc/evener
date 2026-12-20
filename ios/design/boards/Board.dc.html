@@ -35,8 +35,9 @@ body{margin:0}
 .lb,.pr{display:flex;gap:24px;align-items:flex-start}
 .lb .m{width:402px}
 .sc>.ul{max-width:828px}
-.cap{width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
-.cap img{display:block;width:402px;height:874px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
 .none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
 .tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
 .tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
@@ -109,6 +110,7 @@ body{margin:0}
 .amb{color:var(--amberink)}
 .hl{background:var(--sel);border-radius:4px;padding:1px 0}
 .hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
 .card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
 .st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
 .st .m{margin-left:auto;font-weight:400}
@@ -272,7 +274,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/975f98f03967eca63bc6aea04063efa4" alt="Today: the Board with three sessions that need you, each a card"></div>
+<div class="cap" data-today role="img" aria-label="Today: the Board with three sessions that need you, each a card"><img src="/_blob/975f98f03967eca63bc6aea04063efa4" alt=""></div>
 <div class="ph sp">
 <i class="fold" aria-hidden="true"></i>
 <div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
@@ -306,7 +308,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/e0518ea6205653e2b07eeb57cd9e2de2" alt="Today: a busy Board where the fifth card is cut off by the bottom of the screen"></div>
+<div class="cap" data-today role="img" aria-label="Today: a busy Board where the fifth card is cut off by the bottom of the screen"><img src="/_blob/e0518ea6205653e2b07eeb57cd9e2de2" alt=""></div>
 <div class="ph sp">
 <i class="fold" aria-hidden="true"></i>
 <div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
@@ -343,7 +345,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/c060afe564440aa19fb4f03b053fc33e" alt="Today: Recent rows, a blue Archived sessions link with a leading chevron, and project rows with leading chevrons"></div>
+<div class="cap" data-today role="img" aria-label="Today: Recent rows, a blue Archived sessions link with a leading chevron, and project rows with leading chevrons"><img src="/_blob/c060afe564440aa19fb4f03b053fc33e" alt=""></div>
 <div class="ph sp">
 <h2 class="sh" style="padding-top:12px">Recent</h2>
 <div class="lr"><span class="un"></span><p class="l1"><span class="ti hv">Fix dead-letter replays that drop signatures</span><span class="m">52m</span></p><p class="l2 c2">Committed as 4e1b7c2 on fix/replay-signatures. The budget change for replays is still open.</p><p class="l3">harbor</p></div>
@@ -370,7 +372,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/d11a66ed84fc35f30b211e1ad753426e" alt="Today: the notification offer sits inside the Needs you section, above the cards"></div>
+<div class="cap" data-today role="img" aria-label="Today: the notification offer sits inside the Needs you section, above the cards"><img src="/_blob/d11a66ed84fc35f30b211e1ad753426e" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
 <h2 class="mh dn">Demo</h2>
@@ -401,7 +403,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:360px" data-today><img src="/_blob/39492e62487a8e363fb06ef13d361a88" alt="Today: an empty Board with a serif heading, serif prose and a New session button"></div>
+<div class="cap" style="height:360px" data-today role="img" aria-label="Today: an empty Board with a serif heading, serif prose and a New session button"><img src="/_blob/39492e62487a8e363fb06ef13d361a88" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
 <h2 class="mh dn">Demo</h2>
@@ -418,7 +420,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" style="height:440px" data-today><img src="/_blob/ba93f8d5e86c54e8334dc9a8f2d292d4" alt="Today: Nothing is running, with one project listed below"></div>
+<div class="cap" style="height:440px" data-today role="img" aria-label="Today: Nothing is running, with one project listed below"><img src="/_blob/ba93f8d5e86c54e8334dc9a8f2d292d4" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
 <h2 class="mh dn">Demo</h2>
@@ -440,7 +442,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/b8f215a1ba06e4717e6f7e5607acf460" alt="Today: Board search with a nested subagent result under its dimmed parent"></div>
+<div class="cap" data-today role="img" aria-label="Today: Board search with a nested subagent result under its dimmed parent"><img src="/_blob/b8f215a1ba06e4717e6f7e5607acf460" alt=""></div>
 <div class="ph sp" style="min-height:560px;display:flex;flex-direction:column">
 <div class="kv" style="margin-top:14px"><span style="color:var(--ink)">Include subagents</span><span class="tog" role="img" aria-label="On"></span></div>
 <h2 class="sh" style="padding-top:10px">Sessions <span class="m">2</span></h2>
@@ -458,7 +460,7 @@ body{margin:0}
 <p class="h">Archive</p>
 <div class="lb"><p class="m">Today, captured 2026-12-17</p><p class="m">Proposed</p></div>
 <div class="pr">
-<div class="cap" style="height:520px"><img src="/_blob/b31bb915e709187b25581148c775fdf9" style="margin-top:-354px" alt="Today: a Recent row swiped to show the Archive action"></div>
+<div class="cap" style="height:520px" role="img" aria-label="Today: a Recent row swiped to show the Archive action"><img src="/_blob/b31bb915e709187b25581148c775fdf9" style="margin-top:-354px" alt=""></div>
 <div class="none"><b style="color:var(--ink)">Stays as it is.</b> Swipe to archive, the row's menu, the Archived view of Projects and the archive confirmation are system controls and keep their look. Only the "Archived sessions" row changes, as drawn under Recent and Projects.</div>
 </div>
 </section>

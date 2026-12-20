@@ -35,8 +35,9 @@ body{margin:0}
 .lb,.pr{display:flex;gap:24px;align-items:flex-start}
 .lb .m{width:402px}
 .sc>.ul{max-width:828px}
-.cap{width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
-.cap img{display:block;width:402px;height:874px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
 .none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
 .tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
 .tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
@@ -109,6 +110,7 @@ body{margin:0}
 .amb{color:var(--amberink)}
 .hl{background:var(--sel);border-radius:4px;padding:1px 0}
 .hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
 .card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
 .st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
 .st .m{margin-left:auto;font-weight:400}
@@ -265,7 +267,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/eb71b43bfdd2f9c9c003af74e3adef02" alt="Today at the largest text size: the jump menu wraps and the first card's title runs past the bottom of the screen"></div>
+<div class="cap" data-today role="img" aria-label="Today at the largest text size: the jump menu wraps and the first card's title runs past the bottom of the screen"><img src="/_blob/eb71b43bfdd2f9c9c003af74e3adef02" alt=""></div>
 <div class="ph sp ax">
 <div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
 <h2 class="mh dn">Demo</h2>
@@ -310,7 +312,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/a784e3b9f2512660548c3ff3f0cd2f5b" alt="Today at the largest text size: the notification offer beside its bell icon"></div>
+<div class="cap" data-today role="img" aria-label="Today at the largest text size: the notification offer beside its bell icon"><img src="/_blob/a784e3b9f2512660548c3ff3f0cd2f5b" alt=""></div>
 <div class="ph sp ax">
 <div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
 <h2 class="mh dn">Demo</h2>
@@ -332,7 +334,7 @@ body{margin:0}
 <p class="m">Proposed</p>
 </div>
 <div class="pr">
-<div class="cap" data-today><img src="/_blob/ec0d597142994d76e19201aa730ad87c" alt="Today at the largest text size: the empty Board with its button near the bottom of the screen"></div>
+<div class="cap" data-today role="img" aria-label="Today at the largest text size: the empty Board with its button near the bottom of the screen"><img src="/_blob/ec0d597142994d76e19201aa730ad87c" alt=""></div>
 <div class="ph sp ax">
 <div class="tb"><button class="gb" aria-label="Settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg></button><span class="gap"></span><button class="gb" aria-label="Search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button><button class="gb new" aria-label="New session"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M17.5 3.5l3 3L12 15l-3.5 .5 .5-3.5z"/></svg></button></div>
 <h2 class="mh dn">Demo</h2>

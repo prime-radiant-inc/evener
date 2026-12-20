@@ -1,4 +1,4 @@
-<!-- title: Conversation frame | width: 1800 | height: 3370 | dark: yes | dark-title: Conversation frame, dark | dark-width: 1800 | dark-height: 1490 -->
+<!-- title: Conversation frame | width: 1800 | height: 3425 | dark: yes | dark-title: Conversation frame, dark | dark-width: 1800 | dark-height: 1490 -->
 <div class="sheet L" style="width: {W}px; height: {H}px">
 <h1 class="T" data-light-only>Conversation frame</h1>
 <h1 class="T" data-dark-only>Conversation frame, dark</h1>
@@ -11,7 +11,8 @@
 <li><b>The heading sits in the system's top bar</b>, so text fades under it. Why: today a line of prose is cut in half at the heading's lower edge.</li>
 <li><b>Jump to latest sits centred above the composer.</b> Why: at the trailing edge it stacks on the Needs you button and covers the ends of rows, where chevrons and ages are. Decided; see the right.</li>
 <li><b>While Find is open the heading folds to the inline title.</b> Why: with the keyboard up the transcript has about 285 pt today; this gives it about 75 more.</li>
-<li><b>Find's marks come from the tokens.</b> Every match sits on the selection ground, the current match on the accent fill, and its block on wash. Why: today's block ground is the link colour at 20 percent, a colour outside the set, and Board search now uses the same marks.</li>
+<li><b>The current match gets its own colour.</b> Every match sits on the selection ground and the current match's block on wash, as today; the current match moves to the accent fill. Inside a sent message the marks stay reversed, as today (board 15). Why: today the current match looks like every other match, and only its block tells it apart.</li>
+<li><b>Find's list of results uses the same marks.</b> Why: today it sets the matched words in bold on the link colour at 20 percent, a colour outside the set. Board search now uses the same marks too.</li>
 <li><b>The liveness capsule's chevron is the mark chevron</b> of board 2. Why: one chevron, one size.</li>
 </ul>
 </div>
@@ -54,7 +55,7 @@
 <p class="h">At the live end</p>
 @@lb@@
 <div class="pr">
-<div class="cap" data-today><img src="@@u-f02@@" alt="Today: a long conversation at its end, with a line of prose cut off under the heading"></div>
+<div class="cap" data-today role="img" aria-label="Today: a long conversation at its end, with a line of prose cut off under the heading"><img src="@@u-f02@@" alt=""></div>
 <div class="ph sp">
 @@tb-conv@@
 <h2 class="ct">Fix dead-letter replays that drop signatures</h2>
@@ -106,7 +107,7 @@
 <p class="h">The liveness line</p>
 @@lb@@
 <div class="pr">
-<div class="cap" style="height:300px" data-today><img src="@@u-f01@@" alt="Today: the heading with the liveness capsule reading 1 agent running"></div>
+<div class="cap" style="height:300px" data-today role="img" aria-label="Today: the heading with the liveness capsule reading 1 agent running"><img src="@@u-f01@@" alt=""></div>
 <div class="ph sp">
 @@tb-conv@@
 <h2 class="ct">Add a retry budget to the webhook dispatcher</h2>
@@ -157,7 +158,7 @@
 <p class="h">Find</p>
 @@lb@@
 <div class="pr">
-<div class="cap" data-today><img src="@@u-f03@@" alt="Today: Find open with the keyboard up, the full heading above the Find bar"></div>
+<div class="cap" data-today role="img" aria-label="Today: Find open with the keyboard up, the full heading above the Find bar"><img src="@@u-f03@@" alt=""></div>
 <div class="ph sp">
 <div class="tb"><button class="gb" aria-label="Back">@@ic-back@@</button><p class="tt" style="text-align:left;padding-left:4px">Fix dead-letter replays that drop signatures</p></div>
 <div class="row" style="gap:8px;padding-bottom:10px"><div class="cmp gap" style="padding-right:12px">@@ic-search@@<span style="color:var(--ink)">budget</span><span class="gap"></span><span class="m" style="color:var(--link)">16 of 16</span>@@ic-list@@</div><div class="gp"><button aria-label="Previous match" style="color:var(--ink)">@@ic-cup@@</button><button aria-label="Next match" style="color:var(--ink)">@@ic-cdown@@</button></div><button class="gb" aria-label="Close Find">@@ic-close@@</button></div>
@@ -173,6 +174,7 @@
 <ul class="ul lo">
 <li>The two-line heading folds to the inline title while Find is open. The Find bar keeps every part it has today.</li>
 <li>Other matches sit on the selection ground. The current match is on the accent fill, inside a block on wash.</li>
+<li>A match inside a sent message is reversed, as today: on <code>onFill</code> in <code>accentFill</code> ink, the same in light and dark (board 15).</li>
 </ul>
 </section>
 </div>

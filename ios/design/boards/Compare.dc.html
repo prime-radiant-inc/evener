@@ -17,8 +17,9 @@ body{margin:0}
 .w{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}.w b{color:var(--ink);font-weight:600}
 .pr{display:grid;grid-template-columns:402px 402px;gap:8px 16px;align-items:start}
 .pr>.h,.pr>.w{grid-column:1 / -1}
-.cap{width:402px;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px var(--hair);background:var(--paper)}
-.cap img{width:402px;height:874px;display:block}
+.cap{position:relative;width:402px;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px var(--hair);background:var(--paper)}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2)}
+.cap img{position:relative;width:402px;height:874px;display:block}
 .ph{width:402px;background:var(--paper);color:var(--ink);padding:0 16px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif}
 .sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
 .p{font:17px/25.5px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0;color:var(--ink)}
@@ -62,7 +63,7 @@ body{margin:0}
 <div class="pr">
 <p class="h">1. A run of work, folded</p>
 <p class="m">Today</p><p class="m">Proposed</p>
-<div class="cap" style="height: 462px"><img src="/_blob/9b4c8a78676e0a9c1c1b599d12ee227e" alt="Current build: folded steps, a failed step with a second red line, hook notices and a thought, at three different left edges" style="margin-top: -264px"></div>
+<div class="cap" style="height: 462px" role="img" aria-label="Current build: folded steps, a failed step with a second red line, hook notices and a thought, at three different left edges"><img src="/_blob/9b4c8a78676e0a9c1c1b599d12ee227e" alt="" style="margin-top: -264px"></div>
 <div class="ph sp">
 <div class="r o"><span class="dia" role="img" aria-label="Failed"></span><span class="t">5 actions</span><span class="k red">· 2 failed</span></div>
 <div class="g">
@@ -88,7 +89,7 @@ body{margin:0}
 <div class="pr">
 <p class="h">2. Job and agent rows</p>
 <p class="m">Today</p><p class="m">Proposed</p>
-<div class="cap" style="height: 489px"><img src="/_blob/6d473276316109b08a542fe589687dfb" alt="Current build: agent reported, job finished, job failed and agent finished rows, where a status mark pushes its row's words to the right" style="margin-top: -125px"></div>
+<div class="cap" style="height: 489px" role="img" aria-label="Current build: agent reported, job finished, job failed and agent finished rows, where a status mark pushes its row's words to the right"><img src="/_blob/6d473276316109b08a542fe589687dfb" alt="" style="margin-top: -125px"></div>
 <div class="ph sp">
 <div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for budget checks in replays</span></div>
 <div class="r l"><span class="k">Agent reported</span><span class="t n">replay-budget-audit</span></div>
@@ -108,7 +109,7 @@ body{margin:0}
 <div class="pr">
 <p class="h">3. A step, opened</p>
 <p class="m">Today</p><p class="m">Proposed</p>
-<div class="cap" style="height: 423px"><img src="/_blob/0487b2370b00900e4a8c2d8ceaab082f" alt="Current build: an opened edit step, with the call's line, a magnifier button and seven wrapped diff lines" style="margin-top: -107px"></div>
+<div class="cap" style="height: 423px" role="img" aria-label="Current build: an opened edit step, with the call's line, a magnifier button and seven wrapped diff lines"><img src="/_blob/0487b2370b00900e4a8c2d8ceaab082f" alt="" style="margin-top: -107px"></div>
 <div class="ph sp">
 <div class="g">
 <div class="r o"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Sign replays with a fresh timestamp</span></div>
@@ -131,7 +132,7 @@ body{margin:0}
 <div class="pr">
 <p class="h">4. A failed step, opened</p>
 <p class="m">Today</p><p class="m">Proposed</p>
-<div class="cap" style="height: 322px"><img src="/_blob/8e1e80f0839eb9465d31912b0819d601" alt="Current build: a failed step with a red Failed line under it, opened to its arguments and its error set as serif prose" style="margin-top: -348px"></div>
+<div class="cap" style="height: 322px" role="img" aria-label="Current build: a failed step with a red Failed line under it, opened to its arguments and its error set as serif prose"><img src="/_blob/8e1e80f0839eb9465d31912b0819d601" alt="" style="margin-top: -348px"></div>
 <div class="ph sp">
 <div class="g">
 <div class="r o"><span class="dia" role="img" aria-label="Failed"></span><span class="t i">Save what I learned</span><span class="k red">· failed</span></div>
@@ -152,7 +153,7 @@ body{margin:0}
 <div class="pr">
 <p class="h">5. A thought, opened, and a stretch of work</p>
 <p class="m">Today</p><p class="m">Proposed</p>
-<div class="cap" style="height: 293px"><img src="/_blob/b60b758f7437a0ac2e59950fbbaae686" alt="Current build: an opened thought, a reply, then a count line with two steps indented under it" style="margin-top: -355px"></div>
+<div class="cap" style="height: 293px" role="img" aria-label="Current build: an opened thought, a reply, then a count line with two steps indented under it"><img src="/_blob/b60b758f7437a0ac2e59950fbbaae686" alt="" style="margin-top: -355px"></div>
 <div class="ph sp">
 <div class="r o"><span class="t">Thought</span><span class="k">· ~20 tokens</span></div>
 <p class="a x">Replays probably rebuild the request without going through the signer.</p>
@@ -169,7 +170,7 @@ body{margin:0}
 <div class="pr">
 <p class="h">6. Starting an agent</p>
 <p class="m">Today</p><p class="m">Proposed</p>
-<div class="cap" style="height: 184px"><img src="/_blob/9e67d86fdf6494a6efb1c4129df7bd68" alt="Current build: a delegate step opened to a block that holds Started a delegate, a magnifier button and a link row to the agent" style="margin-top: -469px"></div>
+<div class="cap" style="height: 184px" role="img" aria-label="Current build: a delegate step opened to a block that holds Started a delegate, a magnifier button and a link row to the agent"><img src="/_blob/9e67d86fdf6494a6efb1c4129df7bd68" alt="" style="margin-top: -469px"></div>
 <div class="ph sp">
 <div class="r l"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 4.5c.6 2.6 1.4 3.4 4 4-2.6.6-3.4 1.4-4 4-.6-2.6-1.4-3.4-4-4 2.6-.6 3.4-1.4 4-4z"></path><path d="M12 2c.3 1.3.7 1.7 2 2-1.3.3-1.7.7-2 2-.3-1.3-.7-1.7-2-2 1.3-.3 1.7-.7 2-2z"></path></svg><span class="k">Started agent</span><span class="t n">replay-budget-audit</span></div>
 <div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for budget checks in replays</span></div>
@@ -180,7 +181,7 @@ body{margin:0}
 <div class="pr">
 <p class="h">7. A failed turn you can retry</p>
 <p class="m">Today</p><p class="m">Proposed</p>
-<div class="cap" style="height: 167px"><img src="/_blob/a5dc83c9bee89d947301993c0d70aac9" alt="Current build: a failed turn under a hairline, with a red title, the reason and a Retry button" style="margin-top: -419px"></div>
+<div class="cap" style="height: 167px" role="img" aria-label="Current build: a failed turn under a hairline, with a red title, the reason and a Retry button"><img src="/_blob/a5dc83c9bee89d947301993c0d70aac9" alt="" style="margin-top: -419px"></div>
 <div class="ph sp" style="padding-top: 12px; padding-bottom: 12px"><div class="card">
 <p class="st red"><span class="dia" role="img" aria-label="Failed"></span>Failed</p>
 <p class="rt">The model provider is overloaded</p>
