@@ -314,6 +314,48 @@ func TestServeACPMCPHistoryOnlyResumeServesHumanVerbs(t *testing.T) {
 	}
 }
 
+// TestServeACPMCPHistoryOnlyResumeServesHumanVerbsForPi pins that a Pi root
+// which opted in keeps its saved-state human verbs when resume cannot restore
+// the harness, using the same persisted opt-in rule as any other profile.
+func TestServeACPMCPHistoryOnlyResumeServesHumanVerbsForPi(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.installManagedPi("acp-wire-resumable-peer")
+	f.writeHarnesses("[mcp.pi]\ntools = true\n")
+	client, entry, closeOwner := f.boot("--acp-harness", "pi")
+	f.completeTurn(client, entry, "pi-resume-seed")
+	testwait.Until(t, "the worker's post-turn session meta settle", func() bool {
+		meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+		return err == nil && meta.TurnCount >= 1
+	})
+	closeOwner()
+	// Replace the resumable adapter with one that refuses session/resume, so
+	// the resumed Pi root serves saved state without a harness session.
+	f.installManagedPi("acp-wire-peer")
+	resumedClient, resumed, closeResumed := f.boot("--resume", entry.SessionID)
+	defer closeResumed()
+
+	const note = "edited from the history-only pi worker"
+	response, err := resumedClient.NotesHumanSet(t.Context(), appwire.NotesHumanSetParams{
+		Ref:                resumed.WorkspaceRef,
+		ExpectedInstanceID: resumed.SessionID,
+		ClientMutationID:   "mcp-history-only-pi-notes",
+		Note:               note,
+	})
+	if err != nil {
+		t.Fatalf("notes/human/set on a history-only resumed pi root: %v", err)
+	}
+	if response.Note != note {
+		t.Fatalf("notes/human/set answered note %q, want the submitted %q", response.Note, note)
+	}
+	canonical, present, err := agent.ReadCanonicalHumanNote(f.state, entry.SessionID)
+	if err != nil {
+		t.Fatalf("read canonical human note: %v", err)
+	}
+	if !present || canonical != note {
+		t.Fatalf("saved canonical human note = %q (present=%t), want the submitted note persisted", canonical, present)
+	}
+}
+
 // TestServeACPMCPResumeSurfaceUpdatesReachSubscriber pins that the notes and
 // URL mutations which land through an opted-in ACP root's surface are published
 // to subscribed clients. Both writer paths are covered: the helper's

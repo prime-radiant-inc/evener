@@ -610,7 +610,7 @@ func TestServeACPMCPDescriptorEnvPinsNamedPair(t *testing.T) {
 }
 
 // TestServeACPMCPSettingsManagedOptInKeepsGate is a VERIFICATION test, expected
-// to pass on the current code: a Settings-managed non-pi harness opted in
+// to pass on the current code: a Settings-managed harness opted in
 // through the [mcp.<id>] overlay emits the evener descriptor while its private
 // executable and managed-install launch gate stay exactly as the no-overlay
 // baseline.

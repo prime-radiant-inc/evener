@@ -321,7 +321,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherSession, req.WorkingDir, err, false)
 			return rendezvous.Entry{}, acplaunch.WithDiagnostic(err, d, ok)
 		}
-		children, err := h.acpChildProfiles(profile, profile.MCPChildren())
+		children, err := h.acpChildProfiles(profile.MCPChildren())
 		if err != nil {
 			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherSession, req.WorkingDir, err, false)
 			return rendezvous.Entry{}, acplaunch.WithDiagnostic(err, d, ok)
@@ -410,9 +410,9 @@ func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, children []
 
 // acpChildProfiles resolves the parent profile's allowlisted child harnesses.
 // An uninstalled or launch-blocked child contributes nothing and never fails
-// the parent's launch. Pi suppresses parent child binding on this pin.
-func (h *HubSpawner) acpChildProfiles(parent acpprofile.Profile, allowlist []string) ([]acpprofile.Profile, error) {
-	if parent.ID == "pi" || len(allowlist) == 0 {
+// the parent's launch.
+func (h *HubSpawner) acpChildProfiles(allowlist []string) ([]acpprofile.Profile, error) {
+	if len(allowlist) == 0 {
 		return nil, nil
 	}
 	out := make([]acpprofile.Profile, 0, len(allowlist))
@@ -435,9 +435,6 @@ func (h *HubSpawner) acpChildProfiles(parent acpprofile.Profile, allowlist []str
 // enabled children rather than failing the resume of an already-started ACP
 // session.
 func (h *HubSpawner) acpResumeChildren(profile acpprofile.Profile, req hubcore.ResumeRequest) ([]acpprofile.Profile, error) {
-	if profile.ID == "pi" {
-		return nil, nil
-	}
 	var enabled []string
 	if req.StateDir != "" && req.SessionID != "" {
 		if meta, err := schema.LoadSessionMeta(req.StateDir, req.SessionID); err == nil {
@@ -451,7 +448,7 @@ func (h *HubSpawner) acpResumeChildren(profile acpprofile.Profile, req hubcore.R
 			ids = append(ids, id)
 		}
 	}
-	return h.acpChildProfiles(profile, ids)
+	return h.acpChildProfiles(ids)
 }
 
 func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
