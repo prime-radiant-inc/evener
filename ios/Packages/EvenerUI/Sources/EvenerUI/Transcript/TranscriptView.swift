@@ -364,12 +364,12 @@ private struct TranscriptPage: View {
     /// The list, with everything that follows where the person is in it.
     private var scrollFollowed: some View {
         list
-            .onScrollGeometryChange(for: EndWatch.self, of: EndWatch.init) { old, new in
+            .onScrollGeometryChange(for: TranscriptEndWatch.self, of: TranscriptEndWatch.init) { old, new in
                 readingWindow.top = new.readableTop
                 // Reveal the title when the reader reaches either end, including
                 // by coasting. A programmatic jump such as Find leaves it alone.
                 if !headingMoving, phase == .interacting || phase == .decelerating {
-                    if new.atEnd || new.readableTop <= 0.5 {
+                    if new.reachedEnd(from: old) || new.readableTop <= 0.5 {
                         setHeadingHidden(false)
                     } else if phase == .decelerating, old.atEnd,
                               old.viewportHeight == new.viewportHeight,
@@ -400,7 +400,11 @@ private struct TranscriptPage: View {
                     }
                     return
                 }
-                if new.atEnd {
+                // A reader away from the end follows again only when their
+                // own scroll takes them there. Room given back to the list,
+                // or rows that shrink below them, can show them the end
+                // without that, and their place stays theirs.
+                if new.atEnd, presentation.isFollowing || new.reachedEnd(from: old) {
                     presentation.reachedEnd()
                 } else if !presentation.isFollowing {
                     return
@@ -552,36 +556,6 @@ private struct TranscriptPage: View {
         }
     }
 
-    /// Where the person stands to the live end.
-    private struct EndWatch: Equatable {
-        let viewportHeight: CGFloat
-        /// The last of the content is in sight above the dock at the
-        /// bottom, or all but a line of it.
-        var atEnd: Bool
-        /// Where in the content the readable part of the screen begins,
-        /// under the bars at the top.
-        var readableTop: CGFloat
-        var contentHeight: CGFloat
-
-        init(_ geometry: ScrollGeometry) {
-            // The visible rect runs under the bars once the scroll view
-            // extends beneath them; their heights are its content insets.
-            viewportHeight = max(0, geometry.visibleRect.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
-            let readableBottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
-            atEnd = geometry.contentSize.height - readableBottom < 24
-            readableTop = geometry.visibleRect.minY + geometry.contentInsets.top
-            contentHeight = geometry.contentSize.height
-        }
-
-        /// The view moved back up content that kept its height: a finger
-        /// did that, even when the scroll phase has not said so yet. Rows
-        /// measured above the screen move the offset too, but they change
-        /// the content's height with it, and a bar that comes or grows
-        /// moves the offset but not what is readable.
-        func scrolledBack(from old: EndWatch) -> Bool {
-            readableTop < old.readableTop - 0.5 && contentHeight == old.contentHeight
-        }
-    }
 
     /// Finger velocity still gives the reading direction while a title animation
     /// or an older page arriving above the reader moves the content underneath.
@@ -683,6 +657,16 @@ private struct TranscriptPage: View {
         guard !presentation.isSeekingBoardHit, !presentation.showingLocatedHistory,
               let model = scope.thread.model, model.olderFrontier != .none else { return }
         scope.thread.olderPages.request(Self.reader)
+    }
+}
+
+private extension TranscriptEndWatch {
+    init(_ geometry: ScrollGeometry) {
+        // The visible rect runs under the bars once the scroll view
+        // extends beneath them; their heights are its content insets.
+        self.init(readableTop: geometry.visibleRect.minY + geometry.contentInsets.top,
+                  readableBottom: geometry.visibleRect.maxY - geometry.contentInsets.bottom,
+                  contentHeight: geometry.contentSize.height)
     }
 }
 
