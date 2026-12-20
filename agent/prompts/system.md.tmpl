@@ -42,7 +42,7 @@ Build:
 </launch-context>
 {{ end }}
 {{ if .ResultToolName -}}
-- Once every stated requirement is verified, stop and deliver your answer via `{{ .ResultToolName }}`{{ if .HasTool .ResultToolName }} (`next="send_and_continue"` for mid-work updates){{ end }}{{ if and .BaseInstructionsOverride (not .TurnEndsProcess) }}, and yield quietly via `{{ .ResultToolName }}` (`next="log_quietly_and_end_turn"`) while waiting on background work{{ end }}.
+- Once every stated requirement is verified, stop and deliver your answer via `{{ .ResultToolName }}`{{ if .HasTool .ResultToolName }} (`next="send_and_continue"` for mid-work updates){{ end }}{{ if and .BaseInstructionsOverride .QuietYieldAllowed }}, and yield quietly via `{{ .ResultToolName }}` (`next="log_quietly_and_end_turn"`) while waiting on background work{{ end }}.
 {{- end }}
 {{- if not .BaseInstructionsOverride }}
 {{- if .HasTool "shell" }}

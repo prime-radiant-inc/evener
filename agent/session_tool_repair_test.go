@@ -105,6 +105,7 @@ func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
 		{"nested source retry", `{"operation":"create","hub":{"scope":"top_level","source":"roster"}}`},
 		{"any hub selector", `{"operation":"create","hub":{"ref":"local:worker"}}`},
 		{"null hub selector", `{"operation":"create","source":"self","events":["communicate"],"hub":null}`},
+		{"valid source trigger plus hub", `{"operation":"create","source":"self","events":["communicate"],"hub":{"scope":"top_level"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := llm.ToolCallData{ID: "roster-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args)}
@@ -124,40 +125,6 @@ func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("valid source trigger plus hub still rejects", func(t *testing.T) {
-		const validArgs = `{"operation":"create","source":"self","events":["communicate"]}`
-		control := newTestSession(t)
-		controlRes := control.reg.ExecuteCall(context.Background(), control.env, llm.ToolCallData{
-			ID: "valid-source-trigger", Name: "job_watch", Arguments: json.RawMessage(validArgs),
-		})
-		if controlRes.IsError {
-			t.Fatalf("valid source trigger baseline rejected: %+v", controlRes)
-		}
-		if got := control.jobManager.watchCount(); got != 1 {
-			t.Fatalf("valid source trigger baseline installed %d watch(es), want 1", got)
-		}
-
-		mixed := llm.ToolCallData{
-			ID:        "mixed-hub-watch",
-			Name:      "job_watch",
-			Arguments: json.RawMessage(`{"operation":"create","source":"self","events":["communicate"],"hub":{"scope":"top_level"}}`),
-		}
-		prepared := prepareToolCall(mixed, registered, []string{"job_watch"}, "job_watch", "communicate", "")
-		if prepared.PrevalErr == "" {
-			t.Fatal("mixed source trigger plus hub was accepted")
-		}
-		if len(prepared.Changes) != 0 {
-			t.Fatalf("mixed source trigger plus hub ran argument repair: %+v", prepared.Changes)
-		}
-		res := ordinary.execTool(context.Background(), mixed, "")
-		if !res.IsError || !res.PrevalOnly {
-			t.Fatalf("mixed source trigger plus hub = %+v, want pre-dispatch error", res)
-		}
-		if got := ordinary.jobManager.watchCount(); got != 0 {
-			t.Fatalf("mixed source trigger plus hub installed %d watch(es), want 0", got)
-		}
-	})
 
 	missing := ordinary.reg.ExecuteCall(context.Background(), ordinary.env, llm.ToolCallData{
 		ID: "missing-source", Name: "job_watch", Arguments: json.RawMessage(`{"operation":"create"}`),

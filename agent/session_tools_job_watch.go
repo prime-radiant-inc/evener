@@ -32,20 +32,31 @@ func managerWatchDefinition(def llm.ToolDefinition) llm.ToolDefinition {
 	return def
 }
 
+var errHubWatchUnavailable = errors.New("invalid_request: a hub watch needs a Manager with hub-enabled job_watch; `hub` is unavailable here. " +
+	`Hand roster monitoring to a Manager, or omit hub and watch an observable source (for one running shell job: job_watch(operation="create", source="<job_id>", progress_interval_ms=120000))`)
+
 // rejectHubWatchArgs refuses Manager-only hub selectors before schema repair can
 // drop them and leave an ordinary session with a terse missing-source error.
 func rejectHubWatchArgs(args map[string]any) error {
 	if _, ok := args["hub"]; !ok {
 		return nil
 	}
-	return errors.New("invalid_request: a hub watch needs a Manager with hub-enabled job_watch; `hub` is unavailable here. " +
-		`Hand roster monitoring to a Manager, or omit hub and watch an observable source (for one running shell job: job_watch(operation="create", source="<job_id>", progress_interval_ms=120000))`)
+	return errHubWatchUnavailable
+}
+
+// managerHubWatchPrevalidator lets Manager hub calls reach the hub runtime
+// while preserving any other inherited prevalidation.
+func managerHubWatchPrevalidator(previous func(map[string]any) error) func(map[string]any) error {
+	return func(args map[string]any) error {
+		err := previous(args)
+		if _, ok := args["hub"]; ok && errors.Is(err, errHubWatchUnavailable) {
+			return nil
+		}
+		return err
+	}
 }
 
 func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
-	if _, ok := args["hub"]; ok {
-		return s.configureHubWatchRuntime(ctx, args)
-	}
 	jm, err := sessionJobManager(s)
 	if err != nil {
 		return "", err

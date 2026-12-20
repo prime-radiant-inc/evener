@@ -186,14 +186,7 @@ func TestWatchPromptCapabilitiesBySession(t *testing.T) {
 			cfg.AgentsDocPath = filepath.Join(t.TempDir(), "no-personal-AGENTS.md")
 			cfg.testOnly = testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}
 			s := newSession(t, withConfig(cfg))
-			data, _ := s.buildPromptData(s.env)
-			checkPromptInput(t, "TurnEndsProcess", data.TurnEndsProcess, tc.turnEnds)
-			checkPromptInput(t, "ManagerEnabled", data.ManagerEnabled, tc.manager)
-			checkPromptInput(t, "HasTool job_watch", data.HasTool("job_watch"), true)
-			prompt, warning, _ := s.renderSystemPrompt(s.env)
-			if warning != "" {
-				t.Fatalf("renderSystemPrompt: %s", warning)
-			}
+			prompt := renderPromptChecked(t, s)
 			if got := strings.Contains(prompt, "\n## Manager mode\n"); got != tc.manager {
 				t.Errorf("Manager section present = %v, want %v", got, tc.manager)
 			}

@@ -626,7 +626,7 @@ func DefJobStatus() llm.ToolDefinition {
 // It is the one wording shared by the job tool descriptions and the refusals of
 // wait-shaped calls.
 func EndTurnToWait(resultTool string) string {
-	return "While idle on background work that can wake this session (one-shot runs require an armed `job_watch`), yield with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"` + brief wait note; `next=\"send_and_continue\"` to update first) or `job_watch(output_match)`; otherwise finish and report with `" + resultTool + "`."
+	return "While idle on background work, yield with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"` + brief wait note; `next=\"send_and_continue\"` to update first) or `job_watch(output_match)` when this session can be woken; otherwise finish and report with `" + resultTool + "`."
 }
 
 // DefJobStatusNamed is DefJobStatus for a session whose result tool is named
@@ -817,7 +817,7 @@ const (
 func communicateDescription(audience, finalUse string) string {
 	return "Message " + audience +
 		". Default next=\"send_and_end_turn\" ENDS YOUR TURN IMMEDIATELY (use only " + finalUse +
-		"); use next=\"send_and_continue\" for mid-work updates, or next=\"log_quietly_and_end_turn\" (wait note only) when waiting on background work that can wake this session (one-shot runs require an armed `job_watch`; otherwise finish and report with next=\"send_and_end_turn\"). " +
+		"); use next=\"send_and_continue\" for mid-work updates, or next=\"log_quietly_and_end_turn\" (wait note only) when background work can wake this session; otherwise finish and report with next=\"send_and_end_turn\". " +
 		"Include `output` only on `send_and_end_turn` (required when a result schema is bound; omit on updates and quiet yields)."
 }
 

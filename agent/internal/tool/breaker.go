@@ -385,7 +385,7 @@ func repetitionNudgeText(count int, resultToolName string) string {
 	if strings.TrimSpace(resultToolName) == "" {
 		resultToolName = DefaultResultToolName
 	}
-	return fmt.Sprintf(repetitionNudgePrefix+"%d times in a row. Repeating it will not change the answer — use the result you already have, or change your approach. If you are repeating it to wait for something that can wake this session (one-shot runs need an armed job_watch; otherwise report), end your turn with %s (next=\"log_quietly_and_end_turn\" and a brief wait note) or set job_watch with output_match for a condition.", count, resultToolName)
+	return fmt.Sprintf(repetitionNudgePrefix+"%d times in a row. Repeating it will not change the answer — use the result you already have, or change your approach. If you are repeating it to wait for something, end your turn with %s (next=\"log_quietly_and_end_turn\" and a brief wait note) when this session can be woken; otherwise report with %s. To wake on a condition, set job_watch with output_match.", count, resultToolName, resultToolName)
 }
 
 // IsBreakerNudge reports whether text is the breaker's intervention text —
