@@ -447,7 +447,7 @@ struct EvidenceSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s) {
             title
                 .textStyle(.groupLabel)
                 .foregroundStyle(Theme.inkSecondary)
