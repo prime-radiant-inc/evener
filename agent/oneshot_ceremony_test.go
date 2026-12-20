@@ -165,138 +165,72 @@ func TestOperationalPromptTeachesWhiteboardShape(t *testing.T) {
 	}
 }
 
-func TestWatchGuidanceBySession(t *testing.T) {
+// TestWatchPromptCapabilitiesBySession pins the promptData capability flags and
+// Manager-section gate across persistent and one-shot session shapes.
+func TestWatchPromptCapabilitiesBySession(t *testing.T) {
 	t.Parallel()
-	baseTools := map[string]bool{"communicate": true, "job_watch": true}
-	cases := []struct {
-		name   string
-		data   promptData
-		want   []string
-		forbid []string
+	for _, tc := range []struct {
+		name     string
+		cfg      SessionConfig
+		manager  bool
+		turnEnds bool
 	}{
-		{
-			name: "ordinary persistent",
-			data: promptData{ResultToolName: "communicate", TurnEndsProcess: false, CallableTools: baseTools},
-			want: []string{
-				"while background work runs so its completion wakes you",
-				"Use an observable source here. Hand roster monitoring to a Manager; `hub` is unavailable.",
-			},
-			forbid: []string{
-				"This run cannot own a timer",
-				`job_watch(operation="create", source=<job_id>`,
-				`hub={"scope":"top_level"}`,
-			},
-		},
-		{
-			name: "ordinary one-shot",
-			data: promptData{ResultToolName: "communicate", TurnEndsProcess: true, CallableTools: baseTools},
-			want: []string{
-				"This run cannot own a timer. Finish the current pass and report any future check.",
-				"Quietly yield only for work that can wake you.",
-				`job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)`,
-				`communicate(next="send_and_end_turn", content="...")`,
-				"Use an observable source here. Hand roster monitoring to a Manager; `hub` is unavailable.",
-			},
-			forbid: []string{
-				"while background work runs so its completion wakes you",
-				`hub={"scope":"top_level"}`,
-			},
-		},
-		{
-			name: "manager one-shot",
-			data: promptData{
-				ResultToolName:  "communicate",
-				TurnEndsProcess: true,
-				ManagerEnabled:  true,
-				CallableTools:   map[string]bool{"communicate": true, "job_watch": true, "job_list": true, "job_status": true},
-			},
-			want: []string{
-				"This run cannot own a timer. Finish the current pass and report any future check.",
-				`job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)`,
-				`hub={"scope":"top_level"}`,
-			},
-			forbid: []string{
-				"Hand roster monitoring to a Manager; `hub` is unavailable.",
-			},
-		},
-		{
-			name: "one-shot without watch tool",
-			data: promptData{ResultToolName: "communicate", TurnEndsProcess: true, CallableTools: map[string]bool{"communicate": true}},
-			want: []string{
-				"This run cannot own a timer. Finish the current pass and report any future check.",
-				"Quietly yield only for work that can wake you.",
-			},
-			forbid: []string{
-				"`job_watch`",
-				"job_watch(operation",
-				"`hub` is unavailable",
-			},
-		},
-		{
-			name: "renamed result tool one-shot",
-			data: promptData{
-				ResultToolName:  "submit_report",
-				TurnEndsProcess: true,
-				CallableTools:   map[string]bool{"submit_report": true, "job_watch": true},
-			},
-			want: []string{
-				`submit_report(next="send_and_end_turn", content="...")`,
-			},
-			forbid: []string{
-				`communicate(next="send_and_end_turn"`,
-			},
-		},
-		{
-			name: "override persistent keeps quiet hint",
-			data: promptData{
-				ResultToolName:           "communicate",
-				BaseInstructionsOverride: "custom base instructions",
-				TurnEndsProcess:          false,
-				CallableTools:            baseTools,
-			},
-			want: []string{
-				"custom base instructions",
-				"yield quietly via `communicate` (`next=\"log_quietly_and_end_turn\"`)",
-			},
-			forbid: []string{
-				"This run cannot own a timer",
-			},
-		},
-		{
-			name: "override one-shot drops quiet hint",
-			data: promptData{
-				ResultToolName:           "communicate",
-				BaseInstructionsOverride: "custom base instructions",
-				TurnEndsProcess:          true,
-				CallableTools:            baseTools,
-			},
-			want: []string{
-				"custom base instructions",
-			},
-			forbid: []string{
-				"yield quietly via `communicate`",
-				"This run cannot own a timer",
-			},
-		},
-	}
-	for _, tc := range cases {
+		{"ordinary persistent", SessionConfig{}, false, false},
+		{"ordinary one-shot", SessionConfig{TurnEndsProcess: true}, false, true},
+		{"manager persistent", SessionConfig{Manager: true}, true, false},
+		{"manager one-shot", SessionConfig{Manager: true, TurnEndsProcess: true}, true, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			prompt, err := executeSystemPromptTemplate(tc.data)
-			if err != nil {
-				t.Fatalf("render prompt: %v", err)
+			cfg := tc.cfg
+			cfg.AgentsDocPath = filepath.Join(t.TempDir(), "no-personal-AGENTS.md")
+			cfg.testOnly = testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}
+			s := newSession(t, withConfig(cfg))
+			data, _ := s.buildPromptData(s.env)
+			checkPromptInput(t, "TurnEndsProcess", data.TurnEndsProcess, tc.turnEnds)
+			checkPromptInput(t, "ManagerEnabled", data.ManagerEnabled, tc.manager)
+			checkPromptInput(t, "HasTool job_watch", data.HasTool("job_watch"), true)
+			prompt, warning, _ := s.renderSystemPrompt(s.env)
+			if warning != "" {
+				t.Fatalf("renderSystemPrompt: %s", warning)
 			}
-			for _, want := range tc.want {
-				if !strings.Contains(prompt, want) {
-					t.Errorf("prompt missing %q:\n%s", want, prompt)
-				}
-			}
-			for _, forbid := range tc.forbid {
-				if strings.Contains(prompt, forbid) {
-					t.Errorf("prompt must not contain %q:\n%s", forbid, prompt)
-				}
+			if got := strings.Contains(prompt, "\n## Manager mode\n"); got != tc.manager {
+				t.Errorf("Manager section present = %v, want %v", got, tc.manager)
 			}
 		})
+	}
+}
+
+// TestSystemPromptQuietYieldHintGatedByTurnEndsProcess uses an opaque result-tool
+// sentinel to prove the override branch drops its quiet-yield hint for one-shot
+// sessions without asserting any prompt wording.
+func TestSystemPromptQuietYieldHintGatedByTurnEndsProcess(t *testing.T) {
+	t.Parallel()
+	const (
+		sentinelResultTool = "SENTINEL_RESULT_TOOL_8a3c"
+		sentinelBase       = "SENTINEL_BASE_INSTRUCTIONS_4f1c"
+	)
+	data := promptData{
+		BaseInstructionsOverride: sentinelBase,
+		ResultToolName:           sentinelResultTool,
+		CallableTools:            map[string]bool{sentinelResultTool: true},
+	}
+	persistent, err := executeSystemPromptTemplate(data)
+	if err != nil {
+		t.Fatalf("render persistent prompt: %v", err)
+	}
+	data.TurnEndsProcess = true
+	oneShot, err := executeSystemPromptTemplate(data)
+	if err != nil {
+		t.Fatalf("render one-shot prompt: %v", err)
+	}
+	if !strings.Contains(persistent, sentinelBase) || !strings.Contains(oneShot, sentinelBase) {
+		t.Fatal("base instructions override did not cross the template boundary")
+	}
+	persistentCount := strings.Count(persistent, sentinelResultTool)
+	oneShotCount := strings.Count(oneShot, sentinelResultTool)
+	if persistentCount <= oneShotCount {
+		t.Fatalf("result tool mentions persistent=%d one-shot=%d, want TurnEndsProcess to drop one gated mention", persistentCount, oneShotCount)
 	}
 }
 

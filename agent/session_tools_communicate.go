@@ -437,7 +437,7 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 			if err != nil || work {
 				return err
 			}
-			return fmt.Errorf("nothing can wake this turn. An unfired watch alone cannot keep this run alive. Start the needed work, or report the result and any pending handoff with `%s(next=\"send_and_end_turn\", content=\"...\")`. Do not retry quiet yield.", s.resultToolName())
+			return fmt.Errorf("nothing can wake this turn. An unfired watch alone cannot keep this run alive. Start the needed work, or report the result and any pending handoff with `%s(next=\"send_and_end_turn\", content=\"...\")`, including any required `output`. Do not retry quiet yield", s.resultToolName())
 		}
 		if s.hasWakeableWork() {
 			return nil

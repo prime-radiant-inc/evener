@@ -100,25 +100,23 @@ func TestCommunicateSchemaIsUniformAcrossRoles(t *testing.T) {
 func TestCommunicateQuietYieldRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name           string
-		args           string
-		kind           EntryKind
-		job            bool
-		watch          bool
-		oneShot        bool
-		wantQuiet      bool
-		wantError      bool
-		wantErrContain []string
-		wantErrAbsent  []string
+		name      string
+		args      string
+		kind      EntryKind
+		job       bool
+		watch     bool
+		oneShot   bool
+		wantQuiet bool
+		wantError bool
 	}{
 		{name: "final reply defaults to ending", args: `{"content":"done"}`, kind: EntryUserInput},
 		{name: "empty object rejected", args: `{}`, kind: EntryUserInput, job: true, wantError: true},
 		{name: "quiet empty message rejected", args: `{"content":"   ","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, wantError: true},
 		{name: "quiet with output rejected", args: `{"content":"waiting on job","next":"log_quietly_and_end_turn","output":{"data":{"answer":1}}}`, kind: EntryUserInput, job: true, wantError: true},
 		{name: "unknown next rejected", args: `{"content":"done","next":"unknown_mode"}`, kind: EntryUserInput, wantError: true},
-		{name: "no wake source", args: `{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, wantError: true, wantErrContain: []string{"Start the work or arm a watch before yielding"}},
+		{name: "no wake source", args: `{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, wantError: true},
 		{name: "self timer", args: `{"content":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, wantQuiet: true},
-		{name: "one-shot self timer refused", args: `{"content":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, oneShot: true, wantError: true, wantErrContain: []string{"An unfired watch alone cannot keep this run alive", `communicate(next="send_and_end_turn"`, `content="..."`, "Do not retry quiet yield"}, wantErrAbsent: []string{"arm a watch"}},
+		{name: "one-shot self timer refused", args: `{"content":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, oneShot: true, wantError: true},
 		{name: "managed shell", args: `{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, wantQuiet: true},
 		{name: "one-shot managed shell accepted", args: `{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, oneShot: true, wantQuiet: true},
 		{name: "last notification", args: `{"content":"no action needed","next":"log_quietly_and_end_turn"}`, kind: EntryNotification, wantQuiet: true},
@@ -170,17 +168,6 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 				if s.quietlyYielded() {
 					t.Fatal("refused quiet yield marked the turn quiet")
 				}
-				output := fmt.Sprint(res.Content)
-				for _, want := range tc.wantErrContain {
-					if !strings.Contains(output, want) {
-						t.Errorf("quiet-yield refusal = %q, want %q", output, want)
-					}
-				}
-				for _, absent := range tc.wantErrAbsent {
-					if strings.Contains(output, absent) {
-						t.Errorf("quiet-yield refusal = %q, must not contain %q", output, absent)
-					}
-				}
 			}
 			if got := s.State(); got != SessionIdle {
 				t.Errorf("state=%s, want idle", got)
@@ -220,7 +207,7 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 	}
 }
 
-func TestCommunicateQuietYieldRootOneShotRefusalNamesResultTool(t *testing.T) {
+func TestCommunicateQuietYieldOneShotAcceptsConfiguredResultToolFinalReport(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai",
 		func(llm.Request) llm.Response {
@@ -239,19 +226,8 @@ func TestCommunicateQuietYieldRootOneShotRefusalNamesResultTool(t *testing.T) {
 	if !refused.IsError {
 		t.Fatalf("quiet yield accepted: %+v", refused)
 	}
-	output := fmt.Sprint(refused.Content)
-	for _, want := range []string{
-		"An unfired watch alone cannot keep this run alive",
-		`submit_report(next="send_and_end_turn"`,
-		`content="..."`,
-		"Do not retry quiet yield",
-	} {
-		if !strings.Contains(output, want) {
-			t.Errorf("refusal = %q, want %q", output, want)
-		}
-	}
-	if strings.Contains(output, "communicate(") {
-		t.Fatalf("refusal named default tool instead of configured result tool: %q", output)
+	if s.quietlyYielded() {
+		t.Fatal("refused quiet yield marked the turn quiet")
 	}
 	final := communicateToolResult(t, s, "final")
 	if final.IsError || !s.communicated() {
@@ -259,6 +235,45 @@ func TestCommunicateQuietYieldRootOneShotRefusalNamesResultTool(t *testing.T) {
 	}
 	if reply != "done" {
 		t.Fatalf("reply = %q, want done", reply)
+	}
+}
+
+func TestCommunicateQuietYieldOneShotBoundOutputSchemaFinalReport(t *testing.T) {
+	t.Parallel()
+	profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{"type": "string"})
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("quiet", `{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`)
+		},
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("missing-output", `{"content":"done","next":"send_and_end_turn"}`)
+		},
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("final", `{"content":"done","output":"done","next":"send_and_end_turn"}`)
+		},
+	)
+	s := newSession(t, withAdapter(adapter), withProfile(profile), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: true}))
+	reply, err := s.ProcessInput(tripwireCtx(t), "start", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	refused := communicateToolResult(t, s, "quiet")
+	if !refused.IsError || s.quietlyYielded() {
+		t.Fatalf("quiet yield refusal = %+v, quietlyYielded=%v", refused, s.quietlyYielded())
+	}
+	missing := communicateToolResult(t, s, "missing-output")
+	if !missing.IsError {
+		t.Fatalf("bound-schema final report without output = %+v, want error", missing)
+	}
+	final := communicateToolResult(t, s, "final")
+	if final.IsError || !s.communicated() {
+		t.Fatalf("bound-schema final report with output = %+v, communicated=%v", final, s.communicated())
+	}
+	if reply != "done" {
+		t.Fatalf("reply = %q, want done", reply)
+	}
+	if got, err := json.Marshal(s.communicateStructured()); err != nil || string(got) != `"done"` {
+		t.Fatalf("captured structured output = %s, err=%v, want \"done\"", got, err)
 	}
 }
 

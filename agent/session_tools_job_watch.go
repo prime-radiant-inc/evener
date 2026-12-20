@@ -39,7 +39,8 @@ func rejectHubWatchArgs(args map[string]any) error {
 	if !ok || hub == nil {
 		return nil
 	}
-	return errors.New(`invalid_request: a hub watch needs a Manager with hub-enabled job_watch. Report that handoff. For one running shell job only, omit hub and use job_watch(operation="create", source="<job_id>", progress_interval_ms=120000).`)
+	return errors.New("invalid_request: a hub watch needs a Manager with hub-enabled job_watch; `hub` is unavailable here. " +
+		`Hand roster monitoring to a Manager, or omit hub and watch an observable source (for one running shell job: job_watch(operation="create", source="<job_id>", progress_interval_ms=120000))`)
 }
 
 func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
@@ -56,7 +57,7 @@ func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]an
 	}
 	a.ResultTool = s.resultToolName()
 	if a.Operation == "create" && watchArgsIsTimer(a) && s.cfg.TurnEndsProcess {
-		return "", errors.New("invalid_request: timers need a session that outlives the turn. No timer was armed. Finish this run and report the requested interval to the persistent monitor owner. For recurring runs, an authorized Manager can check `schedule(action=\"list\")` first. Do not re-arm or yield quietly for this timer.")
+		return "", errors.New("invalid_request: timers need a session that outlives the turn. No timer was armed. Finish this run and report the requested interval to the persistent monitor owner. For recurring runs, an authorized Manager can check `schedule(action=\"list\")` first. Do not re-arm or yield quietly for this timer")
 	}
 	var res watchResult
 	switch a.Operation {

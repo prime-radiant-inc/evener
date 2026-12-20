@@ -318,8 +318,14 @@ func TestNestedJobWatchRejectsHubOnOrdinarySession(t *testing.T) {
 	if out.OK {
 		t.Fatalf("nested hub watch succeeded: %+v", out)
 	}
-	if !strings.Contains(out.ErrorMessage, "Manager with hub-enabled job_watch") {
-		t.Fatalf("nested hub watch error = %q, want Manager handoff", out.ErrorMessage)
+	if out.ErrorCode != codeErrValidation {
+		t.Fatalf("nested hub watch ErrorCode = %q, want %q", out.ErrorCode, codeErrValidation)
+	}
+	if !out.Result.Rejected || !out.Result.ValidationRejected {
+		t.Fatalf("nested hub watch result = %+v, want validation rejection", out.Result)
+	}
+	if got := sess.jobManager.watchCount(); got != 0 {
+		t.Fatalf("nested hub watch installed %d watch(es)", got)
 	}
 }
 

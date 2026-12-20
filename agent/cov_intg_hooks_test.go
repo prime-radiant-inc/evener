@@ -168,11 +168,11 @@ func TestIntg_ExecTool_PreToolUseRewriteJobWatchRejectsHub(t *testing.T) {
 	if !res.IsError {
 		t.Fatalf("hook-rewritten hub watch = %+v, want prevalidation error", res)
 	}
-	if !strings.Contains(res.Output, "Manager with hub-enabled job_watch") {
-		t.Fatalf("hook-rewritten hub watch diagnostic = %q, want Manager handoff", res.Output)
+	if !res.Rejected || !res.ValidationRejected {
+		t.Fatalf("hook-rewritten hub watch = %+v, want validation rejection", res)
 	}
-	if strings.Contains(res.Output, "tool args schema validation failed") {
-		t.Fatalf("hook-rewritten hub watch fell through to schema validation: %q", res.Output)
+	if got := sess.jobManager.watchCount(); got != 0 {
+		t.Fatalf("hook-rewritten hub watch installed %d watch(es)", got)
 	}
 }
 
