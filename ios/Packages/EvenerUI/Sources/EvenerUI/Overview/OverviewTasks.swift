@@ -57,7 +57,8 @@ private struct TaskRow: View {
             OverviewTitleLine(end: goes ? .push : .none) {
                 // Semibold only while it is in progress.
                 Text(verbatim: task.description)
-                    .textStyle(task.status == .inProgress ? .rowTitle : .message)
+                    .textStyle(.rowTitle)
+                    .fontWeight(task.status == .inProgress ? .semibold : .regular)
                     .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
                     .strikethrough(task.status == .cancelled, color: Theme.inkTertiary)
                     .lineLimit(6)

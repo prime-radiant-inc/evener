@@ -160,7 +160,8 @@ private struct OverviewPage: View {
         } content: {
             OverviewTitleLine(end: .push) {
                 title
-                    .textStyle(.message)
+                    .textStyle(.rowTitle)
+                    .fontWeight(.regular)
                     .foregroundStyle(Theme.ink)
             } fact: {
                 count

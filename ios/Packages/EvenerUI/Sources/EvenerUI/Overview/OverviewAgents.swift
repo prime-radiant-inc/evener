@@ -188,7 +188,8 @@ private struct AgentRow: View {
                     OverviewTitleLine(end: target != nil ? .push : .none) {
                         // Semibold only while it runs.
                         Text(verbatim: row.title)
-                            .textStyle(row.state == .running ? .rowTitle : .message)
+                            .textStyle(.rowTitle)
+                            .fontWeight(row.state == .running ? .semibold : .regular)
                             .foregroundStyle(Theme.ink)
                             .lineLimit(3)
                     } fact: {

@@ -236,7 +236,8 @@ private struct LinkRow: View {
                     // The arrow, not an accent title, says a tap leaves Evener.
                     OverviewTitleLine(end: .leaves) {
                         Text(verbatim: title)
-                            .textStyle(.message)
+                            .textStyle(.rowTitle)
+                            .fontWeight(.regular)
                             .foregroundStyle(Theme.ink)
                             .lineLimit(2)
                     }

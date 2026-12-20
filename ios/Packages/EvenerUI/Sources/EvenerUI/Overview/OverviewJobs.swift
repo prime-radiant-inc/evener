@@ -86,7 +86,8 @@ private struct JobRow: View {
                     OverviewTitleLine(end: .push) {
                         // Semibold only while it runs.
                         Text(verbatim: row.title)
-                            .textStyle(row.state == .running ? .rowTitle : .message)
+                            .textStyle(.rowTitle)
+                            .fontWeight(row.state == .running ? .semibold : .regular)
                             .foregroundStyle(Theme.ink)
                             .lineLimit(3)
                     } fact: {
@@ -189,7 +190,8 @@ private struct WatchRowView: View {
                                 .lineLimit(3)
                         }
                     }
-                    .textStyle(row.armed ? .rowTitle : .message)
+                    .textStyle(.rowTitle)
+                    .fontWeight(row.armed ? .semibold : .regular)
                     .foregroundStyle(row.armed ? Theme.ink : Theme.inkSecondary)
                 }
                 if row.note != nil, showsSubject {
