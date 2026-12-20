@@ -44,7 +44,7 @@ While Settings is open, the host checks the files recorded for an Evener-managed
 
 ### Migrating from bundled installations
 
-Earlier Evener releases installed the agent and a private Node beside the connector. Those managed directories no longer supply an agent or Node: agents come from your `PATH`, and only the connector’s recorded files matter. Files beyond the current connector receipt show as leftover; they are inert and never damage a thread. **Remove** clears them and reclaims roughly 1 GB on hosts that had the full bundles. A host without Node loses the Pi and Codex connectors until you install Node. Enabled selections and saved threads survive the migration.
+Earlier Evener releases installed the agent and a private Node beside the connector. Those managed directories no longer supply an agent or Node: agents come from your `PATH`, and only the connector’s recorded files matter. Files beyond the current connector receipt show as leftover; they are inert and never damage a thread. **Remove** clears them and reclaims roughly 1 GB on hosts that had the full bundles. A host without Node loses the Pi and Codex connectors until you install Node. Upgrading a bundled Pi installation requires **Remove** followed by **Install connector** before Pi sessions launch or resume, even when Pi and Node are already on `PATH`: the hub blocks the previous release’s private-Node launcher. Both steps preserve enabled selections, and saved threads survive the migration.
 
 ## Register a harness manually
 
