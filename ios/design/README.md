@@ -485,17 +485,19 @@ between its header lines and 14 above its actions.
 
 What a machine wrote sits in an inset block: `Theme.inset`, `block` radius,
 10 above and below and 12 at the sides (`shared.css`). What a long line does
-depends on where the block is shown. The environment value
-`wrapsToolContent` (`BlockSurface.swift`) decides it: where it is false a
-line scrolls sideways, where it is true the line wraps.
+depends on where the block is shown. The block renderers (`MonospacedLines`
+in `CodeBlockView.swift`, `DiffView`, `MarkdownTableView`) read the
+environment value `wrapsToolContent` (`BlockSurface.swift`): where it is
+false a line scrolls sideways, where it is true the line wraps.
 
 - A reply: code and diff blocks keep how they are drawn today (board 14
   lists "Your messages, replies, Markdown and code blocks" as not changed),
   and a long line scrolls sideways.
 - An opened tool call's preview: code, diffs and command output are set in
   `code` and cut at the edge, one line each: "code lines are cut at the
-  edge and no longer wrap" (board 14). Arguments and results that are not
-  lines of machine text wrap.
+  edge and no longer wrap" (board 14). `CallPreviewLinesView` cuts them
+  itself and does not read `wrapsToolContent`. Arguments wrap, and a prose
+  result is inline Markdown capped at three lines.
 - An error's text in an opened call: set in `code`, and "wraps" (board 3).
   Windowing limits how many lines show, not how a long line is drawn.
 - An evidence page (board 19): every line wraps. The board does not rule on
@@ -619,10 +621,11 @@ control in the dock, as today, even with an approval waiting" (board 18).
 Bars are the system's: the top in `.toolbar` and `safeAreaBar`, the bottom
 in the bottom inset. The composer is `ComposerCapsule`: 44 pt at rest, its
 corner 22. Board 17 keeps "the six-line cap" on the draft. In code
-`ComposerBar` lets the field grow to six lines and then scroll at ordinary
-text sizes in a window of regular height, and to fewer at accessibility
-sizes or in a short window; board 13 leaves the composer out of the
-largest sizes.
+`DraftField` (in `ComposerBar.swift`) lets the field grow to a most of lines
+and then scroll. `mostLines` is 6 at ordinary sizes and 3 in a short window;
+4 and 2 at accessibility sizes; 3 and 1 at the largest accessibility sizes.
+Board 13 does not draw the composer ("The composer is left out"), so message
+entry stays at every size with those caps.
 
 ### Marking a match
 
@@ -667,7 +670,7 @@ the same change.
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
-| Code in an opened call's preview is cut at the edge (board 14) | A fenced block inside a result that is prose or structured (`ToolResultContent`, inside `ToolPreviewSection`) wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
+| Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks | Not in `EvenerDesign` |
