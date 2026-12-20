@@ -134,7 +134,7 @@ export interface UseTranscriptScrollOptions {
   /** Newer history exists beyond this view's bounded window, so touching the
    * window bottom is not the live tail. */
   hasNewer?: boolean;
-  /** Returns this view's bounded window to the warm live tail. */
+  /** Returns this view's bounded window to the warm live tail; present while a page is held. */
   returnToLive?: () => void;
   /**
    * The held-steering ghost stack's arrival counter (Session's
@@ -785,7 +785,10 @@ export function useTranscriptScroll({
     readerCallbacksRef.current.onReaderIntent?.();
     const anchor = errorAnchorIndexRef.current;
     if (anchor === null) cancelOlder?.();
-    if (hasNewerRef.current && anchor === null && returnToLiveRef.current !== undefined) {
+    // A held page is reported by returnToLive's presence; release it even when
+    // its first page still includes the tail (hasNewer false). A failed-turn
+    // jump (anchor !== null) stays a jump within the window.
+    if (anchor === null && returnToLiveRef.current !== undefined) {
       pendingLiveJumpRef.current = true;
       returnToLiveRef.current();
       return;
@@ -1651,17 +1654,17 @@ export function useTranscriptScroll({
 
   // A view whose newer history sits beyond its bounded window is not at the
   // live tail even when its port touches the window bottom. Once the warm
-  // tail arrives, a pending jump-to-latest completes against it.
+  // tail arrives - or a held page that already includes the tail is released
+  // - a pending jump-to-latest completes against the warm model.
   useLayoutEffect(() => {
     if (hasNewer) {
       wasAtBottomRef.current = false;
       endFollowIntentRef.current = false;
       setAwayFromBottom(true);
-    } else if (pendingLiveJumpRef.current) {
-      pendingLiveJumpRef.current = false;
+    } else if (pendingLiveJumpRef.current && !returnToLive) {
       jumpToBottom();
     }
-  }, [hasNewer, jumpToBottom]);
+  }, [hasNewer, returnToLive, jumpToBottom]);
 
   // The ask dock's activation edge (see the options' own doc comments): new
   // answerable content appeared below without any transcript shape change.

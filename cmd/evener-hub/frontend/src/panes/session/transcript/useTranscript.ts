@@ -18,12 +18,12 @@ import { olderTranscriptPageKey } from "../../../stores/entryTranscriptRoutes";
 import {
   limitOutlineTurns,
   localOutlineSession,
-  type OutlineSession,
+  outlineBounds,
   readLocalOutlinePage,
   shouldPrefetchOlderOutline,
 } from "../../../stores/outlineTranscriptSync";
 import { useThreadsStore } from "../../../stores/threads";
-import type { TranscriptReadView } from "./transcriptReadView";
+import type { TranscriptReaderPage as ReaderPage, TranscriptReadView } from "./transcriptReadView";
 
 export interface UseTranscriptResult {
   model: ThreadModel | undefined;
@@ -72,10 +72,16 @@ export interface UseTranscriptResult {
     step(direction: "older" | "newer"): void;
     land(): void;
   };
-  // Report the first and last positioned items in the reader's viewport so a
-  // bounded view can page its local window.
-  onVisiblePosition?(first: ThreadItemPosition | undefined, last: ThreadItemPosition | undefined): void;
-  // Return this view's bounded window to the warm live tail.
+  // Report the first and last positioned items in the reader's viewport and
+  // whether the port is at its measured end so a bounded view can page its
+  // local window.
+  onVisiblePosition?(
+    first: ThreadItemPosition | undefined,
+    last: ThreadItemPosition | undefined,
+    measuredEnd?: boolean,
+  ): void;
+  // Return this view's bounded window to the warm live tail. Present only
+  // while this view holds a bounded page.
   returnToLive?(): void;
   // Newer history exists beyond this view's bounded window.
   hasNewer?: boolean;
@@ -96,24 +102,12 @@ import { adoptRemovedConsumers, cancelRemovedConsumers } from "./workspaceTransc
 export type { TranscriptReader } from "./transcriptPaging";
 export { resetTranscriptPagingForTests };
 
-function firstPosition(turns: TurnModel[]) {
-  return turns.find((turn) => turn.items[0]?.position)?.items[0]?.position;
-}
-
-interface ReaderPage {
-  session: OutlineSession;
-  viewId: string;
-  turns: TurnModel[];
-  hasNewer: boolean;
-  offEnd: boolean;
-}
-
 // A detached page accepts edits to its own rows. A page joined to the tail
 // also takes appends before the shared tail rolls past them.
 function mergeReaderChanges(page: ReaderPage, changes: { items: ItemModel[]; turns: TurnModel[] }, saved = false) {
-  const start = firstPosition(page.turns);
+  const start = outlineBounds(page.turns).first;
   // A saved page extends the shared history directly, without a local page read.
-  const prepend = saved && comparePositions(firstPosition(changes.turns), start) < 0;
+  const prepend = saved && comparePositions(outlineBounds(changes.turns).first, start) < 0;
   const items = prepend ? changes.items : changes.items.filter((item) => comparePositions(item.position, start) >= 0);
   const merged = mergeHistory(page.turns, { items, turns: changes.turns }, page.hasNewer && !prepend, false);
   if (merged === page.turns) return page;
@@ -134,9 +128,7 @@ function useReaderWindow(tail: ThreadModel | undefined, oldest: ThreadItemPositi
       tail?.history && visible
         ? withDisplay(tail, { ...tail.history, turns: visible.turns }, hasNewer ? {} : (tail.overlay ?? {}))
         : tail;
-    const first = firstPosition(model?.history?.turns ?? []);
-    let last: ThreadItemPosition | undefined;
-    for (const turn of model?.history?.turns ?? []) last = turn.items.at(-1)?.position ?? last;
+    const { first, last } = outlineBounds(model?.history?.turns ?? []);
     const localKey = first && oldest && comparePositions(oldest, first) < 0 ? `local:${positionKey(first)}` : undefined;
     return { model, hasNewer, first, last, localKey };
   }, [tail, oldest, visible]);
@@ -167,13 +159,14 @@ function useTranscriptInternal(
   const tail = useThreadsStore((s) => s.threads.get(ref));
   const hubPageKey = useThreadsStore(() => olderTranscriptPageKey(ref));
   const session = localOutlineSession(ref);
-  const [page, setPage] = useState<ReaderPage>();
   const [probe, setProbe] = useState<ReaderPage>();
   const forThisView = useCallback(
     (current?: ReaderPage) => (current?.session === session && current?.viewId === viewId ? current : undefined),
     [session, viewId],
   );
+  const [page, setPage] = useState(() => view?.getReaderPage());
   const held = forThisView(page);
+  useLayoutEffect(() => view?.setReaderPage(held), [view, held]);
   const searching = forThisView(probe);
   const holdsRows = !!held || !!searching;
   useLayoutEffect(() => {
@@ -381,29 +374,35 @@ function useTranscriptInternal(
   return {
     model,
     hasNewer,
-    returnToLive: () => {
-      cancelLocal(viewId);
-      setPage(undefined);
-    },
+    returnToLive:
+      held === undefined
+        ? undefined
+        : () => {
+            cancelLocal(viewId);
+            setPage(undefined);
+          },
     onVisiblePosition:
       session && tailTurns
-        ? (visibleStart, visibleEnd) => {
+        ? (visibleStart, visibleEnd, measuredEnd = false) => {
             // Keep the first viewport even if a single live batch rolls past
             // the entire shared tail before the reader asks for another page.
             const offEnd = visibleStart !== undefined;
             if (offEnd !== (held?.offEnd ?? false)) {
               setPage(held ? { ...held, offEnd } : { session, viewId, turns: tailTurns, offEnd, hasNewer: false });
             }
-            if (
-              hasNewer &&
-              visibleEnd &&
+            // Chat can hide rows beyond the outline midpoint, so the last
+            // visible position may never cross it while the port is at its
+            // measured end. The measured end is the additional forward-paging
+            // trigger for that view.
+            const crossedMidpoint =
+              visibleEnd !== undefined &&
               !shouldPrefetchOlderOutline({
                 oldest: first,
                 newest: last,
                 firstVisible: visibleEnd,
                 outlineComplete: false,
-              })
-            ) {
+              });
+            if (hasNewer && (measuredEnd || crossedMidpoint)) {
               void readPage(viewId, "newer")?.catch(() => {});
             }
           }

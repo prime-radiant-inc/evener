@@ -6336,7 +6336,7 @@ describe("bounded reader window bindings", () => {
           loadOlder: vi.fn(() => Promise.resolve()),
           measure,
           hasNewer,
-          returnToLive,
+          returnToLive: hasNewer ? returnToLive : undefined,
           renderedRowCount: 3,
         }),
       { initialProps: { hasNewer: false } },
@@ -6393,5 +6393,34 @@ describe("bounded reader window bindings", () => {
     expect(returnToLive).not.toHaveBeenCalled();
     expect(result.current.holdsPlace).toBe(true);
     expect(result.current.pillVisible).toBe(true);
+  });
+
+  test("jump to latest releases a held page that still includes the tail", () => {
+    const { ref, scrollToIndex } = makeListHandle();
+    const { measure } = makeMeasure({ scrollTop: 100, scrollHeight: 1000, clientHeight: 300 });
+    const returnToLive = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ expanded }: { expanded: boolean }) =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: model([turn("t1", expanded ? ["i1", "i2", "i3", "i4", "i5"] : ["i3", "i4", "i5"])]),
+          listRef: ref,
+          loadOlder: vi.fn(() => Promise.resolve()),
+          measure,
+          hasNewer: false,
+          returnToLive: expanded ? returnToLive : undefined,
+          renderedRowCount: expanded ? 5 : 3,
+        }),
+      { initialProps: { expanded: true } },
+    );
+    scrollToIndex.mockClear();
+
+    act(() => result.current.jumpToBottom());
+    expect(returnToLive).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+
+    rerender({ expanded: false });
+    expect(returnToLive).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "end" });
   });
 });

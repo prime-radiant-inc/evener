@@ -18,7 +18,7 @@ import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "rea
 import { useStore } from "zustand";
 import { workspaceStore } from "../../../shell/workspace";
 import type { BodyHydrator } from "../../../stores/bodyHydrator";
-import { prefetchOlderOutlineAtMidpoint } from "../../../stores/outlineTranscriptSync";
+import { outlineBounds, prefetchOlderOutlineAtMidpoint } from "../../../stores/outlineTranscriptSync";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import {
   createTranscriptRenderContext,
@@ -39,6 +39,7 @@ import { BodyHydrationProvider, useBodyHydratorRevision, useHydratedThreadModel 
 import { exchangeClosersFor } from "./exchangeClosers";
 import { exchangeOpenersFor } from "./exchangeOpeners";
 import { FlowOverlay } from "./flow/FlowOverlay";
+import { isAtBottom, readScrollMetrics } from "./flow/scrollMetrics";
 import type { CapturedTranscriptView } from "./flow/transcriptViewRegistry";
 import { useTranscriptViewRegistration } from "./flow/useTranscriptViewRegistration";
 import { readingEntryPoint } from "./flow/viewAnchor";
@@ -311,8 +312,12 @@ export interface TranscriptBodyProps {
    * still keeps their place across older pages arriving above it. */
   holdsPlace?: boolean;
   onAnnounceViewChange?: (summary: string) => void;
-  /** Reports the first and last positioned items in the visible range. */
-  onVisiblePosition?: (first: ThreadItemPosition | undefined, last: ThreadItemPosition | undefined) => void;
+  /** Reports the first and last positioned items in the visible range and whether the port is at its measured end. */
+  onVisiblePosition?: (
+    first: ThreadItemPosition | undefined,
+    last: ThreadItemPosition | undefined,
+    measuredEnd?: boolean,
+  ) => void;
 }
 
 // Every rendered row carries the same identity attributes, and every live
@@ -405,6 +410,7 @@ export function TranscriptBody({
   const preparedHydrated =
     preparedView !== undefined && (hydrator === undefined || preparedView.hydrationRevision === hydrationRevision);
   const hydratedModel = useHydratedThreadModel(model, preparedHydrated ? undefined : hydrator) ?? model;
+  const boundaryPosition = onVisiblePosition && outlineBounds(hydratedModel.history?.turns ?? hydratedModel.turns).last;
   const {
     entities,
     ownerRef: entityOwnerRef,
@@ -515,8 +521,33 @@ export function TranscriptBody({
   // only, so a collapsed transcript costs zero body reads.
   const requestViewportHydration = () => {
     const range = listRef?.current?.getVisibleRange();
-    if (range === null || range === undefined) {
+    const port = listRef?.current?.getScrollElement();
+    const layoutCurrent = listRef?.current?.isLayoutCurrent() === true;
+    if (onVisiblePosition === undefined) {
       reportedVisibleRangeRef.current = null;
+    } else if (layoutCurrent && (rows.length === 0 || (range !== null && range !== undefined))) {
+      // Report the measured end even with no visible rows: a forward page
+      // whose rows the display hides can still advance the outline boundary.
+      const live = !holdsPlace && followingBottom?.() === true;
+      const withoutVisibleRange = live || range === null || range === undefined;
+      const first = withoutVisibleRange ? undefined : visiblePosition(rows, range.startIndex, "first", range.endIndex);
+      const last = withoutVisibleRange ? undefined : visiblePosition(rows, range.startIndex, "last", range.endIndex);
+      const measuredEnd = port !== null && port !== undefined && isAtBottom(readScrollMetrics(port));
+      // A forward page can advance the model boundary without changing the
+      // visible positions, so the boundary is part of the report key and the
+      // measured-end trigger rechecks against the new boundary.
+      const boundaryKey = live || boundaryPosition === undefined ? "" : positionKey(boundaryPosition);
+      const rangeKey = `${first === undefined ? "" : positionKey(first)}\0${
+        last === undefined ? "" : positionKey(last)
+      }\0${measuredEnd ? "end" : "start"}\0${boundaryKey}`;
+      if (reportedVisibleRangeRef.current !== rangeKey) {
+        reportedVisibleRangeRef.current = rangeKey;
+        onVisiblePosition(first, last, measuredEnd);
+      }
+    } else {
+      reportedVisibleRangeRef.current = null;
+    }
+    if (range === null || range === undefined) {
       return;
     }
     // Crossing the midpoint of the oldest loaded outline chunk pages in the
@@ -525,7 +556,6 @@ export function TranscriptBody({
     // A list that has not scrolled yet is still settling its first paint; the
     // live surface anchors to the end after mount, so only a reader who has
     // moved the port can be said to be reading at the midpoint.
-    const port = listRef?.current?.getScrollElement();
     // A place Find or another jump placed the reader at is not history they
     // scrolled into: a programmatic landing near the oldest chunk's midpoint
     // must not page older turns. The hold lifts when the reader moves.
@@ -541,18 +571,6 @@ export function TranscriptBody({
       port.scrollTop > 0
     ) {
       prefetchOlderOutlineAtMidpoint(sessionRef ?? model.ref, model, visiblePosition(rows, range.startIndex, "first"));
-    }
-    if (onVisiblePosition !== undefined && listRef?.current?.isLayoutCurrent() === true && rows.length > 0) {
-      const live = !holdsPlace && followingBottom?.() === true;
-      const first = live ? undefined : visiblePosition(rows, range.startIndex, "first", range.endIndex);
-      const last = live ? undefined : visiblePosition(rows, range.startIndex, "last", range.endIndex);
-      const rangeKey = `${first === undefined ? "" : positionKey(first)}\0${last === undefined ? "" : positionKey(last)}`;
-      if (reportedVisibleRangeRef.current !== rangeKey) {
-        reportedVisibleRangeRef.current = rangeKey;
-        onVisiblePosition(first, last);
-      }
-    } else if (onVisiblePosition === undefined) {
-      reportedVisibleRangeRef.current = null;
     }
     if (hydrator === undefined) return;
     const disclosureless: ItemModel[] = [];

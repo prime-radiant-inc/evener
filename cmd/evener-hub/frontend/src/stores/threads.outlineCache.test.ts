@@ -39,8 +39,12 @@ import { IDBFactory, IDBIndex, IDBObjectStore } from "fake-indexeddb";
 import { useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFindInSession } from "../panes/session/find/useFindInSession";
+import { useTranscriptScroll } from "../panes/session/transcript/flow/useTranscriptScroll";
+import { retainedTranscriptReadView } from "../panes/session/transcript/transcriptReadView";
 import { transcriptRowsForProjection } from "../panes/session/transcript/transcriptRows";
 import { useTranscript } from "../panes/session/transcript/useTranscript";
+import { conversationPaneLifetime } from "../shell/paneLifetime";
+import type { OpenPaneRecord } from "../shell/workspace";
 import { connectFakeClient, connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
 import { BodyHydrator } from "./bodyHydrator";
@@ -600,6 +604,79 @@ describe("cached outline open", () => {
     releaseCachedThreadPreview(REF);
   });
 
+  it("keeps a retained reader's bounded page across a host remount", async () => {
+    const keys = await seedLocalPages(85);
+    await previewCachedThread(REF);
+    const pane: OpenPaneRecord = { id: "host-remount", type: "session", params: { ref: REF }, slot: "main" };
+    const view = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
+    const shown = (transcript: ReturnType<typeof useTranscript>) =>
+      transcript.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    try {
+      const first = renderHook(() => useTranscript(REF, view));
+      try {
+        expect(shown(first.result.current)).toEqual(keys.slice(-40));
+        await act(() => first.result.current.loadOlder());
+        expect(shown(first.result.current)).toEqual(keys);
+        view.setCapture({ anchorId: keys[0], anchorOffset: -120, normalizedOffset: 0, followingBottom: false });
+      } finally {
+        first.unmount();
+      }
+      const remounted = renderHook(() => useTranscript(REF, view));
+      try {
+        expect(shown(remounted.result.current)).toEqual(keys);
+        act(() => {
+          remounted.result.current.returnToLive?.();
+        });
+        expect(shown(remounted.result.current)).toEqual(keys.slice(-40));
+      } finally {
+        remounted.unmount();
+      }
+      const returned = renderHook(() => useTranscript(REF, view));
+      try {
+        expect(shown(returned.result.current)).toEqual(keys.slice(-40));
+      } finally {
+        returned.unmount();
+      }
+      view.dispose();
+      const fresh = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
+      const freshTranscript = renderHook(() => useTranscript(REF, fresh));
+      try {
+        expect(shown(freshTranscript.result.current)).toEqual(keys.slice(-40));
+      } finally {
+        freshTranscript.unmount();
+        fresh.dispose();
+      }
+    } finally {
+      view.dispose();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("drops a retained reader's bounded page when the session changes", async () => {
+    const keys = await seedLocalPages(85);
+    await previewCachedThread(REF);
+    const pane: OpenPaneRecord = { id: "session-change", type: "session", params: { ref: REF }, slot: "main" };
+    const view = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
+    const shown = (transcript: ReturnType<typeof useTranscript>) =>
+      transcript.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    const { result, rerender, unmount } = renderHook(({ target }) => useTranscript(target, view), {
+      initialProps: { target: REF },
+    });
+    try {
+      await act(() => result.current.loadOlder());
+      expect(shown(result.current)).toEqual(keys);
+      expect(view.getReaderPage()).toBeDefined();
+      rerender({ target: "local:other-session" });
+      expect(view.getReaderPage()).toBeUndefined();
+      rerender({ target: REF });
+      expect(shown(result.current)).toEqual(keys.slice(-40));
+    } finally {
+      unmount();
+      view.dispose();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
   it("cannot certify a tail when an older cached row has identity only", async () => {
     await seedLocalPages(41, true);
     const open = await openCachedOutline(featureClient(), REF);
@@ -636,30 +713,75 @@ describe("cached outline open", () => {
     return keys;
   }
 
-  it("turns over a local reader in both directions and drops cancelled requests", async () => {
-    const keys = await openPagedReader(165);
-    const { result, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
-    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
-    try {
-      await act(async () => {
-        const page = result.current.loadOlder();
-        result.current.cancelOlder();
-        await page;
+  it.each(["midpoint", "measured end"])(
+    "turns over a local reader in both directions and drops cancelled requests: %s",
+    async (trigger) => {
+      const keys = await openPagedReader(165);
+      const { result, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+      const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+      try {
+        await act(async () => {
+          const page = result.current.loadOlder();
+          result.current.cancelOlder();
+          await page;
+        });
+        expect(shown()).toEqual(keys.slice(-40));
+        await act(() => result.current.loadOlder());
+        await act(() => result.current.loadOlder());
+        expect(shown()).toEqual(keys.slice(25, 125));
+        expect(result.current.hasNewer).toBe(true);
+        await act(() => result.current.loadOlder());
+        expect(shown()).toEqual(keys.slice(0, 100));
+        expect(result.current.hasOlder).toBe(false);
+        const atEnd = trigger === "measured end";
+        await act(() =>
+          result.current.onVisiblePosition?.({ entry: 10, item: 0 }, { entry: atEnd ? 25 : 99, item: 0 }, atEnd),
+        );
+        await waitFor(() => expect(shown()).toEqual(keys.slice(50, 150)));
+        await act(() =>
+          result.current.onVisiblePosition?.(
+            atEnd ? undefined : { entry: 140, item: 0 },
+            atEnd ? undefined : { entry: 149, item: 0 },
+            atEnd,
+          ),
+        );
+        await waitFor(() => expect(result.current.hasNewer).toBe(false));
+        expect(shown()).toEqual(keys.slice(-100));
+        act(() => result.current.returnToLive?.());
+        expect(shown()).toEqual(keys.slice(-40));
+      } finally {
+        unmount();
+        releaseCachedThreadPreview(REF);
+      }
+    },
+  );
+
+  it("jump to latest releases the first older page that still includes the tail", async () => {
+    const keys = await seedLocalPages(125);
+    await previewCachedThread(REF);
+    const { result, unmount } = renderHook(() => {
+      const transcript = useTranscript(REF, "scrollback");
+      const flow = useTranscriptScroll({
+        ref: REF,
+        model: transcript.model,
+        listRef: { current: null },
+        loadOlder: transcript.loadOlder,
+        cancelOlder: transcript.cancelOlder,
+        hasNewer: transcript.hasNewer,
+        returnToLive: transcript.returnToLive,
       });
-      expect(shown()).toEqual(keys.slice(-40));
-      await act(() => result.current.loadOlder());
-      await act(() => result.current.loadOlder());
-      expect(shown()).toEqual(keys.slice(25, 125));
-      expect(result.current.hasNewer).toBe(true);
-      await act(() => result.current.loadOlder());
-      expect(shown()).toEqual(keys.slice(0, 100));
-      expect(result.current.hasOlder).toBe(false);
-      await act(() => result.current.onVisiblePosition?.({ entry: 90, item: 0 }, { entry: 99, item: 0 }));
-      await waitFor(() => expect(shown()).toEqual(keys.slice(50, 150)));
-      await act(() => result.current.onVisiblePosition?.({ entry: 140, item: 0 }, { entry: 149, item: 0 }));
-      await waitFor(() => expect(result.current.hasNewer).toBe(false));
-      expect(shown()).toEqual(keys.slice(-100));
-      act(() => result.current.returnToLive?.());
+      return { transcript, flow };
+    });
+    const shown = () =>
+      result.current.transcript.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    try {
+      await act(() => result.current.transcript.loadOlder());
+      expect(shown()).toEqual(keys);
+      expect(result.current.transcript.hasNewer).toBe(false);
+
+      await act(async () => {
+        result.current.flow.jumpToBottom();
+      });
       expect(shown()).toEqual(keys.slice(-40));
     } finally {
       unmount();
@@ -3733,6 +3855,53 @@ describe("outline watches", () => {
       else threadsStore.getState().releaseThread(REF);
     },
   );
+
+  it("keeps a reopened earlier turn's newest row when the committed tail trims interleaved turns", async () => {
+    resetThreadsStoreForTests();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+    setTranscriptCachePortForTests(disk);
+    const row = (entry: number, turnId: string) =>
+      itemFixture({
+        id: `row_${entry}`,
+        turnId,
+        position: { entry, item: 0 },
+        transcriptKey: `key_${entry}`,
+        version: entry === 42 ? 2 : 1,
+      });
+    const turns: Turn[] = [
+      {
+        ...turnFixture("turn_reopened", [row(1, "turn_reopened"), row(42, "turn_reopened")]),
+        version: 2,
+      },
+      turnFixture(
+        "turn_tail",
+        Array.from({ length: 40 }, (_, index) => row(index + 2, "turn_tail")),
+      ),
+    ];
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns,
+          snapshot: { incarnation: INCARNATION, length: 42 },
+        }),
+      );
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const model = threadsStore.getState().threads.get(REF);
+    expect(model?.turns.map((turn) => turn.id)).toEqual(["turn_reopened", "turn_tail"]);
+    expect(model?.turns[0]?.items.map((item) => item.position?.entry)).toEqual([42]);
+    expect(model?.turns[1]?.items.map((item) => item.position?.entry)).toEqual(
+      Array.from({ length: 39 }, (_, index) => index + 3),
+    );
+    const { result, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+    try {
+      expect(result.current.olderPageKey).toBe("local:3:0:0");
+    } finally {
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
 });
 
 describe("outline review regressions", () => {

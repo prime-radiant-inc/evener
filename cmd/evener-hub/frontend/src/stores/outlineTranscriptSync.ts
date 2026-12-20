@@ -55,11 +55,36 @@ import {
 export const OUTLINE_ITEM_LIMIT = 1000;
 export const TRANSCRIPT_ITEM_PAGE_SIZE = 40;
 
-/** Retain empty turn scalars and split only the turn crossing the item limit. */
+/** Items are ordered within each turn, but a reopened turn can overlap later ones. */
+export function outlineBounds(turns: readonly TurnModel[]) {
+  let first: ThreadItemPosition | undefined;
+  let last: ThreadItemPosition | undefined;
+  let interleaved = false;
+  for (const turn of turns) {
+    const start = turn.items[0]?.position;
+    if (!start) continue;
+    const end = turn.items.at(-1)?.position ?? latestPosition(turn.items);
+    if (last && comparePositions(start, last) < 0) interleaved = true;
+    if (comparePositions(start, first) < 0) first = start;
+    if (!last || comparePositions(end, last) > 0) last = end;
+  }
+  return { first, last, interleaved };
+}
+
+/** Retain empty turn scalars and the requested end of the positioned window. */
 export function limitOutlineTurns(turns: TurnModel[], limit: number, keep: "oldest" | "newest"): TurnModel[] {
   const excess = turns.reduce((count, turn) => count + turn.items.length, 0) - limit;
   if (excess <= 0) return turns;
   let skip = keep === "newest" ? excess : 0;
+  if (outlineBounds(turns).interleaved) {
+    const ordered = turns.flatMap((turn) => turn.items).sort((a, b) => comparePositions(a.position, b.position));
+    const selected = new Set(ordered.slice(skip, skip + limit));
+    return turns.flatMap((turn) => {
+      const items = turn.items.filter((item) => selected.has(item));
+      if (items.length === turn.items.length) return [turn];
+      return items.length ? [{ ...turn, items }] : [];
+    });
+  }
   const retained: TurnModel[] = [];
   for (const turn of turns) {
     const count = turn.items.length;
@@ -1587,7 +1612,7 @@ export function prefetchOlderOutlineAtMidpoint(
   if (session === undefined || session.client === undefined || firstVisible === undefined || session.outlineComplete)
     return;
   const oldest = session.oldest;
-  const newest = latestPosition((model.history?.turns ?? []).flatMap((turn) => turn.items));
+  const newest = outlineBounds(model.history?.turns ?? []).last;
   if (oldest === undefined || newest === undefined) return;
   if (!shouldPrefetchOlderOutline({ outlineComplete: session.outlineComplete, oldest, newest, firstVisible })) return;
   const cursor = session.olderCursor ?? model.olderCursor;

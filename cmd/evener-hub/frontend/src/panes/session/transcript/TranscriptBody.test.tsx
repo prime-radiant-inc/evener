@@ -3867,7 +3867,7 @@ describe("TranscriptBody viewport bindings", () => {
       // The visible window edges (entries 4 and 7) carry no position; the
       // reported range names the real positioned items inside the window.
       await waitFor(() =>
-        expect(onVisiblePosition).toHaveBeenLastCalledWith({ entry: 5, item: 0 }, { entry: 6, item: 0 }),
+        expect(onVisiblePosition).toHaveBeenLastCalledWith({ entry: 5, item: 0 }, { entry: 6, item: 0 }, false),
       );
       const calls = onVisiblePosition.mock.calls.length;
       const anchorBefore = topVisibleAnchor();
@@ -3883,7 +3883,66 @@ describe("TranscriptBody viewport bindings", () => {
       following = true;
       view.rerender(renderWindow(secondWindow));
       await act(async () => external.notify());
-      expect(onVisiblePosition).toHaveBeenLastCalledWith(undefined, undefined);
+      expect(onVisiblePosition).toHaveBeenLastCalledWith(undefined, undefined, false);
+    } finally {
+      external.restore();
+    }
+  });
+
+  test.each([8, 0])("rechecks the measured end as hidden rows advance past %i messages", async (visible) => {
+    function chatWindow(count: number) {
+      const model = positionedWindow(1);
+      const turn = model.turns[0]!;
+      turn.items = turn.items.slice(0, count).map((item, i) => (i < visible ? item : { ...item, type: "reasoning" }));
+      return model;
+    }
+    const external = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 12 }, () => 100),
+    }));
+    try {
+      const listRef = createRef<VirtualListHandle>();
+      const onVisiblePosition =
+        vi.fn<
+          (first: ThreadItemPosition | undefined, last: ThreadItemPosition | undefined, measuredEnd?: boolean) => void
+        >();
+      const renderWindow = (model: ThreadModel) => (
+        <TranscriptBody
+          model={model}
+          config={preset("chat")}
+          surface="live"
+          disclosureScope="viewport:chat-end"
+          listRef={listRef}
+          followingBottom={() => false}
+          onVisiblePosition={onVisiblePosition}
+        />
+      );
+      const view = render(renderWindow(chatWindow(18)));
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+
+      await act(async () => {
+        port.scrollTop = Math.max(0, port.scrollHeight - port.clientHeight);
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      const checkEnd = () => {
+        const lastCall = onVisiblePosition.mock.calls.at(-1);
+        if (!visible) expect(lastCall?.[0]).toBeUndefined();
+        expect(lastCall?.[1]).toEqual(visible ? { entry: visible, item: 0 } : undefined);
+        expect(lastCall?.[2]).toBe(true);
+      };
+      await waitFor(checkEnd);
+
+      const callsAtEnd = onVisiblePosition.mock.calls.length;
+      view.rerender(renderWindow(chatWindow(20)));
+      await act(async () => external.notify());
+      await waitFor(() => {
+        expect(onVisiblePosition.mock.calls.length).toBeGreaterThan(callsAtEnd);
+        checkEnd();
+      });
     } finally {
       external.restore();
     }
