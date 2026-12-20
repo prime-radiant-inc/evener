@@ -389,6 +389,14 @@ func TestRepetitionNudgeText_NamesSupportedWake(t *testing.T) {
 			t.Fatalf("repetitionNudgeText(2, report_done) = %q, missing standalone API token %q", got, token)
 		}
 	}
+	quietStart := strings.Index(got, "log_quietly_and_end_turn")
+	jobWatch := strings.Index(got, "job_watch")
+	if quietStart < 0 || jobWatch <= quietStart {
+		t.Fatalf("repetitionNudgeText(2, report_done) = %q, want quiet-yield call before job_watch guidance", got)
+	}
+	if quietCall := got[quietStart:jobWatch]; !repetitionNudgeHasAPIToken(quietCall, "content") {
+		t.Fatalf("repetitionNudgeText(2, report_done) quiet-yield call = %q, missing standalone API token content", quietCall)
+	}
 }
 
 func repetitionNudgeHasAPIToken(text, token string) bool {

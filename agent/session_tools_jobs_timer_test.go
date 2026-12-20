@@ -3,10 +3,12 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -197,6 +199,58 @@ func TestJobWatchTool_OneShotDelegateTimerRefused(t *testing.T) {
 	}
 	if got := s.jobManager.watchCount(); got != 0 {
 		t.Fatalf("refused delegate timer installed %d watch(es)", got)
+	}
+}
+
+func TestJobWatchTool_OneShotDelegateTimerRefusalNamesBoundSchemaHandoff(t *testing.T) {
+	t.Parallel()
+	profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{"type": "string"})
+	call := func(id, name, args string) llm.Response {
+		return agenttest.ToolCallResponse(llm.ToolCallData{ID: id, Name: name, Arguments: json.RawMessage(args)})
+	}
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return call("timer", "job_watch", `{"operation":"create","repeat_seconds":300}`)
+		},
+		func(llm.Request) llm.Response {
+			return call("missing-output", "submit_report", `{"content":"Check back in five minutes.","next":"send_and_end_turn"}`)
+		},
+		func(llm.Request) llm.Response {
+			return call("final", "submit_report", `{"content":"Check back in five minutes.","next":"send_and_end_turn","output":"Check back in five minutes."}`)
+		},
+	)
+	cfg := minimalTestSessionConfig(t)
+	cfg.spawn.parentSessionID = "parent-session"
+	cfg.TurnEndsProcess = true
+	cfg.ResultToolName = "submit_report"
+	s := newSession(t, withAdapter(adapter), withProfile(profile), withStateDir(t.TempDir()), withConfig(cfg))
+	reply, err := s.ProcessInput(tripwireCtx(t), "start", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	timer := communicateToolResult(t, s, "timer")
+	if !timer.IsError {
+		t.Fatalf("one-shot delegate timer create succeeded: %+v", timer)
+	}
+	refusal := fmt.Sprint(timer.Content)
+	if !strings.Contains(refusal, cfg.ResultToolName) ||
+		!strings.Contains(refusal, tool.CommunicateNextSendAndEndTurn) ||
+		!hasAPIToken(refusal, "content") || !hasAPIToken(refusal, "output") {
+		t.Fatalf("timer refusal = %q, want configured result tool %q, next=%q, content, and output", refusal, cfg.ResultToolName, tool.CommunicateNextSendAndEndTurn)
+	}
+	if got := s.jobManager.watchCount(); got != 0 {
+		t.Fatalf("refused timer installed %d watch(es)", got)
+	}
+	missing := communicateToolResult(t, s, "missing-output")
+	if !missing.IsError {
+		t.Fatalf("bound-schema handoff without output = %+v, want error", missing)
+	}
+	final := communicateToolResult(t, s, "final")
+	if final.IsError || !s.communicated() {
+		t.Fatalf("bound-schema handoff with output = %+v, communicated=%v", final, s.communicated())
+	}
+	if reply != "Check back in five minutes." {
+		t.Fatalf("reply = %q, want the handed-off timing and purpose", reply)
 	}
 }
 
