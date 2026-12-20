@@ -171,11 +171,12 @@ struct EvidenceBody: View {
         }
         EvidenceImages(scope: scope, images: Self.uniqueImages((activity.item.outputImages ?? []) + activity.images.map(\.image)))
         if !payload.outgoingMessage.isEmpty, let input = payload.input {
-            DisclosureGroup("Arguments") { ToolValueContent(value: input) }
+            EvidenceFold(Text("Arguments")) { ToolValueContent(value: input) }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.arguments")
         }
         if jobs == nil, !payload.metadata.isEmpty {
-            DisclosureGroup("Result details") { ToolValueContent(value: .object(payload.metadata)) }
+            EvidenceFold(Text("Result details")) { ToolValueContent(value: .object(payload.metadata)) }
         }
     }
 
@@ -196,11 +197,8 @@ struct EvidenceBody: View {
     }
 
     private func recordedResult(_ value: JSONValue) -> some View {
-        DisclosureGroup {
+        EvidenceFold(Text("Recorded result"), toggleIdentifier: "evidence.recordedResult") {
             ToolValueContent(value: value)
-        } label: {
-            Text("Recorded result")
-                .accessibilityIdentifier("evidence.recordedResult")
         }
     }
 
@@ -374,6 +372,47 @@ private struct IdentifiersFold: View {
 }
 
 // MARK: Parts
+
+/// A part of the evidence folded until asked for: its words in secondary
+/// ink with the fold's chevron after them, and what it holds under them
+/// once open. It stays as it was left while the page is up.
+struct EvidenceFold<Content: View>: View {
+    let title: Text
+    /// The identifier of the row that opens and closes the fold.
+    var toggleIdentifier: String?
+    @ViewBuilder let content: Content
+    @State private var isOpen = false
+
+    init(_ title: Text, toggleIdentifier: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.toggleIdentifier = toggleIdentifier
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            if let toggleIdentifier {
+                toggle.accessibilityIdentifier(toggleIdentifier)
+            } else {
+                toggle
+            }
+            if isOpen { content }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var toggle: some View {
+        Button {
+            isOpen.toggle()
+        } label: {
+            FoldLine(words: title, isOpen: isOpen)
+                .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isOpen ? Text("Expanded") : Text("Collapsed"))
+    }
+}
 
 /// A quiet line that says what there is not: no output, no matches.
 struct EvidenceNote: View {
