@@ -413,7 +413,7 @@ func expandPluginRootArgs(args []string, pluginDir string) []string {
 // to a hooks file. If manifestHooks is a JSON object, it is parsed inline.
 // Otherwise, reads <pluginDir>/hooks/hooks.json if it exists.
 // The resolved file path is threaded into each RegisteredHook.SourcePath.
-func discoverPluginHooksDiag(pluginDir string, manifestHooks json.RawMessage, pluginName string) (hooks map[HookEvent][]RegisteredHook, unsupported map[HookEvent]bool, unknown map[string]bool, err error) {
+func discoverPluginHooksDiag(pluginDir string, manifestHooks json.RawMessage, pluginName string, rec *readRecorder) (hooks map[HookEvent][]RegisteredHook, unsupported map[HookEvent]bool, unknown map[string]bool, err error) {
 	if len(manifestHooks) > 0 {
 		trimmed := bytes.TrimLeft(manifestHooks, " \t\n\r")
 		if len(trimmed) > 0 && trimmed[0] == '"' {
@@ -426,7 +426,7 @@ func discoverPluginHooksDiag(pluginDir string, manifestHooks json.RawMessage, pl
 			if !filepath.IsAbs(path) {
 				path = filepath.Join(pluginDir, path)
 			}
-			data, err := pluginReadFile(path)
+			data, err := rec.readFile(path)
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("reading hooks file %q: %w", path, err)
 			}
@@ -440,7 +440,7 @@ func discoverPluginHooksDiag(pluginDir string, manifestHooks json.RawMessage, pl
 
 	// Default: read <pluginDir>/hooks/hooks.json
 	defaultPath := filepath.Join(pluginDir, "hooks", "hooks.json")
-	data, err := pluginReadFile(defaultPath)
+	data, err := rec.readFile(defaultPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[HookEvent][]RegisteredHook{}, nil, nil, nil

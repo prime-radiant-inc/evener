@@ -160,7 +160,7 @@ type selectionMCPFile struct {
 // discoverPluginSkills scans a plugin's skills directories and returns
 // skills namespaced as "pluginName:skillName".
 func discoverPluginSkills(pluginDir, pluginName string) map[string]skill.SkillMeta {
-	dirs := resolveComponentDirs(pluginDir, "skills", nil)
+	dirs := resolveComponentDirs(pluginDir, "skills", nil, nil)
 	raw := map[string]skill.SkillMeta{}
 	for _, dir := range dirs {
 		skill.ScanSkillsDir(dir, raw)
@@ -373,7 +373,19 @@ func loadPluginMCPFileWith(path, pluginDir string, parse func(map[string]json.Ra
 // codex flavor's SessionStart hooks re-inject on resume, which double-injects
 // under evener. The chosen flavor is recorded in Instance.ManifestFlavor.
 func Load(dir string) (Instance, error) {
-	return loadWithMCPDiscovery(dir, pluginDiscoverMCP)
+	return loadWithMCPDiscovery(dir, pluginDiscoverMCP, nil)
+}
+
+// LoadWithReadSet is Load plus the (path, stat) identity of every manifest,
+// agent, command, and hook input whose state can change Broken, including
+// paths outside the plugin directory that overrides or symlinks resolve to
+// and the class of any failed stat. The read set is returned even when the
+// load fails, so validation of a broken plugin records what it read before
+// the failure too.
+func LoadWithReadSet(dir string) (Instance, []ReadStamp, error) {
+	rec := &readRecorder{}
+	instance, err := loadWithMCPDiscovery(dir, pluginDiscoverMCP, rec)
+	return instance, rec.stamps(), err
 }
 
 // LoadWithLaunchEnv is Load with MCP server configs expanded under launchEnv
@@ -391,7 +403,7 @@ func LoadWithLaunchEnv(dir string, launchEnv map[string]string) (Instance, error
 func LoadWithLaunchEnvMode(dir string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode) (Instance, error) {
 	return loadWithMCPDiscovery(dir, func(pluginDir string, manifestMCPServers json.RawMessage, pluginName string) ([]mcpconfig.ServerConfig, []string, error) {
 		return discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, manifestMCPServers, pluginName, launchEnv, mode)
-	})
+	}, nil)
 }
 
 // LoadForSelection loads a plugin manifest and components without decoding
@@ -412,7 +424,7 @@ func LoadForSelection(dir string) (Instance, error) {
 			captured.err = readErr
 		}
 		return nil, nil, nil
-	})
+	}, nil)
 	if err != nil {
 		return Instance{}, err
 	}
@@ -420,7 +432,8 @@ func LoadForSelection(dir string) (Instance, error) {
 	return instance, nil
 }
 
-func loadWithMCPDiscovery(dir string, discoverMCP func(string, json.RawMessage, string) ([]mcpconfig.ServerConfig, []string, error)) (Instance, error) {
+func loadWithMCPDiscovery(dir string, discoverMCP func(string, json.RawMessage, string) ([]mcpconfig.ServerConfig, []string, error), rec *readRecorder) (Instance, error) {
+	rec.record(dir)
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return Instance{}, fmt.Errorf("resolving plugin dir %q: %w", dir, err)
@@ -429,17 +442,20 @@ func loadWithMCPDiscovery(dir string, discoverMCP func(string, json.RawMessage, 
 	if err != nil {
 		return Instance{}, fmt.Errorf("resolving plugin dir %q: %w", dir, err)
 	}
+	if resolved != dir {
+		rec.record(resolved)
+	}
 
 	manifestPath := filepath.Join(resolved, ".claude-plugin", "plugin.json")
 	flavor := "claude"
-	if _, err := pluginStat(manifestPath); err != nil {
+	if _, err := rec.stat(manifestPath); err != nil {
 		if !os.IsNotExist(err) {
 			return Instance{}, fmt.Errorf("reading plugin manifest %q: %w", manifestPath, err)
 		}
 		manifestPath = filepath.Join(resolved, ".codex-plugin", "plugin.json")
 		flavor = "codex"
 	}
-	data, err := pluginReadFile(manifestPath)
+	data, err := rec.readFile(manifestPath)
 	if err != nil {
 		return Instance{}, fmt.Errorf("reading plugin manifest %q: %w", manifestPath, err)
 	}
@@ -452,20 +468,20 @@ func loadWithMCPDiscovery(dir string, discoverMCP func(string, json.RawMessage, 
 	lp := Instance{Manifest: manifest, Dir: resolved, ManifestFlavor: flavor, ManifestPath: manifestPath}
 	lp.Skills = discoverPluginSkills(resolved, manifest.Name)
 
-	agents, skippedAgents, err := pluginDiscoverAgents(resolved, manifest.Agents, manifest.Name)
+	agents, skippedAgents, err := pluginDiscoverAgents(resolved, manifest.Agents, manifest.Name, rec)
 	if err != nil {
 		return Instance{}, fmt.Errorf("in plugin at %q: %w", resolved, err)
 	}
 	lp.Agents = agents
 
-	commands, skippedCommands, err := pluginDiscoverCommands(resolved, manifest.Commands, manifest.Name)
+	commands, skippedCommands, err := pluginDiscoverCommands(resolved, manifest.Commands, manifest.Name, rec)
 	if err != nil {
 		return Instance{}, fmt.Errorf("in plugin at %q: %w", resolved, err)
 	}
 	lp.Commands = commands
 	lp.SkippedComponents = slices.Concat(skippedAgents, skippedCommands)
 
-	hooks, unsupportedHooks, unknownHooks, err := pluginDiscoverHooks(resolved, manifest.Hooks, manifest.Name)
+	hooks, unsupportedHooks, unknownHooks, err := pluginDiscoverHooks(resolved, manifest.Hooks, manifest.Name, rec)
 	if err != nil {
 		return Instance{}, fmt.Errorf("in plugin at %q: %w", resolved, err)
 	}
@@ -619,12 +635,12 @@ func MergeCommands(instances []Instance, evenerwide map[string]Command) map[stri
 // directory exists on disk. If override is a string, it is resolved relative to
 // pluginDir and added. If override is a []any of strings, each is resolved and
 // added. Custom paths supplement defaults, they don't replace them.
-func resolveComponentDirs(pluginDir string, defaultName string, override any) []string {
+func resolveComponentDirs(pluginDir string, defaultName string, override any, rec *readRecorder) []string {
 	var dirs []string
 
 	// Include the default dir if it exists on disk.
 	defaultDir := filepath.Join(pluginDir, defaultName)
-	if info, err := pluginStat(defaultDir); err == nil && info.IsDir() {
+	if info, err := rec.stat(defaultDir); err == nil && info.IsDir() {
 		dirs = append(dirs, defaultDir)
 	}
 
@@ -647,7 +663,7 @@ func resolveComponentDirs(pluginDir string, defaultName string, override any) []
 // A path may be a directory (scanned non-recursively for .md files) or an
 // individual .md file — Claude Code manifests allow both forms (e.g.
 // "agents": ["./agents/browser-user.md"]). Missing paths are skipped.
-func componentMarkdownFiles(paths []string) ([]string, error) {
+func componentMarkdownFilesWithReadSet(paths []string, rec *readRecorder) ([]string, error) {
 	var files []string
 	for _, p := range paths {
 		absolute, err := filepath.Abs(p)
@@ -655,7 +671,7 @@ func componentMarkdownFiles(paths []string) ([]string, error) {
 			return nil, fmt.Errorf("resolving component path %q: %w", p, err)
 		}
 		p = absolute
-		info, err := pluginStat(p)
+		info, err := rec.stat(p)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -668,7 +684,7 @@ func componentMarkdownFiles(paths []string) ([]string, error) {
 			}
 			continue
 		}
-		entries, err := pluginReadDir(p)
+		entries, err := rec.readDir(p)
 		if err != nil {
 			return nil, fmt.Errorf("reading component dir %q: %w", p, err)
 		}

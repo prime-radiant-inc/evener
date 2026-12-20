@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	agentplugin "primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/appwire"
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -19,6 +21,19 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/internal/plugins"
 )
+
+// loadPluginListItem runs the recording loader on pluginDir and wraps its
+// validation result as the plugin list item the notices gate consumes.
+func loadPluginListItem(pluginDir, plugin, marketplace string) plugins.ListItem {
+	instance, reads, loadErr := agentplugin.LoadWithReadSet(pluginDir)
+	return plugins.ListItem{
+		Plugin:      plugin,
+		Marketplace: marketplace,
+		Broken:      loadErr != nil || len(instance.SkippedComponents) > 0,
+		InstallPath: pluginDir,
+		ReadSet:     reads,
+	}
+}
 
 // The notices name what blocks sessions (S11, spec 7.1): a provider instance
 // that needs signing in again, with this hub's live sessions whose current
@@ -53,11 +68,11 @@ func TestHubNoticesNameWhatBlocksSessions(t *testing.T) {
 				{Provider: "codex-jesse-fsck.com", NeedsLogin: true},
 			}}, nil
 		},
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
+			return []plugins.ListItem{
 				{Plugin: "go", Marketplace: "acme"},
 				{Plugin: "superpowers", Marketplace: "obra", Broken: true},
-			}}, nil
+			}, nil
 		},
 		sources: sources,
 		roster:  roster,
@@ -124,7 +139,7 @@ func TestHubNoticesReadTheAuthAndPluginControllers(t *testing.T) {
 	pluginsController := &hubPluginsController{mgr: plugins.NewManager(pluginRoot)}
 	notices := &hubNotices{
 		auth:    func() (appwire.AuthListResponse, error) { return auth.List(appwire.EmptyParams{}) },
-		plugins: pluginsController.ListPlugins,
+		plugins: pluginsController.NoticePlugins,
 	}
 
 	got, failed := notices.derive(context.Background())
@@ -225,8 +240,8 @@ func TestHubNoticesLeaveOutAKindThatFailsToRead(t *testing.T) {
 		auth: func() (appwire.AuthListResponse, error) {
 			return appwire.AuthListResponse{}, errors.New("credentials unreadable")
 		},
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
-			return appwire.PluginListResponse{}, errors.New("store unreadable")
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
+			return nil, errors.New("store unreadable")
 		},
 		sources: sources,
 	}
@@ -335,12 +350,16 @@ func TestHubNoticesReadDerivesWhenNoDeriveIsInFlight(t *testing.T) {
 	}
 }
 
-// The gate only skips the plugin derive once the plugin world has held
-// still across a derive: the read that follows a change verifies the
-// tree, and the read after that skips. The sign-in leg reads live state
-// and derives on every read regardless.
+// The gate caches the plugin answer under the registry stamp and the recorded
+// validation read set, verified against fresh stats after the derive and on
+// every cache hit. The sign-in leg reads live state and derives on every read
+// regardless.
 func TestHubNoticesSkipThePluginDeriveWhileThePluginWorldIsUnchanged(t *testing.T) {
 	installDir := t.TempDir()
+	writeTestPluginManifest(t, installDir, "code-marketplace")
+	if err := os.WriteFile(filepath.Join(installDir, ".claude-plugin", "plugin.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	var authReads, pluginReads atomic.Int32
 	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
 	notices := &hubNotices{
@@ -348,22 +367,20 @@ func TestHubNoticesSkipThePluginDeriveWhileThePluginWorldIsUnchanged(t *testing.
 			authReads.Add(1)
 			return appwire.AuthListResponse{}, nil
 		},
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
 			pluginReads.Add(1)
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", Broken: true, InstallPath: installDir,
-			}}}, nil
+			return []plugins.ListItem{loadPluginListItem(installDir, "code-marketplace", "official")}, nil
 		},
 		pluginStamp: func() plugins.RegistryStamp { return stamp },
 	}
 
-	// The first read derives; the second verifies the tree held still across
-	// a derive; the third skips the plugin leg.
+	// The first read derives and verifies the recorded read set; reads after
+	// that serve the cached answer.
 	notices.read(context.Background())
 	notices.read(context.Background())
 	gated := notices.read(context.Background())
-	if got := pluginReads.Load(); got != 2 {
-		t.Fatalf("three reads of a stable plugin world ran %d plugin derives, want the first two only", got)
+	if got := pluginReads.Load(); got != 1 {
+		t.Fatalf("three reads of a stable plugin world ran %d plugin derives, want the first only", got)
 	}
 	if got := authReads.Load(); got != 3 {
 		t.Fatalf("the gated read ran %d auth reads, want 3: the sign-in leg stays live every read", got)
@@ -379,7 +396,7 @@ func TestHubNoticesSkipThePluginDeriveWhileThePluginWorldIsUnchanged(t *testing.
 	// the verified cache.
 	stamp = plugins.RegistryStamp{Exists: true, ModTime: time.Unix(2, 0), Size: 12}
 	registryOnly := notices.read(context.Background())
-	if got := pluginReads.Load(); got != 3 {
+	if got := pluginReads.Load(); got != 2 {
 		t.Fatalf("a registry-only change ran %d plugin derives, want a re-derive from the verified cache", got)
 	}
 	if got := authReads.Load(); got != 4 {
@@ -389,11 +406,11 @@ func TestHubNoticesSkipThePluginDeriveWhileThePluginWorldIsUnchanged(t *testing.
 		t.Fatalf("registry-miss read = %+v, want the re-derived broken-plugin notice", registryOnly)
 	}
 
-	// The registry-only read both re-derives and re-verifies in one read —
-	// the tree held still across it — so the gate re-engages immediately.
+	// The registry-only read both re-derives and re-verifies in one read, so
+	// the gate re-engages immediately.
 	notices.read(context.Background())
 	notices.read(context.Background())
-	if got := pluginReads.Load(); got != 3 {
+	if got := pluginReads.Load(); got != 2 {
 		t.Fatalf("reads after the registry change ran %d plugin derives, want the gate re-engaged with no further derives", got)
 	}
 	if got := authReads.Load(); got != 6 {
@@ -402,11 +419,11 @@ func TestHubNoticesSkipThePluginDeriveWhileThePluginWorldIsUnchanged(t *testing.
 
 	// A plugin directory that went missing is the case the notices exist to
 	// name: the identity moved, so the plugin leg re-derives.
-	if err := os.Remove(installDir); err != nil {
+	if err := os.RemoveAll(installDir); err != nil {
 		t.Fatal(err)
 	}
 	missing := notices.read(context.Background())
-	if got := pluginReads.Load(); got != 4 {
+	if got := pluginReads.Load(); got != 3 {
 		t.Fatalf("a missing plugin directory ran %d plugin derives, want a re-derive after the identity moved", got)
 	}
 	if len(missing) != 1 || missing[0].Kind != appwire.NoticeKindPluginBroken {
@@ -414,107 +431,108 @@ func TestHubNoticesSkipThePluginDeriveWhileThePluginWorldIsUnchanged(t *testing.
 	}
 }
 
-// A plugin directory whose walk fails — missing, unreadable — never
-// caches: a constantly failing walk compares equal to itself, so caching on
-// it would mask whatever changed behind the failure. The missing
-// directory's answer stays fresh because every read validates it, and the
-// directory reappearing is just another read.
+// Restoring a missing plugin directory clears the cached broken notice: the
+// recording loader returns the missing install path in its read set, so the
+// cached answer is invalidated when the directory and its manifest reappear.
 func TestHubNoticesReDeriveWhenAMissingPluginDirectoryReappears(t *testing.T) {
+	ctx := context.Background()
 	installDir := t.TempDir()
+	writeTestPluginManifest(t, installDir, "widget")
+	if err := os.RemoveAll(installDir); err != nil {
+		t.Fatal(err)
+	}
 	var pluginReads atomic.Int32
 	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
 	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
 			pluginReads.Add(1)
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", Broken: true, InstallPath: installDir,
-			}}}, nil
+			return []plugins.ListItem{loadPluginListItem(installDir, "widget", "acme")}, nil
 		},
 		pluginStamp: func() plugins.RegistryStamp { return stamp },
 	}
 
-	if err := os.Remove(installDir); err != nil {
-		t.Fatal(err)
+	missing := notices.read(ctx)
+	notices.read(ctx)
+	if got := pluginReads.Load(); got != 1 {
+		t.Fatalf("a stable missing plugin directory ran %d plugin derives over two reads, want the cached answer", got)
 	}
-	for range 3 {
-		notices.read(context.Background())
-	}
-	if got := pluginReads.Load(); got != 3 {
-		t.Fatalf("a plugin directory the walk cannot see ran %d plugin derives over three reads, want one per read", got)
+	if len(missing) != 1 || missing[0].Kind != appwire.NoticeKindPluginBroken {
+		t.Fatalf("read with the plugin directory missing = %+v, want the broken-plugin notice", missing)
 	}
 
-	if err := os.Mkdir(installDir, 0o755); err != nil {
-		t.Fatal(err)
+	writeTestPluginManifest(t, installDir, "widget")
+	restored := notices.read(ctx)
+	if got := pluginReads.Load(); got != 2 {
+		t.Fatalf("a restored plugin directory ran %d plugin derives, want a re-derive", got)
 	}
-	notices.read(context.Background())
-	if got := pluginReads.Load(); got != 4 {
-		t.Fatalf("a reappearing plugin directory ran %d plugin derives, want a re-derive", got)
+	if len(restored) != 0 {
+		t.Fatalf("read after restoring the plugin directory = %+v, want the cached broken notice cleared", restored)
 	}
 }
 
-// An edit that lands while the derive is reading the plugin's files —
-// between validation's parse and the identity walk — must not be cached as
-// the answer's identity: the gate verifies the tree held still across the
-// derive before it skips, so the answer a later read serves reflects the
-// edited tree, not the bytes the moving derive happened to read.
+// An edit that lands while the derive is reading the plugin's files must not
+// be cached as the answer's identity: the gate re-stats the recorded read set
+// after validation and caches only when the fresh stats match, so a later
+// read serves the edited tree, not the bytes the moving derive happened to
+// read.
 func TestHubNoticesDoNotCacheAnAnswerWhoseTreeMovedDuringTheDerive(t *testing.T) {
 	installDir := t.TempDir()
+	writeTestPluginManifest(t, installDir, "code-marketplace")
 	component := filepath.Join(installDir, "skill.md")
-	if err := os.WriteFile(component, []byte("one"), 0o644); err != nil {
+	if err := os.WriteFile(component, []byte("---\nname: helper\ndescription: helps\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"code-marketplace","version":"1.0.0","agents":["skill.md"]}`
+	if err := os.WriteFile(filepath.Join(installDir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var pluginReads atomic.Int32
 	var editDuringNextDerive bool
 	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
 	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
 			pluginReads.Add(1)
-			// The fixture models validation reading the file before the edit
-			// lands: an emptied file is a broken plugin.
-			data, _ := os.ReadFile(component)
-			response := appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", Broken: len(data) == 0, InstallPath: installDir,
-			}}}
+			items := []plugins.ListItem{loadPluginListItem(installDir, "code-marketplace", "official")}
 			if editDuringNextDerive {
 				editDuringNextDerive = false
 				// The edit lands after validation has read the old contents
-				// and before the gate walks the tree: the derive's answer
-				// describes the pre-edit file while the walk sees the
-				// post-edit tree.
-				if err := os.WriteFile(component, nil, 0o644); err != nil {
+				// and before the gate re-stats the recorded read set: the
+				// derive's answer describes the pre-edit file while the fresh
+				// stat sees the post-edit tree.
+				if err := os.WriteFile(component, []byte("not an agent\n"), 0o644); err != nil {
 					t.Error(err)
 				}
 			}
-			return response, nil
+			return items, nil
 		},
 		pluginStamp: func() plugins.RegistryStamp { return stamp },
 	}
 
-	// Two reads warm a verified cache over the pre-edit tree.
+	// Warm a verified cache over the pre-edit tree.
 	notices.read(context.Background())
 	notices.read(context.Background())
-	if got := pluginReads.Load(); got != 2 {
-		t.Fatalf("a stable plugin world ran %d plugin derives, want the first two only", got)
+	if got := pluginReads.Load(); got != 1 {
+		t.Fatalf("a stable plugin world ran %d plugin derives, want the first only", got)
 	}
 
 	// The registry moves so the next read derives, and the edit lands during
 	// that derive: its healthy answer describes the pre-edit file, and the
-	// tree it would be stored under has already moved. The verified-cache
-	// discipline stores the identity without the answer.
+	// recorded identity has already moved. The verified-cache discipline
+	// refuses to cache the answer.
 	stamp = plugins.RegistryStamp{Exists: true, ModTime: time.Unix(2, 0), Size: 12}
 	editDuringNextDerive = true
 	moving := notices.read(context.Background())
-	if got := pluginReads.Load(); got != 3 {
+	if got := pluginReads.Load(); got != 2 {
 		t.Fatalf("a registry change ran %d plugin derives, want the re-derive", got)
 	}
 	if len(moving) != 0 {
 		t.Fatalf("the moving derive answered %+v, want the pre-edit healthy answer", moving)
 	}
 
-	// The read after the moving derive re-derives — the stored identity has
-	// no answer — and, finding the tree still, caches the post-edit truth.
+	// The read after the moving derive re-derives and, finding the recorded
+	// read set still, caches the post-edit truth.
 	verified := notices.read(context.Background())
-	if got := pluginReads.Load(); got != 4 {
+	if got := pluginReads.Load(); got != 3 {
 		t.Fatalf("the read after a tree that moved during the derive ran %d plugin derives, want a re-derive: a moving derive's answer is never cached", got)
 	}
 	if len(verified) != 1 || verified[0].Kind != appwire.NoticeKindPluginBroken {
@@ -522,10 +540,10 @@ func TestHubNoticesDoNotCacheAnAnswerWhoseTreeMovedDuringTheDerive(t *testing.T)
 	}
 
 	// The verified answer serves from the cache and stays the post-edit
-	// truth — the exact answer a shape that cached the moving derive's
+	// truth: the exact answer a shape that cached the moving derive's
 	// pre-edit bytes under the post-edit identity would get wrong.
 	cached := notices.read(context.Background())
-	if got := pluginReads.Load(); got != 4 {
+	if got := pluginReads.Load(); got != 3 {
 		t.Fatalf("a still tree ran %d plugin derives, want the gate re-engaged after the re-derive", got)
 	}
 	if len(cached) != 1 || cached[0].Kind != appwire.NoticeKindPluginBroken {
@@ -533,43 +551,45 @@ func TestHubNoticesDoNotCacheAnAnswerWhoseTreeMovedDuringTheDerive(t *testing.T)
 	}
 }
 
-// A symlinked component directory is read through by validation (its
-// reads follow symlinks), so the gate's walk must follow it too: an edit to
-// a file under the symlink's target is an edit to the plugin world.
-func TestHubNoticesWalkThroughSymlinkedComponentDirectories(t *testing.T) {
+// A symlinked agents directory is read through by validation (its reads
+// follow symlinks); the recorded read-set path stats the symlink target, so
+// an edit under the target invalidates the cached healthy answer.
+func TestHubNoticesReDeriveThroughSymlinkedComponentDirectories(t *testing.T) {
 	installDir := t.TempDir()
+	writeTestPluginManifest(t, installDir, "code-marketplace")
 	shared := t.TempDir()
-	if err := os.Symlink(shared, filepath.Join(installDir, "skills")); err != nil {
+	if err := os.Symlink(shared, filepath.Join(installDir, "agents")); err != nil {
 		t.Fatal(err)
 	}
-	component := filepath.Join(shared, "SKILL.md")
-	if err := os.WriteFile(component, []byte("one"), 0o644); err != nil {
+	component := filepath.Join(shared, "helper.md")
+	if err := os.WriteFile(component, []byte("---\nname: helper\ndescription: helps\n---\nbody\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var pluginReads atomic.Int32
 	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
 	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
 			pluginReads.Add(1)
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", Broken: true, InstallPath: installDir,
-			}}}, nil
+			return []plugins.ListItem{loadPluginListItem(installDir, "code-marketplace", "official")}, nil
 		},
 		pluginStamp: func() plugins.RegistryStamp { return stamp },
 	}
 
 	notices.read(context.Background())
 	notices.read(context.Background())
-	if got := pluginReads.Load(); got != 2 {
-		t.Fatalf("a stable symlinked plugin world ran %d plugin derives, want the first two only", got)
+	if got := pluginReads.Load(); got != 1 {
+		t.Fatalf("a stable symlinked plugin world ran %d plugin derives, want the first only", got)
 	}
 
-	if err := os.WriteFile(component, []byte("a much longer body of text"), 0o644); err != nil {
+	if err := os.WriteFile(component, []byte("not an agent\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	notices.read(context.Background())
-	if got := pluginReads.Load(); got != 3 {
+	broken := notices.read(context.Background())
+	if got := pluginReads.Load(); got != 2 {
 		t.Fatalf("an edit under a symlinked component directory ran %d plugin derives, want a re-derive", got)
+	}
+	if len(broken) != 1 || broken[0].Kind != appwire.NoticeKindPluginBroken {
+		t.Fatalf("read after breaking the symlinked component = %+v, want the broken-plugin notice", broken)
 	}
 }
 
@@ -580,11 +600,11 @@ func TestHubNoticesWalkThroughSymlinkedComponentDirectories(t *testing.T) {
 func TestHubNoticesReadSurvivesAPanickingDerive(t *testing.T) {
 	var pluginReads atomic.Int32
 	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
 			if pluginReads.Add(1) == 1 {
 				panic("fixture: the derive is buggy")
 			}
-			return appwire.PluginListResponse{}, nil
+			return nil, nil
 		},
 	}
 
@@ -606,107 +626,29 @@ func TestHubNoticesReadSurvivesAPanickingDerive(t *testing.T) {
 	}
 }
 
-// A directory whose walk fails — missing, unreadable, holding a dangling
-// symlink — must never become a stable identity: a constantly failing walk
-// compares equal to itself while the tree behind it changes, so the gate
-// would mask manifest edits behind a broken symlink forever. A walk that
-// fails validates on every read instead.
-func TestHubNoticesNeverCacheAPluginWorldTheWalkCannotSee(t *testing.T) {
-	installDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(installDir, "skill.md"), []byte("one"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(installDir, "nowhere"), filepath.Join(installDir, "dangling")); err != nil {
-		t.Fatal(err)
-	}
-	var pluginReads atomic.Int32
-	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
-	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
-			pluginReads.Add(1)
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", Broken: true, InstallPath: installDir,
-			}}}, nil
-		},
-		pluginStamp: func() plugins.RegistryStamp { return stamp },
-	}
-
-	for range 3 {
-		notices.read(context.Background())
-	}
-	if got := pluginReads.Load(); got != 3 {
-		t.Fatalf("a plugin world the walk cannot see ran %d plugin derives over three reads, want one per read: a failing walk never caches", got)
-	}
-}
-
-// A tree deeper than the walk's symlink-loop bound is a walk that cannot
-// finish: the walk saw only a prefix of the files validation reads, so
-// treating that prefix as the tree's identity could pin a stale answer
-// while the files beyond the bound change. Such a tree validates on every
-// read, like one whose walk failed outright.
-func TestHubNoticesNeverCacheAPluginTreeTheWalkCannotFinish(t *testing.T) {
-	installDir := t.TempDir()
-	deep := installDir
-	for range pluginWalkDepth + 1 {
-		deep = filepath.Join(deep, "d")
-	}
-	if err := os.MkdirAll(deep, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(deep, "hooks.json"), []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var pluginReads atomic.Int32
-	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
-	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
-			pluginReads.Add(1)
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", InstallPath: installDir,
-			}}}, nil
-		},
-		pluginStamp: func() plugins.RegistryStamp { return stamp },
-	}
-
-	for range 3 {
-		notices.read(context.Background())
-	}
-	if got := pluginReads.Load(); got != 3 {
-		t.Fatalf("a tree deeper than the walk bound ran %d plugin derives over three reads, want one per read: a truncated walk never caches", got)
-	}
-}
-
 // Validation opens the manifest and reads it; a permission change moves no
 // mtime and no size, so the identity must carry the file mode: a manifest
 // the hub user can no longer read changes the broken-plugin answer, and the
 // cached answer must not survive it.
 func TestHubNoticesReDeriveWhenAPluginsFilesChangeOnlyPermissions(t *testing.T) {
 	installDir := t.TempDir()
-	manifest := filepath.Join(installDir, "skill.md")
-	if err := os.WriteFile(manifest, []byte("one"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestPluginManifest(t, installDir, "code-marketplace")
+	manifest := filepath.Join(installDir, ".claude-plugin", "plugin.json")
 	var pluginReads atomic.Int32
 	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
 	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
 			pluginReads.Add(1)
-			// The fixture models validation: a manifest the read cannot open
-			// yields no bytes, and a manifest with no bytes is a broken plugin
-			// — the open's outcome is the answer, not a failed read.
-			data, _ := os.ReadFile(manifest)
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", Broken: len(data) == 0, InstallPath: installDir,
-			}}}, nil
+			return []plugins.ListItem{loadPluginListItem(installDir, "code-marketplace", "official")}, nil
 		},
 		pluginStamp: func() plugins.RegistryStamp { return stamp },
 	}
 
-	// Two reads verify the healthy tree; the third reads the cache.
+	// The first read verifies and caches; the second reads the cache.
 	notices.read(context.Background())
 	notices.read(context.Background())
-	if got := pluginReads.Load(); got != 2 {
-		t.Fatalf("a stable healthy plugin world ran %d plugin derives, want the first two only", got)
+	if got := pluginReads.Load(); got != 1 {
+		t.Fatalf("a stable healthy plugin world ran %d plugin derives, want the first only", got)
 	}
 	// The answer this phase asserts depends on the mode actually denying the
 	// read; a host that reads through mode-0000 (root, CAP_DAC_OVERRIDE) would
@@ -718,7 +660,7 @@ func TestHubNoticesReDeriveWhenAPluginsFilesChangeOnlyPermissions(t *testing.T) 
 	t.Cleanup(func() { _ = os.Chmod(manifest, 0o644) })
 
 	broken := notices.read(context.Background())
-	if got := pluginReads.Load(); got != 3 {
+	if got := pluginReads.Load(); got != 2 {
 		t.Fatalf("a permission-only change ran %d plugin derives, want a re-derive the cached answer cannot survive", got)
 	}
 	if len(broken) != 1 || broken[0].Kind != appwire.NoticeKindPluginBroken {
@@ -727,12 +669,13 @@ func TestHubNoticesReDeriveWhenAPluginsFilesChangeOnlyPermissions(t *testing.T) 
 }
 
 // Validation reads through directories: the default hooks path opens
-// hooks/hooks.json, and a missing file reads as "no hooks" while a file
-// the hub cannot traverse to reads as a broken plugin. An empty hooks/
-// directory still enumerates without search permission — the walk sees no
-// file move — so the identity must carry the directory's own stat too.
+// hooks/hooks.json, and a missing file reads as "no hooks" while a path the
+// hub cannot traverse to reads as a broken plugin. Losing search permission
+// changes the recorded path's stat error class from missing to permission, so
+// the cached healthy answer cannot survive and the broken notice appears.
 func TestHubNoticesReDeriveWhenADirectoryLosesSearchPermission(t *testing.T) {
 	installDir := t.TempDir()
+	writeTestPluginManifest(t, installDir, "widget")
 	hooks := filepath.Join(installDir, "hooks")
 	if err := os.Mkdir(hooks, 0o755); err != nil {
 		t.Fatal(err)
@@ -740,25 +683,17 @@ func TestHubNoticesReDeriveWhenADirectoryLosesSearchPermission(t *testing.T) {
 	var pluginReads atomic.Int32
 	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
 	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
 			pluginReads.Add(1)
-			// The fixture models the loader's distinction: opening the
-			// default hooks file through a directory without search
-			// permission fails, and that failure — not the file's absence —
-			// is the broken-plugin answer.
-			_, err := os.Open(filepath.Join(hooks, "hooks.json"))
-			broken := err != nil && !os.IsNotExist(err)
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", Broken: broken, InstallPath: installDir,
-			}}}, nil
+			return []plugins.ListItem{loadPluginListItem(installDir, "widget", "acme")}, nil
 		},
 		pluginStamp: func() plugins.RegistryStamp { return stamp },
 	}
 
 	notices.read(context.Background())
 	notices.read(context.Background())
-	if got := pluginReads.Load(); got != 2 {
-		t.Fatalf("a stable plugin world ran %d plugin derives, want the first two only", got)
+	if got := pluginReads.Load(); got != 1 {
+		t.Fatalf("a stable plugin world ran %d plugin derives, want the first only", got)
 	}
 
 	// The denial injection needs a host that honors search permission.
@@ -769,15 +704,26 @@ func TestHubNoticesReDeriveWhenADirectoryLosesSearchPermission(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(hooks, 0o755) })
 
 	broken := notices.read(context.Background())
-	if got := pluginReads.Load(); got != 3 {
+	if got := pluginReads.Load(); got != 2 {
 		t.Fatalf("a directory search-permission change ran %d plugin derives, want a re-derive the cached answer cannot survive", got)
 	}
 	if len(broken) != 1 || broken[0].Kind != appwire.NoticeKindPluginBroken {
 		t.Fatalf("read after the directory permission change = %+v, want the broken-plugin notice", broken)
 	}
+
+	if err := os.Chmod(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	restored := notices.read(context.Background())
+	if got := pluginReads.Load(); got != 3 {
+		t.Fatalf("restoring directory search permission ran %d plugin derives, want a re-derive", got)
+	}
+	if len(restored) != 0 {
+		t.Fatalf("read after restoring directory search permission = %+v, want the cached broken notice cleared", restored)
+	}
 }
 
-// An ownership repair moves no field the identity walks by hand: chown
+// An ownership repair moves no field the identity records by hand: chown
 // changes who may read the file, which changes the broken-plugin answer,
 // while leaving its mode, mtime, and size alone. The identity carries the
 // inode's change time for exactly this class (the same
@@ -790,30 +736,26 @@ func TestHubNoticesReDeriveWhenADirectoryLosesSearchPermission(t *testing.T) {
 // still, which moves the change time and nothing else the stamp carries.
 func TestHubNoticesReDeriveWhenAFileMovesOnlyItsChangeTime(t *testing.T) {
 	installDir := t.TempDir()
-	skill := filepath.Join(installDir, "skill.md")
-	if err := os.WriteFile(skill, []byte("one"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(skill)
+	writeTestPluginManifest(t, installDir, "code-marketplace")
+	manifest := filepath.Join(installDir, ".claude-plugin", "plugin.json")
+	info, err := os.Stat(manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var pluginReads atomic.Int32
 	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
 	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
 			pluginReads.Add(1)
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", InstallPath: installDir,
-			}}}, nil
+			return []plugins.ListItem{loadPluginListItem(installDir, "code-marketplace", "official")}, nil
 		},
 		pluginStamp: func() plugins.RegistryStamp { return stamp },
 	}
 
 	notices.read(context.Background())
 	notices.read(context.Background())
-	if got := pluginReads.Load(); got != 2 {
-		t.Fatalf("a stable plugin world ran %d plugin derives, want the first two only", got)
+	if got := pluginReads.Load(); got != 1 {
+		t.Fatalf("a stable plugin world ran %d plugin derives, want the first only", got)
 	}
 
 	// The kernel stamps inode times from a coarse, tick-granular clock, so
@@ -821,38 +763,21 @@ func TestHubNoticesReDeriveWhenAFileMovesOnlyItsChangeTime(t *testing.T) {
 	// same tick, the "updated" change time would collide with the cached
 	// one and the re-derive would depend on scheduler luck.
 	time.Sleep(20 * time.Millisecond)
-	if err := os.Chtimes(skill, info.ModTime().Add(7*time.Second), info.ModTime()); err != nil {
+	if err := os.Chtimes(manifest, info.ModTime().Add(7*time.Second), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	notices.read(context.Background())
-	if got := pluginReads.Load(); got != 3 {
+	if got := pluginReads.Load(); got != 2 {
 		t.Fatalf("an ownership-class change ran %d plugin derives, want a re-derive the cached answer cannot survive", got)
 	}
 }
 
-// The seam-injected unit tests above prove the gate's rules; this one
-// proves the production app turns it on. The app is built the way
-// startup builds it, with a real plugin store and a real installed
-// plugin, so a wiring that dropped the stamp binding — silently
-// re-deriving on every pulse with every unit test green — fails here.
-func TestHubNoticesProductionWiringEngagesThePluginGate(t *testing.T) {
-	ctx := context.Background()
+// installTestWidget installs the shared directory-source widget fixture and
+// returns the plugin manager and the installed plugin's path.
+func installTestWidget(ctx context.Context, t *testing.T) (*plugins.Manager, string) {
+	t.Helper()
 	marketplace := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(marketplace, ".claude-plugin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mj := `{"name":"acme","owner":{"name":"o"},"plugins":[{"name":"widget","source":"./plugins/widget"}]}`
-	if err := os.WriteFile(filepath.Join(marketplace, ".claude-plugin", "marketplace.json"), []byte(mj), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	widget := filepath.Join(marketplace, "plugins", "widget")
-	if err := os.MkdirAll(filepath.Join(widget, ".claude-plugin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(widget, ".claude-plugin", "plugin.json"), []byte(`{"name":"widget","version":"1.0.0"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
+	writeTestMarketplace(t, marketplace)
 	mgr := plugins.NewManager(t.TempDir())
 	if _, err := mgr.AddMarketplace(ctx, "", plugins.Source{Kind: plugins.SourceDirectory, Path: marketplace}); err != nil {
 		t.Fatalf("AddMarketplace: %v", err)
@@ -864,15 +789,23 @@ func TestHubNoticesProductionWiringEngagesThePluginGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	var installPath string
 	for _, item := range items {
 		if item.Plugin == "widget" {
-			installPath = item.InstallPath
+			return mgr, item.InstallPath
 		}
 	}
-	if installPath == "" {
-		t.Fatalf("List() = %+v, want the installed widget's path", items)
-	}
+	t.Fatalf("List() = %+v, want the installed widget's path", items)
+	return nil, ""
+}
+
+// The seam-injected unit tests above prove the gate's rules; this one
+// proves the production app turns it on. The app is built the way
+// startup builds it, with a real plugin store and a real installed
+// plugin, so a wiring that dropped the stamp binding — silently
+// re-deriving on every pulse with every unit test green — fails here.
+func TestHubNoticesProductionWiringEngagesThePluginGate(t *testing.T) {
+	ctx := context.Background()
+	mgr, installPath := installTestWidget(ctx, t)
 
 	server, _, _, notices, _, _ := newHubAppServerWithNavigationAndTrace(
 		hubcore.WebConfig{HubStateRoot: t.TempDir(), PluginManager: mgr},
@@ -888,8 +821,8 @@ func TestHubNoticesProductionWiringEngagesThePluginGate(t *testing.T) {
 		t.Fatal("the production app never engaged the notices plugin gate")
 	}
 
-	// A component edit the walk sees re-derives through the real manager
-	// and the broken plugin reaches the Board.
+	// A component edit the recorded read set sees re-derives through the real
+	// manager and the broken plugin reaches the Board.
 	if err := os.WriteFile(filepath.Join(installPath, ".claude-plugin", "plugin.json"), []byte("{"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -905,19 +838,287 @@ func TestHubNoticesProductionWiringEngagesThePluginGate(t *testing.T) {
 	}
 }
 
+// Validation reads manifest-declared component overrides and hook files
+// wherever they resolve, including files outside the installed plugin
+// directory. The gate's identity must cover that read set: editing an outside
+// file changes the broken-plugin answer, and the cached notice must not hide
+// it.
+func TestHubNoticesReDeriveWhenAManifestComponentOutsideTheInstallDirChanges(t *testing.T) {
+	ctx := context.Background()
+	mgr, installPath := installTestWidget(ctx, t)
+
+	shared := t.TempDir()
+	outside := filepath.Join(shared, "helper.md")
+	valid := []byte("---\nname: helper\ndescription: helps\n---\nbody\n")
+	if err := os.WriteFile(outside, valid, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(installPath, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeManifest := func(manifest string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(installPath, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := fmt.Sprintf(`{"name":"widget","version":"1.0.0","agents":[%q]}`, rel)
+	writeManifest(manifest)
+
+	server, _, _, notices, _, _ := newHubAppServerWithNavigationAndTrace(
+		hubcore.WebConfig{HubStateRoot: t.TempDir(), PluginManager: mgr},
+		appsource.NewRegistry(), nil, nil, nil)
+	t.Cleanup(func() { _ = server.Shutdown(ctx) })
+
+	hasBroken := func(got []appwire.HubNotice) bool {
+		for _, notice := range got {
+			if notice.Kind == appwire.NoticeKindPluginBroken && notice.Subject == "widget" {
+				return true
+			}
+		}
+		return false
+	}
+	warm := func() {
+		t.Helper()
+		notices.read(ctx)
+		notices.read(ctx)
+		if !notices.pluginGate.stable {
+			t.Fatal("the plugin gate did not verify and cache before the outside edit")
+		}
+	}
+	breakThenRestore := func(label, path string, broken, healthy []byte) {
+		t.Helper()
+		warm()
+		if err := os.WriteFile(path, broken, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := notices.read(ctx); !hasBroken(got) {
+			t.Fatalf("read after breaking %s = %+v, want the broken-plugin notice", label, got)
+		}
+		if err := os.WriteFile(path, healthy, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := notices.read(ctx); hasBroken(got) {
+			t.Fatalf("read after restoring %s = %+v, want no broken-plugin notice", label, got)
+		}
+	}
+
+	// Breaking the outside component changes validation's answer without
+	// moving anything inside the installed plugin directory.
+	breakThenRestore("the manifest's outside component", outside, []byte("not an agent\n"), valid)
+
+	// The same holds for a hook file the manifest names by an absolute path
+	// outside the install directory.
+	outsideHooks := filepath.Join(shared, "hooks.json")
+	if err := os.WriteFile(outsideHooks, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(fmt.Sprintf(`{"name":"widget","version":"1.0.0","agents":[%q],"hooks":%q}`, rel, outsideHooks))
+	breakThenRestore("the manifest's outside hook file", outsideHooks, []byte("{"), []byte("{}"))
+
+	// A hook path expressed through ${CLAUDE_PLUGIN_ROOT} but resolving
+	// outside the install directory is part of the same read set.
+	expandedHooks := filepath.Join(shared, "expanded-hooks.json")
+	if err := os.WriteFile(expandedHooks, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	relHooks, err := filepath.Rel(installPath, expandedHooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookExpr := "${CLAUDE_PLUGIN_ROOT}/" + filepath.ToSlash(relHooks)
+	writeManifest(fmt.Sprintf(`{"name":"widget","version":"1.0.0","agents":[%q],"hooks":%q}`, rel, hookExpr))
+	breakThenRestore("the ${CLAUDE_PLUGIN_ROOT} outside hook", expandedHooks, []byte("{"), []byte("{}"))
+
+	// A manifest component override can resolve through a symlink to a
+	// target outside the install directory; editing the target must move
+	// the recorded identity.
+	targetDir := filepath.Join(shared, "linked-agents")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	targetAgent := filepath.Join(targetDir, "linked.md")
+	if err := os.WriteFile(targetAgent, valid, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(shared, "agents-link")
+	if err := os.Symlink(targetDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	relLink, err := filepath.Rel(installPath, linkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(fmt.Sprintf(`{"name":"widget","version":"1.0.0","agents":[%q]}`, relLink))
+	breakThenRestore("a symlinked outside target", targetAgent, []byte("not an agent\n"), valid)
+}
+
+// A path validation consulted can change between missing and blocked without
+// ever existing: a missing parent becomes a non-directory, a symlink loop,
+// or an unreadable directory. Each stat failure class is a distinct identity,
+// so the cached healthy answer cannot outlive the transition.
+func TestHubNoticesReDeriveWhenOutsideReadSetStatErrorClassChanges(t *testing.T) {
+	validHelper := []byte("---\nname: helper\ndescription: helps\n---\nbody\n")
+	cases := []struct {
+		name       string
+		needsPerms bool
+		mutate     func(t *testing.T, root, blocked, outside string)
+		restore    func(t *testing.T, root, blocked, outside string)
+	}{
+		{
+			name: "ENOTDIR",
+			mutate: func(t *testing.T, root, blocked, outside string) {
+				t.Helper()
+				if err := os.WriteFile(blocked, []byte("not a directory"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			restore: func(t *testing.T, root, blocked, outside string) {
+				t.Helper()
+				if err := os.Remove(blocked); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "ELOOP",
+			mutate: func(t *testing.T, root, blocked, outside string) {
+				t.Helper()
+				if err := os.Mkdir(blocked, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, outside); err != nil {
+					t.Fatal(err)
+				}
+			},
+			restore: func(t *testing.T, root, blocked, outside string) {
+				t.Helper()
+				if err := os.Remove(outside); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(blocked); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "EACCES",
+			needsPerms: true,
+			mutate: func(t *testing.T, root, blocked, outside string) {
+				t.Helper()
+				if err := os.Mkdir(blocked, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(outside, validHelper, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(blocked, 0o444); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
+			},
+			restore: func(t *testing.T, root, blocked, outside string) {
+				t.Helper()
+				if err := os.Chmod(blocked, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(outside); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(blocked); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.needsPerms {
+				testperm.RequireUnreadablePathEnforced(t)
+			}
+			ctx := context.Background()
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			pluginDir := filepath.Join(root, "installed")
+			writeTestPluginManifest(t, pluginDir, "widget")
+			blocked := filepath.Join(root, "blocked")
+			outside := filepath.Join(blocked, "helper.md")
+			rel, err := filepath.Rel(pluginDir, outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := fmt.Sprintf(`{"name":"widget","version":"1.0.0","agents":[%q]}`, rel)
+			if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			var pluginReads atomic.Int32
+			stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
+			notices := &hubNotices{
+				plugins: func(context.Context) ([]plugins.ListItem, error) {
+					pluginReads.Add(1)
+					return []plugins.ListItem{loadPluginListItem(pluginDir, "widget", "acme")}, nil
+				},
+				pluginStamp: func() plugins.RegistryStamp { return stamp },
+			}
+
+			// Warm and verify the gate, then prove a third read serves the
+			// cached healthy answer without re-deriving.
+			notices.read(ctx)
+			notices.read(ctx)
+			if !notices.pluginGate.stable {
+				t.Fatal("the plugin gate did not verify and cache before the stat error class changed")
+			}
+			readsBefore := pluginReads.Load()
+			if got := notices.read(ctx); len(got) != 0 {
+				t.Fatalf("cached read = %+v, want no notice while the outside path is missing", got)
+			}
+			if got := pluginReads.Load(); got != readsBefore {
+				t.Fatalf("cached read ran %d derives, want the verified cache to skip the derive", got-readsBefore)
+			}
+
+			tc.mutate(t, root, blocked, outside)
+			changed := notices.read(ctx)
+			var broken bool
+			for _, notice := range changed {
+				if notice.Kind == appwire.NoticeKindPluginBroken && notice.Subject == "widget" {
+					broken = true
+				}
+			}
+			if !broken {
+				t.Fatalf("read after the outside path became %s = %+v, want the broken-plugin notice", tc.name, changed)
+			}
+			if got := pluginReads.Load(); got != readsBefore+1 {
+				t.Fatalf("read after the outside path became %s ran %d derives, want one re-derive", tc.name, got-readsBefore)
+			}
+
+			tc.restore(t, root, blocked, outside)
+			restored := notices.read(ctx)
+			for _, notice := range restored {
+				if notice.Kind == appwire.NoticeKindPluginBroken && notice.Subject == "widget" {
+					t.Fatalf("read after restoring the missing outside path = %+v, want no broken-plugin notice", restored)
+				}
+			}
+		})
+	}
+}
+
 // The flight is shared, so the derive must not ride any one reader's
 // cancellation: a dying request's context must not fail the answer the
 // watcher's pulse joined.
 func TestHubNoticesDeriveIgnoresTheLeadingReadersCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	notices := &hubNotices{
-		plugins: func(ctx context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(ctx context.Context) ([]plugins.ListItem, error) {
 			if ctx.Err() != nil {
-				return appwire.PluginListResponse{}, ctx.Err()
+				return nil, ctx.Err()
 			}
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
+			return []plugins.ListItem{{
 				Plugin: "code-marketplace", Marketplace: "official", Broken: true, InstallPath: "/tmp/nowhere",
-			}}}, nil
+			}}, nil
 		},
 	}
 	cancel()
@@ -930,22 +1131,24 @@ func TestHubNoticesDeriveIgnoresTheLeadingReadersCancellation(t *testing.T) {
 
 // Broken comes from parsing the installed plugin's files, so a component
 // file edited in place changes the answer without moving the install
-// directory's own stat: the identity must walk the files, not just the
-// directory.
+// directory's own stat: the recorded read set carries the file's identity.
 func TestHubNoticesReDeriveWhenAPluginFileIsEditedInPlace(t *testing.T) {
 	installDir := t.TempDir()
+	writeTestPluginManifest(t, installDir, "code-marketplace")
 	component := filepath.Join(installDir, "skill.md")
 	if err := os.WriteFile(component, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"code-marketplace","version":"1.0.0","agents":["skill.md"]}`
+	if err := os.WriteFile(filepath.Join(installDir, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var pluginReads atomic.Int32
 	stamp := plugins.RegistryStamp{Exists: true, ModTime: time.Unix(1, 0), Size: 10}
 	notices := &hubNotices{
-		plugins: func(context.Context) (appwire.PluginListResponse, error) {
+		plugins: func(context.Context) ([]plugins.ListItem, error) {
 			pluginReads.Add(1)
-			return appwire.PluginListResponse{Plugins: []appwire.PluginEntry{{
-				Plugin: "code-marketplace", Marketplace: "official", Broken: true, InstallPath: installDir,
-			}}}, nil
+			return []plugins.ListItem{loadPluginListItem(installDir, "code-marketplace", "official")}, nil
 		},
 		pluginStamp: func() plugins.RegistryStamp { return stamp },
 	}
