@@ -192,7 +192,7 @@ private struct WatchRowView: View {
                     }
                     .textStyle(.rowTitle)
                     .fontWeight(row.armed ? .semibold : .regular)
-                    .foregroundStyle(row.armed ? Theme.ink : Theme.inkSecondary)
+                    .foregroundStyle(Theme.ink)
                 }
                 if row.note != nil, showsSubject {
                     subject
