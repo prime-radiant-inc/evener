@@ -204,8 +204,10 @@ function useReaderWindow(
     return { turns: limitOutlineTurns(turns, newer, "newest"), hasNewer: false };
   }, [turns, page, saved, oldest, fallback]);
   useLayoutEffect(() => {
-    if (page?.requestedOlder && visible && "session" in visible && !visible.requestedOlder) publish(visible);
-  }, [page, visible, publish]);
+    // An append must trim from the window this pane is reading, even if another pane fetched the prefix.
+    if (!saved || !page || !visible || visible === page || !("session" in visible)) return;
+    if (comparePositions(outlineBounds(visible.turns).first, outlineBounds(page.turns).first) < 0) publish(visible);
+  }, [saved, page, visible, publish]);
   return useMemo(() => {
     const hasNewer = visible?.hasNewer ?? false;
     const { first, last } = outlineBounds(visible?.turns ?? tail?.history?.turns ?? []);

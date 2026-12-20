@@ -1929,6 +1929,7 @@ describe("cached outline open", () => {
       });
       await threadsStore.getState().ensureThread(REF);
       await settleOutlineWritesForTests();
+      if (mode.endsWith("saved")) liveSession().readerPageSize = 46;
       const { result, unmount } = renderHook(
         () => [useTranscript(REF, "scrollback"), useTranscript(REF, "live")] as const,
       );
@@ -1984,6 +1985,13 @@ describe("cached outline open", () => {
           await act(() => result.current[1].loadOlder());
           expect(shown(1)).toEqual(ids);
           expect(result.current[1].hasOlder).toBe(false);
+          act(() => result.current[1].onVisiblePosition?.(rows[0]?.position, rows[10]?.position));
+          await act(async () => {
+            emitHistory(client, { length: 93, items: [versionedRow(91), versionedRow(92)] });
+            await flushLiveWrite(liveSession());
+          });
+          expect(shown(1)).toEqual([...ids, "row_91"]);
+          expect(result.current[1].hasNewer).toBe(true);
           expect(cursors).toEqual(["earlier"]);
           return;
         }
