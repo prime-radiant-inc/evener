@@ -1,5 +1,4 @@
 import EvenerDesign
-import HighlightSwift
 import SwiftUI
 
 /// The head every evidence page opens with: what the call acted on in SF
@@ -11,12 +10,11 @@ struct EvidenceHead: View {
     var subject: String?
     /// The copy action a long press on the subject offers.
     var subjectCopyLabel: LocalizedStringResource?
-    /// Whether the subject is a shell command, set in its syntax colours.
-    var subjectIsCommand = false
     var intent: String?
     var state: EvidenceStateWords?
     var facts: Text?
-    var identifier = "evidence.header"
+    /// The head's own identifier; nil when the page's container carries it.
+    var identifier: String? = "evidence.header"
     var subjectIdentifier = "evidence.subject"
     /// The facts line's own identifier, for a page whose facts line holds
     /// what used to be its own fields.
@@ -25,10 +23,21 @@ struct EvidenceHead: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        if let identifier {
+            lines
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(identifier)
+        } else {
+            lines
+        }
+    }
+
+    private var lines: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let subject {
-                subjectText(subject)
+                Text(verbatim: subject)
                     .textStyle(.code)
+                    .foregroundStyle(Theme.ink)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .contextMenu {
@@ -56,16 +65,6 @@ struct EvidenceHead: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(identifier)
-    }
-
-    @ViewBuilder private func subjectText(_ subject: String) -> some View {
-        if subjectIsCommand {
-            CodeText(subject).highlightLanguage(.bash)
-        } else {
-            Text(verbatim: subject).foregroundStyle(Theme.ink)
-        }
     }
 
     /// The state, then the facts. At the accessibility sizes each takes the
@@ -100,7 +99,23 @@ struct EvidenceHead: View {
 /// runs, the diamond when it failed, and no mark when it ended as it should.
 struct EvidenceStateWords {
     var signal: Signal?
-    let word: Text
+    /// The words at a moment. They change only once a minute at most.
+    let word: (Date) -> Text
+    let changesOverTime: Bool
+
+    init(signal: Signal? = nil, word: Text) {
+        self.signal = signal
+        self.word = { _ in word }
+        changesOverTime = false
+    }
+
+    /// Words that count time, such as how long a job has run, redrawn
+    /// once a minute.
+    init(signal: Signal?, everyMinute word: @escaping (Date) -> Text) {
+        self.signal = signal
+        self.word = word
+        changesOverTime = true
+    }
 }
 
 /// A call's state on the facts line. A failure's words are in the failed
@@ -118,19 +133,29 @@ struct EvidenceState: View {
             if let signal = state.signal {
                 FirstLineMark(signal: signal)
             }
-            if state.signal == .failed {
-                state.word
-                    .textStyle(.state)
-                    .foregroundStyle(Signal.failed.ink)
+            if state.changesOverTime {
+                TimelineView(.everyMinute) { context in words(at: context.date) }
             } else {
-                state.word
-                    .textStyle(.supporting)
-                    .foregroundStyle(Theme.inkSecondary)
+                words(at: .now)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("evidence.state")
+    }
+
+    /// A failure's words are in the failed ink; every other state's are
+    /// plain secondary ink.
+    @ViewBuilder private func words(at now: Date) -> some View {
+        if state.signal == .failed {
+            state.word(now)
+                .textStyle(.state)
+                .foregroundStyle(Signal.failed.ink)
+        } else {
+            state.word(now)
+                .textStyle(.supporting)
+                .foregroundStyle(Theme.inkSecondary)
+        }
     }
 }
 

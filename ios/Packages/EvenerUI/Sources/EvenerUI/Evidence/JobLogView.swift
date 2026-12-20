@@ -186,29 +186,28 @@ private struct JobLogHeader: View {
     let job: JobActivityJob?
 
     var body: some View {
-        if let job {
-            let command = job.command.trimmingCharacters(in: .whitespacesAndNewlines)
-            let intent = job.description.trimmingCharacters(in: .whitespacesAndNewlines)
-            let state = JobState(job: job)
-            let reason = job.reason.trimmingCharacters(in: .whitespacesAndNewlines)
-            VStack(alignment: .leading, spacing: 0) {
-                TimelineView(.everyMinute) { context in
-                    EvidenceHead(
-                        subject: command.isEmpty ? nil : command,
-                        subjectCopyLabel: LocalizedStringResource("Copy command", comment: "Menu item: copies a job's command."),
-                        subjectIsCommand: true,
-                        intent: intent.isEmpty || intent == command ? nil : intent,
-                        state: state.words(at: context.date),
-                        identifier: "jobLog.header", subjectIdentifier: "jobLog.command")
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            if let job {
+                let command = job.command.trimmingCharacters(in: .whitespacesAndNewlines)
+                let intent = job.description.trimmingCharacters(in: .whitespacesAndNewlines)
+                let reason = job.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                EvidenceHead(
+                    subject: command.isEmpty ? nil : command,
+                    subjectCopyLabel: LocalizedStringResource("Copy command", comment: "Menu item: copies a job's command."),
+                    intent: intent.isEmpty || intent == command ? nil : intent,
+                    state: JobState(job: job).words,
+                    identifier: nil, subjectIdentifier: "jobLog.command")
                 if shellJobState(job) != .running, !reason.isEmpty {
                     Text(verbatim: reason)
                         .textStyle(.supporting)
                         .foregroundStyle(Theme.inkSecondary)
                 }
             }
-            .padding(.horizontal, Metrics.pageMargin)
         }
+        .padding(.horizontal, Metrics.pageMargin)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("jobLog.header")
     }
 }
 
@@ -217,9 +216,9 @@ private struct JobLogHeader: View {
 private struct JobState {
     let job: JobActivityJob
 
-    func words(at now: Date) -> EvidenceStateWords {
+    var words: EvidenceStateWords {
         switch shellJobState(job) {
-        case .running: EvidenceStateWords(signal: .working, word: running(at: now))
+        case .running: EvidenceStateWords(signal: .working, everyMinute: running(at:))
         case .failed: EvidenceStateWords(signal: .failed, word: failed)
         case .done: EvidenceStateWords(word: done)
         }

@@ -212,7 +212,7 @@ private struct EvidenceHeader: View {
     var body: some View {
         let subject = self.subject
         EvidenceHead(
-            subject: subject?.text, subjectCopyLabel: subject?.copyLabel, subjectIsCommand: isCommand,
+            subject: subject?.text, subjectCopyLabel: subject?.copyLabel,
             intent: intent(besides: subject?.text), state: state, facts: facts,
             // A search's pattern and where it looked are its subject and
             // facts, so its facts line holds its parameters.
@@ -221,11 +221,6 @@ private struct EvidenceHeader: View {
 
     private var isSearch: Bool {
         if case .search = evidence { return true }
-        return false
-    }
-
-    private var isCommand: Bool {
-        if case .command = evidence { return true }
         return false
     }
 
