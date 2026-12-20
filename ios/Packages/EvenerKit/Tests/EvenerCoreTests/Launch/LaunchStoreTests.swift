@@ -1455,28 +1455,28 @@ struct LaunchStoreTests {
         let store = makeStore(hub)
         await store.setCwd("/project", refresh: false)
         let load = Task { try await store.loadHarnesses() }
-        await hub.answer("evener/harnesses/list", #"{"data":[{"id":"first","kind":"acp"},{"id":"second","kind":"acp"}]}"#)
+        try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"first","kind":"acp"},{"id":"second","kind":"acp"}]}"#)
         try await load.value
         await store.selectHarness("first")
         store.setPrompt("go")
         let failure = #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         let starting = Task { await store.start() }
-        hub.fail(await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
+        hub.fail(try await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
         #expect(await starting.value == .failed)
         #expect(store.problem != .notStarted(hubMessage: "harness refused"))
         await store.selectHarness("second")
         #expect(store.problem == .notStarted(hubMessage: "harness refused"))
 
         let again = Task { await store.start() }
-        hub.fail(await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
+        hub.fail(try await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
         #expect(await again.value == .failed)
         #expect(store.problem != .notStarted(hubMessage: "harness refused"))
         let moving = Task { await store.changeHost("paradise-park") }
         await eventually { store.source == "paradise-park" }
         #expect(store.problem == .notStarted(hubMessage: "harness refused"))
-        await hub.answer("evener/host/request", forwarded: "evener/path/validate", #"{"path":"/project","valid":true}"#)
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
+        try await hub.answer("evener/host/request", forwarded: "evener/path/validate", #"{"path":"/project","valid":true}"#)
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
         await moving.value
         await hub.shutDown()
     }
@@ -1487,14 +1487,14 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         if let harness {
             let load = Task { try await store.loadHarnesses() }
-            await hub.answer("evener/harnesses/list", #"{"data":[{"id":"first","kind":"acp"},{"id":"second","kind":"acp"}]}"#)
+            try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"first","kind":"acp"},{"id":"second","kind":"acp"}]}"#)
             try await load.value
             await store.selectHarness(harness)
         }
         store.setPrompt("go")
         let failure = #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         let starting = Task { await store.start() }
-        hub.fail(await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
+        hub.fail(try await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
         #expect(await starting.value == .failed)
         #expect(store.problem != .notStarted(hubMessage: "harness refused"))
     }
@@ -1519,8 +1519,8 @@ struct LaunchStoreTests {
         }
         await eventually { store.source == "paradise-park" }
         #expect(store.problem == .notStarted(hubMessage: "harness refused"))
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
         await applying.value
         await hub.shutDown()
     }
@@ -1561,7 +1561,7 @@ struct LaunchStoreTests {
         let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
         let starting = Task { await store.start() }
         hub.fail(
-            await hub.request("thread/start"),
+            try await hub.request("thread/start"),
             message: "harness uncertain",
             data: #"{"mutationOutcome":"unknown","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         )
