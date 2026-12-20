@@ -135,7 +135,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 
 	s.awaitRequestForJobNotifications(ctx, jobNotifs)
 
-	// Drain any pending steering messages before the first LLM call (spec 2.5).
+	s.captureTurnBaseline()
 	s.injectDrainedSteering()
 	return true
 }

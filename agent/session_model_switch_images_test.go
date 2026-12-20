@@ -453,7 +453,7 @@ func userImagesInHistory(history []schema.Turn) [][]byte {
 
 func TestRejectedUserImageDoesNotStrandSession(t *testing.T) {
 	t.Parallel()
-	for _, start := range []string{"same session", "cold resume"} {
+	for _, start := range []string{"same session", "cold resume", "promoted steer", "notification"} {
 		t.Run(start, func(t *testing.T) {
 			refusal := llm.ErrorFromHTTPStatus("gw", 400, "model does not support image input", nil, nil)
 			adapter := &agenttest.ScriptedAdapter{
@@ -470,8 +470,24 @@ func TestRejectedUserImageDoesNotStrandSession(t *testing.T) {
 			sess := newSession(t, withProfile(newOpenAICompatProfile("gw", "blind-unknown", 0)), withAdapter(adapter), withStateDir(dir))
 			ctx := t.Context()
 			first := []ImageAttachment{{MediaType: "image/png", Data: validPNGFixture(t)}}
-			if _, err := sess.ProcessInput(ctx, "look", first); !errors.Is(err, refusal) {
-				t.Fatalf("new attachment: %v, want provider refusal", err)
+			var err error
+			if start == "promoted steer" || start == "notification" {
+				if err := sess.EnqueueWithImages(ctx, "look", first); err != nil {
+					t.Fatal(err)
+				}
+				if err := sess.PromoteQueuedAsSteer(ctx, 0, ""); err != nil {
+					t.Fatal(err)
+				}
+				if start == "notification" {
+					_, err = sess.ProcessInputKind(ctx, "", nil, EntryNotification)
+				} else {
+					_, _, err = sess.ProcessPendingUserInput(ctx, nil)
+				}
+			} else {
+				_, err = sess.ProcessInput(ctx, "look", first)
+			}
+			if !errors.Is(err, refusal) {
+				t.Fatalf("new attachment: %v after %d requests, want provider refusal", err, len(adapter.Requests()))
 			}
 			if reqs := adapter.Requests(); len(reqs) != 1 || len(userMessageImages(reqs[0])) != 1 {
 				t.Fatal("want one request with the original attachment")
@@ -553,6 +569,58 @@ func TestRejectedUserImageInSteeringFailsThatTurn(t *testing.T) {
 	}
 	if _, err := sess.ProcessInput(t.Context(), "continue", nil); err != nil || len(adapter.Requests()) != 3 {
 		t.Fatalf("follow-up: got %v after %d requests, want success on third request", err, len(adapter.Requests()))
+	}
+}
+
+func TestRejectedUserImageDuringFallbackToolRecovery(t *testing.T) {
+	t.Parallel()
+	t.Run("refused", func(t *testing.T) { testSteerDuringToolRecovery(t, []string{"backup"}) })
+	t.Run("next model", func(t *testing.T) { testSteerDuringToolRecovery(t, []string{"backup", "vision"}) })
+}
+
+func testSteerDuringToolRecovery(t *testing.T, fallbacks []string) {
+	t.Helper()
+	refusal := llm.ErrorFromHTTPStatus("gw", 400, "unsupported image input", nil, nil)
+	var sess *Session
+	images := []ImageAttachment{{MediaType: "image/png", Data: validPNGFixture(t)}}
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "gw",
+		FaultResponder: func(req llm.Request) error {
+			if req.Model == "primary" {
+				return llm.ErrorFromHTTPStatus("gw", 404, "primary model unavailable", nil, nil)
+			}
+			if req.Model == "vision" {
+				return nil
+			}
+			if len(toolResultImages(req)) > 0 {
+				if err := sess.SteerFromUserWithImages("look", images); err != nil {
+					t.Error(err)
+				}
+				return refusal
+			}
+			if len(userMessageImages(req)) > 0 {
+				return refusal
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
+	}
+	sess = newSession(t, withProfile(newOpenAICompatProfile("gw", "primary", 0)), withAdapter(adapter),
+		withConfig(SessionConfig{ModelFallbacks: fallbacks}))
+	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
+	_, err := sess.ProcessInput(t.Context(), "start", nil)
+	reqs := adapter.Requests()
+	if len(fallbacks) == 1 {
+		if !errors.Is(err, refusal) || len(reqs) != 3 {
+			t.Fatalf("steered attachment after tool recovery: got %v after %d requests, want refusal on third request", err, len(reqs))
+		}
+	} else if err != nil || len(reqs) != 4 || reqs[3].Model != "vision" {
+		t.Fatalf("next fallback: got %v after %d requests, want vision to answer on fourth request", err, len(reqs))
+	}
+	for _, req := range reqs[2:] {
+		if got := userMessageImages(req); len(got) != 1 || !bytes.Equal(got[0], images[0].Data) {
+			t.Fatalf("%s: want the original steered attachment, got %d images", req.Model, len(got))
+		}
 	}
 }
 

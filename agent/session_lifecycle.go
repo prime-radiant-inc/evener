@@ -2448,6 +2448,15 @@ func (s *Session) appendUserInputTurnRefusingPoison(turn schema.Turn) error {
 	return err
 }
 
+// Capture before draining steering, even on turns with no opening prompt.
+// A steered attachment belongs to this turn and must survive image filtering.
+func (s *Session) captureTurnBaseline() {
+	s.mu.Lock()
+	s.turnBoundaries.capture(len(s.history))
+	s.turnBaselineCaptured = true
+	s.mu.Unlock()
+}
+
 func (s *Session) acceptUserInput(ctx context.Context, input string, images []ImageAttachment, inputProvenance *provenance.Causal, drainResumeSessionStart bool) error {
 	return s.acceptUserInputWithSkillSelection(ctx, input, images, inputProvenance, drainResumeSessionStart, nil)
 }
@@ -2541,6 +2550,7 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 
 	if queuedIdentity.ClientMutationID != "" &&
 		s.clientMutationUserTranscriptIncorporated(queuedIdentity.ClientMutationID, queuedIdentity.StableTurnID) {
+		s.captureTurnBaseline()
 		s.injectDrainedSteering()
 		s.clearAskPendingResolution(s.clientMutationAskResolution(queuedIdentity.ClientMutationID))
 		return nil
@@ -2682,17 +2692,8 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 			return fmt.Errorf("incorporate claimed user input: %w", err)
 		}
 	}
-	// The opening user turn is durable now, and this capture must precede
-	// UserPromptSubmit: a steer admitted while that hook blocks lands after
-	// this index, so it stays part of the in-flight turn and an image-blind
-	// target keeps its attachments in the first request. Round zero must not
-	// overwrite the boundary with one that already includes that steer. The
-	// image-ownership baseline is captured with it and stays put when a later
-	// model switch moves the replay boundary (#7719).
-	s.mu.Lock()
-	s.turnBoundaries.capture(len(s.history))
-	s.turnBaselineCaptured = true
-	s.mu.Unlock()
+	// The opening prompt is durable. UserPromptSubmit can admit steering.
+	s.captureTurnBaseline()
 	if queuedIdentity.ClientMutationID == "" {
 		// The direct user turn is durable (or was durably preseeded) at this
 		// point. Earlier admission failures intentionally leave askPending set.
@@ -2842,7 +2843,7 @@ func (s *Session) acceptContinuationInput(_ context.Context, input, stableTurnID
 	// prompt, so a human edit that landed while the goal loop ran is visible.
 	s.maybeAppendNotesContext()
 
-	// Drain any pending steering messages before the first LLM call (spec 2.5).
+	s.captureTurnBaseline()
 	s.injectDrainedSteering()
 	return true
 }
@@ -2858,6 +2859,7 @@ func (s *Session) acceptDelegateAttentionInput() {
 func (s *Session) acceptRuntimeInput(p *provenance.Causal) {
 	s.replaceActiveProvenance(p)
 	s.repairOrphanedToolResults(context.Background(), "before accepting runtime input")
+	s.captureTurnBaseline()
 	s.injectDrainedSteering()
 }
 
@@ -2921,6 +2923,7 @@ func (s *Session) acceptSteeringCarrierInput(ctx context.Context, identity queue
 	// own TurnFailure SteeringCarrier and wrongly resolve an ask on restore.
 	s.setSteeringCarrierClaimDrain(identity.ClientMutationID)
 	defer s.setSteeringCarrierClaimDrain("")
+	s.captureTurnBaseline()
 	delivered := s.injectDrainedSteering()
 	switch s.carrierSteerOutcome(identity) {
 	case carrierSteerUndelivered:

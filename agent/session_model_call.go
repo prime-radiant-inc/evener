@@ -2745,6 +2745,8 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 						}
 						s.mu.Unlock()
 						if len(appended) > 0 {
+							// The retry and any later fallback must see the same fresh steering.
+							fallbackSource.turns = slices.Concat(fallbackSource.turns, appended)
 							extra := expandHistory(appended, replayScope{})
 							fbReq.Messages = append(fbReq.Messages, extra...)
 							if fbReq.UncachedTailMessages > 0 {
