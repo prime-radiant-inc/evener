@@ -67,6 +67,19 @@ public enum LaunchProblem: Hashable, Sendable {
     /// The session started, but this device could not clear the draft, so
     /// the draft stays, held, rather than be started twice.
     case createdButDraftKept
+
+    /// The same problem without the harness diagnostic, which describes the
+    /// host and harness the start used. Other problems carry none.
+    var withoutDiagnostic: LaunchProblem {
+        switch self {
+        case .notStarted(let hubMessage, _, _):
+            .notStarted(hubMessage: hubMessage)
+        case .uncertain(let hubMessage, let retrySafe, _, _):
+            .uncertain(hubMessage: hubMessage, retrySafe: retrySafe)
+        case .earlierUnconfirmed, .createdButDraftKept:
+            self
+        }
+    }
 }
 
 /// The device's draft storage failed.
@@ -572,7 +585,14 @@ public final class LaunchStore {
     /// can be reused; nil leaves the problem as it is.
     private func reconciledRetryProblem() -> LaunchProblem? {
         guard unconfirmedCreation, isUnconfirmedDraft(), !lastStartBlocked else { return nil }
-        if clientMutationId != nil, supportsStartIdempotency { return .uncertain(hubMessage: nil, retrySafe: true) }
+        if clientMutationId != nil, supportsStartIdempotency {
+            // A refresh of the sources keeps what the start itself reported.
+            if case .uncertain(let hubMessage, _, let diagnostic, let diagnosticText) = problem {
+                return .uncertain(
+                    hubMessage: hubMessage, retrySafe: true, diagnostic: diagnostic, diagnosticText: diagnosticText)
+            }
+            return .uncertain(hubMessage: nil, retrySafe: true)
+        }
         if problem == .uncertain(hubMessage: nil, retrySafe: true), LaunchHost.isLocal(source) || sources != nil {
             return .earlierUnconfirmed
         }
@@ -760,6 +780,7 @@ public final class LaunchStore {
         refreshingModels = false
         update {
             if hostChanged {
+                problem = problem?.withoutDiagnostic
                 source = host
                 harnessAnswer = nil
                 harness = ""
@@ -811,6 +832,7 @@ public final class LaunchStore {
         guard editable, id != harness, id.isEmpty || harnesses.contains(where: { $0.id == id }) else { return }
         update {
             advancedRevision += 1
+            problem = problem?.withoutDiagnostic
             harness = id
             model = nil
             reasoning = ""
@@ -880,6 +902,7 @@ public final class LaunchStore {
         catalog += 1
         refreshingModels = false
         update {
+            problem = problem?.withoutDiagnostic
             source = host
             harnessAnswer = nil
             harness = ""
@@ -917,6 +940,7 @@ public final class LaunchStore {
         let hostChanged = setup.host != source
         movePlacement()
         update {
+            if hostChanged || !harness.isEmpty { problem = problem?.withoutDiagnostic }
             source = setup.host
             advancedDrafts = []
             harness = ""
