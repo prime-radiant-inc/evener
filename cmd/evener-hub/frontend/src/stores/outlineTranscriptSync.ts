@@ -701,14 +701,37 @@ export async function readLocalOutlinePage(
   return session.storedAuthority === storedAuthority ? page : serializeRefWrite(ref, read);
 }
 
+/** A pane may outlive the last owner. Reload its range because even the same cut can have replacement rows. */
+export async function restoreOutlinePage(previous: OutlineSession, session: OutlineSession, turns: TurnModel[]) {
+  const cut = previous.storedAuthority;
+  if (
+    previous.cacheKey !== session.cacheKey ||
+    !fencesEqual(previous.fence, session.fence) ||
+    cut.bootGeneration !== session.storedAuthority.bootGeneration ||
+    cut.epoch !== session.storedAuthority.epoch ||
+    cut.snapshotLength !== session.storedAuthority.snapshotLength
+  )
+    return;
+  const { first, last } = outlineBounds(turns);
+  if (!first || !last) return;
+  // The storage edge is exclusive. Include the last visible sub-item.
+  const before = { ...last, sub: (last.sub ?? 0) + 1 };
+  const limit = turns.reduce((count, turn) => count + turn.items.length, 0);
+  const result = await readFencedOutlinePage(session, { before }, limit);
+  if (!result) return;
+  const bounds = outlineBounds(result.turns);
+  if (comparePositions(first, bounds.first) === 0 && comparePositions(last, bounds.last) === 0) return result.turns;
+}
+
 async function readFencedOutlinePage(
   session: OutlineSession,
   edge: { before: ThreadItemPosition } | { after: ThreadItemPosition },
+  limit = session.readerPageSize,
 ) {
   const port = tryCurrentTranscriptCachePort();
   if (!port?.readOutlineWindow) return;
   const { ref, hubScope, storedAuthority } = session;
-  const result = await port.readOutlineWindow(hubScope, ref, session.readerPageSize, edge);
+  const result = await port.readOutlineWindow(hubScope, ref, limit, edge);
   const cached = result.window;
   if (
     !cached?.meta.cachedHeader ||

@@ -557,7 +557,10 @@ holds at most two chunks of 1,000 items each, selected by transcript position
 across turns before body hydration, folding or anchor calculation. An edit
 updates the readers holding that row. Only the live tail supplies temporary
 previews. The pane keeps its window across layout changes and drops it on a
-jump to Live. Selecting a palette match asks Find to restore that item in the
+jump to Live. If the last subscriber leaves, the pane can restore its reading
+line on return. It rereads just that window from the cache when the snapshot
+and fences still match. Otherwise it shows the fresh tail.
+Selecting a palette match asks Find to restore that item in the
 destination pane. Closing Find cancels only Find's demand. A local page must
 still belong to the same reader, session, committed snapshot and alias fences
 when it arrives.

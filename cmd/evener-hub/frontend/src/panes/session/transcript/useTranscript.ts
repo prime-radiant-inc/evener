@@ -22,6 +22,7 @@ import {
   outlineBounds,
   readerOutlineSession,
   readLocalOutlinePage,
+  restoreOutlinePage,
   shouldPrefetchOlderOutline,
 } from "../../../stores/outlineTranscriptSync";
 import { useThreadsStore } from "../../../stores/threads";
@@ -207,9 +208,32 @@ function useTranscriptInternal(
     (current?: ReaderPage) => (current?.session === readerSession && current?.viewId === viewId ? current : undefined),
     [readerSession, viewId],
   );
-  const [page, setPage] = useState(() => view?.getReaderPage());
+  const [page, setPage] = useState(() => forThisView(view?.getReaderPage()));
   const held = forThisView(page);
-  useLayoutEffect(() => view?.setReaderPage(held), [view, held]);
+  // A remount can precede the cache open. Keep the pane's range until hydration
+  // and avoid consuming its capture against a tail that lacks the anchor.
+  const [retained, setRetained] = useState(() => (held ? undefined : view?.getReaderPage()));
+  const restoring =
+    retained?.session.ref === ref && retained.viewId === view?.id && (!tail || session) ? retained : undefined;
+  useLayoutEffect(() => view?.setReaderPage(held ?? restoring), [view, held, restoring]);
+  useLayoutEffect(() => {
+    if (!restoring) {
+      setRetained(undefined);
+      return;
+    }
+    if (!session) return;
+    let active = true;
+    void restoreOutlinePage(restoring.session, session, restoring.turns)
+      .catch(() => undefined)
+      .then((turns) => {
+        if (!active) return;
+        setPage(turns && { ...restoring, session, turns });
+        setRetained(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [restoring, session]);
   const searching = forThisView(probe);
   const holdsRows = !!held || !!searching;
   useLayoutEffect(() => {
@@ -227,7 +251,7 @@ function useTranscriptInternal(
       readerSession.readers.delete(update);
     };
   }, [readerSession, holdsRows]);
-  const display = useReaderWindow(tail, session?.oldest, held);
+  const display = useReaderWindow(restoring ? undefined : tail, session?.oldest, held);
   const probeWindow = useReaderWindow(searching && tail, session?.oldest, searching);
   const search = searching ? probeWindow : display;
   const { model, hasNewer, first, last, localKey } = display;

@@ -674,8 +674,9 @@ describe("cached outline open", () => {
     }
   });
 
-  it("keeps a retained reader's bounded page across a host remount", async () => {
-    const keys = await seedLocalPages(85);
+  it.each(["warm", "closed", "edited", "cleared"])("restores a retained reader on remount: %s", async (state) => {
+    const disk = new IDBFactory();
+    const keys = await seedLocalPages(85, false, disk, [], state === "edited" ? { from: 2, to: 3 } : undefined);
     await previewCachedThread(REF);
     const pane: OpenPaneRecord = { id: "host-remount", type: "session", params: { ref: REF }, slot: "main" };
     const view = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
@@ -691,9 +692,20 @@ describe("cached outline open", () => {
       } finally {
         first.unmount();
       }
+      if (state !== "warm") {
+        releaseCachedThreadPreview(REF);
+        expect(outlineSessionForTests(REF)).toBeUndefined();
+      }
+      if (state === "cleared") await clearOutlineCache();
+      if (state === "edited" || state === "cleared") await seedLocalPages(85, false, disk);
       const remounted = renderHook(() => useTranscript(REF, view));
       try {
-        expect(shown(remounted.result.current)).toEqual(keys);
+        if (state !== "warm") {
+          await act(() => previewCachedThread(REF));
+          await waitFor(() => expect(remounted.result.current.model).toBeDefined());
+        }
+        expect(shown(remounted.result.current)).toEqual(state === "cleared" ? keys.slice(-40) : keys);
+        if (state === "edited") expect(remounted.result.current.model?.turns[0]?.items[2]?.type).toBe("agentMessage");
         act(() => {
           remounted.result.current.returnToLive?.();
         });
