@@ -268,7 +268,7 @@ func (d *acpDelegateDriver) CheckAdmission(_ context.Context, harness string) (a
 		return acpdelegate.LaunchCheck{}, err
 	}
 	if !found || !entry.Installed || !entry.Registered {
-		return acpdelegate.LaunchCheck{State: acpdelegate.LaunchNotInstalled, NextStep: missingProgramNextStep(harness, entry, found)}, nil
+		return acpdelegate.LaunchCheck{State: acpdelegate.LaunchNotInstalled, NextStep: missingProgramNextStep(harness, entry)}, nil
 	}
 	if entry.LaunchBlocked {
 		return acpdelegate.LaunchCheck{State: acpdelegate.LaunchBlocked}, nil
@@ -986,9 +986,10 @@ func (d *acpDelegateDriver) recordLaunchFailure(ctx context.Context, in acplaunc
 
 // missingProgramNextStep names the program a registered harness needs and
 // where to install it, the same step a program_missing diagnostic gives. It is
-// empty when nothing is missing (an unknown or merely disabled harness).
-func missingProgramNextStep(harness string, entry acpprofile.InventoryEntry, found bool) string {
-	if !found || entry.Missing == nil {
+// empty unless the harness is enabled and missing a program: installing one
+// for a harness that is not enabled would not admit it.
+func missingProgramNextStep(harness string, entry acpprofile.InventoryEntry) string {
+	if !entry.Registered || entry.Missing == nil {
 		return ""
 	}
 	return acpdiag.NextStep(acpdiag.Diagnostic{ID: harness, Class: acpdiag.ClassProgramMissing, Resolution: acpdiag.ResolutionFrom(entry)})

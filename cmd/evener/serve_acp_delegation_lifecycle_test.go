@@ -719,6 +719,9 @@ func TestServeACPDelegationStartRefusalMatrix(t *testing.T) {
 		runDelegationStartRefusal(t, nil, "opencode", "not_installed", func(f *acpMCPFixture) {
 			// No PATH entry resolves the recipe's executable.
 			t.Setenv("PATH", t.TempDir())
+		if err := acpprofile.Enable(f.root, "opencode"); err != nil {
+			t.Fatalf("enable opencode: %v", err)
+		}
 			if row := inventoryRow(t, f.root, "opencode"); row.Installed {
 				t.Fatalf("fixture registry still resolves opencode from %+v", row)
 			}
@@ -1876,13 +1879,17 @@ func TestDelegateAdmissionNamesTheMissingProgram(t *testing.T) {
 
 	t.Run("missing program", func(t *testing.T) {
 		f := newACPMCPFixture(t)
-		f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\nchildren = [\"opencode\"]\n")
-		t.Setenv("PATH", t.TempDir())
-		row := inventoryRow(t, f.root, "opencode")
-		if row.Installed || row.Missing == nil {
-			t.Fatalf("fixture registry resolves opencode as %+v, want a missing program", row)
+		f.installPiAdapter("acp-wire-peer")
+		f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\nchildren = [\"pi\"]\n")
+		if err := acpprofile.Enable(f.root, "pi"); err != nil {
+			t.Fatalf("enable the installed pi adapter: %v", err)
 		}
-		check, err := driver.CheckAdmission(context.Background(), "opencode")
+		t.Setenv("PATH", t.TempDir())
+		row := inventoryRow(t, f.root, "pi")
+		if !row.Registered || row.Installed || row.Missing == nil {
+			t.Fatalf("fixture registry resolves pi as %+v, want a missing program", row)
+		}
+		check, err := driver.CheckAdmission(context.Background(), "pi")
 		if err != nil {
 			t.Fatalf("CheckAdmission: %v", err)
 		}
@@ -1891,6 +1898,23 @@ func TestDelegateAdmissionNamesTheMissingProgram(t *testing.T) {
 		}
 		if !strings.Contains(check.NextStep, row.Missing.Program) || !strings.Contains(check.NextStep, row.Missing.Install) {
 			t.Fatalf("next step %q does not name program %q and install pointer %q", check.NextStep, row.Missing.Program, row.Missing.Install)
+		}
+	})
+
+	t.Run("not enabled and missing a program", func(t *testing.T) {
+		f := newACPMCPFixture(t)
+		f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\nchildren = [\"opencode\"]\n")
+		t.Setenv("PATH", t.TempDir())
+		row := inventoryRow(t, f.root, "opencode")
+		if row.Registered || row.Missing == nil {
+			t.Fatalf("fixture registry resolves opencode as %+v, want an unregistered row with a missing program", row)
+		}
+		check, err := driver.CheckAdmission(context.Background(), "opencode")
+		if err != nil {
+			t.Fatalf("CheckAdmission: %v", err)
+		}
+		if check.State != acpdelegate.LaunchNotInstalled || check.NextStep != "" {
+			t.Fatalf("check = %+v, want not_installed with no next step", check)
 		}
 	})
 
