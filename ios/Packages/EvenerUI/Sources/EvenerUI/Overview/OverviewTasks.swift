@@ -49,11 +49,12 @@ private struct TaskRow: View {
     let task: WireTask
     /// Whether the row opens the task's details.
     var goes = false
+    private let column = MarkColumn()
 
     var body: some View {
         MarkedRow {
             Image(systemName: symbol)
-                .font(.system(.body, design: .default, weight: .regular))
+                .font(column.glyphFont)
                 .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
                 .accessibilityHidden(true)
         } content: {
