@@ -80,6 +80,14 @@ import Testing
         #expect(notifications.allSatisfy { NotificationRowFacts($0).isNotice })
         presentation.toggle(steer.notificationFoldID(1))
         #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [1])
+
+        // Find opens the one that holds the words, and ending it puts back
+        // what the person set.
+        presentation.beginFind()
+        presentation.setFindQuery("xcrun simctl launch", near: nil)
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [0, 1])
+        presentation.endFind()
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [1])
     }
 
     @Test func aFailedLinkCheckReturnsMoreProseThanAPreviewShows() async throws {

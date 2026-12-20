@@ -18,6 +18,9 @@ public final class TranscriptDisplayStore {
         var drafts: [TranscriptViewportClass: Draft] = [:]
         var local: TranscriptDisplayConfig?
         var choseLocal = false
+        /// `phoneLevelChanges`, saved with the level it counts so the two
+        /// are always written together. A record without it has seen none.
+        var phoneLevelChanges: Int?
     }
     private let session: HubSession
     private let settings: AppSettings
@@ -29,10 +32,6 @@ public final class TranscriptDisplayStore {
     public private(set) var storageFailed = false
     public private(set) var unreadable = false
     public private(set) var failed: Set<TranscriptViewportClass> = []
-    /// Rises with every change this phone's own Settings make that changes
-    /// `effective`. It is saved, so what a conversation's reader opened
-    /// learns after a relaunch that the phone changed the level since.
-    public private(set) var phoneLevelChanges = 0
     public private(set) var saving: Set<TranscriptViewportClass> = []
     @ObservationIgnored private var read: Task<Void, Never>?
     @ObservationIgnored private var writes: [TranscriptViewportClass: Task<Void, Never>] = [:]
@@ -46,18 +45,19 @@ public final class TranscriptDisplayStore {
         key = "transcriptDisplay.\(session.hub.id.uuidString.lowercased())"
         do { saved = try persistence.load(Saved.self, forKey: key) ?? Saved() }
         catch { saved = Saved(); storageFailed = true; unreadable = true }
-        phoneLevelChanges = (try? persistence.load(Int.self, forKey: levelChangesKey)) ?? 0
     }
 
-    private var levelChangesKey: String { key + ".phoneLevelChanges" }
+    /// Rises with every change this phone's own Settings make that changes
+    /// `effective`. It is saved, so what a conversation's reader opened
+    /// learns after a relaunch that the phone changed the level since.
+    public var phoneLevelChanges: Int { saved.phoneLevelChanges ?? 0 }
 
     /// Counts a change made in this phone's Settings that changed the level
-    /// from `before`.
-    /// Callers change the level first, so `effective` is the level they leave.
+    /// from `before`. Callers change the level first, so `effective` is the
+    /// level they leave, and save the two together after.
     private func changedOnThisPhone(from before: TranscriptDisplayConfig) {
         guard effective != before else { return }
-        phoneLevelChanges += 1
-        try? persistence.save(phoneLevelChanges, forKey: levelChangesKey)
+        saved.phoneLevelChanges = phoneLevelChanges + 1
     }
 
     public var local: TranscriptDisplayConfig? { saved.choseLocal ? saved.local : settings.transcriptOverride }

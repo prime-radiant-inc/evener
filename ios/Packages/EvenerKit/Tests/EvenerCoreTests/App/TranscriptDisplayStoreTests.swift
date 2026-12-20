@@ -121,6 +121,21 @@ import Testing
         return (harness, store)
     }
 
+    @Test func aFailedSaveKeepsTheLevelAndItsChangeCountTogether() async throws {
+        let harness = try BoardHarness(features: #"{"transcriptDisplaySettings":true}"#)
+        let disk = RefusesTheDisplayRecord()
+        let store = TranscriptDisplayStore(session: harness.session, settings: AppSettings(persistence: disk), persistence: disk)
+        let before = store.effective
+        try #require(before != .full)
+        store.setLocal(.full)
+        #expect(store.storageFailed)
+
+        let relaunched = TranscriptDisplayStore(session: harness.session, settings: AppSettings(persistence: disk), persistence: disk)
+        #expect(relaunched.effective == before)
+        #expect(relaunched.phoneLevelChanges == 0)
+        await harness.close()
+    }
+
     @Test func aSaveTheHubRefusesStopsShowingOnThisPhone() async throws {
         let (harness, store) = try await connectedStore()
         store.edit(.mobile, .chat)
@@ -169,5 +184,27 @@ import Testing
         #expect(store.confirmed(.mobile).config == .chat)
         store.close()
         await harness.close()
+    }
+}
+
+/// Persistence that refuses every save of a hub's transcript display
+/// settings record and keeps every other record.
+private final class RefusesTheDisplayRecord: Persistence {
+    struct Refused: Error {}
+    private let inner = InMemoryPersistence()
+
+    func load<T: Decodable>(_ type: T.Type, forKey key: String) throws -> T? {
+        try inner.load(type, forKey: key)
+    }
+
+    func save<T: Encodable>(_ value: T, forKey key: String) throws {
+        if key.hasPrefix("transcriptDisplay."), !key.dropFirst("transcriptDisplay.".count).contains(".") {
+            throw Refused()
+        }
+        try inner.save(value, forKey: key)
+    }
+
+    func remove(forKey key: String) throws {
+        try inner.remove(forKey: key)
     }
 }

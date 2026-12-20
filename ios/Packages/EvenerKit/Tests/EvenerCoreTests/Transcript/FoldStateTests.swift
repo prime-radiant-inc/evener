@@ -13,28 +13,21 @@ private let twoStretches = Kit.turn("turn-1", 15, [
     Kit.item("turn-1", 14) { $0.text = "Both notes are read." },
 ])
 
-/// Two background jobs' endings delivered to the agent together, in one
-/// steer at `position` of turn-1.
-private func jobEndings(at position: UInt) -> ThreadItem {
-    Kit.item("turn-1", position) {
-        $0.type = "steering"
-        $0.steeringKind = SteeringKind.notification.rawValue
-        $0.text = """
-            <job-notification job_id="job_1" event="completed" job_type="shell" description="Build the app" status="completed" reason="" intent="" output_bytes="6" exit_code="0">
-            Job job_1 completed. Complete output below.
-            excerpt:
-            linked
-            </job-notification>
-            <job-notification job_id="job_2" event="completed" job_type="shell" description="Run the tests" status="completed" reason="" intent="" output_bytes="12" exit_code="0">
-            Job job_2 completed. Complete output below.
-            excerpt:
-            green across
-            </job-notification>
-            """
+/// Two reminders about quiet shell jobs delivered to the agent together, in
+/// one steer at `position` of turn-1. Each folds on its own.
+private func quietJobReminders(at position: UInt) -> ThreadItem {
+    let reminders = DemoWorld.silentJobsReminders(
+        "- job_1: running 14m, last output 11m ago: make build",
+        "- job_2: running 26m, last output 12m ago: tail -f tests.log")
+    return Kit.item("turn-1", position) {
+        $0.type = reminders.type
+        $0.steeringKind = reminders.steeringKind
+        $0.text = reminders.text
     }
 }
 
-private let twoJobEndings = Kit.turn("turn-1", 2, [jobEndings(at: 1)])
+/// The words of the second of `quietJobReminders`, and no other row's.
+private let secondReminderWords = "tests.log"
 
 /// `twoStretches`, then a skill's activation, which Tools hides and Find
 /// reveals.
@@ -42,20 +35,20 @@ private let stretchesThenASkill = Kit.turn("turn-1", 16, twoStretches.items + [
     Kit.item("turn-1", 15) { $0.type = "systemMessage"; $0.eventKind = .skillActivated; $0.text = "Loaded the release-notes skill" },
 ])
 
-/// One stretch of three calls with a skill's activation and two jobs'
-/// endings between them, which most levels hide and Find reveals.
+/// One stretch of three calls with a skill's activation and two quiet jobs'
+/// reminders between them, which most levels hide and Find reveals.
 private let aStretchAroundHiddenRows = Kit.turn("turn-1", 17, [
     Kit.item("turn-1", 10) { $0.type = "userMessage"; $0.text = "Read the notes" },
     Kit.item("turn-1", 11) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-1" },
     Kit.item("turn-1", 12) { $0.type = "systemMessage"; $0.eventKind = .skillActivated; $0.text = "Loaded the release-notes skill" },
     Kit.item("turn-1", 13) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-3" },
-    jobEndings(at: 14),
+    quietJobReminders(at: 14),
     Kit.item("turn-1", 15) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-5" },
     Kit.item("turn-1", 16) { $0.text = "All three notes are read." },
 ])
 
-/// `twoStretches`, then two jobs' endings delivered together.
-private let stretchesThenJobEndings = Kit.turn("turn-1", 16, twoStretches.items + [jobEndings(at: 15)])
+/// `twoStretches`, then two quiet jobs' reminders delivered together.
+private let stretchesThenReminders = Kit.turn("turn-1", 16, twoStretches.items + [quietJobReminders(at: 15)])
 
 /// The steer that delivers notifications, and the indexes of its notifications.
 @MainActor
@@ -71,7 +64,7 @@ private func notificationSteer(_ presentation: TranscriptPresentation) -> (block
     return nil
 }
 
-/// What the person opened in a conversation of `stretchesThenJobEndings`
+/// What the person opened in a conversation of `stretchesThenReminders`
 /// at a level that opens stretches: the first call, the second stretch
 /// closed, the first notification, and a grown preview of the call.
 @MainActor
@@ -327,7 +320,7 @@ struct FoldStateTests {
     @Test func aDefaultSavedOnAnotherDeviceShowsAtOnceAndResetsNothing() async throws {
         let storage = InMemoryPersistence()
         let (wire, hub, scope) = try await readConversation(
-            on: storage, turn: stretchesThenJobEndings, level: nil, hubDefaults: true, mobileDefault: .tools)
+            on: storage, turn: stretchesThenReminders, level: nil, hubDefaults: true, mobileDefault: .tools)
         defer { hub.shutDown() }
         let presentation = scope.presentation
         #expect(presentation.arrangedVerbosity == .tools)
@@ -355,7 +348,7 @@ struct FoldStateTests {
     @Test func leavingTheAppAndComingBackResetsNothing() async throws {
         let storage = InMemoryPersistence()
         let (wire, hub, scope) = try await readConversation(
-            on: storage, turn: stretchesThenJobEndings, level: nil, hubDefaults: true, mobileDefault: .tools)
+            on: storage, turn: stretchesThenReminders, level: nil, hubDefaults: true, mobileDefault: .tools)
         defer { hub.shutDown() }
         let presentation = scope.presentation
         let opened = try WhatWasOpened(in: presentation)
@@ -372,7 +365,7 @@ struct FoldStateTests {
     @Test func editingADefaultWaitingToSaveIsAChangeMadeOnThePhone() async throws {
         let storage = InMemoryPersistence()
         let (wire, hub, scope) = try await readConversation(
-            on: storage, turn: stretchesThenJobEndings, level: nil, hubDefaults: true, mobileDefault: .tools)
+            on: storage, turn: stretchesThenReminders, level: nil, hubDefaults: true, mobileDefault: .tools)
         defer { hub.shutDown() }
         let presentation = scope.presentation
         let display = hub.transcriptDisplay
@@ -393,7 +386,7 @@ struct FoldStateTests {
 
     @Test func aClosedConversationResetsAfterPhoneChangesThatEndAtItsLevel() async throws {
         let storage = InMemoryPersistence()
-        let (wire, hub, scope) = try await readConversation(on: storage, turn: stretchesThenJobEndings)
+        let (wire, hub, scope) = try await readConversation(on: storage, turn: stretchesThenReminders)
         let opened = try WhatWasOpened(in: scope.presentation)
         hub.show(nil)
         // Away from the conversation, and back to the level it was left at.
@@ -403,7 +396,7 @@ struct FoldStateTests {
         await wire.close()
 
         let (again, relaunched, reopened) = try await readConversation(
-            on: storage, hub: wire.session.hub, turn: stretchesThenJobEndings, level: nil)
+            on: storage, hub: wire.session.hub, turn: stretchesThenReminders, level: nil)
         defer { relaunched.shutDown() }
         #expect(reopened.presentation.arrangedVerbosity == .tools)
         #expect(opened.isReset(in: reopened.presentation, at: .tools))
@@ -450,14 +443,14 @@ struct FoldStateTests {
         try #require(!before.isEmpty)
         let shown = Set(presentation.blocks.map(\.id))
         presentation.beginFind()
-        for words in ["release-notes", "green across"] {
+        for words in ["release-notes", secondReminderWords] {
             presentation.setFindQuery(words, near: nil)
             let blocks = presentation.blocks
             let new = blocks.filter { !shown.contains($0.id) && $0.actionTally == nil }
-            if words == "green across" && !level.chatOnly {
-                // Only Chat hides the jobs' endings; elsewhere they were shown.
+            if words == secondReminderWords && !level.chatOnly {
+                // Only Chat hides the reminders; elsewhere they were shown.
                 let steer = try #require(notificationSteer(presentation)?.block)
-                #expect(shown.contains(steer.id) && new.isEmpty, "\(level.rawValue) hid the jobs' endings")
+                #expect(shown.contains(steer.id) && new.isEmpty, "\(level.rawValue) hid the reminders")
             } else {
                 #expect(!new.isEmpty, "revealing \(words) at \(level.rawValue) revealed nothing")
             }
@@ -475,42 +468,6 @@ struct FoldStateTests {
         }
         presentation.endFind()
         #expect(stretches() == before)
-        await wire.close()
-    }
-
-    @Test func notificationsDeliveredTogetherFoldOneByOne() async throws {
-        let storage = InMemoryPersistence()
-        let (wire, hub, scope) = try await readConversation(on: storage, turn: twoJobEndings)
-        defer { hub.shutDown() }
-        let presentation = scope.presentation
-        func steer() -> TranscriptBlock? {
-            presentation.blocks.first { block in
-                guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return false }
-                return notice.notifications != nil
-            }
-        }
-        let block = try #require(steer())
-        guard case .row(let row, _) = block.content, case .notice(let notice) = row.content,
-              let fragments = notice.notifications else { return }
-        let notifications = fragments.indices.filter { index in
-            if case .notification = fragments[index] { return true }
-            return false
-        }
-        try #require(notifications.count == 2)
-        #expect(block.openNotifications.isEmpty)
-
-        presentation.toggle(block.notificationFoldID(notifications[0]))
-        #expect(steer()?.openNotifications == [notifications[0]])
-
-        // Find opens the one that holds the words, and closing it puts that back.
-        presentation.beginFind()
-        presentation.setFindQuery("green across", near: nil)
-        #expect(steer()?.openNotifications == Set(notifications))
-        presentation.endFind()
-        #expect(steer()?.openNotifications == [notifications[0]])
-
-        presentation.toggle(block.notificationFoldID(notifications[0]))
-        #expect(steer()?.openNotifications.isEmpty == true)
         await wire.close()
     }
 
@@ -619,7 +576,7 @@ struct FoldStateTests {
     func aRefusedSaveShowsTheHubsDefaultAndResetsNothing(_ conflict: Bool) async throws {
         let storage = InMemoryPersistence()
         let (wire, hub, scope) = try await readConversation(
-            on: storage, turn: stretchesThenJobEndings, level: nil, hubDefaults: true, mobileDefault: .tools)
+            on: storage, turn: stretchesThenReminders, level: nil, hubDefaults: true, mobileDefault: .tools)
         defer { hub.shutDown() }
         let presentation = scope.presentation
         let display = hub.transcriptDisplay
