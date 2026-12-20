@@ -19,12 +19,14 @@ import type {
   TurnModel,
 } from "@evener/appwire-client";
 import {
+  backgroundReceiptOf,
   copyItemTextPresence,
   htmlDisplayID,
   itemIsIdentityOnly,
   liveCodeCallRaw,
   markItemIdentityOnly,
   memoryFileTarget,
+  OUTLINE_COMMAND_OUTPUT_LIMIT,
   parseArgs,
   shellCommand,
   skillDocPath,
@@ -52,7 +54,7 @@ const MESSAGE_INLINE_LIMIT = 16 << 10;
 const SYSTEM_INLINE_LIMIT = 2 << 10;
 const COMMAND_ARGS_LIMIT = 2 << 10;
 const ASK_USER_ARGS_LIMIT = 16 << 10;
-const COMMAND_OUTPUT_LIMIT = 512;
+const COMMAND_OUTPUT_LIMIT = OUTLINE_COMMAND_OUTPUT_LIMIT;
 const COMMAND_RAW_LIMIT = 2 << 10;
 const REASONING_INLINE_LIMIT = 512;
 const FIRST_LINE_LIMIT = 256;
@@ -316,6 +318,7 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
     }
     case "commandExecution": {
       const display = htmlDisplayID(item);
+      const isShell = toolFamily(item.toolName ?? "") === "shell";
       const argsBytes = byteLength(item.argumentsJSON ?? "");
       const outputBytes = byteLength(item.output ?? "");
       const rawBytes = jsonByteLength(item.raw);
@@ -343,7 +346,7 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         // A legacy outline's tool-name fallback is not the value the row names.
         const targetMissing = !meta.summaryTarget;
         const placeholderTarget = meta.summaryTarget === item.toolName;
-        if (targetMissing && toolFamily(item.toolName ?? "") === "shell") {
+        if (targetMissing && isShell) {
           const line = shellCommand(parseArgs(item.argumentsJSON)).split("\n", 1)[0] ?? "";
           meta.summaryTarget = truncateUTF8(line.trim(), SUMMARY_TARGET_LIMIT);
           metaChanged = true;
@@ -364,7 +367,7 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         stripped = true;
       }
       if (outputBytes > (toolDetail === "on-demand" ? 0 : COMMAND_OUTPUT_LIMIT)) {
-        outline.output = "";
+        outline.output = isShell ? (backgroundReceiptOf(item.output) ?? "") : "";
         stripped = true;
       }
       if (rawBytes > (toolDetail === "on-demand" && !display ? 0 : COMMAND_RAW_LIMIT)) {

@@ -9,6 +9,7 @@ import { expect, test } from "vitest";
 import { parseMemoryContext } from "./memoryContext";
 import type { ItemModel } from "./model";
 import { outlineParityCase } from "./testing/outlineParityFixtures";
+import { backgroundJobIdOf } from "./toolEvidence";
 import { filePathArg, toolStepProgress, toolStepSummary, toolStepWords } from "./toolSummaries";
 import { wireItemToModel } from "./transcriptItems";
 
@@ -89,6 +90,13 @@ test("a stripped memory context keeps the classifier and empties only its body",
   expect(outlinedContext?.state).toBe(fullContext?.state);
   expect(outlinedContext?.truncated).toBe(fullContext?.truncated);
   expect(outlinedContext?.content).toBe("");
+});
+
+test("a stripped shell row keeps its background job receipt", () => {
+  const { full, outlined } = models("shell oversized output keeps its background receipt");
+  expect(outlined.bodyOmitted).toBe(true);
+  expect(outlined.output).toBe("[running in background as job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5]");
+  expect(backgroundJobIdOf(outlined)).toBe(backgroundJobIdOf(full));
 });
 
 test("a cleared job watch raw survives as outline watch records", () => {
