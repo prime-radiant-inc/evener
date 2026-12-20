@@ -84,6 +84,23 @@ struct ToolResultContent: View {
     }
 }
 
+/// One labelled field of an object.
+struct ToolField: View {
+    let key: String
+    let value: JSONValue
+    var compact = false
+    var depth = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: ToolValueContent.label(key)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+            ToolValueContent(value: value, compact: compact, depth: depth + 1, field: key)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tool.field." + key)
+    }
+}
+
 /// Objects read as labelled fields. Arrays keep their original order.
 /// Only visible entries are built when an external tool returns a large list.
 struct ToolValueContent: View {
@@ -117,6 +134,7 @@ struct ToolValueContent: View {
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
                         }.tint(Theme.inkSecondary)
+                            .accessibilityIdentifier("tool.identifiers")
                     }
                 }
             }
@@ -156,15 +174,10 @@ struct ToolValueContent: View {
     private func visible(_ count: Int) -> Int { min(count, compact ? (depth == 0 ? 3 : 1) : limit) }
 
     private static let titleKeys = ["title", "name", "subject", "summary", "description", "task", "command"]
-    static let identityKeys: Set<String> = ["id", "job_id", "delegate_id", "work_id", "session_id", "watch_id", "transcript_ref"]
+    static let identityKeys = LaunchReceiptFields.recordIdentityKeys
 
     private func property(_ key: String, _ child: JSONValue) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: Self.label(key)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-            ToolValueContent(value: child, compact: compact, depth: depth + 1, field: key)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("tool.field." + key)
+        ToolField(key: key, value: child, compact: compact, depth: depth)
     }
 
     /// Put what the record describes before its bookkeeping fields. Unknown

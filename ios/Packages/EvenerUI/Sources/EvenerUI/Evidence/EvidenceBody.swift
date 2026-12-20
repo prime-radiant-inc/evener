@@ -184,15 +184,10 @@ struct EvidenceBody: View {
     /// else it said as its result. The agent's status is the head's once
     /// the roster lists the agent.
     @ViewBuilder private func launchReceipt(_ receipt: [String: JSONValue]) -> some View {
-        // A launch's receipt also names the child session it started.
-        let identityKeys = ToolValueContent.identityKeys.union(["child_session_id"])
-        let ids = receipt.filter { identityKeys.contains($0.key) }
-        let rest = receipt.filter { key, _ in
-            !identityKeys.contains(key) && !(key == "status" && agentState != nil)
-        }
-        if !ids.isEmpty { IdentifiersFold(fields: ids) }
-        if !rest.isEmpty {
-            EvidenceSection(Text("Result")) { ToolValueContent(value: .object(rest)) }
+        let fields = LaunchReceiptFields(receipt: receipt, hidesStatus: agentState != nil)
+        if !fields.identifiers.isEmpty { IdentifiersFold(fields: fields.identifiers) }
+        if !fields.result.isEmpty {
+            EvidenceSection(Text("Result")) { ToolValueContent(value: .object(fields.result)) }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.output")
         }
@@ -370,9 +365,16 @@ private struct IdentifiersFold: View {
             .accessibilityValue(isOpen ? Text("Expanded") : Text("Collapsed"))
             .accessibilityIdentifier("evidence.identifiers")
             if isOpen {
-                ToolValueContent(value: .object(fields))
-                    .padding(.leading, column.width)
-                    .padding(.bottom, Space.m)
+                // Every field here is an identifier, so each is drawn as a
+                // field of its own; ToolValueContent would fold some of them again.
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(fields.keys.sorted(), id: \.self) { key in
+                        if let value = fields[key] { ToolField(key: key, value: value) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, column.width)
+                .padding(.bottom, Space.m)
             }
         }
     }
