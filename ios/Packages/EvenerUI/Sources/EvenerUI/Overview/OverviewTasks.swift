@@ -19,22 +19,25 @@ struct OverviewTasks: View {
 
     var body: some View {
         let finished = tasks.filter(\.isFinished)
-        taskRows(tasks.filter { $0.status == .inProgress })
-        taskRows(tasks.filter { $0.status != .inProgress && !$0.isFinished })
-        if !finished.isEmpty {
-            OverviewDisclosure(isExpanded: $finishedExpanded) {
-                Text("^[\(finished.count) finished task](inflect: true)")
+        Section {
+            taskRows(tasks.filter { $0.status == .inProgress })
+            taskRows(tasks.filter { $0.status != .inProgress && !$0.isFinished })
+            if !finished.isEmpty {
+                OverviewDisclosure(
+                    isExpanded: $finishedExpanded, label: Text("^[\(finished.count) finished task](inflect: true)"))
+                .accessibilityIdentifier("overview.tasks.finished")
+                if finishedExpanded { taskRows(finished) }
             }
-            .accessibilityIdentifier("overview.tasks.finished")
-            if finishedExpanded { taskRows(finished) }
         }
+        .overviewSection()
     }
 
     private func taskRows(_ tasks: [WireTask]) -> some View {
         ForEach(tasks, id: \.id) { task in
             NavigationLink(value: InspectorPage.task(ref: scope.ref, id: task.id)) {
-                TaskRow(task: task)
+                TaskRow(task: task, goes: true)
             }
+            .navigationLinkIndicatorVisibility(.hidden)
             .id(task.id)
             .accessibilityIdentifier(task.id == taskID ? "overview.task.linked.\(task.id)" : "overview.task")
             .overviewRow()
@@ -44,22 +47,30 @@ struct OverviewTasks: View {
 
 private struct TaskRow: View {
     let task: WireTask
+    /// Whether the row opens the task's details.
+    var goes = false
+    private let column = MarkColumn()
 
     var body: some View {
         MarkedRow {
             Image(systemName: symbol)
-                .font(.system(.body, design: .default, weight: .regular))
+                .font(column.glyphFont)
                 .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
                 .accessibilityHidden(true)
         } content: {
-            Text(verbatim: task.description)
-                .textStyle(.supporting)
-                .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
-                .fontWeight(task.status == .inProgress ? .semibold : .regular)
-                .strikethrough(task.status == .cancelled, color: Theme.inkTertiary)
-                .lineLimit(6)
+            OverviewRowLines(end: goes ? .push : .none) {
+                // Semibold only while it is in progress. A finished task's
+                // title stays in ink, as a finished job's does; its mark and,
+                // for a cancelled one, the strikethrough say it is done.
+                Text(verbatim: task.description)
+                    .textStyle(.rowTitle)
+                    .fontWeight(task.status == .inProgress ? .semibold : .regular)
+                    .foregroundStyle(Theme.ink)
+                    .strikethrough(task.status == .cancelled, color: Theme.inkTertiary)
+                    .lineLimit(6)
+            }
         }
-        .inspectorRowPadding(10)
+        .inspectorRowPadding()
         .accessibilityElement(children: .combine)
         .accessibilityValue(state)
     }

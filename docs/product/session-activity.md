@@ -466,8 +466,10 @@ originals or unrelated sessions. A watch belongs in its receiver's collection
 even when another session's manager observes the source. Watch `ownerRef` and
 `receiverRef` identify that logical recipient; required `sourceRef` identifies
 the physical source session whose manager and journal own the watch and scope
-its resolved job target. Detail rows show “Notifies” with the known recipient
-name, an already loaded compact delegate name, or its stable ref. Status overlays
+its resolved job target. The web client's detail rows show “Notifies” with the
+known recipient name, an already loaded compact delegate name, or its stable
+ref. The iPhone app shows “Notifies” only when the recipient is the session on
+show, and never shows a ref. Status overlays
 retain compact names only for the same owned delegate; they do not transfer
 report or run state between generations. Releasing a child transcript does not
 remove a recipient identity still present in the parent’s loaded activity.

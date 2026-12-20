@@ -40,8 +40,14 @@ public enum Space {
 
 /// The corners shapes are drawn with. Every corner is continuous.
 public enum Radius {
+    /// Attachment chips and thumbnails, and small tags inside a line.
+    public static let chip: CGFloat = 8
     /// What a machine wrote, on the inset surface: code, output, a rule.
     public static let block: CGFloat = 12
+    /// A message bubble.
+    public static let bubble: CGFloat = 20
+    /// A card, a banner, a dock card.
+    public static let surface: CGFloat = 22
 }
 
 /// The column ahead of a row's words in a conversation: the space between
@@ -180,13 +186,4 @@ public struct SectionHeader: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
-}
-
-extension Radius {
-    /// Attachment chips and thumbnails, and small tags inside a line.
-    public static let chip: CGFloat = 8
-    /// A message bubble.
-    public static let bubble: CGFloat = 20
-    /// A card, a banner, a dock card.
-    public static let surface: CGFloat = 22
 }

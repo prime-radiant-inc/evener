@@ -609,6 +609,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.watch.progress`, `.match` | A watch's progress update or output match, in place of `transcript.go.watch` |
 | `transcript.watch.result`, `transcript.agents.more`, `evidence.agents.more` | A recorded watch that opens nothing; the button that shows the rest of a long recorded agent list |
 | `overview.watch.go.job` | The job a watch watches, on the watch's details |
+| `overview.watch.notifies`, `.created`, `.ended` | A watch's facts on its details: whom it notifies (this session; absent if the receiver is any other), when it was created, why it ended |
 | `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history |

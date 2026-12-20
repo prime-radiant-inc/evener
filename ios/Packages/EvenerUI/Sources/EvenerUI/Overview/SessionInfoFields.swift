@@ -38,7 +38,6 @@ struct SessionInfoFields: View {
         .padding(.horizontal, Metrics.pageMargin)
         .padding(.vertical, 8)
         .overviewRow(textInset: Metrics.pageMargin)
-        .listRowSeparator(.hidden)
     }
 
     private var nameControl: some View {
@@ -58,7 +57,7 @@ struct SessionInfoFields: View {
                     HStack {
                         nameText
                         Spacer(minLength: 8)
-                        Image(systemName: "pencil").foregroundStyle(Theme.accentInk).accessibilityHidden(true)
+                        Image(systemName: "pencil").foregroundStyle(Theme.inkSecondary).accessibilityHidden(true)
                     }
                     .contentShape(Rectangle())
                 }
@@ -72,8 +71,11 @@ struct SessionInfoFields: View {
         }
     }
 
+    /// The name shown whole: this is the page for reading it.
     private var nameText: some View {
         Text(verbatim: name).textStyle(.heading1).foregroundStyle(Theme.ink)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(minHeight: Metrics.minimumTarget, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }
@@ -135,9 +137,9 @@ struct SessionInfoFields: View {
         HStack(alignment: .firstTextBaseline) {
             caption("Goal")
             switch scope.thread.model?.goal.map({ GoalStatus(rawValue: $0.status) }) {
-            case .active: caption("Active")
-            case .complete: caption("Met")
-            case .blocked: caption("Blocked")
+            case .active: GroupLabel("Active", isHeading: false)
+            case .complete: GroupLabel("Met", isHeading: false)
+            case .blocked: GroupLabel("Blocked", isHeading: false)
             default: EmptyView()
             }
         }
@@ -161,7 +163,7 @@ struct SessionInfoFields: View {
                     SessionInfoValue(label: Text("Model"), value: value).accessibilityIdentifier("overview.info.model")
                 }
                 if showsEffort {
-                    if showsModel { Divider() }
+                    if showsModel { Hairline() }
                     effortControl(model)
                 }
             }
@@ -229,7 +231,7 @@ struct SessionInfoFields: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("overview.info.pin")
             if editing == .section {
-                Divider()
+                Hairline()
                 VStack(alignment: .leading) {
                     TextField("New section name", text: $draft)
                         .focused($focus, equals: .section)
@@ -247,17 +249,17 @@ struct SessionInfoFields: View {
         return pinID.isEmpty ? Text("Not pinned") : Text("Pinned")
     }
 
+    /// A labelled group of plain rows on the page, split by hairlines, as
+    /// the workspace facts under them are.
     private func group<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: Space.xs) {
             caption(title)
             VStack(spacing: 0, content: content)
-                .padding(.horizontal, 12)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: Metrics.surfaceCorner))
         }
     }
 
     private func caption(_ title: LocalizedStringKey) -> some View {
-        Text(title).font(.footnote.weight(.semibold)).foregroundStyle(Theme.inkSecondary)
+        GroupLabel(title)
     }
 
     private func editButtons(_ field: Field, submit: LocalizedStringKey, disabled: Bool, save: @escaping () -> Void) -> some View {
@@ -314,32 +316,38 @@ struct SessionInfoFields: View {
     }
 }
 
-/// Use the full row for a long value or large Dynamic Type instead of truncating it.
+/// A setting as a plain row: its label in secondary ink, its value in ink,
+/// and the mark of what a tap does. Use the full row for a long value or
+/// large Dynamic Type instead of truncating it.
 struct SessionInfoValue: View {
     let label: Text
     let value: Text
-    var valueInk = Theme.inkSecondary
+    var valueInk = Theme.ink
+    /// The mark at the trailing edge: `chevron.forward` for a row that goes
+    /// to a page, `chevron.up.chevron.down` for one that picks a value in
+    /// place. A forward chevron right after a row's words instead, as on
+    /// Session actions, means it opens here.
     var symbol: String? = nil
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    label.fixedSize()
+                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                    label.foregroundStyle(Theme.inkSecondary).fixedSize()
                     Spacer(minLength: 0)
                     value.foregroundStyle(valueInk).fixedSize()
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    label
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    label.foregroundStyle(Theme.inkSecondary)
                     value.foregroundStyle(valueInk)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let symbol {
-                Image(systemName: symbol).font(.footnote).foregroundStyle(Theme.inkSecondary).accessibilityHidden(true)
+                Image(systemName: symbol).textStyle(.mark).foregroundStyle(Theme.inkTertiary).accessibilityHidden(true)
             }
         }
-        .foregroundStyle(Theme.ink)
+        .textStyle(.supporting)
         .frame(minHeight: Metrics.minimumTarget)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
