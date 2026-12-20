@@ -228,7 +228,12 @@ struct EvidenceBody: View {
                 if let url = URL(string: destination),
                    (["https", "http"].contains(url.scheme?.lowercased() ?? "") && url.host?.isEmpty == false)
                     || (url.isFileURL && scope.thread.model.flatMap({ WorkingFile(url: url, model: $0) }) != nil) {
-                    Link(destination: url) { Text(verbatim: destination).textStyle(.message) }
+                    // A web page leaves Evener; a working file opens a page here.
+                    Link(destination: url) {
+                        EvidenceLinkRow(symbol: OverviewSection.links.symbol, words: Text(verbatim: destination),
+                                        end: url.isFileURL ? .push : .leaves)
+                    }
+                    .buttonStyle(.plain)
                 } else { Text(verbatim: destination).textStyle(.message).textSelection(.enabled) }
                 if let id { EvidenceParameter(name: Text("Entry ID"), value: id) }
             }
