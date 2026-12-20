@@ -32,7 +32,7 @@ import { requestComposerFocus } from "../../panes/session/composer/composerFocus
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
 import { findableItemIds, isOverlay } from "../../panes/session/find/findHits";
 import { useOlderSearchDemand } from "../../panes/session/find/useOlderSearchDemand";
-import { hydrateThreadModel, useHydratedThreadModel } from "../../panes/session/transcript/bodyHydration";
+import { useHydratedThreadModel } from "../../panes/session/transcript/bodyHydration";
 import type { TranscriptReader } from "../../panes/session/transcript/transcriptPaging";
 import { type UseTranscriptResult, useTranscriptReader } from "../../panes/session/transcript/useTranscript";
 import { useCommandCatalog } from "../../stores/commandCatalog";
@@ -43,7 +43,6 @@ import {
   selectSectionRemaining,
 } from "../../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
-import { outlineHydratorFor } from "../../stores/outlineTranscriptSync";
 import { threadsStore, useOutlineHydrator } from "../../stores/threads";
 import { transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import {
@@ -1026,14 +1025,12 @@ function PaletteBody({
       // listing and only closes the palette.
       const { sessionRef } = runContext();
       const words = query.trim();
-      const rawModel = focusedModel(sessionRef);
-      const model =
-        rawModel === undefined
-          ? undefined
-          : hydrateThreadModel(rawModel, sessionRef === null ? undefined : outlineHydratorFor(sessionRef));
+      const focused = focusedModel(sessionRef);
       const landable =
-        model !== undefined &&
-        findableItemIds(model, transcriptDisplayStore.getState().effective(), words).has(item.match.itemId);
+        focused !== undefined &&
+        activeThread?.ref === focused.ref &&
+        activeThread.instanceId === focused.instanceId &&
+        findableItemIds(activeThread, transcriptDisplayStore.getState().effective(), words).has(item.match.itemId);
       if (sessionRef !== null && landable) handoffToFind(sessionRef, { query: words, itemId: item.match.itemId });
       else closePalette();
       return;

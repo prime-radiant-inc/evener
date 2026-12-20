@@ -133,7 +133,8 @@ interface FindState {
   ref: string;
   query: string;
   /** The current match: its entry's display key, and the source item that
-   * says which message it is. Both null with no current match. */
+   * says which message it is. A palette handoff knows the item before the
+   * destination reader has loaded the row that gives it a display key. */
   key: string | null;
   item: string | null;
   round: string | null;
@@ -320,7 +321,7 @@ export function useFindInSession({
     return lastHits.current;
   }, [isOpen, rows, query, renderVersion, config, ref, cwd, bodyFor, scannedFor]);
   const currentIndex =
-    find == null || find.key === null || find.item === null
+    find == null || find.item === null
       ? -1
       : indexOfMatch(hits, { key: find.key, itemId: find.item, roundId: find.round });
   const current = currentIndex < 0 ? null : (hits[currentIndex] ?? null);
@@ -414,11 +415,14 @@ export function useFindInSession({
           bodyFor,
           scannedFor,
         });
-        const picked = found.find((hit) => hit.itemId === request.itemId) ?? found.at(-1);
-        return { ref, query: request.query, ...matchOf(picked), seek: null };
+        const picked = found.find((hit) => hit.itemId === request.itemId);
+        if (!picked && request.itemId && !isOverlay(request.itemId) && !itemLoaded(request.itemId)) {
+          return { ref, query: request.query, key: null, item: request.itemId, round: null, seek: "restore" };
+        }
+        return { ref, query: request.query, ...matchOf(picked ?? found.at(-1)), seek: null };
       });
     },
-    [ref, listRef, ownerDocument, config, cwd, bodyFor, scannedFor, cancelSweep],
+    [ref, listRef, ownerDocument, config, cwd, bodyFor, scannedFor, cancelSweep, itemLoaded],
   );
   const open = useCallback(() => openWith(), [openWith]);
 

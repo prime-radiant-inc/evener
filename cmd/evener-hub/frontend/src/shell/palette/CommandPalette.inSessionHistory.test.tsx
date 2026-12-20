@@ -9,6 +9,7 @@ import {
 import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { useMemo, useRef } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { FindBar } from "../../panes/session/find/FindBar";
@@ -20,11 +21,12 @@ import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { BODY_HYDRATOR_BATCH_MS } from "../../stores/bodyHydrator";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { resetConnectionStoreForTests } from "../../stores/connection";
+import { IndexedDBTranscriptCachePort } from "../../stores/indexedDBTranscriptCache";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import {
   outlineHydratorFor,
-  resetOutlineTranscriptSyncForTests,
   setTranscriptCachePortForTests,
+  settleOutlineWritesForTests,
 } from "../../stores/outlineTranscriptSync";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../stores/transcriptCachePort";
@@ -55,6 +57,17 @@ function wireTurn(id: string, text: string): Turn {
 
 function makeThread(turns: Turn[]): Thread {
   return testThread(REF, { turns });
+}
+
+function connectOutlineClient(): FakeClient {
+  return connectReadyFakeClient((fake) => {
+    fake.scriptHandshake({
+      serverInfo: { name: "outline-fake", version: "0.0.0" },
+      protocolVersion: 1,
+      sourceId: "outline-test",
+      features: { historyOutlineV1: true },
+    } as never);
+  });
 }
 
 interface PagedScript {
@@ -140,6 +153,7 @@ function FindHarness() {
     olderError: transcript.olderError,
     olderPermanent: transcript.olderPermanent,
     findOlder: transcript.findOlder,
+    findWindow: transcript.findWindow,
     cancelFindOlder: transcript.cancelFindOlder,
     ownsKeyboard: () => true,
     itemLoaded: (itemId) => model?.turns.some((each) => each.items.some((item) => item.id === itemId)) ?? false,
@@ -164,7 +178,6 @@ beforeEach(() => {
   useCommandCatalog.setState(useCommandCatalog.getInitialState());
   resetToastStoreForTests();
   resetThreadsStoreForTests();
-  resetOutlineTranscriptSyncForTests();
   resetWorkspaceStoreForTests();
   resetNavigationStoreForTests();
   resetTranscriptDisplayStoreForTests();
@@ -381,11 +394,31 @@ test("In session section action hands off directly to FindBar with the typed que
   expect(request.result.current?.itemId).toBeUndefined();
 });
 
-test("end-to-end: CommandPalette older-history match hands off to FindBar for Next/Prev match stepping", async () => {
+test.each(["hub", "local"])("steps from an older %s palette match in Find", async (source) => {
   const user = userEvent.setup();
-  const client = connectReadyFakeClient();
-  scriptPagedSession(client, [wireTurn("recent", "recent frobnitz hit")], ["older frobnitz hit"]);
+  if (source === "local") {
+    setTranscriptCachePortForTests(
+      new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory(), keyRange: IDBKeyRange }),
+    );
+    const turns = Array.from({ length: 41 }, (_, entry) => {
+      const turn = wireTurn(`turn_${entry}`, entry === 0 || entry === 40 ? `frobnitz ${entry}` : "other");
+      return {
+        ...turn,
+        version: 1,
+        items: turn.items?.map((item) => ({
+          ...item,
+          transcriptKey: item.id,
+          version: 1,
+          position: { entry, item: 0 },
+        })),
+      };
+    });
+    scriptPagedSession(connectOutlineClient(), turns, []);
+  } else {
+    scriptPagedSession(connectReadyFakeClient(), [wireTurn("recent", "recent frobnitz hit")], ["older frobnitz hit"]);
+  }
   await hydrateFocusedSession();
+  await settleOutlineWritesForTests();
 
   render(
     <NeedsYouProvider>
@@ -404,12 +437,13 @@ test("end-to-end: CommandPalette older-history match hands off to FindBar for Ne
   expect(paletteRowsOfKind("searchOlder")).toHaveLength(0);
 
   // Pick the older match (first chronological row -> oldest).
+  if (source === "local") expect(threadsStore.getState().threads.get(REF)?.turns).toHaveLength(40);
   await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
   expect(screen.queryByRole("dialog")).toBeNull();
 
   const bar = await screen.findByTestId("find-bar");
+  await waitFor(() => expect(bar.getAttribute("data-find-count")).toBe("2"));
   expect(bar.getAttribute("data-find-status")).toBe("matches");
-  expect(bar.getAttribute("data-find-count")).toBe("2");
   // FindBar positions are 1-based from newest: oldest of 2 is position 2.
   expect(bar.getAttribute("data-find-position")).toBe("2");
 
@@ -805,14 +839,7 @@ test("Command Palette In session finds text beyond an outline preview once hydra
   setTranscriptCachePortForTests(new MemoryTranscriptCachePort());
   const user = userEvent.setup();
   const fullText = `Outline preview opening. ${"padding ".repeat(80)}palettehydratedneedle`;
-  const client = connectReadyFakeClient((fake) => {
-    fake.scriptHandshake({
-      serverInfo: { name: "outline-fake", version: "0.0.0" },
-      protocolVersion: 1,
-      sourceId: "outline-test",
-      features: { historyOutlineV1: true },
-    } as never);
-  });
+  const client = connectOutlineClient();
   client.on("evener/search", () => ({ live: [], past: [] }));
   client.on("evener/thread/history/items/fetch", () => ({ items: [] }));
   client.on("thread/read", () => ({
