@@ -65,13 +65,13 @@ struct SessionInfoActions: View {
                         .accessibilityIdentifier("overview.info.action.\(action.rawValue)")
                 }
             } label: {
-                HStack {
-                    Text("Session actions").font(.body.weight(.semibold)).foregroundStyle(Theme.ink)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.down").font(.footnote).foregroundStyle(Theme.inkSecondary)
+                // The menu opens here, so the chevron follows the words.
+                HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                    Text("Session actions").textStyle(.rowTitle).foregroundStyle(Theme.ink)
+                    Image(systemName: "chevron.forward").textStyle(.mark).foregroundStyle(Theme.inkTertiary)
                         .accessibilityHidden(true)
                 }
-                .frame(minHeight: Metrics.minimumTarget)
+                .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -86,6 +86,7 @@ struct SessionInfoActions: View {
             } message: { Text($0.message(deletesChildren: row?.deletesChildren == true)) }
             .padding(.horizontal, Metrics.pageMargin)
             .overviewRow(textInset: Metrics.pageMargin)
+            .listRowSeparator(.hidden, edges: .bottom)
             .task(id: canCheckArchive) { await archiveOffer() }
         }
         if !skipped.isEmpty {
