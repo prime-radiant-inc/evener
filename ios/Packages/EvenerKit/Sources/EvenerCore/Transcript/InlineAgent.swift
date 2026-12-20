@@ -18,6 +18,20 @@ public struct InlineAgent: Hashable, Identifiable, Sendable {
         if case .transcript(let ref) = target { return ref }
         return nil
     }
+
+    /// The agent's state as `roster` lists it, or nil when the roster does
+    /// not name exactly one entry for it. A delegate id alone can repeat
+    /// under two child sessions; a child session cannot.
+    public func state(in roster: [SessionDelegate]) -> ActivityRowState? {
+        let entries = roster.filter { entry in
+            switch target {
+            case .transcript(let ref): entry.childRef == ref
+            case .delegateID(let id): entry.delegateId == id
+            }
+        }
+        guard entries.count == 1, let entry = entries.first else { return nil }
+        return subagentState(entry)
+    }
 }
 
 extension SessionScope {

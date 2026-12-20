@@ -39,6 +39,21 @@ struct WorkingFileTests {
         #expect(WorkingFileContent(raw: response) == .binary(size: 300_000))
     }
 
+    @Test func aFileInsideTheWorkingDirectoryIsShownFromIt() throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        model.scratchDir = "/tmp/session"
+        let inside = try #require(WorkingFile(path: "docs/retry-budget.md", model: model))
+        let outside = try #require(WorkingFile(path: "/tmp/session/notes.md", model: model))
+        #expect(inside.shownPath(workingDirectory: "/project") == "docs/retry-budget.md")
+        #expect(inside.shownPath(workingDirectory: "/project/") == "docs/retry-budget.md")
+        #expect(inside.shownPath(workingDirectory: "/project/docs") == "retry-budget.md")
+        #expect(outside.shownPath(workingDirectory: "/project") == "/tmp/session/notes.md")
+        for unhelpful in [nil, "", "/", "/proj", "relative/dir"] {
+            #expect(inside.shownPath(workingDirectory: unhelpful) == "/project/docs/retry-budget.md")
+        }
+    }
+
     @Test func pathsBindToTheSessionAndItsAdvertisedRoots() throws {
         var model = ThreadModel(ref: "remote-box:worker", threadId: "worker", lastFrameAt: .now)
         model.cwd = "/project"

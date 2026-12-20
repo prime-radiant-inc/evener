@@ -31,6 +31,23 @@ import Testing
         #expect(router.selectedSession == scope.ref)
     }
 
+    @Test func aLaunchedAgentTakesItsStateFromTheRosterEntryItNames() {
+        let running = activityDelegate("dlg_survey", childRef: "work:survey", terminal: false)
+        var failed = activityDelegate("dlg_review", childRef: "work:review")
+        failed.outcome = DelegateOutcome.failed.rawValue
+        let done = activityDelegate("dlg_done", childRef: "work:done")
+        let roster = [running, failed, done]
+        #expect(InlineAgent(target: .transcript("work:survey"), name: "retry-survey").state(in: roster) == .running)
+        #expect(InlineAgent(target: .delegateID("dlg_review"), name: "dlg_review").state(in: roster) == .failed)
+        #expect(InlineAgent(target: .transcript("work:done"), name: "done").state(in: roster) == .done)
+        #expect(InlineAgent(target: .transcript("work:gone"), name: "gone").state(in: roster) == nil)
+        #expect(InlineAgent(target: .delegateID("dlg_survey"), name: "retry-survey").state(in: []) == nil)
+        // One id under two child sessions names neither.
+        let twin = activityDelegate("dlg_review", childRef: "work:review-again", terminal: false)
+        #expect(InlineAgent(target: .delegateID("dlg_review"), name: "dlg_review").state(in: roster + [twin]) == nil)
+        #expect(InlineAgent(target: .transcript("work:review-again"), name: "review").state(in: roster + [twin]) == .running)
+    }
+
     @Test func anOutlinedLaunchAndSendOpenTheSameChildBeforeBodyHydration() {
         let resolver = InlineAgentResolver(ref: "work:parent", model: nil)
         for tool in ["delegate", "delegate_send"] {
