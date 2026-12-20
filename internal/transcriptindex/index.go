@@ -51,7 +51,10 @@ const (
 	// A use_skill row's stored outline now carries the skill name and optional
 	// doc, and a memory_read row carries its scoped page path, so a v22
 	// outline would lose them to the tool-name fallback.
-	projectionID = "transcript-read-model-v23"
+	// A shell row's stored outline now keeps its bounded background job
+	// receipt so collapsed rows can resolve the job; a v23 outline would keep
+	// cleared output and lose the receipt and job id.
+	projectionID = "transcript-read-model-v24"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).

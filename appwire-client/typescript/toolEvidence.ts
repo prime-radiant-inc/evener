@@ -190,16 +190,48 @@ export function shellOutput(output: string): ShellOutput {
 // The id's shape is job_<owner>_<suffix>, so the class must cross the interior
 // underscore the owner/suffix boundary writes.
 const RECEIPT_JOB_RE = /(?:still running as|running in background as) (job_[A-Za-z0-9_]+)/;
+// The daemon's outlineCommandOutputLimit (internal/apptranscript/outline.go):
+// an outline row replaces command output larger than this, keeping only a
+// bounded shell receipt when it has one. Keep this mirrored with Go.
+export const OUTLINE_COMMAND_OUTPUT_LIMIT = 512;
+
+interface BackgroundReceipt {
+  receipt: string;
+  jobId: string;
+}
+
+// The background job receipt in a shell output's last footer-shaped bracket,
+// read from one bounded tail slice. FOOTER_FIRST_SEGMENT_RE is anchored at the
+// start, so testing the bracket content checks its first segment without
+// splitting it.
+function findBackgroundReceipt(output: string | undefined): BackgroundReceipt | undefined {
+  const text = output ?? "";
+  // CRLF -> LF shrinks by at most two to one, so 2x the window still covers
+  // the same last OUTPUT_TAIL_WINDOW characters without normalizing a huge
+  // output.
+  const rawTail = text.slice(Math.max(0, text.length - OUTPUT_TAIL_WINDOW * 2));
+  const tail = rawTail.replace(/\r\n/g, "\n").slice(-OUTPUT_TAIL_WINDOW);
+  let footer = "";
+  for (const match of tail.matchAll(BRACKETED_RE)) {
+    const content = match[1] ?? "";
+    if (FOOTER_FIRST_SEGMENT_RE.test(content)) footer = content;
+  }
+  const receipt = RECEIPT_JOB_RE.exec(footer);
+  return receipt === null ? undefined : { receipt: receipt[0], jobId: receipt[1] ?? "" };
+}
+
+// The bounded background job receipt from a shell output's last footer-shaped
+// bracket, if it names a job. A stripped outline row keeps this receipt so its
+// collapsed status renderer can still resolve the job while the full body
+// hydrates on expansion.
+export function backgroundReceiptOf(output: string | undefined): string | undefined {
+  const found = findBackgroundReceipt(output);
+  if (found === undefined || found.receipt.length + 2 > OUTLINE_COMMAND_OUTPUT_LIMIT) return undefined;
+  return `[${found.receipt}]`;
+}
 
 export function backgroundJobIdOf(item: ItemModel): string | undefined {
-  const text = (item.output ?? "").replace(/\r\n/g, "\n");
-  const tail = text.slice(tailStart(text));
-  let footer: RegExpMatchArray | undefined;
-  for (const match of tail.matchAll(BRACKETED_RE)) {
-    const segments = (match[1] ?? "").split(" · ");
-    if (FOOTER_FIRST_SEGMENT_RE.test(segments[0] ?? "")) footer = match;
-  }
-  return footer ? RECEIPT_JOB_RE.exec(footer[1] ?? "")?.[1] : undefined;
+  return findBackgroundReceipt(item.output)?.jobId;
 }
 
 /** A fetched page as web_fetch reports it: the model's answer (or, when

@@ -352,6 +352,72 @@ func TestStripToOutlineCommandArgumentsAndOutput(t *testing.T) {
 	}
 }
 
+func TestStripToOutlineShellPreservesBoundedBackgroundReceipt(t *testing.T) {
+	body := bigText("working\n", 2<<10)
+	cases := []struct {
+		name   string
+		tool   string
+		output string
+		want   string
+	}{
+		{
+			name:   "direct background receipt",
+			tool:   "shell",
+			output: body + "[running in background as job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5]\n13132 bytes",
+			want:   "[running in background as job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5]",
+		},
+		{
+			name:   "promoted foreground wait receipt",
+			tool:   "exec_command",
+			output: body + `[the foreground wait ended after 2s · read_transcript(transcript_ref="job:job_prom_wait") · completion arrives by notification — do not relaunch or poll · still running as job_prom_wait]`,
+			want:   "[still running as job_prom_wait]",
+		},
+		{
+			name:   "run_shell_command background receipt",
+			tool:   "run_shell_command",
+			output: body + "[running in background as job_run_shell_1]",
+			want:   "[running in background as job_run_shell_1]",
+		},
+		{
+			name:   "foreground footer after decoy receipt states no job",
+			tool:   "shell",
+			output: body + "[running in background as job_decoy]\nmore output\n[exit 0]",
+			want:   "",
+		},
+		{
+			name:   "non-shell tool never keeps a receipt",
+			tool:   "read_file",
+			output: body + "[running in background as job_not_shell]",
+			want:   "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			item := appwire.ThreadItem{
+				Type:          "commandExecution",
+				ID:            "c1",
+				ToolName:      tc.tool,
+				ArgumentsJSON: `{"command":"sleep 100"}`,
+				Output:        tc.output,
+				Status:        appwire.TurnStatusCompleted,
+			}
+			got := StripToOutline(item)
+			if got.Output != tc.want {
+				t.Fatalf("Output = %q, want %q", got.Output, tc.want)
+			}
+			if !got.BodyOmitted {
+				t.Fatal("BodyOmitted = false, want true for stripped output")
+			}
+			if got.BodyBytes != len(tc.output) {
+				t.Fatalf("BodyBytes = %d, want original output size %d", got.BodyBytes, len(tc.output))
+			}
+			if item.Output != tc.output {
+				t.Fatal("StripToOutline mutated its input")
+			}
+		})
+	}
+}
+
 func TestStripToOutlineShortSkillAndMemoryTargets(t *testing.T) {
 	request := func(fields map[string]any) string {
 		fields["intent"] = strings.Repeat("i", 2200)

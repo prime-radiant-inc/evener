@@ -98,7 +98,11 @@ without the feature clamps it to the 40-item page limit. An outline row keeps
 its identity, lifecycle and scalar fields, replaces stripped bodies with
 `bodyOmitted` and `bodyBytes`, and carries `outlineMeta` with the display
 summary the collapsed row needs (`summaryTarget`, `summaryDetail`, watch
-records, first substantive line). A file tool's `summaryTarget` is a workspace
+records, first substantive line). A stripped shell row whose output carried a
+background job receipt keeps that bounded receipt (its `running in background
+as job_…` or `still running as job_…` footer) as `output` while `bodyOmitted`
+stays set, so the collapsed row can resolve its job until the full body
+hydrates on expansion. A file tool's `summaryTarget` is a workspace
 path only when the call named one; a call whose arguments the daemon could not
 read leaves it unset rather than naming the tool, so a collapsed row never
 offers to open a file the call never named. A stripped `use_skill` call keeps
@@ -135,7 +139,7 @@ present. Full delegate, job, and watch history stays on the
 
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
 A stored outline belongs to the projection that produced it, so a projection
-bump that changes a row's summary target rebuilds the index from the journal
+bump that changes a stored outline rebuilds the index from the journal
 and transcript instead of serving the older row.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. A hub forwarding an outline request
@@ -444,8 +448,10 @@ one full copy separately once it receives the text, so opening a session
 doesn't load offscreen replies. Replaying a preview cannot shorten that copy.
 The journal records tool calls and results separately; one outline row shows
 the intent and outcome. Even short arguments and output stay out of that
-row. A folded shell row keeps the first line of its command. When the browser
-receives the arguments, it keeps the skill name and optional companion document
+row, except a shell row's bounded background job receipt so its collapsed
+status can follow the job. A folded shell row keeps the first line of its
+command. When the browser receives the arguments, it keeps the skill name and
+optional companion document
 path for a skill call, or the scoped path for a memory read. Each label field
 holds up to 120 UTF-8 bytes and works offline. A completed compaction with an
 omitted result still offers a disclosure. Opening it shows the cached detail

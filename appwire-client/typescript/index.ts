@@ -896,11 +896,13 @@ export {
 } from "./toolCallText";
 export {
   backgroundJobIdOf,
+  backgroundReceiptOf,
   type CodeCallEvidence,
   codeCallCounts,
   codeCallEvidence,
   codeCallSucceeded,
   liveCodeCallRaw,
+  OUTLINE_COMMAND_OUTPUT_LIMIT,
   paintedJSONText,
   prettyJSON,
   type ShellOutput,
