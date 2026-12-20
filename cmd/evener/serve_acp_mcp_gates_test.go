@@ -209,6 +209,21 @@ func resumeOptedInRootWithOverlay(t *testing.T, resumedOverlay string) (*acpMCPF
 	return f, servers, closeResumed
 }
 
+// resumePiOptedInRootWithOverlay starts one opted-in Settings-managed Pi root,
+// retires it, then resumes it under the overlay body the caller supplies.
+func resumePiOptedInRootWithOverlay(t *testing.T, resumedOverlay string) (*acpMCPFixture, []acp.McpServer, func()) {
+	t.Helper()
+	f := newACPMCPFixture(t)
+	f.installManagedPi("acp-wire-resumable-peer")
+	f.writeHarnesses("[mcp.pi]\ntools = true\n")
+	_, entry, closeOwner := f.boot("--acp-harness", "pi")
+	closeOwner()
+	f.writeHarnesses(resumedOverlay)
+	_, _, closeResumed := f.boot("--resume", entry.SessionID)
+	servers := f.recordedServers("session-resume-mcp.json")
+	return f, servers, closeResumed
+}
+
 // assertRevokedPolicyRefusesEveryTool drives the resumed helper of a
 // marker-true root whose overlay no longer opts in. The descriptor is still
 // supplied on resume (the binding was recorded), the helper still answers and
@@ -218,7 +233,13 @@ func assertRevokedPolicyRefusesEveryTool(t *testing.T, resumedOverlay string) {
 	t.Helper()
 	_, servers, closeResumed := resumeOptedInRootWithOverlay(t, resumedOverlay)
 	defer closeResumed()
+	assertRevokedServersRefuseEveryTool(t, servers)
+}
 
+// assertRevokedServersRefuseEveryTool drives the resumed helper of a
+// marker-true root whose overlay no longer opts in.
+func assertRevokedServersRefuseEveryTool(t *testing.T, servers []acp.McpServer) {
+	t.Helper()
 	// (a) The recorded binding outlives the overlay: the descriptor is still
 	// supplied on the resume.
 	stdio := requireEvenerStdio(t, servers)
@@ -304,6 +325,16 @@ func TestServeACPMCPRevokedPolicyRefusesEverySurfaceTool(t *testing.T) {
 	})
 	t.Run("overlay still opts in", func(t *testing.T) {
 		assertOptedInPolicyKeepsNormalSurface(t)
+	})
+	t.Run("pi overlay removed", func(t *testing.T) {
+		_, servers, closeResumed := resumePiOptedInRootWithOverlay(t, "")
+		defer closeResumed()
+		assertRevokedServersRefuseEveryTool(t, servers)
+	})
+	t.Run("pi overlay invalid", func(t *testing.T) {
+		_, servers, closeResumed := resumePiOptedInRootWithOverlay(t, "\n[mcp.pi]\ntools = 'yes'\n")
+		defer closeResumed()
+		assertRevokedServersRefuseEveryTool(t, servers)
 	})
 }
 

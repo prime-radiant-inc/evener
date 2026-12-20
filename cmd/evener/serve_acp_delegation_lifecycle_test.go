@@ -1590,9 +1590,8 @@ func TestServeACPDelegationSupportsResumePersisted(t *testing.T) {
 // data here; the tool allowlist is what admits it.
 //
 // The root side of every row is the fixture harness, so the ids below name
-// child harnesses. Root-side Pi suppression does not reach them: it denies the
-// delegation surface to a root whose own profile id is "pi", while an installed
-// Pi stays a legal delegated child. The pi row proves that boundary.
+// child harnesses. An installed Pi stays a legal delegated child, and an
+// opted-in Pi root delegates like any other profile.
 var delegationQualificationHarnesses = []string{"opencode", "pi", "claude", "codex"}
 
 // delegationStopStatus asks delegate_stop for its structured status and fails

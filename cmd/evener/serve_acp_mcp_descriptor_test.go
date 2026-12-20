@@ -117,6 +117,16 @@ func (f *acpMCPFixture) installPiAdapter(mode string) {
 	f.installOperatorAgent("pi")
 }
 
+// installManagedPi publishes the Settings-managed pi adapter shim and enables
+// the profile, the installation Settings writes for the managed connector.
+func (f *acpMCPFixture) installManagedPi(mode string) {
+	f.t.Helper()
+	f.installPiAdapter(mode)
+	if err := os.WriteFile(filepath.Join(f.root, "acp-harnesses-managed.toml"), []byte("enabled=['pi']\n"), 0600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // installOperatorAgent stages an operator-owned agent on the fixture PATH: the
 // managed directories never carry an agent. A node-based connector (pi, codex)
 // also requires the operator's Node, so the same directory carries a node stub:
@@ -412,15 +422,55 @@ func TestServeACPMCPDescriptorAbsentOnUngrantedRootResume(t *testing.T) {
 	assertNoDescriptor(t, f.recordedServers("session-resume-mcp.json"))
 }
 
-func TestServeACPMCPDescriptorSuppressedForPi(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.installPiAdapter("acp-wire-peer")
-	if err := os.WriteFile(filepath.Join(f.root, "acp-harnesses-managed.toml"), []byte("enabled=['pi']\n"), 0600); err != nil {
-		t.Fatal(err)
+// TestServeACPMCPDescriptorPiOptIn pins that a Settings-managed Pi root obeys
+// the generic overlay opt-in: no overlay and a malformed overlay emit no
+// helper, while tools = true emits the single evener descriptor and records
+// the opt-in in session meta.
+func TestServeACPMCPDescriptorPiOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		overlay     string
+		wantOptedIn bool
+	}{
+		{name: "no opt-in", overlay: "", wantOptedIn: false},
+		{name: "tools disabled", overlay: "[mcp.pi]\ntools = false\n", wantOptedIn: false},
+		{name: "malformed overlay", overlay: "[mcp.pi]\ntools = 'yes'\n", wantOptedIn: false},
+		{name: "tools opt-in", overlay: "[mcp.pi]\ntools = true\n", wantOptedIn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			f.installManagedPi("acp-wire-peer")
+			f.writeHarnesses(tc.overlay)
+			client, entry, closeOwner := f.boot("--acp-harness", "pi")
+			defer closeOwner()
+			f.completeTurn(client, entry, "pi-session")
+			if tc.wantOptedIn {
+				assertSingleEvenerDescriptor(t, f.recordedServers("session-new-mcp.json"))
+			} else {
+				assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
+			}
+			meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
+			if err != nil {
+				t.Fatalf("LoadSessionMeta: %v", err)
+			}
+			if meta.MCPToolsEnabled != tc.wantOptedIn {
+				t.Fatalf("session meta MCPToolsEnabled = %t, want %t", meta.MCPToolsEnabled, tc.wantOptedIn)
+			}
+		})
 	}
+}
+
+// TestServeACPMCPDescriptorPiUngrantedResume pins that a Pi root started
+// without an opt-in gains no helper when a later resume overlay opts in: the
+// saved grant, not the current overlay alone, decides the binding.
+func TestServeACPMCPDescriptorPiUngrantedResume(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.installManagedPi("acp-wire-resumable-peer")
+	f.writeHarnesses("")
+	_, entry, closeOwner := f.boot("--acp-harness", "pi")
+	closeOwner()
 	f.writeHarnesses("[mcp.pi]\ntools = true\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "pi")
-	defer closeOwner()
-	f.completeTurn(client, entry, "pi-session")
-	assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
+	_, _, closeResumed := f.boot("--resume", entry.SessionID)
+	defer closeResumed()
+	assertNoDescriptor(t, f.recordedServers("session-resume-mcp.json"))
 }

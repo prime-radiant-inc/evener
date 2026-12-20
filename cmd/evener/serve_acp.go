@@ -175,9 +175,8 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			if err != nil {
 				return nil, err
 			}
-			// Pi suppresses the parent binding, children included.
-			surfaceEver = profileID != "pi" && meta.MCPToolsEnabled
-			delegationEver = profileID != "pi" && len(meta.MCPChildrenEnabled) > 0
+			surfaceEver = meta.MCPToolsEnabled
+			delegationEver = len(meta.MCPChildrenEnabled) > 0
 			delegateAllowlist = acpMCPChildrenIntersection(meta.MCPChildrenEnabled, profile.MCPChildren())
 			if surfaceEver || delegationEver {
 				surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{
@@ -195,8 +194,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 					return nil, err
 				}
 			}
-		} else if profileID != "pi" && (profile.MCPToolsEnabled() || len(profile.MCPChildren()) > 0) {
-			// Pi stores the opt-in but does not forward session servers on this pin.
+		} else if profile.MCPToolsEnabled() || len(profile.MCPChildren()) > 0 {
 			surfaceEver = profile.MCPToolsEnabled()
 			delegationEver = len(profile.MCPChildren()) > 0
 			admittedChildren = profile.MCPChildren()
@@ -369,7 +367,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	mcpToolsEnabled := surfaceEver
 	mcpDelegationEnabled := delegationEver
-	if !mcpToolsEnabled && !mcpDelegationEnabled && resume != "" && profileID != "pi" {
+	if !mcpToolsEnabled && !mcpDelegationEnabled && resume != "" {
 		// A resumed root that opted in keeps its human-verb and task surfaces
 		// even when the harness could not be restored: the persisted opt-in
 		// outlives the profile that recorded it, and the verbs below serve
