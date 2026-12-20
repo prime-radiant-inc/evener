@@ -79,7 +79,7 @@ extension DemoWorld {
                                        "status": .string(check.status), "owner_session_id": .string(check.ownerSessionId),
                                        "transcript_ref": .string(check.transcriptRef)])
         roster.insert(shell, at: 1)
-        let list = DemoTool(name: "job_list", arguments: "{}", intent: "Check the survey, vet run, and load test",
+        let list = DemoTool(name: "job_list", arguments: #"{"type":["shell","delegate"]}"#, intent: "Check the survey, vet run, and load test",
                             output: roster.map { ($0["name"]?.stringValue ?? $0["description"]?.stringValue ?? "") + " · " + ($0["status"]?.stringValue ?? "") }
                                 .joined(separator: "\n"),
                             raw: .object(["items": .array(roster), "count": .int(Int64(roster.count)), "total": .int(Int64(roster.count))]))

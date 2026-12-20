@@ -206,6 +206,18 @@ final class TranscriptTests: EvenerUITestCase {
         shot("evidence-agent-message")
     }
 
+    /// A job list names no file or command, so its opened call shows the
+    /// filter it was called with beside the jobs it found.
+    func testAnOpenedJobListShowsItsFilterAndItsJobs() {
+        openFullWorkingTranscript()
+        let list = revealRecordedCall("job_list")
+        waitFor(first("transcript.go.agent.", in: list))
+        let arguments = first("transcript.toolInput", in: list)
+        XCTAssertTrue(arguments.waitForExistence(timeout: Self.patience), "the opened list does not show its filter")
+        XCTAssertTrue(arguments.descendants(matching: .any)["tool.field.type"].firstMatch.exists)
+        shot("inline-job-list-filter")
+    }
+
     func testACallsFileLinkKeepsAWholeTargetUnderTheIntentRow() {
         openFullWorkingTranscript()
         let write = revealRecordedCall("write_file")
