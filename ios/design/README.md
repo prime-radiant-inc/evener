@@ -522,10 +522,12 @@ between them, with no patch markers.
 On an evidence page (board 19), the transcript's line window does not
 apply: "The six-line windows are the transcript's; here nothing is cut."
 Code, diffs, command output and search results show every line
-(`blocksShowEveryLine`, set by `EvidenceView.swift`). Two cuts remain. A
-diff header's path is cut at the front when it is too long for the line. The
-"Submitted source" of a file write shows its first 8,000 characters and
-says so (`EvidenceBody.swift`); the board does not rule on this.
+(`blocksShowEveryLine`, set by `EvidenceView.swift`). Some cuts hold, and
+the board does not rule on them. A diff header's path is cut at the front
+when it is too long for the line. The "Submitted source" of a file write
+shows its first 8,000 characters and says so (`EvidenceBody.swift`). A
+working file's text shows its first 512 KB and says so
+(`WorkingFileView.swift`).
 
 Two views draw blocks in code. The block a call opens in the transcript is
 `BlockUnderRow` in `EvenerUI`'s `Transcript/RowSlot.swift`: `Theme.inset`,
@@ -688,6 +690,8 @@ the same change.
 | An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | Touch and hold on an opened notice copies the whole notice, as on a sent message (board 3) | `FoldedNotice` (`NoticeViews.swift`) draws a long notice that opens in its own line (`NoticeWords.opensInPlace`) as the label of its fold `Button`, with no `textSelection` and no menu; a notice whose body opens beneath its caption sets `textSelection(.enabled)` on that body; neither applies `messageMenu` (`MessageBubbles.swift`), the Copy and Share menu a sent message has |
+| "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
+| Identifiers is a link row (board 19) | `IdentifiersFold` (`EvidenceBody.swift`) opens the ids in place under a fold row (`FoldLine`) |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
