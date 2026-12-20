@@ -100,23 +100,25 @@ func TestCommunicateSchemaIsUniformAcrossRoles(t *testing.T) {
 func TestCommunicateQuietYieldRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		args      string
-		kind      EntryKind
-		job       bool
-		watch     bool
-		oneShot   bool
-		wantQuiet bool
-		wantError bool
+		name           string
+		args           string
+		kind           EntryKind
+		job            bool
+		watch          bool
+		oneShot        bool
+		wantQuiet      bool
+		wantError      bool
+		wantErrContain []string
+		wantErrAbsent  []string
 	}{
 		{name: "final reply defaults to ending", args: `{"content":"done"}`, kind: EntryUserInput},
 		{name: "empty object rejected", args: `{}`, kind: EntryUserInput, job: true, wantError: true},
 		{name: "quiet empty message rejected", args: `{"content":"   ","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, wantError: true},
 		{name: "quiet with output rejected", args: `{"content":"waiting on job","next":"log_quietly_and_end_turn","output":{"data":{"answer":1}}}`, kind: EntryUserInput, job: true, wantError: true},
 		{name: "unknown next rejected", args: `{"content":"done","next":"unknown_mode"}`, kind: EntryUserInput, wantError: true},
-		{name: "no wake source", args: `{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, wantError: true},
+		{name: "no wake source", args: `{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, wantError: true, wantErrContain: []string{"Start the work or arm a watch before yielding"}},
 		{name: "self timer", args: `{"content":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, wantQuiet: true},
-		{name: "one-shot self timer refused", args: `{"content":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, oneShot: true, wantError: true},
+		{name: "one-shot self timer refused", args: `{"content":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, oneShot: true, wantError: true, wantErrContain: []string{"An unfired watch alone cannot keep this run alive", `communicate(next="send_and_end_turn"`, `content="..."`, "Do not retry quiet yield"}, wantErrAbsent: []string{"arm a watch"}},
 		{name: "managed shell", args: `{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, wantQuiet: true},
 		{name: "one-shot managed shell accepted", args: `{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, oneShot: true, wantQuiet: true},
 		{name: "last notification", args: `{"content":"no action needed","next":"log_quietly_and_end_turn"}`, kind: EntryNotification, wantQuiet: true},
@@ -164,6 +166,22 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 					t.Fatal("quiet turn captured a report or failed to mark the quiet boundary")
 				}
 			}
+			if tc.wantError {
+				if s.quietlyYielded() {
+					t.Fatal("refused quiet yield marked the turn quiet")
+				}
+				output := fmt.Sprint(res.Content)
+				for _, want := range tc.wantErrContain {
+					if !strings.Contains(output, want) {
+						t.Errorf("quiet-yield refusal = %q, want %q", output, want)
+					}
+				}
+				for _, absent := range tc.wantErrAbsent {
+					if strings.Contains(output, absent) {
+						t.Errorf("quiet-yield refusal = %q, must not contain %q", output, absent)
+					}
+				}
+			}
 			if got := s.State(); got != SessionIdle {
 				t.Errorf("state=%s, want idle", got)
 			}
@@ -199,6 +217,48 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 				t.Errorf("EventCommunicate=%d, TurnCommunicate=%d, want %d of each", count, turns, wantReports)
 			}
 		})
+	}
+}
+
+func TestCommunicateQuietYieldRootOneShotRefusalNamesResultTool(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "quiet", Name: "submit_report", Arguments: json.RawMessage(`{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`)})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "final", Name: "submit_report", Arguments: json.RawMessage(`{"content":"done","next":"send_and_end_turn"}`)})
+		},
+	)
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: true, ResultToolName: "submit_report"}))
+	reply, err := s.ProcessInput(tripwireCtx(t), "start", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	refused := communicateToolResult(t, s, "quiet")
+	if !refused.IsError {
+		t.Fatalf("quiet yield accepted: %+v", refused)
+	}
+	output := fmt.Sprint(refused.Content)
+	for _, want := range []string{
+		"An unfired watch alone cannot keep this run alive",
+		`submit_report(next="send_and_end_turn"`,
+		`content="..."`,
+		"Do not retry quiet yield",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("refusal = %q, want %q", output, want)
+		}
+	}
+	if strings.Contains(output, "communicate(") {
+		t.Fatalf("refusal named default tool instead of configured result tool: %q", output)
+	}
+	final := communicateToolResult(t, s, "final")
+	if final.IsError || !s.communicated() {
+		t.Fatalf("prescribed final report not accepted: result=%+v communicated=%v", final, s.communicated())
+	}
+	if reply != "done" {
+		t.Fatalf("reply = %q, want done", reply)
 	}
 }
 

@@ -138,18 +138,53 @@ func TestJobWatchTool_TimerRefusedWhenTurnEndsProcess(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	s.cfg.TurnEndsProcess = true
-	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-		ID: "c1", Name: "job_watch", Arguments: json.RawMessage(`{"operation":"create","repeat_seconds":300}`),
-	})
-	if !res.IsError || !strings.Contains(res.Output, "timers need a session that outlives the turn") {
-		t.Fatalf("run-mode timer create: %+v", res)
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"after_seconds", `{"operation":"create","after_seconds":300}`},
+		{"repeat_seconds", `{"operation":"create","repeat_seconds":300}`},
+	} {
+		res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+			ID: "refused-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args),
+		})
+		if !res.IsError {
+			t.Fatalf("%s run-mode timer create succeeded: %+v", tc.name, res)
+		}
+		for _, want := range []string{
+			"invalid_request: timers need a session that outlives the turn",
+			"No timer was armed",
+			"persistent monitor owner",
+			`schedule(action="list")`,
+			"Do not re-arm or yield quietly for this timer",
+		} {
+			if !strings.Contains(res.Output, want) {
+				t.Errorf("%s timer error = %q, want %q", tc.name, res.Output, want)
+			}
+		}
+		if strings.Contains(res.Output, "sched add") {
+			t.Errorf("%s timer error recommends nonexistent sched add: %q", tc.name, res.Output)
+		}
+	}
+	if got := s.jobManager.watchCount(); got != 0 {
+		t.Fatalf("refused timer installed %d watch(es)", got)
 	}
 	s.cfg.TurnEndsProcess = false
-	ok := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-		ID: "c2", Name: "job_watch", Arguments: json.RawMessage(`{"operation":"create","repeat_seconds":300,"note":"x"}`),
-	})
-	if ok.IsError || !strings.Contains(ok.Output, "every 300s") {
-		t.Fatalf("served timer create: %+v", ok)
+	for _, tc := range []struct {
+		name string
+		args string
+		want string
+	}{
+		{"after_seconds", `{"operation":"create","after_seconds":300,"note":"x"}`, "300s"},
+		{"repeat_seconds", `{"operation":"create","repeat_seconds":300,"note":"x"}`, "every 300s"},
+	} {
+		served := newTestSession(t)
+		ok := served.reg.ExecuteCall(context.Background(), served.env, llm.ToolCallData{
+			ID: "served-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args),
+		})
+		if ok.IsError || !strings.Contains(ok.Output, tc.want) {
+			t.Fatalf("served %s timer create: %+v", tc.name, ok)
+		}
 	}
 }
 

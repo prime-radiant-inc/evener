@@ -111,6 +111,23 @@ func TestCodeModeSkillReferencesBundled(t *testing.T) {
 	}
 }
 
+func TestRunningJobsOneShotGuidance(t *testing.T) {
+	raw, err := fs.ReadFile(Skills(), "running-jobs/SKILL.md")
+	if err != nil {
+		t.Fatalf("read running-jobs skill: %v", err)
+	}
+	text := string(raw)
+	for _, want := range []string{
+		"In persistent sessions, background jobs and delegates wake you automatically on completion",
+		`job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)`,
+		"A self-timer cannot wake a one-shot run. If no work can wake you, send the final report with any follow-up needed.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("running-jobs skill missing %q", want)
+		}
+	}
+}
+
 // bundledMetaStringList returns a required list-of-strings frontmatter field,
 // as YAML decodes a flow or block sequence.
 func bundledMetaStringList(t *testing.T, meta map[string]any, key string) []string {

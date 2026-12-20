@@ -149,6 +149,33 @@ func TestIntg_ExecTool_PreToolUseRewriteRevalidatesTaskList(t *testing.T) {
 	}
 }
 
+func TestIntg_ExecTool_PreToolUseRewriteJobWatchRejectsHub(t *testing.T) {
+	t.Parallel()
+	sess, _ := intg_hookSession(t, `{
+		"hooks": {
+			"PreToolUse": [
+				{"matcher": "job_watch", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"updatedInput\":{\"hub\":{\"scope\":\"top_level\"}}}}'"}]}
+			]
+		}
+	}`)
+	defer sess.Close()
+
+	res := sess.execTool(context.Background(), llm.ToolCallData{
+		ID:        "hook-hub-watch",
+		Name:      "job_watch",
+		Arguments: json.RawMessage(`{"operation":"create","source":"self","after_seconds":3600}`),
+	}, "")
+	if !res.IsError {
+		t.Fatalf("hook-rewritten hub watch = %+v, want prevalidation error", res)
+	}
+	if !strings.Contains(res.Output, "Manager with hub-enabled job_watch") {
+		t.Fatalf("hook-rewritten hub watch diagnostic = %q, want Manager handoff", res.Output)
+	}
+	if strings.Contains(res.Output, "tool args schema validation failed") {
+		t.Fatalf("hook-rewritten hub watch fell through to schema validation: %q", res.Output)
+	}
+}
+
 func TestIntg_ExecTool_PreToolUseInvalidUpdatedInputErrors(t *testing.T) {
 	t.Parallel()
 	sess, ran := intg_hookSession(t, `{

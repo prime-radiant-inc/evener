@@ -107,8 +107,9 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 		return err
 	}
 	if err := register(tool.RegisteredTool{
-		Definition: tool.DefJobWatchNamed(availableEventKindNames(), s.resultToolName()),
-		Limit:      schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		Definition:  tool.DefJobWatchNamed(availableEventKindNames(), s.resultToolName()),
+		Limit:       schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		PreValidate: rejectHubWatchArgs,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
 			_ = env

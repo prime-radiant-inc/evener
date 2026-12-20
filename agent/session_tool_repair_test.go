@@ -90,6 +90,63 @@ func TestPrepareToolCall_AliasesArgs(t *testing.T) {
 	}
 }
 
+func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
+	t.Parallel()
+	ordinary := newTestSession(t)
+	registered := ordinary.reg.Get("job_watch")
+	if registered == nil {
+		t.Fatal("ordinary session has no job_watch registration")
+	}
+	const wantHubErr = `invalid_request: a hub watch needs a Manager with hub-enabled job_watch`
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"scope selector", `{"operation":"create","hub":{"scope":"top_level"}}`},
+		{"nested source retry", `{"operation":"create","hub":{"scope":"top_level","source":"roster"}}`},
+		{"any hub selector", `{"operation":"create","hub":{"ref":"local:worker"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := llm.ToolCallData{ID: "roster-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args)}
+			prepared := prepareToolCall(call, registered, []string{"job_watch"}, "job_watch", "communicate", "")
+			if !strings.Contains(prepared.PrevalErr, wantHubErr) {
+				t.Fatalf("PrevalErr = %q, want %q", prepared.PrevalErr, wantHubErr)
+			}
+			if !strings.Contains(prepared.PrevalErr, `job_watch(operation="create", source="<job_id>", progress_interval_ms=120000)`) {
+				t.Fatalf("PrevalErr = %q, want valid source example", prepared.PrevalErr)
+			}
+			if len(prepared.Changes) != 0 {
+				t.Fatalf("hub rejection ran argument repair: %+v", prepared.Changes)
+			}
+			res := ordinary.reg.ExecuteCall(context.Background(), ordinary.env, call)
+			if !res.IsError || !strings.Contains(res.Output, wantHubErr) {
+				t.Fatalf("ExecuteCall = %+v, want Manager handoff error", res)
+			}
+		})
+	}
+
+	missing := ordinary.reg.ExecuteCall(context.Background(), ordinary.env, llm.ToolCallData{
+		ID: "missing-source", Name: "job_watch", Arguments: json.RawMessage(`{"operation":"create"}`),
+	})
+	if !missing.IsError || !strings.Contains(missing.Output, "source is required") {
+		t.Fatalf("ordinary missing source = %+v, want source is required", missing)
+	}
+
+	manager := newSession(t, withConfig(SessionConfig{Manager: true, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}}))
+	composed := manager.reg.Get("job_watch")
+	if composed == nil || composed.PreValidate != nil {
+		t.Fatal("Manager job_watch must clear the ordinary hub prevalidator")
+	}
+	managerCall := llm.ToolCallData{
+		ID: "manager-roster", Name: "job_watch",
+		Arguments: json.RawMessage(`{"operation":"create","hub":{"scope":"top_level"},"intent":"checking roster"}`),
+	}
+	preparedManager := prepareToolCall(managerCall, composed, []string{"job_watch"}, "job_watch", "communicate", "")
+	if preparedManager.PrevalErr != "" {
+		t.Fatalf("Manager roster preparation failed: %+v", preparedManager)
+	}
+}
+
 func TestPrepareToolCall_UnknownTool(t *testing.T) {
 	t.Parallel()
 	call := llm.ToolCallData{ID: "c1", Name: "reed_file", Arguments: json.RawMessage(`{}`)}

@@ -302,6 +302,27 @@ func TestNestedScheduler_SerializesEditsAndOrdersReadAfterWrite(t *testing.T) {
 	})
 }
 
+func TestNestedJobWatchRejectsHubOnOrdinarySession(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withConfig(SessionConfig{
+		CodeMode:       true,
+		ToolMode:       ToolModeCodeModeOnly,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+		testOnly:       testConfig{skipGitSnapshot: true, noSyncJobStore: true},
+	}))
+	out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-hub", "cell-hub", nil, NestedToolRequest{
+		CallID: "hub-watch",
+		Tool:   "job_watch",
+		Args:   json.RawMessage(`{"operation":"create","hub":{"scope":"top_level"}}`),
+	})
+	if out.OK {
+		t.Fatalf("nested hub watch succeeded: %+v", out)
+	}
+	if !strings.Contains(out.ErrorMessage, "Manager with hub-enabled job_watch") {
+		t.Fatalf("nested hub watch error = %q, want Manager handoff", out.ErrorMessage)
+	}
+}
+
 func TestExecNestedTool_HookSemantics(t *testing.T) {
 	t.Parallel()
 

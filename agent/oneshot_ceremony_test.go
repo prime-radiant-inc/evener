@@ -165,6 +165,141 @@ func TestOperationalPromptTeachesWhiteboardShape(t *testing.T) {
 	}
 }
 
+func TestWatchGuidanceBySession(t *testing.T) {
+	t.Parallel()
+	baseTools := map[string]bool{"communicate": true, "job_watch": true}
+	cases := []struct {
+		name   string
+		data   promptData
+		want   []string
+		forbid []string
+	}{
+		{
+			name: "ordinary persistent",
+			data: promptData{ResultToolName: "communicate", TurnEndsProcess: false, CallableTools: baseTools},
+			want: []string{
+				"while background work runs so its completion wakes you",
+				"Use an observable source here. Hand roster monitoring to a Manager; `hub` is unavailable.",
+			},
+			forbid: []string{
+				"This run cannot own a timer",
+				`job_watch(operation="create", source=<job_id>`,
+				`hub={"scope":"top_level"}`,
+			},
+		},
+		{
+			name: "ordinary one-shot",
+			data: promptData{ResultToolName: "communicate", TurnEndsProcess: true, CallableTools: baseTools},
+			want: []string{
+				"This run cannot own a timer. Finish the current pass and report any future check.",
+				"Quietly yield only for work that can wake you.",
+				`job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)`,
+				`communicate(next="send_and_end_turn", content="...")`,
+				"Use an observable source here. Hand roster monitoring to a Manager; `hub` is unavailable.",
+			},
+			forbid: []string{
+				"while background work runs so its completion wakes you",
+				`hub={"scope":"top_level"}`,
+			},
+		},
+		{
+			name: "manager one-shot",
+			data: promptData{
+				ResultToolName:  "communicate",
+				TurnEndsProcess: true,
+				ManagerEnabled:  true,
+				CallableTools:   map[string]bool{"communicate": true, "job_watch": true, "job_list": true, "job_status": true},
+			},
+			want: []string{
+				"This run cannot own a timer. Finish the current pass and report any future check.",
+				`job_watch(operation="create", source=<job_id>, progress_interval_ms=180000)`,
+				`hub={"scope":"top_level"}`,
+			},
+			forbid: []string{
+				"Hand roster monitoring to a Manager; `hub` is unavailable.",
+			},
+		},
+		{
+			name: "one-shot without watch tool",
+			data: promptData{ResultToolName: "communicate", TurnEndsProcess: true, CallableTools: map[string]bool{"communicate": true}},
+			want: []string{
+				"This run cannot own a timer. Finish the current pass and report any future check.",
+				"Quietly yield only for work that can wake you.",
+			},
+			forbid: []string{
+				"`job_watch`",
+				"job_watch(operation",
+				"`hub` is unavailable",
+			},
+		},
+		{
+			name: "renamed result tool one-shot",
+			data: promptData{
+				ResultToolName:  "submit_report",
+				TurnEndsProcess: true,
+				CallableTools:   map[string]bool{"submit_report": true, "job_watch": true},
+			},
+			want: []string{
+				`submit_report(next="send_and_end_turn", content="...")`,
+			},
+			forbid: []string{
+				`communicate(next="send_and_end_turn"`,
+			},
+		},
+		{
+			name: "override persistent keeps quiet hint",
+			data: promptData{
+				ResultToolName:           "communicate",
+				BaseInstructionsOverride: "custom base instructions",
+				TurnEndsProcess:          false,
+				CallableTools:            baseTools,
+			},
+			want: []string{
+				"custom base instructions",
+				"yield quietly via `communicate` (`next=\"log_quietly_and_end_turn\"`)",
+			},
+			forbid: []string{
+				"This run cannot own a timer",
+			},
+		},
+		{
+			name: "override one-shot drops quiet hint",
+			data: promptData{
+				ResultToolName:           "communicate",
+				BaseInstructionsOverride: "custom base instructions",
+				TurnEndsProcess:          true,
+				CallableTools:            baseTools,
+			},
+			want: []string{
+				"custom base instructions",
+			},
+			forbid: []string{
+				"yield quietly via `communicate`",
+				"This run cannot own a timer",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			prompt, err := executeSystemPromptTemplate(tc.data)
+			if err != nil {
+				t.Fatalf("render prompt: %v", err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt missing %q:\n%s", want, prompt)
+				}
+			}
+			for _, forbid := range tc.forbid {
+				if strings.Contains(prompt, forbid) {
+					t.Errorf("prompt must not contain %q:\n%s", forbid, prompt)
+				}
+			}
+		})
+	}
+}
+
 // A one-shot session keeps manage_worktree, whose handler resolves the
 // repository on every call. The launch snapshot must resolve symlinks too so a
 // --dir symlink into a checkout reports IsGitRepo=true and renders <git> and git guidance.
