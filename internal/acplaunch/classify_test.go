@@ -22,6 +22,7 @@ func TestClassifyFirstMatchWins(t *testing.T) {
 		name       string
 		res        acpdiag.Resolution
 		found      bool
+		installed  bool
 		resolved   bool
 		sandbox    bool
 		inspectErr error
@@ -72,6 +73,7 @@ func TestClassifyFirstMatchWins(t *testing.T) {
 			want: acpdiag.ClassTimedOut,
 		},
 		{name: "manual command did not resolve", found: true, res: acpdiag.Resolution{Source: "manual", Command: "/absent"}, want: acpdiag.ClassSpawnFailed},
+		{name: "manual command resolved", found: true, installed: true, res: acpdiag.Resolution{Source: "manual", Command: "/bin/sh"}, want: acpdiag.ClassUnknown},
 		{
 			name: "exited without evener", found: true, resolved: true,
 			err: launch(&acpclient.LaunchError{Step: acpclient.StepSessionNew, Exit: acpclient.Exit{Confirmed: true, Code: 2}}, nil), want: acpdiag.ClassExited,
@@ -92,7 +94,7 @@ func TestClassifyFirstMatchWins(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classify(tc.res, tc.sandbox, tc.found, tc.resolved, tc.inspectErr, tc.err); got != tc.want {
+			if got := classify(tc.res, tc.sandbox, tc.found, tc.installed, tc.resolved, tc.inspectErr, tc.err); got != tc.want {
 				t.Fatalf("classify = %q, want %q", got, tc.want)
 			}
 		})

@@ -53,7 +53,7 @@ func Diagnose(ctx context.Context, in Input) (acpdiag.Diagnostic, bool) {
 		d.Resolution = acpdiag.ResolutionFrom(entry)
 	}
 	resolved := in.Resolved && !in.SandboxRefused
-	d.Class = classify(d.Resolution, in.SandboxRefused, found && entry.Registered, resolved, inspectErr, in.Err)
+	d.Class = classify(d.Resolution, in.SandboxRefused, found && entry.Registered, found && entry.Installed, resolved, inspectErr, in.Err)
 
 	if le, ok := errors.AsType[*acpclient.LaunchError](in.Err); ok {
 		d.Step, d.ElapsedMS, d.Exit, d.Stderr = string(le.Step), le.Elapsed.Milliseconds(), acpdiag.Exit(le.Exit), le.Stderr

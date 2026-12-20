@@ -33,8 +33,8 @@ type Resolution struct {
 	ConnectorVersion string `json:"connector_version,omitempty"`
 	Agent            string `json:"agent,omitempty"`
 	AgentPath        string `json:"agent_path,omitempty"`
-	// Command is the path a manual registry entry names when it does not
-	// resolve to an executable.
+	// Command is a manual entry's configured executable: resolved when it
+	// exists, otherwise the path the entry names.
 	Command       string                  `json:"command,omitempty"`
 	AgentRealPath string                  `json:"agent_real_path,omitempty"`
 	Node          string                  `json:"node,omitempty"`

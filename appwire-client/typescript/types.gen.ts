@@ -1680,6 +1680,7 @@ export interface HarnessEntry {
   inspecting?: boolean;
   connector?: string;
   connectorVersion?: string;
+  configuredCommand?: string;
   agent?: string;
   agentPath?: string;
   agentSource?: string;

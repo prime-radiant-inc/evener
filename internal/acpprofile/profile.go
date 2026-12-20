@@ -21,8 +21,8 @@ type Profile struct {
 	env                       []string
 	binDir                    string
 	agentPath                 string
-	// configured is the command a manual entry names, kept when it does not
-	// resolve so a diagnostic can say which path is missing.
+	// configured is the command a manual entry names, resolved or not, so the
+	// row and diagnostics can report the manual command.
 	configured  string
 	mcpTools    bool
 	mcpChildren []string
@@ -116,6 +116,11 @@ func manualProfiles(path string) ([]Profile, map[string]mcpPolicy, error) {
 			}
 			p.Command, _ = exec.LookPath(h.Command)
 			p.configured = h.Command
+			if recipe, ok := recipes[h.ID]; ok && !connectorRecipe(h.ID) {
+				// A native recipe has no connector: the override names the agent.
+				p.Agent = recipe.Agent
+				p.agentPath = p.Command
+			}
 		} else {
 			recipe, ok := recipes[h.ID]
 			if !ok || h.Args != nil {
@@ -128,6 +133,18 @@ func manualProfiles(path string) ([]Profile, map[string]mcpPolicy, error) {
 			}
 			p.Command = resolveCommand(recipe.Command, dirs)
 			p.configured = recipe.Command
+			if !connectorRecipe(h.ID) {
+				// A native recipe has no connector: the agent is the command.
+				p.agentPath = p.Command
+			} else if override := codexPathOverride(h.ID, h.Env); override != "" {
+				if filepath.IsAbs(override) {
+					p.agentPath, _ = exec.LookPath(override)
+				} else {
+					p.agentPath = resolveCommand(override, dirs)
+				}
+			} else {
+				p.agentPath = resolveCommand(recipe.Agent, dirs)
+			}
 		}
 		if p.Label == "" {
 			p.Label = h.ID
@@ -135,6 +152,15 @@ func manualProfiles(path string) ([]Profile, map[string]mcpPolicy, error) {
 		out = append(out, p)
 	}
 	return out, policies, nil
+}
+
+// codexPathOverride returns the CODEX_PATH value the codex connector receives
+// from the host environment, or "" when the profile does not allowlist one.
+func codexPathOverride(id string, env []string) string {
+	if id != "codex" || !slices.Contains(env, "CODEX_PATH") {
+		return ""
+	}
+	return os.Getenv("CODEX_PATH")
 }
 
 // mcpPolicy is one [mcp.<id>] block's surviving keys.
@@ -240,7 +266,9 @@ func (p Profile) Environment(parent []string) []string {
 	if !hasPath {
 		out = append(out, "PATH=/usr/bin:/bin")
 	}
-	if p.ID == "codex" && p.agentPath != "" {
+	if p.ID == "codex" && p.agentPath != "" && p.binDir != "" {
+		// Only the managed codex connector points at the operator's codex; a
+		// manual entry keeps the environment it configured.
 		out = append(out, "CODEX_PATH="+p.agentPath)
 	}
 	return out

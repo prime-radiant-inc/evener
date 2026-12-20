@@ -29,15 +29,19 @@ func TestHarnessEntryCarriesResolutionFacts(t *testing.T) {
 		ID: "codex", BuiltIn: true,
 		Connector: "/state/harnesses/codex/bin/codex-acp", ConnectorVersion: "2.12.1",
 		Agent: "codex", AgentPath: "/usr/local/bin/codex", AgentSource: "path",
-		Missing:  &acpprofile.MissingFact{Program: "node", Install: "https://nodejs.org/"},
-		Leftover: true,
-		Shadowed: []acpprofile.Candidate{{Program: "codex", Path: "/opt/homebrew/bin/codex", State: acpprofile.CandidateShadowed}, {Program: "node", Path: "/usr/bin/node", State: acpprofile.CandidateNotExecutable}},
+		ConfiguredCommand: "/opt/agents/bin/codex-acp",
+		Missing:           &acpprofile.MissingFact{Program: "node", Install: "https://nodejs.org/"},
+		Leftover:          true,
+		Shadowed:          []acpprofile.Candidate{{Program: "codex", Path: "/opt/homebrew/bin/codex", State: acpprofile.CandidateShadowed}, {Program: "node", Path: "/usr/bin/node", State: acpprofile.CandidateNotExecutable}},
 	})
 	if entry.Connector != "/state/harnesses/codex/bin/codex-acp" || entry.ConnectorVersion != "2.12.1" {
 		t.Fatalf("connector facts: %+v", entry)
 	}
 	if entry.Agent != "codex" || entry.AgentPath != "/usr/local/bin/codex" || entry.AgentSource != "path" {
 		t.Fatalf("agent facts: %+v", entry)
+	}
+	if entry.ConfiguredCommand != "/opt/agents/bin/codex-acp" {
+		t.Fatalf("configured command: %+v", entry)
 	}
 	if entry.Missing == nil || entry.Missing.Program != "node" || entry.Missing.Install != "https://nodejs.org/" {
 		t.Fatalf("missing fact: %+v", entry.Missing)

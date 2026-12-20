@@ -98,12 +98,60 @@ func TestVersionBoundsProbeOutput(t *testing.T) {
 	}
 }
 
-// TestVersionProbesAManualCommand pins that a manual registry row, which
-// resolves no operator agent path, still gets a version from its command.
-func TestVersionProbesAManualCommand(t *testing.T) {
+// TestVersionProbesTheManualRecipeAgent pins that a commandless manual row
+// probes the recipe's underlying agent, never the connector its command runs.
+func TestVersionProbesTheManualRecipeAgent(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	for name, probe := range map[string]string{
+		"codex-acp": versionProbe(t, "#!/bin/sh\necho connector-9.9.9\n"),
+		"codex":     versionProbe(t, "#!/bin/sh\necho agent-1.2.3\n"),
+	} {
+		if err := os.Symlink(probe, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRegistry(t, root, "[[harness]]\nid='codex'\n")
+
+	p, err := Lookup(root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Version(t.Context()); got != "agent-1.2.3" {
+		t.Fatalf("commandless manual codex version = %q, want agent-1.2.3", got)
+	}
+}
+
+// TestVersionSkipsAnExplicitManualCommand pins that an explicit manual
+// connector command identifies no underlying agent, so its version is not
+// reported.
+func TestVersionSkipsAnExplicitManualCommand(t *testing.T) {
+	root := t.TempDir()
 	path := versionProbe(t, "#!/bin/sh\necho manual-1\n")
-	if got := (Profile{ID: "mine", Command: path}).Version(t.Context()); got != "manual-1" {
-		t.Fatalf("manual command version = %q", got)
+	writeRegistry(t, root, "[[harness]]\nid='codex'\ncommand='"+path+"'\n")
+
+	p, err := Lookup(root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Version(t.Context()); got != "" {
+		t.Fatalf("explicit manual command version = %q, want none", got)
+	}
+}
+
+// TestVersionProbesAnExplicitNativeRecipeOverride pins that a manual override
+// of a native recipe names the recipe's agent, so its version is probed.
+func TestVersionProbesAnExplicitNativeRecipeOverride(t *testing.T) {
+	root := t.TempDir()
+	command := versionProbe(t, "#!/bin/sh\necho native-4.5.6\n")
+	writeRegistry(t, root, "[[harness]]\nid='opencode'\ncommand='"+command+"'\n")
+
+	p, err := Lookup(root, "opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Version(t.Context()); got != "native-4.5.6" {
+		t.Fatalf("explicit native recipe version = %q, want native-4.5.6", got)
 	}
 }
 
