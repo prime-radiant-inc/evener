@@ -526,13 +526,16 @@ still waiting for their first item. The stored range, not the size of this
 preview, determines whether the browser can offer a snapshot. The range must
 have passed validation and the final position must match. Otherwise the
 browser can display the preview while asking the hub for a fresh page.
+If the cached outline lacks validation markers, the browser replaces that
+outline with the fresh page even when the snapshot is unchanged. Older pages
+remain on the hub and become available offline again as the reader fetches them.
 
 An empty `deltaOnly` response confirms the held snapshot in place; a non-empty
 delta writes only the rows the hub names. Items can arrive before their turn
 metadata. They reopen in position order without implying that the turn has
 finished.
 
-Confirmation of the same snapshot preserves older pages on disk, plus any
+Confirmation of a validated snapshot preserves older pages on disk, plus any
 visible scrollback and its cursor. A compatible saved-index fallback adds to
 that view even if the online fence check timed out. An authoritative replacement
 or a different incarnation starts a fresh outline on a cold open. A terminal
