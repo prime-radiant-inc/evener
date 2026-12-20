@@ -66,14 +66,8 @@ type hostManagerConfig struct {
 	recordsMu sync.RWMutex
 	// ops is the operation store: the home of the machine records and of the
 	// operation, token and boundary state beside them. Nil when no store is
-	// configured (tests, embedders) or while the hub's store is unavailable
-	// (see unavailable); a store that opens later is attached at runtime, so
-	// every read goes through opsStore.
+	// configured (tests, embedders) or the store failed to open at startup.
 	ops atomic.Pointer[hostops.Store]
-	// opsUnavailable marks a hub whose operation store was configured but could
-	// not be opened: the hosts in hub.toml keep serving, host mutations refuse
-	// until a store attaches.
-	opsUnavailable bool
 	// recordsUnreadable marks a hub whose startup could not read the record
 	// sections an earlier build left in hub.toml (hubcore.WebConfig).
 	recordsUnreadable bool
@@ -340,7 +334,6 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		store:              &hostStore{},
 		configPath:         strings.TrimSpace(configPath),
 		records:            hubTOMLRecordStore{path: strings.TrimSpace(configPath)},
-		opsUnavailable:     cfg.RemoteHostOpsUnavailable,
 		recordsUnreadable:  cfg.RemoteHostRecordsUnreadable,
 		sources:            sources,
 		remoteCache:        cfg.RemoteThreadCache,
@@ -477,7 +470,7 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 	}
 	m.cfg.checkChannelTip = checkPublishedChannelTip
 	m.cfg.restartHub = hubRestartWireRequest
-	m.bootRecords()
+	m.bootRecords(cfg.RemoteHostOpsOpenErr)
 	return m
 }
 

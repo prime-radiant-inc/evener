@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -316,8 +317,10 @@ func TestHostsKeepServingAndChangesResumeWhenTheStoreReturns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
 	}
+	privateRecord := t.TempDir()
 	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{
-		RemoteHostRegistry: hosts, RemoteHostConfigPath: configPath, RemoteHostOpsUnavailable: true,
+		RemoteHostRegistry: hosts, RemoteHostConfigPath: configPath,
+		RemoteHostOpsOpenErr: fmt.Errorf("%w: %s", hostops.ErrStoreCorrupt, privateRecord),
 	}, configPath, hosts, testLogger(t))
 
 	if rows := hostRows(t, m); rows["keep"].Removed || rows["keep"].Name != "keep" {
@@ -325,7 +328,9 @@ func TestHostsKeepServingAndChangesResumeWhenTheStoreReturns(t *testing.T) {
 	}
 	before := fileBytes(t, configPath)
 	_, err = m.AddResult(ctx, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "extra", Address: "extra.example"}, MutationID: "add-extra"})
-	requireWireError(t, err, appwire.CodeUnavailable)
+	if wire := requireWireError(t, err, appwire.CodeUnavailable); strings.Contains(wire.Message, privateRecord) {
+		t.Fatal("host refusal exposed private record data")
+	}
 	_, err = m.UpdateResult(ctx, updateRequest(t, m, "keep", appwire.HostEntry{Address: "edited.example"}))
 	requireWireError(t, err, appwire.CodeUnavailable)
 	_, err = m.RemoveResult(ctx, removeRequest(t, m, "keep"))
@@ -386,8 +391,8 @@ func TestStartupKeepsServingWhenTheStoreCannotOpen(t *testing.T) {
 
 	r.openOpsStore()
 
-	if r.opsStore != nil || !r.opsUnavailable {
-		t.Fatalf("runtime = store %v unavailable %v, want no store and the unavailable disposition", r.opsStore, r.opsUnavailable)
+	if r.opsStore != nil || r.opsOpenErr == nil {
+		t.Fatalf("runtime = store %v error %v, want no store and an open error", r.opsStore, r.opsOpenErr)
 	}
 	if attempts != 1+len(hostOpsOpenRetryDelays) {
 		t.Fatalf("the store was opened %d time(s), want the first attempt and each retry", attempts)
@@ -417,8 +422,8 @@ func TestStartupRetriesATransientStoreOpenFailure(t *testing.T) {
 
 	r.openOpsStore()
 
-	if r.opsStore != opened || r.opsUnavailable {
-		t.Fatalf("runtime = store %v unavailable %v, want the store opened on the third attempt", r.opsStore, r.opsUnavailable)
+	if r.opsStore != opened || r.opsOpenErr != nil {
+		t.Fatalf("runtime = store %v error %v, want the store opened on the third attempt", r.opsStore, r.opsOpenErr)
 	}
 }
 
@@ -614,15 +619,15 @@ func TestStartupKeepsServingWhenTheStoreCannotBeProvenAndResumesWhenItCan(t *tes
 
 	r.openOpsStore()
 
-	if r.opsStore != nil || !r.opsUnavailable {
-		t.Fatalf("runtime = store %v unavailable %v, want no store and the unavailable disposition", r.opsStore, r.opsUnavailable)
+	if r.opsStore != nil || r.opsOpenErr == nil {
+		t.Fatalf("runtime = store %v error %v, want no store and an open error", r.opsStore, r.opsOpenErr)
 	}
 	hosts, err := hostreg.New(hostRegistryEntries(mustLoadConfig(t, configPath)))
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
 	}
 	m := newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{
-		RemoteHostRegistry: hosts, RemoteHostConfigPath: configPath, RemoteHostOpsUnavailable: true,
+		RemoteHostRegistry: hosts, RemoteHostConfigPath: configPath, RemoteHostOpsOpenErr: r.opsOpenErr,
 	}, configPath, hosts, testLogger(t))
 	if rows := hostRows(t, m); rows["keep"].Name != "keep" || rows["keep"].Removed {
 		t.Fatalf("the hosts in hub.toml are not served: %+v", rows)

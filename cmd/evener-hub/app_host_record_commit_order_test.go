@@ -582,7 +582,7 @@ func TestADegradedBootLeavesHubTOMLBytesAlone(t *testing.T) {
 	}
 
 	newHubHostManager(appsource.NewRegistry(), nil, hubcore.WebConfig{
-		RemoteHostRegistry: hosts, RemoteHostConfigPath: hub.configPath, RemoteHostOpsUnavailable: true,
+		RemoteHostRegistry: hosts, RemoteHostConfigPath: hub.configPath, RemoteHostOpsOpenErr: os.ErrPermission,
 	}, hub.configPath, hosts, testLogger(t))
 
 	if !bytes.Equal(fileBytes(t, hub.configPath), before) {

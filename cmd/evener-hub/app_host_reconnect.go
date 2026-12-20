@@ -180,7 +180,7 @@ func selectStartupReconnectHosts(entries []hostreg.Host, saved map[string]hubcor
 // hostIdentitiesDegraded reports whether this boot's live host identities were
 // minted at load rather than restored from durable records.
 func (r *hubRuntime) hostIdentitiesDegraded() bool {
-	return r.opsUnavailable || r.recordsUnreadable
+	return r.opsOpenErr != nil || r.recordsUnreadable
 }
 
 // startStartupHostReconnect prunes records the host set no longer accounts for

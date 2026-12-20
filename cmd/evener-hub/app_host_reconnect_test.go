@@ -975,6 +975,37 @@ presence_epoch = 1
 }
 
 func TestRunMainDegradedOpsStorePreservesDurableIdentityAndCorruptStateStarts(t *testing.T) {
+	t.Run("wide operation store permissions", func(t *testing.T) {
+		previous := hostOpsOpenRetryDelays
+		hostOpsOpenRetryDelays = nil
+		t.Cleanup(func() { hostOpsOpenRetryDelays = previous })
+
+		f := newReconnectFixture(t, []HostConfig{hostConfig("alpha")}, "")
+		bootOverStore(t, f.configPath, f.cfg.HubStateRoot)
+		path := hostops.StorePath(f.cfg.HubStateRoot)
+		const mode = 0o644
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		h := f.boot(t, newReconnectRunner())
+		web, _ := h.ready()
+		add := appwire.HostAddParams{Entry: appwire.HostEntry{Name: "extra", Address: "extra.example"}, MutationID: "add-extra"}
+		_, err := web.hostManage.AddResult(t.Context(), add)
+		wire := requireWireError(t, err, appwire.CodeUnavailable)
+		if !strings.Contains(wire.Message, path) || !strings.Contains(wire.Message, fmt.Sprintf("%04o", mode)) {
+			t.Errorf("host refusal omitted the store path or mode: %v", wire)
+		}
+		stopCleanly(t, h)
+
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m, _ := bootOverStore(t, f.configPath, f.cfg.HubStateRoot)
+		if _, err := m.AddResult(t.Context(), add); err != nil {
+			t.Fatalf("add after restart: %v", err)
+		}
+	})
+
 	t.Run("degraded operation store preserves the durable identity", func(t *testing.T) {
 		previous := hostOpsOpenRetryDelays
 		hostOpsOpenRetryDelays = []time.Duration{time.Millisecond}
@@ -982,7 +1013,7 @@ func TestRunMainDegradedOpsStorePreservesDurableIdentityAndCorruptStateStarts(t 
 
 		f := newReconnectFixture(t, []HostConfig{hostConfig("alpha")}, "")
 		// A regular file where the operation store's directory belongs makes
-		// every open attempt fail, so the hub starts with opsUnavailable.
+		// every open attempt fail, so the hub starts without the store.
 		blocker := filepath.Dir(hostops.StorePath(f.cfg.HubStateRoot))
 		if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
 			t.Fatalf("block the operation store: %v", err)

@@ -64,19 +64,18 @@ func (m *hubHostManager) recordsInStore() bool {
 
 // refuseMutations records why host mutations refuse, and logs it once.
 func (m *hubHostManager) refuseMutations(reason string) {
-	m.logf("host add, edit and remove are refused until the host records settle: %s", reason)
+	m.logf("host changes are paused: %s", reason)
 	m.cfg.refusal.Store(&hostRefusal{reason: reason})
 }
 
 // mutationRefusal is the typed refusal a host mutation returns while the
-// manager cannot keep the machine records: retryable, because the hub keeps
-// working to clear the condition.
+// manager cannot keep the machine records.
 func (m *hubHostManager) mutationRefusal() error {
 	refusal := m.cfg.refusal.Load()
 	if refusal == nil {
 		return nil
 	}
-	return appwire.Unavailable("host changes are paused while the hub restores its host records: " + refusal.reason)
+	return appwire.Unavailable("host changes are paused: " + refusal.reason)
 }
 
 // bootRecords loads the machine records and brings them to a state the manager
@@ -88,16 +87,20 @@ func (m *hubHostManager) mutationRefusal() error {
 //   - no store: the records stay in hub.toml (tests, embedders), or, when a
 //     configured store failed to open, hosts keep serving and mutations refuse
 //     until the hub starts with a store that opens.
-func (m *hubHostManager) bootRecords() {
+func (m *hubHostManager) bootRecords(openErr error) {
 	ops := m.opsStore()
 	if ops == nil {
 		// A configured store that did not open leaves hub.toml's bytes alone: the
 		// hosts serve with what was read, and every settlement or minting write
 		// waits for the store, so nothing is normalized before the staged commits
 		// there can be compared with the file as they saw it.
-		_ = m.bootLegacyRecords(!m.cfg.opsUnavailable)
-		if m.cfg.opsUnavailable {
-			m.refuseMutations("the operation store is unavailable")
+		_ = m.bootLegacyRecords(openErr == nil)
+		// Mode errors identify the file and its permissions. Other loader
+		// diagnostics may contain record data and belong only in the hub log.
+		if errors.Is(openErr, hostops.ErrStoreReadableBeyondOwner) {
+			m.refuseMutations(fmt.Sprintf("%v. Restrict the file to its owner (chmod 600), then restart the hub.", openErr))
+		} else if openErr != nil {
+			m.refuseMutations("the hub could not open the host operation store at startup. Check the hub log, correct the problem, then restart the hub.")
 		}
 		return
 	}
