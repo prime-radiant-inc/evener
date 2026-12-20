@@ -110,13 +110,18 @@ func (e *LaunchError) Refused() bool {
 // disconnect, a context end, a result it cannot decode) as the same error type
 // as a peer's reply, and reports a context end even for a reply it already
 // read, so only the wire tells a harness that answered from one that did not.
-// It decodes each frame as the SDK does, so a frame the SDK drops is neither
-// counted nor judged. Judging refuses only what it can prove: once session/new
-// is sent, a line it cannot read an id from (not JSON, a JSON value that is
-// neither an object nor null, or longer than maxWatchedLine) or a dropped
-// frame naming session/new's id ends judging without a verdict, because that
-// line may have been the answer. A null line decodes as a message with no id,
-// which the SDK also ignores.
+// It decodes each frame as the SDK does, so a frame the SDK drops is never
+// counted and never becomes the verdict. Judging refuses only what it can
+// prove: a frame the SDK drops may still have reported a session the SDK never
+// delivered, so once session/new is sent, each of these ends judging without a
+// verdict:
+//   - a line it cannot read an id from (not JSON, or a JSON value that is
+//     neither an object nor null);
+//   - the newline ending a line longer than maxWatchedLine;
+//   - a malformed or differently spelled frame naming session/new's id;
+//   - a dropped frame whose result carries a session id, whatever its id.
+//
+// A null line decodes as a message with no id, which the SDK also ignores.
 type replyWatcher struct {
 	r       io.Reader
 	partial []byte
@@ -197,12 +202,13 @@ func (w *replyWatcher) judge(line []byte) {
 	var f replyFrame
 	if json.Unmarshal(line, &f) != nil {
 		// The SDK drops a frame it cannot decode. If its id still names
-		// session/new, or no id can be read from it at all, it may be the
-		// answer.
+		// session/new, no id can be read from it at all, or its result carries
+		// a session id, it may be the answer or may have reported a session.
 		var named struct {
-			ID json.RawMessage `json:"id"`
+			ID     json.RawMessage `json:"id"`
+			Result json.RawMessage `json:"result"`
 		}
-		if json.Unmarshal(line, &named) != nil || w.requests.routesToSessionNew(named.ID) {
+		if json.Unmarshal(line, &named) != nil || w.requests.routesToSessionNew(named.ID) || !carriesNoSessionID(named.Result) {
 			w.doubt()
 		}
 		return
