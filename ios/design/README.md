@@ -46,8 +46,10 @@ actions and dialogs; the app draws no red button.
   with a chevron at the trailing edge.
 - **Marker:** a 13 pt line that separates: a time, a change of day, unread.
 - **Card:** a raised container for something the person acts on.
-- **Voice edge, work edge:** the two left edges, 16 and 36 pt in.
-- **Mark column:** the 20 pt between the two edges, which holds one mark.
+- **Voice edge, work edge:** the two left edges, 16 and 36 pt in at the
+  default text size. At the largest size the work edge is 44 (board 13).
+- **Mark column:** the space between the two edges, which holds one mark:
+  20 pt at the default text size, growing to 28 (board 13).
 - **Levels:** the Transcript verbosity setting in Settings: Chat, Intent,
   Tools, Activity, Full and Custom. See [How the levels
   work](#how-the-levels-work).
@@ -258,11 +260,11 @@ or a status mark, and a mark never pushes words sideways.
 | Measure | Board | `EvenerDesign` |
 |---|---|---|
 | Voice edge, page margin | 16 | `Metrics.pageMargin` 16 |
-| Work edge, row text inset | 36 | `Metrics.rowTextInset` 36 |
+| Work edge, row text inset | 36, and 44 at the largest text size (board 13) | `Metrics.rowTextInset` 36 |
 | Mark column | 20, grows with the text to 28 | `MarkColumn.width` 20, capped at 28 |
 | Box a glyph stands in | 14, grows to 20 | `MarkColumn.markSide` 14, capped at 20 |
 | Trailing edge | 16. A link chevron's right side sits on it. | Not named (`MarkedRow` pads its trailing edge by `Metrics.pageMargin`) |
-| A row's slot | 44: 12 + a 20 pt line + 12 | `Metrics.rowLineInset` 12 above and below; `TextStyle.row` line 20 |
+| A row's slot | 44 at the default size: 12 + a 20 pt line + 12. Its height follows the lines as they grow or wrap (board 13). | `Metrics.rowLineInset` 12 above and below; `TextStyle.row` line 20 |
 | Smallest tap target | 44 | `Metrics.minimumTarget` 44 |
 | Room ahead of a bubble | 44 | `BubbleMetrics.leadingRoom` 44 (private to `EvenerUI`'s `MessageBubbles.swift`) |
 
@@ -334,7 +336,7 @@ working, unread, then the row's glyph.
 | Green ring | Working | 11 pt ring, 1.8 pt stroke, track at 30% of `--green`, a green arc; 3 pt stroke and 20 pt at the largest size | `StatusMark(.working)`: 13 pt side, stroke 0.155 × side, track at 30%, arc of 0.3 turn, one turn in 2.4 s, still under Reduce Motion |
 | Ink dot | Unread | 8 pt circle, `--ink`; 20 pt at the largest size | `UnreadDot`: 8 pt, capped at 12 |
 | Empty, half and filled circles | A task's state (Session details) | 13 pt circles, 1.6 pt `--ink2` stroke | Not in `EvenerDesign` |
-| Tool glyph | The kind of tool call | 14 pt box in `inkTertiary`, masking the group rail behind it | `MarkColumn.glyphFont`, sized to `MarkColumn.markSide` |
+| Tool glyph | The kind of tool call | 14 pt box in `inkTertiary`, masking the group rail behind it; 20 pt at the largest size | `MarkColumn.glyphFont`, sized to `MarkColumn.markSide` |
 
 `StatusMark` is 13 pt at the default text size and stops at 20.
 
@@ -358,7 +360,8 @@ Everything in a conversation that is not a chat message is one of five row
 types (board 3):
 
 - **Fold row:** what the agent thought or did, or a notice with more to
-  say. One line.
+  say. One line; at accessibility sizes its words wrap to three lines
+  before they truncate (board 13).
 - **Plain row:** same slot and type as a fold row, no chevron.
 - **Link row:** what happened, then the name. One tap, one destination.
 - **Marker:** on the voice edge. It is not a row and takes no slot. Markers
@@ -381,7 +384,8 @@ running call is in the list from its start, with the working ring, in start
 order.
 
 The event words of a row ("Job finished", "Agent reported") never truncate.
-An intent is one line, cut at the tail. A path is cut in the middle,
+An intent is one line, cut at the tail (at accessibility sizes, three
+lines; board 13). A path is cut in the middle,
 keeping the file name. A job's name and an output line are cut at the tail.
 A thought's token count never truncates; its words give way first.
 
@@ -392,8 +396,9 @@ The Board, search, and every list in Session details use one row (board
 
 - The mark at 16, the words at 36, the trailing end at 16.
 - Lines: a title in `message`, or `rowTitle` when the thing is live, unread
-  or needs the person. Then at most one line in `supporting` and one in
-  `caption`.
+  or needs the person. Then one line in `supporting` and one in `caption`.
+  A Recent row's preview of the last reply keeps two supporting lines,
+  also at the largest text size (boards 16 and 21).
 - A running agent that has gone quiet keeps its quiet line ("Quiet for
   3m") under the description, as the row's caption line (board 20).
 - The lines' leading, from `shared.css`: the title 17 on 22, the
@@ -535,11 +540,14 @@ one row one step deeper.
 | Quiet | Wash fill, ink words | Everything else, offers included: Deny, Steer now, Turn on notifications | `.quiet` (`QuietButtonStyle`) |
 | Option | A full-width row on wash at `block` radius | Picking one answer | `.option` (`OptionButtonStyle`, corner 14) |
 
-All three are 44 pt high. Primary and quiet are capsules that hug their
-words, 20 at the sides. At accessibility sizes they take the full width and
-may wrap. Two buttons side by side sit at the trailing end, the primary
-last; at the largest sizes they stack full width, the primary first. There
-is no red button: deleting and stopping live in menus, swipe actions and
+All three are 44 pt high (board 15), and 44 is their least height. Primary
+and quiet are capsules that hug their words, 20 at the sides. At
+accessibility sizes they take the full width and may wrap, and a wrapped
+button grows to hold its lines (board 21; `shared.css` sets its height to
+`auto` with a minimum). In code the button face sets
+`minHeight: Metrics.minimumTarget`. Two buttons side by side sit at the
+trailing end, the primary last; at the largest sizes they stack full
+width, the primary first. There is no red button: deleting and stopping live in menus, swipe actions and
 dialogs, which are the system's and already red. No button is drawn as
 accent-blue words on the page; words alone that go somewhere are a row with
 its mark.
@@ -663,7 +671,8 @@ case in the type. What changes is layout.
   hairline. In code: `MarkColumn` caps at 28 and 20, `StatusMark` at 20,
   and `Metrics.rowLineInset` stays 12.
 - Previews keep their line counts: an agent's words three lines, an output
-  line one.
+  line one. On the Board, the line of what a session is doing stays one
+  line and is cut, and a Recent preview keeps two (board 21).
 - In a card, buttons stack full width with the primary first, and a path
   breaks at a slash or a dot, never inside a word.
 - On the Board, a row gives its width to its title. The age and the pulse
