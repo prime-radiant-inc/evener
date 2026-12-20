@@ -248,14 +248,19 @@ final class EvidenceTests: EvenerUITestCase {
 
     func testARecordedToolShowsItsRequestAndReturnedFields() {
         openEvidence("delegate", in: "working")
+        // The agent's state is on the head's facts line, above the request.
+        let state = waitFor(element("evidence.header").descendants(matching: .any)["evidence.state"].firstMatch)
         let input = waitFor("evidence.assignment")
         let child = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.go.agent.")).firstMatch
         waitFor(child)
-        let result = waitFor("evidence.output")
-        waitFor(result.descendants(matching: .any)["tool.field.status"].firstMatch)
+        // The ids the launch returned fold under one row after the agent.
+        let identifiers = waitFor("evidence.identifiers")
+        XCTAssertLessThan(state.frame.minY, input.frame.minY)
         XCTAssertLessThan(input.frame.minY, child.frame.minY)
-        XCTAssertLessThan(child.frame.minY, result.frame.minY)
-        XCTAssertEqual(result.scrollViews.count, 0)
+        XCTAssertLessThan(child.frame.minY, identifiers.frame.minY)
+        XCTAssertFalse(element("tool.field.delegate_id").exists)
+        identifiers.tap()
+        waitFor("tool.field.delegate_id")
         shot("evidence-recorded-fields")
         tap("evidence.copy")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.copyItem").count, 2)
