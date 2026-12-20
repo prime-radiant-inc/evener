@@ -814,6 +814,11 @@ const WarningCodeAttentionPaused = "attention_paused"
 // WarningCodeSummaryFailure identifies a failed conversation summarization.
 const WarningCodeSummaryFailure = "summary_failure"
 
+// WarningCodeSessionCloseBudget identifies the warning that the close budget
+// stopped waiting for event-stream joins. Its hint records the session-log
+// outcome, so human-facing clients surface that hint with the message.
+const WarningCodeSessionCloseBudget = "session_close_budget"
+
 // WarningData is the payload for an EventWarning event.
 type WarningData struct {
 	Message           string `json:"message"`
