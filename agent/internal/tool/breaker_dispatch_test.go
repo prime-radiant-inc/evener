@@ -556,14 +556,14 @@ func TestBreakerDispatch_RepetitionNudgeUsesConfiguredResultToolNameAndSurvivesC
 
 	r.ExecuteCall(ctx, env, call)
 	second := r.ExecuteCall(ctx, env, call)
-	if !strings.Contains(second.Output, "end your turn with report_done (next=\"log_quietly_and_end_turn\"") || strings.Contains(second.Output, "your result tool") {
+	if !strings.Contains(second.Output, "report_done") {
 		t.Fatalf("configured registry nudge = %q, want report_done", second.Output)
 	}
 
 	clone := r.Clone()
 	clone.ExecuteCall(ctx, env, call)
 	cloneSecond := clone.ExecuteCall(ctx, env, call)
-	if !strings.Contains(cloneSecond.Output, "end your turn with report_done (next=\"log_quietly_and_end_turn\"") {
+	if !strings.Contains(cloneSecond.Output, "report_done") {
 		t.Fatalf("cloned registry nudge = %q, want preserved report_done", cloneSecond.Output)
 	}
 }

@@ -479,7 +479,7 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 }
 
 func (s *Session) oneShotNoWakeRefusal() error {
-	return fmt.Errorf("nothing can wake this turn. An unfired watch alone cannot keep this run alive. Start the needed work, or report the result and any pending handoff with `%s(next=\"send_and_end_turn\", content=\"...\")`, including any required `output`. Do not retry quiet yield", s.resultToolName())
+	return fmt.Errorf("nothing can wake this turn. Start the needed work, or report the result and any pending handoff with `%s(next=\"send_and_end_turn\", content=\"...\")`, including any required `output`", s.resultToolName())
 }
 
 // unmarshalCommunicateArguments keeps the structured output's numbers exact.

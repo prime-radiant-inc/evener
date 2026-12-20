@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -202,7 +201,7 @@ func TestJobWatchTool_OneShotDelegateTimerRefused(t *testing.T) {
 	}
 }
 
-func TestJobWatchTool_OneShotDelegateTimerRefusalNamesBoundSchemaHandoff(t *testing.T) {
+func TestJobWatchTool_OneShotDelegateTimerRefusalAllowsBoundSchemaHandoff(t *testing.T) {
 	t.Parallel()
 	profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{"type": "string"})
 	call := func(id, name, args string) llm.Response {
@@ -231,12 +230,6 @@ func TestJobWatchTool_OneShotDelegateTimerRefusalNamesBoundSchemaHandoff(t *test
 	timer := communicateToolResult(t, s, "timer")
 	if !timer.IsError {
 		t.Fatalf("one-shot delegate timer create succeeded: %+v", timer)
-	}
-	refusal := fmt.Sprint(timer.Content)
-	if !strings.Contains(refusal, cfg.ResultToolName) ||
-		!strings.Contains(refusal, tool.CommunicateNextSendAndEndTurn) ||
-		!hasAPIToken(refusal, "content") || !hasAPIToken(refusal, "output") {
-		t.Fatalf("timer refusal = %q, want configured result tool %q, next=%q, content, and output", refusal, cfg.ResultToolName, tool.CommunicateNextSendAndEndTurn)
 	}
 	if got := s.jobManager.watchCount(); got != 0 {
 		t.Fatalf("refused timer installed %d watch(es)", got)

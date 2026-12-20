@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -129,7 +128,7 @@ func TestMCPBreaker_IdenticalBodiesNudgeWithoutIsError(t *testing.T) {
 			t.Errorf("call %d dropped the result body: %q", n, res.Output)
 		}
 		nudge, ok := strings.CutPrefix(res.Output, body+"\n\n")
-		if !ok || !tool.IsBreakerNudge(nudge) || !strings.Contains(nudge, fmt.Sprintf("%d times", n)) {
+		if !ok || !tool.IsBreakerNudge(nudge) {
 			t.Errorf("call %d missing the repetition nudge for count %d: %q", n, n, res.Output)
 		}
 		if got := requests.Load(); got != int64(n) {

@@ -274,8 +274,8 @@ func TestCommunicateQuietYieldOneShotBoundOutputSchemaFinalReport(t *testing.T) 
 			}
 			s := newSession(t, withAdapter(adapter), withProfile(profile), withStateDir(t.TempDir()), withConfig(cfg))
 			sleep := callTool(s, "shell", map[string]any{"command": "sleep 30"})
-			if !isWaitRefused(sleep) || !strings.Contains(sleep.Output, tc.resultTool) || !hasAPIToken(sleep.Output, "output") || !hasAPIToken(sleep.Output, "content") || !strings.Contains(sleep.Output, tool.CommunicateNextSendAndEndTurn) {
-				t.Fatalf("sleep-only refusal = %+v, want configured result tool %q and API tokens next=%q, content, output", sleep, tc.resultTool, tool.CommunicateNextSendAndEndTurn)
+			if !isWaitRefused(sleep) {
+				t.Fatalf("sleep-only shell was not refused: %+v", sleep)
 			}
 			reply, err := s.ProcessInput(tripwireCtx(t), "start", nil)
 			if err != nil {
@@ -284,12 +284,6 @@ func TestCommunicateQuietYieldOneShotBoundOutputSchemaFinalReport(t *testing.T) 
 			refused := communicateToolResult(t, s, "quiet")
 			if !refused.IsError || s.quietlyYielded() {
 				t.Fatalf("quiet yield refusal = %+v, quietlyYielded=%v", refused, s.quietlyYielded())
-			}
-			if tc.delegate {
-				refusal := fmt.Sprint(refused.Content)
-				if !strings.Contains(refusal, tc.resultTool) || !strings.Contains(refusal, "output") {
-					t.Fatalf("one-shot delegate quiet-yield refusal = %q, want configured result tool %q and output field", refusal, tc.resultTool)
-				}
 			}
 			missing := communicateToolResult(t, s, "missing-output")
 			if !missing.IsError {

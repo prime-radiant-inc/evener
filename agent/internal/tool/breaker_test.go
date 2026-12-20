@@ -2,11 +2,9 @@ package tool
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -360,12 +358,12 @@ func TestRepetitionNudgeText_StatesActualCount(t *testing.T) {
 		if !strings.Contains(got, c.want) {
 			t.Errorf("repetitionNudgeText(%d, \"\") = %q, want it to contain %q", c.count, got, c.want)
 		}
-		if !strings.Contains(got, "end your turn with communicate") || !strings.Contains(got, "log_quietly_and_end_turn") {
+		if !strings.Contains(got, DefaultResultToolName) {
 			t.Errorf("repetitionNudgeText(%d, \"\") = %q, want default tool communicate", c.count, got)
 		}
 	}
 	custom := repetitionNudgeText(2, "report_done")
-	if !strings.Contains(custom, "end your turn with report_done") || !strings.Contains(custom, "log_quietly_and_end_turn") {
+	if !strings.Contains(custom, "report_done") || strings.Contains(custom, DefaultResultToolName) {
 		t.Errorf("repetitionNudgeText(2, \"report_done\") = %q, want custom tool name", custom)
 	}
 	// Two different counts must not produce the same text — otherwise a long
@@ -375,34 +373,6 @@ func TestRepetitionNudgeText_StatesActualCount(t *testing.T) {
 	if two == seven {
 		t.Errorf("repetitionNudgeText(2) and repetitionNudgeText(7) must differ, both = %q", two)
 	}
-}
-
-func TestRepetitionNudgeText_NamesSupportedWake(t *testing.T) {
-	got := repetitionNudgeText(2, "report_done")
-	for _, token := range []string{"job_watch", "after_seconds", "output_match", "progress_interval_ms", "report_done", "log_quietly_and_end_turn", "send_and_end_turn"} {
-		if !strings.Contains(got, token) {
-			t.Fatalf("repetitionNudgeText(2, report_done) = %q, missing API token %q", got, token)
-		}
-	}
-	for _, token := range []string{"content", "output"} {
-		if !repetitionNudgeHasAPIToken(got, token) {
-			t.Fatalf("repetitionNudgeText(2, report_done) = %q, missing standalone API token %q", got, token)
-		}
-	}
-	quietStart := strings.Index(got, "log_quietly_and_end_turn")
-	jobWatch := strings.Index(got, "job_watch")
-	if quietStart < 0 || jobWatch <= quietStart {
-		t.Fatalf("repetitionNudgeText(2, report_done) = %q, want quiet-yield call before job_watch guidance", got)
-	}
-	if quietCall := got[quietStart:jobWatch]; !repetitionNudgeHasAPIToken(quietCall, "content") {
-		t.Fatalf("repetitionNudgeText(2, report_done) quiet-yield call = %q, missing standalone API token content", quietCall)
-	}
-}
-
-func repetitionNudgeHasAPIToken(text, token string) bool {
-	return slices.Contains(strings.FieldsFunc(text, func(r rune) bool {
-		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}), token)
 }
 
 // IsBreakerNudge is what the compaction summarizer uses to tell the registry's

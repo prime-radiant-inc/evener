@@ -623,10 +623,10 @@ func DefJobStatus() llm.ToolDefinition {
 
 // EndTurnToWait is the guidance for an agent that has nothing else to do until
 // its background work finishes: yield quietly when the session can be woken.
-// It is the one wording shared by the job tool descriptions and the refusals of
-// wait-shaped calls.
+// It is the one mode-neutral wording shared by the job tool descriptions, the
+// refusals of wait-shaped calls, and the repetition nudge.
 func EndTurnToWait(resultTool string) string {
-	return "While idle on background work, yield quietly with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"`, brief wait note; `next=\"send_and_continue\"` to update) if an existing watch or another wake source covers the wait, with no extra watch. Otherwise arm a supported wake: `job_watch(after_seconds=...)` (persistent sessions only), `job_watch(output_match)` on an observable shell job, or in one-shot sessions `job_watch(progress_interval_ms=...)` on a needed background shell before yielding for completion. For a one-shot timer request, hand off timing and purpose through `" + resultTool + "` (`next=\"send_and_end_turn\"`, `content`, plus schema-valid `output` when required). Reserve a final reply for completed work or handoff."
+	return "While idle on background work, yield quietly with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"`, brief wait note; `next=\"send_and_continue\"` to update) only when an existing watch or running work can wake this session; otherwise arm a supported `job_watch` or finish with `" + resultTool + "` (`next=\"send_and_end_turn\"`, including any required `output`)."
 }
 
 // DefJobStatusNamed is DefJobStatus for a session whose result tool is named
@@ -817,7 +817,7 @@ const (
 func communicateDescription(audience, finalUse string) string {
 	return "Message " + audience +
 		". Default next=\"send_and_end_turn\" ENDS YOUR TURN IMMEDIATELY (use only " + finalUse +
-		"); use next=\"send_and_continue\" for mid-work updates and keep working, or next=\"log_quietly_and_end_turn\" (wait note only) when background work can wake this session or a notification needs no user-facing reply. If a report is owed and no wake source remains, finish and report with next=\"send_and_end_turn\". " +
+		"); use next=\"send_and_continue\" for mid-work updates, or next=\"log_quietly_and_end_turn\" (wait note only) when waiting on background work. " +
 		"Include `output` only on `send_and_end_turn` (required when a result schema is bound; omit on updates and quiet yields)."
 }
 
