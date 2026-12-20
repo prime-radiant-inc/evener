@@ -43,7 +43,9 @@ type HeadlessSteeringInput struct {
 type HeadlessInputClaim struct {
 	Kind             HeadlessInputKind
 	ClientMutationID string
-	TurnID           string
+	// Actor is the author of the primary input (start or queued entry).
+	Actor  schema.SessionActor
+	TurnID string
 	// Text is the prompt's primary text (start or queued input), or the
 	// steering entries joined in order for a steering carrier.
 	Text string
@@ -326,6 +328,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn() (HeadlessInputClaim, bool,
 			claim = HeadlessInputClaim{
 				Kind:             HeadlessInputStart,
 				ClientMutationID: id,
+				Actor:            schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
 				TurnID:           pending.TurnID,
 				Text:             queued.Text,
 				QueuedEntryIDs:   slices.Clone(pending.QueueEntryIDs),
@@ -368,6 +371,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn() (HeadlessInputClaim, bool,
 			claim = HeadlessInputClaim{
 				Kind:             HeadlessInputQueue,
 				ClientMutationID: entry.ClientMutationID,
+				Actor:            entry.Actor,
 				TurnID:           record.StableTurnID,
 				Text:             queued.Text,
 				QueuedEntryIDs:   []string{entry.ID},
@@ -525,10 +529,10 @@ func (s *HeadlessClientMutationStore) CompleteTurn(claim HeadlessInputClaim, exe
 							Slots:  1,
 						}
 					}
-				} else if pending.ExecutionState == "incorporated" {
+				} else if (pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) {
 					record.OperationState = clientMutationOperationTerminal
 					record.ExecutionState = executionState
-					if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == pending.TurnID {
+					if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == pending.TurnID && executionState != "terminal" {
 						record.ExecutionState = "interrupted"
 					}
 					record.ProjectionState = appwire.MutationProjectionReflected
@@ -605,12 +609,12 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 			return interruptResponseFromRecord(lookup.Record, appwire.MutationDispositionReplayed)
 		}
 		if lookup.Disposition == clientMutationDispositionJoined {
-			select {
-			case <-lookup.OwnerDone:
-				continue
-			case <-ctx.Done():
-				return appwire.TurnInterruptResponse{}, ctx.Err()
-			}
+			// The original Stop is still cancelling its turn. A retry must not
+			// wait on it or cancel again; answer the already-admitted target
+			// turn immediately.
+			return appwire.TurnInterruptResponse{
+				Receipt: mutationReceipt(s.store.sessionID, lookup.Record, appwire.MutationDispositionReplayed, appwire.MutationProjectionReflected),
+			}, nil
 		}
 		if lookup.Lease == nil {
 			return appwire.TurnInterruptResponse{}, appwire.InternalError("interrupt mutation owner is missing")

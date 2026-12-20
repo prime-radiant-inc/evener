@@ -10,12 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 
-	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -146,6 +144,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if err != nil {
 			return err
 		}
+		w.openInputStore()
 		// The store's livelock proves the previous worker is gone: end the
 		// vendor it left running before this worker spawns its own.
 		acpbridge.ReapVendorGroup(stateDir, id)
@@ -291,6 +290,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if err != nil {
 			return err
 		}
+		w.openInputStore()
 		surfaces.bindStore(w.store)
 		if err := w.store.SetVendorID(child.ID()); err != nil {
 			return err
@@ -385,31 +385,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if mcpToolsEnabled {
 		// The worker has no native Session, so the shared-notes and task
 		// verbs a native session serves run over the same headless
-		// client-mutation journal and file-backed task store the MCP
-		// surface uses. The notes journal is loaded on demand so a corrupt
-		// notes file never prevents resuming the conversation or serving
-		// its Tasks surface, and repairing the file restores editing on the
-		// next call without restarting the harness.
-		var (
-			headlessMu sync.Mutex
-			headless   *agent.HeadlessClientMutationStore
-		)
-		loadHeadless := func(clientMutationID string) (*agent.HeadlessClientMutationStore, error) {
-			headlessMu.Lock()
-			defer headlessMu.Unlock()
-			if headless != nil {
-				return headless, nil
-			}
-			store, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
-				NoSteering: true,
-				UpdateMeta: w.store.UpdateMeta,
-			})
-			if err != nil {
-				return nil, agent.NormalizeClientMutationError(clientMutationID, err)
-			}
-			headless = store
-			return headless, nil
-		}
+		// client-mutation journal the input engine owns and the file-backed
+		// task store the MCP surface uses.
+		loadHeadless := w.headlessStore
 		srv.SetNotesHumanSetFunc(func(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
 			store, err := loadHeadless(clientMutationID)
 			if err != nil {
@@ -563,20 +541,23 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 		}
 	}
-	srv.SetClientMutationStatusFunc(func(keys []string) []appwire.MutationReceipt {
-		receipts := w.store.MutationStatus(keys)
-		// The vendor turns live in acp.json and the headless human surfaces in
-		// mutations/<id>.json. The hub merges both journals for its clients; a
-		// direct owner reads only this callback, so the same merge runs here.
-		native, err := agent.ReadPersistedClientMutationStatus(w.stateDir, w.id, keys)
-		if err != nil {
-			// The native journal is one input, not the whole answer: a snapshot
-			// that cannot be read must not discard the acp.json receipts.
-			return receipts
-		}
-		return agent.MergeMutationReceipts(keys, receipts, native)
+	srv.SetClientMutationStatusFunc(w.clientMutationStatus)
+	srv.SetClientMutationProjectionFunc(w.queueProjection)
+	srv.RefreshThreadEnvelope()
+	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{
+		Start:     w.start,
+		StartAs:   w.startAs,
+		Steer:     w.steer,
+		SteerAs:   w.steerAs,
+		Queue:     w.queue,
+		QueueAs:   w.queueAs,
+		Drain:     w.drain,
+		DrainAs:   w.drainAs,
+		Promote:   w.promote,
+		PromoteAs: w.promoteAs,
+		Cancel:    w.cancelQueued,
+		Interrupt: w.interrupt,
 	})
-	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{Start: w.start, Interrupt: w.interrupt})
 	srv.SetACPPermissionResolver(w.resolvePermission)
 	if !harnessBound {
 		if resumeFailed {
@@ -611,6 +592,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 		w.observeExit(child)
 	}
+	w.mu.Lock()
+	w.startNextLocked()
+	w.mu.Unlock()
 	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, w.closeAndReleaseStore)
 }
 

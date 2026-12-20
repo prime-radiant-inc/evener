@@ -13,6 +13,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -102,9 +103,13 @@ func observationWorker(t *testing.T) (*acpWorker, acpprofile.Profile, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	input, err := agent.NewHeadlessClientMutationStore(state, id, agent.HeadlessClientMutationConfig{NoSteering: true, UpdateMeta: store.UpdateMeta})
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv := server.NewServer(server.ServerConfig{ACPHarness: "fixture", StateDir: state})
 	t.Cleanup(srv.Close)
-	w := &acpWorker{ctx: ctx, id: id, stateDir: state, store: store}
+	w := &acpWorker{ctx: ctx, id: id, stateDir: state, store: store, input: input}
 	w.srv.Store(srv)
 	profile := acpprofile.Profile{ID: "fixture", Command: os.Args[0]}
 	w.turnObservation = profile.TurnObservation(state)
@@ -132,18 +137,25 @@ func TestServeACPWireConversationObservationProgress(t *testing.T) {
 		}
 	}, nil)
 	for _, text := range []string{"large", "signed-out", "ordinary"} {
-		turn, err := w.start(appwire.TurnStartParams{ClientMutationID: text, Input: []appwire.InputItem{{Type: "text", Text: text}}})
+		params := appwire.TurnStartParams{ClientMutationID: text, Input: []appwire.InputItem{{Type: "text", Text: text}}}
+		turn, err := w.start(params)
 		if err != nil {
 			t.Fatal(err)
 		}
 		w.wg.Wait()
-		r, ok := store.Lookup(text)
+		replayed, err := w.start(params)
+		if err != nil {
+			t.Fatalf("replay %s: %v", text, err)
+		}
+		if replayed.Receipt.Disposition != appwire.MutationDispositionReplayed || replayed.Turn.ID != turn.Turn.ID {
+			t.Fatalf("after %s: replay = %+v, want replayed %s", text, replayed, turn.Turn.ID)
+		}
 		if got := profile.TurnObservation(state).LoginRequired(); got != (text == "signed-out") {
 			t.Fatalf("after %s: login required = %t", text, got)
 		}
 		if text == "signed-out" {
-			if !ok || r.Status != acpbridge.StatusFailed || r.TurnID != turn.Turn.ID {
-				t.Fatalf("refused turn: %+v", r)
+			if replayed.Turn.Status != appwire.TurnStatusFailed {
+				t.Fatalf("refused turn: %+v", replayed)
 			}
 			changed := profile
 			changed.Args = []string{"different-account"}
@@ -152,8 +164,8 @@ func TestServeACPWireConversationObservationProgress(t *testing.T) {
 			}
 			continue
 		}
-		if !ok || r.Status != acpbridge.StatusCompleted || r.TurnID != turn.Turn.ID || lastText != "echo:"+text {
-			t.Fatalf("prompt %s: receipt %+v, saved %d text bytes", text, r, len(lastText))
+		if replayed.Turn.Status != appwire.TurnStatusCompleted || lastText != "echo:"+text {
+			t.Fatalf("prompt %s: replay %+v, saved %d text bytes", text, replayed, len(lastText))
 		}
 	}
 }
@@ -179,16 +191,28 @@ func testACPConfirmedTurnOutlivesHarness(t *testing.T, mode string) {
 		t.Fatal("live harness cannot send")
 	}
 	input := []appwire.InputItem{{Type: "text", Text: "final"}}
-	payload, err := json.Marshal(input)
-	if err != nil {
+	params := appwire.TurnStartParams{ClientMutationID: "key", Input: input}
+	if _, err := w.input.AcceptTurnStart(params, schema.SessionActor{Kind: "human"}, false); err != nil {
 		t.Fatal(err)
 	}
-	r, _, err := store.Begin("key", "final", payload)
-	if err != nil {
+	claim, ok, err := w.input.ClaimNextTurn()
+	if err != nil || !ok {
+		t.Fatalf("claim turn: ok=%t err=%v", ok, err)
+	}
+	if err := store.BeginPromptTurn(claim.TurnID); err != nil {
 		t.Fatal(err)
 	}
-	run := &acpRun{id: r.TurnID, updates: newACPUpdates(r.TurnID, w.emit, store.Append), done: make(chan struct{})}
+	if err := store.RecordPromptTurn(agent.HeadlessUserInputTurn(claim.ClientMutationID, claim.TurnID, claim.Text, claim.Actor)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.input.IncorporateClaim(claim); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	run := &acpRun{id: claim.TurnID, mutationID: claim.ClientMutationID, claim: claim, updates: newACPUpdates(claim.TurnID, w.emit, store.Append), done: make(chan struct{}), stop: stop}
+	w.mu.Lock()
 	w.active = run
+	w.mu.Unlock()
 	srv.SetProcessingTurn(run.id)
 	w.emit(events.New(events.ExecutionStartedData{TurnID: run.id}))
 	results, err := w.child.StartPrompt(w.ctx, "final")
@@ -202,29 +226,44 @@ func testACPConfirmedTurnOutlivesHarness(t *testing.T, mode string) {
 	// Hold the confirmed result until the observer has handled process exit.
 	w.observeExit(w.child)
 	if mode == "forced-stop" {
-		stop := make(chan struct{})
-		run.stop = stop
-		if _, err := w.interrupt(w.ctx, appwire.TurnInterruptParams{ClientMutationID: "stop"}); err != nil {
-			t.Fatal(err)
-		}
+		stopDone := make(chan struct{})
+		var stopResp appwire.TurnInterruptResponse
+		var stopErr error
+		go func() {
+			defer close(stopDone)
+			stopResp, stopErr = w.interrupt(w.ctx, appwire.TurnInterruptParams{ClientMutationID: "stop"})
+		}()
+		testwait.Until(t, "Stop admitted during confirmed settlement", func() bool {
+			return len(w.input.MutationStatus([]string{"stop"})) == 1
+		})
 		late := make(chan acpclient.PromptResult, 1)
 		go func() {
 			<-w.child.Done()
 			late <- result
 		}()
 		result = w.awaitPrompt(late, stop, time.Millisecond)
-	} else if err := os.WriteFile(filepath.Join(cwd, "exit"), nil, 0600); err != nil {
-		t.Fatal(err)
+		w.wg.Wait()
+		w.mu.Lock()
+		w.settleLocked(run, result)
+		w.mu.Unlock()
+		<-stopDone
+		if stopErr != nil || stopResp.Receipt.TurnID != run.id || stopResp.Receipt.Disposition != appwire.MutationDispositionApplied {
+			t.Fatalf("Stop during confirmed settlement: %+v, %v", stopResp, stopErr)
+		}
+	} else {
+		if err := os.WriteFile(filepath.Join(cwd, "exit"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		w.wg.Wait()
+		w.mu.Lock()
+		w.settleLocked(run, result)
+		w.mu.Unlock()
 	}
-	w.wg.Wait()
-	w.mu.Lock()
-	w.settleLocked(run, result)
-	w.mu.Unlock()
 	read := readServerThread(t, srv)
 	if !threadCarriesText(read, "echo:final") || len(read.Thread.Turns) != 1 || read.Thread.Turns[0].ID != run.id || read.Thread.Turns[0].Status != appwire.TurnStatusCompleted {
 		t.Fatalf("saved turn: %+v", read.Thread.Turns)
 	}
-	receipts, err := acpbridge.ReadMutationStatus(w.stateDir, schema.SessionMeta{ID: w.id, ACPHarness: "fixture"}, []string{"key"})
+	receipts, err := agent.ReadPersistedClientMutationStatus(w.stateDir, w.id, []string{"key"})
 	if err != nil || len(receipts) != 1 || receipts[0].TurnID != run.id || receipts[0].ClientMutationID != "key" || receipts[0].ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("saved receipt: %+v, %v", receipts, err)
 	}

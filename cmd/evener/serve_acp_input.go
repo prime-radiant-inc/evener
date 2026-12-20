@@ -1,0 +1,525 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/acpclient"
+)
+
+// normalizeACPInput validates the text-only input an ACP harness accepts and
+// folds multiple text items into the single joined text the worker has always
+// sent. Empty input stays empty so the engine can decide whether it is allowed
+// (an empty queue draft with a non-empty queue is a valid drain).
+func normalizeACPInput(items []appwire.InputItem) ([]appwire.InputItem, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.Type != "text" || len(item.Mentions) != 0 {
+			return nil, appwire.InvalidParams("this ACP harness accepts plain text only")
+		}
+		parts = append(parts, item.Text)
+	}
+	return []appwire.InputItem{{Type: "text", Text: strings.Join(parts, "\n")}}, nil
+}
+
+func acpHumanActor() schema.SessionActor {
+	return schema.SessionActor{Kind: "human"}
+}
+
+// openInputStore opens the shared input journal for this worker and reconciles
+// durable input left by a previous owner against the transcript. A corrupt or
+// unreadable journal does not abort the worker: history and the task surface
+// stay readable, and the next input call retries the open so a repaired file
+// recovers without restarting the harness.
+func (w *acpWorker) openInputStore() {
+	if _, err := w.ensureInputLocked(); err != nil {
+		serveLogf(w.serveDiag, w.id, "ACP input journal: %v", err)
+	}
+}
+
+// ensureInputLocked returns the shared input store, opening it on first use or
+// after an earlier open failed. Caller holds w.mu.
+func (w *acpWorker) ensureInputLocked() (*agent.HeadlessClientMutationStore, error) {
+	if w.input != nil {
+		return w.input, nil
+	}
+	input, err := agent.NewHeadlessClientMutationStore(w.stateDir, w.id, agent.HeadlessClientMutationConfig{
+		NoSteering: true,
+		UpdateMeta: w.store.UpdateMeta,
+	})
+	if err != nil {
+		return nil, err
+	}
+	w.input = input
+	if err := w.recoverInputs(); err != nil {
+		w.input = nil
+		return nil, err
+	}
+	w.seedQueueSignature()
+	return input, nil
+}
+
+// headlessStore is the MCP surface's entry to the shared journal. It retries a
+// failed open so repair of a corrupt file restores editing on the live worker.
+func (w *acpWorker) headlessStore(clientMutationID string) (*agent.HeadlessClientMutationStore, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	journal, err := w.ensureInputLocked()
+	if err != nil {
+		return nil, agent.NormalizeClientMutationError(clientMutationID, err)
+	}
+	return journal, nil
+}
+
+// queueProjection is the server's queue-facet sampler; it is empty while the
+// input journal has not opened.
+func (w *acpWorker) queueProjection() (appwire.QueueState, []appwire.PendingMutation) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.input == nil {
+		return appwire.QueueState{}, nil
+	}
+	return w.input.QueueProjection()
+}
+
+func acpPersistenceError(err error) bool {
+	wire, ok := errors.AsType[appwire.WireError](err)
+	return ok && wire.Code == appwire.CodeInternalError
+}
+
+func (w *acpWorker) knownMutationLocked(id string) bool {
+	if id == "" {
+		return false
+	}
+	if w.receiptFallbackTurn != "" || w.receiptFallbackMutation != "" {
+		// After a journal fault only the durable receipts that crossed the
+		// boundary are answerable; the failed turn and mutation are withheld.
+		return len(w.receiptsExcept(w.receiptFallbackTurn, w.receiptFallbackMutation)([]string{id})) > 0
+	}
+	if w.store != nil {
+		if _, ok := w.store.Lookup(id); ok {
+			return true
+		}
+	}
+	if w.input != nil && len(w.input.MutationStatus([]string{id})) > 0 {
+		return true
+	}
+	return false
+}
+
+// inputGateLocked keeps the existing shutdown and unavailable admission
+// contract: a mutation admitted before the gate closed still replays its
+// receipt, while a new one is refused.
+func (w *acpWorker) inputGateLocked(clientMutationID string) error {
+	if w.shuttingDown.Load() {
+		// A mutation admitted before the shutdown replays its receipt; a new
+		// one is refused, so the drain never races a fresh prompt.
+		if !w.knownMutationLocked(clientMutationID) {
+			return acpShuttingDownRefusal()
+		}
+		return nil
+	}
+	if w.unavailableLocked() && !w.knownMutationLocked(clientMutationID) {
+		return appwire.Unavailable("the ACP harness is unavailable; saved history is readable").NotAccepted(clientMutationID)
+	}
+	return nil
+}
+
+// admissionErrorLocked normalizes an input error and retires the harness when
+// the failure crossed the durable journal boundary.
+func (w *acpWorker) admissionErrorLocked(clientMutationID string, err error) error {
+	normalized := agent.NormalizeClientMutationError(clientMutationID, err)
+	if acpPersistenceError(normalized) && !w.unavailableLocked() {
+		w.retireLocked("", clientMutationID)
+	}
+	return normalized
+}
+
+func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+	return w.startAs(p, acpHumanActor())
+}
+
+func (w *acpWorker) startAs(p appwire.TurnStartParams, actor schema.SessionActor) (appwire.TurnStartResponse, error) {
+	input, err := normalizeACPInput(p.Input)
+	if err != nil {
+		return appwire.TurnStartResponse{}, err
+	}
+	p.Input = input
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
+		return appwire.TurnStartResponse{}, err
+	}
+	// Preserve the worker-local idle fence (a running prompt or a pending
+	// harness permission) before the shared engine checks its durable state.
+	// A known mutation still replays even while busy.
+	if p.RequireIdle && !w.knownMutationLocked(p.ClientMutationID) && (w.active != nil || len(w.pending) > 0) {
+		return appwire.TurnStartResponse{}, appwire.TargetBusy("target session is busy").NotAccepted(p.ClientMutationID)
+	}
+	journal, err := w.ensureInputLocked()
+	if err != nil {
+		return appwire.TurnStartResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	response, err := journal.AcceptTurnStart(p, actor, len(w.pending) > 0)
+	if err != nil {
+		return appwire.TurnStartResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	w.startNextLocked()
+	if receipts := journal.MutationStatus([]string{p.ClientMutationID}); len(receipts) == 1 {
+		// A start accepted while idle is claimed and its user row recorded
+		// before this reply, so the receipt already reflects it.
+		response.Receipt.ProjectionState = receipts[0].ProjectionState
+	}
+	w.publishQueueLocked()
+	return response, nil
+}
+
+func (w *acpWorker) queue(p appwire.TurnQueueParams) (appwire.TurnQueueResponse, error) {
+	return w.queueAs(p, acpHumanActor())
+}
+
+func (w *acpWorker) queueAs(p appwire.TurnQueueParams, actor schema.SessionActor) (appwire.TurnQueueResponse, error) {
+	input, err := normalizeACPInput(p.Input)
+	if err != nil {
+		return appwire.TurnQueueResponse{}, err
+	}
+	p.Input = input
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
+		return appwire.TurnQueueResponse{}, err
+	}
+	journal, err := w.ensureInputLocked()
+	if err != nil {
+		return appwire.TurnQueueResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	response, err := journal.AcceptTurnQueue(p, actor)
+	if err != nil {
+		return appwire.TurnQueueResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	w.afterInputLocked(response.Receipt.ConsumedClientMutationIDs)
+	return response, nil
+}
+
+func (w *acpWorker) steer(p appwire.TurnSteerParams) (appwire.TurnSteerResponse, error) {
+	return w.steerAs(p, acpHumanActor())
+}
+
+func (w *acpWorker) steerAs(p appwire.TurnSteerParams, actor schema.SessionActor) (appwire.TurnSteerResponse, error) {
+	input, err := normalizeACPInput(p.Input)
+	if err != nil {
+		return appwire.TurnSteerResponse{}, err
+	}
+	p.Input = input
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
+		return appwire.TurnSteerResponse{}, err
+	}
+	journal, err := w.ensureInputLocked()
+	if err != nil {
+		return appwire.TurnSteerResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	response, err := journal.AcceptTurnSteer(p, actor)
+	if err != nil {
+		return appwire.TurnSteerResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	w.afterInputLocked(response.Receipt.ConsumedClientMutationIDs)
+	return response, nil
+}
+
+func (w *acpWorker) drain(p appwire.TurnDrainAsSteerParams) (appwire.TurnDrainAsSteerResponse, error) {
+	return w.drainAs(p, acpHumanActor())
+}
+
+func (w *acpWorker) drainAs(p appwire.TurnDrainAsSteerParams, actor schema.SessionActor) (appwire.TurnDrainAsSteerResponse, error) {
+	input, err := normalizeACPInput(p.Input)
+	if err != nil {
+		return appwire.TurnDrainAsSteerResponse{}, err
+	}
+	p.Input = input
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
+		return appwire.TurnDrainAsSteerResponse{}, err
+	}
+	journal, err := w.ensureInputLocked()
+	if err != nil {
+		return appwire.TurnDrainAsSteerResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	response, err := journal.AcceptTurnDrainAsSteer(p, actor)
+	if err != nil {
+		return appwire.TurnDrainAsSteerResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	w.afterInputLocked(response.Receipt.ConsumedClientMutationIDs)
+	return response, nil
+}
+
+func (w *acpWorker) promote(p appwire.TurnPromoteQueuedAsSteerParams) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
+	return w.promoteAs(p, acpHumanActor())
+}
+
+func (w *acpWorker) promoteAs(p appwire.TurnPromoteQueuedAsSteerParams, actor schema.SessionActor) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
+		return appwire.TurnPromoteQueuedAsSteerResponse{}, err
+	}
+	journal, err := w.ensureInputLocked()
+	if err != nil {
+		return appwire.TurnPromoteQueuedAsSteerResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	response, err := journal.AcceptTurnPromoteQueuedAsSteer(p, actor)
+	if err != nil {
+		return appwire.TurnPromoteQueuedAsSteerResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	w.afterInputLocked(response.Receipt.ConsumedClientMutationIDs)
+	return response, nil
+}
+
+func (w *acpWorker) cancelQueued(p appwire.TurnCancelQueuedParams) (appwire.TurnCancelQueuedResponse, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
+		return appwire.TurnCancelQueuedResponse{}, err
+	}
+	journal, err := w.ensureInputLocked()
+	if err != nil {
+		return appwire.TurnCancelQueuedResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	response, err := journal.AcceptTurnCancelQueued(p)
+	if err != nil {
+		return appwire.TurnCancelQueuedResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+	}
+	w.publishQueueLocked(response.Receipt.ConsumedClientMutationIDs...)
+	return response, nil
+}
+
+// afterInputLocked runs runnable input (a queue or steer accepted while idle,
+// or a release of a Stop park) and publishes the resulting queue state.
+func (w *acpWorker) afterInputLocked(consumed []string) {
+	w.startNextLocked()
+	w.publishQueueLocked(consumed...)
+}
+
+func acpQueueSignature(queue appwire.QueueState) string {
+	return fmt.Sprintf("%d|%d|%v", queue.Depth, queue.Revision, queue.ClientMutationIDs)
+}
+
+func (w *acpWorker) seedQueueSignature() {
+	if w.input == nil {
+		return
+	}
+	queue, _ := w.input.QueueProjection()
+	w.lastQueueSignature = acpQueueSignature(queue)
+	w.queueSigSeeded = true
+}
+
+// publishQueueLocked emits an authoritative queue snapshot after an input
+// transition. consumed names entries this transition consumed so clients can
+// settle their optimistic rows.
+func (w *acpWorker) publishQueueLocked(consumed ...string) {
+	if w.input == nil {
+		return
+	}
+	queue, _ := w.input.QueueProjection()
+	signature := acpQueueSignature(queue)
+	if !w.queueSigSeeded {
+		w.lastQueueSignature = signature
+		w.queueSigSeeded = true
+	}
+	if signature == w.lastQueueSignature && len(consumed) == 0 {
+		return
+	}
+	w.lastQueueSignature = signature
+	data := events.QueueChangedData{
+		Depth:             queue.Depth,
+		Revision:          queue.Revision,
+		Preview:           queue.Preview,
+		IDs:               queue.IDs,
+		ClientMutationIDs: queue.ClientMutationIDs,
+		Texts:             queue.Texts,
+		SkillNames:        queue.SkillNames,
+		CommandNames:      queue.CommandNames,
+		Mentions:          queue.Mentions,
+		ImageCounts:       queue.ImageCounts,
+		FileCounts:        queue.FileCounts,
+	}
+	if len(consumed) > 0 {
+		data.ConsumedClientMutationIDs = append([]string(nil), consumed...)
+	}
+	w.emit(events.New(data))
+}
+
+// acpClaimPromptText builds the single ACP prompt for a claimed turn. A queued
+// or starting turn carries its own text first and any pending user steering
+// after it, in SteeringOrder, joined with the blank-line separator the drain
+// contract uses. A steering carrier's text is already the joined steering.
+func acpClaimPromptText(claim agent.HeadlessInputClaim) string {
+	if claim.Kind == agent.HeadlessInputSteering || len(claim.Steering) == 0 {
+		return claim.Text
+	}
+	parts := make([]string, 0, 1+len(claim.Steering))
+	if claim.Text != "" {
+		parts = append(parts, claim.Text)
+	}
+	for _, steer := range claim.Steering {
+		if steer.Text != "" {
+			parts = append(parts, steer.Text)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// startNextLocked claims and starts the next runnable input turn when the
+// thread is idle. The waiter or the admission handler calls it with w.mu held.
+func (w *acpWorker) startNextLocked() {
+	if w.active != nil || w.dead || w.shuttingDown.Load() || w.ctx.Err() != nil || w.child == nil || w.input == nil {
+		return
+	}
+	claim, ok, err := w.input.ClaimNextTurn()
+	if err != nil {
+		normalized := agent.NormalizeClientMutationError("", err)
+		if acpPersistenceError(normalized) && !w.unavailableLocked() {
+			w.retireLocked("", "")
+		} else {
+			serveLogf(w.serveDiag, w.id, "ACP input claim: %v", err)
+		}
+		return
+	}
+	if !ok {
+		return
+	}
+	w.startClaimLocked(claim)
+}
+
+// startClaimLocked writes the claimed turn's transcript rows, incorporates the
+// claim, and starts its prompt. Any failure before dispatch retires the
+// harness instead of letting an unrecorded turn look successful.
+func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
+	if err := w.store.BeginPromptTurn(claim.TurnID); err != nil {
+		_ = w.input.ReturnClaim(claim)
+		serveLogf(w.serveDiag, w.id, "ACP prompt turn %s: %v", claim.TurnID, err)
+		w.retireLocked(claim.TurnID, claim.ClientMutationID)
+		return
+	}
+	wroteRows := false
+	fail := func(err error) {
+		if !wroteRows {
+			_ = w.input.ReturnClaim(claim)
+		}
+		serveLogf(w.serveDiag, w.id, "ACP prompt turn %s: %v", claim.TurnID, err)
+		w.retireLocked(claim.TurnID, claim.ClientMutationID)
+	}
+	if claim.Kind != agent.HeadlessInputSteering {
+		row := agent.HeadlessUserInputTurn(claim.ClientMutationID, claim.TurnID, claim.Text, claim.Actor)
+		if err := w.store.RecordPromptTurn(row); err != nil {
+			fail(err)
+			return
+		}
+		wroteRows = true
+		w.store.RecordTitleFallback(claim.Text)
+	}
+	for _, steer := range claim.Steering {
+		row := agent.HeadlessSteeringTurn(steer, claim.TurnID)
+		if err := w.store.RecordPromptTurn(row); err != nil {
+			fail(err)
+			return
+		}
+		wroteRows = true
+	}
+	if err := w.input.IncorporateClaim(claim); err != nil {
+		fail(err)
+		return
+	}
+
+	promptText := acpClaimPromptText(claim)
+	stop := make(chan struct{})
+	run := &acpRun{
+		id:         claim.TurnID,
+		mutationID: claim.ClientMutationID,
+		claim:      claim,
+		updates:    newACPUpdates(claim.TurnID, w.emit, w.store.Append),
+		done:       make(chan struct{}),
+		stop:       stop,
+	}
+	w.active = run
+	w.setProcessingTurn(run.id)
+	w.emit(events.New(events.ExecutionStartedData{TurnID: run.id}))
+	results, err := w.child.StartPrompt(w.ctx, promptText)
+	if err != nil {
+		w.settleLocked(run, acpclient.PromptResult{Err: err})
+		return
+	}
+	w.wg.Go(func() {
+		result := w.awaitPrompt(results, stop, 5*time.Second)
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.settleLocked(run, result)
+	})
+}
+
+// recoverInputs reconciles durable input left by a previous owner with the
+// transcript at open, then records the completion rows recovery decided on.
+// A pre-dispatch start is recorded with its user row and an interrupted
+// completion; a dispatched-but-unconfirmed turn gets an uncertain completion
+// with its explanation.
+func (w *acpWorker) recoverInputs() error {
+	if w.input == nil || w.store == nil {
+		return nil
+	}
+	index := w.store.TranscriptMutationIndex()
+	converted := agent.HeadlessTranscriptIndex{
+		Turns:       make(map[string]agent.HeadlessTranscriptTurn, len(index.Turns)),
+		Completions: make(map[string]agent.HeadlessCompletion, len(index.Completions)),
+	}
+	for id, mark := range index.Turns {
+		converted.Turns[id] = agent.HeadlessTranscriptTurn{
+			TurnID:       mark.TurnID,
+			StableTurnID: mark.StableTurnID,
+			User:         mark.User,
+			Steering:     mark.Steering,
+			Failure:      mark.Failure,
+		}
+	}
+	for id, mark := range index.Completions {
+		converted.Completions[id] = agent.HeadlessCompletion{Status: mark.Status, Uncertain: mark.Uncertain}
+	}
+	recovery, err := w.input.RecoverTranscribed(converted)
+	if err != nil {
+		return fmt.Errorf("recover ACP input: %w", err)
+	}
+	for _, outcome := range recovery.Outcomes {
+		status := acpbridge.StatusUncertain
+		if outcome.Status == "interrupted" {
+			status = acpbridge.StatusInterrupted
+		}
+		if outcome.WriteUserText != "" {
+			if err := w.store.BeginPromptTurn(outcome.TurnID); err != nil {
+				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
+			}
+			row := agent.HeadlessUserInputTurn(outcome.ClientMutationID, outcome.TurnID, outcome.WriteUserText, acpHumanActor())
+			if err := w.store.RecordPromptTurn(row); err != nil {
+				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
+			}
+			if err := w.store.FinishPromptTurn(outcome.TurnID, status, outcome.Reason); err != nil {
+				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
+			}
+			continue
+		}
+		if err := w.store.FinishRecoveredPromptTurn(outcome.TurnID, status, outcome.Reason); err != nil {
+			return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
+		}
+	}
+	return nil
+}

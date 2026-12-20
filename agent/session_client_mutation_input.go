@@ -556,10 +556,31 @@ func (s *HeadlessClientMutationStore) QueueProjection() (appwire.QueueState, []a
 }
 
 // MutationStatus reports the durable state of the named mutations, omitting
-// unknown IDs.
+// unknown IDs. A Stop whose fence is still pending answers with its target turn
+// so a polling client sees the admission before cancellation settles.
 func (s *HeadlessClientMutationStore) MutationStatus(ids []string) []appwire.MutationReceipt {
 	if len(ids) == 0 {
 		return []appwire.MutationReceipt{}
 	}
-	return clientMutationReceipts(s.store.sessionID, s.store.snapshot(), ids)
+	snapshot := s.store.snapshot()
+	receipts := make([]appwire.MutationReceipt, 0, len(ids))
+	for _, id := range ids {
+		record, ok := snapshot.Journal[id]
+		if !ok {
+			continue
+		}
+		switch record.OperationState {
+		case clientMutationOperationApplied, clientMutationOperationTerminal:
+			receipt := mutationReceipt(s.store.sessionID, record, appwire.MutationDispositionApplied, record.ProjectionState)
+			if consumed := consumedMutationIDsFromResult(record.Result); len(consumed) > 0 {
+				receipt.ConsumedClientMutationIDs = consumed
+			}
+			receipts = append(receipts, receipt)
+		case clientMutationOperationInFlight:
+			if record.Method == clientMutationMethodInterrupt {
+				receipts = append(receipts, mutationReceipt(s.store.sessionID, record, appwire.MutationDispositionApplied, appwire.MutationProjectionReflected))
+			}
+		}
+	}
+	return receipts
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
@@ -19,12 +20,17 @@ func newTestACPWorker(t *testing.T) *acpWorker {
 		t.Fatalf("acpbridge.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	input, err := agent.NewHeadlessClientMutationStore(stateDir, "thread-acp-worker-test", agent.HeadlessClientMutationConfig{NoSteering: true})
+	if err != nil {
+		t.Fatalf("NewHeadlessClientMutationStore: %v", err)
+	}
 	return &acpWorker{
 		ctx:      t.Context(),
 		id:       "thread-acp-worker-test",
 		stateDir: stateDir,
 		profile:  "fixture",
 		store:    store,
+		input:    input,
 	}
 }
 

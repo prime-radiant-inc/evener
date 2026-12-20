@@ -4,9 +4,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpbridge"
 )
@@ -22,30 +23,37 @@ func TestACPWorkerStartReplaysAKnownMutationDuringShutdown(t *testing.T) {
 		t.Fatalf("open the session archive: %v", err)
 	}
 	defer func() { _ = store.Close() }()
-	input := []appwire.InputItem{{Type: "text", Text: "replay me"}}
-	payload, err := json.Marshal(input)
+	input, err := agent.NewHeadlessClientMutationStore(stateDir, sessionID, agent.HeadlessClientMutationConfig{NoSteering: true, UpdateMeta: store.UpdateMeta})
 	if err != nil {
-		t.Fatalf("encode the input items: %v", err)
+		t.Fatalf("open the input journal: %v", err)
 	}
-	receipt, fresh, err := store.Begin("replay-id", "replay me", payload)
-	if err != nil || !fresh {
-		t.Fatalf("admit the recorded turn: fresh=%v err=%v", fresh, err)
+	items := []appwire.InputItem{{Type: "text", Text: "replay me"}}
+	accepted, err := input.AcceptTurnStart(appwire.TurnStartParams{ClientMutationID: "replay-id", Input: items}, schema.SessionActor{Kind: "human"}, false)
+	if err != nil {
+		t.Fatalf("admit the recorded turn: %v", err)
 	}
-	if err := store.Finish(receipt.TurnID, acpbridge.StatusCompleted, ""); err != nil {
+	claim, ok, err := input.ClaimNextTurn()
+	if err != nil || !ok {
+		t.Fatalf("claim the recorded turn: ok=%t err=%v", ok, err)
+	}
+	if err := input.IncorporateClaim(claim); err != nil {
+		t.Fatalf("incorporate the recorded turn: %v", err)
+	}
+	if err := input.CompleteTurn(claim, "terminal"); err != nil {
 		t.Fatalf("settle the recorded turn: %v", err)
 	}
 
-	w := &acpWorker{ctx: context.Background(), id: sessionID, stateDir: stateDir, store: store, profile: "fixture"}
+	w := &acpWorker{ctx: context.Background(), id: sessionID, stateDir: stateDir, store: store, input: input, profile: "fixture"}
 	w.shuttingDown.Store(true)
-	got, err := w.start(appwire.TurnStartParams{ClientMutationID: "replay-id", Input: input})
+	got, err := w.start(appwire.TurnStartParams{ClientMutationID: "replay-id", Input: items})
 	if err != nil {
 		t.Fatalf("replay a turn admitted before the shutdown: %v", err)
 	}
-	if got.Turn.ID != receipt.TurnID {
-		t.Fatalf("replayed turn = %q, want the recorded %q", got.Turn.ID, receipt.TurnID)
+	if got.Turn.ID != accepted.Turn.ID {
+		t.Fatalf("replayed turn = %q, want the recorded %q", got.Turn.ID, accepted.Turn.ID)
 	}
 
-	if _, err := w.start(appwire.TurnStartParams{ClientMutationID: "unseen-id", Input: input}); delegationRefusalInfo(err) != string(acpDelegationShuttingDown) {
+	if _, err := w.start(appwire.TurnStartParams{ClientMutationID: "unseen-id", Input: items}); delegationRefusalInfo(err) != string(acpDelegationShuttingDown) {
 		t.Fatalf("unseen turn during shutdown refused with %q (%v), want %q", delegationRefusalInfo(err), err, acpDelegationShuttingDown)
 	}
 }

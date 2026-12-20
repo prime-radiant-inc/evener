@@ -501,6 +501,8 @@ func (s *Server) appCapabilitiesLocked(state string, processing bool) appwire.Th
 		return appwire.ThreadCapabilities{
 			Send:      s.retrySafeTurns.Start != nil && !active && live,
 			Interrupt: s.retrySafeTurns.Interrupt != nil && live,
+			Steer:     s.retrySafeTurns.Steer != nil && live,
+			Queue:     s.retrySafeTurns.Queue != nil && live,
 			// The stop verbs are installed only for a bound delegate
 			// controller, so their presence, not the persisted delegation
 			// opt-in, is what makes the control real here. The controller

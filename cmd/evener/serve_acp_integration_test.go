@@ -351,7 +351,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if initialized.Features.TurnSteer || initialized.Features.ModelList || initialized.Features.FileInput || !initialized.Features.ThreadTurnsList {
+		if !initialized.Features.TurnSteer || initialized.Features.ModelList || initialized.Features.FileInput || !initialized.Features.ThreadTurnsList {
 			t.Fatal(initialized.Features)
 		}
 		return client
@@ -413,7 +413,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		}
 		return r.Thread
 	}
-	if row := read(); row.Evener.Harness != "fixture" || !row.Evener.Capabilities.Send || row.Evener.Capabilities.Steer || row.CWD != wd {
+	if row := read(); row.Evener.Harness != "fixture" || !row.Evener.Capabilities.Send || !row.Evener.Capabilities.Steer || !row.Evener.Capabilities.Queue || row.CWD != wd {
 		t.Fatal(row)
 	}
 	profile, err := acpprofile.Lookup(root, "fixture")
@@ -489,13 +489,9 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		if err := peer.Signal(syscall.Signal(0)); err != nil {
 			t.Fatalf("peer not running before admission: %v", err)
 		}
-		// Begin's first journal write is the admission boundary. An empty
+		// The input journal's first write is the admission boundary. An empty
 		// directory at its destination rejects the rename without disk growth.
-		dir, err := schema.SessionDir(state, entry.SessionID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		journal := filepath.Join(dir, "acp.json")
+		journal := filepath.Join(state, "mutations", entry.SessionID+".json")
 		if err := os.Rename(journal, journal+".saved"); err != nil {
 			t.Fatal(err)
 		}
@@ -586,13 +582,10 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		if err := peer.Signal(syscall.Signal(0)); err != nil {
 			t.Fatalf("peer not running before settlement: %v", err)
 		}
-		// Both prompts have been admitted. An empty directory at the journal
-		// destination rejects the next journal rename without consuming disk space.
-		dir, err := schema.SessionDir(state, entry.SessionID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		journal := filepath.Join(dir, "acp.json")
+		// Both prompts have been admitted. An empty directory at the input
+		// journal's destination rejects the next journal rename without
+		// consuming disk space.
+		journal := filepath.Join(state, "mutations", entry.SessionID+".json")
 		if err := os.Rename(journal, journal+".saved"); err != nil {
 			t.Fatal(err)
 		}
