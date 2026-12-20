@@ -261,7 +261,10 @@ final class EvidenceTests: EvenerUITestCase {
         XCTAssertLessThan(child.frame.minY, identifiers.frame.minY)
         XCTAssertFalse(element("tool.field.delegate_id").exists)
         identifiers.tap()
-        waitFor("tool.field.delegate_id")
+        // One tap shows every id of the launch, with no second fold inside.
+        for key in ["delegate_id", "child_session_id", "transcript_ref"] { waitFor("tool.field." + key) }
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.identifiers").count, 1)
+        XCTAssertFalse(element("tool.identifiers").exists)
         shot("evidence-recorded-fields")
         tap("evidence.copy")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.copyItem").count, 2)
