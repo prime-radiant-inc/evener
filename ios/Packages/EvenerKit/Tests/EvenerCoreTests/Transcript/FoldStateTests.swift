@@ -13,21 +13,34 @@ private let twoStretches = Kit.turn("turn-1", 15, [
     Kit.item("turn-1", 14) { $0.text = "Both notes are read." },
 ])
 
-/// Two reminders about quiet shell jobs delivered to the agent together, in
-/// one steer at `position` of turn-1. Each folds on its own.
-private func quietJobReminders(at position: UInt) -> ThreadItem {
-    let reminders = DemoWorld.silentJobsReminders(
-        "- job_1: running 14m, last output 11m ago: make build",
-        "- job_2: running 26m, last output 12m ago: tail -f tests.log")
+/// A job's ending and the reminder about two quiet shell jobs, delivered to
+/// the agent together in one steer at `position` of turn-1. The reminder
+/// folds; the ending goes to its job's log.
+private func anEndingAndAReminder(at position: UInt) -> ThreadItem {
+    let reminder = DemoWorld.silentJobsReminder("""
+        2 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
+        unexpected, stop it with job_stop.
+        - job_2: running 26m, last output 12m ago: tail -f tests.log
+        - job_3: running 14m, last output 11m ago: make watch
+        """)
+    var ending = reminder
+    ending.text = """
+        <job-notification job_id="job_1" event="completed" job_type="shell" description="Build" status="completed" reason="" intent="Build" output_bytes="6" exit_code="0" transcript_ref="job:job_1">
+        Job job_1 completed. Complete output below.
+        excerpt:
+        built
+        </job-notification>
+        """
+    let steer = DemoWorld.deliveredTogether(ending, reminder)
     return Kit.item("turn-1", position) {
-        $0.type = reminders.type
-        $0.steeringKind = reminders.steeringKind
-        $0.text = reminders.text
+        $0.type = steer.type
+        $0.steeringKind = steer.steeringKind
+        $0.text = steer.text
     }
 }
 
-/// The words of the second of `quietJobReminders`, and no other row's.
-private let secondReminderWords = "tests.log"
+/// Words only the reminder of `anEndingAndAReminder` holds.
+private let reminderWords = "tests.log"
 
 /// `twoStretches`, then a skill's activation, which Tools hides and Find
 /// reveals.
@@ -35,29 +48,30 @@ private let stretchesThenASkill = Kit.turn("turn-1", 16, twoStretches.items + [
     Kit.item("turn-1", 15) { $0.type = "systemMessage"; $0.eventKind = .skillActivated; $0.text = "Loaded the release-notes skill" },
 ])
 
-/// One stretch of three calls with a skill's activation and two quiet jobs'
-/// reminders between them, which most levels hide and Find reveals.
+/// One stretch of three calls with a skill's activation and a steer of a
+/// job's ending and a reminder between them, which most levels hide and Find
+/// reveals.
 private let aStretchAroundHiddenRows = Kit.turn("turn-1", 17, [
     Kit.item("turn-1", 10) { $0.type = "userMessage"; $0.text = "Read the notes" },
     Kit.item("turn-1", 11) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-1" },
     Kit.item("turn-1", 12) { $0.type = "systemMessage"; $0.eventKind = .skillActivated; $0.text = "Loaded the release-notes skill" },
     Kit.item("turn-1", 13) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-3" },
-    quietJobReminders(at: 14),
+    anEndingAndAReminder(at: 14),
     Kit.item("turn-1", 15) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-5" },
     Kit.item("turn-1", 16) { $0.text = "All three notes are read." },
 ])
 
-/// `twoStretches`, then two quiet jobs' reminders delivered together.
-private let stretchesThenReminders = Kit.turn("turn-1", 16, twoStretches.items + [quietJobReminders(at: 15)])
+/// `twoStretches`, then a job's ending and a reminder delivered together.
+private let stretchesThenReminders = Kit.turn("turn-1", 16, twoStretches.items + [anEndingAndAReminder(at: 15)])
 
-/// The steer that delivers notifications, and the indexes of its notifications.
+/// The steer that delivers notifications, and the indexes of those that fold.
 @MainActor
 private func notificationSteer(_ presentation: TranscriptPresentation) -> (block: TranscriptBlock, indexes: [Int])? {
     for block in presentation.blocks {
         guard case .row(let row, _) = block.content, case .notice(let notice) = row.content,
               let fragments = notice.notifications else { continue }
         return (block, fragments.indices.filter { index in
-            if case .notification = fragments[index] { return true }
+            if case .notification(let notification) = fragments[index] { return NotificationRowFacts(notification).isNotice }
             return false
         })
     }
@@ -66,7 +80,7 @@ private func notificationSteer(_ presentation: TranscriptPresentation) -> (block
 
 /// What the person opened in a conversation of `stretchesThenReminders`
 /// at a level that opens stretches: the first call, the second stretch
-/// closed, the first notification, and a grown preview of the call.
+/// closed, the reminder, and a grown preview of the call.
 @MainActor
 private struct WhatWasOpened {
     let call: String
@@ -443,11 +457,11 @@ struct FoldStateTests {
         try #require(!before.isEmpty)
         let shown = Set(presentation.blocks.map(\.id))
         presentation.beginFind()
-        for words in ["release-notes", secondReminderWords] {
+        for words in ["release-notes", reminderWords] {
             presentation.setFindQuery(words, near: nil)
             let blocks = presentation.blocks
             let new = blocks.filter { !shown.contains($0.id) && $0.actionTally == nil }
-            if words == secondReminderWords && !level.chatOnly {
+            if words == reminderWords && !level.chatOnly {
                 // Only Chat hides the reminders; elsewhere they were shown.
                 let steer = try #require(notificationSteer(presentation)?.block)
                 #expect(shown.contains(steer.id) && new.isEmpty, "\(level.rawValue) hid the reminders")

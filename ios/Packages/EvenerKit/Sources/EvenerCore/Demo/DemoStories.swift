@@ -778,18 +778,6 @@ extension DemoWorld {
                     """),
                 ])],
                 answer: "The limiter is sound. Two notes: the bucket map never shrinks, and the test sleeps instead of using the fake clock.")),
-            (DemoProjects.tidewater, "Profile launch time on older devices", 600, true, exchange(
-                "Launch takes three seconds on older phones. Where does the time go?",
-                [DemoRound(preface: [quietJobsReminders], prose: "Two jobs have gone quiet; leaving them running for now."),
-                 DemoRound(prose: "Looking at the launch trace.", tools: [launchTraceRead]),
-                 DemoRound(prose: "Reading the launch path.", tools: [
-                    DemoTools.read("Tidewater/App/TidewaterApp.swift", "Read the app entry point", """
-                    @main struct TidewaterApp: App {
-                        @State private var stations = StationStore(preload: .all)
-
-                    """),
-                ])],
-                answer: "The app decodes all 3,000 stations at launch. Loading saved stations first and the rest in the background brings launch to 0.8 seconds.")),
             (DemoProjects.orchard, "Document the rollup schema", 1_500, true, exchange(
                 "Write up the rollup tables' schema for the analytics team.",
                 [DemoRound(prose: "Reading the table definitions.", tools: [
@@ -838,6 +826,7 @@ extension DemoWorld {
             addHistory(session, [script])
             if seen { markSeen(session) }
         }
+        addLaunchTimeConversation(launchTraceRead: launchTraceRead)
 
         for (project, title, minutesAgo, forkedFrom) in [
             (DemoProjects.harbor, "Write the receiver signing guide", 7_200, DemoSessionAlias.long as DemoSessionAlias?),
@@ -879,19 +868,45 @@ extension DemoWorld {
                                        url: url, sha: sha, path: path)])
     }
 
-    /// Two reminders about quiet shell jobs that reached the agent in one
-    /// steer, each a notification that folds on its own.
-    private var quietJobsReminders: ThreadItem {
-        Self.silentJobsReminders(
-            """
-            1 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
-            unexpected, stop it with job_stop.
-            - job_5d21a7c4e093: running 14m, last output 11m ago: xcrun simctl launch --console booted tidewater
-            """,
-            """
-            1 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
+    /// The launch-time conversation. Its first steer delivers two
+    /// notifications together: the ending of the job that recorded the launch
+    /// trace, which goes to that job's log, and the reminder about two shell
+    /// jobs gone quiet, which folds.
+    private func addLaunchTimeConversation(launchTraceRead: DemoTool) {
+        let session = addSession("Profile launch time on older devices", in: DemoProjects.tidewater, minutesAgo: 600)
+        addFinishedJob(to: session, command: "xcrun xctrace record --template 'App Launch' --launch Tidewater.app",
+                       intent: "Record a launch trace", minutesAgo: 640, output: """
+                       Starting recording with the App Launch template. Launching process: Tidewater.
+                       Recording completed. Saving output file...
+                       Output file saved as: Launch_Tidewater_2026-12-20.trace
+
+                       """, exitCode: 0)
+        let recording = session.jobs.last!
+        addHistory(session, [exchange(
+            "Launch takes three seconds on older phones. Where does the time go?",
+            [DemoRound(preface: [Self.deliveredTogether(Self.jobEnded(recording), quietJobsReminder)],
+                       prose: "The launch trace is recorded. Two jobs have gone quiet; leaving them running for now."),
+             DemoRound(prose: "Looking at the launch trace.", tools: [launchTraceRead]),
+             DemoRound(prose: "Reading the launch path.", tools: [
+                DemoTools.read("Tidewater/App/TidewaterApp.swift", "Read the app entry point", """
+                @main struct TidewaterApp: App {
+                    @State private var stations = StationStore(preload: .all)
+
+                """),
+             ])],
+            answer: "The app decodes all 3,000 stations at launch. Loading saved stations first and the rest in the background brings launch to 0.8 seconds.")])
+        markSeen(session)
+    }
+
+    /// The reminder about two shell jobs gone quiet, oldest first, as the
+    /// daemon writes one reminder for every quiet job
+    /// (agent/job_long_running_reminder.go, longRunningJobsNotification).
+    private var quietJobsReminder: ThreadItem {
+        Self.silentJobsReminder("""
+            2 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
             unexpected, stop it with job_stop.
             - job_e8b6f1027c3a: running 26m, last output 12m ago: tail -f /tmp/tidewater-launch.log
+            - job_5d21a7c4e093: running 14m, last output 11m ago: xcrun simctl launch --console booted tidewater
             """)
     }
 
@@ -1210,7 +1225,7 @@ extension DemoWorld {
                     """),
                     Self.jobEnded(repeated),
                     Self.jobEnded(lint),
-                    Self.silentJobsReminders("""
+                    Self.silentJobsReminder("""
                     2 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
                     unexpected, stop it with job_stop.
                     - job_4c19e0aa71d2: running 38m, last output 12m ago: go run ./tools/receiver -secret test
@@ -1318,19 +1333,24 @@ extension DemoWorld {
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
     }
 
-    /// Reminders about shell jobs that have gone quiet, delivered together
-    /// in one steer. Each names no job or watch of its own
-    /// (agent/job_long_running_reminder.go).
-    static func silentJobsReminders(_ notes: String...) -> ThreadItem {
+    /// The reminder about shell jobs that have gone quiet, which names no
+    /// job or watch of its own (agent/job_long_running_reminder.go).
+    static func silentJobsReminder(_ note: String) -> ThreadItem {
         ThreadItem(
             type: DemoValue.steering,
-            text: notes.map { note in
-                """
+            text: """
                 <job-notification job_id="" event="watch" job_type="" description="" status="watch" reason="long_running_jobs" intent="" output_bytes="0">
                 \(note)
                 </job-notification>
-                """
-            }.joined(separator: "\n"),
+                """,
+            status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
+    }
+
+    /// Notifications drained into one steer, one block after another
+    /// (agent/session_notifications.go).
+    static func deliveredTogether(_ notifications: ThreadItem...) -> ThreadItem {
+        ThreadItem(
+            type: DemoValue.steering, text: notifications.map(\.text).joined(separator: "\n"),
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
     }
 
