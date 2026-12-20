@@ -52,7 +52,7 @@ struct EvidenceBody: View {
             ForEach(patchFiles.indices, id: \.self) { index in
                 VStack(alignment: .leading, spacing: Space.s) {
                     OpenWorkingFileRow(scope: scope, path: patchFiles[index].path)
-                    DiffFileView(patchFiles[index], showsPath: patchFiles.count > 1)
+                    DiffFileView(patchFiles[index], showsPath: !patchFiles[index].isNamed(by: evidence.subject))
                 }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("evidence.diff.file.\(index)")
