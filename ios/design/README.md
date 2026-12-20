@@ -621,9 +621,9 @@ control in the dock, as today, even with an approval waiting" (board 18).
 Bars are the system's: the top in `.toolbar` and `safeAreaBar`, the bottom
 in the bottom inset. The composer is `ComposerCapsule`: 44 pt at rest, its
 corner 22. Board 17 keeps "the six-line cap" on the draft. In code
-`DraftField` (in `ComposerBar.swift`) lets the field grow to a most of lines
-and then scroll. `mostLines` is 6 at ordinary sizes and 3 in a short window;
-4 and 2 at accessibility sizes; 3 and 1 at the largest accessibility sizes.
+`DraftField` (in `ComposerBar.swift`) lets the field grow to `mostLines` lines
+and then scroll. That is 6 at ordinary sizes and 3 in a short window; 4 and
+2 at accessibility sizes; 3 and 1 at the largest accessibility sizes.
 Board 13 does not draw the composer ("The composer is left out"), so message
 entry stays at every size with those caps.
 
