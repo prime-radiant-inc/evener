@@ -137,44 +137,36 @@ private struct OverviewPage: View {
                 NavigationLink(value: InspectorPage.overview(ref: scope.ref, section: section)) {
                     directoryRow(Text(section.title), symbol: section.symbol, count: directoryCount(for: section))
                 }
-                .listRowInsets(EdgeInsets(top: 0, leading: Metrics.pageMargin, bottom: 0, trailing: Metrics.pageMargin))
-                .listRowSeparatorTint(Theme.hairline)
+                .navigationLinkIndicatorVisibility(.hidden)
+                .overviewRow()
                 .accessibilityIdentifier("overview.directory.\(section.rawValue)")
             }
             if let workspace {
                 NavigationLink(value: InspectorPage.conversation(.files(workspace))) {
                     directoryRow(Text("Files"), symbol: "folder")
                 }
-                .listRowInsets(EdgeInsets(top: 0, leading: Metrics.pageMargin, bottom: 0, trailing: Metrics.pageMargin))
-                .listRowSeparatorTint(Theme.hairline)
+                .navigationLinkIndicatorVisibility(.hidden)
+                .overviewRow()
                 .accessibilityIdentifier("overview.directory.files")
             }
         } header: {
-            Text(title)
-                .textStyle(.caption)
-                .foregroundStyle(Theme.inkSecondary)
-                .textCase(nil)
-                .accessibilityAddTraits(.isHeader)
+            GroupLabel(title)
         }
     }
 
     private func directoryRow(_ title: Text, symbol: String, count: Text? = nil) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: symbol)
-                .font(.body)
-                .frame(width: 24)
-                .foregroundStyle(Theme.inkSecondary)
-                .accessibilityHidden(true)
-            title
-                .font(.body.weight(.medium))
-                .foregroundStyle(Theme.ink)
-            Spacer(minLength: 6)
-            if let count {
+        MarkedRow {
+            RowGlyph(symbol: symbol)
+        } content: {
+            OverviewTitleLine(end: .push) {
+                title
+                    .textStyle(.message)
+                    .foregroundStyle(Theme.ink)
+            } fact: {
                 count
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(Theme.inkSecondary)
             }
         }
+        .inspectorRowPadding()
         .frame(minHeight: Metrics.minimumTarget)
     }
 
@@ -236,7 +228,6 @@ private struct OverviewPage: View {
         }
         .scrollDismissesKeyboard(section == .info ? .immediately : .interactively)
             .navigationTitle(Text(section.title))
-        .navigationSubtitle(Text(verbatim: section == .info ? "" : scope.title))
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

@@ -36,9 +36,8 @@ struct OverviewAgents<SearchStatus: View>: View {
                     .accessibilityIdentifier("overview.more.agents")
                 }
                 if !query.isActive && !finished.isEmpty {
-                    OverviewDisclosure(isExpanded: $finishedExpanded) {
-                        Text("^[\(finished.count) finished agent](inflect: true)")
-                    }
+                    OverviewDisclosure(
+                        isExpanded: $finishedExpanded, label: Text("^[\(finished.count) finished agent](inflect: true)"))
                     .accessibilityIdentifier("overview.agents.finished")
                     if finishedExpanded { agentRows(finished) }
                 }
@@ -185,30 +184,31 @@ private struct AgentRow: View {
             MarkedRow {
                 mark
             } content: {
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    OverviewTitleLine(end: target != nil ? .push : .none) {
+                        // Semibold only while it runs.
                         Text(verbatim: row.title)
-                            .textStyle(.rowTitle)
+                            .textStyle(row.state == .running ? .rowTitle : .message)
                             .foregroundStyle(Theme.ink)
                             .lineLimit(3)
-                        if let nesting {
-                            nesting
-                                .textStyle(.caption)
-                                .foregroundStyle(Theme.inkSecondary)
-                                .lineLimit(2)
-                        }
-                        if let doing {
-                            doing
-                                .textStyle(.supporting)
-                                .foregroundStyle(row.state == .failed ? Signal.failed.ink : Theme.inkSecondary)
-                                .lineLimit(4)
-                        }
-                        if row.state == .running {
-                            RunningClock(row: row)
-                        }
+                    } fact: {
+                        if row.state == .running { RunningAge(row: row) }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if target != nil { PushChevron() }
+                    if let doing {
+                        doing
+                            .textStyle(.supporting)
+                            .foregroundStyle(row.state == .failed ? Signal.failed.ink : Theme.inkSecondary)
+                            .lineLimit(4)
+                    }
+                    if let nesting {
+                        nesting
+                            .textStyle(.caption)
+                            .foregroundStyle(Theme.inkTertiary)
+                            .lineLimit(2)
+                    }
+                    if row.state == .running {
+                        QuietFor(row: row)
+                    }
                 }
             }
             .padding(.leading, indent)
@@ -284,35 +284,30 @@ private struct AgentRow: View {
     }
 }
 
-/// How long a running delegate has run, and how long it has been quiet once
-/// that is long enough to notice. Measured again every second.
-private struct RunningClock: View {
+/// How long a running delegate has run, for the end of its title line.
+/// Measured again every second.
+private struct RunningAge: View {
     let row: SubagentRow
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
-            let timing = row.timing(now: context.date)
-            if let words = words(timing) {
-                words
+            row.timing(now: context.date).duration?.shortly
+        }
+    }
+}
+
+/// How long a running delegate has been quiet, once that is long enough to
+/// notice. Measured again every second.
+private struct QuietFor: View {
+    let row: SubagentRow
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
+            if let quiet = row.timing(now: context.date).quietFor, quiet >= delegateQuietAfter {
+                Text("Quiet for \(quiet.shortly)", comment: "How long a running delegate has been silent.")
                     .textStyle(.caption)
                     .foregroundStyle(Theme.inkTertiary)
             }
-        }
-    }
-
-    private func words(_ timing: DelegateTiming) -> Text? {
-        let quiet = timing.quietFor.flatMap { $0 >= delegateQuietAfter ? $0 : nil }
-        switch (timing.duration, quiet) {
-        case (let duration?, let quiet?):
-            return Text(
-                "\(duration.shortly) · quiet for \(quiet.shortly)",
-                comment: "How long a delegate has run, then how long it has been silent.")
-        case (let duration?, nil):
-            return duration.shortly
-        case (nil, let quiet?):
-            return Text("Quiet for \(quiet.shortly)", comment: "How long a running delegate has been silent.")
-        case (nil, nil):
-            return nil
         }
     }
 }

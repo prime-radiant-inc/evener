@@ -64,40 +64,121 @@ struct MoreActivity: View {
         Button {
             Task { await load() }
         } label: {
-            Label {
-                Text(title)
-            } icon: {
-                Image(systemName: "chevron.down")
-            }
-            .textStyle(.supporting)
-            .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-            .padding(.horizontal, Metrics.pageMargin)
+            FoldLine(words: Text(title), style: .supporting, isOpen: false)
+                .overviewFoldRow(leading: Metrics.rowTextInset)
         }
         .disabled(loading)
         .overviewRow()
     }
 }
 
-struct OverviewDisclosure<Label: View>: View {
+/// A row that unfolds more rows in place: its words in secondary ink at the
+/// row text, the fold's chevron after them.
+struct OverviewDisclosure: View {
     @Binding var isExpanded: Bool
-    @ViewBuilder let label: () -> Label
+    /// Where the words start: the row text, or the page margin on a page
+    /// whose rows start there.
+    var leading: CGFloat = Metrics.rowTextInset
+    let label: Text
 
     var body: some View {
         Button {
             isExpanded.toggle()
         } label: {
-            SwiftUI.Label {
-                label()
-            } icon: {
-                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-            }
-            .textStyle(.supporting)
-            .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-            .padding(.horizontal, Metrics.pageMargin)
-            .contentShape(Rectangle())
+            FoldLine(words: label, style: .supporting, isOpen: isExpanded)
+                .overviewFoldRow(leading: leading)
         }
         .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
-        .overviewRow()
+        .overviewRow(textInset: leading)
+    }
+}
+
+private extension View {
+    func overviewFoldRow(leading: CGFloat) -> some View {
+        frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+            .padding(.leading, leading)
+            .padding(.trailing, Metrics.pageMargin)
+            .contentShape(Rectangle())
+    }
+}
+
+/// What the end of a row says a tap does.
+enum OverviewRowEnd {
+    /// Nothing: the row goes nowhere.
+    case none
+    /// Goes to another page of the sheet.
+    case push
+    /// Leaves Evener, for Safari or another app.
+    case leaves
+}
+
+/// The first line of an Overview row: its title, one short fact (an age, a
+/// count, a state) at the trailing end, and the mark of where a tap goes.
+/// At the accessibility text sizes the fact moves under the title, so the
+/// title keeps the width.
+struct OverviewTitleLine<Title: View, Fact: View>: View {
+    var end: OverviewRowEnd = .none
+    @ViewBuilder let title: () -> Title
+    @ViewBuilder var fact: () -> Fact
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                title()
+                styledFact
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                title()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                styledFact
+                endMark
+            }
+        }
+    }
+
+    private var styledFact: some View {
+        fact()
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+    }
+
+    @ViewBuilder private var endMark: some View {
+        switch end {
+        case .none: EmptyView()
+        case .push: PushChevron()
+        case .leaves:
+            Image(systemName: "arrow.up.right")
+                .textStyle(.mark)
+                .foregroundStyle(Theme.inkTertiary)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+extension OverviewTitleLine where Fact == EmptyView {
+    init(end: OverviewRowEnd = .none, @ViewBuilder title: @escaping () -> Title) {
+        self.init(end: end, title: title) { EmptyView() }
+    }
+}
+
+/// A label over a group of rows inside a page: Activity, Workspace.
+struct GroupLabel: View {
+    let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) {
+        self.title = title
+    }
+
+    var body: some View {
+        Text(title)
+            .textStyle(.groupLabel)
+            .foregroundStyle(Theme.inkSecondary)
+            .textCase(nil)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

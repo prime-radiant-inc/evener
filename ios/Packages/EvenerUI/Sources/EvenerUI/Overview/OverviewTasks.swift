@@ -22,9 +22,8 @@ struct OverviewTasks: View {
         taskRows(tasks.filter { $0.status == .inProgress })
         taskRows(tasks.filter { $0.status != .inProgress && !$0.isFinished })
         if !finished.isEmpty {
-            OverviewDisclosure(isExpanded: $finishedExpanded) {
-                Text("^[\(finished.count) finished task](inflect: true)")
-            }
+            OverviewDisclosure(
+                isExpanded: $finishedExpanded, label: Text("^[\(finished.count) finished task](inflect: true)"))
             .accessibilityIdentifier("overview.tasks.finished")
             if finishedExpanded { taskRows(finished) }
         }
@@ -33,8 +32,9 @@ struct OverviewTasks: View {
     private func taskRows(_ tasks: [WireTask]) -> some View {
         ForEach(tasks, id: \.id) { task in
             NavigationLink(value: InspectorPage.task(ref: scope.ref, id: task.id)) {
-                TaskRow(task: task)
+                TaskRow(task: task, goes: true)
             }
+            .navigationLinkIndicatorVisibility(.hidden)
             .id(task.id)
             .accessibilityIdentifier(task.id == taskID ? "overview.task.linked.\(task.id)" : "overview.task")
             .overviewRow()
@@ -44,6 +44,8 @@ struct OverviewTasks: View {
 
 private struct TaskRow: View {
     let task: WireTask
+    /// Whether the row opens the task's details.
+    var goes = false
 
     var body: some View {
         MarkedRow {
@@ -52,14 +54,16 @@ private struct TaskRow: View {
                 .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
                 .accessibilityHidden(true)
         } content: {
-            Text(verbatim: task.description)
-                .textStyle(.supporting)
-                .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
-                .fontWeight(task.status == .inProgress ? .semibold : .regular)
-                .strikethrough(task.status == .cancelled, color: Theme.inkTertiary)
-                .lineLimit(6)
+            OverviewTitleLine(end: goes ? .push : .none) {
+                // Semibold only while it is in progress.
+                Text(verbatim: task.description)
+                    .textStyle(task.status == .inProgress ? .rowTitle : .message)
+                    .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
+                    .strikethrough(task.status == .cancelled, color: Theme.inkTertiary)
+                    .lineLimit(6)
+            }
         }
-        .inspectorRowPadding(10)
+        .inspectorRowPadding()
         .accessibilityElement(children: .combine)
         .accessibilityValue(state)
     }

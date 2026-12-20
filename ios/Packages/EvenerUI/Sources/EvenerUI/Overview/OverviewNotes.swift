@@ -230,16 +230,16 @@ private struct LinkRow: View {
             if let url = URL(string: link.url) { openURL(url) }
         } label: {
             MarkedRow {
-                Image(systemName: "link")
-                    .font(.system(.footnote, design: .default, weight: .medium))
-                    .foregroundStyle(Theme.inkSecondary)
-                    .accessibilityHidden(true)
+                RowGlyph(symbol: OverviewSection.links.symbol)
             } content: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title)
-                        .textStyle(.rowTitle)
-                        .foregroundStyle(Theme.accentInk)
-                        .lineLimit(2)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    // The arrow, not an accent title, says a tap leaves Evener.
+                    OverviewTitleLine(end: .leaves) {
+                        Text(verbatim: title)
+                            .textStyle(.message)
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(2)
+                    }
                     if title != link.url {
                         Text(verbatim: link.url)
                             .textStyle(.code)
