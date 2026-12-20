@@ -1412,18 +1412,22 @@ struct LaunchStoreTests {
     }
 
     @Test func aRefusedStartKeepsTheHarnessDiagnostic() async throws {
-        let hub = try LaunchHub()
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
         await hub.connect()
         let store = makeStore(hub)
         await store.setCwd("/project", refresh: false)
+        try await loadAcpHarnesses(store, hub)
+        await store.selectHarness("first")
         store.setPrompt("go")
         let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
         let starting = Task { await store.start() }
+        let start = try await hub.request("thread/start")
+        #expect(try startParams(start).harness == "first")
         hub.fail(
-            try await hub.request("thread/start"),
+            start,
             code: -32014,
             message: "harness refused",
-            data: #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+            data: #"{"evenerErrorInfo":"hubLaunch","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         )
         #expect(await starting.value == .failed)
         #expect(store.problem == .notStarted(hubMessage: "harness refused", diagnostic: expected, diagnosticText: "TEXT-MARKER"))
@@ -1431,21 +1435,196 @@ struct LaunchStoreTests {
     }
 
     @Test func anUncertainStartKeepsTheHarnessDiagnostic() async throws {
-        let hub = try LaunchHub()
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
         await hub.connect()
         let store = makeStore(hub)
         await store.setCwd("/project", refresh: false)
+        try await loadAcpHarnesses(store, hub)
+        await store.selectHarness("first")
         store.setPrompt("go")
         let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
         let starting = Task { await store.start() }
+        let start = try await hub.request("thread/start")
+        #expect(try startParams(start).harness == "first")
         hub.fail(
-            try await hub.request("thread/start"),
+            start,
+            code: -32603,
             message: "harness uncertain",
-            data: #"{"mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+            data: #"{"evenerErrorInfo":"mutationOutcomeUnknown","mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         )
         #expect(await starting.value == .failed)
         #expect(store.problem == .uncertain(
             hubMessage: "harness uncertain", retrySafe: false, diagnostic: expected, diagnosticText: "TEXT-MARKER"))
+        await hub.shutDown()
+    }
+
+    @Test func aStartDiagnosticLeavesWithTheHarnessOrHostThatFailed() async throws {
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
+        await hub.connect()
+        let store = makeStore(hub)
+        await store.setCwd("/project", refresh: false)
+        let load = Task { try await store.loadHarnesses() }
+        try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"first","kind":"acp"},{"id":"second","kind":"acp"}]}"#)
+        try await load.value
+        await store.selectHarness("first")
+        store.setPrompt("go")
+        let failure = #"{"evenerErrorInfo":"hubLaunch","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+        let starting = Task { await store.start() }
+        hub.fail(try await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
+        #expect(await starting.value == .failed)
+        #expect(store.problem != .notStarted(hubMessage: "harness refused"))
+        await store.selectHarness("second")
+        #expect(store.problem == .notStarted(hubMessage: "harness refused"))
+
+        let again = Task { await store.start() }
+        hub.fail(try await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
+        #expect(await again.value == .failed)
+        #expect(store.problem != .notStarted(hubMessage: "harness refused"))
+        let moving = Task { await store.changeHost("paradise-park") }
+        await eventually { store.source == "paradise-park" }
+        #expect(store.problem == .notStarted(hubMessage: "harness refused"))
+        try await hub.answer("evener/host/request", forwarded: "evener/path/validate", #"{"path":"/project","valid":true}"#)
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
+        await moving.value
+        await hub.shutDown()
+    }
+
+    /// Loads two ACP harnesses, `first` and `second`. Only an ACP harness's
+    /// start carries a diagnostic, so a test that injects one chooses one.
+    private func loadAcpHarnesses(_ store: LaunchStore, _ hub: LaunchHub) async throws {
+        let load = Task { try await store.loadHarnesses() }
+        try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"first","kind":"acp"},{"id":"second","kind":"acp"}]}"#)
+        try await load.value
+    }
+
+    /// Fails a start with a chosen ACP harness so the store holds the refused
+    /// start's diagnostic.
+    private func refuseAStart(_ store: LaunchStore, _ hub: LaunchHub, harness: String) async throws {
+        await store.setCwd("/project", refresh: false)
+        try await loadAcpHarnesses(store, hub)
+        await store.selectHarness(harness)
+        store.setPrompt("go")
+        let failure = #"{"evenerErrorInfo":"hubLaunch","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+        let starting = Task { await store.start() }
+        hub.fail(try await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
+        #expect(await starting.value == .failed)
+        #expect(store.problem != .notStarted(hubMessage: "harness refused"))
+    }
+
+    @Test func aSetupThatLeavesAChosenHarnessDropsTheStartDiagnosticAndKeepsTheMessage() async throws {
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
+        await hub.connect()
+        let store = makeStore(hub)
+        try await refuseAStart(store, hub, harness: "first")
+        await store.applySetup(LaunchSetup(host: LaunchHost.local, cwd: "/project", model: nil, effort: "", accessMode: nil))
+        #expect(store.problem == .notStarted(hubMessage: "harness refused"))
+        await hub.shutDown()
+    }
+
+    @Test func aSetupOnAnotherHostDropsTheStartDiagnosticAndKeepsTheMessage() async throws {
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
+        await hub.connect()
+        let store = makeStore(hub)
+        try await refuseAStart(store, hub, harness: "first")
+        let applying = Task {
+            await store.applySetup(LaunchSetup(host: "paradise-park", cwd: "/project", model: nil, effort: "", accessMode: nil))
+        }
+        await eventually { store.source == "paradise-park" }
+        #expect(store.problem == .notStarted(hubMessage: "harness refused"))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
+        await applying.value
+        await hub.shutDown()
+    }
+
+    @Test func choosingAProjectOnAnotherHostDropsTheStartDiagnosticAndKeepsTheMessage() async throws {
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
+        await hub.connect()
+        let store = makeStore(hub)
+        try await refuseAStart(store, hub, harness: "first")
+        let kept = store.problem
+        #expect(store.selectProject("/other", on: LaunchHost.local))
+        #expect(store.problem == kept)
+        #expect(store.selectProject("/src/remote", on: "paradise-park"))
+        #expect(store.problem == .notStarted(hubMessage: "harness refused"))
+        await hub.shutDown()
+    }
+
+    @Test func aBlockedUncertainStartKeepsItsHarnessDiagnosticWhenTheSourcesRefresh() async throws {
+        let hub = try LaunchHub(features: idempotentHub, auto: quietRun)
+        await hub.connect()
+        let store = makeStore(hub)
+        let run = try await running(store, hub)
+        let local = Source(id: "local", kind: "local", online: true, threadStartIdempotency: true)
+        store.setSources([local])
+        await store.setCwd("/project", refresh: false)
+        try await loadAcpHarnesses(store, hub)
+        let choosing = Task { await store.selectHarness("first") }
+        try await hub.answer("model/list", try modelList([]))
+        await choosing.value
+        store.setPrompt("go")
+        let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
+        let starting = Task { await store.start() }
+        let start = try await hub.request("thread/start")
+        #expect(try startParams(start).harness == "first")
+        hub.fail(
+            start,
+            code: -32603,
+            message: "harness uncertain",
+            data: #"{"evenerErrorInfo":"mutationOutcomeUnknown","mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+        )
+        #expect(await starting.value == .failed)
+        let kept = LaunchProblem.uncertain(
+            hubMessage: "harness uncertain", retrySafe: false, diagnostic: expected, diagnosticText: "TEXT-MARKER")
+        #expect(store.problem == kept)
+        store.setSources([local, Source(id: "other", kind: "appwire", online: true, threadStartIdempotency: true)])
+        #expect(store.problem == kept)
+        run.cancel()
+        await hub.shutDown()
+    }
+
+    @Test func aRetrySafeUncertainStartKeepsTheHubMessageWhenTheSourcesRefresh() async throws {
+        let hub = try LaunchHub(features: idempotentHub, auto: quietRun)
+        await hub.connect()
+        let store = makeStore(hub)
+        let run = try await running(store, hub)
+        let local = Source(id: "local", kind: "local", online: true, threadStartIdempotency: true)
+        store.setSources([local])
+        await store.setCwd("/project", refresh: false)
+        store.setPrompt("go")
+        let starting = Task { await store.start() }
+        hub.fail(try await hub.request("thread/start"), message: "lost reply", data: #"{"mutationOutcome":"unknown"}"#)
+        #expect(await starting.value == .failed)
+        let kept = LaunchProblem.uncertain(hubMessage: "lost reply", retrySafe: true)
+        #expect(store.problem == kept)
+        store.setSources([local, Source(id: "other", kind: "appwire", online: true, threadStartIdempotency: true)])
+        #expect(store.problem == kept)
+        run.cancel()
+        await hub.shutDown()
+    }
+
+    @Test func anUncertainRetryStopsPromisingASafeRetryWhenTheSourcesRemoveRetrySupport() async throws {
+        let hub = try LaunchHub(features: idempotentHub, auto: quietRun)
+        await hub.connect()
+        let store = makeStore(hub)
+        let run = try await running(store, hub)
+        let local = Source(id: "local", kind: "local", online: true, threadStartIdempotency: true)
+        store.setSources([local, Source(id: "remote", kind: "appwire", online: true, threadStartIdempotency: true)])
+        let moving = Task { await store.changeHost("remote") }
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        await moving.value
+        await store.setCwd("/remote", refresh: false)
+        store.setPrompt("go")
+        let starting = Task { await store.start() }
+        hub.fail(try await hub.request("thread/start"), message: "lost reply", data: #"{"mutationOutcome":"unknown"}"#)
+        #expect(await starting.value == .failed)
+        #expect(store.problem == .uncertain(hubMessage: "lost reply", retrySafe: true))
+        store.setSources([local, Source(id: "remote", kind: "appwire", online: true, threadStartIdempotency: false)])
+        #expect(store.problem == .uncertain(hubMessage: "lost reply", retrySafe: false))
+        #expect(store.startMayRepeat)
+        run.cancel()
         await hub.shutDown()
     }
 

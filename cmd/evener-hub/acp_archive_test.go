@@ -635,3 +635,37 @@ func TestSavedACPMetadataReadOmitsHarnessFailure(t *testing.T) {
 		t.Fatalf("metadata read carries the harness failure: %+v %q", resp.Thread.Evener.HarnessFailure, resp.Thread.Evener.HarnessFailureText)
 	}
 }
+
+func TestSavedACPReadKeepsHarnessFailureWhenTheMetaFileIsUnreadable(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	entry, _ := cfg.Past.Find(id)
+	saved := savedHarnessFailureForTest()
+	if err := acpbridge.SaveHarnessFailure(entry.StateDir, id, saved); err != nil {
+		t.Fatal(err)
+	}
+	metaPath := filepath.Join(entry.StateDir, "sessions", id+".meta.json")
+	if err := os.WriteFile(metaPath, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: localAppRef(id)})
+	if err != nil {
+		t.Fatalf("saved read with an unreadable metadata file: %v", err)
+	}
+	got := read.Thread.Evener
+	if got.HarnessFailure == nil || got.HarnessFailure.Class != string(saved.Class) || !got.ResumeRequired {
+		t.Fatalf("degraded read failure=%+v resumeRequired=%t, want class %q", got.HarnessFailure, got.ResumeRequired, saved.Class)
+	}
+	if got.HarnessFailureText == "" {
+		t.Fatal("degraded read carries the diagnostic without its text")
+	}
+	var meta appwire.ThreadReadResponse
+	if err := client.Request(t.Context(), appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: localAppRef(id)}, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Thread.Evener.HarnessFailure != nil || meta.Thread.Evener.HarnessFailureText != "" {
+		t.Fatalf("metadata read carries the harness failure: %+v", meta.Thread.Evener)
+	}
+}

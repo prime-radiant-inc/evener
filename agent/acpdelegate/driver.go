@@ -50,6 +50,13 @@ const (
 	LaunchRefused      LaunchState = "admission_refused"
 )
 
+// LaunchCheck is one harness's launch eligibility. NextStep is the install step
+// for a LaunchNotInstalled harness that lacks a program; empty otherwise.
+type LaunchCheck struct {
+	State    LaunchState
+	NextStep string
+}
+
 // Child identifies one admitted ACP delegate child to the runtime driver.
 // ChildID is the delegate identity the journal, the MCP surface and the stop
 // verbs use; ChildSessionID is the hosted session the child's archive is keyed
@@ -89,5 +96,5 @@ type ChildDriver interface {
 	ReconcileChild(ctx context.Context, child Child, openRun bool) (canResume bool, err error)
 	// CheckAdmission resolves one harness id against the live registry and the
 	// effective launch configuration.
-	CheckAdmission(ctx context.Context, harness string) (LaunchState, error)
+	CheckAdmission(ctx context.Context, harness string) (LaunchCheck, error)
 }

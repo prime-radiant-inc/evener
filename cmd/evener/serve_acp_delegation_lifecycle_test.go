@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -1862,6 +1864,73 @@ func TestServeACPDelegationSupportsResumeBranches(t *testing.T) {
 		events := readDelegationJournal(t, schema.SessionDelegateJournalPath(f.state, entry.SessionID))
 		if closed := journalEventsOfKind(events, child.ChildID, "delegate_resumability_closed"); len(closed) != 1 {
 			t.Fatalf("the non-resumable child journaled %d resumability closures, want exactly 1", len(closed))
+		}
+	})
+}
+
+// TestDelegateAdmissionNamesTheMissingProgram pins that a harness refused
+// because a program it needs is missing carries that program's install step,
+// and that a harness refused only because it is disabled carries none.
+func TestDelegateAdmissionNamesTheMissingProgram(t *testing.T) {
+	driver := &acpDelegateDriver{workingDir: t.TempDir()}
+
+	t.Run("missing program", func(t *testing.T) {
+		f := newACPMCPFixture(t)
+		f.installPiAdapter("acp-wire-peer")
+		f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\nchildren = [\"pi\"]\n")
+		if err := acpprofile.Enable(f.root, "pi"); err != nil {
+			t.Fatalf("enable the installed pi adapter: %v", err)
+		}
+		t.Setenv("PATH", t.TempDir())
+		row := inventoryRow(t, f.root, "pi")
+		if !row.Registered || row.Installed || row.Missing == nil {
+			t.Fatalf("fixture registry resolves pi as %+v, want a missing program", row)
+		}
+		check, err := driver.CheckAdmission(context.Background(), "pi")
+		if err != nil {
+			t.Fatalf("CheckAdmission: %v", err)
+		}
+		if check.State != acpdelegate.LaunchNotInstalled {
+			t.Fatalf("state = %q, want %q", check.State, acpdelegate.LaunchNotInstalled)
+		}
+		if !strings.Contains(check.NextStep, row.Missing.Program) || !strings.Contains(check.NextStep, row.Missing.Install) {
+			t.Fatalf("next step %q does not name program %q and install pointer %q", check.NextStep, row.Missing.Program, row.Missing.Install)
+		}
+	})
+
+	t.Run("not enabled and missing a program", func(t *testing.T) {
+		f := newACPMCPFixture(t)
+		f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\nchildren = [\"opencode\"]\n")
+		t.Setenv("PATH", t.TempDir())
+		row := inventoryRow(t, f.root, "opencode")
+		if row.Registered || row.Missing == nil {
+			t.Fatalf("fixture registry resolves opencode as %+v, want an unregistered row with a missing program", row)
+		}
+		check, err := driver.CheckAdmission(context.Background(), "opencode")
+		if err != nil {
+			t.Fatalf("CheckAdmission: %v", err)
+		}
+		if check.State != acpdelegate.LaunchNotInstalled || check.NextStep != "" {
+			t.Fatalf("check = %+v, want not_installed with no next step", check)
+		}
+	})
+
+	t.Run("disabled harness", func(t *testing.T) {
+		f := newACPMCPFixture(t)
+		f.installPiAdapter("acp-wire-peer")
+		if err := acpprofile.Enable(f.root, "pi"); err != nil {
+			t.Fatalf("enable the installed pi adapter: %v", err)
+		}
+		if err := acpprofile.Disable(f.root, "pi"); err != nil {
+			t.Fatalf("disable the installed pi adapter: %v", err)
+		}
+		f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\nchildren = [\"pi\"]\n")
+		check, err := driver.CheckAdmission(context.Background(), "pi")
+		if err != nil {
+			t.Fatalf("CheckAdmission: %v", err)
+		}
+		if check.State != acpdelegate.LaunchNotInstalled || check.NextStep != "" {
+			t.Fatalf("check = %+v, want not_installed with no next step", check)
 		}
 	})
 }

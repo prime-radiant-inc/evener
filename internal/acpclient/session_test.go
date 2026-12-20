@@ -72,7 +72,7 @@ func peer(mode string) int {
 			return code
 		}
 		return 1
-	case "stderr-holder":
+	case "stderr-holder", "exit-after-bind-stderr-holder":
 		if code := holdStderrOpen(); code != 0 {
 			return code
 		}
@@ -95,7 +95,10 @@ func peer(mode string) int {
 		if mode == "options-gate" {
 			peerTrace(f.Method)
 		}
-		if mode == "reject:"+f.Method {
+		if mode == "reject:"+f.Method || mode == "noise-then-reject:"+f.Method {
+			if mode[0] == 'n' {
+				fmt.Fprintln(os.Stdout, "starting harness")
+			}
 			peerMessage := "peer-message-canary"
 			if echoed := os.Getenv("EVENER_ACP_TEST_MESSAGE"); echoed != "" {
 				peerMessage = echoed
@@ -158,6 +161,10 @@ func peer(mode string) int {
 				peerReached("session-new-received")
 				continue
 			}
+			if mode == "foreign-error-then-exit" {
+				fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":99,"error":{"code":-32000,"message":"peer-message-canary"}}`)
+				return 3
+			}
 			if err := os.WriteFile("binding", []byte(f.Method), 0600); err != nil {
 				return 4
 			}
@@ -201,6 +208,9 @@ func peer(mode string) int {
 					}
 				}
 				switch mode {
+				case "noise-then-no-session-id":
+					fmt.Fprintln(os.Stdout, "starting harness")
+					response(f.ID, `{}`)
 				case "no-session-id":
 					response(f.ID, `{}`)
 				case "undecodable-session-id":
@@ -212,7 +222,7 @@ func peer(mode string) int {
 						`{"type":"select","id":"model","name":"Model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]},`+
 						`{"type":"select","id":"effort","name":"Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}`+
 						`]}`)
-				case "exit-after-bind":
+				case "exit-after-bind", "exit-after-bind-stderr-holder":
 					response(f.ID, `{"sessionId":"vendor-7"}`)
 					fmt.Fprintln(os.Stderr, strings.Join(os.Args[1:], " "), "ended-canary")
 					return 5
@@ -609,6 +619,11 @@ func TestBindReportsAuthenticationWithoutVendorDiagnostics(t *testing.T) {
 				}
 				if errors.Is(err, ErrStartAuthRequired) != (resume == "" && code == "-32000") {
 					t.Fatalf("wrong fresh admission classification: %v", err)
+				}
+				var le *LaunchError
+				wantCode, _ := strconv.Atoi(code)
+				if !errors.As(err, &le) || le.Peer == nil || le.Peer.Code != wantCode {
+					t.Fatalf("peer error not attributed to the %s reply: %+v", method, le)
 				}
 				var raw *acp.RequestError
 				if errors.As(err, &raw) || strings.Contains(err.Error(), "peer-message-canary") || strings.Contains(err.Error(), "peer-data-canary") {

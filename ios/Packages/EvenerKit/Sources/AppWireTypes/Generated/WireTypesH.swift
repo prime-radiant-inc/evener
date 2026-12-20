@@ -1343,6 +1343,9 @@ public struct HarnessResolution: Codable, Hashable, Sendable {
     public var missing: HarnessMissing?
     public var launchBlocked: Bool
     public var shadowed: [HarnessCandidate]
+    /// RegistryError is Evener's own registry parse error. It can quote the
+    /// offending token of a manual entry, so it is Detail tier only and absent
+    /// from the summary.
     public var registryError: String
 
     public init(

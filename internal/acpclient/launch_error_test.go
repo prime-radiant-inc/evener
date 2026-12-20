@@ -206,6 +206,26 @@ func TestAnswerWithoutSessionIDIsRefused(t *testing.T) {
 	}
 }
 
+// An answer without a session id after a line Evener cannot read may not be the
+// answer the harness gave to session/new, so the start stays uncertain.
+func TestAnswerWithoutSessionIDAfterUnreadableLineIsUncertain(t *testing.T) {
+	le, _ := openFailure(deadline(t), t, command(t, "noise-then-no-session-id"), "")
+	if le.SessionNew != SessionNewPending || le.Refused() {
+		t.Fatalf("session/new %v refused %v", le.SessionNew, le.Refused())
+	}
+}
+
+// An authentication error after a line Evener cannot read may not be the
+// answer to session/new, so the start is not the refused authentication start.
+func TestAuthenticationErrorAfterUnreadableLineIsUncertain(t *testing.T) {
+	cmd := command(t, "noise-then-reject:session/new")
+	rejectWith(cmd, "-32000")
+	le, err := openFailure(deadline(t), t, cmd, "")
+	if errors.Is(err, ErrStartAuthRequired) || le.SessionNew != SessionNewPending || le.Refused() {
+		t.Fatalf("auth-required %v session/new %v refused %v", errors.Is(err, ErrStartAuthRequired), le.SessionNew, le.Refused())
+	}
+}
+
 func TestUndecodableSuccessReplyIsUncertain(t *testing.T) {
 	le, _ := openFailure(deadline(t), t, command(t, "undecodable-session-id"), "")
 	if le.SessionNew != SessionNewPending || le.Refused() {
@@ -260,6 +280,16 @@ func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
 		{"error reply after a malformed error frame", `{"jsonrpc":"2.0","id":2,"error":"junk"}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
 		{"error reply after a malformed frame under the id spelled another way", `{"jsonrpc":2,"id":2.0,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
 		{"error reply after a malformed frame for another id", `{"jsonrpc":2,"id":1,"result":{}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
+		{"error reply after a truncated answer", `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"vendor-7"` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a line that is not JSON", "starting harness\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a JSON value that is not an object", "[1]\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a blank line", "   \n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
+		{"error reply after a session id with no id", `{"jsonrpc":"2.0","result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a session id under a null id", `{"jsonrpc":"2.0","id":null,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a session id under a string id", `{"jsonrpc":"2.0","id":"2","result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a notification", `{"jsonrpc":"2.0","method":"session/update","params":{}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
+		{"error reply after a malformed session id frame under a string id", `{"jsonrpc":2,"id":"2","result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a malformed session id frame with no id", `{"jsonrpc":2,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := &promptPipe{Writer: io.Discard}
@@ -277,9 +307,9 @@ func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
 	}
 }
 
-// The SDK reads a line longer than the watcher keeps whole, so the tail of a
-// line that does not decode is never a reply, and the line after it can be.
-func TestReplyWatcherSkipsTheRestOfAnOverlongLine(t *testing.T) {
+// The watcher cannot tell whether the line it dropped was the answer to
+// session/new, so a reply after it proves nothing: judging ends there.
+func TestReplyWatcherEndsJudgingAtAnOverlongLine(t *testing.T) {
 	head := "x" + strings.Repeat(" ", maxWatchedLine)
 	errorReply := `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}` + "\n"
 	for _, tc := range []struct {
@@ -288,7 +318,7 @@ func TestReplyWatcherSkipsTheRestOfAnOverlongLine(t *testing.T) {
 		want  bool
 	}{
 		{"tail that decodes alone", errorReply, false},
-		{"reply on the next line", errorReply + errorReply, true},
+		{"reply on the next line", errorReply + errorReply, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := &promptPipe{Writer: io.Discard}
@@ -305,6 +335,51 @@ func TestReplyWatcherSkipsTheRestOfAnOverlongLine(t *testing.T) {
 				t.Fatalf("answeredWithoutSession = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A line longer than maxWatchedLine ends judging however the stream is split
+// into reads, including when one read holds the whole line and its newline.
+func TestReplyWatcherEndsJudgingAtAnOverlongLineHeldInOneRead(t *testing.T) {
+	requests := &promptPipe{Writer: io.Discard}
+	w := newReplyWatcher(strings.NewReader(""), requests)
+	if _, err := requests.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","mcpServers":[]}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	errorReply := `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`
+	padded := `{"jsonrpc":"2.0","id":2,` + strings.Repeat(" ", maxWatchedLine) + `"error":{"code":-32603,"message":"m"}}`
+	w.scan([]byte(padded + "\n" + errorReply + "\n"))
+	if w.answeredWithoutSession() {
+		t.Fatal("an overlong line in one read left the start refusable")
+	}
+}
+
+// A line read before session/new is recorded cannot answer it, so only the
+// lines after the request raise doubt.
+func TestReplyWatcherDoubtsOnlyLinesReadAfterSessionNew(t *testing.T) {
+	requests := &promptPipe{Writer: io.Discard}
+	w := newReplyWatcher(strings.NewReader(""), requests)
+	w.scan([]byte("starting harness\n"))
+	w.scan([]byte(strings.Repeat(" ", maxWatchedLine+1)))
+	w.scan([]byte("tail\n"))
+	if _, err := requests.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","mcpServers":[]}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	w.scan([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}` + "\n"))
+	if !w.answeredWithoutSession() {
+		t.Fatal("lines read before session/new was sent ended judging")
+	}
+}
+
+// An error reply for a request other than the binding in flight is not the
+// peer's answer to it, so it is not recorded as the peer's error.
+func TestForeignErrorReplyIsNotThePeersError(t *testing.T) {
+	le, _ := openFailure(deadline(t), t, command(t, "foreign-error-then-exit"), "")
+	if le.Peer != nil {
+		t.Fatalf("peer %+v recorded for an error reply to another request", le.Peer)
+	}
+	if le.Step != StepSessionNew || !le.Exit.Confirmed || le.Exit.ByEvener || le.SessionNew != SessionNewPending {
+		t.Fatalf("step %v exit %+v session/new %v", le.Step, le.Exit, le.SessionNew)
 	}
 }
 
@@ -541,5 +616,50 @@ func TestEndedBeforeDoneIsNil(t *testing.T) {
 	s := openBound(t, "advertise", nil)
 	if le := s.Ended(); le != nil {
 		t.Fatalf("ended %+v while running", le)
+	}
+}
+
+func TestCloseAfterTheHarnessEndedWaitsForItsStderr(t *testing.T) {
+	cmd := command(t, "exit-after-bind-stderr-holder")
+	killStderrHolderAtCleanup(t, cmd.Dir)
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, s)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	returned := time.Now()
+	// A descendant holds stderr open after the harness exited on its own, so
+	// Close waits out the grace period, counted from the reap, and no longer.
+	// The descendant sleeps far longer than the bound, so the upper bound still
+	// proves the grace limits the wait, with slack for a loaded runner.
+	if returned.Before(s.reapedAt.Add(400*time.Millisecond)) || returned.Sub(s.reapedAt) > 10*time.Second {
+		t.Fatalf("close returned %v after the reap", returned.Sub(s.reapedAt))
+	}
+}
+
+func TestLateCloseAfterTheHarnessEndedDoesNotWaitForStderr(t *testing.T) {
+	cmd := command(t, "exit-after-bind-stderr-holder")
+	killStderrHolderAtCleanup(t, cmd.Dir)
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, s)
+	// The grace is measured from the reap, so a Close after it has elapsed has
+	// nothing left to wait for even though the descendant still holds stderr.
+	testwait.Until(t, "the stderr grace after the reap to pass", func() bool {
+		return time.Now().After(s.reapedAt.Add(stderrWait))
+	})
+	begin := time.Now()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A tripwire, not a timing measurement: a Close that waited afresh would
+	// take the whole 500 ms grace, so any elapsed time near it fails.
+	if elapsed := time.Since(begin); elapsed > 300*time.Millisecond {
+		t.Fatalf("close took %v", elapsed)
 	}
 }

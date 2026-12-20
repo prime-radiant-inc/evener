@@ -150,3 +150,26 @@ func TestACPHarnessDiagnosticAsksOpenClientsToReread(t *testing.T) {
 		t.Fatalf("published %d resyncs, want 1", resyncs)
 	}
 }
+
+// The failure title is served only by thread/read, so publishing it asks open
+// clients to re-read.
+func TestACPHarnessFailureAsksOpenClientsToReread(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "pi"})
+	defer s.Close()
+	setAppIdentity(t, s, "local", "th_1")
+	cursor := s.appNotifier.CurrentSequence()
+	s.SetACPHarnessFailure("fixture")
+	resyncs := 0
+	for _, n := range s.AppNotificationsAfter(cursor, "th_1") {
+		if n.Notification.Method != appwire.NotifyEvenerThreadResync {
+			continue
+		}
+		if p := notificationParams[appwire.ThreadResyncParams](t, n); p.ThreadID != "th_1" || p.Ref != "local:th_1" {
+			t.Fatalf("resync targets %+v", p)
+		}
+		resyncs++
+	}
+	if resyncs != 1 {
+		t.Fatalf("published %d resyncs, want 1", resyncs)
+	}
+}

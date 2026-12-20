@@ -30,7 +30,7 @@ const recordedJSON = `{
 		"missing": {"program": "node", "install": "install-fixture"},
 		"launch_blocked": true,
 		"shadowed": [{"program": "agent-fixture", "path": "/other/agent-fixture", "state": "shadowed"}],
-		"registry_error": "registry-error-fixture"
+		"registry_error": "REGISTRY-ERROR-MARKER-7d1"
 	},
 	"initialize_name": "init-name-fixture",
 	"initialize_version": "init-version-fixture",
@@ -44,7 +44,7 @@ const recordedJSON = `{
 }`
 
 // Markers are the detail-tier values a summary must never carry.
-var Markers = []string{"STDERR-MARKER-7d1", "PEER-MARKER-7d1", "ERROR-MARKER-7d1", "ACCOUNT-MARKER-7d1", "/marker-7d1/bin"}
+var Markers = []string{"STDERR-MARKER-7d1", "PEER-MARKER-7d1", "ERROR-MARKER-7d1", "ACCOUNT-MARKER-7d1", "/marker-7d1/bin", "REGISTRY-ERROR-MARKER-7d1"}
 
 // Recorded returns a diagnostic with every field set, decoded from
 // the record format so tests name no type behind Exit or Peer.

@@ -578,6 +578,16 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	})
 	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{Start: w.start, Interrupt: w.interrupt})
 	srv.SetACPPermissionResolver(w.resolvePermission)
+	if resume != "" && !resumeFailed {
+		// A restored session supersedes the failure an earlier binding left,
+		// and a failed resume that built no diagnostic must not leave that
+		// failure beside its own. The clear precedes every failure the worker
+		// publishes: a restored session shows no failure, and a failed resume
+		// shows its own title with only the diagnostic it built, if any.
+		if err := acpbridge.ClearHarnessFailure(stateDir, id); err != nil {
+			serveLogf(deps.serveDiag, id, "ACP resume: could not clear the thread's harness failure: %v", err)
+		}
+	}
 	if !harnessBound {
 		if resumeFailed {
 			// The diagnostic is in place before the failure status announces
@@ -586,11 +596,6 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 		srv.SetACPHarnessFailure("Saved conversation. This harness could not restore its session. Start a new thread to continue.")
 		serveLogf(deps.serveDiag, id, "ACP history only: %v", openErr)
-	} else if resume != "" {
-		// A restored session supersedes the failure an earlier binding left.
-		if err := acpbridge.ClearHarnessFailure(stateDir, id); err != nil {
-			serveLogf(deps.serveDiag, id, "ACP resume: could not clear the thread's harness failure: %v", err)
-		}
 	}
 	entry := serveOwnerEntry(listener, id, ref, cwd, stateDir, token)
 	entry.Agent = profileID

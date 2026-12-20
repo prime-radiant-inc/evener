@@ -326,8 +326,8 @@ func (delegationGateDriver) ReconcileChild(context.Context, acpdelegate.Child, b
 	return true, nil
 }
 
-func (delegationGateDriver) CheckAdmission(context.Context, string) (acpdelegate.LaunchState, error) {
-	return acpdelegate.LaunchReady, nil
+func (delegationGateDriver) CheckAdmission(context.Context, string) (acpdelegate.LaunchCheck, error) {
+	return acpdelegate.LaunchCheck{State: acpdelegate.LaunchReady}, nil
 }
 
 // newDelegationGateController opens a controller whose driver admits every

@@ -105,35 +105,45 @@ func (e *LaunchError) Refused() bool {
 }
 
 // replyWatcher reads the harness's responses while a binding is in flight. It
-// counts error replies to any request, and judges the response to session/new.
-// The SDK reports its own local failures (a disconnect, a context end, a result
-// it cannot decode) as the same error type as a peer's reply, and reports a
-// context end even for a reply it already read, so only the wire tells a
-// harness that answered from one that did not. It decodes each frame as the
-// SDK does, so a frame the SDK drops is neither counted nor judged; one that
-// names session/new's id ends judging without a verdict.
+// counts error replies to the binding request in flight, and judges the
+// response to session/new. The SDK reports its own local failures (a
+// disconnect, a context end, a result it cannot decode) as the same error type
+// as a peer's reply, and reports a context end even for a reply it already
+// read, so only the wire tells a harness that answered from one that did not.
+// It decodes each frame as the SDK does, so a frame the SDK drops is never
+// counted and never becomes the verdict. Judging refuses only what it can
+// prove: a frame the SDK drops may still have reported a session the SDK never
+// delivered, so once session/new is sent, each of these ends judging without a
+// verdict:
+//   - a line it cannot read an id from (not JSON, or a JSON value that is
+//     neither an object nor null);
+//   - the newline ending a line longer than maxWatchedLine;
+//   - a malformed or differently spelled frame naming session/new's id;
+//   - a dropped frame whose result carries a session id, whatever its id.
+//
+// A null line decodes as a message with no id, which the SDK also ignores.
 type replyWatcher struct {
 	r       io.Reader
 	partial []byte
 	// overlong is set from dropping the start of a line longer than
-	// maxWatchedLine until that line's newline: the SDK reads the line whole,
-	// so its tail alone is never a frame.
+	// maxWatchedLine until that line's newline, which then ends judging: the
+	// watcher cannot tell whether the dropped line was the answer.
 	overlong bool
 	active   atomic.Bool
 	// requests names the session/new request whose response is judged.
 	requests     *promptPipe
 	errorReplies atomic.Int64
-	// sessionNewReplied is set by the first response the SDK may route to
-	// session/new, or by a frame naming its id that the SDK drops; only the
-	// reader goroutine touches it.
-	sessionNewReplied bool
-	// sessionNewDeclined means that response was an error or a result without a
-	// session id.
+	// judgingEnded is set once the session/new verdict can no longer change: at
+	// the first response the SDK may route to session/new, or by doubt(). Only
+	// the reader goroutine touches it.
+	judgingEnded bool
+	// sessionNewDeclined means the response routed to session/new was an error
+	// or a result without a session id.
 	sessionNewDeclined atomic.Bool
 }
 
 // maxWatchedLine bounds the bytes kept while waiting for a newline. A longer
-// line is not judged.
+// line is not read, and ends judging without a verdict.
 const maxWatchedLine = 1 << 20
 
 func newReplyWatcher(r io.Reader, requests *promptPipe) *replyWatcher {
@@ -161,7 +171,9 @@ func (w *replyWatcher) scan(chunk []byte) {
 			}
 			return
 		}
-		if !w.overlong {
+		if w.overlong || end > maxWatchedLine {
+			w.doubt()
+		} else {
 			w.judge(w.partial[:end])
 		}
 		w.overlong = false
@@ -169,34 +181,61 @@ func (w *replyWatcher) scan(chunk []byte) {
 	}
 }
 
+// doubt ends judging without a verdict once session/new was sent: a line the
+// watcher cannot read may have been the harness's answer, perhaps carrying a
+// session id, so no later reply proves that no session exists. A line read
+// before session/new was sent cannot answer it.
+func (w *replyWatcher) doubt() {
+	if w.requests.sessionNewID.Load() != nil {
+		w.judgingEnded = true
+	}
+}
+
 // judge reads one whole line.
 func (w *replyWatcher) judge(line []byte) {
+	// The SDK skips blank lines, so one is no answer.
+	if len(bytes.TrimSpace(line)) == 0 {
+		return
+	}
 	var f replyFrame
 	if json.Unmarshal(line, &f) != nil {
-		// The SDK drops a frame it cannot decode. One naming session/new's id
-		// may still be the harness's real answer, perhaps carrying a session
-		// id, so no later reply proves that no session exists: judging ends
-		// without a verdict.
+		// The SDK drops a frame it cannot decode. If its id still names
+		// session/new, no id can be read from it at all, or its result carries
+		// a session id, it may be the answer or may have reported a session.
 		var named struct {
-			ID json.RawMessage `json:"id"`
+			ID     json.RawMessage `json:"id"`
+			Result json.RawMessage `json:"result"`
 		}
-		if json.Unmarshal(line, &named) == nil && w.requests.routesToSessionNew(named.ID) {
-			w.sessionNewReplied = true
+		if json.Unmarshal(line, &named) != nil || w.requests.routesToSessionNew(named.ID) || !carriesNoSessionID(named.Result) {
+			w.doubt()
 		}
 		return
 	}
-	if f.Method != "" || !isJSONValue(f.ID) {
+	if f.Method != "" {
 		return
 	}
-	if f.Error != nil {
+	// A response carrying a session id that the SDK cannot route to
+	// session/new (no id, a null id, or an id spelled as another type) may
+	// have reported a session the SDK dropped, so a later error reply proves
+	// nothing.
+	if !w.requests.routesToSessionNew(f.ID) && !carriesNoSessionID(f.Result) {
+		w.doubt()
+	}
+	if !isJSONValue(f.ID) {
+		return
+	}
+	// Only an error reply routed to the binding request in flight is the
+	// peer's. The SDK's own local failures are not replies, and a reply to any
+	// other id answers nothing the binding asked.
+	if f.Error != nil && w.requests.routesToBindingRequest(f.ID) {
 		w.errorReplies.Add(1)
 	}
 	// The SDK delivers only the first response it routes to a request, so a
 	// later duplicate never changes the verdict. A response routed to
 	// session/new under an id spelled another way, such as 2.0, ends judging
 	// without a verdict, which leaves the start uncertain.
-	if !w.sessionNewReplied && w.requests.routesToSessionNew(f.ID) {
-		w.sessionNewReplied = true
+	if !w.judgingEnded && w.requests.routesToSessionNew(f.ID) {
+		w.judgingEnded = true
 		if w.requests.isSessionNewID(f.ID) {
 			w.sessionNewDeclined.Store(f.Error != nil || carriesNoSessionID(f.Result))
 		}

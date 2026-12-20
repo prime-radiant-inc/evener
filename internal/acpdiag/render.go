@@ -10,7 +10,7 @@ import (
 
 // Render writes a readable block for whatever d holds. A summary surface
 // renders d.Summary(), which holds no harness output (peer error, stderr),
-// Evener error text, PATH, account or env names.
+// Evener error text (the registry error included), PATH, account or env names.
 func Render(d Diagnostic) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: %s\n", Headline(d), d.NextStep)

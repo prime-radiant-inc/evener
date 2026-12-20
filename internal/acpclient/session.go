@@ -38,6 +38,7 @@ type Session struct {
 	life       context.Context
 	shutdown   context.CancelFunc
 	done       chan struct{}
+	reapedAt   time.Time // written before done closes
 	mu         sync.Mutex
 	id         acp.SessionId
 	advertised []acp.SessionConfigOption
@@ -85,9 +86,8 @@ const stderrTailLimit = 16 << 10
 // live session holds one.
 const stderrDrainChunk = 4 << 10
 
-// stderrWait bounds how long a failed launch waits for the harness's stderr to
-// end after the harness was reaped; a descendant holding it open must not
-// delay teardown.
+// stderrWait is how long Evener waits after the reap for a reaped harness's
+// stderr to end; a descendant holding it open must not delay teardown.
 const stderrWait = 500 * time.Millisecond
 
 // The SDK serializes writes, but marshals each request before taking its
@@ -96,6 +96,10 @@ type promptPipe struct {
 	io.Writer
 	pending      atomic.Pointer[chan struct{}]
 	sessionNewID atomic.Pointer[json.RawMessage]
+	// bindingID is the id of the last initialize, session/new or session/resume
+	// request written: the request a peer's error reply can answer while a
+	// binding is in flight.
+	bindingID atomic.Pointer[json.RawMessage]
 	// sessionNewUndelivered is set when a session/new write failed before the
 	// request's whole JSON text reached the harness's stdin.
 	sessionNewUndelivered atomic.Bool
@@ -105,19 +109,22 @@ type promptPipe struct {
 // in a single call.
 func (w *promptPipe) Write(frame []byte) (int, error) {
 	// Only a frame that can matter is decoded. A prompt is sent only after
-	// pending is set, and a session/new request names its method in plain
-	// text. A session/new frame missed here is neither recorded nor judged,
-	// which can only leave the start uncertain, never refused.
+	// pending is set, and a binding request names its method in plain text. A
+	// binding frame missed here is neither recorded nor judged, which can only
+	// leave the start uncertain, never refused.
 	var method string
 	var id json.RawMessage
-	if w.pending.Load() != nil || bytes.Contains(frame, []byte(acp.AgentMethodSessionNew)) {
+	if w.pending.Load() != nil || namesBindingMethod(frame) {
 		method, id = frameEnvelope(frame)
 	}
-	if method == acp.AgentMethodSessionNew {
+	if slices.Contains(bindingMethods, method) {
 		// Recorded before the write: the harness can answer as soon as it reads
 		// the frame.
 		id = bytes.TrimSpace(id)
-		w.sessionNewID.Store(&id)
+		w.bindingID.Store(&id)
+		if method == acp.AgentMethodSessionNew {
+			w.sessionNewID.Store(&id)
+		}
 	}
 	n, err := w.Writer.Write(frame)
 	// frame[:n] is all the harness can have read. Without the request's whole
@@ -134,6 +141,18 @@ func (w *promptPipe) Write(frame []byte) (int, error) {
 	return n, err
 }
 
+// bindingMethods are the requests that bind a session. While one is in flight,
+// a peer's error reply can answer it.
+var bindingMethods = []string{acp.AgentMethodInitialize, acp.AgentMethodSessionNew, acp.AgentMethodSessionResume}
+
+// namesBindingMethod reports whether a frame may be a binding request, which
+// names its method in plain text.
+func namesBindingMethod(frame []byte) bool {
+	return slices.ContainsFunc(bindingMethods, func(m string) bool {
+		return bytes.Contains(frame, []byte(m))
+	})
+}
+
 // isSessionNewID reports whether a response's id is byte for byte the
 // session/new request's, as a harness echoing the SDK's id writes it.
 func (w *promptPipe) isSessionNewID(id json.RawMessage) bool {
@@ -142,7 +161,19 @@ func (w *promptPipe) isSessionNewID(id json.RawMessage) bool {
 }
 
 // routesToSessionNew reports whether the SDK may deliver a response with this
-// id as the session/new reply. The SDK keys a response by
+// id as the session/new reply.
+func (w *promptPipe) routesToSessionNew(id json.RawMessage) bool {
+	return routesTo(w.sessionNewID.Load(), id)
+}
+
+// routesToBindingRequest reports whether the SDK may deliver a response with
+// this id as the reply to the binding request in flight.
+func (w *promptPipe) routesToBindingRequest(id json.RawMessage) bool {
+	return routesTo(w.bindingID.Load(), id)
+}
+
+// routesTo reports whether the SDK may deliver a response with this id as the
+// reply to the request sent under id sent. The SDK keys a response by
 // canonicalJSONRPCIDKey (connection.go:201, applied at connection.go:601-609
 // in the pinned fork), under which numbers of equal value, such as 2 and 2.0,
 // name one request, and keys each request it sends by its plain unsigned
@@ -151,8 +182,7 @@ func (w *promptPipe) isSessionNewID(id json.RawMessage) bool {
 // no id the SDK matches. It can match an id the SDK does not, such as
 // 2.0000000000000001, which only ends judging early and leaves the start
 // uncertain.
-func (w *promptPipe) routesToSessionNew(id json.RawMessage) bool {
-	sent := w.sessionNewID.Load()
+func routesTo(sent *json.RawMessage, id json.RawMessage) bool {
 	if sent == nil {
 		return false
 	}
@@ -273,7 +303,9 @@ func (s *Session) launchError(begin time.Time, err, ctxErr, closeErr error, fres
 		le.Exit = s.exit
 		le.Exit.Confirmed = true
 	}
-	if fresh && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
+	// Only a refused start (provably no session) is the authentication
+	// refusal the worker reports as exit 80; a doubted one stays uncertain.
+	if le.Refused() && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
 		le.cause = ErrStartAuthRequired
 	} else {
 		le.cause = errors.Join(err, ctxErr, closeErr)
@@ -282,12 +314,20 @@ func (s *Session) launchError(begin time.Time, err, ctxErr, closeErr error, fres
 }
 
 // awaitStderrEnd waits, bounded, for the harness's stderr to end so the tail
-// holds its last output; a descendant holding the pipe open costs at most
-// stderrWait.
+// holds its last output. The bound is stderrWait after the reap, so a
+// descendant holding the pipe open costs at most that, however many callers
+// wait. A caller that runs before the reap is recorded gets stderrWait from
+// now.
 func (s *Session) awaitStderrEnd() {
+	wait := stderrWait
+	select {
+	case <-s.done:
+		wait = time.Until(s.reapedAt.Add(stderrWait))
+	default:
+	}
 	select {
 	case <-s.stderrDone:
-	case <-time.After(stderrWait):
+	case <-time.After(wait):
 	}
 }
 
@@ -497,7 +537,7 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 	switch {
 	case err != nil && s.input.sessionNewUndelivered.Load():
 		s.setTrace(StepSessionNew, SessionNewNotSent)
-	case (err == nil && r.SessionId == "") || (err != nil && s.replies.answeredWithoutSession()):
+	case s.replies.answeredWithoutSession():
 		s.setTrace(StepSessionNew, SessionNewAnswered)
 	}
 	if err != nil {
@@ -536,6 +576,7 @@ func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 	}()
 	_ = cmd.Wait() // No exec copy goroutines; descendants cannot delay the reap.
 	s.exit = exitOf(cmd.ProcessState, s.evenerCanceled.Load(), s.evenerKilled.Load())
+	s.reapedAt = time.Now()
 	procgroup.KillGroupAfterReap(cmd.Process.Pid)
 	// Drain the child's last frames without depending on escaped descendants.
 	select {
@@ -580,9 +621,14 @@ func (s *Session) ProcessIdentity() (pgid int, startedAt time.Time, ok bool) {
 	return s.pgid, s.started, true
 }
 
-// Close ends the harness and stops reading its stderr without waiting for it.
+// Close ends the harness and stops reading its stderr. A harness that ended on
+// its own keeps its last output: Close waits at most stderrWait for the drain
+// first, as Ended does. A harness Close itself ends is released at once.
 func (s *Session) Close() error {
 	err := s.closeProcess()
+	if err == nil && !s.exit.ByEvener {
+		s.awaitStderrEnd()
+	}
 	s.releaseStderr()
 	return err
 }

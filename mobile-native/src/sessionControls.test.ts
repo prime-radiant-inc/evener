@@ -231,8 +231,9 @@ describe("conversation-owned session controls", () => {
 			await boundary({
 				resume: async () => {
 					if (refuse)
-						throw new WireError("refused", -32603, {
-							diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+						throw new WireError("refused", -32014, {
+							evenerErrorInfo: "actionUnavailable",
+							diagnostic: { id: "pi", launcher: "resume", class: "program_missing", headline: "H", nextStep: "N" },
 							diagnosticText: "DETAIL-MARKER",
 						});
 				},
@@ -244,7 +245,7 @@ describe("conversation-owned session controls", () => {
 			() => false,
 		);
 		expect(await controls.resume()).toBe(false);
-		expect(controls.getSnapshot().harnessDiagnostic?.diagnostic.class).toBe("initialize_failed");
+		expect(controls.getSnapshot().harnessDiagnostic?.diagnostic.class).toBe("program_missing");
 		expect(controls.getSnapshot().harnessDiagnostic?.text).toBe("DETAIL-MARKER");
 		refuse = false;
 		await controls.resume();
@@ -255,8 +256,9 @@ describe("conversation-owned session controls", () => {
 		const controls = new SessionControls(
 			await boundary({
 				forceStop: async () => {
-					throw new WireError("refused", -32603, {
-						diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+					throw new WireError("refused", -32014, {
+						evenerErrorInfo: "actionUnavailable",
+						diagnostic: { id: "pi", launcher: "resume", class: "program_missing", headline: "H", nextStep: "N" },
 						diagnosticText: "DETAIL-MARKER",
 					});
 				},
