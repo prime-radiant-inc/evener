@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """build-design-boards.py: build the iPhone design boards in ios/design/boards
 from their sources in ios/design/src, or check that they match."""
 
@@ -75,7 +74,12 @@ Options:
                         be written, write nothing
   --check               build in memory, write nothing, and exit 1 naming each
                         board whose built output differs from the file in
-                        --out (with the first differing line) or is missing
+                        --out (with the first differing line) or is missing.
+                        It also prints the tag and privacy warnings, and with
+                        --check-canvas the canvas lines. It cannot see a board
+                        whose source is gone: removing a *.body.html, or
+                        setting dark: no, means deleting the built board (or
+                        its dark copy) by hand in the same change
   -h, --help            show this help
 
 Checks (warnings never fail the run):
@@ -235,6 +239,12 @@ FRAG_REF = re.compile(r"@@([a-z0-9][a-z0-9-]*)@@")
 MAX_DEPTH = 5
 
 
+def not_utf8(label, e):
+    """Name the file and line where a UnicodeDecodeError found a bad byte."""
+    line = e.object[:e.start].count(b"\n") + 1
+    return "%s: line %d: not valid UTF-8 (byte 0x%02x)" % (label, line, e.object[e.start])
+
+
 def load_fragments(path):
     """Return {name: text} from fragments.html, or None when the file is absent."""
     if not os.path.exists(path):
@@ -244,6 +254,8 @@ def load_fragments(path):
             raw = f.read()
     except OSError as e:
         raise BuildError("fragments.html: cannot read %s (%s)" % (path, e.strerror))
+    except UnicodeDecodeError as e:
+        raise BuildError(not_utf8("fragments.html", e))
     frags, cur, buf = {}, None, []
 
     def flush():
@@ -253,7 +265,6 @@ def load_fragments(path):
             frags[cur] = "\n".join(buf)
 
     for n, line in enumerate(raw.split("\n"), 1):
-        line = line.rstrip("\r")
         m = FRAG_MARK.match(line)
         if m:
             flush()
@@ -274,8 +285,8 @@ def expand_line(fname, lineno, text, frags, stack, count):
         if stack:
             where += " (inside fragment %s)" % " -> ".join(stack)
         if frags is None:
-            raise BuildError("%s: @@%s@@ used but %s has no fragments.html"
-                             % (where, name, "--src"))
+            raise BuildError("%s: @@%s@@ used but --src has no fragments.html"
+                             % (where, name))
         if name not in frags:
             raise BuildError("%s: no fragment named '%s' in fragments.html (known: %s)"
                              % (where, name, ", ".join(sorted(frags)) or "none"))
@@ -298,10 +309,11 @@ def build_board(src, name, css, frags=None):
             raw = f.read()
     except OSError as e:
         raise BuildError("%s: cannot read (%s)" % (fname, e.strerror))
+    except UnicodeDecodeError as e:
+        raise BuildError(not_utf8(fname, e))
     lines = raw.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
-    lines = [l.rstrip("\r") for l in lines]
     if not lines:
         raise BuildError("%s: empty file; line 1 must be the metadata comment" % fname)
     meta = parse_meta(fname, lines[0])
@@ -405,6 +417,10 @@ def report_check(out, built):
             differ += 1
             print("differs %s: cannot read the checked-in file (%s)" % (path, e.strerror))
             continue
+        except UnicodeDecodeError as e:
+            differ += 1
+            print("differs %s" % not_utf8(path, e))
+            continue
         if current != b["html"]:
             differ += 1
             print("differs %s: from line %d; rebuild it with %s and commit both"
@@ -448,6 +464,8 @@ def main(argv):
     except OSError as e:
         errors.append("shared.css: cannot read %s (%s)"
                       % (os.path.join(src, "shared.css"), e.strerror))
+    except UnicodeDecodeError as e:
+        errors.append(not_utf8("shared.css", e))
 
     names = sorted(f[:-len(".body.html")] for f in os.listdir(src)
                    if f.endswith(".body.html") and len(f) > len(".body.html"))
