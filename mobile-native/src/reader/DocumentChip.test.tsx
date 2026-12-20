@@ -5,7 +5,7 @@ import { act, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, renderedText, settle, unmountMountedTrees } from "../renderNative.testkit";
 import { palettes } from "../design/tokens";
-import { DocumentChip } from "./DocumentChip";
+import { DocumentChip, MessageDocuments } from "./DocumentChip";
 import { documentKind } from "./documentSource";
 import { DocumentMemory } from "./documentMemory";
 import { forgetDocumentSummaries } from "./documentSummaries";
@@ -329,4 +329,51 @@ it("offers Share on a touch-and-hold, which shares that document", async () => {
 		await share?.run();
 	});
 	expect(harness.shares).toEqual([PATH]);
+});
+
+it("shows and opens a document written under a retained root", async () => {
+	const artifactsDir = "/state/sessions/local-fix/artifacts";
+	const reference = {
+		path: "report.md",
+		cwd: artifactsDir,
+		readTarget: `${artifactsDir}/report.md`,
+		provenance: "absolute" as const,
+		root: "artifacts" as const,
+	};
+	const written = new Date(Date.now() - 3 * MINUTE).toISOString();
+	const older = new Date(Date.now() - 10 * MINUTE).toISOString();
+	memory.left(
+		{ sessionRef: "local:fix", path: "report.md" },
+		{ title: "report", blocks: [], position: null, sessionTitle: "Fix", updatedAt: older },
+	);
+	memory.left(
+		{ sessionRef: "local:fix", path: "report.md", root: "artifacts" },
+		{ title: "report", blocks: [], position: null, sessionTitle: "Fix", updatedAt: written },
+	);
+	const open = vi.fn();
+	const tree = render(
+		<MessageDocuments
+			hubId="studio"
+			sessionRef="local:fix"
+			markdown={`See [the report](file://${artifactsDir}/report.md).`}
+			cwd="/work/owner"
+			artifactsDir={artifactsDir}
+			writes={new Map([[reference.readTarget, written]])}
+			written={new Set([reference.readTarget])}
+			open={open}
+		/>,
+	);
+	await settle();
+	const renderedChip = button(tree);
+	expect(renderedChip).toBeDefined();
+	expect(String(renderedChip?.props.accessibilityLabel).split(", ")).toContainEqual(expect.stringMatching(/^3\D/));
+	expect(
+		renderedChip?.findAll((node) => String(node.type) === "SymbolView" && node.props.name === "circle.fill"),
+	).toEqual([]);
+	expect(fetchSpy).toHaveBeenCalledWith(
+		expect.stringContaining(`path=${encodeURIComponent(reference.readTarget)}`),
+		expect.anything(),
+	);
+	act(() => renderedChip?.props.onPress());
+	expect(open).toHaveBeenCalledWith(reference, written);
 });

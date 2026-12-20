@@ -2,7 +2,7 @@
 // document's kind and title, then its file name, its length and, when the
 // session wrote it, how long ago. Tapping it opens the Reader. Before its
 // summary lands the title is the file name, and nothing else on it moves.
-import { filenameOf } from "@evener/appwire-client/docContent";
+import { type FileReference, filenameOf } from "@evener/appwire-client/docContent";
 import { useMemo, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { spokenDuration } from "@evener/appwire-client";
@@ -15,6 +15,7 @@ import { menuAccessibility, menuPreview, showMenu } from "../longPressMenu";
 import { documentKind } from "./documentSource";
 import { FreshDot } from "./FreshDot";
 import { messageDocuments } from "./documentReferences";
+import { namedFileTarget } from "./markdownFileReferences";
 import { documentMemory } from "./nativeDocumentMemory";
 import { documentFreshness } from "./sessionDocuments";
 import { useDocumentSummary } from "./useDocumentSummary";
@@ -24,6 +25,8 @@ export interface DocumentChipProps {
 	hubId: string;
 	sessionRef: string;
 	path: string;
+	/** The file's binding, including which served root holds it. */
+	reference?: FileReference;
 	/** When the session last wrote the file; absent for a file it only named. */
 	updatedAt?: string;
 	onOpen(): void;
@@ -32,9 +35,17 @@ export interface DocumentChipProps {
 /** What a chip and a Files row say about a document: its kind, its title
  * (the file name until its summary lands), its length, its age when the
  * session wrote it, and whether it's new or changed since you last read it. */
-export function useDocumentFacts(hubId: string, sessionRef: string, path: string, updatedAt?: string) {
+export function useDocumentFacts(
+	hubId: string,
+	sessionRef: string,
+	path: string,
+	updatedAt?: string,
+	reference?: FileReference,
+) {
 	const now = useMinuteClock();
-	const summary = useDocumentSummary(hubId, sessionRef, path, updatedAt);
+	// A retained-root document is read by its full target: the hub resolves a
+	// relative path against the working directory only.
+	const summary = useDocumentSummary(hubId, sessionRef, namedFileTarget(reference ?? { path }), updatedAt);
 	const memory = documentMemory(hubId);
 	useSyncExternalStore(memory.subscribe, memory.getRevision);
 	const name = filenameOf(path);
@@ -47,15 +58,28 @@ export function useDocumentFacts(hubId: string, sessionRef: string, path: string
 		lines: summary?.lines === undefined ? null : `${summary.lines} ${summary.lines === 1 ? "line" : "lines"}`,
 		age: age === null ? null : timeAgo(age),
 		spokenAge: age === null ? null : timeAgo(age, spokenDuration),
-		freshness: documentFreshness(memory.lastRead({ sessionRef, path }), updatedAt),
+		freshness: documentFreshness(
+			memory.lastRead({
+				sessionRef,
+				path,
+				...(reference?.root !== undefined ? { root: reference.root } : {}),
+			}),
+			updatedAt,
+		),
 	};
 }
 
-export function DocumentChip({ hubId, sessionRef, path, updatedAt, onOpen }: DocumentChipProps) {
+export function DocumentChip({ hubId, sessionRef, path, reference, updatedAt, onOpen }: DocumentChipProps) {
 	const { palette } = useColors();
 	const scale = useTextScale();
 	const face = useReadingFace();
-	const { kind, title, name, lines, age, spokenAge, freshness } = useDocumentFacts(hubId, sessionRef, path, updatedAt);
+	const { kind, title, name, lines, age, spokenAge, freshness } = useDocumentFacts(
+		hubId,
+		sessionRef,
+		path,
+		updatedAt,
+		reference,
+	);
 	const shareDocument = useShareDocument(hubId, sessionRef);
 	// A chip marks only a change (8.2); Files and its chip mark what's new. On
 	// screen the change is the blue dot alone; VoiceOver, which can't see the
@@ -73,9 +97,17 @@ export function DocumentChip({ hubId, sessionRef, path, updatedAt, onOpen }: Doc
 	// same system sheet the Reader does. The hook reports a failure itself.
 	// Memoized because a chip is a transcript row that re-renders on every
 	// minute tick, and its Pressable props should stay stable between them.
+	const target = namedFileTarget(reference ?? { path });
+	const namePath = reference?.path;
 	const menu = useMemo(
-		() => [{ name: "share", label: "Share", run: () => shareDocument(path) }],
-		[shareDocument, path],
+		() => [
+			{
+				name: "share",
+				label: "Share",
+				run: () => shareDocument(target, namePath),
+			},
+		],
+		[shareDocument, target, namePath],
 	);
 	const accessibility = useMemo(() => menuAccessibility(menu), [menu]);
 	return (
@@ -131,14 +163,17 @@ export function DocumentChip({ hubId, sessionRef, path, updatedAt, onOpen }: Doc
 }
 
 /** The chips under one agent's message: the documents it names inside the
- * session's folder, each once, in reading order. `writes` is when the session
- * last wrote each file (fileWrites), which gives a chip its age; `written` is
- * the paths the session wrote, which lets a bare name become a chip. */
+ * session's served roots, each once, in reading order. `writes` is when the
+ * session last wrote each file by read target (scanSession), which gives a
+ * chip its age; `written` is the files' read targets, which lets a bare name
+ * become a chip. */
 export function MessageDocuments({
 	hubId,
 	sessionRef,
 	markdown,
 	cwd,
+	artifactsDir,
+	scratchDir,
 	writes,
 	written,
 	open,
@@ -147,22 +182,28 @@ export function MessageDocuments({
 	sessionRef: string;
 	markdown: string;
 	cwd: string;
+	artifactsDir?: string;
+	scratchDir?: string;
 	writes: ReadonlyMap<string, string>;
-	/** The paths the session wrote, whatever their write time. */
+	/** The files' full read targets the session wrote, whatever their write time. */
 	written: ReadonlySet<string>;
-	open(path: string, updatedAt: string | undefined): void;
+	open(reference: FileReference, updatedAt: string | undefined): void;
 }) {
-	const paths = useMemo(() => messageDocuments(markdown, cwd, written), [markdown, cwd, written]);
-	return paths.map((path) => {
-		const updatedAt = writes.get(path);
+	const references = useMemo(
+		() => messageDocuments(markdown, cwd, written, { artifactsDir, scratchDir }),
+		[markdown, cwd, written, artifactsDir, scratchDir],
+	);
+	return references.map((reference) => {
+		const updatedAt = writes.get(reference.readTarget);
 		return (
 			<DocumentChip
-				key={path}
+				key={reference.readTarget}
 				hubId={hubId}
 				sessionRef={sessionRef}
-				path={path}
+				path={reference.path}
+				reference={reference}
 				{...(updatedAt === undefined ? {} : { updatedAt })}
-				onOpen={() => open(path, updatedAt)}
+				onOpen={() => open(reference, updatedAt)}
 			/>
 		);
 	});
