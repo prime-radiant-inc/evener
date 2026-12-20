@@ -1412,15 +1412,19 @@ struct LaunchStoreTests {
     }
 
     @Test func aRefusedStartKeepsTheHarnessDiagnostic() async throws {
-        let hub = try LaunchHub()
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
         await hub.connect()
         let store = makeStore(hub)
         await store.setCwd("/project", refresh: false)
+        try await loadAcpHarnesses(store, hub)
+        await store.selectHarness("first")
         store.setPrompt("go")
         let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
         let starting = Task { await store.start() }
+        let start = try await hub.request("thread/start")
+        #expect(try startParams(start).harness == "first")
         hub.fail(
-            try await hub.request("thread/start"),
+            start,
             code: -32014,
             message: "harness refused",
             data: #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
@@ -1431,15 +1435,19 @@ struct LaunchStoreTests {
     }
 
     @Test func anUncertainStartKeepsTheHarnessDiagnostic() async throws {
-        let hub = try LaunchHub()
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
         await hub.connect()
         let store = makeStore(hub)
         await store.setCwd("/project", refresh: false)
+        try await loadAcpHarnesses(store, hub)
+        await store.selectHarness("first")
         store.setPrompt("go")
         let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
         let starting = Task { await store.start() }
+        let start = try await hub.request("thread/start")
+        #expect(try startParams(start).harness == "first")
         hub.fail(
-            try await hub.request("thread/start"),
+            start,
             message: "harness uncertain",
             data: #"{"mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         )
@@ -1481,14 +1489,19 @@ struct LaunchStoreTests {
         await hub.shutDown()
     }
 
-    /// Fails a start with a chosen ACP harness so the store holds the refused
-    /// start's diagnostic. Only an ACP harness's start carries a diagnostic,
-    /// so the harness is always chosen.
-    private func refuseAStart(_ store: LaunchStore, _ hub: LaunchHub, harness: String) async throws {
-        await store.setCwd("/project", refresh: false)
+    /// Loads two ACP harnesses, `first` and `second`. Only an ACP harness's
+    /// start carries a diagnostic, so a test that injects one chooses one.
+    private func loadAcpHarnesses(_ store: LaunchStore, _ hub: LaunchHub) async throws {
         let load = Task { try await store.loadHarnesses() }
         try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"first","kind":"acp"},{"id":"second","kind":"acp"}]}"#)
         try await load.value
+    }
+
+    /// Fails a start with a chosen ACP harness so the store holds the refused
+    /// start's diagnostic.
+    private func refuseAStart(_ store: LaunchStore, _ hub: LaunchHub, harness: String) async throws {
+        await store.setCwd("/project", refresh: false)
+        try await loadAcpHarnesses(store, hub)
         await store.selectHarness(harness)
         store.setPrompt("go")
         let failure = #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
@@ -1545,11 +1558,17 @@ struct LaunchStoreTests {
         let local = Source(id: "local", kind: "local", online: true, threadStartIdempotency: true)
         store.setSources([local])
         await store.setCwd("/project", refresh: false)
+        try await loadAcpHarnesses(store, hub)
+        let choosing = Task { await store.selectHarness("first") }
+        try await hub.answer("model/list", try modelList([]))
+        await choosing.value
         store.setPrompt("go")
         let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
         let starting = Task { await store.start() }
+        let start = try await hub.request("thread/start")
+        #expect(try startParams(start).harness == "first")
         hub.fail(
-            try await hub.request("thread/start"),
+            start,
             message: "harness uncertain",
             data: #"{"mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         )
