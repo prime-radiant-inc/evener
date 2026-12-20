@@ -64,8 +64,8 @@ func buildClientMutationTranscriptIndex(entries []transcript.Entry) ClientMutati
 	return index
 }
 
-// TranscriptMutationIndex returns the compact client-mutation index read from
-// the transcript when this owner opened it.
+// TranscriptMutationIndex returns the compact client-mutation index built at
+// open and kept current as this owner records prompt rows.
 func (s *Store) TranscriptMutationIndex() ClientMutationTranscriptIndex {
 	s.mu.Lock()
 	defer s.mu.Unlock()

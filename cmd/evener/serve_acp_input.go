@@ -538,6 +538,10 @@ func (w *acpWorker) recoverInputs() error {
 	if err != nil {
 		return fmt.Errorf("recover ACP input: %w", err)
 	}
+	completedTurns := make(map[string]bool, len(index.Completions))
+	for turnID := range index.Completions {
+		completedTurns[turnID] = true
+	}
 	for _, outcome := range recovery.Outcomes {
 		status := acpbridge.StatusUncertain
 		if outcome.Status == "interrupted" {
@@ -545,7 +549,7 @@ func (w *acpWorker) recoverInputs() error {
 		}
 		mark, hasMark := index.Turns[outcome.ClientMutationID]
 		recordedUser := hasMark && mark.User && (mark.StableTurnID == "" || mark.StableTurnID == outcome.TurnID)
-		_, completed := index.Completions[outcome.TurnID]
+		completed := completedTurns[outcome.TurnID]
 		switch {
 		case outcome.WriteUserText != "" && !recordedUser && !completed:
 			if err := w.store.BeginPromptTurn(outcome.TurnID); err != nil {
@@ -558,10 +562,12 @@ func (w *acpWorker) recoverInputs() error {
 			if err := w.store.FinishPromptTurn(outcome.TurnID, status, outcome.Reason); err != nil {
 				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
 			}
+			completedTurns[outcome.TurnID] = true
 		case !completed:
 			if err := w.store.FinishRecoveredPromptTurn(outcome.TurnID, status, outcome.Reason); err != nil {
 				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
 			}
+			completedTurns[outcome.TurnID] = true
 		}
 		if err := w.input.AcknowledgeRecoveryOutcome(outcome); err != nil {
 			return fmt.Errorf("acknowledge ACP recovery outcome %s: %w", outcome.TurnID, err)

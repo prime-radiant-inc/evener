@@ -312,10 +312,12 @@ func (w *acpWorker) interrupt(ctx context.Context, p appwire.TurnInterruptParams
 		Running:           active != nil,
 		SessionProcessing: active != nil,
 		ExecutionRunning:  active != nil,
+		// Always bind the callback: a new turn can start between this sample
+		// and the fence reservation, and the fence then targets that turn.
+		CancelAndWait: w.cancelActiveAndWait,
 	}
 	if active != nil {
 		sample.ExecutionTurnID = active.id
-		sample.CancelAndWait = w.cancelActiveAndWait
 	}
 	input := w.input
 	w.mu.Unlock()

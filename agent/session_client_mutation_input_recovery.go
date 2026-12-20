@@ -138,11 +138,20 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					})
 				}
 			}
-			for id, mark := range index.Turns {
-				if mark.Steering && mark.TurnID == fence.ExpectedTurnID {
+			if !slices.ContainsFunc(recovery.Outcomes, func(outcome HeadlessRecoveredOutcome) bool {
+				return outcome.TurnID == fence.ExpectedTurnID
+			}) {
+				var carrierIDs []string
+				for id, mark := range index.Turns {
+					if mark.Steering && mark.TurnID == fence.ExpectedTurnID {
+						carrierIDs = append(carrierIDs, id)
+					}
+				}
+				slices.Sort(carrierIDs)
+				if len(carrierIDs) > 0 {
 					recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
 						TurnID:           fence.ExpectedTurnID,
-						ClientMutationID: id,
+						ClientMutationID: carrierIDs[0],
 						Status:           "interrupted",
 						Reason:           "owner stopped before completion",
 					})

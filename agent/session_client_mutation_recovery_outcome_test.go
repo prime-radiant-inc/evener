@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -44,7 +45,8 @@ func TestHeadlessRecoveryInterruptFenceEmitsInterruptedOutcome(t *testing.T) {
 	}
 	index := HeadlessTranscriptIndex{
 		Turns: map[string]HeadlessTranscriptTurn{
-			"start-fenced": {TurnID: claim.TurnID, User: true},
+			"start-fenced":    {TurnID: claim.TurnID, User: true},
+			"steer-on-fenced": {TurnID: claim.TurnID, Steering: true},
 		},
 		Completions: map[string]HeadlessCompletion{},
 	}
@@ -69,7 +71,9 @@ func TestHeadlessRecoveryInterruptFenceEmitsInterruptedOutcome(t *testing.T) {
 	if err := store.AcknowledgeRecoveryOutcome(recovery.Outcomes[0]); err != nil {
 		t.Fatalf("AcknowledgeRecoveryOutcome: %v", err)
 	}
-	third, err := store.RecoverTranscribed(index)
+	completedIndex := index
+	completedIndex.Completions = map[string]HeadlessCompletion{claim.TurnID: {Status: schema.TurnCompleted}}
+	third, err := store.RecoverTranscribed(completedIndex)
 	if err != nil {
 		t.Fatalf("third RecoverTranscribed: %v", err)
 	}
