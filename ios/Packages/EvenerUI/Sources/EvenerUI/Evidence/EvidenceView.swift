@@ -144,7 +144,7 @@ private struct EvidencePage: View, Equatable {
         .blocksShowEveryLine()
         .environment(\.wrapsToolContent, true)
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
-        .navigationTitle(summary.evidenceTitle)
+        .navigationTitle(summary.evidencePageTitle)
         .toolbarTitleDisplayMode(.inline)
         .accessibilityIdentifier("evidence")
         .onAppear {
