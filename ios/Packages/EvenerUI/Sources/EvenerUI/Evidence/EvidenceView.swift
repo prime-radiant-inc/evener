@@ -231,15 +231,13 @@ private struct EvidenceHeader: View {
     /// What the call acted on. A tool the app has no page of its own for is
     /// named by its raw name here, never in the title.
     private var subject: (text: String, copyLabel: LocalizedStringResource?)? {
-        if let subject = evidence.subject(requestedBy: summary) {
-            if case .useSkill = summary { return (subject, Self.copyName) }
-            return (subject, evidence.subjectCopyLabel)
+        if let subject = evidence.subject(requestedBy: summary, agent: agent) {
+            switch summary {
+            case .useSkill, .delegate: return (subject, Self.copyName)
+            default: return (subject, evidence.subjectCopyLabel)
+            }
         }
         switch summary {
-        case .delegate:
-            // An agent known only by its id has no name to show.
-            guard let agent, agent.name != agent.id else { return nil }
-            return (agent.name, Self.copyName)
         case .job, .other, .mcp:
             guard let toolName = activity.toolName else { return nil }
             return (toolName, nil)

@@ -75,12 +75,21 @@ extension ToolEvidence {
 }
 
 extension ToolEvidence {
-    /// `subject`, or for a skill call whose result is not the skill itself (a
-    /// companion document), the skill name the call asked for.
-    public func subject(requestedBy summary: ToolSummary) -> String? {
+    /// `subject`, or what the call asked for when its result does not name
+    /// it: a skill's name for a companion document, an agent's name before
+    /// the launch returns a receipt. A launch's resolved `agent` names itself;
+    /// an agent known only by its id has no name, and an id is never a subject.
+    public func subject(requestedBy summary: ToolSummary, agent: InlineAgent?) -> String? {
         if let subject { return subject }
-        if case .useSkill(let name) = summary { return name }
-        return nil
+        switch summary {
+        case .useSkill(let name):
+            return name
+        case .delegate(_, let name):
+            if let agent, agent.name != agent.id { return agent.name }
+            return name
+        default:
+            return nil
+        }
     }
 }
 

@@ -166,11 +166,34 @@ import Testing
         }
         let evidence = ToolEvidence(item)
         #expect(evidence.subject == nil)
-        #expect(evidence.subject(requestedBy: ToolSummary(item)) == "systematic-debugging")
+        #expect(evidence.subject(requestedBy: ToolSummary(item), agent: nil) == "systematic-debugging")
         // The canonical name wins when the skill itself was loaded.
         let loaded = try self.evidence("call_use_skill")
         let requested = ToolSummary.useSkill(name: "alias")
-        #expect(loaded.subject(requestedBy: requested) == loaded.subject)
+        #expect(loaded.subject(requestedBy: requested, agent: nil) == loaded.subject)
+    }
+
+    @Test func aNamedLaunchBeforeItsReceiptIsAboutTheNameItWasGiven() {
+        func launch(_ arguments: String) -> (ToolEvidence, ToolSummary) {
+            // As recorded in progress (agent/testdata/subagentwire/calls.json).
+            let item = makeItem("launch", "commandExecution") {
+                $0.toolName = "delegate"
+                $0.argumentsJSON = arguments
+            }
+            return (ToolEvidence(item), ToolSummary(item))
+        }
+        let (named, namedSummary) = launch(#"{"intent":"Fix race","name":" settle-race ","prompt":"p"}"#)
+        #expect(named.subject(requestedBy: namedSummary, agent: nil) == "settle-race")
+        let (blank, blankSummary) = launch(#"{"intent":"Fix race","name":"  ","prompt":"p"}"#)
+        #expect(blank.subject(requestedBy: blankSummary, agent: nil) == nil)
+        let (missing, missingSummary) = launch(#"{"prompt":"p"}"#)
+        #expect(missing.subject(requestedBy: missingSummary, agent: nil) == nil)
+        // A resolved agent's name wins; an agent known only by its id is no subject.
+        let resolved = InlineAgent(target: .transcript("work:survey"), name: "survey")
+        #expect(named.subject(requestedBy: namedSummary, agent: resolved) == "survey")
+        let idOnly = InlineAgent(target: .delegateID("dlg_1"), name: "dlg_1")
+        #expect(named.subject(requestedBy: namedSummary, agent: idOnly) == "settle-race")
+        #expect(missing.subject(requestedBy: missingSummary, agent: idOnly) == nil)
     }
 
     @Test func taskListsShowWhatChangedAndTheList() throws {
