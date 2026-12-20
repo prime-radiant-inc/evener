@@ -143,7 +143,12 @@ private struct TranscriptPage: View {
     @State private var position: ScrollPosition
     // Keyboard actions read the latest geometry without invalidating the
     // transcript on every point of a finger scroll.
-    private final class ReadingWindow { var top: CGFloat = 0 }
+    private final class ReadingWindow {
+        var watch: TranscriptEndWatch?
+        /// Where the person's scroll began, until it comes to rest.
+        var scrollStart: TranscriptEndWatch?
+        var top: CGFloat { watch?.readableTop ?? 0 }
+    }
     @State private var readingWindow = ReadingWindow()
     @State private var viewportHeight: CGFloat?
     @State private var visibleBlocks: [String] = []
@@ -365,7 +370,7 @@ private struct TranscriptPage: View {
     private var scrollFollowed: some View {
         list
             .onScrollGeometryChange(for: TranscriptEndWatch.self, of: TranscriptEndWatch.init) { old, new in
-                readingWindow.top = new.readableTop
+                readingWindow.watch = new
                 // Reveal the title when the reader reaches either end, including
                 // by coasting. A programmatic jump such as Find leaves it alone.
                 if !headingMoving, phase == .interacting || phase == .decelerating {
@@ -436,7 +441,10 @@ private struct TranscriptPage: View {
             }
             .onScrollPhaseChange { previous, phase in
                 self.phase = phase
-                if phase == .interacting { presentation.cancelBoardHit() }
+                if phase == .interacting {
+                    presentation.cancelBoardHit()
+                    if readingWindow.scrollStart == nil { readingWindow.scrollStart = readingWindow.watch }
+                }
                 // Once the person scrolls, where they go is theirs.
                 if phase == .interacting, opening != nil {
                     opening = nil
@@ -444,6 +452,15 @@ private struct TranscriptPage: View {
                     if isAtEnd { presentation.reachedEnd() }
                 }
                 guard phase == .idle else { return }
+                let scrollStart = readingWindow.scrollStart
+                readingWindow.scrollStart = nil
+                // A drag slower than a pixel a frame never moves the list
+                // far enough between two frames to count, so the scroll as
+                // a whole is weighed when it ends.
+                if !presentation.isFollowing, opening == nil, presentation.find == nil,
+                   let scrollStart, let watch = readingWindow.watch, watch.reachedEnd(from: scrollStart) {
+                    presentation.reachedEnd()
+                }
                 if presentation.isFollowing {
                     // A move to the end that came to rest short of it, on
                     // rows it had only guessed at, finishes the way.

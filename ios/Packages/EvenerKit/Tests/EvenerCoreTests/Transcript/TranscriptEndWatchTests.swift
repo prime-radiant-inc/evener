@@ -24,6 +24,44 @@ struct TranscriptEndWatchTests {
         #expect(!revealedAbove.reachedEnd(from: endInSight))
     }
 
+    @Test func theHeadingShowingOverAReaderDoesNotBringThemToTheEnd() {
+        // The list keeps its offset and the heading covers the top of what
+        // was readable: the readable top moves down, the bottom stays.
+        let covered = TranscriptEndWatch(readableTop: 1085, readableBottom: 1585, contentHeight: 1590)
+        #expect(covered.atEnd)
+        #expect(!covered.reachedEnd(from: endInSight))
+    }
+
+    @Test func aSlowDragReachesTheEndAPixelAtATime() {
+        let pixel: CGFloat = 1.0 / 3
+        var watch = TranscriptEndWatch(readableTop: 1000, readableBottom: 1560, contentHeight: 1590)
+        let start = watch
+        while !watch.atEnd {
+            let next = TranscriptEndWatch(readableTop: watch.readableTop + pixel, viewportHeight: watch.viewportHeight,
+                                          contentHeight: watch.contentHeight)
+            #expect(next.reachedEnd(from: watch) == next.atEnd)
+            watch = next
+        }
+        // Taken as a whole, the drag reached the end too.
+        #expect(watch.reachedEnd(from: start))
+    }
+
+    @Test func aMoveSmallerThanAnyPixelIsNotAScroll() {
+        let moved = { (by: CGFloat) in
+            TranscriptEndWatch(readableTop: self.endInSight.readableTop + by, viewportHeight: self.endInSight.viewportHeight,
+                               contentHeight: self.endInSight.contentHeight)
+        }
+        #expect(moved(0.3).reachedEnd(from: endInSight))
+        #expect(!moved(0.2).reachedEnd(from: endInSight))
+    }
+
+    @Test func aReadBackUnderAHidingHeadingIsNotAWayToTheEnd() {
+        // From the end, the reader drags 90 points back and the heading's
+        // room opens below them.
+        let atEnd = TranscriptEndWatch(readableTop: 1090, readableBottom: 1590, contentHeight: 1590)
+        #expect(!endInSight.reachedEnd(from: atEnd))
+    }
+
     @Test func roomGivenBackBelowDoesNotBringAReaderToTheEnd() {
         let keyboardGone = TranscriptEndWatch(readableTop: 1000, readableBottom: 1580, contentHeight: 1590)
         #expect(keyboardGone.atEnd)

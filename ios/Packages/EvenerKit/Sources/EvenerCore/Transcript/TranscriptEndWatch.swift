@@ -37,11 +37,18 @@ public struct TranscriptEndWatch: Equatable, Sendable {
     }
 
     /// The reader's own scroll brought them to the end. Only a scroll moves
-    /// the readable part of the screen down the content. Room given back
-    /// to it, by a heading that hides or a keyboard that goes, and rows
-    /// that shrink below it can put the end in sight too, but they leave
-    /// its top where it was or move it up.
+    /// the whole readable part of the screen, top and bottom, down the
+    /// content. A bar that comes or goes, at the top or the bottom, moves
+    /// one edge and holds the other, whichever of them the list keeps
+    /// still, and rows that shrink below move neither; each can put the
+    /// end in sight without the reader going there.
     public func reachedEnd(from old: Self) -> Bool {
-        atEnd && readableTop > old.readableTop + 0.5
+        atEnd && readableTop > old.readableTop + Self.leastScroll
+            && readableBottom > old.readableBottom + Self.leastScroll
     }
+
+    /// Smaller than one pixel of any iPhone screen (a third or a half of a
+    /// point), so a drag that moves the list a pixel at a time is a scroll,
+    /// and larger than the rounding of the sums that make the two edges.
+    static let leastScroll: CGFloat = 0.25
 }
