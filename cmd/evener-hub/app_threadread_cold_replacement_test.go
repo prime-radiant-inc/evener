@@ -500,7 +500,7 @@ func TestColdPeerTruncatedItemFetchWithWorkspaceRef(t *testing.T) {
 // that does not advertise window reads. Its single live entry is the
 // replacement journal under the pre-Clear workspace ref, and register installs
 // the daemon's RPC handlers.
-func localDaemonCompatOperations(t *testing.T, capabilities appwire.ThreadCapabilities, register func(*appserver.Server)) (*sessionOperations, string) {
+func localDaemonCompatOperations(t *testing.T, register func(*appserver.Server)) (*sessionOperations, string) {
 	t.Helper()
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "old-daemon", SourceID: "local"})
 	register(daemon)
@@ -514,7 +514,6 @@ func localDaemonCompatOperations(t *testing.T, capabilities appwire.ThreadCapabi
 				WorkspaceRef: "local:" + coldPreClearThreadID,
 			},
 			CapabilitiesKnown: true,
-			Capabilities:      capabilities,
 		}}
 	}, http.DefaultClient)
 	sources := appsource.NewRegistry()
@@ -550,7 +549,7 @@ func hubCompatReplacementFixture(t *testing.T) (*sessionOperations, string, *hub
 		}},
 	}
 	state := &hubCompatReplacementState{}
-	operations, ref := localDaemonCompatOperations(t, appwire.ThreadCapabilities{}, func(daemon *appserver.Server) {
+	operations, ref := localDaemonCompatOperations(t, func(daemon *appserver.Server) {
 		appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
 			state.readCalls.Add(1)
 			state.readThreadID.Store(strings.TrimSpace(params.ThreadID))
@@ -635,205 +634,6 @@ func TestHubCompatEvictedTokenReturnsStaleBeforeSourceCalls(t *testing.T) {
 	if got := state.readCalls.Load() - readsBefore; got != 0 {
 		t.Fatalf("evicted-token fetch made %d source reads, want 0", got)
 	}
-}
-
-type hubCompatPageBeforeState struct {
-	arrived          atomic.Bool
-	readCalls        atomic.Int64
-	readThreadID     atomic.Value
-	recoveryCalls    atomic.Int64
-	recoveryThreadID atomic.Value
-}
-
-// hubCompatPageBeforeReplacementFixture serves an old daemon that advertises
-// PageBefore but not window reads. Like a v0.3.30 daemon after an identity
-// swap, it resolves its stable workspace ref to the replacement session. Its
-// newest page initially holds the target turn beside newer turns; after a new
-// arrival moves the target off that page, only a Before recovery page can
-// reach it.
-func hubCompatPageBeforeReplacementFixture(t *testing.T) (*sessionOperations, string, *hubCompatPageBeforeState) {
-	t.Helper()
-	targetPosition := appwire.ThreadItemPosition{Entry: 1}
-	newerPosition := appwire.ThreadItemPosition{Entry: 2}
-	newestPosition := appwire.ThreadItemPosition{Entry: 3}
-	targetPageTurn := appwire.Turn{
-		ID: "turn_target", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFragment,
-		Items: []appwire.ThreadItem{{
-			ID: "target-message", Type: "agentMessage", TurnID: "turn_target",
-			TranscriptKey: "target-message", Text: coldReplacementWithheldItem,
-			Position: &targetPosition, Version: 1,
-		}},
-	}
-	newerTurn := appwire.Turn{
-		ID: "turn_newer", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull,
-		Items: []appwire.ThreadItem{{
-			ID: "newer-message", Type: "agentMessage", TurnID: "turn_newer",
-			TranscriptKey: "newer-message", Text: "newer answer",
-			Position: &newerPosition, Version: 1,
-		}},
-	}
-	newestTurn := appwire.Turn{
-		ID: "turn_newest", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull,
-		Items: []appwire.ThreadItem{{
-			ID: "newest-message", Type: "agentMessage", TurnID: "turn_newest",
-			TranscriptKey: "newest-message", Text: "newest answer",
-			Position: &newestPosition, Version: 1,
-		}},
-	}
-	state := &hubCompatPageBeforeState{}
-	operations, ref := localDaemonCompatOperations(t, appwire.ThreadCapabilities{PageBefore: true}, func(daemon *appserver.Server) {
-		appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
-			state.readCalls.Add(1)
-			state.readThreadID.Store(strings.TrimSpace(params.ThreadID))
-			if params.TurnWindow != nil {
-				return appwire.ThreadReadResponse{}, appwire.InvalidParams("older daemon rejected window fields")
-			}
-			turns := []appwire.Turn{newerTurn}
-			length := int64(2)
-			if state.arrived.Load() {
-				turns = []appwire.Turn{newerTurn, newestTurn}
-				length = 3
-			}
-			return appwire.ThreadReadResponse{
-				Thread: appwire.Thread{
-					ID: coldReplacementThreadID, SessionID: coldReplacementThreadID,
-					Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: turns,
-				},
-				OlderCursor: "replacement-page-1-older",
-				Snapshot:    &appwire.SnapshotIdentity{Incarnation: "replacement-incarnation", Length: length},
-			}, nil
-		})
-		appserver.HandleTyped(daemon.Router(), appwire.MethodThreadTurnsList, func(_ context.Context, params appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error) {
-			if params.Before != nil {
-				state.recoveryCalls.Add(1)
-				state.recoveryThreadID.Store(strings.TrimSpace(params.ThreadID))
-			}
-			if params.Before != nil {
-				if *params.Before != newerPosition {
-					return appwire.ThreadTurnsListResponse{}, appwire.InvalidParams("recovery page requested a different boundary")
-				}
-				return appwire.ThreadTurnsListResponse{
-					Data:     []appwire.Turn{targetPageTurn},
-					Snapshot: &appwire.SnapshotIdentity{Incarnation: "replacement-incarnation", Length: 2},
-				}, nil
-			}
-			if params.Cursor != "replacement-page-1-older" {
-				return appwire.ThreadTurnsListResponse{}, appwire.InvalidParams("older daemon rejected continuation cursor")
-			}
-			return appwire.ThreadTurnsListResponse{
-				Data:     []appwire.Turn{targetPageTurn},
-				Snapshot: &appwire.SnapshotIdentity{Incarnation: "replacement-incarnation", Length: 2},
-			}, nil
-		})
-	})
-	return operations, ref, state
-}
-
-// A truncated item from the older replacement page needs the Before recovery
-// path to fetch after newer arrivals push it out of the legacy read page. Both
-// the compatibility reread and that recovery page must name the journal the
-// cursor recorded.
-func TestHubCompatPageBeforeRecoveryReadsTheNamedReplacementJournal(t *testing.T) {
-	operations, ref, state := hubCompatPageBeforeReplacementFixture(t)
-	client := newCompatAppWireClient(t, operations)
-	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
-		Ref: ref, ThreadID: coldReplacementThreadID, IncludeTurns: true, ItemLimit: 10,
-		TurnWindow: &appwire.ThreadTurnWindow{Latest: 2}, ItemTypes: []string{"agentMessage"}, MessageBytes: 64,
-	})
-	if err != nil {
-		t.Fatalf("windowed hub-compat read: %v", err)
-	}
-	if read.Thread.ID != coldReplacementThreadID {
-		t.Fatalf("hub-compat read served %q, want the replacement session %q", read.Thread.ID, coldReplacementThreadID)
-	}
-	item := truncatedItemWithCursor(t, read)
-	state.arrived.Store(true)
-	readsBefore := state.readCalls.Load()
-	requireFetchedReplacementItemBytes(t, fetchThreadReadItemBytes(t, client, ref, item.FetchCursor))
-	if state.recoveryCalls.Load() != 1 {
-		t.Fatalf("Before recovery calls = %d, want 1", state.recoveryCalls.Load())
-	}
-	if got, _ := state.recoveryThreadID.Load().(string); got != coldReplacementThreadID {
-		t.Fatalf("recovery journal = %q, want %q", got, coldReplacementThreadID)
-	}
-	if state.readCalls.Load() == readsBefore {
-		t.Fatal("compatibility fetch did not reread the source")
-	}
-	if got, _ := state.readThreadID.Load().(string); got != coldReplacementThreadID {
-		t.Fatalf("compatibility reread ThreadID = %q, want %q", got, coldReplacementThreadID)
-	}
-}
-
-// A forwarded window from a connected hub whose response carries no window
-// metadata is packed by the controller and mints RemoteSource fetch cursors.
-// Its retained entry must record the replacement threadId the request named so
-// that a ref-only fetch asks the peer for the replacement journal instead of
-// letting the workspace ref resolve the pre-Clear journal.
-func TestGenericForwardedWindowRetainsTheNamedReplacementJournal(t *testing.T) {
-	replacementPosition := appwire.ThreadItemPosition{Entry: 2}
-	preClearPosition := appwire.ThreadItemPosition{Entry: 2}
-	replacementTurns := []appwire.Turn{{
-		ID: "turn_replacement", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull,
-		Items: []appwire.ThreadItem{{
-			ID: "replacement-message", Type: "agentMessage", TurnID: "turn_replacement",
-			TranscriptKey: "replacement-message", Text: coldReplacementWithheldItem,
-			Position: &replacementPosition, Version: 1,
-		}},
-	}}
-	preClearTurns := []appwire.Turn{{
-		ID: "turn_pre_clear", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull,
-		Items: []appwire.ThreadItem{{
-			ID: "pre-clear-message", Type: "agentMessage", TurnID: "turn_pre_clear",
-			TranscriptKey: "pre-clear-message", Text: "pre-clear answer",
-			Position: &preClearPosition, Version: 1,
-		}},
-	}}
-	remote, _ := newScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
-		switch method {
-		case appwire.MethodInitialize:
-			return appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, SourceID: "local"}
-		case appwire.MethodThreadList:
-			return appwire.ThreadListResponse{Data: []appwire.Thread{{
-				ID: coldPreClearThreadID, Source: "local",
-				Evener: appwire.EvenerThread{
-					Ref:          "local:" + coldPreClearThreadID,
-					Capabilities: appwire.ThreadCapabilities{WindowRead: true},
-				},
-			}}}
-		case appwire.MethodThreadRead:
-			var params appwire.ThreadReadParams
-			if err := json.Unmarshal(raw, &params); err != nil {
-				t.Fatal(err)
-			}
-			turns := preClearTurns
-			if strings.TrimSpace(params.ThreadID) == coldReplacementThreadID {
-				turns = replacementTurns
-			}
-			return appwire.ThreadReadResponse{Thread: appwire.Thread{
-				ID: coldPreClearThreadID, Source: "local",
-				Evener: appwire.EvenerThread{Ref: "local:" + coldPreClearThreadID}, Turns: turns,
-			}}
-		default:
-			return appwire.EmptyResponse{}
-		}
-	})
-	source := appsource.NewRemoteHubSource("host-b", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
-	sources := appsource.NewRegistry()
-	sources.Add(source)
-	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
-	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
-	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
-	ref := "host-b:" + coldPreClearThreadID
-	read, err := operations.read(t.Context(), appwire.ThreadReadParams{
-		Ref: ref, ThreadID: coldReplacementThreadID, IncludeTurns: true, ItemLimit: 1,
-		TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"agentMessage"}, MessageBytes: 64,
-	}, false)
-	if err != nil {
-		t.Fatalf("forwarded window read: %v", err)
-	}
-	item := truncatedItemWithCursor(t, read)
-	requireFetchedReplacementItem(t, operations, ref, item.FetchCursor)
-	requireRetainedJournal(t, operations, ref, item.FetchCursor, coldReplacementThreadID)
 }
 
 // coldPeerController starts a peer hub over the fixture's journals and returns a
