@@ -273,6 +273,10 @@ func TestCommunicateQuietYieldOneShotBoundOutputSchemaFinalReport(t *testing.T) 
 				cfg.ResultToolName = tc.resultTool
 			}
 			s := newSession(t, withAdapter(adapter), withProfile(profile), withStateDir(t.TempDir()), withConfig(cfg))
+			sleep := callTool(s, "shell", map[string]any{"command": "sleep 30"})
+			if !isWaitRefused(sleep) || !strings.Contains(sleep.Output, tc.resultTool) || !hasAPIToken(sleep.Output, "output") || !hasAPIToken(sleep.Output, "content") || !strings.Contains(sleep.Output, tool.CommunicateNextSendAndEndTurn) {
+				t.Fatalf("sleep-only refusal = %+v, want configured result tool %q and API tokens next=%q, content, output", sleep, tc.resultTool, tool.CommunicateNextSendAndEndTurn)
+			}
 			reply, err := s.ProcessInput(tripwireCtx(t), "start", nil)
 			if err != nil {
 				t.Fatalf("ProcessInput: %v", err)

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
@@ -30,6 +32,14 @@ func callTool(s *Session, name string, args map[string]any) tool.ExecResult {
 
 func isWaitRefused(res tool.ExecResult) bool {
 	return res.IsError && errors.Is(res.Err, errWaitRefused)
+}
+
+// hasAPIToken reports whether token appears as a standalone API token rather
+// than part of a longer identifier such as output_match.
+func hasAPIToken(text, token string) bool {
+	return slices.Contains(strings.FieldsFunc(text, func(r rune) bool {
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), token)
 }
 
 func TestRepeatedJobStatusOnUnchangedRunningJobIsRefused(t *testing.T) {
@@ -165,6 +175,7 @@ func TestSleepOnlyShellRefusalNamesSupportedWakeAndQuietYield(t *testing.T) {
 				"job_watch",
 				"after_seconds",
 				"output_match",
+				"progress_interval_ms",
 				tool.CommunicateNextLogQuietlyAndEndTurn,
 				tool.CommunicateNextSendAndEndTurn,
 			} {
@@ -244,6 +255,52 @@ func TestWaitRefusalAllowsQuietYieldWithBackgroundWork(t *testing.T) {
 				t.Fatalf("quiet yield: IsError=%v, state=%+v, decode=%v", res.IsError, state, err)
 			}
 		})
+	}
+}
+
+func TestOneShotBackgroundShellGuidanceAndProgressWatch(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{TurnEndsProcess: true}))
+	jobID := startBackgroundShellJob(t, s, idleShellCommand)
+	t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
+
+	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); res.IsError {
+		t.Fatalf("first job_status was refused: %s", res.Output)
+	}
+	repeat := callTool(s, "job_status", map[string]any{"job_id": jobID})
+	if !isWaitRefused(repeat) {
+		t.Fatalf("repeat job_status was not refused: %+v", repeat)
+	}
+	if !hasAPIToken(repeat.Output, "progress_interval_ms") {
+		t.Fatalf("one-shot background wait refusal = %q, missing progress_interval_ms watch guidance", repeat.Output)
+	}
+	if ids, sole, err := s.undisposedBackgroundDrainJobs(); err != nil || !sole || len(ids) != 1 || ids[0] != jobID {
+		t.Fatalf("unwatched one-shot background job drain state = (%v, %v, %v), want sole job %s", ids, sole, err, jobID)
+	}
+
+	watch := callTool(s, "job_watch", map[string]any{
+		"operation":            "create",
+		"source":               jobID,
+		"progress_interval_ms": 120000,
+	})
+	if watch.IsError {
+		t.Fatalf("progress watch on background shell was refused: %s", watch.Output)
+	}
+	if ids, sole, err := s.undisposedBackgroundDrainJobs(); err != nil || sole || len(ids) != 0 {
+		t.Fatalf("progress-watched one-shot background job drain state = (%v, %v, %v), want disposed", ids, sole, err)
+	}
+
+	res := callTool(s, "communicate", map[string]any{
+		"content": "Waiting on the background shell job.",
+		"next":    tool.CommunicateNextLogQuietlyAndEndTurn,
+	})
+	var state struct {
+		Accepted bool `json:"communicate_accepted"`
+		EndTurn  bool `json:"communicate_end_turn"`
+		Quiet    bool `json:"communicate_quiet"`
+	}
+	if err := json.Unmarshal(res.ToolState, &state); err != nil || res.IsError || !state.Accepted || !state.EndTurn || !state.Quiet {
+		t.Fatalf("quiet yield with progress watch: IsError=%v, state=%+v, decode=%v", res.IsError, state, err)
 	}
 }
 

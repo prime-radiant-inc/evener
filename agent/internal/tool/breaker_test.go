@@ -2,9 +2,11 @@ package tool
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -377,11 +379,22 @@ func TestRepetitionNudgeText_StatesActualCount(t *testing.T) {
 
 func TestRepetitionNudgeText_NamesSupportedWake(t *testing.T) {
 	got := repetitionNudgeText(2, "report_done")
-	for _, token := range []string{"job_watch", "after_seconds", "output_match", "report_done", "log_quietly_and_end_turn", "send_and_end_turn"} {
+	for _, token := range []string{"job_watch", "after_seconds", "output_match", "progress_interval_ms", "report_done", "log_quietly_and_end_turn", "send_and_end_turn"} {
 		if !strings.Contains(got, token) {
 			t.Fatalf("repetitionNudgeText(2, report_done) = %q, missing API token %q", got, token)
 		}
 	}
+	for _, token := range []string{"content", "output"} {
+		if !repetitionNudgeHasAPIToken(got, token) {
+			t.Fatalf("repetitionNudgeText(2, report_done) = %q, missing standalone API token %q", got, token)
+		}
+	}
+}
+
+func repetitionNudgeHasAPIToken(text, token string) bool {
+	return slices.Contains(strings.FieldsFunc(text, func(r rune) bool {
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), token)
 }
 
 // IsBreakerNudge is what the compaction summarizer uses to tell the registry's
