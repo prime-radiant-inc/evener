@@ -1833,38 +1833,38 @@ describe("a start the hub answers with an error (#3104)", () => {
 		expect(store.getState().prompt).toBe("go");
 	});
 
-	it("a start's diagnostic leaves with the harness or host that failed", async () => {
-		async function failedStart() {
-			const store = createNewSessionStore("hub-a");
-			store.getState().bind(
-				createNewSessionService({
-					request: async (method: string) => {
-						if (method === "evener/harnesses/list")
-							return {
-								data: [
-									{ id: "pi", label: "Pi", kind: "acp" },
-									{ id: "other", label: "Other", kind: "acp" },
-								],
-							};
-						if (method === "thread/start")
-							throw new WireError("harness refused", -32602, {
-								mutationOutcome: "notAccepted",
-								diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
-								diagnosticText: "TEXT-MARKER",
-							});
-						return { data: [] };
-					},
-				} as unknown as ConversationClientLike),
-			);
-			await store.getState().loadHarnesses();
-			store.getState().selectHarness("pi");
-			await store.getState().setCwd("/project", false);
-			store.getState().setPrompt("go");
-			expect(await store.getState().submit()).toEqual({ status: "failed" });
-			expect(store.getState().diagnostic).not.toBeNull();
-			return store;
-		}
+	async function failedStart() {
+		const store = createNewSessionStore("hub-a");
+		store.getState().bind(
+			createNewSessionService({
+				request: async (method: string) => {
+					if (method === "evener/harnesses/list")
+						return {
+							data: [
+								{ id: "pi", label: "Pi", kind: "acp" },
+								{ id: "other", label: "Other", kind: "acp" },
+							],
+						};
+					if (method === "thread/start")
+						throw new WireError("harness refused", -32602, {
+							mutationOutcome: "notAccepted",
+							diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+							diagnosticText: "TEXT-MARKER",
+						});
+					return { data: [] };
+				},
+			} as unknown as ConversationClientLike),
+		);
+		await store.getState().loadHarnesses();
+		store.getState().selectHarness("pi");
+		await store.getState().setCwd("/project", false);
+		store.getState().setPrompt("go");
+		expect(await store.getState().submit()).toEqual({ status: "failed" });
+		expect(store.getState().diagnostic).not.toBeNull();
+		return store;
+	}
 
+	it("a start's diagnostic leaves with the harness or host that failed", async () => {
 		const byHarness = await failedStart();
 		const message = byHarness.getState().error;
 		byHarness.getState().selectHarness("other");
@@ -1875,6 +1875,31 @@ describe("a start the hub answers with an error (#3104)", () => {
 		await byHost.getState().changeHost("paradise-park", "paradise-park");
 		expect(byHost.getState().diagnostic).toBeNull();
 		expect(byHost.getState().error).toBe(message);
+	});
+
+	it("a setup that moves the harness or host clears the start's diagnostic and keeps its error", async () => {
+		const byHarness = await failedStart();
+		const message = byHarness.getState().error;
+		const { source } = byHarness.getState();
+		byHarness
+			.getState()
+			.applySetup({ host: source, harness: "other", cwd: "/project", model: null, effort: "", overrides: {} });
+		expect(byHarness.getState().diagnostic).toBeNull();
+		expect(byHarness.getState().error).toBe(message);
+
+		const byHost = await failedStart();
+		byHost
+			.getState()
+			.applySetup({ host: "paradise-park", harness: "pi", cwd: "/project", model: null, effort: "", overrides: {} });
+		expect(byHost.getState().diagnostic).toBeNull();
+		expect(byHost.getState().error).toBe(message);
+	});
+
+	it("a setup that keeps the host and harness keeps the start's diagnostic", async () => {
+		const store = await failedStart();
+		const { source, harness } = store.getState();
+		store.getState().applySetup({ host: source, harness, cwd: "/project", model: null, effort: "", overrides: {} });
+		expect(store.getState().diagnostic).not.toBeNull();
 	});
 
 	it("an uncertain start keeps the harness diagnostic too", async () => {
