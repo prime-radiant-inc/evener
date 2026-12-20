@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -138,19 +139,143 @@ func TestJobWatchTool_TimerRefusedWhenTurnEndsProcess(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	s.cfg.TurnEndsProcess = true
-	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-		ID: "c1", Name: "job_watch", Arguments: json.RawMessage(`{"operation":"create","repeat_seconds":300}`),
-	})
-	if !res.IsError || !strings.Contains(res.Output, "timers need a session that outlives the turn") {
-		t.Fatalf("run-mode timer create: %+v", res)
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"after_seconds", `{"operation":"create","after_seconds":300}`},
+		{"repeat_seconds", `{"operation":"create","repeat_seconds":300}`},
+	} {
+		res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+			ID: "refused-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args),
+		})
+		if !res.IsError {
+			t.Fatalf("%s run-mode timer create succeeded: %+v", tc.name, res)
+		}
+	}
+	if got := s.jobManager.watchCount(); got != 0 {
+		t.Fatalf("refused timer installed %d watch(es)", got)
 	}
 	s.cfg.TurnEndsProcess = false
-	ok := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-		ID: "c2", Name: "job_watch", Arguments: json.RawMessage(`{"operation":"create","repeat_seconds":300,"note":"x"}`),
-	})
-	if ok.IsError || !strings.Contains(ok.Output, "every 300s") {
-		t.Fatalf("served timer create: %+v", ok)
+	for _, tc := range []struct {
+		name       string
+		args       string
+		wantAfter  int
+		wantRepeat int
+	}{
+		{"after_seconds", `{"operation":"create","after_seconds":300,"note":"x"}`, 300, 0},
+		{"repeat_seconds", `{"operation":"create","repeat_seconds":300,"note":"x"}`, 0, 300},
+	} {
+		served := newTestSession(t)
+		ok := served.reg.ExecuteCall(context.Background(), served.env, llm.ToolCallData{
+			ID: "served-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args),
+		})
+		if ok.IsError {
+			t.Fatalf("served %s timer create: %+v", tc.name, ok)
+		}
+		state := decodeJobWatchToolState(t, ok)
+		if !state.Watching || state.AfterSeconds != tc.wantAfter || state.RepeatSeconds != tc.wantRepeat {
+			t.Fatalf("served %s timer state = %+v, want after=%d repeat=%d", tc.name, state, tc.wantAfter, tc.wantRepeat)
+		}
 	}
+}
+
+func TestJobWatchTool_OneShotDelegateTimerRefused(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.cfg.TurnEndsProcess = true
+	s.cfg.spawn.parentSessionID = "parent-session"
+	s.cfg.spawn.depth = 1
+	if !s.reportsToParent() {
+		t.Fatal("fixture is not a delegate session")
+	}
+	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID: "delegate-timer", Name: "job_watch",
+		Arguments: json.RawMessage(`{"operation":"create","repeat_seconds":300}`),
+	})
+	if !res.IsError {
+		t.Fatalf("one-shot delegate timer create succeeded: %+v", res)
+	}
+	if got := s.jobManager.watchCount(); got != 0 {
+		t.Fatalf("refused delegate timer installed %d watch(es)", got)
+	}
+}
+
+func TestJobWatchTool_OneShotDelegateTimerRefusalAllowsBoundSchemaHandoff(t *testing.T) {
+	t.Parallel()
+	profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{"type": "string"})
+	call := func(id, name, args string) llm.Response {
+		return agenttest.ToolCallResponse(llm.ToolCallData{ID: id, Name: name, Arguments: json.RawMessage(args)})
+	}
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return call("timer", "job_watch", `{"operation":"create","repeat_seconds":300}`)
+		},
+		func(llm.Request) llm.Response {
+			return call("missing-output", "submit_report", `{"content":"Check back in five minutes.","next":"send_and_end_turn"}`)
+		},
+		func(llm.Request) llm.Response {
+			return call("final", "submit_report", `{"content":"Check back in five minutes.","next":"send_and_end_turn","output":"Check back in five minutes."}`)
+		},
+	)
+	cfg := minimalTestSessionConfig(t)
+	cfg.spawn.parentSessionID = "parent-session"
+	cfg.TurnEndsProcess = true
+	cfg.ResultToolName = "submit_report"
+	s := newSession(t, withAdapter(adapter), withProfile(profile), withStateDir(t.TempDir()), withConfig(cfg))
+	reply, err := s.ProcessInput(tripwireCtx(t), "start", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	timer := communicateToolResult(t, s, "timer")
+	if !timer.IsError {
+		t.Fatalf("one-shot delegate timer create succeeded: %+v", timer)
+	}
+	if got := s.jobManager.watchCount(); got != 0 {
+		t.Fatalf("refused timer installed %d watch(es)", got)
+	}
+	missing := communicateToolResult(t, s, "missing-output")
+	if !missing.IsError {
+		t.Fatalf("bound-schema handoff without output = %+v, want error", missing)
+	}
+	final := communicateToolResult(t, s, "final")
+	if final.IsError || !s.communicated() {
+		t.Fatalf("bound-schema handoff with output = %+v, communicated=%v", final, s.communicated())
+	}
+	if reply != "Check back in five minutes." {
+		t.Fatalf("reply = %q, want the handed-off timing and purpose", reply)
+	}
+}
+
+func TestJobWatchTool_OneShotAcceptsProgressWatch(t *testing.T) {
+	t.Parallel()
+	env := newHeldJobEnvironment(t.TempDir())
+	s := newSession(t, withEnv(env), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: true}))
+	t.Cleanup(env.releaseJob)
+	jobID := startBackgroundShellJob(t, s, idleShellCommand)
+	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID: "one-shot-progress", Name: "job_watch",
+		Arguments: json.RawMessage(`{"operation":"create","source":"` + jobID + `","progress_interval_ms":180000}`),
+	})
+	if res.IsError {
+		t.Fatalf("one-shot progress source watch failed: %+v", res)
+	}
+	state := decodeJobWatchToolState(t, res)
+	if !state.Watching || state.Source != jobID || state.ProgressIntervalMS != 180000 {
+		t.Fatalf("one-shot progress watch state = %+v, want source=%s interval=180000", state, jobID)
+	}
+}
+
+func decodeJobWatchToolState(t *testing.T, res tool.ExecResult) jobWatchToolResult {
+	t.Helper()
+	if len(res.ToolState) == 0 {
+		t.Fatalf("job_watch result has no ToolState: %+v", res)
+	}
+	var state jobWatchToolResult
+	if err := json.Unmarshal(res.ToolState, &state); err != nil {
+		t.Fatalf("decode job_watch ToolState: %v", err)
+	}
+	return state
 }
 
 // TestJobWatchTool_NegativeTimerReportsTheBoundsError pins which error a

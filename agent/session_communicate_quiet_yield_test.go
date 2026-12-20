@@ -164,6 +164,11 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 					t.Fatal("quiet turn captured a report or failed to mark the quiet boundary")
 				}
 			}
+			if tc.wantError {
+				if s.quietlyYielded() {
+					t.Fatal("refused quiet yield marked the turn quiet")
+				}
+			}
 			if got := s.State(); got != SessionIdle {
 				t.Errorf("state=%s, want idle", got)
 			}
@@ -197,6 +202,102 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 			}
 			if count != wantReports || turns != wantReports {
 				t.Errorf("EventCommunicate=%d, TurnCommunicate=%d, want %d of each", count, turns, wantReports)
+			}
+		})
+	}
+}
+
+func TestCommunicateQuietYieldOneShotAcceptsConfiguredResultToolFinalReport(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "quiet", Name: "submit_report", Arguments: json.RawMessage(`{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`)})
+		},
+		func(llm.Request) llm.Response {
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "final", Name: "submit_report", Arguments: json.RawMessage(`{"content":"done","next":"send_and_end_turn"}`)})
+		},
+	)
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: true, ResultToolName: "submit_report"}))
+	reply, err := s.ProcessInput(tripwireCtx(t), "start", nil)
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	refused := communicateToolResult(t, s, "quiet")
+	if !refused.IsError {
+		t.Fatalf("quiet yield accepted: %+v", refused)
+	}
+	if s.quietlyYielded() {
+		t.Fatal("refused quiet yield marked the turn quiet")
+	}
+	final := communicateToolResult(t, s, "final")
+	if final.IsError || !s.communicated() {
+		t.Fatalf("prescribed final report not accepted: result=%+v communicated=%v", final, s.communicated())
+	}
+	if reply != "done" {
+		t.Fatalf("reply = %q, want done", reply)
+	}
+}
+
+func TestCommunicateQuietYieldOneShotBoundOutputSchemaFinalReport(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		resultTool string
+		delegate   bool
+	}{
+		{name: "root", resultTool: "communicate"},
+		{name: "one-shot delegate", resultTool: "submit_report", delegate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{"type": "string"})
+			call := func(id, args string) llm.Response {
+				return agenttest.ToolCallResponse(llm.ToolCallData{ID: id, Name: tc.resultTool, Arguments: json.RawMessage(args)})
+			}
+			adapter := newFakeAdapter("openai",
+				func(llm.Request) llm.Response {
+					return call("quiet", `{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`)
+				},
+				func(llm.Request) llm.Response {
+					return call("missing-output", `{"content":"done","next":"send_and_end_turn"}`)
+				},
+				func(llm.Request) llm.Response {
+					return call("final", `{"content":"done","output":"done","next":"send_and_end_turn"}`)
+				},
+			)
+			cfg := SessionConfig{TurnEndsProcess: true}
+			if tc.delegate {
+				cfg = minimalTestSessionConfig(t)
+				cfg.spawn.parentSessionID = "parent-session"
+				cfg.TurnEndsProcess = true
+				cfg.ResultToolName = tc.resultTool
+			}
+			s := newSession(t, withAdapter(adapter), withProfile(profile), withStateDir(t.TempDir()), withConfig(cfg))
+			sleep := callTool(s, "shell", map[string]any{"command": "sleep 30"})
+			if !isWaitRefused(sleep) {
+				t.Fatalf("sleep-only shell was not refused: %+v", sleep)
+			}
+			reply, err := s.ProcessInput(tripwireCtx(t), "start", nil)
+			if err != nil {
+				t.Fatalf("ProcessInput: %v", err)
+			}
+			refused := communicateToolResult(t, s, "quiet")
+			if !refused.IsError || s.quietlyYielded() {
+				t.Fatalf("quiet yield refusal = %+v, quietlyYielded=%v", refused, s.quietlyYielded())
+			}
+			missing := communicateToolResult(t, s, "missing-output")
+			if !missing.IsError {
+				t.Fatalf("bound-schema final report without output = %+v, want error", missing)
+			}
+			final := communicateToolResult(t, s, "final")
+			if final.IsError || !s.communicated() {
+				t.Fatalf("bound-schema final report with output = %+v, communicated=%v", final, s.communicated())
+			}
+			if reply != "done" {
+				t.Fatalf("reply = %q, want done", reply)
+			}
+			if got, err := json.Marshal(s.communicateStructured()); err != nil || string(got) != `"done"` {
+				t.Fatalf("captured structured output = %s, err=%v, want \"done\"", got, err)
 			}
 		})
 	}

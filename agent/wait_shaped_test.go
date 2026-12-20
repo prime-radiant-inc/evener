@@ -144,6 +144,35 @@ func TestSleepOnlyShellCommandIsRefused(t *testing.T) {
 	}
 }
 
+func TestSleepOnlyShellRefusalAllowsOneShotHandoff(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		oneShot bool
+	}{
+		{name: "persistent"},
+		{name: "one-shot", oneShot: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, withConfig(SessionConfig{TurnEndsProcess: tc.oneShot}))
+			res := callTool(s, "shell", map[string]any{"command": "sleep 30"})
+			if !isWaitRefused(res) {
+				t.Fatalf("sleep-only shell was not refused: %+v", res)
+			}
+			if tc.oneShot {
+				handoff := callTool(s, "communicate", map[string]any{
+					"content": "Check back in ten minutes.",
+					"next":    tool.CommunicateNextSendAndEndTurn,
+				})
+				if handoff.IsError {
+					t.Fatalf("one-shot timer handoff was refused: %+v", handoff)
+				}
+			}
+		})
+	}
+}
+
 func TestRepeatedJobStatusOnUnchangedRunningDelegateIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
@@ -203,6 +232,42 @@ func TestWaitRefusalAllowsQuietYieldWithBackgroundWork(t *testing.T) {
 				t.Fatalf("quiet yield: IsError=%v, state=%+v, decode=%v", res.IsError, state, err)
 			}
 		})
+	}
+}
+
+func TestOneShotBackgroundShellProgressWatchAllowsQuietYield(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{TurnEndsProcess: true}))
+	jobID := startBackgroundShellJob(t, s, idleShellCommand)
+	t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
+
+	if ids, sole, err := s.undisposedBackgroundDrainJobs(); err != nil || !sole || len(ids) != 1 || ids[0] != jobID {
+		t.Fatalf("unwatched one-shot background job drain state = (%v, %v, %v), want sole job %s", ids, sole, err, jobID)
+	}
+
+	watch := callTool(s, "job_watch", map[string]any{
+		"operation":            "create",
+		"source":               jobID,
+		"progress_interval_ms": 120000,
+	})
+	if watch.IsError {
+		t.Fatalf("progress watch on background shell was refused: %s", watch.Output)
+	}
+	if ids, sole, err := s.undisposedBackgroundDrainJobs(); err != nil || sole || len(ids) != 0 {
+		t.Fatalf("progress-watched one-shot background job drain state = (%v, %v, %v), want disposed", ids, sole, err)
+	}
+
+	res := callTool(s, "communicate", map[string]any{
+		"content": "Waiting on the background shell job.",
+		"next":    tool.CommunicateNextLogQuietlyAndEndTurn,
+	})
+	var state struct {
+		Accepted bool `json:"communicate_accepted"`
+		EndTurn  bool `json:"communicate_end_turn"`
+		Quiet    bool `json:"communicate_quiet"`
+	}
+	if err := json.Unmarshal(res.ToolState, &state); err != nil || res.IsError || !state.Accepted || !state.EndTurn || !state.Quiet {
+		t.Fatalf("quiet yield with progress watch: IsError=%v, state=%+v, decode=%v", res.IsError, state, err)
 	}
 }
 

@@ -574,7 +574,7 @@ func DefJobWatchNamed(eventKinds []string, resultTool string) llm.ToolDefinition
 		kinds = "none available this session"
 	}
 	desc := "Wake yourself later: set a timer (persistent sessions only) or watch a source you can observe. " +
-		"On `create` (without `hub`), pass a trigger (`output_match`, `progress_interval_ms`, `events`, or a timer); granted cross-session sources like `parent` may omit triggers for all bounded public events. " +
+		"On `create` of a source or timer watch, pass a trigger (`output_match`, `progress_interval_ms`, `events`, or a timer); granted cross-session sources like `parent` may omit triggers for all bounded public events. " +
 		"Session-event watches require a running target; on a finished shell job, `output_match` scans retained output and pure `progress_interval_ms` returns a terminal catch-up. " +
 		"Delivery is implicit and coalesces. Events (available: " + kinds + "). " + ObserverReporting(resultTool)
 	return llm.ToolDefinition{
@@ -622,11 +622,11 @@ func DefJobStatus() llm.ToolDefinition {
 }
 
 // EndTurnToWait is the guidance for an agent that has nothing else to do until
-// its background work finishes: yield quietly and let the completion wake it.
-// It is the one wording shared by the job tool descriptions and the refusals of
-// wait-shaped calls.
+// its background work finishes: yield quietly when the session can be woken.
+// It is the one mode-neutral wording shared by the job tool descriptions, the
+// refusals of wait-shaped calls, and the repetition nudge.
 func EndTurnToWait(resultTool string) string {
-	return "While idle on background work, yield with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"` + brief wait note; `next=\"send_and_continue\"` to update first) or `job_watch(output_match)`."
+	return "While idle on background work, yield quietly with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"`, brief wait note; `next=\"send_and_continue\"` to update) only when an existing watch or running work can wake this session; otherwise arm a supported `job_watch` or finish with `" + resultTool + "` (`next=\"send_and_end_turn\"`, including any required `output`)."
 }
 
 // DefJobStatusNamed is DefJobStatus for a session whose result tool is named

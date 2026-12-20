@@ -170,3 +170,47 @@ func TestNotificationQuietYieldAndBareTextRetry(t *testing.T) {
 		t.Fatalf("Case 2 marker file = (%q, %v), want (%q, nil)", string(got), err, "step1")
 	}
 }
+
+func TestNotificationBareTextRetryAllowsQuietYield(t *testing.T) {
+	t.Parallel()
+	adapter := newFakeAdapter("openai",
+		func(llm.Request) llm.Response {
+			return bareTextResponse("check passed", llm.FinishReasonStop)
+		},
+		func(llm.Request) llm.Response {
+			return quietYieldResponse("quiet-after-steer", `{"content":"check passed; no action needed","next":"log_quietly_and_end_turn"}`)
+		},
+	)
+	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
+	evs, mu, done := collectEvents(s)
+	enqueueCompletedJobNotification(t, s, "successful-check")
+	reply, err := s.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification)
+	if err != nil || reply != "" {
+		t.Fatalf("notification reply = (%q, %v), want quiet yield", reply, err)
+	}
+	if got := len(adapter.Requests()); got != 2 {
+		t.Fatalf("model requests = %d, want 2 (bare text + steered quiet yield)", got)
+	}
+	if !s.quietlyYielded() || s.communicated() {
+		t.Fatalf("quietlyYielded=%v communicated=%v, want quiet yield without report", s.quietlyYielded(), s.communicated())
+	}
+	var noToolSteers int
+	for _, turn := range transcriptTurnsOf(t, s) {
+		if turn.Kind == schema.TurnSteering && turn.SteeringKind == events.SteeringKindNoToolCalls {
+			noToolSteers++
+		}
+	}
+	if noToolSteers != 1 {
+		t.Fatalf("no-tool-call steering turns = %d, want 1", noToolSteers)
+	}
+	if got := s.State(); got != SessionIdle {
+		t.Fatalf("state = %s, want idle", got)
+	}
+	s.Close()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if got := len(communicateEventsIn(*evs)); got != 0 {
+		t.Fatalf("communicate events = %d, want 0 on quiet notification", got)
+	}
+}
