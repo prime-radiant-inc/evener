@@ -29,10 +29,6 @@ public final class TranscriptDisplayStore {
     public private(set) var storageFailed = false
     public private(set) var unreadable = false
     public private(set) var failed: Set<TranscriptViewportClass> = []
-    /// Rises with every change this phone's own Settings make to what it
-    /// shows. A conversation being read takes a new `effective` level only
-    /// when this has moved; a default that arrives from the hub alone waits.
-    public private(set) var phoneChanges = 0
     /// Rises with every change this phone's own Settings make that changes
     /// `effective`. It is saved, so what a conversation's reader opened
     /// learns after a relaunch that the phone changed the level since.
@@ -55,12 +51,11 @@ public final class TranscriptDisplayStore {
 
     private var levelChangesKey: String { key + ".phoneLevelChanges" }
 
-    /// Counts a change made in this phone's Settings, which shows the level
-    /// it leaves at once, and whether it changed the level from `before`.
+    /// Counts a change made in this phone's Settings that changed the level
+    /// from `before`.
     /// Callers change the level first: a conversation in front must show
     /// the new level before it sees the count (`TranscriptPresentation.arrange`).
     private func changedOnThisPhone(from before: TranscriptDisplayConfig) {
-        phoneChanges += 1
         guard effective != before else { return }
         phoneLevelChanges += 1
         try? persistence.save(phoneLevelChanges, forKey: levelChangesKey)

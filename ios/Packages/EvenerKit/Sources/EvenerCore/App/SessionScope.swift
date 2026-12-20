@@ -91,11 +91,6 @@ public final class SessionScope {
     @ObservationIgnored private let threadHandle: ThreadStoreHandle
     @ObservationIgnored private var jobOutputs: [String: JobOutputStore] = [:]
     @ObservationIgnored private var visit: SessionSeenVisit?
-    /// The level the transcript shows, and the display store's count of
-    /// this phone's own changes when it was taken. While the conversation is
-    /// in front, only a change made on this phone replaces it; a new default
-    /// from the hub waits until the conversation next comes to the front.
-    @ObservationIgnored private var level: (shown: TranscriptVerbosity, phoneChanges: Int)?
     @ObservationIgnored private var madeActivity = false
     @ObservationIgnored private var madeDelegates = false
     @ObservationIgnored private var madeNotes = false
@@ -368,7 +363,6 @@ public final class SessionScope {
             if unavailableModelHost != nil { modelCatalogNeedsRefresh = true }
             _ = thread.model
             _ = context.display.effective
-            _ = context.display.phoneChanges
             _ = thread.readFailure
             _ = questions.batches
             _ = approvals.inFlight
@@ -388,7 +382,7 @@ public final class SessionScope {
         let previous = questions.missingBodies
         questions.reconcile()
         if previous != questions.missingBodies { hydrateQuestionBodies(questions.missingBodies) }
-        transcript.project(verbosity: shownLevel())
+        transcript.project(verbosity: context.display.effective)
         saveConversation()
         guard let model = thread.model else { return }
         if tasks?.threadId != model.threadId {
@@ -401,13 +395,6 @@ public final class SessionScope {
         let next = Self.attention(
             model, questions: questions, approvals: approvals, acpPermissions: acpPermissions)
         if next != attention { attention = next }
-    }
-
-    private func shownLevel() -> TranscriptVerbosity {
-        let display = context.display
-        if let level, visit != nil, level.phoneChanges == display.phoneChanges { return level.shown }
-        level = (display.effective, display.phoneChanges)
-        return display.effective
     }
 
     /// A pending question must be answerable even when its row is far from the viewport.
@@ -444,8 +431,6 @@ public final class SessionScope {
     /// This session's conversation came to the front.
     func cameToFront(visit: SessionSeenVisit, openAtUnread: Bool) {
         self.visit?.leave()
-        self.visit = nil
-        transcript.project(verbosity: shownLevel())
         self.visit = visit
         beganReading()
         transcript.cameToFront(openAtUnread: openAtUnread)

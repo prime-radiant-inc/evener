@@ -45,8 +45,7 @@ mobile default again, saving or editing the mobile default) sets every row
 of every conversation to that level's defaults: at once in the one you
 read, and in the others by the time they are next shown. Nothing else does.
 A new mobile default from the hub, saved on another device or read as the
-phone connects, applies the next time you open a conversation, never while
-you read one, and keeps what you opened. Find opens what matches and shows
+phone connects, shows at once and keeps what you opened. Find opens what matches and shows
 rows the level hides without counting them. Such a row changes no group:
 inside an open group it is listed among its members, and otherwise it
 stands on its own. Find puts everything back when it closes.
