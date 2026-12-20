@@ -492,10 +492,15 @@ test.each(["hub", "local", "intermediate"])("steps from an older %s palette matc
   await waitFor(() => expect(screen.queryByTestId("find-bar")).toBeNull());
   if (local) {
     act(() => openPalette());
-    await user.type(screen.getByRole("combobox"), source === "intermediate" ? "frobnitz 80" : "frobnitz 120");
-    if (source === "intermediate") {
-      await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
-      await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+    const input = screen.getByRole("combobox");
+    await user.type(input, source === "intermediate" ? "frobnitz 80" : "frobnitz 40");
+    await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
+    await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+    if (source === "local") {
+      // The second older page evicted the latest reply. A new query can still find it.
+      await user.clear(input);
+      await user.type(input, "frobnitz 120");
+      expect(paletteRowsOfKind("insession")).toHaveLength(1);
     }
     await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
     const reopened = await screen.findByTestId("find-bar");

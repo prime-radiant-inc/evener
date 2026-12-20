@@ -88,8 +88,10 @@ Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
 
 **Search has two sources.** The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
-filters local commands and can scan the current display, including resident
-bodies. Its debounced workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
+filters local commands and scans the session's latest messages, including
+resident bodies. Search Older pages through a private window. Editing the
+query starts again at the live tail without moving the pane. The debounced
+workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
 for live, past and indexed transcript matches. A query token rejects late
 results. Selecting a hit routes to its session. Roster updates and reads of
 saved history update the hub's [session index](../../cmd/evener-hub/internal/hubcore/past.go)
@@ -98,8 +100,12 @@ changes and uses the resident index if the database is still out of date.
 
 In-session [Find](history-content.md#two-phase-find)
 scans loaded previews and resident text locally. Stepping through matches
-reads omitted bodies in order; stepping older can also page history. Changing
-the query or closing Find cancels the sweep and releases its match pin.
+reads omitted bodies in order. Older can fetch more history. Newer searches
+cached pages even when the current page has no match. When scrolling pushes
+the selected match out of the loaded window, Find clears the selection and
+keeps the query open. A refresh restores the selected match if it still
+exists. Changing the query or closing Find cancels the sweep and releases
+its match pin.
 
 ## Who holds a conversation?
 

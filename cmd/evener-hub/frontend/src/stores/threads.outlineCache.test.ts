@@ -572,7 +572,7 @@ describe("cached outline open", () => {
     const items = Array.from({ length: count }, (_, entry) => {
       const position = { entry, item: 0 };
       const transcriptKey = `row_${entry}`;
-      const text = matches.includes(entry) ? "needle" : "hello";
+      const text = matches.includes(entry) ? `needle ${entry}` : "hello";
       const type = hidden && entry >= hidden.from && entry < hidden.to ? "reasoning" : "agentMessage";
       const item = wireItemToModel(itemFixture({ id: transcriptKey, turnId: "turn", position, text, type }));
       return { transcriptKey, position, version: 1, item, identityOnly: identityOnly && entry === 0 };
@@ -1183,7 +1183,7 @@ describe("cached outline open", () => {
     }
   });
 
-  it.each(["miss", "round trip", "failed read"])("moves the reader only to a local Find match: %s", async (mode) => {
+  it.each(["miss", "round trip", "failed read", "scroll past", "newer only"])("local Find: %s", async (mode) => {
     const keys = await openPagedReader(101, [0, 100]);
     const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
     const { result, unmount } = renderHook(() => {
@@ -1235,6 +1235,22 @@ describe("cached outline open", () => {
       } else {
         await waitFor(() => expect(result.current.find.view?.status).toBe("matches"));
         expect(shown()).toEqual(keys.slice(0, 100));
+        if (mode === "scroll past") {
+          act(() => result.current.reader.onVisiblePosition?.({ entry: 90, item: 0 }, { entry: 99, item: 0 }));
+          await waitFor(() => expect(result.current.reader.hasNewer).toBe(false));
+          expect(shown()).toEqual(keys.slice(1));
+          expect(result.current.find.view).toMatchObject({ query: "needle", position: 0, canStepOlder: true });
+          return;
+        }
+        if (mode === "newer only") {
+          act(() => result.current.find.view?.setQuery("absent"));
+          act(() => result.current.find.view?.step(1));
+          expect(result.current.find.view?.status).toBe("searching");
+          await waitFor(() => expect(result.current.find.view?.status).toBe("none"));
+          expect(shown()).toEqual(keys.slice(0, 100));
+          act(() => result.current.find.view?.setQuery("needle 100"));
+          expect(result.current.find.view?.count).toBe(0);
+        }
         expect(result.current.find.view?.canStepNewer).toBe(true);
         act(() => result.current.find.view?.step(1));
         await waitFor(() => expect(result.current.find.view?.status).toBe("matches"));

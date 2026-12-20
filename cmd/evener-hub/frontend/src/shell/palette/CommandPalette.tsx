@@ -1211,6 +1211,7 @@ function PaletteBody({
         value={query}
         onChange={(e) => {
           const next = e.target.value;
+          if (next !== query) sessionHistory?.returnToLive?.();
           setQuery(next);
           // Typing anything leaves the help panel and resumes filtering
           // (§2.8) - EXCEPT a bare "?" in Cmd-K (FIX 2), which opens it: a

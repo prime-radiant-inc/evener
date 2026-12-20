@@ -837,23 +837,13 @@ export function useFindInSession({
           startSweep.current("older");
           return;
         }
-        if (currentIndex < 0) {
-          const newest = hits.at(-1);
-          if (newest) {
-            const body = swept.current.get(newest.itemId);
-            if (body !== undefined) pinFindBody(body);
-            else unpinFindBody();
-            setState({ ...find, ...matchOf(newest), seek: null });
-          }
-          return;
-        }
+        const next = currentIndex < 0 ? hits.at(-1) : hits[currentIndex + 1];
         const newerPending =
           currentOrder !== undefined && pendingBodies.some((pending) => pending.order > currentOrder);
-        if (newerPending || (findWindow?.hasNewer && !hits[currentIndex + 1])) {
+        if (newerPending || (findWindow?.hasNewer && !next)) {
           startSweep.current("newer");
           return;
         }
-        const next = hits[currentIndex + 1];
         if (next) {
           // A sweep that read this body kept it for the search: stepping onto
           // the match it verified hands the body over, so the row renders the
@@ -932,9 +922,11 @@ export function useFindInSession({
     // bring it back: reading for it would page the whole session in vain. Only
     // a recorded message can have been evicted.
     const evicted = find.item !== null && !isOverlay(find.item) && !itemLoaded(find.item);
-    if (evicted && !historyEnded) setState({ ...find, seek: "restore" });
+    // A refresh releases the held page. While the reader still holds one,
+    // paging past a match must not pull them back to it.
+    if (evicted && !returnToLive && !historyEnded) setState({ ...find, seek: "restore" });
     else setState({ ...find, ...NO_MATCH, seek: null });
-  }, [find, current, lost, historyEnded, itemLoaded]);
+  }, [find, current, lost, historyEnded, itemLoaded, returnToLive]);
 
   const seeking = find !== null && find.seek !== null;
   const olderMatch = find?.seek === "older" ? (currentIndex < 0 ? hits.at(-1) : hits[currentIndex - 1]) : undefined;
@@ -1240,8 +1232,7 @@ export function useFindInSession({
       moreHistory,
       error: status === "incomplete" ? olderError : null,
       canStepOlder: needle !== "" && !seeking && (olderHitExists || olderUnread || !historyEnded),
-      canStepNewer:
-        needle !== "" && !seeking && (newerHitExists || newerUnread || (currentIndex >= 0 && !!findWindow?.hasNewer)),
+      canStepNewer: needle !== "" && !seeking && (newerHitExists || newerUnread || !!findWindow?.hasNewer),
       focusEpoch,
       setQuery,
       step,
