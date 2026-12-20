@@ -263,6 +263,9 @@ type Session struct {
 	// IDs already steered by the vision side-channel. Both guarded by mu.
 	nativeImageUnsupported    map[nativeImageUnsupportedKey]bool
 	describedToolResultImages map[string]struct{}
+	// A rejected user attachment affects history replay, not tool delivery.
+	// Guarded by mu.
+	rejectedUserImages map[nativeImageUnsupportedKey]bool
 	// httpClient issues the web_fetch HTTP GET. Nil means the production default
 	// (http.DefaultClient); tests set it on their own session to serve a fabricated
 	// response through an injected transport without touching the network.
@@ -611,7 +614,7 @@ type Session struct {
 	lastTurnEndedAt               time.Time      // when the last turn ended (stamped by endTurnLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu, like workMillis.
 	lastMessage                   string         // the opening of the last agent message the session wrote (S1d, noteAgentMessageLocked); seeded from SessionMeta on restore, mapped out via Meta(). Guarded by mu.
 	turnBoundaries                turnBoundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
-	turnBaselineCaptured          bool           // the opening user turn captured the paired boundaries when it became durable, before UserPromptSubmit could admit steering; round zero keeps that boundary instead of overwriting it with one that already includes the steer. Cleared at each input's start. Guarded by mu.
+	turnBaselineCaptured          bool           // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
 	turnInputCarriesImages        bool           // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
 	history                       []schema.Turn
 	historyRevision               int                // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.

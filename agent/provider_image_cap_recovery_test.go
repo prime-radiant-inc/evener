@@ -332,6 +332,7 @@ func TestImageCountLimitDetection(t *testing.T) {
 		{name: "unnumbered", message: "too many images", want: true},
 		{name: "observed gateway", message: "lunaroute error (status=400): chat.completions(stream) failed: too many images: max 16 images per request, got 18", wantMax: 16, want: true},
 		{name: "at most", message: "at most 8 images per request", wantMax: 8, want: true},
+		{name: "more than", message: "model does not support more than 1 image per request", wantMax: 1, want: true},
 		{name: "maximum of", message: "maximum of 4 images", wantMax: 4, want: true},
 		{name: "limit of", message: "limit of 10 images", wantMax: 10, want: true},
 		{name: "maximum number of", message: "request exceeds the maximum number of images", want: true},
@@ -342,6 +343,7 @@ func TestImageCountLimitDetection(t *testing.T) {
 		{name: "decode image bytes", message: "failed to decode image: 12345 bytes"},
 		{name: "invalid parameter", message: "invalid parameter: temperature"},
 		{name: "image normalization", message: "image normalization failed"},
+		{name: "minimum", message: "request requires more than 1 image"},
 		{name: "image too large", message: "image exceeds maximum dimensions"},
 		{name: "context length", message: "maximum context length exceeded"},
 	} {
