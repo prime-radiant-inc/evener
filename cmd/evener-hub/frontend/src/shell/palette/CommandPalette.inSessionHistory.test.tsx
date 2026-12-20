@@ -3,14 +3,15 @@ import {
   type OverlayItem,
   projectThread,
   type Thread,
+  type ThreadTurnsListResponse,
   type Turn,
   WireError,
 } from "@evener/appwire-client";
-import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { callsTo, deferRequest, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { useMemo, useRef } from "react";
+import { Profiler, useMemo, useRef } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { FindBar } from "../../panes/session/find/FindBar";
 import { resetFindRequestsForTests, useFindRequest } from "../../panes/session/find/findRequest";
@@ -24,6 +25,7 @@ import { resetConnectionStoreForTests } from "../../stores/connection";
 import { IndexedDBTranscriptCachePort } from "../../stores/indexedDBTranscriptCache";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import {
+  currentTranscriptCachePort,
   localOutlineSession,
   outlineHydratorFor,
   setTranscriptCachePortForTests,
@@ -135,6 +137,7 @@ function FindHarness() {
   });
   const ownerDocument = useOwnedDocument(port);
   const transcript = useTranscript(REF, PANE_ID, ownerDocument);
+  const session = localOutlineSession(REF);
   const { model } = transcript;
   const rows = useMemo(() => (model ? transcriptRowsForProjection(projectThread(model, CONFIG)) : []), [model]);
   const find = useFindInSession({
@@ -155,6 +158,9 @@ function FindHarness() {
     olderPermanent: transcript.olderPermanent,
     findOlder: transcript.findOlder,
     findWindow: transcript.findWindow,
+    cachePort: session && currentTranscriptCachePort(),
+    hubScope: session?.hubScope,
+    cacheKey: session?.cacheKey,
     returnToLive: transcript.returnToLive,
     cancelFindOlder: transcript.cancelFindOlder,
     ownsKeyboard: () => true,
@@ -396,6 +402,64 @@ test("In session section action hands off directly to FindBar with the typed que
   expect(request.result.current?.itemId).toBeUndefined();
 });
 
+function outlineTurn(entry: number, text: string) {
+  const turn = wireTurn(`turn_${entry}`, text);
+  return {
+    ...turn,
+    version: 1,
+    items: turn.items?.map((item) => ({ ...item, transcriptKey: item.id, version: 1, position: { entry, item: 0 } })),
+  };
+}
+
+test.each(["palette", "find"])("%s resumes search from the hub after exhausting the cache", async (surface) => {
+  const user = userEvent.setup();
+  setTranscriptCachePortForTests(
+    new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory(), keyRange: IDBKeyRange }),
+  );
+  const client = connectOutlineClient();
+  const turns = Array.from({ length: 41 }, (_, i) => outlineTurn(i + 1, i === 40 ? "latest" : "other"));
+  const cut = { bootGeneration: "1", epoch: 1, snapshot: { incarnation: "inc-1", length: turns.length + 1 } };
+  client.on("evener/search", () => ({ live: [], past: [] }));
+  client.on("thread/read", ({ requestGeneration }) => ({
+    ...cut,
+    thread: makeThread(turns),
+    requestGeneration,
+    olderCursor: "page-0",
+  }));
+  const reply = deferRequest<ThreadTurnsListResponse>(client, "thread/turns/list");
+  await hydrateFocusedSession();
+  await settleOutlineWritesForTests();
+  expect(localOutlineSession(REF)?.oldest?.entry).toBe(1);
+  // A render loop starves even the timeout that would normally end the test.
+  let commits = 0;
+  const guard = () => {
+    if (++commits > 40) throw new Error("search kept rendering without yielding to the hub reply");
+  };
+  render(
+    <NeedsYouProvider>
+      <Profiler id="search" onRender={guard}>
+        <FindHarness />
+        <CommandPalette />
+      </Profiler>
+    </NeedsYouProvider>,
+  );
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), surface === "palette" ? "needle" : "latest");
+  commits = 0;
+  if (surface === "palette") {
+    await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
+  } else {
+    await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
+    const bar = await screen.findByTestId("find-bar");
+    await user.click(within(bar).getByTestId("find-older"));
+  }
+  await waitFor(() => expect(callsTo(client, "thread/turns/list")).toBe(1));
+  await act(async () => reply({ ...cut, data: [outlineTurn(0, "latest needle")] }));
+  if (surface === "palette") await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+  else await waitFor(() => expect(screen.getByTestId("find-bar").getAttribute("data-find-position")).toBe("2"));
+  expect(callsTo(client, "thread/turns/list")).toBe(1);
+});
+
 test.each(["hub", "local", "intermediate"])("steps from an older %s palette match in Find", async (source) => {
   const user = userEvent.setup();
   const local = source !== "hub";
@@ -403,19 +467,9 @@ test.each(["hub", "local", "intermediate"])("steps from an older %s palette matc
   if (local) {
     disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory(), keyRange: IDBKeyRange });
     setTranscriptCachePortForTests(disk);
-    const turns = Array.from({ length: 121 }, (_, entry) => {
-      const turn = wireTurn(`turn_${entry}`, entry % 40 === 0 ? `frobnitz ${entry}` : "other");
-      return {
-        ...turn,
-        version: 1,
-        items: turn.items?.map((item) => ({
-          ...item,
-          transcriptKey: item.id,
-          version: 1,
-          position: { entry, item: 0 },
-        })),
-      };
-    });
+    const turns = Array.from({ length: 121 }, (_, entry) =>
+      outlineTurn(entry, entry % 40 === 0 ? `frobnitz ${entry}` : "other"),
+    );
     scriptPagedSession(connectOutlineClient(), turns, []);
   } else {
     scriptPagedSession(connectReadyFakeClient(), [wireTurn("recent", "recent frobnitz hit")], ["older frobnitz hit"]);

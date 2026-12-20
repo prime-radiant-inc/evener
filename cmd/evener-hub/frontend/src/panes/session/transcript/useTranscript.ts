@@ -476,7 +476,8 @@ function useTranscriptInternal(
       if (!session || !first || !last) return;
       const publish = sweep ? setProbe : setPage;
       if (!forward && !localKey) {
-        if (hubPageKey && model?.history) {
+        // Publishing a new window rearms search, even before a reply arrives.
+        if (hubPageKey && model?.history && !(sweep ? searching : held)?.requestedOlder) {
           publish({ ...holdPage(session, viewId, model.history.turns, hasNewer), requestedOlder: true });
         }
         return;
