@@ -137,9 +137,9 @@ struct SessionInfoFields: View {
         HStack(alignment: .firstTextBaseline) {
             caption("Goal")
             switch scope.thread.model?.goal.map({ GoalStatus(rawValue: $0.status) }) {
-            case .active: caption("Active")
-            case .complete: caption("Met")
-            case .blocked: caption("Blocked")
+            case .active: GroupLabel("Active", isHeading: false)
+            case .complete: GroupLabel("Met", isHeading: false)
+            case .blocked: GroupLabel("Blocked", isHeading: false)
             default: EmptyView()
             }
         }

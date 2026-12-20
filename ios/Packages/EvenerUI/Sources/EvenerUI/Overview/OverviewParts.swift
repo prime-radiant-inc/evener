@@ -187,9 +187,13 @@ extension OverviewRowLines where Fact == EmptyView, Lines == EmptyView {
 /// A label over a group of rows inside a page: Activity, Workspace.
 struct GroupLabel: View {
     let title: LocalizedStringKey
+    /// False for words set beside a label in its style, such as a goal's
+    /// status, which VoiceOver must not stop on as the start of a group.
+    let isHeading: Bool
 
-    init(_ title: LocalizedStringKey) {
+    init(_ title: LocalizedStringKey, isHeading: Bool = true) {
         self.title = title
+        self.isHeading = isHeading
     }
 
     var body: some View {
@@ -197,7 +201,7 @@ struct GroupLabel: View {
             .textStyle(.groupLabel)
             .foregroundStyle(Theme.inkSecondary)
             .textCase(nil)
-            .accessibilityAddTraits(.isHeader)
+            .accessibilityAddTraits(isHeading ? .isHeader : [])
     }
 }
 
