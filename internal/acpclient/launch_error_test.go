@@ -607,3 +607,24 @@ func TestCloseAfterTheHarnessEndedWaitsForItsStderr(t *testing.T) {
 		t.Fatalf("close took %v", elapsed)
 	}
 }
+
+func TestLateCloseAfterTheHarnessEndedDoesNotWaitForStderr(t *testing.T) {
+	cmd := command(t, "exit-after-bind-stderr-holder")
+	killStderrHolderAtCleanup(t, cmd.Dir)
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, s)
+	// The grace is measured from the reap, so a Close after it has elapsed has
+	// nothing left to wait for even though the descendant still holds stderr.
+	time.Sleep(stderrWait + 100*time.Millisecond)
+	begin := time.Now()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Well under the 500 ms grace; a fresh wait would take all of it.
+	if elapsed := time.Since(begin); elapsed > 300*time.Millisecond {
+		t.Fatalf("close took %v", elapsed)
+	}
+}

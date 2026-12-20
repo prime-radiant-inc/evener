@@ -38,6 +38,7 @@ type Session struct {
 	life       context.Context
 	shutdown   context.CancelFunc
 	done       chan struct{}
+	reapedAt   time.Time // written before done closes
 	mu         sync.Mutex
 	id         acp.SessionId
 	advertised []acp.SessionConfigOption
@@ -85,9 +86,8 @@ const stderrTailLimit = 16 << 10
 // live session holds one.
 const stderrDrainChunk = 4 << 10
 
-// stderrWait bounds how long a failed launch waits for the harness's stderr to
-// end after the harness was reaped; a descendant holding it open must not
-// delay teardown.
+// stderrWait is how long Evener waits after the reap for a reaped harness's
+// stderr to end; a descendant holding it open must not delay teardown.
 const stderrWait = 500 * time.Millisecond
 
 // The SDK serializes writes, but marshals each request before taking its
@@ -301,12 +301,20 @@ func (s *Session) launchError(begin time.Time, err, ctxErr, closeErr error, fres
 }
 
 // awaitStderrEnd waits, bounded, for the harness's stderr to end so the tail
-// holds its last output; a descendant holding the pipe open costs at most
-// stderrWait.
+// holds its last output. The bound is stderrWait after the reap, so a
+// descendant holding the pipe open costs at most that, however many callers
+// wait. A caller that runs before the reap is recorded gets stderrWait from
+// now.
 func (s *Session) awaitStderrEnd() {
+	wait := stderrWait
+	select {
+	case <-s.done:
+		wait = time.Until(s.reapedAt.Add(stderrWait))
+	default:
+	}
 	select {
 	case <-s.stderrDone:
-	case <-time.After(stderrWait):
+	case <-time.After(wait):
 	}
 }
 
@@ -555,6 +563,7 @@ func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 	}()
 	_ = cmd.Wait() // No exec copy goroutines; descendants cannot delay the reap.
 	s.exit = exitOf(cmd.ProcessState, s.evenerCanceled.Load(), s.evenerKilled.Load())
+	s.reapedAt = time.Now()
 	procgroup.KillGroupAfterReap(cmd.Process.Pid)
 	// Drain the child's last frames without depending on escaped descendants.
 	select {
