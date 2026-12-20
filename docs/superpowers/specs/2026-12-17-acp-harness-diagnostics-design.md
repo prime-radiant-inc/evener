@@ -107,7 +107,7 @@ The facts come from two places, the profile's inventory facts and the launch's `
 
 **Launch (`internal/acpclient`).**
 - `connectHarness` gives stderr its own `os.Pipe`, like stdout. A session-owned goroutine drains it continuously into a 16 KiB byte-bounded tail buffer, so a chatty harness never blocks. The buffer is a shared mutex-guarded tail writer in `execsupport/` that also replaces `tailBuffer` (`cmd/evener-hub/spawn.go:1055`) and `boundedTailBuffer` (`agent/internal/codemode/pool.go:1195`).
-- When a failure diagnostic is being built, finalizing waits for stderr EOF or a 500 ms grace after the reap, then closes the read end. A clean `Close` closes it immediately. A descendant that escaped the group kill and writes stderr afterwards gets `EPIPE`.
+- When a failure diagnostic is being built, finalizing waits for stderr EOF or a 500 ms grace after the reap, then closes the read end. A `Close` after the harness ended on its own waits the same way; a `Close` that ends a running harness closes it immediately. A descendant that escaped the group kill and writes stderr afterwards gets `EPIPE`.
 - `startHarness`, `bind`, `initialize` and `supervise` record step, elapsed time, exit, the peer `RequestError`, and `sessionNew` on a `*LaunchError` that wraps the existing sentinels; `Open` returns it instead of today's bare `errors.Join`.
 - `LaunchError.Error()` is a fixed message from step and class, so every consumer printing `err.Error()` (`serve_acp.go:246,252`, `app_threadlifecycle.go:216,222`, `serve_acp_delegates.go:947`) carries no vendor text.
 

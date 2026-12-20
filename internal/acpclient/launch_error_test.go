@@ -585,3 +585,25 @@ func TestEndedBeforeDoneIsNil(t *testing.T) {
 		t.Fatalf("ended %+v while running", le)
 	}
 }
+
+func TestCloseAfterTheHarnessEndedWaitsForItsStderr(t *testing.T) {
+	cmd := command(t, "exit-after-bind-stderr-holder")
+	killStderrHolderAtCleanup(t, cmd.Dir)
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, s)
+	begin := time.Now()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(begin)
+	// A descendant holds stderr open after the harness exited on its own, so
+	// Close waits out the grace period and no longer. The descendant sleeps far
+	// longer than the bound, so the upper bound still proves the grace limits
+	// the wait, with slack for a loaded runner.
+	if elapsed < 400*time.Millisecond || elapsed > 10*time.Second {
+		t.Fatalf("close took %v", elapsed)
+	}
+}

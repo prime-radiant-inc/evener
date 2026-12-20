@@ -599,9 +599,14 @@ func (s *Session) ProcessIdentity() (pgid int, startedAt time.Time, ok bool) {
 	return s.pgid, s.started, true
 }
 
-// Close ends the harness and stops reading its stderr without waiting for it.
+// Close ends the harness and stops reading its stderr. A harness that ended on
+// its own keeps its last output: Close waits at most stderrWait for the drain
+// first, as Ended does. A harness Close itself ends is released at once.
 func (s *Session) Close() error {
 	err := s.closeProcess()
+	if err == nil && !s.exit.ByEvener {
+		s.awaitStderrEnd()
+	}
 	s.releaseStderr()
 	return err
 }

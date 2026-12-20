@@ -72,7 +72,7 @@ func peer(mode string) int {
 			return code
 		}
 		return 1
-	case "stderr-holder":
+	case "stderr-holder", "exit-after-bind-stderr-holder":
 		if code := holdStderrOpen(); code != 0 {
 			return code
 		}
@@ -219,7 +219,7 @@ func peer(mode string) int {
 						`{"type":"select","id":"model","name":"Model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]},`+
 						`{"type":"select","id":"effort","name":"Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}`+
 						`]}`)
-				case "exit-after-bind":
+				case "exit-after-bind", "exit-after-bind-stderr-holder":
 					response(f.ID, `{"sessionId":"vendor-7"}`)
 					fmt.Fprintln(os.Stderr, strings.Join(os.Args[1:], " "), "ended-canary")
 					return 5
