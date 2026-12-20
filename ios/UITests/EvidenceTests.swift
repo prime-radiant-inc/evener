@@ -247,8 +247,9 @@ final class EvidenceTests: EvenerUITestCase {
     }
 
     func testARecordedToolShowsItsRequestAndReturnedFields() {
-        openEvidence("delegate", in: "working")
-        // The agent's state is on the head's facts line, above the request.
+        // The waiting session's first launch started an agent that still
+        // runs, so its state is on the head's facts line, above the request.
+        openEvidence("delegate", in: "waiting")
         let state = waitFor(element("evidence.header").descendants(matching: .any)["evidence.state"].firstMatch)
         let input = waitFor("evidence.assignment")
         let child = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.go.agent.")).firstMatch
