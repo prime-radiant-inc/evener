@@ -594,7 +594,6 @@ struct TranscriptPresentationTests {
         try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
         func retryable() -> [TranscriptBlock] { presentation.blocks.filter(\.isRetryableFailure) }
         try #require(retryable().count == 1, "the live transcript offers no Retry")
-        #expect(!presentation.dockOffersRetry)
 
         let target = Kit.item("target", 2)
         let pages = WireMethod.evenerThreadHistoryTurnsList.name
@@ -606,9 +605,7 @@ struct TranscriptPresentationTests {
                    Kit.read([Kit.turn("target", 3, [target])], incarnation: turnWindowIncarnation))
         try await settled("the located window is open") { presentation.boardHitAnchor != nil }
         #expect(presentation.showingLocatedHistory)
-        // Short of the end the window holds no card, so the dock offers Retry.
         #expect(retryable().isEmpty)
-        #expect(presentation.dockOffersRetry)
 
         presentation.pageLocatedHistory(earlier: false)
         let middle = Kit.item("latest", 20)
@@ -625,7 +622,6 @@ struct TranscriptPresentationTests {
         #expect(presentation.showingLocatedHistory)
         #expect(retryable().count == 1)
         #expect(retryable().first?.turnId == failed.id)
-        #expect(!presentation.dockOffersRetry)
     }
 
     private func unreadActionGroups(withGap: Bool = false) async throws -> (HubScope, SessionScope, TranscriptBlock, TranscriptBlock) {

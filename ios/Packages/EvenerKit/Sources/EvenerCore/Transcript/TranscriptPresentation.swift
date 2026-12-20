@@ -945,13 +945,6 @@ public final class TranscriptPresentation {
         continueBoardHit()
     }
 
-    /// Whether the dock offers Retry: a failure Retry can act on has one
-    /// reachable Retry, its card when the blocks hold it, else the dock's,
-    /// as while a located window short of the end is on screen.
-    public var dockOffersRetry: Bool {
-        isReady && retryableFailureTurnId != nil && !blocks.contains(where: \.isRetryableFailure)
-    }
-
     /// The turn whose failure Retry can act on: the latest turn, while it is
     /// the conversation's live tail and failed.
     private var retryableFailureTurnId: String? {

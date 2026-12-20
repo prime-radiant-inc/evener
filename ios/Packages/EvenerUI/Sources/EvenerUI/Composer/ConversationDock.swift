@@ -2,9 +2,9 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The dock holds a failure's Retry when the transcript on screen holds no
-/// card for it, messages waiting to reach the agent, a harness permission
-/// choice, and the composer. A question replaces
+/// The dock holds messages waiting to reach the agent, a harness permission
+/// choice, and the composer. A failed turn's Retry is on its card in the
+/// transcript. A question replaces
 /// the composer with one form in the transcript. The Needs you button floats
 /// over the first row or lives in the system rail. A sandbox approval's card
 /// is a transcript row too. While the hub can take its Deny it stands in for the
@@ -50,10 +50,6 @@ struct ConversationDock: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        // Read once per evaluation, so the failure's Retry and the room the
-        // dock keeps for it agree.
-        let offersRetry = scope.presentation.dockOffersRetry
-        let height = dockHeight(offersRetry: offersRetry)
         GlassEffectContainer(spacing: Self.gap) {
             VStack(alignment: .leading, spacing: Self.gap) {
                 // Everything above the composer scrolls as one once it is
@@ -62,14 +58,8 @@ struct ConversationDock: View {
                 // squeezed and none is cut through its text. One scroll
                 // view, always there, so a change of room never rebuilds a
                 // part and a field in a card keeps the keyboard.
-                HuggingScroll(mostHeight: aboveDecisionsRoom(in: height)) {
+                HuggingScroll(mostHeight: aboveDecisionsRoom) {
                     VStack(alignment: .leading, spacing: Self.gap) {
-                        // The failure's Retry, when the transcript on screen
-                        // holds no card for it.
-                        if showsComposer, offersRetry,
-                           let error = scope.thread.model?.turns.last?.error {
-                            FailedTurnCard(error: error, retry: scope.retryEligibility) { scope.retry() }
-                        }
                         WaitingMessages(scope: scope, revealDraft: revealDraft)
                         AcpPermissionDock(scope: scope)
                     }
@@ -144,7 +134,7 @@ struct ConversationDock: View {
         // No taller than its room allows, so the transcript stays readable
         // above it, unless a decision and the composer need more: those are
         // never pushed out of the room.
-        .frame(maxHeight: height, alignment: .bottom)
+        .frame(maxHeight: dockHeight, alignment: .bottom)
         // And no taller than what it shows. A frame with only a greatest
         // height grows to whatever it is offered, and the bar offers the
         // whole conversation: the dock would claim room it never draws in,
@@ -159,24 +149,24 @@ struct ConversationDock: View {
     /// there scroll in no more than this, so the dock keeps to its room and
     /// the transcript keeps its share however short the room gets, as it
     /// does with the keyboard up in landscape.
-    private func aboveDecisionsRoom(in dockHeight: CGFloat?) -> CGFloat? {
+    private var aboveDecisionsRoom: CGFloat? {
         dockHeight.map { max(0, $0 - essentialsHeight - Self.topInset - Self.bottomInset) }
     }
 
     /// What the dock always keeps: the decisions and the composer, and a few
     /// lines of messages waiting above the composer. A short window, as with
     /// the keyboard up in landscape, puts the decision beside the composer.
-    private func essentialHeight(offersRetry: Bool) -> CGFloat {
+    private var essentialHeight: CGFloat {
         essentialsHeight + Self.topInset + Self.bottomInset
             + (reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
-            + (hasScrollingContent(offersRetry: offersRetry) ? leastScrollHeight : 0)
+            + (hasScrollingContent ? leastScrollHeight : 0)
     }
 
     /// Whether the scrolling part of the dock has anything to show. Reserving
     /// a few lines for it keeps a taller composer from squeezing a waiting
-    /// message or a failure's Retry out of sight.
-    private func hasScrollingContent(offersRetry: Bool) -> Bool {
-        WaitingMessages.hasEntries(in: scope) || showsAcpPermission || offersRetry
+    /// message out of sight.
+    private var hasScrollingContent: Bool {
+        WaitingMessages.hasEntries(in: scope) || showsAcpPermission
     }
 
     /// Where the dock owns a half of its own below a fold, the transcript is
@@ -199,8 +189,8 @@ struct ConversationDock: View {
     /// The room the dock may take: its share of a room it shares with the
     /// transcript, or what it always keeps, whichever is more, and never
     /// more than the room.
-    private func dockHeight(offersRetry: Bool) -> CGFloat? {
-        room.map { min($0.height, max($0.mostDockHeight, essentialHeight(offersRetry: offersRetry))) }
+    private var dockHeight: CGFloat? {
+        room.map { min($0.height, max($0.mostDockHeight, essentialHeight)) }
     }
 
     static let gap: CGFloat = 8

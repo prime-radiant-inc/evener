@@ -2487,8 +2487,7 @@ final class TranscriptTests: EvenerUITestCase {
         let dock = waitFor("conversation.dock.bar")
         XCTAssertFalse(dock.descendants(matching: .any).matching(identifier: "transcript.retry").firstMatch.exists,
                        "the dock offers a second Retry")
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "transcript.retry").count, 1,
-                       "Retry is offered more than once")
+        assertOneEnabledRetry()
         shot("transcript-chat-failed", wholeScreen: true)
 
         retry.tap()
@@ -2505,11 +2504,20 @@ final class TranscriptTests: EvenerUITestCase {
         tap("sheet.settings.done")
     }
 
+    /// A failure Retry can act on has one Retry on screen, enabled.
+    private func assertOneEnabledRetry(file: StaticString = #filePath, line: UInt = #line) {
+        let retries = app.descendants(matching: .any).matching(identifier: "transcript.retry")
+        XCTAssertEqual(retries.count, 1, "Retry is not offered exactly once", file: file, line: line)
+        XCTAssertEqual(retries.matching(NSPredicate(format: "isEnabled == true")).count, 1,
+                       "the one Retry is not enabled", file: file, line: line)
+    }
+
     func testAFailedTurnEndsInACardThatRetries() {
         launch("-demo", "-session", "failed")
         waitFor("transcript")
         let retry = waitFor("transcript.retry")
         XCTAssertTrue(retry.isEnabled)
+        assertOneEnabledRetry()
         shot("transcript-failed")
 
         retry.tap()
