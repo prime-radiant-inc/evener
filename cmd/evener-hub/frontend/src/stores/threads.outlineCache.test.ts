@@ -1053,6 +1053,45 @@ describe("cached outline open", () => {
     }
   });
 
+  it("advances the prefetched cursor while a live append is still waiting to commit", async () => {
+    resetThreadsStoreForTests();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));
+    const rows = Array.from({ length: 43 }, (_, entry) =>
+      itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 } }),
+    );
+    const snapshot = { incarnation: INCARNATION, length: 42 };
+    const cursors: unknown[] = [];
+    const client = connectOutlineClient((fake) => {
+      fake.on("thread/read", () =>
+        responseFixture({ response: { olderCursor: "earlier" }, turns: turnsFromRows(rows.slice(2, 42)), snapshot }),
+      );
+      fake.on("thread/turns/list", ({ cursor }) => {
+        cursors.push(cursor);
+        const page = { bootGeneration: "1", epoch: 1, snapshot };
+        if (cursor === "earlier") return { ...page, data: turnsFromRows(rows.slice(1, 2)), nextCursor: "first" };
+        return { ...page, data: turnsFromRows(rows.slice(0, 1)), snapshot: { ...snapshot, length: 43 } };
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const prefetch = prefetchOlderOutlineChunk(REF, "earlier");
+      emitHistory(client, { length: 43, items: rows.slice(42) });
+      expect(await prefetch).toBe("applied");
+      expect(liveSession().olderCursor).toBe("first");
+      expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items).toHaveLength(41);
+      await flushLiveWrite(liveSession());
+      expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items).toHaveLength(40);
+      await threadsStore.getState().loadOlderTurns(REF);
+      expect(cursors).toEqual(["earlier", "first"]);
+      expect(liveSession().oldest?.entry).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
   it.each(["direct", "prefetch", "quota", "prefetch-quota", "find-quota"])(
     "keeps hub backfill out of another pane's live tail (%s)",
     async (mode) => {

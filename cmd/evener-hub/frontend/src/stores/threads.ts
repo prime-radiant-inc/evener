@@ -10027,15 +10027,18 @@ function installOutlineCacheHooks(): void {
         !model ||
         !history ||
         history.incarnation !== storedAuthority.incarnation ||
-        history.length !== storedAuthority.snapshotLength ||
+        history.length < storedAuthority.snapshotLength ||
         history.epoch !== storedAuthority.epoch ||
         history.bootGeneration !== storedAuthority.bootGeneration
       )
         return;
       if (prefetchedCursor !== undefined) {
+        // Live appends grow the tail without superseding the latest read's older frontier.
+        if ((history.readLength ?? history.length) > storedAuthority.snapshotLength) return;
         if (model.olderCursor === prefetchedCursor) return withOlderFrontier(model, olderCursor);
         return;
       }
+      if (history.length !== storedAuthority.snapshotLength) return;
       const turns = limitOutlineTurns(history.turns, limit, "newest");
       if (turns !== history.turns) return withDisplay(model, { ...history, turns }, model.overlay ?? {});
     };
