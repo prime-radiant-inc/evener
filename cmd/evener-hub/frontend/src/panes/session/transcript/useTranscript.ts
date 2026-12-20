@@ -115,6 +115,7 @@ function holdPage(session: ReaderPage["session"], viewId: string, turns: TurnMod
   return {
     session,
     storedAuthority: session.storedAuthority,
+    oldestCached: session.oldest,
     viewId,
     turns: withoutEphemeralFlushRows(turns),
     offEnd: true,
@@ -284,7 +285,7 @@ function useTranscriptInternal(
     }
     if (!session) return;
     let active = true;
-    void restoreOutlinePage(restoring.session, session, restoring.turns)
+    void restoreOutlinePage(restoring.session, session, restoring.turns, restoring.oldestCached)
       .catch(() => undefined)
       .then((turns) => {
         if (!active) return;
@@ -294,8 +295,15 @@ function useTranscriptInternal(
           const last = outlineBounds(turns).last;
           const newest = tail && outlineBounds(tail).last;
           const hasNewer = restoring.hasNewer || (!!newest && comparePositions(newest, last) > 0);
-          setPage({ ...restoring, session, storedAuthority: session.storedAuthority, turns, hasNewer });
-        } else if (restoring.session === session) setPage(restoring);
+          setPage({
+            ...restoring,
+            session,
+            storedAuthority: session.storedAuthority,
+            oldestCached: session.oldest,
+            turns,
+            hasNewer,
+          });
+        }
         setRetained(undefined);
       });
     return () => {

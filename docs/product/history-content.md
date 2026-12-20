@@ -565,10 +565,10 @@ updates the readers holding that row. Only the live tail supplies temporary
 previews. The pane keeps its window across layout changes and drops it on a
 jump to Live. If the cache advanced while the pane was away, the pane rereads
 its window on return and pages through any intervening rows before rejoining
-the live tail. If the last subscriber left, the pane restores that window only
-when the snapshot, fences and cached range still match. It rereads the cached
-rows and keeps any saved rows that still border them. Otherwise it shows the
-fresh tail.
+the live tail. If the last subscriber left, the snapshot and fences must also
+match. The pane keeps saved rows only if they still border the same cached
+range. If a replacement no longer covers that range, the pane shows the fresh
+tail instead of restoring superseded rows.
 Selecting a palette match asks Find to restore that item in the
 destination pane. Closing Find cancels only Find's demand. A local page must
 still belong to the same reader, session, committed snapshot and alias fences

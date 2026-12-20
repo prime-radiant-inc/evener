@@ -723,7 +723,12 @@ export async function readLocalOutlinePage(
 }
 
 /** A pane may outlive the last owner. Reload its range because even the same cut can have replacement rows. */
-export async function restoreOutlinePage(previous: OutlineSession, session: OutlineSession, turns: TurnModel[]) {
+export async function restoreOutlinePage(
+  previous: OutlineSession,
+  session: OutlineSession,
+  turns: TurnModel[],
+  oldest: ThreadItemPosition | undefined,
+) {
   const cut = previous.storedAuthority;
   if (
     previous.cacheKey !== session.cacheKey ||
@@ -740,8 +745,7 @@ export async function restoreOutlinePage(previous: OutlineSession, session: Outl
   const limit = turns.reduce((count, turn) => count + turn.items.length, 0);
   const result = await readLocalOutlinePage(session, { before }, limit);
   if (!result) return;
-  // Saved rows precede the disk range. Only carry them across the same boundary.
-  const { oldest } = previous;
+  // A background replacement can move the same session's boundary while the pane is away.
   const saved = oldest && comparePositions(first, oldest) < 0 && comparePositions(oldest, session.oldest) === 0;
   const held = saved ? outlineBounds(turns, oldest) : { first, last };
   const bounds = outlineBounds(result.turns);

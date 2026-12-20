@@ -1595,6 +1595,8 @@ describe("cached outline open", () => {
     ["background", 45, false],
     ["background", 45, true],
     ["closed", 0, true],
+    ["replaced", 0, false],
+    ["replaced", 45, false],
   ] as const)(
     "restores a %s reader on remount after edits and %i appends (saved prefix: %s)",
     async (owner, count, saved) => {
@@ -1617,7 +1619,7 @@ describe("cached outline open", () => {
       const pane: OpenPaneRecord = { id: "background-return", type: "session", params: { ref: REF }, slot: "main" };
       const view = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
       await threadsStore.getState().ensureThread(REF);
-      const lease = owner === "background" ? acquireBackgroundThread(REF) : undefined;
+      const lease = owner === "closed" ? undefined : acquireBackgroundThread(REF);
       await lease?.ready;
       await settleOutlineWritesForTests();
       const session = liveSession();
@@ -1633,7 +1635,21 @@ describe("cached outline open", () => {
       }
       expect(session.readers.size).toBe(0);
       const appended = Array.from({ length: count }, (_, i) => row(85 + i));
-      if (lease) {
+      const replacement = [...rows, ...appended].slice(-40);
+      if (owner === "replaced") {
+        client.on("thread/read", (params) =>
+          responseFixture({
+            turns: turnsFromRows(replacement),
+            response: {
+              requestGeneration: params.requestGeneration,
+              replacedHeldHistory: true,
+              olderCursor: "earlier",
+            },
+            snapshot: { ...snapshot, length: 86 + count },
+          }),
+        );
+        await threadsStore.getState().refreshThread(REF);
+      } else if (lease) {
         emitHistory(client, { length: 86 + count, items: [row(2, 2), row(84, 2), ...appended] });
         await flushLiveWrite(session);
       } else {
@@ -1645,7 +1661,8 @@ describe("cached outline open", () => {
       }
       await settleOutlineWritesForTests();
       const stored = await disk.readOutlineWindow(HUB, REF, 1, { after: { entry: 1, item: 0 } });
-      expect(stored.window?.items[0]).toMatchObject({ transcriptKey: "row_2", version: 2 });
+      if (owner === "replaced") expect(stored.window?.items[0]?.transcriptKey).toBe(replacement[0]?.id);
+      else expect(stored.window?.items[0]).toMatchObject({ transcriptKey: "row_2", version: 2 });
       if (lease) {
         await threadsStore.getState().ensureThread(REF);
         expect(liveSession()).toBe(session);
@@ -1654,6 +1671,11 @@ describe("cached outline open", () => {
       try {
         const shown = () => returned.result.current.model?.turns[0]?.items;
         await waitFor(() => expect(shown()).toBeDefined());
+        if (owner === "replaced") {
+          expect(shown()?.map((item) => item.id)).toEqual(replacement.map((item) => item.id));
+          expect(returned.result.current.hasOlder).toBe(true);
+          return;
+        }
         if (count) {
           act(() => returned.result.current.onVisiblePosition?.(rows[80]?.position, rows[84]?.position, true));
           await waitFor(() => expect(shown()?.at(-1)?.id).toBe(appended.at(-1)?.id));

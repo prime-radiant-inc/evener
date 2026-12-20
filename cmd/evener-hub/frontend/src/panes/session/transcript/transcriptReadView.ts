@@ -8,6 +8,7 @@ export type TranscriptReadRole = "session" | "transcript" | "cascade";
 export interface TranscriptReaderPage {
   readonly session: OutlineSession;
   readonly storedAuthority: OutlineSession["storedAuthority"];
+  readonly oldestCached: OutlineSession["oldest"];
   readonly viewId: string;
   readonly turns: TurnModel[];
   readonly hasNewer: boolean;
