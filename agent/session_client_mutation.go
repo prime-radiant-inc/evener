@@ -836,37 +836,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		}
 		return nil
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		response = appwire.TurnStartResponse{
-			Turn: appwire.Turn{
-				ID:     record.StableTurnID,
-				Status: appwire.TurnStatusInProgress,
-			},
-			Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method)),
-		}
-		result, marshalErr := json.Marshal(response)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		// Name the new turn only when the slot is free. The slot names the turn
-		// that is RUNNING, and a running turn keeps its name: an accepted reply
-		// or follow-up admitted beside it has not run yet, so repointing the slot
-		// at it would aim a Stop at the wrong turn and clear the guard it was
-		// admitted through. claimClientMutationStart names the pending turn when
-		// it is claimed, and there it is authoritative.
-		if snapshot.ActiveTurnID == "" {
-			snapshot.ActiveTurnID = record.StableTurnID
-		}
-		snapshot.PendingExecutions[record.ClientMutationID] = appwire.PendingMutation{
-			Actor:            wireSessionActor(record.Actor),
-			ClientMutationID: record.ClientMutationID,
-			Method:           record.Method,
-			Input:            cloneClientMutationInput(params.Input),
-			ExecutionState:   "accepted",
-			TurnID:           record.StableTurnID,
-			ProjectionState:  acceptedClientMutationProjection(record.Method),
-		}
-		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-		return nil
+		return applyStartInput(s.ID(), snapshot, record, &params, &response)
 	})
 	if err != nil {
 		return appwire.TurnStartResponse{}, err
