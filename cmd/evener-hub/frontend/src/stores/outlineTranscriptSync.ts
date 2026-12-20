@@ -670,6 +670,24 @@ export function localOutlineSession(ref: string): OutlineSession | undefined {
   return session?.paused ? undefined : session;
 }
 
+// Clear retires the local page, but its lower bound still proves which rows
+// the display trimmed. The server cursor (or end) borders that wider range.
+export function clearedOutlineGap(ref: string, model: ThreadModel) {
+  if (!model.capabilities?.pageBefore || !suppressionReader(ref)) return;
+  const session = sessions.get(ref);
+  const history = model.history;
+  if (
+    !session?.oldest ||
+    !history ||
+    history.incarnation !== session.storedAuthority.incarnation ||
+    history.bootGeneration !== session.storedAuthority.bootGeneration ||
+    history.epoch !== session.storedAuthority.epoch
+  )
+    return;
+  const before = outlineBounds(history.turns).first;
+  if (before && comparePositions(session.oldest, before) < 0) return { session, before };
+}
+
 export async function readLocalOutlinePage(
   session: OutlineSession,
   edge: { before: ThreadItemPosition } | { after: ThreadItemPosition },

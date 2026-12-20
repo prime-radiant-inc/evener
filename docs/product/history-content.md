@@ -494,6 +494,10 @@ refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction and schema resets. A reset drops only
 reconstructible transcript data. Drafts and the outbox are separate.
 
+After Clear, an open pane can still retrieve trimmed rows from a hub that
+supports position reads. It asks for the page before the first item in
+memory and leaves cache writes suppressed.
+
 Opening a conversation immediately protects it from local eviction. The lookup
 is read-only. On a hit from an earlier hour, the browser queues the preview's
 fence check before the separate last-access write. That write checks

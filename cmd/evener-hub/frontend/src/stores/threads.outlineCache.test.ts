@@ -785,8 +785,8 @@ describe("cached outline open", () => {
     return keys;
   }
 
-  it.each(["midpoint", "measured end"])("keeps the reading line across a forward page at the %s", async (trigger) => {
-    const hidden = trigger === "measured end" ? { from: 19, to: 40 } : undefined;
+  it.each(["midpoint", "end", "retry"])("keeps the reading line across a forward page: %s", async (trigger) => {
+    const hidden = trigger !== "midpoint" ? { from: 19, to: 40 } : undefined;
     const keys = await seedLocalPages(60, false, new IDBFactory(), [], hidden);
     await previewCachedThread(REF);
     liveSession().readerPageSize = 20;
@@ -824,13 +824,34 @@ describe("cached outline open", () => {
         await act(async () => geometry.notify());
       };
       await scrollTo(950);
-      await scrollTo(hidden ? port.scrollHeight - port.clientHeight : 1750);
+      if (trigger === "retry") {
+        const disk = currentTranscriptCachePort();
+        if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+        const reads = vi.spyOn(disk, "readOutlineWindow").mockRejectedValueOnce(new Error("storage unavailable"));
+        const end = port.scrollHeight - port.clientHeight;
+        await scrollTo(end);
+        const { anchorId, anchorOffset } = captureElementView(port);
+        view.rerender(body());
+        await scrollTo(end);
+        expect(reads).toHaveBeenCalledTimes(1);
+        expect(result.current.hasOlder).toBe(false);
+        expect(result.current.olderError).toBeNull();
+        expect(result.current.newerFailure).toBeDefined();
+        act(() => result.current.newerFailure?.retry());
+        expect(result.current.model?.turns[0]?.items.map((item) => item.id)).toEqual(keys.slice(0, 40));
+        expect(captureElementView(port)).toMatchObject({ anchorId, anchorOffset });
+        expect(reads).toHaveBeenCalledTimes(2);
+        expect(reads.mock.calls[1]).toEqual(reads.mock.calls[0]);
+      } else {
+        await scrollTo(hidden ? port.scrollHeight - port.clientHeight : 1750);
+      }
       const { anchorId, anchorOffset } = captureElementView(port);
       const start = keys.indexOf(anchorId ?? "");
       expect(start).toBeGreaterThan(0);
       expect(start).toBeLessThan(20);
       expect(anchorOffset).toBeLessThan(0);
       await waitFor(() => expect(result.current.hasOlder).toBe(true));
+      expect(result.current.newerFailure).toBeUndefined();
       expect(result.current.hasNewer).toBe(true);
       expect(result.current.model?.turns[0]?.items.map((item) => item.id)).toEqual(keys.slice(start, start + 40));
       view.rerender(body());
@@ -1344,6 +1365,53 @@ describe("cached outline open", () => {
       ]) {
         expect(ids(model)?.slice(-2)).toEqual([rows.at(-1)?.id, recorded.id]);
       }
+    } finally {
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
+  it.each([undefined, "earlier"])("pages back trimmed rows after Settings Clear (cursor: %s)", async (olderCursor) => {
+    resetThreadsStoreForTests();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+    setTranscriptCachePortForTests(disk);
+    const row = (entry: number, version = 1) =>
+      itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 }, version });
+    const rows = Array.from({ length: 85 }, (_, entry) => row(entry));
+    const snapshot = { incarnation: INCARNATION, length: rows.length };
+    const initial = responseFixture({
+      snapshot,
+      turns: turnsFromRows(olderCursor ? rows.slice(5) : rows),
+      response: olderCursor ? { olderCursor } : {},
+    });
+    initial.thread.evener.capabilities = { ...initial.thread.evener.capabilities, pageBefore: true };
+    const requests: unknown[] = [];
+    const client = connectOutlineClient((fake) => {
+      fake.on("thread/read", () => initial);
+      fake.on("thread/turns/list", ({ before, cursor }) => {
+        requests.push({ before, cursor });
+        return { data: turnsFromRows(rows.slice(0, before?.entry ?? 5)), bootGeneration: "1", epoch: 1, snapshot };
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const { result, unmount } = renderHook(() => useTranscript(REF, "live"));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+    try {
+      expect(shown()).toEqual(rows.slice(45).map((row) => row.id));
+      await act(async () => expect((await clearCachedSessions()).committed).toBe(true));
+      expect(result.current.hasOlder).toBe(true);
+      await act(() => result.current.loadOlder());
+      expect(requests).toEqual([{ before: { entry: 45, item: 0 }, cursor: olderCursor }]);
+      expect(shown()).toEqual(rows.map((row) => row.id));
+      await act(async () => {
+        emitHistory(client, { length: 86, items: [row(84, 2)] });
+        await settleOutlineWritesForTests();
+      });
+      expect(result.current.model?.turns[0]?.items.at(-1)?.version).toBe(2);
+      expect(result.current.hasOlder).toBe(false);
+      expect(threadsStore.getState().cacheLifetimes.get(REF)?.suppressed).toBe(true);
+      expect((await disk.getSessionByRef(HUB, REF)).session).toBeUndefined();
     } finally {
       unmount();
       threadsStore.getState().releaseThread(REF);

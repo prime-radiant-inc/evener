@@ -219,8 +219,9 @@ for the background queue.
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
    protect detail; failed reads leave summaries available for another attempt.
-   If an older local page fails to load, the reader keeps its place and stops
-   asking for that page until the user clicks Retry or runs Search Older again.
+   If a local page fails to load in either direction, the reader keeps its
+   place. Retry requests the same range without another scroll. Search Older
+   can also retry a failed older page.
    If Find cannot read a local page, it reports an incomplete search and
    keeps the current match until the reader retries.
 

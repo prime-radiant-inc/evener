@@ -344,6 +344,7 @@ function LiveConversationBody({
     olderReadInFlight,
     loadOlderReportingError,
     olderError,
+    newerFailure,
     olderPermanent,
     cancelOlder,
     findOlder,
@@ -805,12 +806,12 @@ function LiveConversationBody({
         showSeenDividerTurnId={seenBoundary.dividerTurnId ?? undefined}
         opensAtRow={flow.openingAtRow}
         loadOlderRow={
-          hasOlder && (
+          (hasOlder || newerFailure) && (
             <LoadOlderRow
-              onLoad={loadOlderReportingError}
+              onLoad={newerFailure?.retry ?? loadOlderReportingError}
               loading={loadingOlder}
               readInFlight={olderReadInFlight}
-              error={olderError}
+              error={newerFailure?.error ?? olderError}
               pageKey={olderPageKey ?? null}
               readerActive={readerActive}
               readerScrolledUp={flow.isReaderScrolledUp}

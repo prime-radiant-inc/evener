@@ -50,6 +50,7 @@ import {
   canonicalSkillNames,
   collectAuthoritativeMutationIds,
   compareBootGeneration,
+  comparePositions,
   DAEMONLESS_BOOT_GENERATION,
   ErrorTranscriptHistoryFailed,
   errorText,
@@ -160,6 +161,7 @@ import {
   cachedModel,
   captureOutlineHistory,
   captureOutlineOverlay,
+  clearedOutlineGap,
   clearOutlineCache,
   closeOutlineSession,
   commitOutlineRead,
@@ -4698,11 +4700,17 @@ function oldestHeldPosition(model: ThreadModel | undefined): ThreadItemPosition 
   return oldest;
 }
 
-function olderItemsParams(ref: string, cursor: string, client?: AppwireClientLike) {
-  if (client !== undefined && outlineProtocolEnabled(client) && !outlineReadsDisabled(ref)) {
-    return { ref, cursor, itemsView: "outline", itemLimit: OUTLINE_ITEM_LIMIT } as const;
+function olderItemsParams(
+  ref: string,
+  cursor: string | undefined,
+  client: AppwireClientLike,
+  before?: ThreadItemPosition,
+) {
+  const edge = { ref, ...(cursor ? { cursor } : {}), ...(before ? { before } : {}) };
+  if (outlineProtocolEnabled(client) && !outlineReadsDisabled(ref)) {
+    return { ...edge, itemsView: "outline", itemLimit: OUTLINE_ITEM_LIMIT } as const;
   }
-  return { ref, cursor, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE } as const;
+  return { ...edge, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE } as const;
 }
 
 function attachmentBlob(attachment: InputAttachment): Blob {
@@ -8904,6 +8912,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       const capturedRef = model.ref;
       const capturedCursor = model.olderCursor;
       const capturedFrontier = model.olderFrontier;
+      const gap = clearedOutlineGap(ref, model);
       const capturedHydrations = threadsStore.getState().hydrations.get(ref) ?? 0;
       const capturedPageGeneration = olderPageGeneration(ref);
       // The same ownership/epoch/generation guard the server path uses, applied
@@ -8917,6 +8926,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           current.ref === capturedRef &&
           current.olderCursor === capturedCursor &&
           current.olderFrontier === capturedFrontier &&
+          comparePositions(clearedOutlineGap(ref, current)?.before, gap?.before) === 0 &&
           (threadsStore.getState().hydrations.get(ref) ?? 0) === capturedHydrations &&
           olderPageGeneration(ref) === capturedPageGeneration &&
           !pendingThreadHydrations.has(ref) &&
@@ -8925,9 +8935,10 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       };
       if (!stillOwned()) return;
       // Never manufacture a wire cursor from a display-only boundary.
-      if (!capturedCursor) return;
+      if (!capturedCursor && !gap) return;
       const savedPageRequest = savedFallbackPageParams(model, ref);
-      const prefetched = savedPageRequest ? undefined : takePrefetchedOlderPage(ref, capturedCursor);
+      const prefetched =
+        !capturedCursor || gap || savedPageRequest ? undefined : takePrefetchedOlderPage(ref, capturedCursor);
       const local = localOutlineSession(ref);
       if (prefetched !== undefined && !local) {
         const current = threadsStore.getState().threads.get(ref);
@@ -8951,22 +8962,11 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           (local && prefetched) ??
           (await client.request(
             "thread/turns/list",
-            savedPageRequest ?? olderItemsParams(ref, capturedCursor, client),
+            savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before),
           ));
       } catch (error) {
         if (isStaleCursorError(error)) {
-          const current = threadsStore.getState().threads.get(ref);
-          if (
-            !current ||
-            getWiredClient() !== client ||
-            getReadyEpoch() !== capturedEpoch ||
-            current.ref !== capturedRef ||
-            current.olderCursor !== capturedCursor ||
-            (threadsStore.getState().hydrations.get(ref) ?? 0) !== capturedHydrations ||
-            olderPageGeneration(ref) !== capturedPageGeneration ||
-            pendingThreadHydrations.has(ref)
-          )
-            return;
+          if (!stillOwned()) return;
           await refreshTrackedThread(client, capturedEpoch, capturedRef, true);
           return;
         }
@@ -8977,12 +8977,16 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // `model`) so a live notification that arrived during the await isn't
       // clobbered by prepending onto a stale snapshot.
       if (!stillOwned()) return;
-      // Saved pages add to the displayed history without advancing the live cache.
-      if (savedPageRequest || historyFallback(resp)) {
+      // Saved and post-Clear pages extend the display without writing the cache.
+      if (gap || savedPageRequest || historyFallback(resp)) {
         const current = threadsStore.getState().threads.get(ref);
         if (!current) return;
+        const merged = mergeOlderItemPage(current, resp);
+        // An accepted page now names the display's own cursor or end.
+        if (gap && merged !== current && merged.history?.invalidatedAtGeneration === undefined)
+          gap.session.oldest = undefined;
         advanceOlderPageGeneration(ref, capturedPageGeneration);
-        putThreadModel(ref, mergeOlderItemPage(current, resp));
+        putThreadModel(ref, merged);
         return;
       }
       // The hub page borders the durable range, not necessarily the live tail.
@@ -8994,7 +8998,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (local && outcome !== "applied") {
         // An unchanged cursor keeps the pager's demand alive. Reuse a page
         // refused by storage, but fetch again if its authority was rejected.
-        if (outcome === "skipped") local.prefetchedOlder.set(capturedCursor, { response: resp, requested: true });
+        if (outcome === "skipped" && capturedCursor)
+          local.prefetchedOlder.set(capturedCursor, { response: resp, requested: true });
         return;
       }
       advanceOlderPageGeneration(ref, capturedPageGeneration);

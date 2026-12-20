@@ -89,6 +89,7 @@ export interface UseTranscriptResult {
   returnToLive?(): void;
   // Newer history exists beyond this view's bounded window.
   hasNewer?: boolean;
+  newerFailure?: { error: string; retry(): void };
 }
 
 import {
@@ -345,6 +346,8 @@ function useTranscriptInternal(
   const [reading, setReading] = useState(false);
   const [failure, setLocalFailure] = useState<{ id: string; key: string; error: unknown }>();
   const localFailure = failure?.key === localKey ? failure : undefined;
+  const newerKey = session && hasNewer && last ? `newer:${positionKey(last)}` : undefined;
+  const newerFailure = failure?.key === newerKey ? failure : undefined;
   useLayoutEffect(() => {
     setLocalFailure(undefined);
     setPage(forThisView);
@@ -371,8 +374,8 @@ function useTranscriptInternal(
       const active = pending.current.get(id);
       if (active) return active;
       if (sweep && !searching && held) setProbe(held);
-      const olderKey = !forward && !sweep && localKey;
-      if (olderKey) setLocalFailure(undefined);
+      const key = sweep ? undefined : forward ? newerKey : localKey;
+      if (key) setLocalFailure(undefined);
       setReading(true);
       const request = readLocalOutlinePage(session, forward ? { after: last } : { before: first })
         .then((result) => {
@@ -407,7 +410,7 @@ function useTranscriptInternal(
           });
         })
         .catch((error) => {
-          if (olderKey && pending.current.get(id) === request) setLocalFailure({ id, key: olderKey, error });
+          if (key && pending.current.get(id) === request) setLocalFailure({ id, key, error });
           throw error;
         })
         .finally(() => {
@@ -416,7 +419,7 @@ function useTranscriptInternal(
       pending.current.set(id, request);
       return request;
     },
-    [session, readerActive, viewId, search, display, searching, held, forThisView, cancelLocal],
+    [session, readerActive, viewId, search, display, searching, held, forThisView, cancelLocal, newerKey],
   );
   const loadOlder = useCallback(
     () =>
@@ -443,10 +446,17 @@ function useTranscriptInternal(
     committedEntry().paging.cancel(findConsumer);
   }, [committedEntry, findConsumer, cancelLocal]);
   const olderFailure = localFailure ?? (state.error === null ? undefined : state);
+  const loadNewer = () => {
+    void readPage(viewId, "newer")?.catch(() => {});
+  };
   return {
     model,
     tail,
     hasNewer,
+    newerFailure: newerFailure && {
+      error: sessionActionError("Couldn't load newer turns", newerFailure.error),
+      retry: loadNewer,
+    },
     returnToLive:
       held === undefined
         ? undefined
@@ -476,9 +486,7 @@ function useTranscriptInternal(
                 firstVisible: visibleEnd,
                 outlineComplete: false,
               });
-            if (hasNewer && (measuredEnd || crossedMidpoint)) {
-              void readPage(viewId, "newer")?.catch(() => {});
-            }
+            if (hasNewer && !newerFailure && (measuredEnd || crossedMidpoint)) loadNewer();
           }
         : undefined,
     olderPageKey,
