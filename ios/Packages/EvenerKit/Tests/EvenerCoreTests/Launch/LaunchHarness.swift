@@ -108,11 +108,12 @@ final class LaunchHub {
     }
 
     /// The oldest unanswered request for `method` (and `forwarded`, for a
-    /// forwarded call), waiting for the form to send it.
-    func request(_ method: String, forwarded: String? = nil) async -> Request {
+    /// forwarded call), waiting for the form to send it. Throws when the
+    /// test's time limit ends the wait first, so only that test fails.
+    func request(_ method: String, forwarded: String? = nil) async throws -> Request {
         let matches = { (request: Request) in request.method == method && request.forwarded == forwarded }
         await eventually { self.pending.contains(where: matches) }
-        let index = pending.firstIndex(where: matches)!
+        let index = try #require(pending.firstIndex(where: matches))
         return pending.remove(at: index)
     }
 
@@ -128,8 +129,8 @@ final class LaunchHub {
     }
 
     /// Answers the oldest request for `method` with `result`.
-    func answer(_ method: String, forwarded: String? = nil, _ result: String) async {
-        reply(await request(method, forwarded: forwarded), result)
+    func answer(_ method: String, forwarded: String? = nil, _ result: String) async throws {
+        reply(try await request(method, forwarded: forwarded), result)
     }
 
     /// Every request sent so far for `method` (and `forwarded`).

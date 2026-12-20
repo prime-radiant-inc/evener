@@ -19,8 +19,8 @@ func running(
     models: [ModelDescriptor] = []
 ) async throws -> Task<Void, Never> {
     let task = Task { await store.run() }
-    await hub.answer("evener/projects/recent", projectList(projects))
-    await hub.answer("model/list", try modelList(models))
+    try await hub.answer("evener/projects/recent", projectList(projects))
+    try await hub.answer("model/list", try modelList(models))
     await eventually { !store.loadingModels }
     return task
 }
@@ -70,7 +70,7 @@ struct LaunchStoreTests {
         #expect(reopened.promptAttachmentAnchors.map(\.offset) == [0])
         #expect(reopened.promptMentions == store.promptMentions)
         let starting = Task { await reopened.start() }
-        let request = await hub.request("thread/start")
+        let request = try await hub.request("thread/start")
         let input = try startParams(request).input
         let prompt = "(attached image 1: proof.png) 📦 [image 1] /tools:status then /tools:status"
         let selected = try #require(prompt.range(of: "/tools:status", options: .backwards))
@@ -91,7 +91,7 @@ struct LaunchStoreTests {
         await store.setCwd("/source", refresh: false)
         store.selectPlugins(["tools"])
         let loading = Task { try await store.slashCatalog() }
-        let request = await hub.request("evener/spawn/slashCatalog")
+        let request = try await hub.request("evener/spawn/slashCatalog")
         let catalog = try request.params(as: SpawnSlashCatalogParams.self)
         #expect(catalog.cwd == "/source")
         #expect(catalog.launchOverrides?.enabledPlugins == ["tools"])
@@ -101,7 +101,7 @@ struct LaunchStoreTests {
         for option in options { store.toggleSelection(option) }
         let reopened = makeStore(hub, persistence: storage)
         let starting = Task { await reopened.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         #expect(try startParams(start).input == [InputItem(type: "skill", name: "triage"), InputItem(type: "command", name: "tools:status")])
         hub.reply(start, startedThread())
         #expect(createdRef(await starting.value) != nil)
@@ -115,7 +115,7 @@ struct LaunchStoreTests {
         let store = makeStore(hub, persistence: storage)
         await store.setCwd("/project", refresh: false)
         let load = Task { try await store.loadHarnesses() }
-        await hub.answer("evener/harnesses/list", #"{"data":[{"id":"work","kind":"evener","fileInput":true}]}"#)
+        try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"work","kind":"evener","fileInput":true}]}"#)
         try await load.value
         await store.selectHarness("work")
         store.setManager(true)
@@ -123,7 +123,7 @@ struct LaunchStoreTests {
         store.setPrompt("hello")
         let reopened = makeStore(hub, persistence: storage)
         let starting = Task { await reopened.start() }
-        let request = await hub.request("thread/start")
+        let request = try await hub.request("thread/start")
         let params = try startParams(request)
         #expect(params.harness == "work")
         #expect(params.manager)
@@ -139,13 +139,13 @@ struct LaunchStoreTests {
         let store = makeStore(hub)
         store.setPrompt("  hello\n ")
         Task { await store.setCwd(" /project ") }
-        _ = await hub.request("model/list")
+        _ = try await hub.request("model/list")
 
         let starting = Task { await store.start() }
         await eventually { store.submitting }
         #expect(await store.start() == .blocked)
 
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         #expect(try startParams(start) == ThreadStartParams(cwd: "/project", input: [InputItem(type: "text", text: "  hello\n ")]))
         #expect(start.handlerParams["model"] == nil)
         #expect(start.handlerParams["source"] == nil)
@@ -163,7 +163,7 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let loading = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await loading.value
         store.selectModel(modelA)
         store.setReasoning("high")
@@ -171,7 +171,7 @@ struct LaunchStoreTests {
         store.setPrompt("go")
 
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         let params = try startParams(start)
         #expect(params.model == "a")
         #expect(params.modelProvider == "p")
@@ -194,7 +194,7 @@ struct LaunchStoreTests {
         #expect(store.startBlockReason == nil)
 
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         #expect(try startParams(start).input == [image])
         hub.reply(start, startedThread())
         #expect(createdRef(await starting.value) == "local:t")
@@ -221,7 +221,7 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         store.setPrompt("keep me")
         let starting = Task { await store.start() }
-        hub.fail(await hub.request("thread/start"), code: -32000, message: "lost reply")
+        hub.fail(try await hub.request("thread/start"), code: -32000, message: "lost reply")
         #expect(await starting.value == .failed)
         #expect(store.cwd == "/project")
         #expect(store.prompt == "keep me")
@@ -240,7 +240,7 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        _ = await hub.request("thread/start")
+        _ = try await hub.request("thread/start")
         try #require(hub.session.connectionState.isReady)
         try await hub.reconnect()
         #expect(await starting.value == .failed)
@@ -254,12 +254,12 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let loading = Task { await store.loadMetadata() }
-        await hub.answer("evener/projects/recent", projectList(["/project"]))
+        try await hub.answer("evener/projects/recent", projectList(["/project"]))
         await loading.value
         await store.setCwd("/project", refresh: false)
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         let keys = Set(start.handlerParams.objectKeys)
         #expect(keys == ["cwd", "input"])
         hub.reply(start, startedThread())
@@ -275,16 +275,16 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let first = Task { await store.setCwd("/one") }
-        let firstRead = await hub.request("model/list")
+        let firstRead = try await hub.request("model/list")
         let second = Task { await store.setCwd("/two") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await second.value
         store.selectModel(modelA)
         store.setReasoning("high")
         #expect(store.reasoning == "high")
 
         let third = Task { await store.setCwd("/three") }
-        let thirdRead = await hub.request("model/list")
+        let thirdRead = try await hub.request("model/list")
         #expect(store.model == nil)
         #expect(store.reasoning == "")
         #expect(store.models.isEmpty)
@@ -308,12 +308,12 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let initial = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await initial.value
         store.selectModel(modelA)
         store.setReasoning("high")
         let again = Task { await store.loadModels(refresh: true) }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await again.value
         #expect(store.model == modelA)
         #expect(store.reasoning == "high")
@@ -328,15 +328,15 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let metadata = Task { await store.loadMetadata() }
-        hub.fail(await hub.request("evener/projects/recent"))
+        hub.fail(try await hub.request("evener/projects/recent"))
         await metadata.value
         #expect(store.projectsFailed)
         let models = Task { await store.loadModels() }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await models.value
         #expect(store.projectsFailed)
         let retry = Task { await store.loadMetadata() }
-        await hub.answer("evener/projects/recent", projectList(["/project"]))
+        try await hub.answer("evener/projects/recent", projectList(["/project"]))
         await retry.value
         #expect(!store.projectsFailed)
         #expect(store.projects == ["/project"])
@@ -348,15 +348,15 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let models = Task { await store.loadModels() }
-        hub.fail(await hub.request("model/list"))
+        hub.fail(try await hub.request("model/list"))
         await models.value
         #expect(store.modelsFailed)
         let metadata = Task { await store.loadMetadata() }
-        await hub.answer("evener/projects/recent", projectList([]))
+        try await hub.answer("evener/projects/recent", projectList([]))
         await metadata.value
         #expect(store.modelsFailed)
         let retry = Task { await store.loadModels() }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await retry.value
         #expect(!store.modelsFailed)
         await hub.shutDown()
@@ -367,12 +367,12 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let loading = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await loading.value
         store.selectModel(modelA)
         store.setPrompt("go")
         let failing = Task { await store.loadModels(refresh: true) }
-        hub.fail(await hub.request("model/list"))
+        hub.fail(try await hub.request("model/list"))
         await failing.value
         #expect(store.modelsFailed)
         #expect(store.model == modelA)
@@ -389,14 +389,14 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let initial = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await initial.value
         store.selectModel(modelA)
         store.setReasoning("high")
         store.setPrompt("go")
 
         let refresh = Task { await store.loadModels(refresh: true) }
-        let read = await hub.request("model/list")
+        let read = try await hub.request("model/list")
         #expect(await store.start() == .blocked)
         hub.reply(read, try modelList([modelA]))
         await refresh.value
@@ -406,13 +406,13 @@ struct LaunchStoreTests {
         var lowOnly = modelA
         lowOnly.reasoningEffortLevels = ["low"]
         let changed = Task { await store.loadModels(refresh: true) }
-        await hub.answer("model/list", try modelList([lowOnly]))
+        try await hub.answer("model/list", try modelList([lowOnly]))
         await changed.value
         #expect(store.model?.model == "a")
         #expect(store.reasoning == "")
 
         let removed = Task { await store.loadModels(refresh: true) }
-        await hub.answer("model/list", try modelList([]))
+        try await hub.answer("model/list", try modelList([]))
         await removed.value
         #expect(store.model == nil)
         await hub.shutDown()
@@ -423,13 +423,13 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let initial = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await initial.value
         store.selectModel(modelA)
         store.setReasoning("high")
 
         let refresh = Task { await store.refreshModels() }
-        let read = await hub.request("model/list")
+        let read = try await hub.request("model/list")
         #expect(!store.loadingModels)
         #expect(store.models == [modelA])
         hub.reply(read, try modelList([modelA, modelB]))
@@ -440,7 +440,7 @@ struct LaunchStoreTests {
         #expect(!store.modelsFailed)
 
         let failed = Task { await store.refreshModels() }
-        hub.fail(await hub.request("model/list"))
+        hub.fail(try await hub.request("model/list"))
         await failed.value
         #expect(store.models == [modelA, modelB])
         #expect(!store.modelsFailed)
@@ -453,16 +453,16 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let initial = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await initial.value
         store.selectModel(modelA)
         store.setReasoning("high")
         store.setPrompt("go")
 
         let refresh = Task { await store.refreshModels() }
-        let read = await hub.request("model/list")
+        let read = try await hub.request("model/list")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         hub.reply(read, try modelList([]))
         await refresh.value
         #expect(store.model == modelA)
@@ -475,7 +475,7 @@ struct LaunchStoreTests {
 
         hub.fail(start)
         #expect(await starting.value == .failed)
-        _ = await hub.request("model/list")
+        _ = try await hub.request("model/list")
         #expect(hub.sentCount("model/list") == 3)
         await hub.shutDown()
     }
@@ -485,16 +485,16 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let initial = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await initial.value
         let load = Task { await store.loadModels(refresh: true) }
-        let read = await hub.request("model/list")
+        let read = try await hub.request("model/list")
         await store.refreshModels()
         try await hub.settle()
         #expect(hub.sentCount("model/list") == 2)
         hub.reply(read, try modelList([modelA]))
         await load.value
-        await hub.answer("model/list", try modelList([modelA, modelB]))
+        try await hub.answer("model/list", try modelList([modelA, modelB]))
         await eventually { store.models == [modelA, modelB] }
         await hub.shutDown()
     }
@@ -504,17 +504,17 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let initial = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await initial.value
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         await store.refreshModels()
         try await hub.settle()
         #expect(hub.sentCount("model/list") == 1)
         hub.fail(start)
         _ = await starting.value
-        _ = await hub.request("model/list")
+        _ = try await hub.request("model/list")
         #expect(hub.sentCount("model/list") == 2)
         await hub.shutDown()
     }
@@ -524,7 +524,7 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         Task { await store.setCwd("/project") }
-        _ = await hub.request("model/list")
+        _ = try await hub.request("model/list")
         await store.refreshModels()
         try await hub.settle()
         #expect(hub.sentCount("model/list") == 1)
@@ -538,15 +538,15 @@ struct LaunchStoreTests {
         let loading = Task { await store.setCwd("/project") }
         let diagnostic = ModelListDiagnostic(provider: "third", message: "ERR_AUTH")
         let catalog = ModelListResponse(data: [modelA, modelB], diagnostics: [diagnostic], recent: [modelB])
-        await hub.answer("model/list", wireJSON(catalog))
+        try await hub.answer("model/list", wireJSON(catalog))
         await loading.value
         #expect(store.modelCatalog == catalog)
         let moving = Task { await store.changeHost("paradise-park") }
         await eventually { store.source == "paradise-park" }
         #expect(store.modelCatalog == ModelListResponse())
-        await hub.answer("evener/host/request", forwarded: "evener/path/validate", #"{"path":"/project","valid":true}"#)
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
+        try await hub.answer("evener/host/request", forwarded: "evener/path/validate", #"{"path":"/project","valid":true}"#)
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
         await moving.value
         #expect(store.modelCatalog == ModelListResponse(data: [modelA]))
         await hub.shutDown()
@@ -559,19 +559,19 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let moving = Task { await store.changeHost("paradise-park") }
-        let recent = await hub.request("evener/host/request", forwarded: "evener/projects/recent")
+        let recent = try await hub.request("evener/host/request", forwarded: "evener/projects/recent")
         #expect(recent.host == "paradise-park")
         hub.reply(recent, projectList(["/Users/jesse/git/evener"]))
         await eventually { store.cwd == "/Users/jesse/git/evener" }
         #expect(store.hostMove == nil)
-        let models = await hub.request("evener/host/request", forwarded: "model/list")
+        let models = try await hub.request("evener/host/request", forwarded: "model/list")
         #expect(try models.params(as: ModelListParams.self) == ModelListParams(cwd: "/Users/jesse/git/evener"))
         hub.reply(models, try modelList([modelA]))
         await moving.value
 
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         let params = try startParams(start)
         #expect(params.cwd == "/Users/jesse/git/evener")
         #expect(params.source == "paradise-park")
@@ -591,7 +591,7 @@ struct LaunchStoreTests {
         #expect(store.prompt == "project launch")
         #expect(store.hostMove == nil)
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         let params = try startParams(start)
         #expect(params.cwd == "/src/remote")
         #expect(params.source == "paradise-park")
@@ -606,19 +606,19 @@ struct LaunchStoreTests {
         let store = makeStore(hub)
         await store.setCwd("/home/jesse/git/evener", refresh: false)
         let kept = Task { await store.changeHost("paradise-park") }
-        let validate = await hub.request("evener/host/request", forwarded: "evener/path/validate")
+        let validate = try await hub.request("evener/host/request", forwarded: "evener/path/validate")
         #expect(try validate.params(as: PathValidateParams.self) == PathValidateParams(path: "/home/jesse/git/evener", kind: "dir"))
         hub.reply(validate, #"{"path":"/home/jesse/git/evener","valid":true}"#)
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/docs"]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/docs"]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
         await kept.value
         #expect(store.cwd == "/home/jesse/git/evener")
         #expect(store.hostMove == nil)
 
         let moved = Task { await store.changeHost(LaunchHost.local) }
-        await hub.answer("evener/path/validate", #"{"path":"/home/jesse/git/evener","valid":false}"#)
-        await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/docs"]))
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("evener/path/validate", #"{"path":"/home/jesse/git/evener","valid":false}"#)
+        try await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/docs"]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await moved.value
         #expect(store.cwd == "/home/jesse/git/docs")
         #expect(store.hostMove == .projectChanged(from: "evener", to: "docs"))
@@ -631,9 +631,9 @@ struct LaunchStoreTests {
         let store = makeStore(hub)
         await store.setCwd("/home/jesse/git/evener", refresh: false)
         let moving = Task { await store.changeHost("paradise-park") }
-        hub.fail(await hub.request("evener/host/request", forwarded: "evener/path/validate"))
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/docs"]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        hub.fail(try await hub.request("evener/host/request", forwarded: "evener/path/validate"))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/docs"]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
         await moving.value
         #expect(store.cwd == "/home/jesse/git/evener")
         #expect(store.hostMove == nil)
@@ -645,10 +645,10 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let leaving = Task { await store.changeHost("paradise-park") }
-        let staleRecent = await hub.request("evener/host/request", forwarded: "evener/projects/recent")
+        let staleRecent = try await hub.request("evener/host/request", forwarded: "evener/projects/recent")
         let arriving = Task { await store.changeHost(LaunchHost.local) }
-        await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener"]))
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener"]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await arriving.value
         hub.reply(staleRecent, projectList(["/Users/jesse/git/elsewhere"]))
         await leaving.value
@@ -666,9 +666,9 @@ struct LaunchStoreTests {
         let store = makeStore(hub)
         await store.setCwd("/home/jesse/git/evener", refresh: false)
         let moving = Task { await store.changeHost("paradise-park") }
-        await hub.answer("evener/host/request", forwarded: "evener/path/validate", #"{"valid":false}"#)
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/docs"]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        try await hub.answer("evener/host/request", forwarded: "evener/path/validate", #"{"valid":false}"#)
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/docs"]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
         await moving.value
         #expect(store.hostMove != nil)
         await store.setCwd("/Users/jesse/git/evener", refresh: false)
@@ -681,10 +681,10 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let metadata = Task { await store.loadMetadata() }
-        let staleRecent = await hub.request("evener/projects/recent")
+        let staleRecent = try await hub.request("evener/projects/recent")
         let moving = Task { await store.changeHost("paradise-park") }
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/evener"]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/evener"]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
         await moving.value
         hub.reply(staleRecent, projectList(["/home/jesse/git/evener"]))
         await metadata.value
@@ -699,14 +699,14 @@ struct LaunchStoreTests {
         await store.setCwd("/home/jesse/git/evener", refresh: false)
         store.setPrompt("go")
         let moving = Task { await store.changeHost("paradise-park") }
-        let validate = await hub.request("evener/host/request", forwarded: "evener/path/validate")
+        let validate = try await hub.request("evener/host/request", forwarded: "evener/path/validate")
         #expect(store.movingHost)
         #expect(store.startBlockReason == .waiting)
         #expect(await store.start() == .blocked)
         hub.reply(validate, #"{"valid":false}"#)
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/docs"]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/docs"]))
         await eventually { !store.movingHost }
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
         await moving.value
         #expect(hub.sentCount("thread/start") == 0)
         await hub.shutDown()
@@ -717,7 +717,7 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let moving = Task { await store.changeHost("paradise-park") }
-        let recent = await hub.request("evener/host/request", forwarded: "evener/projects/recent")
+        let recent = try await hub.request("evener/host/request", forwarded: "evener/projects/recent")
         await store.setCwd("/Users/jesse/git/mine", refresh: false)
         hub.reply(recent, projectList(["/Users/jesse/git/evener"]))
         await moving.value
@@ -735,10 +735,10 @@ struct LaunchStoreTests {
         let store = makeStore(hub)
         await store.setCwd("/Users/jesse/git/evener", refresh: false)
         let moving = Task { await store.changeHost("paradise-park") }
-        _ = await hub.request("evener/host/request", forwarded: "evener/path/validate")
-        _ = await hub.request("evener/host/request", forwarded: "evener/projects/recent")
+        _ = try await hub.request("evener/host/request", forwarded: "evener/path/validate")
+        _ = try await hub.request("evener/host/request", forwarded: "evener/projects/recent")
         try await hub.reconnect()
-        let models = await hub.request("evener/host/request", forwarded: "model/list")
+        let models = try await hub.request("evener/host/request", forwarded: "model/list")
         hub.reply(models, try modelList([]))
         await moving.value
         #expect(store.cwd == "/Users/jesse/git/evener")
@@ -760,7 +760,7 @@ struct LaunchStoreTests {
         #expect(store.hosts == nil)
         #expect(!store.offersHostChoice)
         let run = Task { await store.run() }
-        await hub.answer("evener/host/list", #"{"hosts":[]}"#)
+        try await hub.answer("evener/host/list", #"{"hosts":[]}"#)
         await eventually { store.hosts != nil }
         #expect(!store.offersHostChoice)
 
@@ -770,7 +770,7 @@ struct LaunchStoreTests {
         try await hub.settle()
         #expect(hub.sentCount("evener/host/list") == 1)
         pollClock.advance(by: .seconds(1))
-        await hub.answer(
+        try await hub.answer(
             "evener/host/list",
             #"{"hosts":[{"name":"paradise-park","attached":true},{"name":"gone","removed":true}]}"#
         )
@@ -780,13 +780,13 @@ struct LaunchStoreTests {
         // A failed read keeps the rows.
         await pollClock.waitForSleeper()
         pollClock.advance(by: .seconds(2))
-        hub.fail(await hub.request("evener/host/list"))
+        hub.fail(try await hub.request("evener/host/list"))
         await pollClock.waitForSleeper()
         #expect(store.hosts?.map(\.name) == ["paradise-park"])
 
         let moving = Task { await store.changeHost("paradise-park") }
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
         await moving.value
         #expect(store.hostReach == .connected)
         run.cancel()
@@ -800,8 +800,8 @@ struct LaunchStoreTests {
         let run = try await running(store, hub)
         await eventually { store.hosts != nil }
         let moving = Task { await store.changeHost("paradise-park") }
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/srv"]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/srv"]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
         await moving.value
         store.setPrompt("go")
         #expect(store.hostReach == .offline)
@@ -825,7 +825,7 @@ struct LaunchStoreTests {
                 accessMode: .readOnly
             ))
         }
-        let read = await hub.request("model/list")
+        let read = try await hub.request("model/list")
         #expect(store.cwd == "/project")
         #expect(store.reasoning == "high")
         #expect(store.accessMode == .readOnly)
@@ -841,16 +841,16 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let metadata = Task { await store.loadMetadata() }
-        await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener"]))
+        try await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener"]))
         await metadata.value
         #expect(store.projects == ["/home/jesse/git/evener"])
         let applying = Task {
             await store.applySetup(LaunchSetup(host: "paradise-park", cwd: "/Users/jesse/git/evener", model: nil, effort: "", accessMode: nil))
         }
-        let recent = await hub.request("evener/host/request", forwarded: "evener/projects/recent")
+        let recent = try await hub.request("evener/host/request", forwarded: "evener/projects/recent")
         #expect(store.projects.isEmpty)
         hub.reply(recent, projectList(["/Users/jesse/git/evener"]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([modelA]))
         await applying.value
         #expect(store.projects == ["/Users/jesse/git/evener"])
         await hub.shutDown()
@@ -861,11 +861,11 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let stale = Task { await store.setCwd("/one") }
-        let staleRead = await hub.request("model/list")
+        let staleRead = try await hub.request("model/list")
         let applying = Task {
             await store.applySetup(LaunchSetup(host: LaunchHost.local, cwd: "/two", model: nil, effort: "", accessMode: nil))
         }
-        let read = await hub.request("model/list")
+        let read = try await hub.request("model/list")
         hub.reply(staleRead, try modelList([ModelDescriptor(provider: "stale", model: "old")]))
         await stale.value
         #expect(store.models.isEmpty)
@@ -881,19 +881,19 @@ struct LaunchStoreTests {
         let persistence = InMemoryPersistence()
         let first = makeStore(hub, persistence: persistence)
         let loading = Task { await first.setCwd("/Users/jesse/git/evener") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await loading.value
         first.selectModel(modelA)
         first.setReasoning("high")
         first.setAccessMode(.restricted)
         first.setPrompt("go")
         let starting = Task { await first.start() }
-        await hub.answer("thread/start", startedThread())
+        try await hub.answer("thread/start", startedThread())
         _ = await starting.value
 
         let reopened = makeStore(hub, persistence: persistence)
         let opening = Task { await reopened.open() }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await opening.value
         #expect(reopened.source == LaunchHost.local)
         #expect(reopened.cwd == "/Users/jesse/git/evener")
@@ -939,9 +939,9 @@ struct LaunchStoreTests {
         await store.open()
         #expect(store.cwd == "")
         let metadata = Task { await store.loadMetadata() }
-        await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener", "/home/jesse/git/docs"]))
+        try await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener", "/home/jesse/git/docs"]))
         // The project's own models are read, not the ones for no project.
-        let models = await hub.request("model/list")
+        let models = try await hub.request("model/list")
         #expect(try models.params(as: ModelListParams.self) == ModelListParams(cwd: "/home/jesse/git/evener"))
         hub.reply(models, try modelList([]))
         await metadata.value
@@ -956,7 +956,7 @@ struct LaunchStoreTests {
         await store.open()
         await store.setCwd("/home/jesse/git/docs", refresh: false)
         let metadata = Task { await store.loadMetadata() }
-        await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener"]))
+        try await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener"]))
         await metadata.value
         #expect(store.cwd == "/home/jesse/git/docs")
         await hub.shutDown()
@@ -1022,8 +1022,8 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let moving = Task { await store.changeHost("paradise-park") }
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/remote"]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList(["/Users/jesse/git/remote"]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
         await moving.value
         #expect(store.projects == ["/Users/jesse/git/remote"])
         store.setPrompt("never mind")
@@ -1034,8 +1034,8 @@ struct LaunchStoreTests {
         await store.open()
         #expect(store.cwd == "")
         // The hub's own machine's projects are read, and its newest is taken.
-        await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener"]))
-        await hub.answer("model/list", try modelList([]))
+        try await hub.answer("evener/projects/recent", projectList(["/home/jesse/git/evener"]))
+        try await hub.answer("model/list", try modelList([]))
         await eventually { store.cwd == "/home/jesse/git/evener" && !store.loadingModels }
         #expect(store.projects == ["/home/jesse/git/evener"])
         await hub.shutDown()
@@ -1067,7 +1067,7 @@ struct LaunchStoreTests {
         #expect(store.startBlockReason == .waiting)
         persistence.failLoads(false)
         let retry = Task { await store.retryStorage() }
-        await hub.answer("model/list", try modelList([]))
+        try await hub.answer("model/list", try modelList([]))
         await retry.value
         #expect(store.storageLoaded)
         #expect(store.storageProblem == nil)
@@ -1101,7 +1101,7 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         let before = (store.source, store.cwd, store.prompt, store.attachments, store.reasoning, store.model, store.accessMode)
         await store.setCwd("/elsewhere")
         store.setPrompt("something else")
@@ -1135,7 +1135,7 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         store.setPrompt("fix the flaky test")
         let starting = Task { await store.start() }
-        await hub.answer("thread/start", startedThread())
+        try await hub.answer("thread/start", startedThread())
         #expect(createdRef(await starting.value) == "local:t")
         #expect(store.cwd == "")
         #expect(store.prompt == "")
@@ -1153,7 +1153,7 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         store.setPrompt("fix the flaky test")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         persistence.failRemoves(true)
         hub.reply(start, startedThread())
         #expect(createdRef(await starting.value) == "local:t")
@@ -1176,19 +1176,19 @@ struct LaunchStoreTests {
         let persistence = FlakyPersistence()
         let store = makeStore(hub, persistence: persistence)
         let loading = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await loading.value
         store.selectModel(modelA)
         store.setReasoning("high")
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         // The host drops the effort, and the device won't save the change.
         persistence.failSaves(true)
         var lowOnly = modelA
         lowOnly.reasoningEffortLevels = ["low"]
         let refresh = Task { await store.loadModels(refresh: true) }
-        await hub.answer("model/list", try modelList([lowOnly]))
+        try await hub.answer("model/list", try modelList([lowOnly]))
         await refresh.value
         hub.reply(start, startedThread())
         #expect(createdRef(await starting.value) == "local:t")
@@ -1208,17 +1208,17 @@ struct LaunchStoreTests {
         let persistence = InMemoryPersistence()
         let store = makeStore(hub, persistence: persistence)
         let loading = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await loading.value
         store.selectModel(modelA)
         store.setReasoning("high")
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         var lowOnly = modelA
         lowOnly.reasoningEffortLevels = ["low"]
         let refresh = Task { await store.loadModels(refresh: true) }
-        await hub.answer("model/list", try modelList([lowOnly]))
+        try await hub.answer("model/list", try modelList([lowOnly]))
         await refresh.value
         #expect(store.reasoning == "")
         hub.reply(start, startedThread())
@@ -1251,8 +1251,8 @@ struct LaunchStoreTests {
         #expect(!store.unconfirmedCreation)
         #expect(try persistence.load(SavedLaunchDraft.self, forKey: key)?.unconfirmed == false)
         await hub.session.resume()
-        await hub.answer("evener/projects/recent", projectList([]))
-        await hub.answer("model/list", try modelList([]))
+        try await hub.answer("evener/projects/recent", projectList([]))
+        try await hub.answer("model/list", try modelList([]))
         try await hub.settle()
         #expect(hub.sentCount("thread/start") == 0)
         #expect(!store.startMayRepeat)
@@ -1270,11 +1270,11 @@ struct LaunchStoreTests {
         #expect(!store.startMayRepeat)
 
         let starting = Task { await store.start() }
-        _ = await hub.request("thread/start")
+        _ = try await hub.request("thread/start")
         try await hub.reconnect()
         #expect([LaunchOutcome.failed, .obsolete].contains(await starting.value))
-        await hub.answer("evener/projects/recent", projectList([]))
-        await hub.answer("model/list", try modelList([]))
+        try await hub.answer("evener/projects/recent", projectList([]))
+        try await hub.answer("model/list", try modelList([]))
         #expect(!store.submitting)
         #expect(store.unconfirmedCreation)
         #expect(store.problem == .uncertain(hubMessage: nil, retrySafe: false))
@@ -1313,7 +1313,7 @@ struct LaunchStoreTests {
         ), forKey: "launch.draft.\(hub.session.hub.id.uuidString.lowercased())")
         let store = makeStore(hub, persistence: persistence)
         let loading = Task { await store.loadModels(refresh: true) }
-        await hub.answer("model/list", try modelList([]))
+        try await hub.answer("model/list", try modelList([]))
         await loading.value
         #expect(store.startMayRepeat)
         #expect(store.startBlockReason == .mayRepeat)
@@ -1321,7 +1321,7 @@ struct LaunchStoreTests {
         // Changed, it is a new draft, and starts.
         store.setPrompt("go, and fix the docs")
         let starting = Task { await store.start() }
-        await hub.answer("thread/start", startedThread())
+        try await hub.answer("thread/start", startedThread())
         #expect(createdRef(await starting.value) == "local:t")
         await hub.shutDown()
     }
@@ -1342,7 +1342,7 @@ struct LaunchStoreTests {
         let store = makeStore(hub, persistence: persistence)
         #expect(store.startMayRepeat)
         let loading = Task { await store.loadModels(refresh: true) }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await loading.value
         #expect(store.model == modelA)
         #expect(store.reasoning == "high")
@@ -1364,7 +1364,7 @@ struct LaunchStoreTests {
         await own.setCwd("/project", refresh: false)
         own.setPrompt("go")
         let starting = Task { await own.start() }
-        hub.fail(await hub.request("thread/start"))
+        hub.fail(try await hub.request("thread/start"))
         _ = await starting.value
 
         let reopened = makeStore(hub, persistence: persistence)
@@ -1393,7 +1393,7 @@ struct LaunchStoreTests {
         store.setPrompt("go")
         let starting = Task { await store.start() }
         hub.fail(
-            await hub.request("thread/start"),
+            try await hub.request("thread/start"),
             code: -32602,
             message: "cwd is not a directory",
             data: #"{"evenerErrorInfo":"invalidParams","mutationOutcome":"notAccepted"}"#
@@ -1406,7 +1406,7 @@ struct LaunchStoreTests {
         #expect(!saved.unconfirmed)
         // Started again, it goes out.
         let again = Task { await store.start() }
-        hub.fail(await hub.request("thread/start"), data: #"{"mutationOutcome":"notAccepted"}"#)
+        hub.fail(try await hub.request("thread/start"), data: #"{"mutationOutcome":"notAccepted"}"#)
         #expect(await again.value == .failed)
         await hub.shutDown()
     }
@@ -1420,7 +1420,7 @@ struct LaunchStoreTests {
         let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
         let starting = Task { await store.start() }
         hub.fail(
-            await hub.request("thread/start"),
+            try await hub.request("thread/start"),
             code: -32014,
             message: "harness refused",
             data: #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
@@ -1439,7 +1439,7 @@ struct LaunchStoreTests {
         let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
         let starting = Task { await store.start() }
         hub.fail(
-            await hub.request("thread/start"),
+            try await hub.request("thread/start"),
             message: "harness uncertain",
             data: #"{"mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         )
@@ -1459,7 +1459,7 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        hub.fail(await hub.request("thread/start"), code: code)
+        hub.fail(try await hub.request("thread/start"), code: code)
         #expect(await starting.value == .failed)
         #expect(store.startMayRepeat)
         #expect(store.problem != nil)
@@ -1480,7 +1480,7 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         // The hub is removed: its drafts go first, then its store retires.
         try persistence.remove(forKey: key)
         store.retire()
@@ -1509,7 +1509,7 @@ struct LaunchStoreTests {
         store.setPrompt("retry me")
 
         let first = Task { await store.start() }
-        let firstStart = await hub.request("thread/start")
+        let firstStart = try await hub.request("thread/start")
         let initialID = try startParams(firstStart).clientMutationId
         #expect(!initialID.isEmpty)
         let saved = try #require(try persistence.load(SavedLaunchDraft.self, forKey: key))
@@ -1523,8 +1523,8 @@ struct LaunchStoreTests {
         #expect([LaunchOutcome.failed, .obsolete].contains(await first.value))
         #expect(store.problem == .uncertain(hubMessage: nil, retrySafe: true))
         #expect(!store.startMayRepeat)
-        await hub.answer("evener/projects/recent", projectList([]))
-        await hub.answer("model/list", try modelList([]))
+        try await hub.answer("evener/projects/recent", projectList([]))
+        try await hub.answer("model/list", try modelList([]))
         run.cancel()
 
         // The app reopens from what it saved.
@@ -1536,7 +1536,7 @@ struct LaunchStoreTests {
         #expect(!reopened.startMayRepeat)
 
         let second = Task { await reopened.start() }
-        let secondStart = await hub.request("thread/start")
+        let secondStart = try await hub.request("thread/start")
         #expect(try startParams(secondStart).clientMutationId == initialID)
         hub.fail(secondStart, message: "transient drop")
         #expect(await second.value == .failed)
@@ -1544,7 +1544,7 @@ struct LaunchStoreTests {
         #expect(try persistence.load(SavedLaunchDraft.self, forKey: key)?.clientMutationId == initialID)
 
         let third = Task { await reopened.start() }
-        let thirdStart = await hub.request("thread/start")
+        let thirdStart = try await hub.request("thread/start")
         #expect(try startParams(thirdStart).clientMutationId == initialID)
         hub.reply(thirdStart, startedThread("local:t-rec"))
         #expect(createdRef(await third.value) == "local:t-rec")
@@ -1568,13 +1568,13 @@ struct LaunchStoreTests {
         ])
 
         let loading = Task { await store.setCwd("/project") }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await loading.value
         store.selectModel(modelA)
         store.setReasoning("high")
         store.setPrompt("v1")
         var starting = Task { await store.start() }
-        let start1 = await hub.request("thread/start")
+        let start1 = try await hub.request("thread/start")
         let id1 = try startParams(start1).clientMutationId
         #expect(!id1.isEmpty)
         hub.fail(start1)
@@ -1582,7 +1582,7 @@ struct LaunchStoreTests {
 
         // A refreshed list with the same model and effort keeps the key.
         var refresh = Task { await store.loadModels(refresh: true) }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await refresh.value
         #expect(try savedID() == id1)
 
@@ -1591,7 +1591,7 @@ struct LaunchStoreTests {
         var lowOnly = modelA
         lowOnly.reasoningEffortLevels = ["low"]
         refresh = Task { await store.loadModels(refresh: true) }
-        await hub.answer("model/list", try modelList([lowOnly]))
+        try await hub.answer("model/list", try modelList([lowOnly]))
         await refresh.value
         #expect(try savedID() == nil)
         #expect(store.startMayRepeat)
@@ -1600,7 +1600,7 @@ struct LaunchStoreTests {
         store.setPrompt("v2")
         #expect(!store.startMayRepeat)
         starting = Task { await store.start() }
-        let start2 = await hub.request("thread/start")
+        let start2 = try await hub.request("thread/start")
         let id2 = try startParams(start2).clientMutationId
         #expect(!id2.isEmpty)
         #expect(id2 != id1)
@@ -1609,13 +1609,13 @@ struct LaunchStoreTests {
 
         // Switching host voids it; a capable remote host gets a fresh one.
         let moving = Task { await store.changeHost("cap-remote") }
-        await hub.answer("evener/host/request", forwarded: "evener/path/validate", #"{"path":"/project","valid":true}"#)
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([lowOnly]))
+        try await hub.answer("evener/host/request", forwarded: "evener/path/validate", #"{"path":"/project","valid":true}"#)
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([lowOnly]))
         await moving.value
         #expect(try savedID() == nil)
         starting = Task { await store.start() }
-        let start3 = await hub.request("thread/start")
+        let start3 = try await hub.request("thread/start")
         let id3 = try startParams(start3).clientMutationId
         #expect(!id3.isEmpty)
         #expect(id3 != id2)
@@ -1624,7 +1624,7 @@ struct LaunchStoreTests {
 
         // notAccepted voids the key and lets Start go again at once.
         starting = Task { await store.start() }
-        let start4 = await hub.request("thread/start")
+        let start4 = try await hub.request("thread/start")
         #expect(try startParams(start4).clientMutationId == id3)
         hub.fail(start4, code: -32602, message: "bad cwd", data: #"{"evenerErrorInfo":"invalidParams","mutationOutcome":"notAccepted"}"#)
         _ = await starting.value
@@ -1634,7 +1634,7 @@ struct LaunchStoreTests {
 
         // A blocked retry voids the key and holds Start until the draft changes.
         starting = Task { await store.start() }
-        let start5 = await hub.request("thread/start")
+        let start5 = try await hub.request("thread/start")
         let id4 = try startParams(start5).clientMutationId
         #expect(!id4.isEmpty)
         #expect(id4 != id3)
@@ -1647,7 +1647,7 @@ struct LaunchStoreTests {
         store.setPrompt("v3")
         #expect(!store.startMayRepeat)
         starting = Task { await store.start() }
-        let start6 = await hub.request("thread/start")
+        let start6 = try await hub.request("thread/start")
         #expect(try startParams(start6).clientMutationId != id4)
         hub.reply(start6, startedThread("cap-remote:t"))
         #expect(createdRef(await starting.value) == "cap-remote:t")
@@ -1665,7 +1665,7 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        hub.fail(await hub.request("thread/start"))
+        hub.fail(try await hub.request("thread/start"))
         _ = await starting.value
         #expect(!store.startMayRepeat)
         #expect(try persistence.load(SavedLaunchDraft.self, forKey: key)?.clientMutationId != nil)
@@ -1689,14 +1689,14 @@ struct LaunchStoreTests {
         let run = try await running(store, hub)
         // A remote host before the manifest has said anything stays keyless.
         let moving = Task { await store.changeHost("older-remote") }
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
         await moving.value
         await store.setCwd("/remote", refresh: false)
         store.setPrompt("remote")
         #expect(!store.supportsStartIdempotency)
         var starting = Task { await store.start() }
-        var start = await hub.request("thread/start")
+        var start = try await hub.request("thread/start")
         #expect(start.handlerParams["clientMutationId"] == nil)
         hub.fail(start)
         #expect(await starting.value == .failed)
@@ -1710,7 +1710,7 @@ struct LaunchStoreTests {
         ])
         #expect(!store.supportsStartIdempotency)
         starting = Task { await store.start() }
-        start = await hub.request("thread/start")
+        start = try await hub.request("thread/start")
         #expect(start.handlerParams["clientMutationId"] == nil)
         hub.fail(start)
         #expect(await starting.value == .failed)
@@ -1728,7 +1728,7 @@ struct LaunchStoreTests {
         await store.setCwd("/project", refresh: false)
         store.setPrompt("go")
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         #expect(start.handlerParams["clientMutationId"] == nil)
         hub.reply(start, startedThread())
         _ = await starting.value
@@ -1746,7 +1746,7 @@ struct LaunchStoreTests {
         #expect(store.models == [modelA])
         try #require(hub.session.connectionState.isReady)
         try deliver(hub, #"{"method":"evener/auth/updated","params":{}}"#)
-        await hub.answer("model/list", try modelList([modelA, modelB]))
+        try await hub.answer("model/list", try modelList([modelA, modelB]))
         await eventually { store.models == [modelA, modelB] }
         run.cancel()
         await hub.shutDown()
@@ -1761,10 +1761,10 @@ struct LaunchStoreTests {
         #expect(store.knownAccessMode == nil)
 
         await store.setCwd("/project", refresh: false)
-        let resolve = await hub.request("evener/launch/resolve")
+        let resolve = try await hub.request("evener/launch/resolve")
         #expect(try resolve.params(as: LaunchConfigResolveParams.self) == LaunchConfigResolveParams(cwd: "/project"))
         hub.reply(resolve, #"{"effective":{"sandbox":"workspace-write","model":"p/a","reasoningEffort":"high"}}"#)
-        let head = await hub.request("evener/git/head")
+        let head = try await hub.request("evener/git/head")
         #expect(try head.params(as: GitHeadParams.self) == GitHeadParams(cwd: "/project"))
         hub.reply(head, #"{"head":"main"}"#)
         await eventually { store.launchDefaults != nil && store.branch != nil }
@@ -1779,13 +1779,13 @@ struct LaunchStoreTests {
         await store.setCwd("/other", refresh: false)
         #expect(store.launchDefaults == nil)
         #expect(store.branch == nil)
-        let otherResolve = await hub.request("evener/launch/resolve")
-        let otherHead = await hub.request("evener/git/head")
+        let otherResolve = try await hub.request("evener/launch/resolve")
+        let otherHead = try await hub.request("evener/git/head")
         await store.setCwd("/third", refresh: false)
         hub.reply(otherResolve, #"{"effective":{"sandbox":"restricted"}}"#)
         hub.reply(otherHead, #"{"head":"other"}"#)
-        hub.reply(await hub.request("evener/launch/resolve"), #"{"effective":{}}"#)
-        hub.reply(await hub.request("evener/git/head"), #"{"head":""}"#)
+        hub.reply(try await hub.request("evener/launch/resolve"), #"{"effective":{}}"#)
+        hub.reply(try await hub.request("evener/git/head"), #"{"head":""}"#)
         await eventually { store.launchDefaults != nil }
         #expect(store.launchDefaults?.sandbox == "")
         #expect(store.knownAccessMode == .off)
@@ -1793,7 +1793,7 @@ struct LaunchStoreTests {
 
         // The hub's launch settings changed: the defaults are read again.
         try deliver(hub, #"{"method":"evener/launch/updated","params":{}}"#)
-        hub.reply(await hub.request("evener/launch/resolve"), #"{"effective":{"sandbox":"read-only"}}"#)
+        hub.reply(try await hub.request("evener/launch/resolve"), #"{"effective":{"sandbox":"read-only"}}"#)
         await eventually { store.launchDefaults?.sandbox == "read-only" }
         run.cancel()
         await hub.shutDown()
@@ -1806,12 +1806,12 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let first = Task { await store.browseFolder("/home/jesse") }
-        let firstRead = await hub.request("evener/paths/complete")
+        let firstRead = try await hub.request("evener/paths/complete")
         #expect(try firstRead.params(as: PathsCompleteParams.self)
             == PathsCompleteParams(prefix: "/home/jesse/", limit: 100, includeFiles: false))
         #expect(store.folderListing == FolderListing(dir: "/home/jesse"))
         let second = Task { await store.browseFolder("") }
-        let secondRead = await hub.request("evener/paths/complete")
+        let secondRead = try await hub.request("evener/paths/complete")
         #expect(try secondRead.params(as: PathsCompleteParams.self).prefix == "")
         hub.reply(secondRead, #"{"data":["/home/jesse/git/","/home/jesse/docs"]}"#)
         await second.value
@@ -1822,7 +1822,7 @@ struct LaunchStoreTests {
         #expect(store.folderListing?.parent == nil)
 
         let failing = Task { await store.browseFolder("/nope") }
-        hub.fail(await hub.request("evener/paths/complete"))
+        hub.fail(try await hub.request("evener/paths/complete"))
         await failing.value
         #expect(store.folderListing?.failed == true)
         #expect(store.folderListing?.folders == nil)
@@ -1834,26 +1834,26 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let moving = Task { await store.changeHost("paradise-park") }
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
         await moving.value
 
         let home = Task { await store.browseFolder("") }
-        await hub.answer("evener/host/request", forwarded: "evener/paths/complete", #"{"data":[]}"#)
+        try await hub.answer("evener/host/request", forwarded: "evener/paths/complete", #"{"data":[]}"#)
         await home.value
         let making = Task { try await store.createFolder(named: " scratch ") }
-        let create = await hub.request("evener/host/request", forwarded: "evener/dirs/create")
+        let create = try await hub.request("evener/host/request", forwarded: "evener/dirs/create")
         #expect(create.host == "paradise-park")
         #expect(try create.params(as: DirsCreateParams.self) == DirsCreateParams(path: "~/scratch"))
         hub.reply(create, #"{"path":"/Users/jesse/scratch","created":true}"#)
-        let listing = await hub.request("evener/host/request", forwarded: "evener/paths/complete")
+        let listing = try await hub.request("evener/host/request", forwarded: "evener/paths/complete")
         #expect(try listing.params(as: PathsCompleteParams.self).prefix == "/Users/jesse/scratch/")
         hub.reply(listing, #"{"data":[]}"#)
         #expect(try await making.value == "/Users/jesse/scratch")
         #expect(store.folderListing?.dir == "/Users/jesse/scratch")
 
         let nested = Task { try await store.createFolder(named: "inner") }
-        let nestedCreate = await hub.request("evener/host/request", forwarded: "evener/dirs/create")
+        let nestedCreate = try await hub.request("evener/host/request", forwarded: "evener/dirs/create")
         #expect(try nestedCreate.params(as: DirsCreateParams.self).path == "/Users/jesse/scratch/inner")
         hub.fail(nestedCreate)
         await #expect(throws: WireCallError.self) { try await nested.value }
@@ -1866,16 +1866,16 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let shown = Task { await store.browseFolder("/home/jesse") }
-        await hub.answer("evener/paths/complete", #"{"data":["/home/jesse/git"]}"#)
+        try await hub.answer("evener/paths/complete", #"{"data":["/home/jesse/git"]}"#)
         await shown.value
         let late = Task { await store.browseFolder("/home/jesse/git") }
-        let lateRead = await hub.request("evener/paths/complete")
+        let lateRead = try await hub.request("evener/paths/complete")
         let making = Task { try await store.createFolder(named: "scratch") }
-        let create = await hub.request("evener/dirs/create")
+        let create = try await hub.request("evener/dirs/create")
 
         let moving = Task { await store.changeHost("paradise-park") }
-        await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
-        await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
+        try await hub.answer("evener/host/request", forwarded: "evener/projects/recent", projectList([]))
+        try await hub.answer("evener/host/request", forwarded: "model/list", try modelList([]))
         await moving.value
         #expect(store.folderListing == nil)
         hub.reply(lateRead, #"{"data":["/home/jesse/git/evener"]}"#)
@@ -1898,8 +1898,8 @@ struct LaunchStoreTests {
         await hub.connect()
         let store = makeStore(hub)
         let run = Task { await store.run() }
-        _ = await hub.request("evener/projects/recent")
-        _ = await hub.request("model/list")
+        _ = try await hub.request("evener/projects/recent")
+        _ = try await hub.request("model/list")
         run.cancel()
         await run.value
         #expect(!store.projectsFailed)

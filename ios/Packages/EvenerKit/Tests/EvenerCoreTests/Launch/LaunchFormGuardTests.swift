@@ -84,7 +84,7 @@ struct LaunchFormGuardTests {
         #expect(await store.start() == .blocked)
 
         let loading = Task { await store.loadModels() }
-        await hub.answer("model/list", try modelList([modelA]))
+        try await hub.answer("model/list", try modelList([modelA]))
         await loading.value
         #expect(store.startBlockReason == nil)
         await hub.shutDown()
@@ -118,7 +118,7 @@ struct LaunchFormGuardTests {
 
         persistence.failLoads(false)
         let retry = Task { await store.retryStorage() }
-        await hub.answer("model/list", try modelList([]))
+        try await hub.answer("model/list", try modelList([]))
         await retry.value
         #expect(store.prompt == "saved")
         await hub.shutDown()
@@ -234,7 +234,7 @@ struct LaunchFormGuardTests {
         try await first.value
         try await second.value
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         let params = try startParams(start)
         #expect(params.input.map(\.type) == ["text", "image", "image"])
         #expect(params.input.dropFirst().map(\.name) == ["one", "two"])
@@ -258,7 +258,7 @@ struct LaunchFormGuardTests {
         store.setPrompt("compare [image 1] with [file 2]")
 
         let starting = Task { await store.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         #expect(try startParams(start).input
             == ComposerInput.build(text: "compare [image 1] with [file 2]", attachments: [screenshot, file]))
         hub.reply(start, startedThread())

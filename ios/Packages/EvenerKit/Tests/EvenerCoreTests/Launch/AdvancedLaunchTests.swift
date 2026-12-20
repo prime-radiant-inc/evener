@@ -20,16 +20,16 @@ struct AdvancedLaunchTests {
         let reopened = makeStore(hub, persistence: storage)
         #expect(reopened.advancedValues == ["maxRounds": .int(14)])
         let preview = Task { try await reopened.previewLaunchOptions() }
-        var request = await hub.request("evener/launch/resolve")
+        var request = try await hub.request("evener/launch/resolve")
         while try request.params(as: LaunchConfigResolveParams.self).launchOverrides == nil {
             hub.reply(request, "{}")
-            request = await hub.request("evener/launch/resolve")
+            request = try await hub.request("evener/launch/resolve")
         }
         #expect(try request.params(as: LaunchConfigResolveParams.self).launchOverrides?.enabledPlugins == [])
         hub.reply(request, #"{"effective":{"maxRounds":14}}"#)
         #expect(try await preview.value.effective.maxRounds == 14)
         let starting = Task { await reopened.start() }
-        let start = await hub.request("thread/start")
+        let start = try await hub.request("thread/start")
         let fields = try startParams(start)
         #expect(fields.launchOverrides?.maxRounds == 14 && fields.launchOverrides?.enabledPlugins == [])
         hub.reply(start, startedThread())
@@ -51,7 +51,7 @@ struct AdvancedLaunchTests {
                    LaunchOption(wireField: "appReplaySize", kind: "integer", defaultableLayers: ["global"]),
                    LaunchOption(wireField: "verbose", kind: "boolean", perLaunch: true, driverSupport: ["evener": false])]
         let loading = Task { try await store.loadAdvancedOptions() }
-        let request = await hub.request("evener/launch/schema")
+        let request = try await hub.request("evener/launch/schema")
         hub.reply(request, String(decoding: try JSONEncoder().encode(LaunchOptionSchemaResponse(options: all)), as: UTF8.self))
         #expect(try await loading.value == [rounds])
         for excluded in all.dropFirst() {
@@ -71,7 +71,7 @@ struct AdvancedLaunchTests {
         let store = makeStore(hub)
         let path = LaunchOption(wireField: "traceFile", kind: "path", pathKind: "outputFile", perLaunch: true)
         let saving = Task { try await store.setAdvancedOption(path, from: nil, to: .string("/logs/t"), in: store.advancedScope) }
-        let check = await hub.request("evener/path/validate")
+        let check = try await hub.request("evener/path/validate")
         store.discard()
         hub.reply(check, #"{"valid":true,"path":"/logs/t"}"#)
         await #expect(throws: LaunchOptionError.changed) { try await saving.value }
@@ -85,7 +85,7 @@ struct AdvancedLaunchTests {
         let store = makeStore(hub)
         try await store.setAdvancedOption(rounds, from: nil, to: .int(5), in: store.advancedScope)
         let harnesses = Task { try await store.loadHarnesses() }
-        await hub.answer("evener/harnesses/list", #"{"data":[{"id":"work","kind":"evener"},{"id":"other","kind":"external"}]}"#)
+        try await hub.answer("evener/harnesses/list", #"{"data":[{"id":"work","kind":"evener"},{"id":"other","kind":"external"}]}"#)
         try await harnesses.value
         await store.selectHarness("work")
         #expect(store.advancedValues.isEmpty)
@@ -97,28 +97,28 @@ struct AdvancedLaunchTests {
         #expect(store.advancedValues["maxRounds"] == .int(5))
         let path = LaunchOption(wireField: "traceFile", kind: "path", pathKind: "outputFile", perLaunch: true)
         let validation = Task { try await store.setAdvancedOption(path, from: nil, to: .string("/logs/t"), in: store.advancedScope) }
-        let check = await hub.request("evener/path/validate")
+        let check = try await hub.request("evener/path/validate")
         #expect(try check.params(as: PathValidateParams.self) == PathValidateParams(path: "/logs/t", kind: "output-file"))
         let moving = Task { await store.changeHost("builder") }
-        let projects = await hub.request("evener/host/request", forwarded: "evener/projects/recent")
+        let projects = try await hub.request("evener/host/request", forwarded: "evener/projects/recent")
         hub.reply(check, #"{"valid":true,"path":"/logs/t"}"#)
         await #expect(throws: LaunchOptionError.changed) { try await validation.value }
         hub.reply(projects, #"{"data":[]}"#)
-        await hub.answer("evener/host/request", forwarded: "model/list", "{}")
+        try await hub.answer("evener/host/request", forwarded: "model/list", "{}")
         await moving.value
         #expect(store.advancedValues.isEmpty)
         let remote = Task { try await store.setAdvancedOption(path, from: nil, to: .string("/logs/u"), in: store.advancedScope) }
-        let remotePath = await hub.request("evener/host/request", forwarded: "evener/path/validate")
+        let remotePath = try await hub.request("evener/host/request", forwarded: "evener/path/validate")
         #expect(remotePath.host == "builder")
         hub.reply(remotePath, #"{"valid":false}"#)
         await #expect(throws: LaunchOptionError.self) { try await remote.value }
         #expect(store.advancedValues.isEmpty)
         let disconnected = Task { try await store.setAdvancedOption(path, from: nil, to: .string("/logs/u"), in: store.advancedScope) }
-        hub.fail(await hub.request("evener/host/request", forwarded: "evener/path/validate"))
+        hub.fail(try await hub.request("evener/host/request", forwarded: "evener/path/validate"))
         try await disconnected.value
         #expect(store.advancedValues["traceFile"] == .string("/logs/u"))
         let returning = Task { await store.changeHost(LaunchHost.local) }
-        await hub.answer("evener/projects/recent", #"{"data":[]}"#)
+        try await hub.answer("evener/projects/recent", #"{"data":[]}"#)
         await returning.value
         #expect(store.advancedValues == ["maxRounds": .int(5)])
         store.discard()
