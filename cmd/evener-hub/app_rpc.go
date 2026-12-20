@@ -1098,8 +1098,9 @@ var navigationStatsLogFor = hubLogFor
 // per ref host so a stalled peer fills only its own pool and fails fast with
 // Unavailable; forwardedDaemonControl admits a daemon retire forwarded to the
 // local daemon (#4080, #3921); forwardedProvisionPlan admits a plan whose
-// remote inventory reply can stall. Each predicate keeps malformed or invalid
-// params inline so error order stays deterministic.
+// remote inventory reply can stall; forwardedMCPOverview admits the bare MCP
+// overview probe into the local pool. Each predicate keeps malformed or
+// invalid params inline so error order stays deterministic.
 func concurrentForwardedRequest(method string, params json.RawMessage) (pool string, ok bool) {
 	if pool, ok := forwardedHostRead(method, params); ok {
 		return pool, true
@@ -1108,6 +1109,9 @@ func concurrentForwardedRequest(method string, params json.RawMessage) (pool str
 		return pool, true
 	}
 	if pool, ok := forwardedHarnessOptions(method, params); ok {
+		return pool, true
+	}
+	if pool, ok := forwardedMCPOverview(method, params); ok {
 		return pool, true
 	}
 	if pool, ok := forwardedMutationStatus(method, params); ok {
@@ -1211,6 +1215,21 @@ func forwardedHarnessOptions(method string, params json.RawMessage) (string, boo
 	}
 	var opts appwire.HarnessOptionsParams
 	if json.Unmarshal(params, &opts) != nil || !foreignHarness(strings.TrimSpace(opts.Harness)) {
+		return "", false
+	}
+	return appwire.LocalSourceID, true
+}
+
+// forwardedMCPOverview admits the bare evener/mcp/overview probe into the
+// local concurrent pool so a stalled MCP server cannot block unrelated requests
+// on the browser connection's serial worker. Malformed params stay inline so
+// validation error ordering is unchanged.
+func forwardedMCPOverview(method string, params json.RawMessage) (string, bool) {
+	if method != appwire.MethodEvenerMCPOverview {
+		return "", false
+	}
+	var overview appwire.MCPOverviewParams
+	if len(params) > 0 && json.Unmarshal(params, &overview) != nil {
 		return "", false
 	}
 	return appwire.LocalSourceID, true

@@ -16,7 +16,7 @@ import { CONNECTION_REPLACED_ERROR, errorText } from "@evener/appwire-client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { openInNewTab } from "../../../../shell/openInNewTab";
 import { credentialsStore, devicePollOnHost, fetchHost, isStaleListingRefusal } from "../../../../stores/credentials";
-import { Button, CopyButton, Dialog, FormRow, Input, OpenButton, useToasts } from "../../../../widgets";
+import { Button, CopyButton, Dialog, FormRow, Input, OpenButton, useFocusRehome, useToasts } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./oauthDialogs.module.css";
 import { refreshListingAfterMutation } from "./reconcileListing";
@@ -53,6 +53,10 @@ export interface OAuthRedirectFormProps {
   onRestart: () => void;
   onCancel: () => void;
   onSuccess?: () => void;
+  /** Locks Cancel and dialog dismissal while completion is in flight, so a
+   * provider sign-in cannot be dismissed between saving credentials and
+   * reporting the completed authorization. */
+  disableCancelWhileBusy?: boolean;
 }
 
 /** The browser-redirect flow's paste-back editor: shared by Settings sign-in
@@ -70,6 +74,7 @@ export function OAuthRedirectForm({
   onRestart,
   onCancel,
   onSuccess,
+  disableCancelWhileBusy,
 }: OAuthRedirectFormProps) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +84,9 @@ export function OAuthRedirectForm({
   const [discarded, setDiscarded] = useState(false);
   const submitting = useRef(false);
   const active = useEditorLifetime();
+  const formRef = useRef<HTMLFormElement>(null);
+  useFocusRehome(formRef);
+  const cancelLocked = disableCancelWhileBusy === true && busy;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -112,8 +120,14 @@ export function OAuthRedirectForm({
   }
 
   return (
-    <Dialog open onClose={onCancel} title={`Sign in to ${name}`}>
-      <form className={CLASS.body} onSubmit={(event) => void handleSubmit(event)}>
+    <Dialog
+      open
+      onClose={() => {
+        if (!cancelLocked) onCancel();
+      }}
+      title={`Sign in to ${name}`}
+    >
+      <form ref={formRef} className={CLASS.body} onSubmit={(event) => void handleSubmit(event)}>
         <p className={CLASS.help}>
           Authorize in browser, then paste the full redirect URL back here.{" "}
           <OpenButton href={authUrl} word={openLabel} />
@@ -138,7 +152,7 @@ export function OAuthRedirectForm({
               Finish
             </Button>
           )}
-          <Button type="button" variant="quiet" data-action={cancelAction} onClick={onCancel}>
+          <Button type="button" variant="quiet" data-action={cancelAction} disabled={cancelLocked} onClick={onCancel}>
             Cancel
           </Button>
         </div>
@@ -218,6 +232,7 @@ export function OAuthRedirectDialog({
       onRestart={onRestart}
       onCancel={onCancel}
       onSuccess={onSuccess}
+      disableCancelWhileBusy
     />
   );
 }

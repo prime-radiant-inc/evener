@@ -12,7 +12,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { captureNewTabs, NEW_TAB_POLICY, openedNewTab } from "../../../shell/openInNewTab.testSupport";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
+import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetExtensionsStoreForTests } from "../../../stores/extensions";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
@@ -183,6 +183,27 @@ test("refreshes the selected host overview on its launch-config notification", a
   });
 
   await waitFor(() => expect(overviewCalls).toBe(2));
+});
+
+test("refreshes the selected remote host overview after the controller connection recovers", async () => {
+  const fake = connectReadyFakeClient();
+  let overviewCalls = 0;
+  forwardHostMethod(fake, "beta", "evener/mcp/overview", () => {
+    overviewCalls += 1;
+    if (overviewCalls === 1) throw new Error("remote read failed while disconnected");
+    return overviewOf(server({ name: "remote-tool", oauthState: "signed_in" }));
+  });
+
+  renderWithToasts(<McpSection host="beta" />);
+  await waitFor(() => expect(overviewCalls).toBe(1));
+  expect(document.querySelector('[data-reason="mcp-overview-error"]')).not.toBeNull();
+
+  act(() => connectionStore.setState({ state: "reconnecting" }));
+  act(() => connectionStore.setState({ state: "ready" }));
+
+  await screen.findByText("remote-tool");
+  await waitFor(() => expect(overviewCalls).toBe(2));
+  expect(actionButton("remote-tool", "sign-out")).toBeTruthy();
 });
 
 test("sign-in sends the row fingerprint, opens the authorize URL, completes with the pasted redirect, and refreshes on notification", async () => {
@@ -1083,6 +1104,30 @@ test("renders persistent denied scope sets distinctly without offering a grant-s
   expect(alphaRow.querySelector('[data-reason="mcp-oauth-required-scopes"]')).toBeNull();
   expect(alphaRow.querySelector('button[data-action="grant-scopes"]')).toBeNull();
   expect(actionButton("alpha", "sign-out")).toBeTruthy();
+});
+
+test("renders long granted scopes below the row without crowding the row action", async () => {
+  const fake = connectReadyFakeClient();
+  const grantedScopes = ["files:read", "files:write", `tools:${"a-very-long-scope-name-".repeat(12)}execute`];
+  fake.on("evener/mcp/overview", () =>
+    overviewOf(
+      server({
+        name: "alpha",
+        oauthState: "signed_in",
+        grantedScopes,
+      }),
+    ),
+  );
+  renderWithToasts(<McpSection />);
+
+  await screen.findByText("alpha");
+  const alphaRow = row("alpha");
+  const notice = alphaRow.querySelector('[data-reason="mcp-oauth-granted-scopes"]');
+  expect(notice).not.toBeNull();
+  expect(notice?.textContent).toContain(grantedScopes[0]);
+  expect(notice?.textContent).toContain(grantedScopes[2]);
+  expect(alphaRow.querySelector('[data-kind="mcp-granted-scopes"]')).toBeNull();
+  expect(actionButton("alpha", "sign-out").disabled).toBe(false);
 });
 
 test("renders both grantable pending scopes and persistent denied scope sets distinctly and grants only grantable scopes", async () => {

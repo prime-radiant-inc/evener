@@ -10,7 +10,11 @@ import type {
 } from "@evener/appwire-client";
 import { friendlyErrorMessage, hostRequest, isLocalHost } from "@evener/appwire-client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { connectedClientPort, onConnectionNotification } from "../../../stores/connection";
+import {
+  connectedClientPort,
+  onConnectionNotification,
+  onConnectionReplacedOrRecovered,
+} from "../../../stores/connection";
 import { remoteHostStoreClient } from "../../../stores/hostStoreClient";
 import { useHostScopedLoad, useLaunchConfigRefresh } from "./useConnectedEffect";
 
@@ -123,6 +127,17 @@ export function useMCPOverview(host: string): MCPOverviewState {
     }
     return remoteHostStoreClient(host).onNotification((notification) => {
       if (notification.method === "mcpServer/oauthLogin/completed") void refresh();
+    });
+  }, [host, refresh]);
+
+  useEffect(() => {
+    if (isLocalHost(host)) return;
+    // The local hub's launch-config subscription already refreshes on a
+    // replaced or recovered controller connection; a remote host's overview
+    // needs the same recovery signal so a failed read while disconnected does
+    // not stay stale after reconnect.
+    return onConnectionReplacedOrRecovered(() => {
+      void refresh();
     });
   }, [host, refresh]);
 
