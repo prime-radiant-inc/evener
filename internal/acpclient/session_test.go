@@ -158,6 +158,10 @@ func peer(mode string) int {
 				peerReached("session-new-received")
 				continue
 			}
+			if mode == "foreign-error-then-exit" {
+				fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":99,"error":{"code":-32000,"message":"peer-message-canary"}}`)
+				return 3
+			}
 			if err := os.WriteFile("binding", []byte(f.Method), 0600); err != nil {
 				return 4
 			}

@@ -260,6 +260,10 @@ func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
 		{"error reply after a malformed error frame", `{"jsonrpc":"2.0","id":2,"error":"junk"}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
 		{"error reply after a malformed frame under the id spelled another way", `{"jsonrpc":2,"id":2.0,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
 		{"error reply after a malformed frame for another id", `{"jsonrpc":2,"id":1,"result":{}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
+		{"error reply after a truncated answer", `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"vendor-7"` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a line that is not JSON", "starting harness\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a JSON value that is not an object", "[1]\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a blank line", "   \n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := &promptPipe{Writer: io.Discard}
@@ -277,9 +281,9 @@ func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
 	}
 }
 
-// The SDK reads a line longer than the watcher keeps whole, so the tail of a
-// line that does not decode is never a reply, and the line after it can be.
-func TestReplyWatcherSkipsTheRestOfAnOverlongLine(t *testing.T) {
+// The watcher cannot tell whether the line it dropped was the answer to
+// session/new, so a reply after it proves nothing: judging ends there.
+func TestReplyWatcherEndsJudgingAtAnOverlongLine(t *testing.T) {
 	head := "x" + strings.Repeat(" ", maxWatchedLine)
 	errorReply := `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}` + "\n"
 	for _, tc := range []struct {
@@ -288,7 +292,7 @@ func TestReplyWatcherSkipsTheRestOfAnOverlongLine(t *testing.T) {
 		want  bool
 	}{
 		{"tail that decodes alone", errorReply, false},
-		{"reply on the next line", errorReply + errorReply, true},
+		{"reply on the next line", errorReply + errorReply, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := &promptPipe{Writer: io.Discard}
@@ -305,6 +309,35 @@ func TestReplyWatcherSkipsTheRestOfAnOverlongLine(t *testing.T) {
 				t.Fatalf("answeredWithoutSession = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A line read before session/new is recorded cannot answer it, so only the
+// lines after the request raise doubt.
+func TestReplyWatcherDoubtsOnlyLinesReadAfterSessionNew(t *testing.T) {
+	requests := &promptPipe{Writer: io.Discard}
+	w := newReplyWatcher(strings.NewReader(""), requests)
+	w.scan([]byte("starting harness\n"))
+	w.scan([]byte(strings.Repeat(" ", maxWatchedLine+1)))
+	w.scan([]byte("tail\n"))
+	if _, err := requests.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","mcpServers":[]}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	w.scan([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}` + "\n"))
+	if !w.answeredWithoutSession() {
+		t.Fatal("lines read before session/new was sent ended judging")
+	}
+}
+
+// An error reply for a request other than the binding in flight is not the
+// peer's answer to it, so it is not recorded as the peer's error.
+func TestForeignErrorReplyIsNotThePeersError(t *testing.T) {
+	le, _ := openFailure(deadline(t), t, command(t, "foreign-error-then-exit"), "")
+	if le.Peer != nil {
+		t.Fatalf("peer %+v recorded for an error reply to another request", le.Peer)
+	}
+	if le.Step != StepSessionNew || !le.Exit.Confirmed || le.Exit.ByEvener || le.SessionNew != SessionNewPending {
+		t.Fatalf("step %v exit %+v session/new %v", le.Step, le.Exit, le.SessionNew)
 	}
 }
 

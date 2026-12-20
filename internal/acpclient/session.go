@@ -96,6 +96,10 @@ type promptPipe struct {
 	io.Writer
 	pending      atomic.Pointer[chan struct{}]
 	sessionNewID atomic.Pointer[json.RawMessage]
+	// bindingID is the id of the last initialize, session/new or session/resume
+	// request written: the request a peer's error reply can answer while a
+	// binding is in flight.
+	bindingID atomic.Pointer[json.RawMessage]
 	// sessionNewUndelivered is set when a session/new write failed before the
 	// request's whole JSON text reached the harness's stdin.
 	sessionNewUndelivered atomic.Bool
@@ -105,19 +109,24 @@ type promptPipe struct {
 // in a single call.
 func (w *promptPipe) Write(frame []byte) (int, error) {
 	// Only a frame that can matter is decoded. A prompt is sent only after
-	// pending is set, and a session/new request names its method in plain
-	// text. A session/new frame missed here is neither recorded nor judged,
-	// which can only leave the start uncertain, never refused.
+	// pending is set, and a binding request names its method in plain text. A
+	// binding frame missed here is neither recorded nor judged, which can only
+	// leave the start uncertain, never refused.
 	var method string
 	var id json.RawMessage
-	if w.pending.Load() != nil || bytes.Contains(frame, []byte(acp.AgentMethodSessionNew)) {
+	if w.pending.Load() != nil || bytes.Contains(frame, []byte(acp.AgentMethodSessionNew)) ||
+		bytes.Contains(frame, []byte(acp.AgentMethodInitialize)) || bytes.Contains(frame, []byte(acp.AgentMethodSessionResume)) {
 		method, id = frameEnvelope(frame)
 	}
-	if method == acp.AgentMethodSessionNew {
+	switch method {
+	case acp.AgentMethodSessionNew, acp.AgentMethodInitialize, acp.AgentMethodSessionResume:
 		// Recorded before the write: the harness can answer as soon as it reads
 		// the frame.
 		id = bytes.TrimSpace(id)
-		w.sessionNewID.Store(&id)
+		w.bindingID.Store(&id)
+		if method == acp.AgentMethodSessionNew {
+			w.sessionNewID.Store(&id)
+		}
 	}
 	n, err := w.Writer.Write(frame)
 	// frame[:n] is all the harness can have read. Without the request's whole
@@ -152,7 +161,17 @@ func (w *promptPipe) isSessionNewID(id json.RawMessage) bool {
 // 2.0000000000000001, which only ends judging early and leaves the start
 // uncertain.
 func (w *promptPipe) routesToSessionNew(id json.RawMessage) bool {
-	sent := w.sessionNewID.Load()
+	return routesTo(w.sessionNewID.Load(), id)
+}
+
+// routesToBindingRequest reports whether the SDK may deliver a response with
+// this id as the reply to the binding request in flight.
+func (w *promptPipe) routesToBindingRequest(id json.RawMessage) bool {
+	return routesTo(w.bindingID.Load(), id)
+}
+
+// routesTo is the id comparison above, against the id of the request sent.
+func routesTo(sent *json.RawMessage, id json.RawMessage) bool {
 	if sent == nil {
 		return false
 	}
