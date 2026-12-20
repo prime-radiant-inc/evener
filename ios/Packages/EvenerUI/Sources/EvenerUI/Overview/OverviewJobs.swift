@@ -409,14 +409,38 @@ private struct WatchedJobRow: View {
     var body: some View {
         let name: String =
             if case .job(let title) = scope.activity.watchSubject(id) { title } else { id }
-        MarkedRow {
-            RowGlyph(symbol: OverviewSection.jobs.symbol)
-        } content: {
-            DestinationRow(kind: .job, name: name, identifier: DestinationKind.job.identifier("overview.watch"), go: go)
+        let identifier = DestinationKind.job.identifier("overview.watch")
+        Group {
+            if let go {
+                // One button over the glyph, the words and the chevron, so a
+                // tap anywhere on the row opens the log. The words inside are
+                // the destination row's, drawn without a button of their own.
+                Button(action: go) {
+                    row(name: name, identifier: identifier, goes: true)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(Text("Opens the job log"))
+                .accessibilityIdentifier(identifier)
+            } else {
+                row(name: name, identifier: identifier, goes: false)
+            }
         }
         // A hairline starts at the text of the row under it: the facts that
         // follow this row start at the page margin.
         .overviewRow(textInset: Metrics.pageMargin)
+    }
+
+    private func row(name: String, identifier: String, goes: Bool) -> some View {
+        MarkedRow {
+            RowGlyph(symbol: OverviewSection.jobs.symbol)
+        } content: {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                DestinationRow(kind: .job, name: name, identifier: identifier, go: nil)
+                if goes { PushChevron() }
+            }
+        }
     }
 
     private var go: (() -> Void)? {
