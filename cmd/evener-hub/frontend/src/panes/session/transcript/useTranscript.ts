@@ -19,6 +19,7 @@ import { useConnectionStore } from "../../../stores/connection";
 import { olderTranscriptPageKey } from "../../../stores/entryTranscriptRoutes";
 import {
   limitOutlineTurns,
+  localOutlineSession,
   outlineBounds,
   readerOutlineSession,
   readLocalOutlinePage,
@@ -186,7 +187,7 @@ function useTranscriptInternal(
   const tail = useThreadsStore((s) => s.threads.get(ref));
   const hubPageKey = useThreadsStore(() => olderTranscriptPageKey(ref));
   const readerSession = readerOutlineSession(ref);
-  const session = readerSession?.paused ? undefined : readerSession;
+  const session = localOutlineSession(ref);
   const [probe, setProbe] = useState<ReaderPage>();
   const forThisView = useCallback(
     (current?: ReaderPage) => (current?.session === readerSession && current?.viewId === viewId ? current : undefined),

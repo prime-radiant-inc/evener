@@ -80,13 +80,6 @@ const HOUSEKEEPING_INTERVAL_MS = 60 * 60 * 1000;
 const HOUSEKEEPING_MAX_SESSIONS = 16;
 const OPTIONAL_COOLDOWN_MS = 60 * 1000;
 
-class TranscriptCacheTimeoutError extends Error {
-  constructor() {
-    super("transcript cache operation timed out; durable outcome is unknown");
-    this.name = "TranscriptCacheTimeoutError";
-  }
-}
-
 export function isQuotaExceededError(error: unknown): boolean {
   return error instanceof Error && error.name === "QuotaExceededError";
 }
@@ -198,16 +191,20 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     timeoutMs: number,
     operation: (transaction: IDBTransaction, complete: Promise<void>) => Promise<T>,
     database?: IDBDatabase,
+    outcome?: { cacheIntact?: boolean },
   ): Promise<T> {
     let transaction: IDBTransaction | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        reject(new TranscriptCacheTimeoutError());
         if (transaction !== undefined) {
-          tryAbortTransaction(transaction);
+          const rolledBack = tryAbortTransaction(transaction);
+          if (outcome !== undefined) outcome.cacheIntact = rolledBack;
           if (database !== undefined && mode !== "readonly") this.#connection.retire(database);
+        } else if (outcome !== undefined) {
+          outcome.cacheIntact = true;
         }
+        reject(new Error("transcript cache operation timed out; durable outcome is unknown"));
       }, timeoutMs);
     });
     try {
@@ -220,8 +217,12 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         try {
           return await operation(opened, complete);
         } catch (error) {
-          tryAbortTransaction(opened);
-          await complete.catch(() => {});
+          const rolledBack = tryAbortTransaction(opened);
+          const committed = await complete.then(
+            () => true,
+            () => false,
+          );
+          if (outcome !== undefined) outcome.cacheIntact = rolledBack || !committed;
           throw error;
         }
       })();
@@ -848,6 +849,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   }
 
   async clear(hubScope: string): Promise<{ committed: boolean; epoch: number; cacheIntact?: boolean }> {
+    const outcome: { cacheIntact?: boolean } = {};
     try {
       const epoch = await this.#run(
         TRANSCRIPT_CACHE_STORES,
@@ -865,17 +867,19 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           await complete;
           return next;
         },
+        undefined,
+        outcome,
       );
       this.#notify();
       return { committed: true, epoch };
-    } catch (error) {
+    } catch {
       let epoch = 0;
       try {
         epoch = (await this.readFence(hubScope, [])).clearEpoch;
       } catch {
         // Storage is unreadable; epoch 0 is only a diagnostic fallback.
       }
-      return { committed: false, epoch, cacheIntact: !(error instanceof TranscriptCacheTimeoutError) };
+      return { committed: false, epoch, cacheIntact: outcome.cacheIntact ?? true };
     }
   }
 

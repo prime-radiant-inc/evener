@@ -591,6 +591,31 @@ describe("cached outline open", () => {
     return items.map((row) => row.transcriptKey);
   }
 
+  const shownKeys = (transcript: ReturnType<typeof useTranscript>) =>
+    transcript.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+
+  function indexedDbPort(): IndexedDBTranscriptCachePort {
+    const disk = currentTranscriptCachePort();
+    if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+    return disk;
+  }
+
+  async function openLocalReader() {
+    const keys = await seedLocalPages(125);
+    await previewCachedThread(REF);
+    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+    return {
+      keys,
+      result,
+      rerender,
+      shown: () => shownKeys(result.current),
+      close: () => {
+        unmount();
+        releaseCachedThreadPreview(REF);
+      },
+    };
+  }
+
   it.each(["delta", "replace", "repair"])("reconciles a scrolled offline reader on reconnect: %s", async (mode) => {
     resetThreadsStoreForTests();
     const keys = await seedLocalPages(125);
@@ -757,10 +782,8 @@ describe("cached outline open", () => {
   });
 
   it("keeps an open cached reader paging locally when the cache clear transaction aborts", async () => {
-    const keys = await seedLocalPages(125);
-    await previewCachedThread(REF);
-    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
-    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    const reader = await openLocalReader();
+    const { keys, result, rerender, shown } = reader;
     try {
       expect(shown()).toEqual(keys.slice(-40));
       expect(result.current.hasOlder).toBe(true);
@@ -786,9 +809,7 @@ describe("cached outline open", () => {
       });
       expect(aborted).toBeGreaterThan(0);
       expect(cleared).toEqual({ committed: false });
-      const disk = currentTranscriptCachePort();
-      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
-      expect((await disk.getSessionByRef(HUB, REF)).session?.items).toHaveLength(125);
+      expect((await indexedDbPort().getSessionByRef(HUB, REF)).session?.items).toHaveLength(125);
 
       // The intact cache keeps serving the open reader and its local older pages.
       expect(shown()).toEqual(keys.slice(-40));
@@ -799,21 +820,17 @@ describe("cached outline open", () => {
       rerender();
       expect(shown()).toEqual(keys);
     } finally {
-      unmount();
-      releaseCachedThreadPreview(REF);
+      reader.close();
     }
   });
 
   it("keeps a paged-up reader's window when a render lands during an aborted clear", async () => {
-    const keys = await seedLocalPages(125);
-    await previewCachedThread(REF);
-    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
-    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    const reader = await openLocalReader();
+    const { keys, result, rerender, shown } = reader;
     try {
       await act(() => result.current.loadOlder());
       expect(shown()).toEqual(keys);
-      const disk = currentTranscriptCachePort();
-      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+      const disk = indexedDbPort();
       const originalClear = disk.clear.bind(disk);
       const clearGate = deferred<void>();
       const clearSpy = vi.spyOn(disk, "clear").mockImplementationOnce(async (scope) => {
@@ -857,8 +874,7 @@ describe("cached outline open", () => {
       rerender();
       expect(shown()).toEqual(keys);
     } finally {
-      unmount();
-      releaseCachedThreadPreview(REF);
+      reader.close();
     }
   });
 
@@ -955,7 +971,6 @@ describe("cached outline open", () => {
     });
     try {
       const clearing = clearCachedSessions();
-      expect(session.clearing).toBe(true);
       putGate.resolve();
       expect(await flushing).toBe("stale-fence");
       expect(session.paused).toBe(true);
@@ -973,84 +988,52 @@ describe("cached outline open", () => {
     await flushUntil(() => repairs === 1, "outline cache repair after aborted clear");
   });
 
-  it("does not restore cached rows when a failed clear actually advanced the epoch", async () => {
-    const keys = await seedLocalPages(125);
-    await previewCachedThread(REF);
-    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
-    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
-    try {
-      await act(() => result.current.loadOlder());
-      expect(shown()).toEqual(keys);
-      const disk = currentTranscriptCachePort();
-      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
-      const originalClear = disk.clear.bind(disk);
-      const clearSpy = vi.spyOn(disk, "clear").mockImplementationOnce(async (scope) => {
-        await originalClear(scope);
-        return { committed: false, epoch: 0 };
-      });
-      let cleared = { committed: true };
+  it.each(["an advanced epoch", "an unknown durable outcome"] as const)(
+    "does not restore cached rows when a failed clear reports %s",
+    async (mode) => {
+      const reader = await openLocalReader();
+      const { keys, result, rerender, shown } = reader;
       try {
-        await act(async () => {
-          cleared = await clearCachedSessions();
+        await act(() => result.current.loadOlder());
+        expect(shown()).toEqual(keys);
+        const disk = indexedDbPort();
+        const originalClear = disk.clear.bind(disk);
+        const clearSpy = vi.spyOn(disk, "clear").mockImplementationOnce(async (scope) => {
+          if (mode === "an advanced epoch") {
+            await originalClear(scope);
+            return { committed: false, epoch: 0 };
+          }
+          return { committed: false, epoch: 0, cacheIntact: false };
         });
+        let cleared = { committed: true };
+        try {
+          await act(async () => {
+            cleared = await clearCachedSessions();
+          });
+        } finally {
+          clearSpy.mockRestore();
+        }
+        expect(cleared).toEqual({ committed: false });
+        const session = outlineSessionForTests(REF);
+        expect(session?.paused).toBe(true);
+        expect(session?.cacheWritten).toBe(false);
+        rerender();
+        expect(shown()).toEqual(keys.slice(-40));
       } finally {
-        clearSpy.mockRestore();
+        reader.close();
       }
-      expect(cleared).toEqual({ committed: false });
-      const session = outlineSessionForTests(REF);
-      expect(session?.paused).toBe(true);
-      expect(session?.cacheWritten).toBe(false);
-      rerender();
-      expect(shown()).toEqual(keys.slice(-40));
-    } finally {
-      unmount();
-      releaseCachedThreadPreview(REF);
-    }
-  });
-
-  it("does not restore cached rows when the port reports an unknown durable outcome", async () => {
-    const keys = await seedLocalPages(125);
-    await previewCachedThread(REF);
-    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
-    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
-    try {
-      await act(() => result.current.loadOlder());
-      expect(shown()).toEqual(keys);
-      const disk = currentTranscriptCachePort();
-      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
-      const clearSpy = vi
-        .spyOn(disk, "clear")
-        .mockResolvedValueOnce({ committed: false, epoch: 0, cacheIntact: false });
-      let cleared = { committed: true };
-      try {
-        await act(async () => {
-          cleared = await clearCachedSessions();
-        });
-      } finally {
-        clearSpy.mockRestore();
-      }
-      expect(cleared).toEqual({ committed: false });
-      const session = outlineSessionForTests(REF);
-      expect(session?.paused).toBe(true);
-      expect(session?.cacheWritten).toBe(false);
-      rerender();
-      expect(shown()).toEqual(keys.slice(-40));
-    } finally {
-      unmount();
-      releaseCachedThreadPreview(REF);
-    }
-  });
+    },
+  );
 
   it("keeps an open cached reader paging locally when the cache clear rejects without changing rows", async () => {
-    const keys = await seedLocalPages(125);
-    await previewCachedThread(REF);
-    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
-    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    const reader = await openLocalReader();
+    const { keys, result, rerender, shown } = reader;
     try {
       expect(shown()).toEqual(keys.slice(-40));
-      const disk = currentTranscriptCachePort();
-      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
-      const clearSpy = vi.spyOn(disk, "clear").mockRejectedValueOnce(new Error("clear failed before commit"));
+      expect(result.current.hasOlder).toBe(true);
+      const clearSpy = vi
+        .spyOn(indexedDbPort(), "clear")
+        .mockRejectedValueOnce(new Error("clear failed before commit"));
       let cleared = { committed: true };
       try {
         await act(async () => {
@@ -1060,15 +1043,13 @@ describe("cached outline open", () => {
         clearSpy.mockRestore();
       }
       expect(cleared).toEqual({ committed: false });
-      expect(result.current.hasOlder).toBe(true);
       await act(() => result.current.loadOlder());
       expect(shown()).toEqual(keys);
       expect(result.current.hasOlder).toBe(false);
       rerender();
       expect(shown()).toEqual(keys);
     } finally {
-      unmount();
-      releaseCachedThreadPreview(REF);
+      reader.close();
     }
   });
 

@@ -185,8 +185,10 @@ import {
   pausedOutlineSession,
   prefetchOlderOutlineChunk,
   reclaimOutlineBodiesForBackground,
+  requestOutlineRepairs,
   resetOutlineTranscriptSyncForTests,
   setOutlineCommitListener,
+  setOutlineDurableSuppressionReader,
   setOutlineRepairRequester,
   setOutlineWriteSuppressionReader,
   settleOutlineWritesForTests,
@@ -4212,8 +4214,12 @@ function readErrorBootGeneration(err: unknown): string | undefined {
 // Clear and deletion suppression gate every outline cache write while live
 // reads and the body hydrator keep working.
 function outlineWritesSuppressed(ref: string): boolean {
+  return threadsStore.getState().clearInFlight !== undefined || outlineLifetimeSuppressed(ref);
+}
+
+function outlineLifetimeSuppressed(ref: string): boolean {
   const state = threadsStore.getState();
-  return state.clearInFlight !== undefined || state.cacheLifetimes.get(ref)?.suppressed === true;
+  return state.cacheLifetimes.get(ref)?.suppressed === true;
 }
 
 async function readThreadHydration(
@@ -9676,6 +9682,7 @@ export async function clearCachedSessions(): Promise<{ committed: boolean }> {
     threadsStore.setState((s) => (s.clearInFlight === armed ? { clearInFlight: undefined } : s));
     residencyIfCreated?.releaseClearClaim();
     reconcileClearInput();
+    requestOutlineRepairs(result.repairs);
     return { committed: false };
   }
   onCacheEpochObserved(result.epoch);
@@ -10025,6 +10032,7 @@ export function resetThreadsStoreForTests(): void {
 // state it needs to gate writes and to ask for an authoritative repair.
 function installOutlineCacheHooks(): void {
   setOutlineWriteSuppressionReader((ref) => outlineWritesSuppressed(ref));
+  setOutlineDurableSuppressionReader((ref) => outlineLifetimeSuppressed(ref));
   setOutlineCommitListener(({ ref, storedAuthority, olderCursor }, prefetchedCursor) => {
     const trim = (model: ThreadModel | undefined, limit: number) => {
       const history = model?.history;
