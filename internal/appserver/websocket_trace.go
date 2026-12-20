@@ -1,6 +1,7 @@
 package appserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,16 +82,79 @@ func (t *WebSocketTrace) ConnectionClosed(connection string, err error) {
 }
 
 func (t *WebSocketTrace) recordFrame(connection, direction string, data []byte) {
-	bytes := len(data)
-	frame := string(data)
+	byteCount := len(data)
+	frame := redactTraceFrame(data)
 	t.record(webSocketTraceRecord{
 		Timestamp:  t.now().UTC().Format(time.RFC3339Nano),
 		Connection: connection,
 		Event:      "frame",
 		Direction:  direction,
-		Bytes:      &bytes,
+		Bytes:      &byteCount,
 		Frame:      &frame,
 	})
+}
+
+// redactedTraceJSONKeys are request fields that carry OAuth credential
+// material and must not reach the persisted diagnostic trace.
+var redactedTraceJSONKeys = map[string]bool{
+	"clientSecret": true,
+	"redirectUrl":  true,
+}
+
+// redactTraceFrame returns data with credential-bearing JSON fields replaced
+// in the diagnostic copy. Non-JSON frames and frames with no sensitive key
+// are returned unchanged.
+func redactTraceFrame(data []byte) string {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var decoded any
+	if err := decoder.Decode(&decoded); err != nil {
+		return string(data)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return string(data)
+	}
+	redacted, changed := redactTraceValue(decoded)
+	if !changed {
+		return string(data)
+	}
+	out, err := json.Marshal(redacted)
+	if err != nil {
+		return string(data)
+	}
+	return string(out)
+}
+
+func redactTraceValue(value any) (any, bool) {
+	switch typed := value.(type) {
+	case map[string]any:
+		changed := false
+		for key, child := range typed {
+			if redactedTraceJSONKeys[key] {
+				typed[key] = "[redacted]"
+				changed = true
+				continue
+			}
+			updated, childChanged := redactTraceValue(child)
+			if childChanged {
+				typed[key] = updated
+				changed = true
+			}
+		}
+		return typed, changed
+	case []any:
+		changed := false
+		for i, child := range typed {
+			updated, childChanged := redactTraceValue(child)
+			if childChanged {
+				typed[i] = updated
+				changed = true
+			}
+		}
+		return typed, changed
+	default:
+		return value, false
+	}
 }
 
 func (t *WebSocketTrace) record(record webSocketTraceRecord) {

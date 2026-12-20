@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"time"
@@ -51,6 +52,7 @@ type WebConfig struct {
 	PublicURL                 string                   // optional external origin used for mobile pairing QR codes
 	HubStateRoot              string                   // root of hub-level machine state (auth-token, index.db, deletions/); defaults to cmdutil.DefaultStateRoot()
 	MCPOAuthStoreRoot         string                   // host-local MCP OAuth credential store root resolved by the hub before launch-env overlays and carried to spawned sessions
+	MCPOAuthHTTPClient        *http.Client             // optional HTTP client for hub-hosted MCP OAuth discovery, token, and probe calls; nil uses the default 30s client
 	LaunchConfigRoot          string                   // root of the layered launch config (launch.toml, projects/<id>/{launch.toml,meta.toml}); user-editable, so distinct from HubStateRoot — defaults to cmdutil.DefaultConfigRoot() when empty
 	UserConfigRoot            string                   // host user config root holding the personal AGENTS.md; EVENER_LAUNCH_CONFIG_ROOT does not move it
 	NoLaunchConfigUserLayer   bool                     // LaunchConfigRoot is explicitly empty (EVENER_LAUNCH_CONFIG_ROOT=""): apply no user-level launch layer and never fall back to the default root

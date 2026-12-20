@@ -3003,6 +3003,57 @@ export interface LaunchOptionSchemaResponse {
   excluded?: Record<string, string>;
 }
 
+export interface MCPOverviewParams {
+  cwd?: string;
+}
+
+export interface MCPServerOAuthCompleteParams {
+  name: string;
+  flowId: string;
+  redirectUrl: string;
+}
+
+export interface MCPServerOAuthCompleteResponse {
+  name: string;
+  restart?: boolean;
+  clientRequired?: boolean;
+  continuation?: string;
+}
+
+export interface MCPServerOAuthLoginParams {
+  name: string;
+  cwd?: string;
+  clientId?: string;
+  clientSecret?: string;
+  scopes?: string[];
+  expectedEndpointFingerprint?: string;
+  issuer?: string;
+  continuation?: string;
+}
+
+export interface MCPServerOAuthLoginResponse {
+  name: string;
+  authUrl?: string;
+  flowId?: string;
+  redirectUri?: string;
+  continuation?: string;
+  issuer?: string;
+  resource?: string;
+  scopes?: string[];
+  clientRequired?: boolean;
+}
+
+export interface MCPServerOAuthLogoutParams {
+  name: string;
+  cwd?: string;
+  expectedEndpointFingerprint?: string;
+}
+
+export interface MCPServerOAuthLogoutResponse {
+  removed: boolean;
+  warning?: string;
+}
+
 export interface MCPServerSpec {
   name: string;
   command: string;
@@ -3663,6 +3714,12 @@ export interface NoticesListResponse {
 export interface Notification {
   method: string;
   params?: unknown;
+}
+
+export interface NotifyMCPServerOAuthLoginCompletedParams {
+  name: string;
+  success: boolean;
+  error?: string;
 }
 
 export interface OperationProgressEntry {
@@ -5429,6 +5486,59 @@ export interface SettingsMCPServerEntry {
   transport?: string;
   status?: string;
   error?: string;
+  /**
+   * OAuthEligible is true for an http or sse server whose static headers do
+   * not include Authorization; only eligible rows offer sign-in.
+   */
+  oauthEligible?: boolean;
+  /**
+   * OAuthState is the host-local authentication state for the server:
+   * unsigned, signed_in, needs_auth, reauth_required, or refreshing. Empty
+   * for an ineligible row.
+   */
+  oauthState?: string;
+  /**
+   * OAuthNeedsReset is true when a host-local token or challenge file for
+   * this server is unreadable (corrupt or loose permissions) so login cannot
+   * proceed until the user clears the stored records via mcpServer/oauth/logout.
+   */
+  oauthNeedsReset?: boolean;
+  /**
+   * Issuer is the authorization server's issuer identifier when one is
+   * selected or known for the stored credential.
+   */
+  issuer?: string;
+  /**
+   * GrantedScopes are the scopes the stored grant covers.
+   */
+  grantedScopes?: string[];
+  /**
+   * RequiredScopes are the scopes a challenge asked for that the current
+   * grant does not cover.
+   */
+  requiredScopes?: string[];
+  /**
+   * DeniedScopeSets are scope sets that the server persistently refused even
+   * though they were already requested in the current sign-in generation.
+   * They are distinct from grantable RequiredScopes and clear on a new
+   * sign-in generation.
+   */
+  deniedScopeSets?: string[][];
+  /**
+   * EndpointFingerprint is an opaque host-computed digest of the resolved
+   * canonical endpoint and its OAuth configuration. Login echoes it back as
+   * expectedEndpointFingerprint, and the host refuses a stale row whose name
+   * now resolves to a different endpoint or configuration.
+   */
+  endpointFingerprint?: string;
+  /**
+   * LogoutEndpointFingerprint is an opaque host-computed digest of the
+   * resolved canonical endpoint alone, independent of OAuth configuration.
+   * Logout discovery retains only the revocation fields, so logout echoes
+   * this value back as expectedEndpointFingerprint; the host still refuses a
+   * stale row whose name now resolves to a different endpoint.
+   */
+  logoutEndpointFingerprint?: string;
 }
 
 export interface SettingsOperationStoreQuarantine {
@@ -7251,6 +7361,10 @@ export const METHOD_NAMES = [
   "evener/plugin/checkUpdates",
   "evener/command/list",
   "evener/spawn/slashCatalog",
+  "evener/mcp/overview",
+  "mcpServer/oauth/login",
+  "mcpServer/oauth/complete",
+  "mcpServer/oauth/logout",
   "evener/settings/overview",
   "evener/settings/transcriptDisplay/get",
   "evener/settings/transcriptDisplay/patch",
@@ -7327,6 +7441,7 @@ export const HOST_REQUEST_METHODS = [
   "evener/marketplace/list",
   "evener/marketplace/refresh",
   "evener/marketplace/remove",
+  "evener/mcp/overview",
   "evener/path/validate",
   "evener/paths/complete",
   "evener/plugin/checkNow",
@@ -7345,6 +7460,9 @@ export const HOST_REQUEST_METHODS = [
   "evener/settings/agentsDoc/set",
   "evener/settings/skillDirs/get",
   "evener/spawn/slashCatalog",
+  "mcpServer/oauth/complete",
+  "mcpServer/oauth/login",
+  "mcpServer/oauth/logout",
   "model/list",
 ] as const;
 
@@ -7368,6 +7486,7 @@ export const NOTIFICATION_NAMES = [
   "evener/delegate/updated",
   "evener/jobs/treeUpdated",
   "evener/auth/updated",
+  "mcpServer/oauthLogin/completed",
   "evener/launch/updated",
   "evener/attention/changed",
   "evener/navigation/invalidated",
@@ -7966,6 +8085,10 @@ export interface MethodTypes {
   "evener/plugin/checkUpdates": { params: EmptyParams; result: PluginListResponse };
   "evener/command/list": { params: EmptyParams; result: CommandListResponse };
   "evener/spawn/slashCatalog": { params: SpawnSlashCatalogParams; result: SpawnSlashCatalogResponse };
+  "evener/mcp/overview": { params: MCPOverviewParams; result: SettingsMCPOverview };
+  "mcpServer/oauth/login": { params: MCPServerOAuthLoginParams; result: MCPServerOAuthLoginResponse };
+  "mcpServer/oauth/complete": { params: MCPServerOAuthCompleteParams; result: MCPServerOAuthCompleteResponse };
+  "mcpServer/oauth/logout": { params: MCPServerOAuthLogoutParams; result: MCPServerOAuthLogoutResponse };
   "evener/settings/overview": { params: EmptyParams; result: SettingsOverviewResponse };
   "evener/settings/transcriptDisplay/get": { params: EmptyParams; result: TranscriptDisplayDefaults };
   "evener/settings/transcriptDisplay/patch": { params: TranscriptDisplayDefaultsPatchParams; result: TranscriptDisplayPatchResponse };
@@ -8021,6 +8144,7 @@ export interface NotificationTypes {
   "evener/delegate/updated": EvenerDelegateParams;
   "evener/jobs/treeUpdated": JobsTreeUpdatedParams;
   "evener/auth/updated": EvenerAuthUpdatedParams;
+  "mcpServer/oauthLogin/completed": NotifyMCPServerOAuthLoginCompletedParams;
   "evener/launch/updated": EvenerLaunchUpdatedParams;
   "evener/attention/changed": AttentionChangedPayload;
   "evener/navigation/invalidated": NavigationInvalidatedPayload;

@@ -8,18 +8,17 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/mcpprobe"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/internal/mcpresolve"
+	"primeradiant.com/evener/internal/mcpstatus"
 )
 
 // mcpStatusProbeTimeout overrides mcpprobe's per-server probe bound when
@@ -104,10 +103,10 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	}
 
 	var probeResults []mcpprobe.Result
-	probeConfigs := resolveStatusProbeConfigs(result.Configs, dir)
+	probeConfigs := mcpprobe.AnchorRelativeCommands(result.Configs, dir)
 	probeOptions := mcpprobe.ProbeOptions{}
 	if launchPath, ok := result.LaunchEnv["PATH"]; ok {
-		probeOptions.LookupPath = statusProbeLookupPath(launchPath, dir)
+		probeOptions.LookupPath = mcpprobe.LaunchLookupPath(launchPath, dir)
 	}
 	if runtime != nil {
 		probeOptions.Auth = runtime.auth
@@ -186,62 +185,6 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// resolveStatusProbeConfigs anchors relative stdio commands at dir, the
-// selected working directory, so `evener mcp status --dir <project>` probes a
-// project's ./bin/server in that checkout instead of against the invoking
-// shell's cwd. Bare command names keep PATH lookup and absolute paths stay as
-// written.
-func resolveStatusProbeConfigs(configs []mcpconfig.ServerConfig, dir string) []mcpconfig.ServerConfig {
-	probeConfigs := slices.Clone(configs)
-	for i := range probeConfigs {
-		cfg := &probeConfigs[i]
-		if cfg.Type != "" && cfg.Type != "stdio" {
-			continue
-		}
-		if cfg.Command == "" || filepath.IsAbs(cfg.Command) || !strings.ContainsRune(cfg.Command, filepath.Separator) {
-			continue
-		}
-		cfg.Command = filepath.Join(dir, cfg.Command)
-	}
-	return probeConfigs
-}
-
-// statusProbeLookupPath resolves bare stdio command names against the launch
-// environment's PATH, anchoring relative and empty PATH entries to dir, the
-// selected working directory, so a project-local bin directory is checked in
-// the checkout being inspected. Absolute PATH entries stay as written and
-// direct executable checks keep the launcher's rules for commands expressed as
-// paths. A match through a relative or empty entry is reported as exec.ErrDot,
-// matching the launcher's rejection of an executable found relative to the
-// working directory.
-func statusProbeLookupPath(launchPath, dir string) func(string) (string, error) {
-	entries := filepath.SplitList(launchPath)
-	return func(name string) (string, error) {
-		if name == "" || strings.ContainsRune(name, filepath.Separator) {
-			return exec.LookPath(name)
-		}
-		for _, entry := range entries {
-			if entry == "" {
-				entry = "."
-			}
-			relative := !filepath.IsAbs(entry)
-			lookupDir := entry
-			if relative {
-				lookupDir = filepath.Join(dir, entry)
-			}
-			resolved, ok := execenv.LookPathInPathValue(name, lookupDir)
-			if !ok {
-				continue
-			}
-			if relative {
-				return "", &exec.Error{Name: name, Err: exec.ErrDot}
-			}
-			return resolved, nil
-		}
-		return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
-	}
-}
-
 // mcpStatusInterrupted reports the signal-derived exit status for an
 // interrupted status run after its deferred refresh drain settles.
 func mcpStatusInterrupted() error {
@@ -266,16 +209,20 @@ func fillMCPCLIOAuthRow(ctx context.Context, runtime *mcpCLIRuntime, row *mcpSta
 		row.ErrorDetail = "MCP endpoint is invalid for OAuth"
 		return
 	}
-	oauthCfg := mcpOAuthConfig(cfg)
+	oauthCfg := mcpresolve.OAuthConfig(cfg)
 	fingerprint := mcpauth.EndpointFingerprint(endpoint, &oauthCfg)
-	status, statusErr := runtime.tokens.StatusForConfig(ctx, endpoint, oauthCfg)
 	challenge, challengeErr := runtime.store.LoadLiveChallenge(endpoint, fingerprint, time.Now())
-	if statusErr != nil {
+	selection := mcpstatus.Select(ctx, runtime.tokens, endpoint, oauthCfg, mcpstatus.ProbeResult{
+		Status:        probe.Status,
+		AuthErrorKind: probe.AuthErrorKind,
+		AuthIssuer:    probe.AuthIssuer,
+	}, challenge)
+	if statusErr := selection.Err(); statusErr != nil {
 		row.OAuth = "error"
 		row.ErrorCode = "status_unreadable"
 		row.ErrorDetail = sanitizeMCPError(statusErr).Error()
 		if challengeErr == nil {
-			row.PendingScopes = mcpCLIRequiredScopes(mcpauth.Status{}, mcpauth.AuthStateNeedsAuth, challenge)
+			row.PendingScopes = mcpstatus.RequiredScopes(mcpauth.Status{}, mcpauth.AuthStateNeedsAuth, challenge)
 		}
 		return
 	}
@@ -286,71 +233,9 @@ func fillMCPCLIOAuthRow(ctx context.Context, runtime *mcpCLIRuntime, row *mcpSta
 			row.ErrorDetail += ": " + detail
 		}
 	}
-	state := status.State
-	effectiveStatus := status
-	probeNeedsAuth := probe.Status == "needs_auth" && probe.AuthErrorKind != mcpauth.ErrKindInsufficientScope
-	issuerChanged := probe.Status == "needs_auth" && probe.AuthIssuer != "" && status.Issuer != "" && probe.AuthIssuer != status.Issuer
-	insufficientScopeIssuerChanged := issuerChanged && probe.AuthErrorKind == mcpauth.ErrKindInsufficientScope
-	staleStatus := probeNeedsAuth && (issuerChanged || (status.State != mcpauth.AuthStateUnsigned && probe.AuthErrorKind == mcpauth.ErrKindNeedsAuth))
-	switch {
-	case insufficientScopeIssuerChanged:
-		issuerStatus, issuerErr := runtime.tokens.StatusForIssuer(ctx, endpoint, probe.AuthIssuer, oauthCfg)
-		if issuerErr != nil {
-			row.OAuth = "error"
-			row.ErrorCode = "status_unreadable"
-			row.ErrorDetail = sanitizeMCPError(issuerErr).Error()
-			if challengeErr == nil {
-				row.PendingScopes = mcpCLIRequiredScopes(mcpauth.Status{}, mcpauth.AuthStateNeedsAuth, challenge)
-			}
-			return
-		}
-		if issuerStatus.Issuer == probe.AuthIssuer {
-			effectiveStatus = issuerStatus
-			state = issuerStatus.State
-		} else {
-			state = mcpauth.AuthStateNeedsAuth
-			effectiveStatus = mcpauth.Status{
-				State:  state,
-				Issuer: probe.AuthIssuer,
-			}
-		}
-	case staleStatus:
-		if issuerChanged && probe.AuthErrorKind == mcpauth.ErrKindReauthRequired {
-			state = mcpauth.AuthStateReauthRequired
-			issuerStatus, issuerErr := runtime.tokens.StatusForIssuer(ctx, endpoint, probe.AuthIssuer, oauthCfg)
-			if issuerErr != nil {
-				row.OAuth = "error"
-				row.ErrorCode = "status_unreadable"
-				row.ErrorDetail = sanitizeMCPError(issuerErr).Error()
-				if challengeErr == nil {
-					row.PendingScopes = mcpCLIRequiredScopes(mcpauth.Status{}, mcpauth.AuthStateNeedsAuth, challenge)
-				}
-				return
-			}
-			if issuerStatus.Issuer == probe.AuthIssuer {
-				effectiveStatus = issuerStatus
-				effectiveStatus.State = state
-			} else {
-				effectiveStatus = mcpauth.Status{
-					State:  state,
-					Issuer: probe.AuthIssuer,
-				}
-			}
-		} else {
-			state = mcpauth.AuthStateNeedsAuth
-			effectiveStatus = mcpauth.Status{
-				State:  state,
-				Issuer: probe.AuthIssuer,
-			}
-		}
-	case state == mcpauth.AuthStateSignedIn && probeNeedsAuth && probe.AuthErrorKind == mcpauth.ErrKindReauthRequired:
-		state = mcpauth.AuthStateReauthRequired
-	case state == mcpauth.AuthStateUnsigned && (probe.Status == "needs_auth" || challenge != nil):
-		state = mcpauth.AuthStateNeedsAuth
-	}
-	row.OAuth = string(state)
-	row.DeniedScopeSets = effectiveStatus.DeniedScopeSets
-	row.PendingScopes = mcpCLIRequiredScopes(effectiveStatus, state, challenge)
+	row.OAuth = string(selection.State)
+	row.DeniedScopeSets = selection.Status.DeniedScopeSets
+	row.PendingScopes = mcpstatus.RequiredScopes(selection.Status, selection.State, challenge)
 }
 
 func formatMCPDeniedScopeSets(sets [][]string) string {
@@ -362,40 +247,4 @@ func formatMCPDeniedScopeSets(sets [][]string) string {
 		parts = append(parts, strings.Join(set, "+"))
 	}
 	return strings.Join(parts, ",")
-}
-
-func mcpCLIRequiredScopes(status mcpauth.Status, state mcpauth.ServerAuthState, challenge *mcpauth.ChallengeRecord) []string {
-	granted := make(map[string]bool, len(status.GrantedScopes))
-	for _, scope := range status.GrantedScopes {
-		granted[scope] = true
-	}
-	denied := make(map[string]bool)
-	for _, set := range status.DeniedScopeSets {
-		for _, scope := range set {
-			denied[scope] = true
-		}
-	}
-	seen := make(map[string]bool)
-	var required []string
-	add := func(scope string) {
-		if scope == "" || granted[scope] || denied[scope] || seen[scope] {
-			return
-		}
-		seen[scope] = true
-		required = append(required, scope)
-	}
-	for _, scope := range status.PendingRequiredScopes {
-		add(scope)
-	}
-	if challenge != nil {
-		if state != mcpauth.AuthStateSignedIn {
-			for _, scope := range challenge.Scopes {
-				add(scope)
-			}
-		}
-		for _, scope := range challenge.RequiredScopes {
-			add(scope)
-		}
-	}
-	return required
 }

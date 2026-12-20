@@ -178,6 +178,10 @@ func TestForwardedHostReadAdmitsOnlyOrderFreeReads(t *testing.T) {
 		// Padding names the same host, so the same pool.
 		{appwire.MethodEvenerHostRequest, json.RawMessage(`{"host":" m4\t","method":"` + appwire.MethodEvenerPluginList + `"}`), true},
 		{appwire.MethodEvenerHostRequest, forward(appwire.MethodEvenerFilesSearch), true},
+		{appwire.MethodEvenerHostRequest, forward(appwire.MethodEvenerMCPOverview), true},
+		{appwire.MethodEvenerHostRequest, forward(appwire.MethodMCPServerOAuthLogin), false},
+		{appwire.MethodEvenerHostRequest, forward(appwire.MethodMCPServerOAuthComplete), false},
+		{appwire.MethodEvenerHostRequest, forward(appwire.MethodMCPServerOAuthLogout), false},
 	} {
 		pool, got := forwardedHostRead(tc.method, tc.params)
 		if got != tc.want {
@@ -238,6 +242,80 @@ func TestForwardedHostReadAdmitsOnlyOrderFreeReads(t *testing.T) {
 			t.Fatalf("malformed json concurrentForwardedRequest = (%q, %v), want inline (false)", pool, ok)
 		}
 	})
+}
+
+// TestHostRequestDispatchMCPOAuthMethodsAndAllowList drives the proxy through
+// a real hub RPC connection: the four MCP OAuth methods reach the selected
+// remote host with their params intact, while methods outside the allow-list
+// are refused before any remote call.
+func TestHostRequestDispatchMCPOAuthMethodsAndAllowList(t *testing.T) {
+	t.Parallel()
+	client, calls := hostRequestDispatchHub(t, func(method string, _ json.RawMessage) hostAdminReply {
+		return hostAdminReply{result: map[string]any{"forwarded": method}}
+	})
+	mcpMethods := []string{
+		appwire.MethodEvenerMCPOverview,
+		appwire.MethodMCPServerOAuthLogin,
+		appwire.MethodMCPServerOAuthComplete,
+		appwire.MethodMCPServerOAuthLogout,
+	}
+	for _, method := range mcpMethods {
+		params, err := json.Marshal(map[string]string{"requested": method})
+		if err != nil {
+			t.Fatalf("marshal params for %s: %v", method, err)
+		}
+		var out json.RawMessage
+		if err := client.Request(context.Background(), appwire.MethodEvenerHostRequest, appwire.HostRequestParams{
+			Host:   "m4",
+			Method: method,
+			Params: params,
+		}, &out); err != nil {
+			t.Errorf("forwarded %s: %v", method, err)
+			continue
+		}
+		var got struct {
+			Forwarded string `json:"forwarded"`
+		}
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Errorf("decode %s result %s: %v", method, out, err)
+			continue
+		}
+		if got.Forwarded != method {
+			t.Errorf("%s result = %+v, want the remote's answer for %s", method, got, method)
+		}
+	}
+	forwarded := calls()
+	for _, method := range mcpMethods {
+		index := slices.IndexFunc(forwarded, func(call hostAdminCall) bool { return call.method == method })
+		if index < 0 {
+			t.Errorf("remote host never received forwarded method %s", method)
+			continue
+		}
+		var params map[string]string
+		if err := json.Unmarshal(forwarded[index].params, &params); err != nil {
+			t.Errorf("forwarded %s params %s: %v", method, forwarded[index].params, err)
+			continue
+		}
+		if params["requested"] != method {
+			t.Errorf("forwarded %s params = %v, want requested=%s", method, params, method)
+		}
+	}
+
+	before := len(calls())
+	for _, method := range []string{
+		"evener/settings/overview",
+		"evener/mcp/not-allow-listed",
+	} {
+		var out json.RawMessage
+		err := client.Request(context.Background(), appwire.MethodEvenerHostRequest, appwire.HostRequestParams{
+			Host:   "m4",
+			Method: method,
+		}, &out)
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+	}
+	if after := len(calls()); after != before {
+		t.Errorf("unlisted methods reached the remote host (%d calls, want %d)", after-before, 0)
+	}
 }
 
 // Stalled metadata previews against an unresponsive SSH host must fill only

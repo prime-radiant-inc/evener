@@ -2,6 +2,384 @@
 
 import Foundation
 
+public struct MCPOverviewParams: Codable, Hashable, Sendable {
+    public var cwd: String
+
+    public init(
+        cwd: String = ""
+    ) {
+        self.cwd = cwd
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case cwd
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = MCPOverviewParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        if !self.cwd.isEmpty {
+            try container.encode(self.cwd, forKey: .cwd)
+        }
+    }
+}
+
+public struct MCPServerOAuthCompleteParams: Codable, Hashable, Sendable {
+    public var name: String
+    public var flowId: String
+    public var redirectUrl: String
+
+    public init(
+        name: String = "",
+        flowId: String = "",
+        redirectUrl: String = ""
+    ) {
+        self.name = name
+        self.flowId = flowId
+        self.redirectUrl = redirectUrl
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case flowId
+        case redirectUrl
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = MCPServerOAuthCompleteParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.flowId = try container.decodeIfPresent(String.self, forKey: .flowId) ?? ""
+        self.redirectUrl = try container.decodeIfPresent(String.self, forKey: .redirectUrl) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.flowId, forKey: .flowId)
+        try container.encode(self.redirectUrl, forKey: .redirectUrl)
+    }
+}
+
+public struct MCPServerOAuthCompleteResponse: Codable, Hashable, Sendable {
+    public var name: String
+    public var restart: Bool
+    public var clientRequired: Bool
+    public var continuation: String
+
+    public init(
+        name: String = "",
+        restart: Bool = false,
+        clientRequired: Bool = false,
+        continuation: String = ""
+    ) {
+        self.name = name
+        self.restart = restart
+        self.clientRequired = clientRequired
+        self.continuation = continuation
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case restart
+        case clientRequired
+        case continuation
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = MCPServerOAuthCompleteResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.restart = try container.decodeIfPresent(Bool.self, forKey: .restart) ?? false
+        self.clientRequired = try container.decodeIfPresent(Bool.self, forKey: .clientRequired) ?? false
+        self.continuation = try container.decodeIfPresent(String.self, forKey: .continuation) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        if self.restart {
+            try container.encode(self.restart, forKey: .restart)
+        }
+        if self.clientRequired {
+            try container.encode(self.clientRequired, forKey: .clientRequired)
+        }
+        if !self.continuation.isEmpty {
+            try container.encode(self.continuation, forKey: .continuation)
+        }
+    }
+}
+
+public struct MCPServerOAuthLoginParams: Codable, Hashable, Sendable {
+    public var name: String
+    public var cwd: String
+    public var clientId: String
+    public var clientSecret: String
+    public var scopes: [String]
+    public var expectedEndpointFingerprint: String
+    public var issuer: String
+    public var continuation: String
+
+    public init(
+        name: String = "",
+        cwd: String = "",
+        clientId: String = "",
+        clientSecret: String = "",
+        scopes: [String] = [],
+        expectedEndpointFingerprint: String = "",
+        issuer: String = "",
+        continuation: String = ""
+    ) {
+        self.name = name
+        self.cwd = cwd
+        self.clientId = clientId
+        self.clientSecret = clientSecret
+        self.scopes = scopes
+        self.expectedEndpointFingerprint = expectedEndpointFingerprint
+        self.issuer = issuer
+        self.continuation = continuation
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case cwd
+        case clientId
+        case clientSecret
+        case scopes
+        case expectedEndpointFingerprint
+        case issuer
+        case continuation
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = MCPServerOAuthLoginParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        self.clientId = try container.decodeIfPresent(String.self, forKey: .clientId) ?? ""
+        self.clientSecret = try container.decodeIfPresent(String.self, forKey: .clientSecret) ?? ""
+        self.scopes = try container.decodeIfPresent([String].self, forKey: .scopes) ?? []
+        self.expectedEndpointFingerprint = try container.decodeIfPresent(String.self, forKey: .expectedEndpointFingerprint) ?? ""
+        self.issuer = try container.decodeIfPresent(String.self, forKey: .issuer) ?? ""
+        self.continuation = try container.decodeIfPresent(String.self, forKey: .continuation) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        if !self.cwd.isEmpty {
+            try container.encode(self.cwd, forKey: .cwd)
+        }
+        if !self.clientId.isEmpty {
+            try container.encode(self.clientId, forKey: .clientId)
+        }
+        if !self.clientSecret.isEmpty {
+            try container.encode(self.clientSecret, forKey: .clientSecret)
+        }
+        if !self.scopes.isEmpty {
+            try container.encode(self.scopes, forKey: .scopes)
+        }
+        if !self.expectedEndpointFingerprint.isEmpty {
+            try container.encode(self.expectedEndpointFingerprint, forKey: .expectedEndpointFingerprint)
+        }
+        if !self.issuer.isEmpty {
+            try container.encode(self.issuer, forKey: .issuer)
+        }
+        if !self.continuation.isEmpty {
+            try container.encode(self.continuation, forKey: .continuation)
+        }
+    }
+}
+
+public struct MCPServerOAuthLoginResponse: Codable, Hashable, Sendable {
+    public var name: String
+    public var authUrl: String
+    public var flowId: String
+    public var redirectUri: String
+    public var continuation: String
+    public var issuer: String
+    public var resource: String
+    public var scopes: [String]
+    public var clientRequired: Bool
+
+    public init(
+        name: String = "",
+        authUrl: String = "",
+        flowId: String = "",
+        redirectUri: String = "",
+        continuation: String = "",
+        issuer: String = "",
+        resource: String = "",
+        scopes: [String] = [],
+        clientRequired: Bool = false
+    ) {
+        self.name = name
+        self.authUrl = authUrl
+        self.flowId = flowId
+        self.redirectUri = redirectUri
+        self.continuation = continuation
+        self.issuer = issuer
+        self.resource = resource
+        self.scopes = scopes
+        self.clientRequired = clientRequired
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case authUrl
+        case flowId
+        case redirectUri
+        case continuation
+        case issuer
+        case resource
+        case scopes
+        case clientRequired
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = MCPServerOAuthLoginResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.authUrl = try container.decodeIfPresent(String.self, forKey: .authUrl) ?? ""
+        self.flowId = try container.decodeIfPresent(String.self, forKey: .flowId) ?? ""
+        self.redirectUri = try container.decodeIfPresent(String.self, forKey: .redirectUri) ?? ""
+        self.continuation = try container.decodeIfPresent(String.self, forKey: .continuation) ?? ""
+        self.issuer = try container.decodeIfPresent(String.self, forKey: .issuer) ?? ""
+        self.resource = try container.decodeIfPresent(String.self, forKey: .resource) ?? ""
+        self.scopes = try container.decodeIfPresent([String].self, forKey: .scopes) ?? []
+        self.clientRequired = try container.decodeIfPresent(Bool.self, forKey: .clientRequired) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        if !self.authUrl.isEmpty {
+            try container.encode(self.authUrl, forKey: .authUrl)
+        }
+        if !self.flowId.isEmpty {
+            try container.encode(self.flowId, forKey: .flowId)
+        }
+        if !self.redirectUri.isEmpty {
+            try container.encode(self.redirectUri, forKey: .redirectUri)
+        }
+        if !self.continuation.isEmpty {
+            try container.encode(self.continuation, forKey: .continuation)
+        }
+        if !self.issuer.isEmpty {
+            try container.encode(self.issuer, forKey: .issuer)
+        }
+        if !self.resource.isEmpty {
+            try container.encode(self.resource, forKey: .resource)
+        }
+        if !self.scopes.isEmpty {
+            try container.encode(self.scopes, forKey: .scopes)
+        }
+        if self.clientRequired {
+            try container.encode(self.clientRequired, forKey: .clientRequired)
+        }
+    }
+}
+
+public struct MCPServerOAuthLogoutParams: Codable, Hashable, Sendable {
+    public var name: String
+    public var cwd: String
+    public var expectedEndpointFingerprint: String
+
+    public init(
+        name: String = "",
+        cwd: String = "",
+        expectedEndpointFingerprint: String = ""
+    ) {
+        self.name = name
+        self.cwd = cwd
+        self.expectedEndpointFingerprint = expectedEndpointFingerprint
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case cwd
+        case expectedEndpointFingerprint
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = MCPServerOAuthLogoutParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        self.expectedEndpointFingerprint = try container.decodeIfPresent(String.self, forKey: .expectedEndpointFingerprint) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        if !self.cwd.isEmpty {
+            try container.encode(self.cwd, forKey: .cwd)
+        }
+        if !self.expectedEndpointFingerprint.isEmpty {
+            try container.encode(self.expectedEndpointFingerprint, forKey: .expectedEndpointFingerprint)
+        }
+    }
+}
+
+public struct MCPServerOAuthLogoutResponse: Codable, Hashable, Sendable {
+    public var removed: Bool
+    public var warning: String
+
+    public init(
+        removed: Bool = false,
+        warning: String = ""
+    ) {
+        self.removed = removed
+        self.warning = warning
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case removed
+        case warning
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = MCPServerOAuthLogoutResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.removed = try container.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+        self.warning = try container.decodeIfPresent(String.self, forKey: .warning) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.removed, forKey: .removed)
+        if !self.warning.isEmpty {
+            try container.encode(self.warning, forKey: .warning)
+        }
+    }
+}
+
 public struct MCPServerSpec: Codable, Hashable, Sendable {
     public var name: String
     public var command: String

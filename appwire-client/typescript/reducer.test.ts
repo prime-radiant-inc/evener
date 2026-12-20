@@ -4861,6 +4861,7 @@ const TRANSCRIPT_SHAPED_NOTIFICATIONS = [
   "thread/closed",
   "warning",
   "evener/auth/updated",
+  "mcpServer/oauthLogin/completed",
   "evener/launch/updated",
   "evener/attention/changed",
   "evener/navigation/invalidated",

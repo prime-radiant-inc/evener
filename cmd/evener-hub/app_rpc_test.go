@@ -1413,6 +1413,11 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodEvenerCommandList,
 		appwire.MethodEvenerSpawnSlashCatalog,
 		appwire.MethodEvenerSettingsOverview,
+		// MCP server overview and OAuth sign-in (host-scoped).
+		appwire.MethodEvenerMCPOverview,
+		appwire.MethodMCPServerOAuthLogin,
+		appwire.MethodMCPServerOAuthComplete,
+		appwire.MethodMCPServerOAuthLogout,
 		appwire.MethodEvenerSettingsTranscriptDisplayGet,
 		appwire.MethodEvenerSettingsTranscriptDisplayPatch,
 		appwire.MethodEvenerSettingsKeybindingsGet,

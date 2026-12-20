@@ -11,8 +11,8 @@ import (
 // The hub enforces this catalog and owns each method's retry classification;
 // the TypeScript generator publishes the same names for clients.
 //
-// Host/controller management is deliberately excluded. The spawn form's
-// discovery subset is pinned by cmd/evener-hub/host_request_methods.txt and
+// Host/controller management is deliberately excluded. The browser's
+// forwarded subset is pinned by cmd/evener-hub/host_request_methods.txt and
 // integration tests on both sides of the proxy.
 var hostRequestMethods = map[string]struct{}{
 	MethodEvenerHarnessList:   {},
@@ -92,6 +92,14 @@ var hostRequestMethods = map[string]struct{}{
 	MethodEvenerAuthCredentialJsonSet:    {},
 	MethodEvenerAuthDeviceStart:          {},
 	MethodEvenerAuthDevicePoll:           {},
+
+	// MCP server overview and OAuth sign-in (hub MCP OAuth controller). The
+	// Settings MCP servers pane asks the selected host for its overview and
+	// runs sign-in, completion, and logout there; tokens never leave that host.
+	MethodEvenerMCPOverview:      {},
+	MethodMCPServerOAuthLogin:    {},
+	MethodMCPServerOAuthComplete: {},
+	MethodMCPServerOAuthLogout:   {},
 
 	// Personal AGENTS.md (registerAgentsDocHandlers, app_rpc_agents_doc.go).
 	MethodEvenerSettingsAgentsDocGet: {},

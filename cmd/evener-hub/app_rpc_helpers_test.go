@@ -489,6 +489,9 @@ func testWebConfig(t testing.TB, cfg hubcore.WebConfig) hubcore.WebConfig {
 	if cfg.Past == nil {
 		cfg.Past = hubcore.NewPastIndex("")
 	}
+	if cfg.MCPOAuthStoreRoot == "" {
+		cfg.MCPOAuthStoreRoot = t.TempDir()
+	}
 	return cfg
 }
 
