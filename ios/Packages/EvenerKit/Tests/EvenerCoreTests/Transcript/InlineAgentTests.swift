@@ -40,10 +40,10 @@ import Testing
     }
 
     @Test func aCleanLaunchTakesItsAgentsState() {
-        #expect(launchedAgentPageState(call: .done, agent: .running) == .agentRunning)
-        #expect(launchedAgentPageState(call: .done, agent: .failed) == .agentFailed)
-        #expect(launchedAgentPageState(call: .done, agent: .done) == .clean)
-        #expect(launchedAgentPageState(call: .done, agent: nil) == .clean)
+        #expect(launchedAgentPageState(call: .completed, agent: .running) == .agentRunning)
+        #expect(launchedAgentPageState(call: .completed, agent: .failed) == .agentFailed)
+        #expect(launchedAgentPageState(call: .completed, agent: .done) == .clean)
+        #expect(launchedAgentPageState(call: .completed, agent: nil) == .clean)
     }
 
     @Test func aLaunchedAgentTakesItsStateFromTheRosterEntryItNames() {

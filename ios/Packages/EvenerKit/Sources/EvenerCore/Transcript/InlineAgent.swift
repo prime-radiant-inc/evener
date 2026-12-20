@@ -42,11 +42,11 @@ public enum LaunchedAgentPageState: Hashable, Sendable {
 /// The state a launch's page shows. The launch's own run or failure comes
 /// first; once it has run cleanly, its state is its agent's, when the
 /// roster lists the agent.
-public func launchedAgentPageState(call: ActivityRowState, agent: ActivityRowState?) -> LaunchedAgentPageState {
+public func launchedAgentPageState(call: Activity.State, agent: ActivityRowState?) -> LaunchedAgentPageState {
     switch call {
     case .running: return .callRunning
     case .failed: return .callFailed
-    case .done:
+    case .completed:
         switch agent {
         case .running: return .agentRunning
         case .failed: return .agentFailed
