@@ -25,7 +25,7 @@ public struct TranscriptEndWatch: Equatable, Sendable {
     public var readableBottom: CGFloat { readableTop + viewportHeight }
 
     /// The last of the content is in sight, or all but a line of it.
-    public var atEnd: Bool { contentHeight - readableBottom < 24 }
+    public var atEnd: Bool { contentHeight - readableBottom < Self.endMargin }
 
     /// The view moved back up content that kept its height: a finger
     /// did that, even when the scroll phase has not said so yet. Rows
@@ -42,13 +42,24 @@ public struct TranscriptEndWatch: Equatable, Sendable {
     /// one edge and holds the other, whichever of them the list keeps
     /// still, and rows that shrink below move neither; each can put the
     /// end in sight without the reader going there.
+    ///
+    /// A reader whose whole conversation is on screen has nowhere else to
+    /// be and nothing to scroll, so they are at the end, unless it fits
+    /// only because the room just grew under a reader who had scrolled
+    /// back in it.
     public func reachedEnd(from old: Self) -> Bool {
-        atEnd && readableTop > old.readableTop + Self.leastScroll
+        if fitsScreen { return atEnd && viewportHeight <= old.viewportHeight }
+        return atEnd && readableTop > old.readableTop + Self.leastScroll
             && readableBottom > old.readableBottom + Self.leastScroll
     }
+
+    /// All of the content is in sight at once, or all but a line of it.
+    var fitsScreen: Bool { contentHeight - viewportHeight < Self.endMargin }
 
     /// Smaller than one pixel of any iPhone screen (a third or a half of a
     /// point), so a drag that moves the list a pixel at a time is a scroll,
     /// and larger than the rounding of the sums that make the two edges.
     static let leastScroll: CGFloat = 0.25
+    /// The end stays in sight while no more than a line of it is hidden.
+    static let endMargin: CGFloat = 24
 }

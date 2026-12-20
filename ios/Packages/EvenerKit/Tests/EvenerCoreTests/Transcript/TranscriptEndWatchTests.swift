@@ -62,6 +62,23 @@ struct TranscriptEndWatchTests {
         #expect(!endInSight.reachedEnd(from: atEnd))
     }
 
+    @Test func aReaderWithTheWholeConversationOnScreenIsAtTheEndWhenItChanges() {
+        // Find or the move to the top left the end in a conversation that
+        // fits the screen, where no scroll can bring the reader back.
+        let short = TranscriptEndWatch(readableTop: 0, readableBottom: 600, contentHeight: 500)
+        let grown = TranscriptEndWatch(readableTop: 0, readableBottom: 600, contentHeight: 590)
+        #expect(grown.reachedEnd(from: short))
+        // Pulled down past its top by more than a line, it is not.
+        let pulled = TranscriptEndWatch(readableTop: -40, readableBottom: 560, contentHeight: 590)
+        #expect(!pulled.reachedEnd(from: grown))
+    }
+
+    @Test func theHeadingHidingAboveAReaderDoesNotMakeAConversationThatNowFitsTheirEnd() {
+        let slightlyTaller = TranscriptEndWatch(readableTop: 0, readableBottom: 600, contentHeight: 640)
+        let roomy = TranscriptEndWatch(readableTop: 0, readableBottom: 685, contentHeight: 640)
+        #expect(!roomy.reachedEnd(from: slightlyTaller))
+    }
+
     @Test func roomGivenBackBelowDoesNotBringAReaderToTheEnd() {
         let keyboardGone = TranscriptEndWatch(readableTop: 1000, readableBottom: 1580, contentHeight: 1590)
         #expect(keyboardGone.atEnd)
