@@ -47,7 +47,7 @@ func TestGrepSearchesANamedOverCapFileInBoundedWindows(t *testing.T) {
 	env.lookPath = func(string) (string, error) { return "", errors.New("rg unavailable") }
 	// The fixture must clear the real read cap, so each scan below walks the
 	// whole ~16 MiB file: about 5s under the race detector on a quiet host,
-	// twice that on a loaded CI shard. The 10s production default leaves no
+	// twice that on a loaded CI shard. The 30s ordinary production default leaves no
 	// margin there, so this test runs on a roomier budget through the
 	// grepTimeout seam; grep_timeout_test.go pins the default's deadline
 	// machinery.

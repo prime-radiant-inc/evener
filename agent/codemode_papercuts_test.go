@@ -15,9 +15,83 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/llm"
 )
+
+type structuredGrepTimeoutEnv struct {
+	execenv.ExecutionEnvironment
+	result execenv.StructuredGrepResult
+}
+
+func (e structuredGrepTimeoutEnv) GrepStructured(context.Context, string, string, string, bool, int, string, ...int) (execenv.StructuredGrepResult, error) {
+	return e.result, nil
+}
+
+func TestNestedGrepTimeoutExposesStructuredReasonAndArtifacts(t *testing.T) {
+	t.Parallel()
+	store, err := artifactstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	for _, tc := range []struct {
+		name     string
+		text     string
+		timedOut bool
+	}{
+		{name: "timeout partial", text: searchresult.WithNotes("big.go:1:hit", searchresult.GrepTimeoutNote), timedOut: true},
+		{name: "ordinary cap", text: "big.go:1:hit", timedOut: false},
+		{name: "newline tail record mentions timeout note", text: searchresult.WithNotes("big.go:1:hit",
+			"the last 1 records collected before the search stopped:\n/tmp/name\n"+searchresult.GrepTimeoutNote+"\nfile.txt\x001:hit"), timedOut: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := structuredGrepTimeoutEnv{
+				ExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir()),
+				result: execenv.StructuredGrepResult{
+					Text:      tc.text,
+					Rows:      []execenv.StructuredGrepRow{{Path: "big.go", Line: 1, Text: "hit"}},
+					Truncated: true,
+				},
+			}
+			sess := newSession(t, withEnv(env), withConfig(SessionConfig{
+				CodeMode:       true,
+				ToolMode:       ToolModeCodeModeOnly,
+				codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+				artifactStore:  store,
+			}))
+			host := sess.newCodeBridgeHost(tripwireCtx(t), "outer-grep-timeout", "cell-grep-timeout", &nestedCallScheduler{})
+			got := host.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
+				CallID: "grep-timeout-" + tc.name,
+				Name:   "grep",
+				Args:   json.RawMessage(`{"pattern":"hit","intent":"Testing structured grep timeout"}`),
+			})
+			if !got.OK {
+				t.Fatalf("ExecTool(grep) failed: code=%q msg=%q", got.ErrorCode, got.ErrorMessage)
+			}
+			valMap, ok := got.Value.(map[string]any)
+			if !ok {
+				t.Fatalf("got.Value type = %T, want map[string]any", got.Value)
+			}
+			if valMap["timed_out"] != tc.timedOut {
+				t.Fatalf("timed_out = %#v, want %v", valMap["timed_out"], tc.timedOut)
+			}
+			if valMap["truncated"] != true {
+				t.Fatalf("truncated = %#v, want true", valMap["truncated"])
+			}
+			matches, ok := valMap["matches"].([]tool.GrepMatch)
+			if !ok || len(matches) != 1 || matches[0].Path != "big.go" || matches[0].Line != 1 || matches[0].Text != "hit" {
+				t.Fatalf("matches = %#v, want one big.go:1 hit", valMap["matches"])
+			}
+			if got.ArtifactRef == "" || valMap["artifactRef"] != got.ArtifactRef {
+				t.Fatalf("artifactRef = %q, value artifactRef = %#v; want retained artifact reference", got.ArtifactRef, valMap["artifactRef"])
+			}
+		})
+	}
+}
 
 func TestCleanHybridCachedToolDescAndZeroInstructionsBloat(t *testing.T) {
 	t.Parallel()

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"primeradiant.com/evener/agent/internal/runetrim"
 )
@@ -25,16 +26,19 @@ const rgTailSlotBytes = 16 << 10
 // and are never presented.
 const rgTailWindowBytes = (rgTailRecords + 1) * rgTailSlotBytes
 
-// rgCaptureDiagnosticBytes bounds the stdout prefix a FAILED search shows beside
-// its stderr. That text is a diagnostic to read, not records to parse, and 64
-// KiB is far past any real ripgrep diagnostic.
-const rgCaptureDiagnosticBytes = 64 << 10
+// grepFailureSummaryBytes bounds the one-line failure summary shown for a
+// failed search, including any trailing ellipsis. grepFailureDetailBytes caps
+// the stderr/error prefix sanitized so multi-megabyte diagnostics do no more
+// than a small amount of work.
+const (
+	grepFailureSummaryBytes = 512
+	grepFailureDetailBytes  = 4 << 10
+)
 
 // rgCapture is the rg search arm's stdout sink: it keeps the stream's first
 // capBytes byte-exact and, past that cap, a rolling window of the stream's tail.
-// Memory is bounded by construction — capBytes, rgTailWindowBytes and, for a
-// failed search, rgCaptureDiagnosticBytes — so no capture, emit or parse step
-// grows with ripgrep's output.
+// Memory is bounded by construction — capBytes and rgTailWindowBytes — so no
+// capture, emit or parse step grows with ripgrep's output.
 //
 // It bounds the stream; it does not choose records. A stream that fits whole is
 // retained whole, and what the cap leaves out is disclosed to the caller rather
@@ -70,14 +74,28 @@ type rgCapture struct {
 	window []byte // rolling: the last rgTailWindowBytes bytes written past the cap
 	total  int
 	over   bool
+	// headHasMatch records whether the complete head contains a complete
+	// usable match, so the stop rule only fires once retained output can show
+	// one rather than only context or a fragment.
+	headHasMatch bool
 
-	// frame is the framing at c.window[0]: the capture tracks it over every byte
-	// the window's start has passed, so the view knows where it opens instead of
-	// guessing from the window's content.
+	// frame is the framing at the logical window's first byte: the capture
+	// tracks it over every byte the window has slid past, so the view knows
+	// where it opens instead of guessing from the window's content.
 	frame rgFraming
 	// unitHead is the current unit's opening bytes, enough to tell a record whose
 	// pathname it is from a line that frames no path; no longer than the prefix.
 	unitHead []byte
+
+	// stop, when non-nil, cancels the search once the retained cap plus its
+	// tail window have arrived and a complete match is retained, so rg stops
+	// producing output past the bound.
+	stop       func()
+	capReached bool
+	oneFile    bool
+	// hasMatch classifies complete records with the search's output mode; nil
+	// treats any complete record as a match for direct capture tests.
+	hasMatch func(string) bool
 }
 
 // newRgCapture returns a capture bounded at capBytes. A non-positive cap falls
@@ -97,7 +115,11 @@ func newRgCapture(dir string, filesOnly bool, capBytes int) *rgCapture {
 // stall the child until the command timeout.
 func (c *rgCapture) Write(p []byte) (int, error) {
 	written := len(p)
+	if c.stop != nil && c.capReached {
+		return written, nil
+	}
 	c.total += written
+	wasOver := c.over
 	if !c.over {
 		if room := c.capBytes - len(c.head); room > 0 {
 			n := min(len(p), room)
@@ -108,6 +130,11 @@ func (c *rgCapture) Write(p []byte) (int, error) {
 			p = p[n:]
 		}
 		c.over = len(c.head) >= c.capBytes
+		if c.over && !wasOver {
+			if records := completeGrepRecords(c.head, c.prefix, c.filesOnly, c.oneFile); records != "" {
+				c.headHasMatch = c.hasMatch == nil || c.hasMatch(records)
+			}
+		}
 	}
 	if len(p) > 0 && c.over {
 		c.window = append(c.window, p...)
@@ -118,8 +145,34 @@ func (c *rgCapture) Write(p []byte) (int, error) {
 			c.window = append(c.window[:0], c.window[extra:]...)
 		}
 	}
+	if c.stop != nil && c.total >= c.capBytes+rgTailWindowBytes && c.hasCompleteMatch() {
+		c.capReached = true
+		c.stop()
+	}
 	return written, nil
 }
+
+// hasCompleteMatch reports whether retained output holds a complete usable
+// match: a complete match in the head or a resynchronized complete match record
+// in the rolling tail window. Context-only records do not satisfy it.
+func (c *rgCapture) hasCompleteMatch() bool {
+	if c.headHasMatch {
+		return true
+	}
+	if len(c.window) == 0 {
+		return false
+	}
+	window := c.window[resync(c.window, c.filesOnly, c.frame):]
+	records := completeGrepRecords(window, c.prefix, c.filesOnly, c.oneFile)
+	if records == "" {
+		return false
+	}
+	return c.hasMatch == nil || c.hasMatch(records)
+}
+
+// capped reports that the search was stopped because the capture had already
+// received the retained cap plus its tail window with a complete match.
+func (c *rgCapture) capped() bool { return c.capReached }
 
 // trackFraming advances the framing state over bytes the window's start has
 // passed. A record is its pathname up to a NUL and then its line; a pathname may
@@ -203,17 +256,78 @@ func (c *rgCapture) unitHeadIsPath() bool {
 // heldBytes is what the capture holds, for its own accounting ceiling.
 func (c *rgCapture) heldBytes() int { return len(c.head) + len(c.window) }
 
-// diagnostics is the bounded stdout prefix a failed search shows beside its
-// stderr.
-func (c *rgCapture) diagnostics() string {
-	head := c.head[:min(len(c.head), rgCaptureDiagnosticBytes)]
-	if len(c.head) > rgCaptureDiagnosticBytes {
-		// The bound is an arbitrary byte offset, so the cut can land inside a
-		// rune; trim the orphaned fragment. A head under the bound was not cut
-		// here, so its own last byte — even an invalid one — passes through.
-		head = runetrim.TrimTrailingPartial(head)
+// partialHead returns the complete records retained at the start of a stream
+// interrupted by a timeout. Unlike a completed capture, an interrupted final
+// record below the byte cap is still a fragment and is left out.
+func (c *rgCapture) partialHead(filesOnly, oneFile bool) string {
+	return completeGrepRecords(c.head, c.prefix, filesOnly, oneFile)
+}
+
+// partialWindow returns the complete records in the rolling tail window, after
+// resynchronizing past the fragment the window opens inside.
+func (c *rgCapture) partialWindow(filesOnly, oneFile bool) string {
+	if len(c.window) == 0 {
+		return ""
 	}
-	return string(head)
+	b := c.window[resync(c.window, filesOnly, c.frame):]
+	return completeGrepRecords(b, c.prefix, filesOnly, oneFile)
+}
+
+// partialContiguous joins the head and tail window when no bytes between them
+// were dropped, recovering a complete record that straddles the retained-byte
+// boundary instead of trimming each half independently.
+func (c *rgCapture) partialContiguous(filesOnly, oneFile bool) (string, bool) {
+	if len(c.window) == 0 || len(c.head)+len(c.window) != c.total {
+		return "", false
+	}
+	joined := make([]byte, 0, len(c.head)+len(c.window))
+	joined = append(joined, c.head...)
+	joined = append(joined, c.window...)
+	return completeGrepRecords(joined, c.prefix, filesOnly, oneFile), true
+}
+
+// completeGrepRecords cuts b back to its last complete rg record. A single
+// named files-only target ends at its NUL terminator, while other named
+// targets use pathless newline framing through rgRecordEnds.
+func completeGrepRecords(b, prefix []byte, filesOnly, oneFile bool) string {
+	if len(b) == 0 {
+		return ""
+	}
+	if oneFile && filesOnly {
+		if nul := bytes.LastIndexByte(b, 0); nul >= 0 {
+			return string(b[:nul+1])
+		}
+		return ""
+	}
+	return string(b[:lastRecordEnd(b, prefix, filesOnly)])
+}
+
+// grepFailureSummary turns a failed search's stderr, or its error when
+// sanitized stderr has no detail, into one bounded readable line with control
+// and format bytes removed.
+func grepFailureSummary(stderr string, err error) string {
+	detail := sanitizeGrepFailureDetail(runetrim.Cut(stderr, grepFailureDetailBytes))
+	if detail == "" && err != nil {
+		detail = sanitizeGrepFailureDetail(runetrim.Cut(err.Error(), grepFailureDetailBytes))
+	}
+	summary := "grep failed"
+	if detail != "" {
+		summary += ": " + detail
+	}
+	if len(summary) > grepFailureSummaryBytes {
+		summary = runetrim.Cut(summary, grepFailureSummaryBytes-len("...")) + "..."
+	}
+	return summary
+}
+
+func sanitizeGrepFailureDetail(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // rgCaptureView is what a completed search reads from its capture: the head cut
@@ -279,28 +393,12 @@ func (c *rgCapture) view(filesOnly bool) rgCaptureView {
 func rgRecordEnds(b, prefix []byte, filesOnly bool) []int {
 	var ends []int
 	for i := 0; i < len(b); {
-		rest := b[i:]
-		if bytes.HasPrefix(rest, prefix) || bytes.HasPrefix(prefix, rest) {
-			nul := bytes.IndexByte(rest, 0)
-			if nul < 0 {
-				break // the path has not ended: nothing here is a complete record
-			}
-			if filesOnly {
-				ends, i = append(ends, i+nul+1), i+nul+1
-				continue
-			}
-			nl := bytes.IndexByte(rest[nul+1:], '\n')
-			if nl < 0 {
-				break // the payload line has not ended
-			}
-			ends, i = append(ends, i+nul+nl+2), i+nul+nl+2
-			continue
-		}
-		nl := bytes.IndexByte(rest, '\n')
-		if nl < 0 {
+		end := nextRgRecordEnd(b, prefix, filesOnly, i)
+		if end == 0 {
 			break
 		}
-		ends, i = append(ends, i+nl+1), i+nl+1
+		ends = append(ends, end)
+		i = end
 	}
 	return ends
 }
@@ -308,11 +406,43 @@ func rgRecordEnds(b, prefix []byte, filesOnly bool) []int {
 // lastRecordEnd is where the last complete record in b ends, or 0 when b holds
 // none.
 func lastRecordEnd(b, prefix []byte, filesOnly bool) int {
-	ends := rgRecordEnds(b, prefix, filesOnly)
-	if len(ends) == 0 {
+	last := 0
+	for i := 0; i < len(b); {
+		end := nextRgRecordEnd(b, prefix, filesOnly, i)
+		if end == 0 {
+			break
+		}
+		last, i = end, end
+	}
+	return last
+}
+
+// nextRgRecordEnd returns the end offset of the first complete record at or
+// after i, or 0 when the remaining bytes do not complete one.
+func nextRgRecordEnd(b, prefix []byte, filesOnly bool, i int) int {
+	if i >= len(b) {
 		return 0
 	}
-	return ends[len(ends)-1]
+	rest := b[i:]
+	if bytes.HasPrefix(rest, prefix) || bytes.HasPrefix(prefix, rest) {
+		nul := bytes.IndexByte(rest, 0)
+		if nul < 0 {
+			return 0 // the path has not ended: nothing here is a complete record
+		}
+		if filesOnly {
+			return i + nul + 1
+		}
+		nl := bytes.IndexByte(rest[nul+1:], '\n')
+		if nl < 0 {
+			return 0 // the payload line has not ended
+		}
+		return i + nul + nl + 2
+	}
+	nl := bytes.IndexByte(rest, '\n')
+	if nl < 0 {
+		return 0
+	}
+	return i + nl + 1
 }
 
 // tailRecords is the last rgTailRecords complete records in b, in stream order,
@@ -402,7 +532,7 @@ func capTailSlot(rec []byte) string {
 // bytes were left out, so a capture that omitted none states its cut slots
 // instead. It rides in the note, never among the result rows, so the tool's "at
 // most max_results rows" promise holds whatever the cap dropped.
-func rgTailNote(view rgCaptureView) string {
+func rgTailNote(view rgCaptureView, capped bool) string {
 	if len(view.tail) == 0 {
 		return ""
 	}
@@ -415,7 +545,11 @@ func rgTailNote(view rgCaptureView) string {
 			"the byte cap tripped and left nothing out; %d tail record(s) longer than the %d-byte slot are cut at the slot:\n",
 			view.cut, rgTailSlotBytes)
 	}
-	fmt.Fprintf(&b, "the stream's last %d records:", len(view.tail))
+	if capped {
+		fmt.Fprintf(&b, "the last %d records collected before the search stopped:", len(view.tail))
+	} else {
+		fmt.Fprintf(&b, "the stream's last %d records:", len(view.tail))
+	}
 	for _, slot := range view.tail {
 		b.WriteString("\n")
 		b.WriteString(strings.TrimSuffix(slot, "\n"))

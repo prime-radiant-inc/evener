@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/searchresult"
@@ -450,8 +451,14 @@ func runProcessRuntimeProgram(t *testing.T, program []byte) processRuntimeTrace 
 		t.Fatalf("Grep no-match = %q, %v", grep, err)
 	}
 	grep, err = env.Grep(context.Background(), "broken", "sub", "", false, 1, "")
-	if err == nil || grep != "partialdiagnostic" {
-		t.Fatalf("Grep failure = %q, %v", grep, err)
+	if err == nil || err.Error() != "scripted grep failure" {
+		t.Fatalf("Grep failure error = %v, want the original scripted grep failure", err)
+	}
+	if grep != "grep failed: diagnostic" || len(grep) > grepFailureSummaryBytes ||
+		strings.IndexFunc(grep, func(r rune) bool {
+			return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+		}) >= 0 {
+		t.Fatalf("Grep failure = %q, want one bounded sanitized diagnostic line with no raw NUL/control bytes", grep)
 	}
 	grep, err = env.Grep(context.Background(), "default-cap", "sub", "", false, 0, "")
 	if err != nil || grep != "one\ntwo" {
