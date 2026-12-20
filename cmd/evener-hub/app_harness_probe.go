@@ -66,7 +66,9 @@ func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile ac
 		}
 	}
 	outcome = "failed"
-	if errors.Is(err, acpclient.ErrStartAuthRequired) {
+	// A Check always closes its session, so a start that may have created
+	// one still reports the sign-in the harness asked for.
+	if errors.Is(err, acpclient.ErrAuthenticationRequired) {
 		outcome = "loginRequired"
 	}
 	d, record = acplaunch.Diagnose(ctx, acplaunch.Input{

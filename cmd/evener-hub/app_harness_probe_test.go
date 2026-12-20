@@ -70,6 +70,11 @@ func TestHarnessProbePeer(t *testing.T) {
 			switch mode {
 			case "login":
 				result = `"error":{"code":-32000,"message":"private vendor data"}`
+			case "noisylogin":
+				// An unreadable line after session/new leaves doubt that a session
+				// exists, yet the harness still asked for sign-in.
+				fmt.Println("not a json-rpc frame")
+				result = `"error":{"code":-32000,"message":"private vendor data"}`
 			case "broken":
 				result = `"error":{"code":-32603,"message":"private vendor data"}`
 			case "hang":
@@ -100,6 +105,7 @@ func TestHarnessProbe(t *testing.T) {
 	}{
 		{"opened", "opened", "opened", ""},
 		{"login", "loginRequired", "login", ""},
+		{"noisylogin", "loginRequired", "noisylogin", ""},
 		{"broken", "failed", "broken", ""},
 		{"hang", "failed", "hang", ""},
 		{"restricted", "failed", "restricted", "restricted"},
