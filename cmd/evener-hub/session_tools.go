@@ -50,13 +50,29 @@ func (o *sessionOperations) canonicalWindowOptions(
 	itemLimit int,
 	appliedBy string,
 	origin appitempaging.FetchCursorOrigin,
+	journal string,
 ) transcriptWindowPackOptions {
 	options := transcriptWindowOptionsFor(result, params, itemLimit, appliedBy, origin)
+	options.JournalTarget = journal
 	options.CanonicalizeCandidates = func(candidates []appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error) {
 		return canonicalizeTranscriptItemCandidates(source, base, candidates)
 	}
 	o.retainCanonicalWindowOptions(&options)
 	return options
+}
+
+// transcriptWindowOrigin maps a read's source and compatibility mode to the
+// recorded appliedBy label and the fetch-cursor origin its retained entries
+// belong to.
+func transcriptWindowOrigin(source appsource.Source, hubCompatibility bool) (string, appitempaging.FetchCursorOrigin) {
+	if hubCompatibility {
+		return transcriptWindowAppliedByHubCompat, appitempaging.FetchCursorOriginHubCompat
+	}
+	fetchOrigin := appitempaging.FetchCursorOriginServingDaemon
+	if _, remote := source.(*appsource.RemoteHubSource); remote {
+		fetchOrigin = appitempaging.FetchCursorOriginRemoteSource
+	}
+	return transcriptWindowAppliedByServingDaemon, fetchOrigin
 }
 
 func (o *sessionOperations) retainCanonicalWindowOptions(options *transcriptWindowPackOptions) {
@@ -706,6 +722,7 @@ func (o *sessionOperations) fetch(ctx context.Context, request appwire.SessionFe
 	if err != nil {
 		return appwire.SessionFetchResponse{}, err
 	}
+	journal, journalKnown := o.canonicalItemStore().journalTarget(requestedCursor.Token)
 	switch cursor.Origin {
 	case appitempaging.FetchCursorOriginServingDaemon:
 		read, err := o.read(ctx, appwire.ThreadReadParams{Ref: request.Ref, FetchCursor: validationCursor}, false)
@@ -724,17 +741,18 @@ func (o *sessionOperations) fetch(ctx context.Context, request appwire.SessionFe
 		if !ok {
 			return appwire.SessionFetchResponse{}, appwire.TranscriptItemCursorStale()
 		}
-		journal := o.canonicalItemStore().journalTarget(requestedCursor.Token)
 		if _, err := remote.FetchTranscriptItem(ctx, request.Ref, journal, identity, cursor); err != nil {
 			return appwire.SessionFetchResponse{}, err
 		}
 	case appitempaging.FetchCursorOriginSavedIndex:
-		journal := o.canonicalItemStore().journalTarget(requestedCursor.Token)
 		if _, err := fetchSavedTranscriptItem(ctx, o.cfg, request.Ref, journal, identity, cursor); err != nil {
 			return appwire.SessionFetchResponse{}, err
 		}
 	case appitempaging.FetchCursorOriginHubCompat:
-		if _, err := o.fetchHubCompatibilityTranscriptItem(ctx, request.Ref, identity, cursor); err != nil {
+		if !journalKnown {
+			return appwire.SessionFetchResponse{}, appwire.TranscriptItemCursorStale()
+		}
+		if _, err := o.fetchHubCompatibilityTranscriptItem(ctx, request.Ref, journal, identity, cursor); err != nil {
 			return appwire.SessionFetchResponse{}, err
 		}
 	default:
@@ -750,6 +768,7 @@ func (o *sessionOperations) fetch(ctx context.Context, request appwire.SessionFe
 func (o *sessionOperations) fetchHubCompatibilityTranscriptItem(
 	ctx context.Context,
 	ref string,
+	journal string,
 	identity appitempaging.CursorIdentity,
 	cursor appitempaging.FetchCursor,
 ) (appwire.SessionFetchResponse, error) {
@@ -762,7 +781,7 @@ func (o *sessionOperations) fetchHubCompatibilityTranscriptItem(
 		return appwire.SessionFetchResponse{}, appwire.ItemUnreachableOnCompat()
 	}
 	params := appwire.ThreadReadParams{
-		Ref: ref, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFragment), ItemLimit: appwire.TranscriptItemPageLimit,
+		Ref: ref, ThreadID: journal, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFragment), ItemLimit: appwire.TranscriptItemPageLimit,
 	}
 	read, err := source.ReadThread(ctx, params)
 	if err != nil {
@@ -791,7 +810,7 @@ func (o *sessionOperations) fetchHubCompatibilityTranscriptItem(
 		}
 		before := candidates[0].Position
 		page, err := source.ListTurns(ctx, appwire.ThreadTurnsListParams{
-			Ref: ref, Before: &before, ItemsView: string(appwire.TurnItemsViewFragment), ItemLimit: appwire.TranscriptItemPageLimit,
+			Ref: ref, ThreadID: journal, Before: &before, ItemsView: string(appwire.TurnItemsViewFragment), ItemLimit: appwire.TranscriptItemPageLimit,
 		})
 		if err != nil {
 			return appwire.SessionFetchResponse{}, err
@@ -1790,22 +1809,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 				}
 				pack := func(candidates transcriptItemCandidateResult, enrich func(appwire.ThreadReadResponse) (appwire.ThreadReadResponse, error)) (appwire.ThreadReadResponse, error) {
 					if params.TurnWindow != nil {
-						var options transcriptWindowPackOptions
-						if hubCompatibility {
-							options = o.canonicalWindowOptions(
-								source, resp.Thread, candidates, params.ThreadWindowParams, itemLimit,
-								transcriptWindowAppliedByHubCompat, appitempaging.FetchCursorOriginHubCompat,
-							)
-						} else {
-							fetchOrigin := appitempaging.FetchCursorOriginServingDaemon
-							if _, remote := source.(*appsource.RemoteHubSource); remote {
-								fetchOrigin = appitempaging.FetchCursorOriginRemoteSource
-							}
-							options = o.canonicalWindowOptions(
-								source, resp.Thread, candidates, params.ThreadWindowParams, itemLimit,
-								transcriptWindowAppliedByServingDaemon, fetchOrigin,
-							)
-						}
+						appliedBy, fetchOrigin := transcriptWindowOrigin(source, hubCompatibility)
+						options := o.canonicalWindowOptions(
+							source, resp.Thread, candidates, params.ThreadWindowParams, itemLimit,
+							appliedBy, fetchOrigin, strings.TrimSpace(params.ThreadID),
+						)
 						configureTranscriptWindowResponseFit(&options, transcriptTurnsListParamsFromRead(params))
 						return packThreadReadWindowItemCandidates(candidates, enrich, options)
 					}
