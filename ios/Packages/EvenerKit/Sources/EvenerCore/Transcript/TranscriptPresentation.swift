@@ -633,9 +633,11 @@ public final class TranscriptPresentation {
         let query = boardHitQuery.isEmpty ? (boardHit?.snippet.first(where: \.match)?.text ?? "") : boardHitQuery
         cancelBoardHit()
         leaveLocatedHistory()
-        // Find opens holding the hit's words, so a bar built while the
-        // search runs starts from them.
+        // Find holds the hit's words before the count rises, so a bar the
+        // count rebuilds, or one built while the search runs, starts from
+        // them.
         find = TranscriptFind(query: query, results: [], current: nil)
+        findsOpenedWithOwnWords += 1
         setFindQuery(query, near: startBlockID, selectsMatch: false)
         boardHitUnavailable = true
     }

@@ -237,6 +237,7 @@ private struct TranscriptPage: View {
                             unavailableBoardHit
                         }
                         FindBar(presentation: presentation, near: { position.viewID(type: String.self) })
+                            .id(presentation.findsOpenedWithOwnWords)
                     }
                 } else if presentation.showingLocatedHistory {
                     locatedHistoryControls

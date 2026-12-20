@@ -36,8 +36,9 @@ struct FindBar: View {
     /// presentation's query can update this bar synchronously, before the
     /// presentation holds the new words; the field reading them from the
     /// presentation would then put the words before the last key back into
-    /// it. While the bar is up only the bar changes the query, and the bar
-    /// starts from the words Find opened with.
+    /// it. While a bar exists only that bar changes the query: when the
+    /// presentation opens Find with its own words, the bar's identity
+    /// follows `findsOpenedWithOwnWords`, so a new bar starts from them.
     @State private var typed: String
 
     init(presentation: TranscriptPresentation, near: @escaping () -> String?) {
