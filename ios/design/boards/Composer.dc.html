@@ -209,7 +209,7 @@ body{margin:0}
 .tk.wr tbody th{white-space:normal;width:48%}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1800px; height: 3060px">
+<div class="sheet L" style="width: 1800px; height: 3140px">
 <h1 class="T" data-light-only>Composer and dock</h1>
 <p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). The dock is everything at the bottom edge of a conversation. It works well today, so most of it stays. The changes make its surfaces come from one set: <b>the composer is the one glass capsule, anything that asks for a decision is a card, and nothing is said twice.</b> Each phone below shows only the bottom of the screen.</p>
 <div class="pans lo">
@@ -231,7 +231,8 @@ body{margin:0}
 <li>Focused: the field above its footer row, the context ring, the six-line cap, the + menu.</li>
 <li>Completions for <code>/</code> and <code>@</code> inside the capsule, above the field.</li>
 <li>The question card and the approval card as they are built, including "1 more waiting" and the pager on a batch.</li>
-<li><b>A question or approval replaces the composer.</b> Stop and Send take no room while a decision is up. Stopping from an approval stays two taps.</li>
+<li><b>A question or approval replaces the composer</b>, so Send and the Stop in its disc are away while a decision is up. At an approval card Deny is the way out, so no separate Stop takes room either, and stopping the turn stays two taps.</li>
+<li><b>A separate Stop stays wherever it shows today:</b> reading with Find or in located history (board 18), when the hub cannot take a Deny, for a decision with no Deny, and where the dock has its own half of a divided window.</li>
 <li>The queued card's layout, Steer now, and its menu.</li>
 <li>The Needs you button at the trailing edge above the composer, and its hold menu.</li>
 <li>The model and effort sheets.</li>
@@ -439,7 +440,7 @@ body{margin:0}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3060}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3140}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};

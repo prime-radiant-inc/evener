@@ -295,13 +295,12 @@ the card's own 22.
 | chip | 8 | Attachment chips and thumbnails, small tags inside a line (board 15) | `Radius.chip` |
 | block | 12 | Code, diff and output blocks, images, option rows, a field, a selected row's wash (board 15); an opened row (board 2) | `Radius.block` |
 | bubble | 20 | Message bubbles | `Radius.bubble` |
-| surface | 22 | Cards, banners, dock cards (board 15); the composer (boards 2 and 17) | `Radius.surface` |
-| capsule | | Every button and anything that floats (board 15) | `Capsule()` in `InkButtonStyle` and `QuietButtonStyle`; `Circle()` in the round buttons |
+| surface | 22 | Cards, banners, dock cards, the composer (boards 2, 15 and 17) | `Radius.surface` |
+| capsule | | "Every button, the liveness line, Jump to latest, Needs you: what floats and stays one line high" (board 15) | `Capsule()` in `InkButtonStyle` and `QuietButtonStyle`; `Circle()` in the round buttons |
 
-The boards disagree on the composer. Board 15 lists it under capsule;
-boards 2 and 17 give it the surface radius, 22. Board 17 is the later
-board, so the composer takes 22. At rest the composer is 44 pt tall, so 22
-draws a capsule either way; the two differ only once the field grows.
+Board 17 calls the composer "the one glass capsule" by name, and says "The
+capsule's corner is Radius.surface". At rest the composer is 44 pt tall, so
+22 draws a capsule; the corner stays 22 as the field grows.
 
 Code outside the `Radius` scale still sets corners as numbers: see [Where
 the code differs](#where-the-code-differs).
@@ -428,13 +427,9 @@ sets every mark in tertiary ink.
 
 A session row on the Board has no chevron: every row there opens its
 session. A fold row's words are in secondary ink and its chevron in
-tertiary ink.
-
-The boards disagree on the chevron after the words. Boards 16, 19 and 20
-write that the fold rows they add ("Archived sessions", project rows, "1
-finished agent", "Arguments") carry it "in secondary ink". Their own
-markup draws it in tertiary ink, as boards 2 and 15 do. The drawing wins:
-the chevron is tertiary.
+tertiary ink. The fold rows boards 16, 19 and 20 add ("Archived sessions",
+project rows, "1 finished agent", "Arguments") follow the same rule: "The
+words are in secondary ink and the chevron in tertiary."
 
 ### Hairlines
 
@@ -450,7 +445,11 @@ hairlines.
 A card is for something you act on. In a conversation there are three: a
 question, an approval, and a failed turn that can be retried. On the Board,
 a failure with Retry and the notification offer are cards. Questions and
-approvals in Needs you are rows. Everything else is a row.
+approvals in Needs you are rows. Such a row leaves the question's words out
+by choice: the Board says which session needs you, and the question is
+read where it is answered. The data is there (`BoardRow.question`,
+`BoardRow.approval`), so quoting it is a design change (board 16).
+Everything else is a row.
 
 A card is raised, with a hairline edge, `surface` radius, 16 inside and 8
 between its parts. It sits on the voice edge and opens with a state word in
@@ -560,13 +559,14 @@ From the bottom edge up (board 15):
 3. What floats: Jump to latest, centred, and Needs you at the trailing edge.
    On glass, 8 above whatever is under them.
 
-Board 17 keeps, among what stays: "A question or approval replaces the
-composer. Stop and Send take no room while a decision is up. Stopping from
-an approval stays two taps." Board 18 keeps, among Find's parts: "Stop
-stays reachable." The two meet when Find is open while a decision is up;
-there board 18, the later board, holds, and Stop stays reachable. Neither
-board says what Stop does in located history or when a fold divides the
-screen and the dock has its own half.
+A question or approval replaces the composer, so Send and the Stop in its
+disc are away while a decision is up. At an approval card Deny is the way
+out, so no separate Stop takes room, and stopping the turn stays two taps
+(board 17). A separate Stop stays "wherever it shows today: reading with
+Find or in located history (board 18), when the hub cannot take a Deny,
+for a decision with no Deny, and where the dock has its own half of a
+divided window" (board 17). In Find, Stop "stays reachable as its own
+control in the dock, as today, even with an approval waiting" (board 18).
 
 Bars are the system's: the top in `.toolbar` and `safeAreaBar`, the bottom
 in the bottom inset. The composer is `ComposerCapsule`: 44 pt at rest, its
