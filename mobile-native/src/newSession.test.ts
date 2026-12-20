@@ -1820,15 +1820,16 @@ describe("a start the hub answers with an error (#3104)", () => {
 	it("a refused start keeps the harness diagnostic", async () => {
 		const { store } = refusing(
 			new WireError("harness could not start", -32602, {
+				evenerErrorInfo: "invalidParams",
 				mutationOutcome: "notAccepted",
-				diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+				diagnostic: { id: "pi", launcher: "session", class: "sandbox_refused", headline: "H", nextStep: "N" },
 				diagnosticText: "DETAIL-MARKER",
 			}),
 		);
 		await store.getState().setCwd("/project", false);
 		store.getState().setPrompt("go");
 		expect(await store.getState().submit()).toEqual({ status: "failed" });
-		expect(store.getState().diagnostic?.diagnostic.class).toBe("initialize_failed");
+		expect(store.getState().diagnostic?.diagnostic.class).toBe("sandbox_refused");
 		expect(store.getState().diagnostic?.text).toBe("DETAIL-MARKER");
 		expect(store.getState().prompt).toBe("go");
 	});
@@ -1847,8 +1848,9 @@ describe("a start the hub answers with an error (#3104)", () => {
 						};
 					if (method === "thread/start")
 						throw new WireError("harness refused", -32602, {
+							evenerErrorInfo: "invalidParams",
 							mutationOutcome: "notAccepted",
-							diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+							diagnostic: { id: "pi", launcher: "session", class: "sandbox_refused", headline: "H", nextStep: "N" },
 							diagnosticText: "TEXT-MARKER",
 						});
 					return { data: [] };
@@ -1904,18 +1906,24 @@ describe("a start the hub answers with an error (#3104)", () => {
 
 	it("an uncertain start keeps the harness diagnostic too", async () => {
 		const { store } = refusing(
-			new WireError("no answer", -32603, { diagnostic: { class: "initialize_timeout", headline: "H", nextStep: "N" } }),
+			new WireError("no answer", -32603, {
+				evenerErrorInfo: "mutationOutcomeUnknown",
+				mutationOutcome: "unknown",
+				retryDisposition: "blocked",
+				diagnostic: { id: "pi", launcher: "session", class: "timed_out", headline: "H", nextStep: "N" },
+			}),
 		);
 		await store.getState().setCwd("/project", false);
 		store.getState().setPrompt("go");
 		expect(await store.getState().submit()).toEqual({ status: "failed" });
-		expect(store.getState().diagnostic?.diagnostic.class).toBe("initialize_timeout");
+		expect(store.getState().diagnostic?.diagnostic.class).toBe("timed_out");
 	});
 
 	it("a start failure without a diagnostic has none, and a new submit clears a stale one", async () => {
 		let failure: Error = new WireError("refused", -32602, {
+			evenerErrorInfo: "invalidParams",
 			mutationOutcome: "notAccepted",
-			diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+			diagnostic: { id: "pi", launcher: "session", class: "sandbox_refused", headline: "H", nextStep: "N" },
 		});
 		const store = createNewSessionStore("hub-a");
 		store.getState().bind(

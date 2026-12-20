@@ -1427,7 +1427,7 @@ struct LaunchStoreTests {
             start,
             code: -32014,
             message: "harness refused",
-            data: #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+            data: #"{"evenerErrorInfo":"hubLaunch","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         )
         #expect(await starting.value == .failed)
         #expect(store.problem == .notStarted(hubMessage: "harness refused", diagnostic: expected, diagnosticText: "TEXT-MARKER"))
@@ -1448,8 +1448,9 @@ struct LaunchStoreTests {
         #expect(try startParams(start).harness == "first")
         hub.fail(
             start,
+            code: -32603,
             message: "harness uncertain",
-            data: #"{"mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+            data: #"{"evenerErrorInfo":"mutationOutcomeUnknown","mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         )
         #expect(await starting.value == .failed)
         #expect(store.problem == .uncertain(
@@ -1467,7 +1468,7 @@ struct LaunchStoreTests {
         try await load.value
         await store.selectHarness("first")
         store.setPrompt("go")
-        let failure = #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+        let failure = #"{"evenerErrorInfo":"hubLaunch","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         let starting = Task { await store.start() }
         hub.fail(try await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
         #expect(await starting.value == .failed)
@@ -1504,7 +1505,7 @@ struct LaunchStoreTests {
         try await loadAcpHarnesses(store, hub)
         await store.selectHarness(harness)
         store.setPrompt("go")
-        let failure = #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+        let failure = #"{"evenerErrorInfo":"hubLaunch","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         let starting = Task { await store.start() }
         hub.fail(try await hub.request("thread/start"), code: -32014, message: "harness refused", data: failure)
         #expect(await starting.value == .failed)
@@ -1569,8 +1570,9 @@ struct LaunchStoreTests {
         #expect(try startParams(start).harness == "first")
         hub.fail(
             start,
+            code: -32603,
             message: "harness uncertain",
-            data: #"{"mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+            data: #"{"evenerErrorInfo":"mutationOutcomeUnknown","mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
         )
         #expect(await starting.value == .failed)
         let kept = LaunchProblem.uncertain(

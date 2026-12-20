@@ -313,8 +313,10 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		});
 		hub.client.resumeThread = async () => {
 			await refusal;
-			throw new WireError("refused", -32603, {
-				diagnostic: { class: "executable_missing", headline: "H", nextStep: "N" },
+			throw new WireError("refused", -32014, {
+				evenerErrorInfo: "actionUnavailable",
+				program: "pi-acp",
+				diagnostic: { id: "pi", launcher: "resume", class: "program_missing", headline: "H", nextStep: "N" },
 				diagnosticText: "DETAIL-MARKER",
 			});
 		};
@@ -444,7 +446,7 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 
 	describe("a saved harness failure on a thread that offers Resume harness", () => {
 		const savedFailure = {
-			id: "diag-saved",
+			id: "pi",
 			launcher: "hub",
 			class: "exited",
 			headline: "SAVED-HEADLINE-MARKER",
@@ -478,7 +480,9 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 			const { tree, hub } = await mount(resumableWithSavedFailure("ref-acp-reconnect-refused"));
 			hub.client.resumeThread = async () => {
 				throw new WireError("refused", -32014, {
-					diagnostic: { id: "diag-resume", launcher: "hub", class: "exited", headline: "RESUME-HEADLINE-MARKER" },
+					evenerErrorInfo: "actionUnavailable",
+					program: "pi-acp",
+					diagnostic: { id: "pi", launcher: "resume", class: "program_missing", headline: "RESUME-HEADLINE-MARKER" },
 					diagnosticText: "RESUME-TEXT-MARKER",
 				});
 			};
@@ -498,7 +502,9 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 			expect(hasTestID(tree, "thread-harness-diagnostic-scroll")).toBe(true);
 			hub.client.resumeThread = async () => {
 				throw new WireError("refused", -32014, {
-					diagnostic: { id: "diag-resume", launcher: "hub", class: "exited", headline: "RESUME-HEADLINE-MARKER" },
+					evenerErrorInfo: "actionUnavailable",
+					program: "pi-acp",
+					diagnostic: { id: "pi", launcher: "resume", class: "program_missing", headline: "RESUME-HEADLINE-MARKER" },
 					diagnosticText: "RESUME-TEXT-MARKER",
 				});
 			};

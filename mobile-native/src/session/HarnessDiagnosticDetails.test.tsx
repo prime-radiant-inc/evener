@@ -7,7 +7,7 @@ import { HarnessDiagnosticDetails } from "./HarnessDiagnosticDetails";
 vi.mock("react-native", async () => (await import("../renderNative.testkit")).nativeModuleMock());
 
 const diagnostic = {
-	class: "initialize_failed",
+	class: "harness_error",
 	headline: "HEADLINE-MARKER",
 	nextStep: "NEXT-MARKER",
 } as HarnessDiagnostic;
