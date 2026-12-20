@@ -32,6 +32,29 @@ struct FindBar: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var isFocused: Bool
     @State private var showsResults = false
+    /// The words in the field, which the field owns. Setting the
+    /// presentation's query can update this bar synchronously, before the
+    /// presentation holds the new words; the field reading them from the
+    /// presentation would then put the words before the last key back into
+    /// it. While the bar is up only the bar changes the query, and the bar
+    /// starts from the words Find opened with.
+    @State private var typed: String
+
+    init(presentation: TranscriptPresentation, near: @escaping () -> String?) {
+        self.presentation = presentation
+        self.near = near
+        _typed = State(initialValue: presentation.find?.query ?? "")
+    }
+
+    /// The field's words, sent to the presentation as each one changes.
+    private var words: Binding<String> {
+        Binding(
+            get: { typed },
+            set: { words in
+                typed = words
+                if words != presentation.find?.query { presentation.setFindQuery(words, near: near()) }
+            })
+    }
 
     var body: some View {
         let find = presentation.find
@@ -91,10 +114,7 @@ struct FindBar: View {
                     }
                 }
                 .navigationTitle("Search results")
-                .searchable(text: Binding(
-                    get: { presentation.find?.query ?? "" },
-                    set: { if $0 != presentation.find?.query { presentation.setFindQuery($0, near: near()) } }
-                ), placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in conversation")
+                .searchable(text: words, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in conversation")
                 .task(id: presentation.canSearchEarlier ? presentation.find?.query : nil) {
                     guard presentation.canSearchEarlier else { return }
                     // The sheet searches the entire session. Let the reader
@@ -118,11 +138,7 @@ struct FindBar: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.inkTertiary)
                 .accessibilityHidden(true)
-            TextField(
-                text: Binding(
-                    get: { presentation.find?.query ?? "" },
-                    set: { if $0 != presentation.find?.query { presentation.setFindQuery($0, near: near()) } })
-            ) {
+            TextField(text: words) {
                 Text("Find in conversation", comment: "Placeholder of the field that searches a conversation's transcript.")
             }
             .focused($isFocused)
