@@ -36,12 +36,12 @@ struct HubMaintenanceTests {
         let updates = HubUpdates(session: server.session)
         let offer = #"{"channel":"release","applicable":true,"restartSupported":true,"restartPending":true,"installAvailable":true,"onDiskCommit":"abc1234","latestCommit":"def5678","startedAt":"first"}"#
         let read = Task { await updates.refresh() }
-        await server.answer("evener/update/check", offer)
+        try await server.answer("evener/update/check", offer)
         await read.value
         #expect(updates.nextAction == .restart)
         #expect(updates.canInstall)
         let restart = Task { await updates.restart() }
-        await server.answer("evener/hub/restart", #"{"restarting":true,"incarnation":"first"}"#)
+        try await server.answer("evener/hub/restart", #"{"restarting":true,"incarnation":"first"}"#)
         try await settled("waiting for the next health check") { server.clock.hasSleeper(until: .seconds(1)) }
         server.clock.advance(by: .seconds(31))
         await restart.value
@@ -50,19 +50,19 @@ struct HubMaintenanceTests {
         #expect(!updates.canRestart && !updates.canInstall)
 
         let uncertain = Task { await updates.refresh() }
-        await server.answer("evener/update/check", #"{"channel":"release","restartSupported":true,"restartPending":true}"#)
+        try await server.answer("evener/update/check", #"{"channel":"release","restartSupported":true,"restartPending":true}"#)
         await uncertain.value
         #expect(updates.phase == .restartUnconfirmed)
         #expect(updates.nextAction == .check)
 
         let same = Task { await updates.refresh() }
-        await server.answer("evener/update/check", offer)
+        try await server.answer("evener/update/check", offer)
         await same.value
         #expect(updates.phase == .restartUnconfirmed)
         #expect(updates.nextAction == .restart)
         #expect(updates.canRestart)
         let new = Task { await updates.refresh() }
-        await server.answer("evener/update/check", #"{"channel":"release","applicable":true,"restartSupported":false,"installAvailable":true,"startedAt":"second"}"#)
+        try await server.answer("evener/update/check", #"{"channel":"release","applicable":true,"restartSupported":false,"installAvailable":true,"startedAt":"second"}"#)
         await new.value
         #expect(updates.nextAction == .install)
         #expect(server.sentCount("evener/upgrade") == 0)
@@ -113,7 +113,7 @@ struct HubMaintenanceTests {
         let other = try #require(inventory.rows.first { $0.name == "elm" })
         #expect(server.sentCount("evener/host/plan") == 0)
         let start = Task { try await review.select(other) }
-        let first = await server.request("evener/host/plan")
+        let first = try await server.request("evener/host/plan")
         #expect(try first.params(as: HostPlanParams.self).name == other.name)
         server.reply(first, #"{"outcome":"planned","plan":{"host":"elm","generation":2},"token":"first"}"#)
         try await start.value
@@ -122,7 +122,7 @@ struct HubMaintenanceTests {
         await #expect(throws: HostSettingsError.self) { try await review.deploy(to: other, inventory: inventory) }
 
         let next = Task { try await review.select(host) }
-        let second = await server.request("evener/host/plan")
+        let second = try await server.request("evener/host/plan")
         #expect(try second.params(as: HostPlanParams.self).name == host.name)
         server.reply(second, #"{"outcome":"planned","plan":{"host":"birch","generation":2,"restartFollows":true},"token":"second"}"#)
         try await next.value
@@ -132,7 +132,7 @@ struct HubMaintenanceTests {
         await #expect(throws: HostSettingsError.self) { try await review.deploy(to: replacement, inventory: inventory) }
         #expect(server.sentCount("evener/host/deploy") == 0)
         let deploy = Task { try await review.deploy(to: host, inventory: inventory) }
-        let request = await server.request("evener/host/deploy")
+        let request = try await server.request("evener/host/deploy")
         let sent = try request.params(as: HostDeployParams.self)
         #expect(sent.name == host.name && sent.token == "second" && !sent.operationId.isEmpty)
         server.reply(request, #"{"id":"receipt","clientOperationId":"\#(sent.operationId)","state":"pending"}"#)
@@ -161,11 +161,11 @@ struct HubMaintenanceTests {
         let review = HostUpdateReview(session: server.session)
         let host = HostRow(name: "elm", generation: 1, incarnationId: "one")
         let select = Task { try await review.select(host) }
-        await server.answer("evener/host/plan", #"{"outcome":"planned","plan":{"host":"elm","generation":1},"token":"one"}"#)
+        try await server.answer("evener/host/plan", #"{"outcome":"planned","plan":{"host":"elm","generation":1},"token":"one"}"#)
         try await select.value
         let inventory = HostInventoryState()
         let deploy = Task { try await review.deploy(to: host, inventory: inventory) }
-        server.fail(await server.request("evener/host/deploy"), code: -32013, data: #"{"evenerErrorInfo":"token-expired"}"#)
+        server.fail(try await server.request("evener/host/deploy"), code: -32013, data: #"{"evenerErrorInfo":"token-expired"}"#)
         await #expect(throws: (any Error).self) { try await deploy.value }
         #expect(inventory.receipt(for: host) == nil)
         #expect(review.plan == nil)
@@ -189,7 +189,7 @@ struct HubMaintenanceTests {
         let review = HostUpdateReview(session: server.session)
         var host = HostRow(name: "elm", generation: 1, incarnationId: "one")
         let select = Task { try await review.select(host) }
-        await server.answer("evener/host/plan", #"{"outcome":"no-token","diagnostic":{"summary":"blocked"}}"#)
+        try await server.answer("evener/host/plan", #"{"outcome":"no-token","diagnostic":{"summary":"blocked"}}"#)
         await #expect(throws: (any Error).self) { try await select.value }
         #expect(review.plan == nil)
         host.openRemnantId = "repair"
@@ -204,14 +204,14 @@ struct HubMaintenanceTests {
         await server.connect()
         let updates = HubUpdates(session: server.session)
         let read = Task { await updates.refresh(channel: "release") }
-        await server.answer("evener/update/check", #"{"channel":"release","applicable":true,"restartSupported":true,"installAvailable":true,"latestTag":"v1.0.0","latestCommit":"abc1234"}"#)
+        try await server.answer("evener/update/check", #"{"channel":"release","applicable":true,"restartSupported":true,"installAvailable":true,"latestTag":"v1.0.0","latestCommit":"abc1234"}"#)
         await read.value
         #expect(updates.check?.latestCommit == "abc1234")
         let install = Task { await updates.install(restart: true) }
         let sent = try await server.request("evener/upgrade").params(as: UpgradeParams.self)
         #expect(sent.requested == "release")
         try await server.reconnect()
-        await server.answer("evener/update/check", #"{"channel":"release","restartSupported":true,"restartPending":true,"latestTag":"v1.0.1","onDiskCommit":"def5678"}"#)
+        try await server.answer("evener/update/check", #"{"channel":"release","restartSupported":true,"restartPending":true,"latestTag":"v1.0.1","onDiskCommit":"def5678"}"#)
         await install.value
         try await settled("installed build is reconciled") { updates.check?.restartPending == true }
         #expect(updates.check?.onDiskCommit == "def5678")
@@ -225,7 +225,7 @@ struct HubMaintenanceTests {
         await server.connect()
         let updates = HubUpdates(session: server.session)
         let read = Task { await updates.refresh(channel: "snapshot") }
-        await server.answer("evener/update/check", #"{"channel":"snapshot","checkError":"unreachable","restartSupported":true,"onDiskCommit":"abc1234","applicable":true}"#)
+        try await server.answer("evener/update/check", #"{"channel":"snapshot","checkError":"unreachable","restartSupported":true,"onDiskCommit":"abc1234","applicable":true}"#)
         await read.value
         #expect(updates.canRestart)
         #expect(!updates.canInstall)
@@ -240,17 +240,17 @@ struct HubMaintenanceTests {
         await server.connect()
         let updates = HubUpdates(session: server.session)
         let read = Task { await updates.refresh(channel: "snapshot") }
-        await server.answer("evener/update/check", #"{"channel":"snapshot","applicable":true,"updateAvailable":true}"#)
+        try await server.answer("evener/update/check", #"{"channel":"snapshot","applicable":true,"updateAvailable":true}"#)
         await read.value
         try #require(updates.canInstall)
         #expect(!updates.canRestart)
         #expect(updates.nextAction == .installAndRestart)
         await updates.install(restart: false)
         let update = Task { await updates.install(restart: true) }
-        let request = await server.request("evener/update/apply")
+        let request = try await server.request("evener/update/apply")
         #expect(try request.params(as: UpdateApplyParams.self).channel == "snapshot")
         server.reply(request, #"{"restarting":false}"#)
-        await server.answer("evener/update/check", #"{"channel":"snapshot","applicable":true,"updateAvailable":true,"restartSupported":false}"#)
+        try await server.answer("evener/update/check", #"{"channel":"snapshot","applicable":true,"updateAvailable":true,"restartSupported":false}"#)
         await update.value
         #expect(!updates.canInstall)
         #expect(server.sentCount("evener/upgrade") == 0)
