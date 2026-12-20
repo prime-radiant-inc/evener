@@ -392,9 +392,10 @@ credential store in every sandbox mode, including the hub-carried root when a
 launch layer overrides `XDG_STATE_HOME`, so file tools and shell commands cannot
 read it. Tokens never enter `mcp.json`, launch configuration, injected
 environment, browser responses, notifications, logs, transcripts, tool results,
-or model context. Only the authorization code in the submitted redirect URL
-crosses the browser boundary; PKCE binds it to the flow and the exchange happens
-on the session host.
+or model context, and stored tokens are never returned to the browser. The
+browser sends the full pasted redirect URL and any manually entered client
+secret; PKCE binds the authorization code to the flow, and the token exchange
+and storage stay on the session host.
 
 There is one account per `(issuer, endpoint)` per host user. Signing in again
 replaces the stored credential; another account requires signing out first.
@@ -430,12 +431,15 @@ identify the issuer.
 For a remote host attached through the controller hub, `evener/mcp/overview`,
 `mcpServer/oauth/login`, `mcpServer/oauth/complete`, and
 `mcpServer/oauth/logout` are forwarded to that host's hub. Discovery,
-registration, code exchange, refresh, and storage run on the target host; only
-opaque endpoint fingerprints and continuation IDs cross the forwarding boundary,
-and the completion notification is relayed through the host notification path.
-The controller and browser never read the remote host's credential store or see
-a token. A detached host refuses these calls like other forwarded host requests,
-and in-flight flows or continuations on it expire on their normal TTL.
+registration, code exchange, refresh, and storage run on the target host, and
+stored tokens are never returned. The browser sends the full pasted redirect URL
+and any manually entered client secret, and the controller relays those inputs
+to the target host for sign-in; endpoint fingerprints and continuation IDs also
+cross the forwarding boundary. Token exchange and storage stay on the target
+host, and the completion notification is relayed through the host notification
+path. The controller and browser never read the remote host's credential store
+or see a token. A detached host refuses these calls like other forwarded host
+requests, and in-flight flows or continuations on it expire on their normal TTL.
 
 ## Tool names, failures, and teardown
 

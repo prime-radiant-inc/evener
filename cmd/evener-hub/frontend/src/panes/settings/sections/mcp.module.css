@@ -28,6 +28,12 @@
   overflow-wrap: anywhere;
 }
 
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .dialog {
   composes: stack3 from "../../../styles/surface.module.css";
 }

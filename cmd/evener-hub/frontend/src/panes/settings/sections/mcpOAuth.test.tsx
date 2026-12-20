@@ -65,6 +65,12 @@ function button(container: ParentNode, selector: string): HTMLButtonElement {
   return element;
 }
 
+function registrationField(dialog: ParentNode, field: string): string {
+  const value = dialog.querySelector(`[data-field="${field}"] dd`);
+  if (!(value instanceof HTMLElement)) throw new Error(`no registration field ${field}`);
+  return value.textContent ?? "";
+}
+
 function forwardHostMethod(
   fake: FakeClient,
   host: string,
@@ -254,7 +260,13 @@ test("clientRequired asks for client credentials, retries with the continuation,
   fake.on("mcpServer/oauth/login", (params) => {
     loginRequests.push(params);
     if (loginRequests.length === 1) {
-      return { name: "alpha", clientRequired: true, continuation: "continuation-1" };
+      return {
+        name: "alpha",
+        clientRequired: true,
+        continuation: "continuation-1",
+        issuer: "https://issuer.example/one",
+        redirectUri: "http://127.0.0.1:18901/callback-one",
+      };
     }
     return secondLogin.promise;
   });
@@ -267,6 +279,8 @@ test("clientRequired asks for client credentials, retries with the continuation,
   await user.click(actionButton("alpha", "sign-in"));
 
   const clientDialog = await screen.findByRole("dialog");
+  expect(registrationField(clientDialog, "mcp-oauth-issuer")).toBe("https://issuer.example/one");
+  expect(registrationField(clientDialog, "mcp-oauth-redirect-uri")).toBe("http://127.0.0.1:18901/callback-one");
   const clientIdInput = input(clientDialog, "#mcp-oauth-client-id");
   const clientSecretInput = input(clientDialog, "#mcp-oauth-client-secret");
   await user.type(clientIdInput, "client-id-1");
@@ -307,6 +321,8 @@ test("a restart that also requires client registration reopens the client prompt
       name: "alpha",
       authUrl: "https://auth.example/authorize",
       flowId: `flow-${loginRequests.length}`,
+      issuer: "https://issuer.example/restart",
+      redirectUri: "http://127.0.0.1:18901/callback-restart",
     };
   });
   const completeRequests: unknown[] = [];
@@ -335,6 +351,8 @@ test("a restart that also requires client registration reopens the client prompt
   expect(loginRequests).toHaveLength(1);
 
   const clientDialog = await screen.findByRole("dialog");
+  expect(registrationField(clientDialog, "mcp-oauth-issuer")).toBe("https://issuer.example/restart");
+  expect(registrationField(clientDialog, "mcp-oauth-redirect-uri")).toBe("http://127.0.0.1:18901/callback-restart");
   await user.type(input(clientDialog, "#mcp-oauth-client-id"), "client-id-2");
   await user.type(input(clientDialog, "#mcp-oauth-client-secret"), "client-secret-2");
   await user.click(button(clientDialog, 'button[data-action="oauth-client-submit"]'));
@@ -347,6 +365,46 @@ test("a restart that also requires client registration reopens the client prompt
     clientSecret: "client-secret-2",
     continuation: "continuation-restart",
   });
+});
+
+test("a renewed client-required response after restart updates the issuer and redirect URI", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha", endpointFingerprint: "fingerprint-alpha" })));
+  const loginRequests: unknown[] = [];
+  fake.on("mcpServer/oauth/login", (params) => {
+    loginRequests.push(params);
+    if (loginRequests.length === 1) {
+      return {
+        name: "alpha",
+        authUrl: "https://auth.example/flow-1",
+        flowId: "flow-1",
+        issuer: "https://issuer.example/old",
+        redirectUri: "http://127.0.0.1:18901/callback-old",
+      };
+    }
+    return {
+      name: "alpha",
+      clientRequired: true,
+      continuation: "continuation-renewed",
+      issuer: "https://issuer.example/new",
+      redirectUri: "http://127.0.0.1:18901/callback-new",
+    };
+  });
+  fake.on("mcpServer/oauth/complete", () => ({ name: "alpha", restart: true }));
+  captureNewTabs();
+  renderWithToasts(<McpSection />);
+  const user = userEvent.setup();
+
+  await screen.findByText("alpha");
+  await user.click(actionButton("alpha", "sign-in"));
+  const dialog = await screen.findByRole("dialog");
+  await user.type(input(dialog, "#mcp-oauth-redirect-url"), "http://127.0.0.1:18901/callback?code=old");
+  await user.click(button(dialog, 'button[data-action="oauth-complete"]'));
+
+  await waitFor(() => expect(loginRequests).toHaveLength(2));
+  const clientDialog = await screen.findByRole("dialog");
+  expect(registrationField(clientDialog, "mcp-oauth-issuer")).toBe("https://issuer.example/new");
+  expect(registrationField(clientDialog, "mcp-oauth-redirect-uri")).toBe("http://127.0.0.1:18901/callback-new");
 });
 
 test("a restart completion without client registration starts a fresh sign-in", async () => {
@@ -638,35 +696,6 @@ test("an unmounted section ignores a late sign-in failure", async () => {
   });
   expect(toastKinds()).toEqual([]);
   expect(toastReasons()).toEqual([]);
-});
-
-test("switching hosts while sign-in is in flight ignores the obsolete response", async () => {
-  const fake = connectReadyFakeClient();
-  const login = deferred<MCPServerOAuthLoginResponse>();
-  fake.on("evener/mcp/overview", () => overviewOf(server({ name: "alpha" })));
-  fake.on("evener/host/request", (params) => {
-    const forwarded = params as { host: string; method: string };
-    expect(forwarded.host).toBe("beta");
-    if (forwarded.method === "evener/launch/getLayer") return { mcpConfigs: [], mcps: [] } as never;
-    if (forwarded.method === "evener/mcp/overview") return { servers: [] } as never;
-    throw new Error(`unexpected forwarded method ${forwarded.method}`);
-  });
-  fake.on("mcpServer/oauth/login", () => login.promise);
-  const anchors = captureNewTabs();
-  const view = render(<McpSection host="local" />);
-  const user = userEvent.setup();
-
-  await screen.findByText("alpha");
-  await user.click(actionButton("alpha", "sign-in"));
-  await waitFor(() => expect(fake.calls.some((call) => call.method === "mcpServer/oauth/login")).toBe(true));
-  view.rerender(<McpSection host="beta" />);
-
-  await act(async () => {
-    login.resolve({ name: "alpha", authUrl: "https://auth.example/old-host", flowId: "flow-old" });
-  });
-  expect(anchors).toHaveLength(0);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(toastKinds()).toEqual([]);
 });
 
 test("duplicate sign-in clicks issue one login and disable row actions while it is in flight", async () => {
@@ -1261,6 +1290,60 @@ test("does not offer Sign in for rows with invalid endpoint metadata", async () 
   expect(row("missing-url").querySelector('[data-action="sign-in"]')).toBeNull();
   expect(row("missing-url").querySelector('[data-action="reconnect"]')).toBeNull();
   expect(row("missing-url").querySelector('[data-action="sign-out"]')).toBeNull();
+});
+
+test("reauth-required rows offer Reconnect and Sign out, and Sign out sends the logout fingerprint", async () => {
+  const fake = connectReadyFakeClient();
+  let signedOut = false;
+  fake.on("evener/mcp/overview", () =>
+    overviewOf(
+      server({
+        name: "alpha",
+        endpointFingerprint: "fingerprint-alpha",
+        logoutEndpointFingerprint: "logout-fingerprint-alpha",
+        oauthState: signedOut ? "unsigned" : "reauth_required",
+      }),
+    ),
+  );
+  const loginRequests: unknown[] = [];
+  fake.on("mcpServer/oauth/login", (params) => {
+    loginRequests.push(params);
+    return {
+      name: "alpha",
+      authUrl: "https://auth.example/reconnect",
+      flowId: "flow-reconnect",
+      redirectUri: "http://127.0.0.1:18901/mcp-oauth/callback",
+    };
+  });
+  const logoutRequests: unknown[] = [];
+  fake.on("mcpServer/oauth/logout", (params) => {
+    logoutRequests.push(params);
+    signedOut = true;
+    return { removed: true };
+  });
+  captureNewTabs();
+  renderWithToasts(<McpSection />);
+  const user = userEvent.setup();
+
+  await screen.findByText("alpha");
+  const reconnect = actionButton("alpha", "reconnect");
+  const signOut = actionButton("alpha", "sign-out");
+  expect(reconnect).toBeTruthy();
+  expect(signOut).toBeTruthy();
+
+  await user.click(reconnect);
+  await waitFor(() =>
+    expect(loginRequests).toEqual([{ name: "alpha", expectedEndpointFingerprint: "fingerprint-alpha" }]),
+  );
+  const dialog = await screen.findByRole("dialog");
+  await user.click(button(dialog, 'button[data-action="oauth-cancel"]'));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  await user.click(actionButton("alpha", "sign-out"));
+  await waitFor(() =>
+    expect(logoutRequests).toEqual([{ name: "alpha", expectedEndpointFingerprint: "logout-fingerprint-alpha" }]),
+  );
+  await waitFor(() => expect(actionButton("alpha", "sign-in")).toBeTruthy());
 });
 
 test("offers logout recovery instead of Sign in for corrupt token rows and restores Sign in after clearing", async () => {

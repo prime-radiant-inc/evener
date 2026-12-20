@@ -17,10 +17,9 @@ import type {
   MCPServerOAuthLoginResponse,
   MCPServerSpec,
   SettingsMCPServerEntry,
-  SettingsOverviewResponse,
 } from "@evener/appwire-client";
 import { friendlyErrorMessage, isEndpointConflict, LOCAL_HOST } from "@evener/appwire-client";
-import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { openInNewTab } from "../../../shell/openInNewTab";
 import { extensionsStoreForHost, useExtensionsStoreForHost } from "../../../stores/extensions";
 import surfaceStyles from "../../../styles/surface.module.css";
@@ -36,11 +35,14 @@ import {
   InlineNotice,
   Input,
   ListRow,
-  OpenButton,
+  PropertyList,
   Skeleton,
+  type StackedPropertyListRow,
   useToasts,
 } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
+import type { RedirectFormOutcome } from "./credentials/oauthDialogs";
+import { OAuthRedirectForm } from "./credentials/oauthDialogs";
 import { useEditorLifetime } from "./credentials/useEditorLifetime";
 import { PathListEditor } from "./dirListSetting";
 import { HostScopedSurface } from "./hostScopedSurface";
@@ -70,6 +72,7 @@ const CLASS = {
   sectionHelp: requireClass(styles.sectionHelp, "mcp.module.css", "sectionHelp"),
   list: requireClass(styles.list, "mcp.module.css", "list"),
   serverName: requireClass(styles.serverName, "mcp.module.css", "serverName"),
+  rowActions: requireClass(styles.rowActions, "mcp.module.css", "rowActions"),
   dialog: requireClass(styles.dialog, "mcp.module.css", "dialog"),
   dialogActions: requireClass(styles.dialogActions, "mcp.module.css", "dialogActions"),
 };
@@ -77,25 +80,9 @@ const CLASS = {
 const PANE_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingPaneTitle}`;
 const BODY_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`;
 
-/** The settings-overview hook shape the Settings route still passes in; the
- * section's discovered block now reads the selected host's evener/mcp/overview
- * itself. */
-export interface SettingsOverviewLike {
-  data: SettingsOverviewResponse | null;
-  loading: boolean;
-  error: string | null;
-  /** Loads once: a no-op while `data` is already populated. */
-  fetch(): Promise<void>;
-  /** Always re-requests, joining an in-flight request when there is one. */
-  refresh(): Promise<void>;
-}
-
 export interface McpSectionProps {
-  /** Accepted for the Settings route's wired section; the discovered block
-   *  now reads the selected host's evener/mcp/overview directly. */
-  useOverviewStore?: () => SettingsOverviewLike;
   /** The host whose own global launch layer this section edits (component
-   * 07b). Defaults to the local hub, so a direct render is today's local
+   * 07b). Defaults to the local hub, so a direct render is the local
    * section. */
   host?: string;
 }
@@ -103,6 +90,8 @@ export interface McpSectionProps {
 interface OAuthPromptBase {
   row: SettingsMCPServerEntry;
   login: MCPLoginOptions;
+  issuer?: string;
+  redirectUri?: string;
 }
 
 type OAuthPrompt =
@@ -134,23 +123,9 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
   const [mutationInFlight, setMutationInFlight] = useState(false);
 
   const alive = useEditorLifetime();
-  const hostRef = useRef(host);
-  const previousHost = useRef(host);
   const operationCounter = useRef(0);
   const activeMutation = useRef<number | null>(null);
   const mutationInFlightRef = useRef(false);
-
-  useLayoutEffect(() => {
-    hostRef.current = host;
-    if (previousHost.current === host) return;
-    previousHost.current = host;
-    operationCounter.current += 1;
-    activeMutation.current = null;
-    mutationInFlightRef.current = false;
-    setMutationInFlight(false);
-    setOAuthPrompt(null);
-    setActionNotice(null);
-  }, [host]);
 
   // useHostScopedLoad, not a bare mount-once effect: a direct deep link to
   // /settings/mcp can mount this section before AppShell's connect() handshake
@@ -260,8 +235,8 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
     toasts.push("warning", message, reason);
   }
 
-  function isCurrentOperation(op: number, operationHost: string): boolean {
-    return alive.current && operationCounter.current === op && hostRef.current === operationHost;
+  function isCurrentOperation(op: number): boolean {
+    return alive.current && operationCounter.current === op;
   }
 
   function beginOperation(): number | null {
@@ -294,7 +269,10 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
     row: SettingsMCPServerEntry,
     login: MCPLoginOptions,
     response: MCPServerOAuthLoginResponse,
+    retained?: { issuer?: string; redirectUri?: string },
   ): void {
+    const issuer = response.issuer ?? retained?.issuer;
+    const redirectUri = response.redirectUri ?? retained?.redirectUri;
     setActionNotice(null);
     if (response.clientRequired) {
       setOAuthPrompt({
@@ -302,6 +280,8 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
         row,
         login,
         continuation: response.continuation,
+        issuer,
+        redirectUri,
       });
       return;
     }
@@ -315,20 +295,21 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
       login,
       flowId: response.flowId,
       authUrl: response.authUrl,
+      issuer,
+      redirectUri,
     });
   }
 
   async function startLogin(row: SettingsMCPServerEntry, login: MCPLoginOptions = {}): Promise<void> {
     const op = beginOperation();
     if (op === null) return;
-    const operationHost = host;
     setActionNotice(null);
     try {
-      const response = await loginMCPOAuth(operationHost, mcpLoginParams(row, login));
-      if (!isCurrentOperation(op, operationHost)) return;
+      const response = await loginMCPOAuth(host, mcpLoginParams(row, login));
+      if (!isCurrentOperation(op)) return;
       applyLoginResponse(row, login, response);
     } catch (err) {
-      if (!isCurrentOperation(op, operationHost)) return;
+      if (!isCurrentOperation(op)) return;
       const stale = isEndpointConflict(err);
       showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-login-failed", friendlyErrorMessage(err));
       if (stale) void overview.refresh();
@@ -342,7 +323,6 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
     if (prompt?.kind !== "client-required") return;
     const op = beginOperation();
     if (op === null) return;
-    const operationHost = host;
     setActionNotice(null);
     const login: MCPLoginOptions = {
       ...prompt.login,
@@ -351,11 +331,11 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
       ...(prompt.continuation !== undefined ? { continuation: prompt.continuation } : {}),
     };
     try {
-      const response = await loginMCPOAuth(operationHost, mcpLoginParams(prompt.row, login));
-      if (!isCurrentOperation(op, operationHost)) return;
-      applyLoginResponse(prompt.row, prompt.login, response);
+      const response = await loginMCPOAuth(host, mcpLoginParams(prompt.row, login));
+      if (!isCurrentOperation(op)) return;
+      applyLoginResponse(prompt.row, prompt.login, response, prompt);
     } catch (err) {
-      if (!isCurrentOperation(op, operationHost)) return;
+      if (!isCurrentOperation(op)) return;
       const stale = isEndpointConflict(err);
       showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-login-failed", friendlyErrorMessage(err));
       if (stale) {
@@ -369,41 +349,31 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
     }
   }
 
-  async function handleCompleteSubmit(redirectUrl: string): Promise<void> {
-    const prompt = oauthPrompt;
-    if (prompt?.kind !== "redirect") return;
+  async function handleCompleteSubmit(
+    prompt: Extract<OAuthPrompt, { kind: "redirect" }>,
+    redirectUrl: string,
+    isActive: () => boolean,
+  ): Promise<RedirectFormOutcome> {
     const op = beginOperation();
-    if (op === null) return;
-    const operationHost = host;
+    if (op === null) return "done";
     setActionNotice(null);
     try {
-      let response: MCPServerOAuthCompleteResponse;
-      try {
-        response = await completeMCPOAuth(operationHost, {
-          name: prompt.row.name,
-          flowId: prompt.flowId,
-          redirectUrl,
-        });
-      } catch (err) {
-        if (!isCurrentOperation(op, operationHost)) return;
-        const stale = isEndpointConflict(err);
-        showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-complete-failed", friendlyErrorMessage(err));
-        if (stale) {
-          closeOAuthPrompt();
-          void overview.refresh();
-          return;
-        }
-        throw err;
-      }
-      if (!isCurrentOperation(op, operationHost)) return;
+      const response: MCPServerOAuthCompleteResponse = await completeMCPOAuth(host, {
+        name: prompt.row.name,
+        flowId: prompt.flowId,
+        redirectUrl,
+      });
+      if (!isCurrentOperation(op) || !isActive()) return "done";
       if (response.clientRequired) {
         setOAuthPrompt({
           kind: "client-required",
           row: prompt.row,
           login: prompt.login,
           continuation: response.continuation,
+          issuer: prompt.issuer,
+          redirectUri: prompt.redirectUri,
         });
-        return;
+        return "done";
       }
       if (response.restart) {
         const freshRow: SettingsMCPServerEntry = {
@@ -414,45 +384,57 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
         const freshLogin: MCPLoginOptions =
           prompt.login.scopes !== undefined && prompt.login.scopes.length > 0 ? { scopes: prompt.login.scopes } : {};
         try {
-          const loginResponse = await loginMCPOAuth(operationHost, mcpLoginParams(freshRow, freshLogin));
-          if (!isCurrentOperation(op, operationHost)) return;
+          const loginResponse = await loginMCPOAuth(host, mcpLoginParams(freshRow, freshLogin));
+          if (!isCurrentOperation(op) || !isActive()) return "done";
           applyLoginResponse(freshRow, freshLogin, loginResponse);
           void overview.refresh();
         } catch (err) {
-          if (!isCurrentOperation(op, operationHost)) return;
+          if (!isCurrentOperation(op) || !isActive()) return "done";
           const stale = isEndpointConflict(err);
           showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-login-failed", friendlyErrorMessage(err));
           closeOAuthPrompt();
           void overview.refresh();
         }
-        return;
+        return "done";
       }
       setActionNotice(null);
       setOAuthPrompt(null);
+      return "done";
     } finally {
       finishOperation(op);
     }
   }
 
+  function handleCompleteError(err: unknown, isActive: () => boolean): string | null {
+    if (!isActive()) return null;
+    const stale = isEndpointConflict(err);
+    showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-complete-failed", friendlyErrorMessage(err));
+    if (stale) {
+      closeOAuthPrompt();
+      void overview.refresh();
+      return null;
+    }
+    return friendlyErrorMessage(err);
+  }
+
   async function handleSignOut(row: SettingsMCPServerEntry): Promise<void> {
     const op = beginOperation();
     if (op === null) return;
-    const operationHost = host;
     setActionNotice(null);
     try {
-      const response = await logoutMCPOAuth(operationHost, {
+      const response = await logoutMCPOAuth(host, {
         name: row.name,
         ...(row.logoutEndpointFingerprint !== undefined
           ? { expectedEndpointFingerprint: row.logoutEndpointFingerprint }
           : {}),
       });
-      if (!isCurrentOperation(op, operationHost)) return;
+      if (!isCurrentOperation(op)) return;
       if (response.warning !== undefined && response.warning !== "") {
         showActionWarning("mcp-oauth-revocation-warning", response.warning);
       }
       await overview.refresh();
     } catch (err) {
-      if (!isCurrentOperation(op, operationHost)) return;
+      if (!isCurrentOperation(op)) return;
       const stale = isEndpointConflict(err);
       showActionError(stale ? "mcp-oauth-stale-endpoint" : "mcp-oauth-logout-failed", friendlyErrorMessage(err));
       if (stale) await overview.refresh();
@@ -502,15 +484,27 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
     }
     if (row.oauthState === "reauth_required") {
       return (
-        <Button
-          size="sm"
-          data-action="reconnect"
-          aria-label={`Reconnect ${row.name}`}
-          disabled={oauthActionsDisabled}
-          onClick={() => void startLogin(row)}
-        >
-          Reconnect
-        </Button>
+        <span className={CLASS.rowActions}>
+          <Button
+            size="sm"
+            data-action="reconnect"
+            aria-label={`Reconnect ${row.name}`}
+            disabled={oauthActionsDisabled}
+            onClick={() => void startLogin(row)}
+          >
+            Reconnect
+          </Button>
+          <Button
+            size="sm"
+            variant="quiet"
+            data-action="sign-out"
+            aria-label={`Sign out ${row.name}`}
+            disabled={oauthActionsDisabled}
+            onClick={() => void handleSignOut(row)}
+          >
+            Sign out
+          </Button>
+        </span>
       );
     }
     if (
@@ -716,16 +710,25 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
         <ClientRequiredDialog
           key={`client:${oauthPrompt.row.name}:${oauthPrompt.continuation ?? ""}`}
           name={oauthPrompt.row.name}
+          issuer={oauthPrompt.issuer}
+          redirectUri={oauthPrompt.redirectUri}
           onSubmit={handleClientSubmit}
           onCancel={closeOAuthPrompt}
         />
       )}
       {oauthPrompt?.kind === "redirect" && (
-        <RedirectDialog
+        <OAuthRedirectForm
           key={`redirect:${oauthPrompt.flowId}`}
           name={oauthPrompt.row.name}
           authUrl={oauthPrompt.authUrl}
-          onSubmit={handleCompleteSubmit}
+          redirectUrlId="mcp-oauth-redirect-url"
+          openLabel="Open authorize URL"
+          submitAction="oauth-complete"
+          cancelAction="oauth-cancel"
+          autoComplete="off"
+          onSubmit={(redirectUrl, isActive) => handleCompleteSubmit(oauthPrompt, redirectUrl, isActive)}
+          onError={handleCompleteError}
+          onRestart={() => void startLogin(oauthPrompt.row)}
           onCancel={closeOAuthPrompt}
         />
       )}
@@ -735,10 +738,14 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
 
 function ClientRequiredDialog({
   name,
+  issuer,
+  redirectUri,
   onSubmit,
   onCancel,
 }: {
   name: string;
+  issuer?: string;
+  redirectUri?: string;
   onSubmit: (clientId: string, clientSecret: string) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -774,6 +781,18 @@ function ClientRequiredDialog({
     }
   }
 
+  const registrationRows: StackedPropertyListRow[] = [];
+  if (issuer !== undefined && issuer !== "") {
+    registrationRows.push({ label: "Issuer", value: issuer, rowProps: { "data-field": "mcp-oauth-issuer" } });
+  }
+  if (redirectUri !== undefined && redirectUri !== "") {
+    registrationRows.push({
+      label: "Redirect URI",
+      value: redirectUri,
+      rowProps: { "data-field": "mcp-oauth-redirect-uri" },
+    });
+  }
+
   return (
     <Dialog
       open
@@ -787,6 +806,7 @@ function ClientRequiredDialog({
           The authorization server requires a client registration for this server. Enter the client details to continue
           sign-in.
         </p>
+        {registrationRows.length > 0 && <PropertyList layout="stacked" rows={registrationRows} />}
         <FormRow label="Client ID" htmlFor="mcp-oauth-client-id" error={error ?? undefined}>
           <Input
             id="mcp-oauth-client-id"
@@ -823,87 +843,12 @@ function ClientRequiredDialog({
   );
 }
 
-function RedirectDialog({
-  name,
-  authUrl,
-  onSubmit,
-  onCancel,
-}: {
-  name: string;
-  authUrl: string;
-  onSubmit: (redirectUrl: string) => Promise<void>;
-  onCancel: () => void;
-}) {
-  const [value, setValue] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submitting = useRef(false);
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    if (submitting.current) return;
-    const trimmed = value.trim();
-    if (trimmed === "") {
-      onCancel();
-      return;
-    }
-    submitting.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      await onSubmit(trimmed);
-    } catch (err) {
-      setError(friendlyErrorMessage(err));
-    } finally {
-      submitting.current = false;
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog
-      open
-      onClose={() => {
-        if (!busy) onCancel();
-      }}
-      title={`Sign in to ${name}`}
-    >
-      <form className={CLASS.dialog} onSubmit={(event) => void handleSubmit(event)}>
-        <p className={CLASS.sectionHelp}>
-          Authorize in the browser, then paste the full redirect URL back here.{" "}
-          <OpenButton href={authUrl} word="Open authorize URL" />
-        </p>
-        <FormRow label="Redirect URL" htmlFor="mcp-oauth-redirect-url" error={error ?? undefined}>
-          <Input
-            id="mcp-oauth-redirect-url"
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            placeholder="https://…"
-            disabled={busy}
-            autoComplete="off"
-          />
-        </FormRow>
-        <div className={CLASS.dialogActions}>
-          <Button type="submit" data-action="oauth-complete" disabled={busy}>
-            Finish
-          </Button>
-          <Button type="button" variant="quiet" data-action="oauth-cancel" onClick={onCancel}>
-            Cancel
-          </Button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
 /** McpSectionHostScope is the MCP settings section scoped to the settings
  * route's selected host (component 07b): the one shared HostPicker plus
  * McpSection. Its two editable lists (mcpConfigs, mcps) are fields of the
  * GLOBAL launch layer, which the launch-evener, plugins-dirs and skills-dirs
  * sections already host-scope - so without this the same layer would be a
  * different host's depending on which pane the user opened. */
-export function McpSectionHostScope({ useOverviewStore }: McpSectionProps) {
-  return (
-    <HostScopedSurface>{(host) => <McpSection useOverviewStore={useOverviewStore} host={host} />}</HostScopedSurface>
-  );
+export function McpSectionHostScope() {
+  return <HostScopedSurface>{(host) => <McpSection host={host} />}</HostScopedSurface>;
 }
