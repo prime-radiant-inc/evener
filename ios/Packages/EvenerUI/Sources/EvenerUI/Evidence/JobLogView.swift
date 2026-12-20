@@ -69,7 +69,7 @@ private struct JobLog: View {
         ScrollView {
             let isEmpty = log.earlier.isEmpty && log.lines.isEmpty
             LazyVStack(alignment: .leading, spacing: 0) {
-                JobLogHeader(job: job)
+                JobLogHeader(job: job, jobId: jobId)
                     .padding(.bottom, Space.s)
                 if !isEmpty {
                     GroupLabel("Output")
@@ -184,17 +184,20 @@ private struct JobLogLineView: View, Equatable {
 /// with, and its state. The state's words are measured again each minute.
 private struct JobLogHeader: View {
     let job: JobActivityJob?
+    let jobId: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            let subject = jobLogSubject(job: job, jobId: jobId)
+            let copyLabel = subject.isCommand
+                ? LocalizedStringResource("Copy command", comment: "Menu item: copies a job's command.")
+                : LocalizedStringResource("Copy job id", comment: "Menu item: copies the id of a job whose command is not known.")
             if let job {
-                let command = job.command.trimmingCharacters(in: .whitespacesAndNewlines)
                 let intent = job.description.trimmingCharacters(in: .whitespacesAndNewlines)
                 let reason = job.reason.trimmingCharacters(in: .whitespacesAndNewlines)
                 EvidenceHead(
-                    subject: command.isEmpty ? nil : command,
-                    subjectCopyLabel: LocalizedStringResource("Copy command", comment: "Menu item: copies a job's command."),
-                    intent: intent.isEmpty || intent == command ? nil : intent,
+                    subject: subject.text, subjectCopyLabel: copyLabel,
+                    intent: intent.isEmpty || intent == subject.text ? nil : intent,
                     state: JobState(job: job).words,
                     identifier: nil, subjectIdentifier: "jobLog.command")
                 if shellJobState(job) != .running, !reason.isEmpty {
@@ -202,6 +205,8 @@ private struct JobLogHeader: View {
                         .textStyle(.supporting)
                         .foregroundStyle(Theme.inkSecondary)
                 }
+            } else {
+                EvidenceHead(subject: subject.text, subjectCopyLabel: copyLabel, identifier: nil, subjectIdentifier: "jobLog.command")
             }
         }
         .padding(.horizontal, Metrics.pageMargin)
