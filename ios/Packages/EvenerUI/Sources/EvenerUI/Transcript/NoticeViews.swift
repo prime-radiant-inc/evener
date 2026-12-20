@@ -179,7 +179,7 @@ private struct FoldedNotice: View {
                     // notice, and Select text picks a range of it. The
                     // context menu holds no selection once it closes, so
                     // the next tap reaches the button and folds the line.
-                    line.messageMenu(text: wholeText)
+                    line.messageMenu(text: wholeText, drawnVerbatim: true)
                 } else {
                     line
                 }
