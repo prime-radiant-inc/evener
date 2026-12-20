@@ -171,7 +171,7 @@ func (w *replyWatcher) scan(chunk []byte) {
 			}
 			return
 		}
-		if w.overlong {
+		if w.overlong || end > maxWatchedLine {
 			w.doubt()
 		} else {
 			w.judge(w.partial[:end])

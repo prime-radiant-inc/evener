@@ -338,6 +338,22 @@ func TestReplyWatcherEndsJudgingAtAnOverlongLine(t *testing.T) {
 	}
 }
 
+// A line longer than maxWatchedLine ends judging however the stream is split
+// into reads, including when one read holds the whole line and its newline.
+func TestReplyWatcherEndsJudgingAtAnOverlongLineHeldInOneRead(t *testing.T) {
+	requests := &promptPipe{Writer: io.Discard}
+	w := newReplyWatcher(strings.NewReader(""), requests)
+	if _, err := requests.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","mcpServers":[]}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	errorReply := `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`
+	padded := `{"jsonrpc":"2.0","id":2,` + strings.Repeat(" ", maxWatchedLine) + `"error":{"code":-32603,"message":"m"}}`
+	w.scan([]byte(padded + "\n" + errorReply + "\n"))
+	if w.answeredWithoutSession() {
+		t.Fatal("an overlong line in one read left the start refusable")
+	}
+}
+
 // A line read before session/new is recorded cannot answer it, so only the
 // lines after the request raise doubt.
 func TestReplyWatcherDoubtsOnlyLinesReadAfterSessionNew(t *testing.T) {
