@@ -75,8 +75,16 @@ public struct WorkingFile: Hashable, Sendable {
     /// file is inside it, else in full. A working directory of `/` shortens
     /// nothing, since every path starts there.
     public func shownPath(workingDirectory: String?) -> String {
-        guard let directory = workingDirectory.flatMap({ Self.normalize($0.replacing(/\/+$/, with: "")) }),
-              directory.hasPrefix("/"), path.hasPrefix(directory + "/") else { return path }
+        Self.pathFromWorkingDirectory(path, workingDirectory: workingDirectory)
+    }
+
+    /// `path` as the session reads it: from `workingDirectory` when the path
+    /// is inside it, else unchanged. A working directory that is empty, `/`,
+    /// relative or not a clean absolute path shortens nothing.
+    public static func pathFromWorkingDirectory(_ path: String, workingDirectory: String?) -> String {
+        guard let directory = workingDirectory.flatMap({ normalize($0.replacing(/\/+$/, with: "")) }),
+              directory.hasPrefix("/"), path.hasPrefix(directory + "/"),
+              path.count > directory.count + 1 else { return path }
         return String(path.dropFirst(directory.count + 1))
     }
 

@@ -39,18 +39,32 @@ struct WorkingFileTests {
         #expect(WorkingFileContent(raw: response) == .binary(size: 300_000))
     }
 
-    @Test func aFileInsideTheWorkingDirectoryIsShownFromIt() throws {
+    @Test func aPathIsSpelledFromTheWorkingDirectoryOnlyWhenInsideIt() {
+        func spelled(_ path: String, _ directory: String?) -> String {
+            WorkingFile.pathFromWorkingDirectory(path, workingDirectory: directory)
+        }
+        #expect(spelled("/project/docs/a.md", "/project") == "docs/a.md")
+        #expect(spelled("/project/docs/a.md", "/project/") == "docs/a.md")
+        #expect(spelled("/project/docs/a.md", "/project//") == "docs/a.md")
+        #expect(spelled("/project/docs/a.md", "/project/docs") == "a.md")
+        #expect(spelled("/project/docs/a.md", "/project/./docs") == "a.md")
+        #expect(spelled("/tmp/session/notes.md", "/project") == "/tmp/session/notes.md")
+        #expect(spelled("/project", "/project") == "/project")
+        #expect(spelled("/project/", "/project") == "/project/")
+        #expect(spelled("docs/a.md", "/project") == "docs/a.md")
+        for unhelpful in [nil, "", "/", "/proj", "relative/dir", "/project/../project"] {
+            #expect(spelled("/project/docs/a.md", unhelpful) == "/project/docs/a.md")
+        }
+        #expect(spelled("relative/dir/a.md", "relative/dir") == "relative/dir/a.md")
+    }
+
+    @Test func aWorkingFileIsShownFromTheWorkingDirectory() throws {
         var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
         model.cwd = "/project"
-        model.scratchDir = "/tmp/session"
-        let inside = try #require(WorkingFile(path: "docs/retry-budget.md", model: model))
-        let outside = try #require(WorkingFile(path: "/tmp/session/notes.md", model: model))
-        #expect(inside.shownPath(workingDirectory: "/project") == "docs/retry-budget.md")
-        #expect(inside.shownPath(workingDirectory: "/project/") == "docs/retry-budget.md")
-        #expect(inside.shownPath(workingDirectory: "/project/docs") == "retry-budget.md")
-        #expect(outside.shownPath(workingDirectory: "/project") == "/tmp/session/notes.md")
-        for unhelpful in [nil, "", "/", "/proj", "relative/dir"] {
-            #expect(inside.shownPath(workingDirectory: unhelpful) == "/project/docs/retry-budget.md")
+        let file = try #require(WorkingFile(path: "docs/retry-budget.md", model: model))
+        for directory in [nil, "", "/", "/project", "/project/", "/project/docs", "/proj"] {
+            #expect(file.shownPath(workingDirectory: directory)
+                == WorkingFile.pathFromWorkingDirectory(file.path, workingDirectory: directory))
         }
     }
 
