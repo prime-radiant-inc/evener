@@ -2020,6 +2020,7 @@ function ConversationScreenView({
 		conversation != null && conversation.status.type === "systemError" && !!conversation.failureTitle;
 	const savedHarnessFailure = conversation?.harnessFailure ? (
 		<HarnessDiagnosticDetails
+			key="saved-failure"
 			diagnostic={conversation.harnessFailure.diagnostic}
 			text={conversation.harnessFailure.text}
 			testID="thread-harness-diagnostic"
@@ -4175,6 +4176,7 @@ function ConversationScreenView({
 								/>
 								{controlsState?.lastAction === "resume" && controlsState.harnessDiagnostic ? (
 									<HarnessDiagnosticDetails
+										key="resume-failure"
 										diagnostic={controlsState.harnessDiagnostic.diagnostic}
 										text={controlsState.harnessDiagnostic.text}
 										testID="resume-harness-diagnostic"

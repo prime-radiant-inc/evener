@@ -486,6 +486,26 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 			expect(hasTestID(tree, "resume-harness-diagnostic")).toBe(true);
 			expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(false);
 		});
+
+		it("starts a refused resume's report closed after the saved report was opened", async () => {
+			const { tree, hub } = await mount(resumableWithSavedFailure("ref-acp-reconnect-open-then-refused"));
+			await settle();
+			const toggle = tree.root
+				.findByProps({ testID: "thread-harness-diagnostic" })
+				.findAll((node) => String(node.type) === "Pressable" && typeof node.props.onPress === "function");
+			act(() => toggle[0].props.onPress());
+			await settle();
+			expect(hasTestID(tree, "thread-harness-diagnostic-scroll")).toBe(true);
+			hub.client.resumeThread = async () => {
+				throw new WireError("refused", -32014, {
+					diagnostic: { id: "diag-resume", launcher: "hub", class: "exited", headline: "RESUME-HEADLINE-MARKER" },
+					diagnosticText: "RESUME-TEXT-MARKER",
+				});
+			};
+			await press(tree, "Resume harness");
+			expect(hasTestID(tree, "resume-harness-diagnostic")).toBe(true);
+			expect(hasTestID(tree, "resume-harness-diagnostic-scroll")).toBe(false);
+		});
 	});
 });
 
