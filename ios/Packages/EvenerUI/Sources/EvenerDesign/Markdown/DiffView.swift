@@ -60,7 +60,7 @@ public struct DiffFileView: View {
             lineCount: rows.count,
             isExpanded: $isExpanded
         ) {
-            DiffFileLabel(path: showsPath ? file.path : nil, change: file.change, additions: file.additions, deletions: file.deletions)
+            DiffFileLabel(path: file.path, leadsWithCounts: !showsPath, change: file.change, additions: file.additions, deletions: file.deletions)
         } content: {
             DiffLines(rows: shown)
                 .readingCodeSize()
@@ -83,27 +83,31 @@ public struct DiffFileView: View {
 
 private struct DiffFileLabel: View {
     let path: String?
+    /// The caller left the path out, so the counts lead the header. A diff
+    /// that merely has no path keeps the header it has with one.
+    let leadsWithCounts: Bool
     let change: DiffFile.Change
     let additions: Int
     let deletions: Int
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if let path {
-                BlockLabel(text: path, ink: Theme.inkSecondary)
-                    .layoutPriority(-1)
-                changeLabel
-                Spacer(minLength: 0)
-                countsText
-                    .font(.system(.caption, design: .monospaced, weight: .regular))
-                    .foregroundStyle(Theme.inkSecondary)
-            } else {
-                // With no path to name the file, the counts lead the header.
+            if leadsWithCounts {
                 countsText
                     .textStyle(.caption)
                     .foregroundStyle(Theme.inkTertiary)
                 changeLabel
                 Spacer(minLength: 0)
+            } else {
+                if let path {
+                    BlockLabel(text: path, ink: Theme.inkSecondary)
+                        .layoutPriority(-1)
+                }
+                changeLabel
+                Spacer(minLength: 0)
+                countsText
+                    .font(.system(.caption, design: .monospaced, weight: .regular))
+                    .foregroundStyle(Theme.inkSecondary)
             }
         }
         .accessibilityElement(children: .combine)
