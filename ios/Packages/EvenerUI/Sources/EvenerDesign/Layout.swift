@@ -27,11 +27,21 @@ public enum Metrics {
 
 /// The steps space is set in, at the default text size.
 public enum Space {
+    /// Between the lines of one row.
+    public static let xxs: CGFloat = 2
     public static let xs: CGFloat = 4
     public static let s: CGFloat = 8
     public static let m: CGFloat = 12
+    /// The inside of a card, on all four sides.
+    public static let l: CGFloat = 16
     public static let xl: CGFloat = 24
     public static let xxl: CGFloat = 32
+}
+
+/// The corners shapes are drawn with. Every corner is continuous.
+public enum Radius {
+    /// What a machine wrote, on the inset surface: code, output, a rule.
+    public static let block: CGFloat = 12
 }
 
 /// The column ahead of a row's words in a conversation: the space between
@@ -170,4 +180,13 @@ public struct SectionHeader: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
+}
+
+extension Radius {
+    /// Attachment chips and thumbnails, and small tags inside a line.
+    public static let chip: CGFloat = 8
+    /// A message bubble.
+    public static let bubble: CGFloat = 20
+    /// A card, a banner, a dock card.
+    public static let surface: CGFloat = 22
 }

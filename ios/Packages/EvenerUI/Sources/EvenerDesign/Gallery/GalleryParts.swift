@@ -207,6 +207,7 @@ private struct TypePart: View {
             TypeSpecimen(name: "Supporting · SF", style: .supporting, sample: "Running the fixture suite", ink: Theme.inkSecondary)
             TypeSpecimen(name: "State · SF", style: .state, sample: "Question", ink: Signal.needsYou.ink)
             TypeSpecimen(name: "Caption · SF", style: .caption, sample: "evener · 2 agents · 3m", ink: Theme.inkTertiary)
+            TypeSpecimen(name: "Group label · SF", style: .groupLabel, sample: "Workspace", ink: Theme.inkSecondary)
             TypeSpecimen(name: "Control · SF", style: .control, sample: "Send answers")
             TypeSpecimen(
                 name: "Code · SF Mono",
