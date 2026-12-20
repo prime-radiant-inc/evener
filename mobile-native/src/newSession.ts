@@ -323,8 +323,10 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			}
 		},
 		selectHarness(id) {
-			if (!get().submitting && creationHarnessChoices(get()).some((candidate) => candidate.id === id))
-				set({ harness: id, ...(id !== get().harness ? { diagnostic: null } : {}) });
+			const state = get();
+			if (state.submitting || !creationHarnessChoices(state).some((candidate) => candidate.id === id)) return;
+			// A start's diagnostic describes the harness that failed.
+			set({ harness: id, diagnostic: id === state.harness ? state.diagnostic : null });
 		},
 		hostNote: null,
 		movingHost: false,
@@ -756,11 +758,14 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			const previous = get();
 			if (previous.submitting) return;
 			movePlacement();
+			const harness = setup.harness ?? "";
+			// A start's diagnostic describes the host and harness that failed.
+			const setupMoved = setup.host !== previous.source || harness !== previous.harness;
 			set({
 				supportsStartIdempotency: targetSupportsIdempotency(setup.host),
 				source: setup.host,
-				harness: setup.harness ?? "",
-				...(setup.host !== previous.source || (setup.harness ?? "") !== previous.harness ? { diagnostic: null } : {}),
+				harness,
+				diagnostic: setupMoved ? null : previous.diagnostic,
 				// Another host's recent projects are read below; the old host's go.
 				...(setup.host !== previous.source ? { projects: [], ...emptyHarnessDiscovery() } : {}),
 				cwd: setup.cwd,

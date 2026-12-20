@@ -133,14 +133,12 @@ type replyWatcher struct {
 	// requests names the session/new request whose response is judged.
 	requests     *promptPipe
 	errorReplies atomic.Int64
-	// sessionNewReplied is set by the first response the SDK may route to
-	// session/new, by a frame naming its id that the SDK drops, or by doubt()
-	// (an unreadable line after session/new, a session id in a response the SDK
-	// cannot route, or the newline ending an overlong line); only the reader
-	// goroutine touches it.
-	sessionNewReplied bool
-	// sessionNewDeclined means that response was an error or a result without a
-	// session id.
+	// judgingEnded is set once the session/new verdict can no longer change: at
+	// the first response the SDK may route to session/new, or by doubt(). Only
+	// the reader goroutine touches it.
+	judgingEnded bool
+	// sessionNewDeclined means the response routed to session/new was an error
+	// or a result without a session id.
 	sessionNewDeclined atomic.Bool
 }
 
@@ -189,7 +187,7 @@ func (w *replyWatcher) scan(chunk []byte) {
 // before session/new was sent cannot answer it.
 func (w *replyWatcher) doubt() {
 	if w.requests.sessionNewID.Load() != nil {
-		w.sessionNewReplied = true
+		w.judgingEnded = true
 	}
 }
 
@@ -220,7 +218,7 @@ func (w *replyWatcher) judge(line []byte) {
 	// session/new (no id, a null id, or an id spelled as another type) may
 	// have reported a session the SDK dropped, so a later error reply proves
 	// nothing.
-	if (!isJSONValue(f.ID) || !w.requests.routesToSessionNew(f.ID)) && !carriesNoSessionID(f.Result) {
+	if !w.requests.routesToSessionNew(f.ID) && !carriesNoSessionID(f.Result) {
 		w.doubt()
 	}
 	if !isJSONValue(f.ID) {
@@ -236,8 +234,8 @@ func (w *replyWatcher) judge(line []byte) {
 	// later duplicate never changes the verdict. A response routed to
 	// session/new under an id spelled another way, such as 2.0, ends judging
 	// without a verdict, which leaves the start uncertain.
-	if !w.sessionNewReplied && w.requests.routesToSessionNew(f.ID) {
-		w.sessionNewReplied = true
+	if !w.judgingEnded && w.requests.routesToSessionNew(f.ID) {
+		w.judgingEnded = true
 		if w.requests.isSessionNewID(f.ID) {
 			w.sessionNewDeclined.Store(f.Error != nil || carriesNoSessionID(f.Result))
 		}

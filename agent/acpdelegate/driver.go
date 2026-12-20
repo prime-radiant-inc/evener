@@ -50,9 +50,8 @@ const (
 	LaunchRefused      LaunchState = "admission_refused"
 )
 
-// LaunchCheck is one harness's launch eligibility and, when it is not
-// installed, what to do about it. NextStep is, for LaunchNotInstalled, what the
-// host operator installs when a program is missing; empty otherwise.
+// LaunchCheck is one harness's launch eligibility. NextStep is the install step
+// for a LaunchNotInstalled harness that lacks a program; empty otherwise.
 type LaunchCheck struct {
 	State    LaunchState
 	NextStep string

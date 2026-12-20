@@ -2018,6 +2018,8 @@ function ConversationScreenView({
 	// composer's place because no input can reach that generation.
 	const harnessFailed =
 		conversation != null && conversation.status.type === "systemError" && !!conversation.failureTitle;
+	// Each diagnostic source keys its own details, so a report that replaces
+	// another in the reconnect bar mounts fresh with its disclosure closed.
 	const savedHarnessFailure = conversation?.harnessFailure ? (
 		<HarnessDiagnosticDetails
 			key="saved-failure"

@@ -114,12 +114,10 @@ func (w *promptPipe) Write(frame []byte) (int, error) {
 	// leave the start uncertain, never refused.
 	var method string
 	var id json.RawMessage
-	if w.pending.Load() != nil || bytes.Contains(frame, []byte(acp.AgentMethodSessionNew)) ||
-		bytes.Contains(frame, []byte(acp.AgentMethodInitialize)) || bytes.Contains(frame, []byte(acp.AgentMethodSessionResume)) {
+	if w.pending.Load() != nil || namesBindingMethod(frame) {
 		method, id = frameEnvelope(frame)
 	}
-	switch method {
-	case acp.AgentMethodSessionNew, acp.AgentMethodInitialize, acp.AgentMethodSessionResume:
+	if slices.Contains(bindingMethods, method) {
 		// Recorded before the write: the harness can answer as soon as it reads
 		// the frame.
 		id = bytes.TrimSpace(id)
@@ -141,6 +139,18 @@ func (w *promptPipe) Write(frame []byte) (int, error) {
 		close(*ready)
 	}
 	return n, err
+}
+
+// bindingMethods are the requests that bind a session. While one is in flight,
+// a peer's error reply can answer it.
+var bindingMethods = []string{acp.AgentMethodInitialize, acp.AgentMethodSessionNew, acp.AgentMethodSessionResume}
+
+// namesBindingMethod reports whether a frame may be a binding request, which
+// names its method in plain text.
+func namesBindingMethod(frame []byte) bool {
+	return slices.ContainsFunc(bindingMethods, func(m string) bool {
+		return bytes.Contains(frame, []byte(m))
+	})
 }
 
 // isSessionNewID reports whether a response's id is byte for byte the
