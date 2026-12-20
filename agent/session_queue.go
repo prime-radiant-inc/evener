@@ -639,28 +639,10 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 		if refusal := s.refuseOnUnhealthyTranscript(writer); refusal != nil {
 			return refusal
 		}
-		entry := snapshot.InputQueue[0]
-		record := snapshot.Journal[entry.ClientMutationID]
-		if record.StableTurnID == "" {
-			reserveClientMutationTurnID(snapshot, &record)
+		entry, record, ok := claimQueueHeadInput(snapshot, queueHeadClaimOptions{reserveTurnID: true, setActiveTurnID: true})
+		if !ok {
+			return nil
 		}
-		record.ExecutionState = "claimed"
-		record.ProjectionState = acceptedClientMutationProjection(record.Method)
-		snapshot.Journal[entry.ClientMutationID] = record
-		snapshot.PendingExecutions[entry.ClientMutationID] = appwire.PendingMutation{
-			ClientMutationID: entry.ClientMutationID,
-			Method:           record.Method,
-			Input:            cloneClientMutationInput(entry.Input),
-			ExecutionState:   "claimed",
-			TurnID:           record.StableTurnID,
-			QueueEntryIDs:    []string{entry.ID},
-			ProjectionState:  acceptedClientMutationProjection(record.Method),
-		}
-		snapshot.InputQueue = snapshot.InputQueue[1:]
-		snapshot.QueueRevision++
-		delete(snapshot.BudgetReservations, entry.ClientMutationID)
-		snapshot.AcceptedTurns++
-		snapshot.ActiveTurnID = record.StableTurnID
 		queued = queuedInputFromClientMutation(entry)
 		queued.ClientMutationID = entry.ClientMutationID
 		queued.StableTurnID = record.StableTurnID
@@ -695,6 +677,49 @@ func (s *Session) popQueueHeadRefusingPoison() (queuedInput, error) {
 // Stop parks the queue until the user asks for something to run, and this is the
 // single gate both restart rails claim through -- the drain loop and
 // ProcessPendingUserInput behind the wake (kata wms7).
+// queueHeadClaimOptions selects the caller-owned policy around claiming the
+// queue head: whether a missing stable turn ID is reserved and whether this
+// claim installs the active turn slot.
+type queueHeadClaimOptions struct {
+	reserveTurnID   bool
+	setActiveTurnID bool
+}
+
+// claimQueueHeadInput performs the shared queue-head transition: it marks the
+// head's journal record and pending execution claimed, removes the head, and
+// advances the queue revision and accepted-turn count. Callers own eligibility
+// checks, transcript refusals, active-slot policy and steering attachment.
+func claimQueueHeadInput(snapshot *clientMutationSnapshot, opts queueHeadClaimOptions) (clientMutationQueueEntry, clientMutationRecord, bool) {
+	if len(snapshot.InputQueue) == 0 {
+		return clientMutationQueueEntry{}, clientMutationRecord{}, false
+	}
+	entry := snapshot.InputQueue[0]
+	record := snapshot.Journal[entry.ClientMutationID]
+	if opts.reserveTurnID && record.StableTurnID == "" {
+		reserveClientMutationTurnID(snapshot, &record)
+	}
+	record.ExecutionState = "claimed"
+	record.ProjectionState = acceptedClientMutationProjection(record.Method)
+	snapshot.Journal[entry.ClientMutationID] = record
+	snapshot.PendingExecutions[entry.ClientMutationID] = appwire.PendingMutation{
+		ClientMutationID: entry.ClientMutationID,
+		Method:           record.Method,
+		Input:            cloneClientMutationInput(entry.Input),
+		ExecutionState:   "claimed",
+		TurnID:           record.StableTurnID,
+		QueueEntryIDs:    []string{entry.ID},
+		ProjectionState:  record.ProjectionState,
+	}
+	snapshot.InputQueue = snapshot.InputQueue[1:]
+	snapshot.QueueRevision++
+	delete(snapshot.BudgetReservations, entry.ClientMutationID)
+	snapshot.AcceptedTurns++
+	if opts.setActiveTurnID {
+		snapshot.ActiveTurnID = record.StableTurnID
+	}
+	return entry, record, true
+}
+
 func queueHeadClaimable(snapshot *clientMutationSnapshot) bool {
 	if len(snapshot.InputQueue) == 0 || snapshot.InterruptFence != nil || snapshot.QueueHeld {
 		return false

@@ -285,6 +285,23 @@ type clientMutationSnapshot struct {
 	InterruptFence         *clientMutationInterruptFence              `json:"interrupt_fence,omitempty"`
 	PendingExecutions      clientMutationPendingExecutions            `json:"pending_executions"`
 	SteeringOrder          []string                                   `json:"steering_order,omitempty"`
+	// DaemonSteering holds daemon-authored steering (task reminders and the
+	// like) that rides the next turn boundary or becomes its own carrier.
+	DaemonSteering []headlessDaemonSteering `json:"daemon_steering,omitempty"`
+	// RecoveryOutcomes keeps transcript recovery rows pending until the owner
+	// confirms it wrote them, so a crash or write fault mid-recovery replays
+	// them instead of losing the rows.
+	RecoveryOutcomes []HeadlessRecoveredOutcome `json:"recovery_outcomes,omitempty"`
+}
+
+// headlessDaemonSteering is one durable daemon steering entry: its synthetic
+// identity marks the transcript row, its reserved turn names a carrier when it
+// stands alone, and kind is the events.SteeringKind* label clients render.
+type headlessDaemonSteering struct {
+	ID     string `json:"id"`
+	TurnID string `json:"turn_id"`
+	Text   string `json:"text"`
+	Kind   string `json:"kind,omitempty"`
 }
 
 type clientMutationRequest struct {
@@ -836,37 +853,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		}
 		return nil
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		response = appwire.TurnStartResponse{
-			Turn: appwire.Turn{
-				ID:     record.StableTurnID,
-				Status: appwire.TurnStatusInProgress,
-			},
-			Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method)),
-		}
-		result, marshalErr := json.Marshal(response)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		// Name the new turn only when the slot is free. The slot names the turn
-		// that is RUNNING, and a running turn keeps its name: an accepted reply
-		// or follow-up admitted beside it has not run yet, so repointing the slot
-		// at it would aim a Stop at the wrong turn and clear the guard it was
-		// admitted through. claimClientMutationStart names the pending turn when
-		// it is claimed, and there it is authoritative.
-		if snapshot.ActiveTurnID == "" {
-			snapshot.ActiveTurnID = record.StableTurnID
-		}
-		snapshot.PendingExecutions[record.ClientMutationID] = appwire.PendingMutation{
-			Actor:            wireSessionActor(record.Actor),
-			ClientMutationID: record.ClientMutationID,
-			Method:           record.Method,
-			Input:            cloneClientMutationInput(params.Input),
-			ExecutionState:   "accepted",
-			TurnID:           record.StableTurnID,
-			ProjectionState:  acceptedClientMutationProjection(record.Method),
-		}
-		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-		return nil
+		return applyStartInput(s.ID(), snapshot, record, &params, &response)
 	})
 	if err != nil {
 		return appwire.TurnStartResponse{}, err
@@ -1215,27 +1202,13 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 		if _, ok := snapshot.queueHeadTurnID(); !ok {
 			return nil
 		}
-		entry := snapshot.InputQueue[0]
-		record := snapshot.Journal[entry.ClientMutationID]
 		if refusal := s.refuseOnUnhealthyTranscript(writer); refusal != nil {
 			return refusal
 		}
-		record.ExecutionState = "claimed"
-		record.ProjectionState = acceptedClientMutationProjection(record.Method)
-		snapshot.Journal[entry.ClientMutationID] = record
-		snapshot.PendingExecutions[entry.ClientMutationID] = appwire.PendingMutation{
-			ClientMutationID: entry.ClientMutationID,
-			Method:           record.Method,
-			Input:            cloneClientMutationInput(entry.Input),
-			ExecutionState:   "claimed",
-			TurnID:           record.StableTurnID,
-			QueueEntryIDs:    []string{entry.ID},
-			ProjectionState:  acceptedClientMutationProjection(record.Method),
+		entry, record, ok := claimQueueHeadInput(snapshot, queueHeadClaimOptions{})
+		if !ok {
+			return nil
 		}
-		snapshot.InputQueue = snapshot.InputQueue[1:]
-		snapshot.QueueRevision++
-		delete(snapshot.BudgetReservations, entry.ClientMutationID)
-		snapshot.AcceptedTurns++
 		claimed = queuedInputFromClientMutation(entry)
 		claimed.ClientMutationID = entry.ClientMutationID
 		claimed.StableTurnID = record.StableTurnID
@@ -2740,6 +2713,8 @@ func cloneClientMutationSnapshot(src clientMutationSnapshot) clientMutationSnaps
 		dst.PendingExecutions[id] = pending
 	}
 	dst.SteeringOrder = append([]string(nil), src.SteeringOrder...)
+	dst.DaemonSteering = append([]headlessDaemonSteering(nil), src.DaemonSteering...)
+	dst.RecoveryOutcomes = append([]HeadlessRecoveredOutcome(nil), src.RecoveryOutcomes...)
 	return dst
 }
 
@@ -2802,29 +2777,23 @@ func humanNoteValue(snapshot *clientMutationSnapshot, note string) (stored strin
 }
 
 // applyHumanNoteCommit stores the canonical note and returns the projection its
-// receipt reports. A steering-free store (a headless ACP worker) has no loop to
-// consume a note notification, so a changed note is already reflected. A
-// steering store arms the native notification and reports pending, which is
-// what the native daemon's clients render as a queued edit.
-func applyHumanNoteCommit(snapshot *clientMutationSnapshot, record *clientMutationRecord, stored string, changed, noSteering bool) appwire.MutationProjectionState {
+// receipt reports. A changed note arms pending steering for the next turn
+// boundary and reports pending, which is what clients render as a queued edit.
+func applyHumanNoteCommit(snapshot *clientMutationSnapshot, record *clientMutationRecord, stored string, changed bool) appwire.MutationProjectionState {
 	projection := appwire.MutationProjectionRemoved
 	if changed {
-		if noSteering {
-			projection = appwire.MutationProjectionReflected
+		reserveClientMutationTurnID(snapshot, record)
+		record.SteeringKind = events.SteeringKindHumanNote
+		// The note's lines indent under the prefix as the notes block
+		// indents them; clients that show the note strip that indent.
+		var text string
+		if stored == "" {
+			text = humanNoteSteerPrefix + " (whiteboard cleared)"
 		} else {
-			reserveClientMutationTurnID(snapshot, record)
-			record.SteeringKind = events.SteeringKindHumanNote
-			// The note's lines indent under the prefix as the notes block
-			// indents them; clients that show the note strip that indent.
-			var text string
-			if stored == "" {
-				text = humanNoteSteerPrefix + " (whiteboard cleared)"
-			} else {
-				text = formatNotesField(humanNoteSteerPrefix, stored)
-			}
-			addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: text}})
-			projection = acceptedClientMutationProjection(record.Method)
+			text = formatNotesField(humanNoteSteerPrefix, stored)
 		}
+		addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: text}})
+		projection = acceptedClientMutationProjection(record.Method)
 	}
 	snapshot.HumanNote = &stored
 	return projection
@@ -2832,10 +2801,6 @@ func applyHumanNoteCommit(snapshot *clientMutationSnapshot, record *clientMutati
 
 // HeadlessClientMutationConfig configures a headless client-mutation store.
 type HeadlessClientMutationConfig struct {
-	// NoSteering records a changed human note as reflected instead of arming
-	// the native steering notification. The ACP worker has no steering loop to
-	// consume one.
-	NoSteering bool
 	// UpdateMeta persists URL removals into session metadata before the removal
 	// receipt is marked reflected. Human notes live directly in the canonical
 	// client-mutation journal and do not touch session metadata. Nil skips the
@@ -2887,7 +2852,7 @@ func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string
 			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
 			return nil
 		}
-		projection := applyHumanNoteCommit(snapshot, record, stored, changed, s.cfg.NoSteering)
+		projection := applyHumanNoteCommit(snapshot, record, stored, changed)
 		response := appwire.NotesHumanSetResponse{Note: stored, Receipt: mutationReceipt(s.store.sessionID, *record, appwire.MutationDispositionApplied, projection)}
 		result, err := json.Marshal(response)
 		if err != nil {

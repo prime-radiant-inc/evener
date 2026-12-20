@@ -1701,6 +1701,7 @@ function ComposerWithSubmission({
                           recoveryFenced: steerRecoveryFenced,
                           unbackedImage: hasUnbackedReference,
                           enterToSend,
+                          foreignHarness: hasForeignHarness(model),
                         })}
                       >
                         <Button

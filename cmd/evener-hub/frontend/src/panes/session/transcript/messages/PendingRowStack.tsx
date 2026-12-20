@@ -8,6 +8,7 @@ import {
   type ComposerMention,
   errorText,
   formatElapsed,
+  hasForeignHarness,
   type ItemFile,
   type ItemImage,
   type ItemModel,
@@ -686,6 +687,7 @@ export function PendingRowStack({
     );
   }
 
+  const foreignHarness = model !== undefined && hasForeignHarness(model);
   const renderById = new Map<string, () => JSX.Element>();
   stackEntries.forEach((entry) => {
     const message = mergedRowByWireId.get(entry.id);
@@ -695,7 +697,7 @@ export function PendingRowStack({
       <PendingRow
         key={message.displayId ?? message.id}
         item={pendingItem(message.id, message.displayText || "[queued messages]", message.images, message.files)}
-        provisional={pendingMessageCaption(message, turnActive, now, hubRefused)}
+        provisional={pendingMessageCaption(message, turnActive, now, hubRefused, foreignHarness)}
         busy={hubRefused}
       />
     ));
@@ -846,7 +848,7 @@ export function PendingRowStack({
           mergedRow.images,
           mergedRow.files,
         )}
-        provisional={pendingMessageCaption(mergedRow, turnActive, now)}
+        provisional={pendingMessageCaption(mergedRow, turnActive, now, false, foreignHarness)}
         footer={actions}
         kind="queued"
       />
@@ -1011,6 +1013,7 @@ export function PendingRowStack({
               turnActive,
               now,
               refusedId !== undefined && rowMatchesIdentity(message, refusedId),
+              foreignHarness,
             )}
           />
         );

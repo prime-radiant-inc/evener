@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -31,14 +32,13 @@ func loadHeadlessSnapshot(t *testing.T, stateDir string) clientMutationSnapshot 
 	return snapshot
 }
 
-// A human-note save on a headless store has no native steering loop to consume
-// its notification, so the receipt is already reflected and the snapshot keeps
-// no pending steering.
-func TestHeadlessClientMutationNoteIsReflectedWithoutSteering(t *testing.T) {
+// A human-note save on a headless store arms the same pending steering a
+// native note change does; the receipt stays pending until the worker consumes
+// it at a turn boundary.
+func TestHeadlessClientMutationNoteArmsSteering(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil
@@ -49,8 +49,8 @@ func TestHeadlessClientMutationNoteIsReflectedWithoutSteering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
-	if response.Note != "sentinel" || response.Receipt.ProjectionState != appwire.MutationProjectionReflected {
-		t.Fatalf("response = %+v, want a reflected canonical note", response)
+	if response.Note != "sentinel" || response.Receipt.ProjectionState != appwire.MutationProjectionPending {
+		t.Fatalf("response = %+v, want a pending canonical note", response)
 	}
 	canonical, present, err := ReadCanonicalHumanNote(stateDir, headlessSessionID)
 	if err != nil || !present || canonical != "sentinel" {
@@ -58,27 +58,26 @@ func TestHeadlessClientMutationNoteIsReflectedWithoutSteering(t *testing.T) {
 	}
 
 	snapshot := loadHeadlessSnapshot(t, stateDir)
-	if len(snapshot.PendingExecutions) != 0 || len(snapshot.SteeringOrder) != 0 {
-		t.Fatalf("headless note armed steering: pending=%+v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
+	if len(snapshot.PendingExecutions) != 1 || len(snapshot.SteeringOrder) != 1 || snapshot.SteeringOrder[0] != "save" {
+		t.Fatalf("headless note steering: pending=%+v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
 	}
 	record := snapshot.Journal["save"]
-	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionReflected {
-		t.Fatalf("journal record = %+v, want an applied reflected note", record)
+	if record.OperationState != clientMutationOperationApplied || record.ProjectionState != appwire.MutationProjectionPending || record.SteeringKind != events.SteeringKindHumanNote {
+		t.Fatalf("journal record = %+v, want an applied pending note with steering kind", record)
 	}
 
 	receipts, err := ReadPersistedClientMutationStatus(stateDir, headlessSessionID, []string{"save"})
-	if err != nil || len(receipts) != 1 || receipts[0].ProjectionState != appwire.MutationProjectionReflected {
+	if err != nil || len(receipts) != 1 || receipts[0].ProjectionState != appwire.MutationProjectionPending {
 		t.Fatalf("persisted receipts = %+v, err=%v", receipts, err)
 	}
 }
 
 // Saving the same canonical note again changes nothing to project, so the
-// receipt is removed and still arms no steering.
+// receipt is removed and adds no steering.
 func TestHeadlessClientMutationUnchangedNoteIsRemoved(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil
@@ -86,8 +85,8 @@ func TestHeadlessClientMutationUnchangedNoteIsRemoved(t *testing.T) {
 	})
 
 	first, err := store.SetHumanNote("save", "sentinel")
-	if err != nil || first.Receipt.ProjectionState != appwire.MutationProjectionReflected {
-		t.Fatalf("first save = %+v, err=%v, want reflected", first, err)
+	if err != nil || first.Receipt.ProjectionState != appwire.MutationProjectionPending {
+		t.Fatalf("first save = %+v, err=%v, want pending", first, err)
 	}
 	same, err := store.SetHumanNote("same", " sentinel ")
 	if err != nil {
@@ -97,8 +96,8 @@ func TestHeadlessClientMutationUnchangedNoteIsRemoved(t *testing.T) {
 		t.Fatalf("unchanged receipt = %+v, want removed", same.Receipt)
 	}
 	snapshot := loadHeadlessSnapshot(t, stateDir)
-	if len(snapshot.PendingExecutions) != 0 || len(snapshot.SteeringOrder) != 0 {
-		t.Fatalf("unchanged save armed steering: pending=%+v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
+	if len(snapshot.PendingExecutions) != 1 || len(snapshot.SteeringOrder) != 1 {
+		t.Fatalf("unchanged save changed steering: pending=%+v order=%v", snapshot.PendingExecutions, snapshot.SteeringOrder)
 	}
 	if record := snapshot.Journal["same"]; record.ProjectionState != appwire.MutationProjectionRemoved {
 		t.Fatalf("unchanged journal record = %+v, want removed", record)
@@ -110,9 +109,7 @@ func TestHeadlessClientMutationUnchangedNoteIsRemoved(t *testing.T) {
 // receipt without reverting the canonical journal note.
 func TestHeadlessClientMutationNoteReplayKeepsNewerNote(t *testing.T) {
 	t.Parallel()
-	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
-	})
+	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	if _, err := store.SetHumanNote("older", "first note"); err != nil {
 		t.Fatalf("older SetHumanNote: %v", err)
 	}
@@ -137,7 +134,6 @@ func TestHeadlessClientMutationURLRemoveReplayKeepsReAddedEntry(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil
@@ -173,7 +169,6 @@ func TestHeadlessClientMutationPersistenceFailureLeavesURLRemoveInFlight(t *test
 	}
 	seamCalls := 0
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			seamCalls++
 			// Call 1 is the prepare read (leaves list unchanged); call 2 is the
@@ -228,7 +223,6 @@ func TestHeadlessClientMutationURLRemoveIsReflectedWithoutSteering(t *testing.T)
 	t.Parallel()
 	var persisted schema.SessionMeta
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil
@@ -280,7 +274,6 @@ func TestHeadlessClientMutationURLRemoveRetryReplaysSuccess(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil
@@ -323,7 +316,6 @@ func TestHeadlessClientMutationURLRemoveKeepsConcurrentAddition(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil
@@ -354,7 +346,6 @@ func TestHeadlessClientMutationURLRemoveReusedIDWithDifferentIDConflicts(t *test
 	t.Parallel()
 	var persisted schema.SessionMeta
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil
@@ -400,7 +391,6 @@ func TestHeadlessClientMutationURLRemoveReflectsOnlyAfterMetadataWrite(t *testin
 	sawDuringWrite := false
 	var statusDuringWrite []appwire.MutationReceipt
 	store, dir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			before := len(persisted.SessionURLs)
 			mutate(&persisted)
@@ -447,7 +437,6 @@ func TestHeadlessClientMutationURLRemoveRetryFinishesAfterReceiptWriteFailure(t 
 		{ID: "u2", URL: "https://example.test/b"},
 	}
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil

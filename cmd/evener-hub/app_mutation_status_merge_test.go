@@ -17,11 +17,10 @@ import (
 )
 
 // writeReflectedHumanNoteSnapshot lays down the native client-mutation snapshot
-// a headless ACP human-note mutation leaves behind: one applied journal record
-// whose projection is reflected, and no pending steering (the ACP worker has no
-// native steering loop to consume it). It uses the engine's persisted shape;
-// the direct ReadPersistedClientMutationStatus assertion in the merge test
-// proves the runtime decodes these bytes.
+// a headless ACP human-note mutation leaves once its steering has been
+// consumed: one applied journal record whose projection is reflected. It uses
+// the engine's persisted shape; the direct ReadPersistedClientMutationStatus
+// assertion in the merge test proves the runtime decodes these bytes.
 func writeReflectedHumanNoteSnapshot(t *testing.T, stateDir, sessionID, clientMutationID, note string) {
 	t.Helper()
 	payload := fmt.Sprintf(`{"Note":%q}`, note)

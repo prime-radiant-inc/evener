@@ -369,6 +369,25 @@ func (s *Server) SetThreadEnvelopeSource(src ThreadEnvelopeSource) {
 	s.mu.Unlock()
 }
 
+// SetClientMutationProjectionFunc installs a queue/pending-input sampler for an
+// owner with no native session, such as an ACP worker. The envelope samples it
+// when no full ThreadEnvelopeSource is installed.
+func (s *Server) SetClientMutationProjectionFunc(fn func() (appwire.QueueState, []appwire.PendingMutation)) {
+	s.mu.Lock()
+	s.clientMutationProjection = fn
+	s.appEnvelopeSourceGeneration++
+	s.mu.Unlock()
+}
+
+// SetClientConversationProvenanceFunc installs an input-provenance sampler for
+// an owner with no native session, such as an ACP worker.
+func (s *Server) SetClientConversationProvenanceFunc(fn func() *appwire.ConversationProvenanceState) {
+	s.mu.Lock()
+	s.clientConversationProvenance = fn
+	s.appEnvelopeSourceGeneration++
+	s.mu.Unlock()
+}
+
 // RefreshThreadEnvelope re-samples every facet for the root's pre-bridge seed.
 // SessionStart subsequently reaffirms or replaces current work from its
 // self-contained seed inside the first projection commit.
@@ -423,9 +442,16 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 	urlsCarrierGeneration := s.appEnvelope.urlsCarrierGeneration
 	activeTurnID := s.appActiveTurnID
 	ref := s.appRef
+	projectionFn := s.clientMutationProjection
+	provenanceFn := s.clientConversationProvenance
 	s.mu.RUnlock()
 	if src == nil {
-		return
+		if projectionFn == nil || facets&facetQueue == 0 {
+			return
+		}
+		// A projection-only owner has no other sampled facets; narrowing to
+		// the queue facet keeps the event-carried fields untouched.
+		facets = facetQueue
 	}
 	stampSourceID := sourceID
 	if stampSourceID == "" {
@@ -447,11 +473,17 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		next.Detailed = &detailed
 	}
 	if facets&facetQueue != 0 {
-		next.Queue, next.PendingMutations = src.ClientMutationProjection()
+		if src != nil {
+			next.Queue, next.PendingMutations = src.ClientMutationProjection()
+		} else if projectionFn != nil {
+			next.Queue, next.PendingMutations = projectionFn()
+		}
 	}
 	if facets&(facetQueue|facetContext) != 0 {
 		if provenance, ok := src.(conversationProvenanceSource); ok {
 			next.ConversationProvenance = provenance.ConversationProvenance()
+		} else if src == nil && provenanceFn != nil {
+			next.ConversationProvenance = provenanceFn()
 		}
 	}
 	if facets&facetTasks != 0 {

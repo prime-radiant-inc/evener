@@ -39,12 +39,17 @@ export function steerTooltipLabel({
   recoveryFenced,
   unbackedImage,
   enterToSend,
+  foreignHarness,
 }: {
   recoveryFenced: boolean;
   unbackedImage?: boolean;
   enterToSend: boolean;
+  foreignHarness?: boolean;
 }): string {
   if (recoveryFenced) return STEER_RECOVERY_FENCED_REASON;
   if (unbackedImage) return STEER_UNBACKED_IMAGE_REASON;
+  if (foreignHarness) {
+    return enterToSend ? "Sends when this turn ends" : `Sends when this turn ends · ${chordLabel(["Shift", "Enter"])}`;
+  }
   return enterToSend ? "Interrupt and redirect now" : `Interrupt and redirect now · ${chordLabel(["Shift", "Enter"])}`;
 }

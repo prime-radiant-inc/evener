@@ -41,7 +41,14 @@ func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.Pend
 	if s == nil || s.clientMutations == nil {
 		return appwire.QueueState{}, nil
 	}
-	snapshot := s.clientMutations.snapshot()
+	return clientMutationProjection(s.clientMutations.snapshot())
+}
+
+// clientMutationProjection projects one committed client-mutation generation
+// into the queue and pending-input view every owner reports. Native sessions
+// and the headless ACP input store both call it, so the projection cannot
+// drift between them.
+func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueState, []appwire.PendingMutation) {
 	queue := appwire.QueueState{
 		Depth:    len(snapshot.InputQueue),
 		Revision: snapshot.QueueRevision,
@@ -137,42 +144,9 @@ func (s *Session) AcceptClientMutationQueueAs(params appwire.TurnQueueParams, ac
 		input:         &params.Input,
 		preconditions: clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		if len(params.Input) == 0 {
-			rejectClientMutation(record, appwire.InvalidParams("input is required"))
-			return nil
-		}
-		if s.cfg.MaxTurns > 0 && snapshot.AcceptedTurns+reservedClientMutationTurns(snapshot) >= uint64(s.cfg.MaxTurns) {
-			rejectClientMutation(record, appwire.Conflict((&budgetExhaustionError{
-				Budget: exhaustedBudgetTurns, Limit: s.cfg.MaxTurns, Resumable: true,
-			}).Error()))
-			return nil
-		}
-		snapshot.NextQueueEntrySequence++
-		entryID := fmt.Sprintf("queue_%d", snapshot.NextQueueEntrySequence)
-		record.StableQueueEntryIDs = []string{entryID}
-		record.ExecutionState = "accepted"
-		snapshot.BudgetReservations[params.ClientMutationID] = clientMutationBudgetReservation{Slots: 1}
-		return nil
+		return prepareQueueInput(snapshot, record, &params, s.cfg.MaxTurns)
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		response = appwire.TurnQueueResponse{Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method))}
-		result, marshalErr := json.Marshal(response)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		// Queueing another message is re-engaging: release the wait.
-		snapshot.QueueHeld = false
-		// Re-engaging releases the parked steer too (issue #174).
-		snapshot.SteeringHeld = false
-		snapshot.InputQueue = append(snapshot.InputQueue, clientMutationQueueEntry{
-			Actor:            record.Actor,
-			ID:               record.StableQueueEntryIDs[0],
-			ClientMutationID: record.ClientMutationID,
-			Input:            cloneClientMutationInput(params.Input),
-			Files:            cloneAttachedFiles(record.Files),
-		})
-		snapshot.QueueRevision++
-		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-		return nil
+		return applyQueueInput(s.ID(), snapshot, record, &params, &response)
 	})
 	if err != nil {
 		return appwire.TurnQueueResponse{}, err
@@ -508,6 +482,12 @@ func claimableSteeringCarrier(snapshot *clientMutationSnapshot, inFlight map[str
 		}
 		return id, pending.TurnID
 	}
+	if len(snapshot.DaemonSteering) > 0 {
+		entry := snapshot.DaemonSteering[0]
+		if entry.TurnID != "" {
+			return entry.ID, entry.TurnID
+		}
+	}
 	return "", ""
 }
 
@@ -800,30 +780,9 @@ func (s *Session) AcceptClientMutationSteerAs(params appwire.TurnSteerParams, ac
 		input:         &params.Input,
 		preconditions: clientMutationPreconditions{ExpectedAskRevision: params.ExpectedAskRevision, ExpectedAskBootGeneration: params.ExpectedAskBootGeneration},
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		if len(params.Input) == 0 {
-			rejectClientMutation(record, appwire.InvalidParams("input is required"))
-			return nil
-		}
-		// Steering is the user speaking again, so it re-engages a turn a Stop
-		// parked: both holds release (lifecycle ruling 2026-11-09, issue #191).
-		// Clearing SteeringHeld is what lets the carrier run the steer at all;
-		// clearing QueueHeld is what unparks the messages the Stop left behind.
-		// A second steer while held therefore releases the first too: new user
-		// activity re-engages the parked rail rather than inheriting its hold.
-		snapshot.QueueHeld = false
-		snapshot.SteeringHeld = false
-		reserveClientMutationTurnID(snapshot, record)
-		record.ExecutionState = "accepted"
-		return nil
+		return prepareSteerInput(snapshot, record, &params)
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		response = appwire.TurnSteerResponse{Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method))}
-		result, marshalErr := json.Marshal(response)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		addPendingSteering(snapshot, record, params.Input)
-		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-		return nil
+		return applySteerInput(s.ID(), snapshot, record, &params, &response)
 	})
 	if err != nil {
 		return appwire.TurnSteerResponse{}, err
@@ -925,62 +884,9 @@ func (s *Session) AcceptClientMutationDrainAsSteerAs(params appwire.TurnDrainAsS
 		input:         &params.Input,
 		preconditions: clientMutationPreconditions{ExpectedQueueRevision: &params.ExpectedQueueRevision},
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		if snapshot.QueueRevision != params.ExpectedQueueRevision {
-			rejectClientMutation(record, appwire.Conflict("queue revision changed"))
-			return nil
-		}
-		if len(snapshot.InputQueue) == 0 && len(params.Input) == 0 {
-			rejectClientMutation(record, appwire.Conflict("queue is empty"))
-			return nil
-		}
-		for _, entry := range snapshot.InputQueue {
-			if clientMutationQueueEntryReserved(snapshot, entry.ID) {
-				rejectClientMutation(record, appwire.Conflict("queue contains an entry reserved by another mutation"))
-				return nil
-			}
-		}
-		reserveClientMutationTurnID(snapshot, record)
-		record.StableQueueEntryIDs = clientMutationQueueIDs(snapshot.InputQueue)
-		record.ExecutionState = "accepted"
-		return nil
+		return prepareDrainAsSteerInput(snapshot, record, &params)
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		entries, remaining, foundAll := takeClientMutationQueueEntries(snapshot.InputQueue, record.StableQueueEntryIDs)
-		if !foundAll {
-			rejectClientMutation(record, appwire.Conflict("reserved queue entries are no longer available"))
-			return nil
-		}
-		// Draining IS the user asking for the queue to run. Below the effect
-		// rejection so a refused drain cannot unpark it.
-		snapshot.QueueHeld = false
-		// Draining is a user-initiated run, so the parked steer is released too
-		// (issue #174).
-		snapshot.SteeringHeld = false
-		carrySelectedCommandPreparations(snapshot, record, entries)
-		carryAskCaptures(snapshot, record, entries, len(params.Input) > 0)
-		for _, entry := range entries {
-			removeQueuedMutationSource(snapshot, entry, "transformed")
-		}
-		consumedClientMutationIDs = clientMutationQueueClientMutationIDs(entries)
-		steeringInput, combinedFiles := combineClientMutationInputsWithFiles(entries, params.Input, record.Files)
-		snapshot.InputQueue = remaining
-		snapshot.QueueRevision++
-		response = appwire.TurnDrainAsSteerResponse{Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method))}
-		// Durable, so a replay reports it too: replayClientMutationResult
-		// unmarshals this same JSON, and the replay branch below never calls
-		// reflectDurableInputQueue to re-announce it any other way.
-		response.Receipt.ConsumedClientMutationIDs = consumedClientMutationIDs
-		result, marshalErr := json.Marshal(response)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		// Drain combines entries from potentially different authors into one message, so attribute it to the draining actor.
-		// The drained entries' attachments keep their original order ahead of
-		// any files the drain itself carried in params.Input, with colliding
-		// markers renumbered consistently across prose, pending items, and Files.
-		record.Files = combinedFiles
-		addPendingSteering(snapshot, record, steeringInput)
-		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-		return nil
+		return applyDrainAsSteerInput(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs)
 	})
 	if err != nil {
 		return appwire.TurnDrainAsSteerResponse{}, err
@@ -1284,54 +1190,9 @@ func (s *Session) AcceptClientMutationPromoteQueuedAsSteerAs(params appwire.Turn
 		payload:       &params,
 		preconditions: clientMutationPreconditions{ExpectedEntryID: params.ExpectedEntryID},
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		if params.Index < 0 || params.Index >= len(snapshot.InputQueue) {
-			rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("promote: queue index %d out of range (depth %d)", params.Index, len(snapshot.InputQueue))))
-			return nil
-		}
-		entry := snapshot.InputQueue[params.Index]
-		if params.ExpectedEntryID != "" && entry.ID != params.ExpectedEntryID {
-			rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("promote: queue entry at index %d no longer matches the snapshot (queue changed)", params.Index)))
-			return nil
-		}
-		if clientMutationQueueEntryReserved(snapshot, entry.ID) {
-			rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
-			return nil
-		}
-		reserveClientMutationTurnID(snapshot, record)
-		record.StableQueueEntryIDs = []string{entry.ID}
-		record.ExecutionState = "accepted"
-		return nil
+		return preparePromoteQueuedInput(snapshot, record, &params)
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		index := clientMutationQueueEntryIndex(snapshot.InputQueue, record.StableQueueEntryIDs[0])
-		if index < 0 {
-			rejectClientMutation(record, appwire.Conflict("reserved queue entry is no longer available"))
-			return nil
-		}
-		// Promoting is the user picking one to run now. Below the effect
-		// rejection so a refused promote cannot unpark it.
-		snapshot.QueueHeld = false
-		// Promoting is a user-initiated run, so the parked steer is released too
-		// (issue #174).
-		snapshot.SteeringHeld = false
-		entry := snapshot.InputQueue[index]
-		carrySelectedCommandPreparations(snapshot, record, []clientMutationQueueEntry{entry})
-		carryAskCaptures(snapshot, record, []clientMutationQueueEntry{entry}, false)
-		snapshot.InputQueue = append(snapshot.InputQueue[:index], snapshot.InputQueue[index+1:]...)
-		snapshot.QueueRevision++
-		removeQueuedMutationSource(snapshot, entry, "transformed")
-		response = appwire.TurnPromoteQueuedAsSteerResponse{Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method))}
-		if entry.ClientMutationID != "" {
-			response.Receipt.ConsumedClientMutationIDs = []string{entry.ClientMutationID}
-			consumedClientMutationIDs = []string{entry.ClientMutationID}
-		}
-		result, marshalErr := json.Marshal(response)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		record.Files = cloneAttachedFiles(entry.Files)
-		addPendingSteeringAs(snapshot, record, entry.Input, entry.Actor)
-		applyClientMutationRecord(record, result, acceptedClientMutationProjection(record.Method))
-		return nil
+		return applyPromoteQueuedInput(s.ID(), snapshot, record, &params, &response, &consumedClientMutationIDs)
 	})
 	if err != nil {
 		return appwire.TurnPromoteQueuedAsSteerResponse{}, err
@@ -1372,52 +1233,9 @@ func (s *Session) AcceptClientMutationCancelQueued(params appwire.TurnCancelQueu
 		preconditions:        clientMutationPreconditions{ExpectedEntryID: params.ExpectedEntryID},
 		allowDuringInterrupt: true,
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		if params.Index < 0 || params.Index >= len(snapshot.InputQueue) {
-			rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue index %d out of range (depth %d)", params.Index, len(snapshot.InputQueue))))
-			return nil
-		}
-		entry := snapshot.InputQueue[params.Index]
-		if params.ExpectedEntryID != "" && entry.ID != params.ExpectedEntryID {
-			rejectClientMutation(record, appwire.Conflict(fmt.Sprintf("cancel: queue entry at index %d no longer matches the snapshot (queue changed)", params.Index)))
-			return nil
-		}
-		if clientMutationQueueEntryReserved(snapshot, entry.ID) {
-			rejectClientMutation(record, appwire.Conflict("queue entry is reserved by another mutation"))
-			return nil
-		}
-		record.StableQueueEntryIDs = []string{entry.ID}
-		record.ExecutionState = "accepted"
-		return nil
+		return prepareCancelQueuedInput(snapshot, record, &params)
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		index := clientMutationQueueEntryIndex(snapshot.InputQueue, record.StableQueueEntryIDs[0])
-		if index < 0 {
-			rejectClientMutation(record, appwire.Conflict("reserved queue entry is no longer available"))
-			return nil
-		}
-		entry := snapshot.InputQueue[index]
-		queued := queuedInputFromClientMutation(entry)
-		response = appwire.TurnCancelQueuedResponse{
-			RemovedText:   queued.Text,
-			RemovedImages: len(queued.Images),
-			Receipt:       mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, acceptedClientMutationProjection(record.Method)),
-		}
-		if entry.ClientMutationID != "" {
-			response.Receipt.ConsumedClientMutationIDs = []string{entry.ClientMutationID}
-			consumedClientMutationIDs = []string{entry.ClientMutationID}
-		}
-		result, marshalErr := json.Marshal(response)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		snapshot.InputQueue = append(snapshot.InputQueue[:index], snapshot.InputQueue[index+1:]...)
-		snapshot.QueueRevision++
-		removeQueuedMutationSource(snapshot, entry, "canceled")
-		record.OperationState = clientMutationOperationTerminal
-		record.ExecutionState = "canceled"
-		record.ProjectionState = appwire.MutationProjectionRemoved
-		record.Payload = nil
-		record.Result = append(json.RawMessage(nil), result...)
-		return nil
+		return applyCancelQueuedInput(s.ID(), snapshot, record, &response, &consumedClientMutationIDs)
 	})
 	if err != nil {
 		return appwire.TurnCancelQueuedResponse{}, err
@@ -1644,6 +1462,9 @@ func (s *Session) reflectDurableClientSteering() {
 // that append fails the steer is still deliverable and still needs parking,
 // and if it lands the steer is gone and rule H releases a hold that named it.
 func snapshotHasPendingUserSteering(snapshot *clientMutationSnapshot) bool {
+	if len(snapshot.DaemonSteering) > 0 {
+		return true
+	}
 	for _, id := range snapshot.SteeringOrder {
 		if pending, ok := snapshot.PendingExecutions[id]; ok && pending.ExecutionState == "accepted" {
 			return true

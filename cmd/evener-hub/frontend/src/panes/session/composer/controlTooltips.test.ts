@@ -15,11 +15,13 @@ test.each([
 test.each([
   { recoveryFenced: false, enterToSend: false, label: "Interrupt and redirect now · Shift+Enter" },
   { recoveryFenced: false, enterToSend: true, label: "Interrupt and redirect now" },
+  { recoveryFenced: false, enterToSend: false, foreignHarness: true, label: "Sends when this turn ends · Shift+Enter" },
+  { recoveryFenced: false, enterToSend: true, foreignHarness: true, label: "Sends when this turn ends" },
   { recoveryFenced: true, enterToSend: false, label: STEER_RECOVERY_FENCED_REASON },
   { recoveryFenced: true, enterToSend: true, label: STEER_RECOVERY_FENCED_REASON },
 ])(
-  "the Steer tooltip for recoveryFenced=$recoveryFenced enterToSend=$enterToSend",
-  ({ recoveryFenced, enterToSend, label }) => {
-    expect(steerTooltipLabel({ recoveryFenced, enterToSend })).toBe(label);
+  "the Steer tooltip for recoveryFenced=$recoveryFenced enterToSend=$enterToSend foreignHarness=$foreignHarness",
+  ({ recoveryFenced, enterToSend, foreignHarness, label }) => {
+    expect(steerTooltipLabel({ recoveryFenced, enterToSend, foreignHarness })).toBe(label);
   },
 );

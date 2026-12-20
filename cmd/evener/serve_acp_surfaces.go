@@ -386,6 +386,9 @@ type acpMCPService struct {
 	// The worker passes its bound method at construction, so it is never nil;
 	// the worker's own RecordAppEvent guards delivery until its server exists.
 	emit func(events.SessionEvent)
+	// steer queues daemon-authored steering for the harness's next turn
+	// boundary (task reminders the native session also injects).
+	steer func(text, kind string) error
 	// audit appends the memory mutation journal. It is set once at start.
 	audit *mcpMemoryAuditWriter
 }
@@ -393,7 +396,7 @@ type acpMCPService struct {
 // startACPMCPService opens the private listener through the serve deps' own
 // seam, so the service shares the worker's lifecycle. A failed setup admits
 // nothing.
-func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), policy acpMCPPolicy, promptLive func() bool, activeTurn func() string, cwd, stateDir, sessionID string, tasks *taskpkg.TaskStore, emit func(events.SessionEvent)) (*acpMCPService, error) {
+func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), policy acpMCPPolicy, promptLive func() bool, activeTurn func() string, cwd, stateDir, sessionID string, tasks *taskpkg.TaskStore, emit func(events.SessionEvent), steer func(text, kind string) error) (*acpMCPService, error) {
 	// A Unix socket address is length-bounded, so the service's directory must
 	// be short: the ambient temp dir can be far longer than the limit.
 	dir, err := os.MkdirTemp("/tmp", "evr-")
@@ -405,7 +408,7 @@ func startACPMCPService(ctx context.Context, listen func(context.Context, string
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), policy: policy, promptLive: promptLive, activeTurn: activeTurn, cwd: cwd, stateDir: stateDir, sessionID: sessionID, tasks: tasks, emit: emit, audit: newMCPMemoryAuditWriter()}
+	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), policy: policy, promptLive: promptLive, activeTurn: activeTurn, cwd: cwd, stateDir: stateDir, sessionID: sessionID, tasks: tasks, emit: emit, steer: steer, audit: newMCPMemoryAuditWriter()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /call", s.answerCall)
 	mux.HandleFunc("GET /tools", s.answerTools)
@@ -807,13 +810,36 @@ func (s *acpMCPService) taskList(raw json.RawMessage) reviewmcp.Answer {
 		snapshot = []agent.TaskToolState{}
 	}
 	answer := toolResultAnswer(acpMCPTaskListAnswer[agent.TaskToolState]{Tasks: snapshot})
+	warning := func(format string, args ...any) {
+		answer.Result.Content = append(answer.Result.Content, &mcp.TextContent{Text: fmt.Sprintf(format, args...)})
+	}
 	if mutation.AutoAdvanceErr != nil {
-		answer.Result.Content = append(answer.Result.Content, &mcp.TextContent{
-			Text: fmt.Sprintf(
-				"Post-commit warning: the task update was committed, but automatically starting the next task failed: %v. Inspect the committed task state before choosing the next update instead of repeating the committed update.",
-				mutation.AutoAdvanceErr,
-			),
-		})
+		warning(
+			"Post-commit warning: the task update was committed, but automatically starting the next task failed: %v. Inspect the committed task state before choosing the next update instead of repeating the committed update.",
+			mutation.AutoAdvanceErr,
+		)
+	}
+	if s.steer != nil {
+		byID := make(map[int]taskpkg.Task, len(mutation.After))
+		for _, task := range mutation.After {
+			byID[task.ID] = task
+		}
+		steer := func(label, text, kind string) {
+			if err := s.steer(text, kind); err != nil {
+				warning("Post-commit warning: the task update was committed, but the %s reminder was not delivered: %v. Inspect the committed task state before choosing the next update.", label, err)
+			}
+		}
+		if mutation.ManualStartedID != 0 {
+			steer("current-task", agent.TaskCurrentSteering(byID[mutation.ManualStartedID], true), events.SteeringKindCurrentTask)
+		}
+		if mutation.AutoAdvanceErr == nil && mutation.AutoAdvancedID != 0 {
+			steer("current-task", agent.TaskCurrentSteering(byID[mutation.AutoAdvancedID], true), events.SteeringKindCurrentTask)
+		}
+		summary := taskpkg.Summarize(mutation.After)
+		if mutation.CompletedAny && mutation.ManualStartedID == 0 && summary.Current == nil &&
+			len(store.NextEligible()) == 0 && summary.NoActionableTasks() && summary.Total > 0 {
+			steer("task-completion", agent.TaskCompletionSteering("", nil, summary.AllDone()), events.SteeringKindTasksDone)
+		}
 	}
 	return answer
 }

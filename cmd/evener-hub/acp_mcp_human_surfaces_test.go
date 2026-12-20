@@ -179,9 +179,9 @@ func sessionURLPresent(meta schema.SessionMeta, id string) bool {
 // TestHubACPMCPLiveHumanSurfacesReflect pins a live opted-in ACP root's human
 // verbs through the hub: notes/human/set and urls/remove answer, the
 // persisted whiteboard is the canonical note the reply reports, the removed
-// URL is gone, and evener/mutation/status answers both receipts with the
-// reflected projection a steering-free worker commits (no PendingSteering
-// residue).
+// URL is gone, and evener/mutation/status answers both receipts with a
+// reflected projection once the note steering has been consumed at a turn
+// boundary.
 func TestHubACPMCPLiveHumanSurfacesReflect(t *testing.T) {
 	stack, state, _ := bootACPMPCHubStack(t, true, "acp-wire-resumable-peer")
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
@@ -243,10 +243,19 @@ func TestHubACPMCPLiveHumanSurfacesReflect(t *testing.T) {
 	if err != nil {
 		t.Fatalf("evener/mutation/status through the hub: %v", err)
 	}
-	byID := make(map[string]appwire.MutationReceipt, len(status.Receipts))
-	for _, receipt := range status.Receipts {
-		byID[receipt.ClientMutationID] = receipt
+	receiptsByID := func() map[string]appwire.MutationReceipt {
+		byID := make(map[string]appwire.MutationReceipt, len(status.Receipts))
+		for _, receipt := range status.Receipts {
+			byID[receipt.ClientMutationID] = receipt
+		}
+		return byID
 	}
+	testwait.Until(t, "human-note steering consumed at a turn boundary", func() bool {
+		byID := receiptsByID()
+		receipt, ok := byID[noteID]
+		return ok && receipt.ProjectionState == appwire.MutationProjectionReflected
+	})
+	byID := receiptsByID()
 	for _, id := range []string{noteID, "hub-live-urls-remove"} {
 		receipt, ok := byID[id]
 		if !ok {
@@ -254,10 +263,10 @@ func TestHubACPMCPLiveHumanSurfacesReflect(t *testing.T) {
 			continue
 		}
 		if receipt.ProjectionState != appwire.MutationProjectionReflected {
-			t.Errorf("receipt %q projection = %q, want reflected (no pending steering on a headless ACP worker)", id, receipt.ProjectionState)
+			t.Errorf("receipt %q projection = %q, want reflected", id, receipt.ProjectionState)
 		}
-		if receipt.Disposition != appwire.MutationDispositionApplied {
-			t.Errorf("receipt %q disposition = %q, want applied", id, receipt.Disposition)
+		if receipt.Disposition != appwire.MutationDispositionReplayed {
+			t.Errorf("receipt %q disposition = %q, want replayed", id, receipt.Disposition)
 		}
 	}
 }

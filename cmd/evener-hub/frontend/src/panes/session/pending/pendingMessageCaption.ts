@@ -8,6 +8,7 @@ export function pendingMessageCaption(
   turnActive: boolean,
   now: number,
   hubRefused = false,
+  foreignHarness = false,
 ): string {
   switch (row.state) {
     case "waiting":
@@ -44,6 +45,7 @@ export function pendingMessageCaption(
     case "steering": {
       let stage: string;
       if (hubRefused) stage = "Waiting for the hub";
+      else if (foreignHarness && turnActive) stage = "Sends when this turn ends";
       else if (turnActive) stage = "Delivers when this step finishes";
       else stage = "Delivers with the next turn";
       const elapsed = row.createdAt === undefined ? undefined : formatElapsed(now - row.createdAt);

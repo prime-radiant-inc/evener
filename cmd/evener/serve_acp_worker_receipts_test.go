@@ -41,7 +41,6 @@ func TestACPFaultFallbackKeepsNativeReceipts(t *testing.T) {
 	}
 
 	headless, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			// The headless store journals the human receipt in
 			// mutations/<id>.json; no metadata projection is needed here.
@@ -68,7 +67,7 @@ func TestACPFaultFallbackKeepsNativeReceipts(t *testing.T) {
 	if got, ok := byID["turn-done"]; !ok || got.ProjectionState != appwire.MutationProjectionReflected {
 		t.Fatalf("fault fallback receipts %+v dropped the confirmed turn", receipts)
 	}
-	if got, ok := byID["note-receipt"]; !ok || got.ProjectionState != appwire.MutationProjectionReflected {
+	if got, ok := byID["note-receipt"]; !ok || got.ProjectionState != appwire.MutationProjectionPending {
 		t.Fatalf("fault fallback receipts %+v dropped the native human receipt", receipts)
 	}
 }
@@ -94,7 +93,6 @@ func TestACPUnreadableMetaRefusesHeadlessMutation(t *testing.T) {
 	}
 
 	headless, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: store.UpdateMeta,
 	})
 	if err != nil {
@@ -128,7 +126,6 @@ func TestACPFaultFallbackDegradesWhenNativeSnapshotUnreadable(t *testing.T) {
 		t.Fatalf("settle the confirmed turn: %v", err)
 	}
 	headless, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			return nil
 		},

@@ -176,6 +176,15 @@ type clientMutationStoreFile struct {
 	InterruptFence         json.RawMessage                       `json:"interrupt_fence"`
 	PendingExecutions      map[string]clientMutationStorePending `json:"pending_executions"`
 	SteeringOrder          []string                              `json:"steering_order"`
+	DaemonSteering         []clientMutationStoreDaemonSteering   `json:"daemon_steering"`
+	RecoveryOutcomes       []json.RawMessage                     `json:"recovery_outcomes"`
+}
+
+type clientMutationStoreDaemonSteering struct {
+	ID     string `json:"id"`
+	TurnID string `json:"turn_id"`
+	Text   string `json:"text"`
+	Kind   string `json:"kind"`
 }
 
 type clientMutationStoreRecord struct {

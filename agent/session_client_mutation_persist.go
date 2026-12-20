@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/afero"
 
@@ -432,6 +433,21 @@ func validateClientMutationSnapshot(snapshot clientMutationSnapshot, sessionID s
 	for id, pending := range snapshot.PendingExecutions {
 		if id == "" || pending.ClientMutationID != id {
 			return fmt.Errorf("pending execution key %q does not match mutation ID %q", id, pending.ClientMutationID)
+		}
+	}
+	seenDaemon := make(map[string]bool, len(snapshot.DaemonSteering))
+	for _, entry := range snapshot.DaemonSteering {
+		if entry.ID == "" || entry.TurnID == "" || strings.TrimSpace(entry.Text) == "" {
+			return fmt.Errorf("daemon steering entry is incomplete: %+v", entry)
+		}
+		if seenDaemon[entry.ID] {
+			return fmt.Errorf("daemon steering id %q is duplicated", entry.ID)
+		}
+		seenDaemon[entry.ID] = true
+	}
+	for _, outcome := range snapshot.RecoveryOutcomes {
+		if outcome.TurnID == "" || outcome.Status == "" {
+			return fmt.Errorf("recovery outcome is incomplete: %+v", outcome)
 		}
 	}
 	return nil
