@@ -2941,22 +2941,28 @@ describe("late content growth with no scroll event", () => {
 // tone rendering this state drives (precedence: error > needs-you > plain
 // count, resolved there, not here - the hook exposes independent booleans).
 describe("the error anchor (failed turn)", () => {
-  test("a failed source turn targets its transformed row, not its source-turn index", () => {
+  test.each([false, true])("a failed source turn targets its transformed row (detached: %s)", (detached) => {
     const { ref, scrollToIndex } = makeListHandle();
     const { measure } = makeMeasure(SCROLLED_AWAY);
+    const earlier = model([turn("past", ["old"], { status: "failed" })]);
+    const returnToLive = vi.fn();
     const { result, rerender } = renderHook(
-      ({ m, rowCount, rowIndexes }) =>
+      ({ m, rowCount, rowIndexes, hasNewer }) =>
         useTranscriptScroll({
           ref: "ref_a",
-          model: m,
+          model: hasNewer ? earlier : m,
+          tail: m,
+          hasNewer,
+          returnToLive: hasNewer ? returnToLive : undefined,
           listRef: ref,
           loadOlder: vi.fn(() => Promise.resolve()),
           measure,
-          renderedRowCount: rowCount,
-          sourceTurnRowIndexes: rowIndexes,
+          renderedRowCount: hasNewer ? 1 : rowCount,
+          sourceTurnRowIndexes: hasNewer ? new Map([["past", 0]]) : rowIndexes,
         }),
       {
         initialProps: {
+          hasNewer: detached,
           m: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"])]),
           rowCount: 1,
           rowIndexes: new Map([
@@ -2968,7 +2974,8 @@ describe("the error anchor (failed turn)", () => {
       },
     );
 
-    rerender({
+    expect(result.current.pillError).toBe(false);
+    const failed = {
       m: model([turn("t1", ["i1"]), turn("t2", ["i2"]), turn("t3", ["i3"], { status: "failed" })]),
       rowCount: 2,
       rowIndexes: new Map([
@@ -2976,11 +2983,19 @@ describe("the error anchor (failed turn)", () => {
         ["t2", 0],
         ["t3", 1],
       ]),
-    });
+    };
+    rerender({ ...failed, hasNewer: detached });
 
     expect(result.current.pillError).toBe(true);
+    scrollToIndex.mockClear();
     act(() => result.current.jumpToBottom());
+    if (detached) {
+      expect(returnToLive).toHaveBeenCalledTimes(1);
+      expect(scrollToIndex).not.toHaveBeenCalled();
+      rerender({ ...failed, hasNewer: false });
+    }
     expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "start" });
+    expect(result.current.pillError).toBe(true);
   });
 
   test("a failed turn appended while scrolled away becomes the error anchor", () => {

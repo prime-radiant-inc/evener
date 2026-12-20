@@ -591,7 +591,7 @@ describe("cached outline open", () => {
     return items.map((row) => row.transcriptKey);
   }
 
-  it.each(["delta", "replace"])("reconciles a scrolled offline reader on reconnect: %s", async (mode) => {
+  it.each(["delta", "replace", "repair"])("reconciles a scrolled offline reader on reconnect: %s", async (mode) => {
     resetThreadsStoreForTests();
     const keys = await seedLocalPages(125);
     await previewCachedThread(REF);
@@ -636,10 +636,35 @@ describe("cached outline open", () => {
       expect(shown(1)).toEqual(keys.slice(-40));
       expect(shown(0)).toEqual(keys);
       const edited = itemFixture({ id: "row_2", turnId: "turn", position: { entry: 2, item: 0 }, version: 2 });
+      const repair = deferred<void>();
+      if (mode === "repair") {
+        vi.spyOn(currentTranscriptCachePort(), "putOutline").mockResolvedValueOnce("predecessor-gap");
+        client.on("thread/read", async (params) => {
+          await repair.promise;
+          return responseFixture({
+            snapshot: { incarnation: INCARNATION, length: keys.length + 1 },
+            response: { requestGeneration: params.requestGeneration, deltaOnly: true, changes: { items: [edited] } },
+          });
+        });
+      }
       await act(async () => {
         emitHistory(client, { length: keys.length + 1, items: [edited] });
         await flushLiveWrite(liveSession());
       });
+      if (mode === "repair") {
+        expect(liveSession().paused).toBe(true);
+        expect(shown(0)).toEqual(keys);
+        const disk = currentTranscriptCachePort();
+        if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+        const reads = vi.spyOn(disk, "readOutlineWindow");
+        await act(() => result.current[1].loadOlder());
+        expect(reads).not.toHaveBeenCalled();
+        await act(async () => {
+          repair.resolve();
+          await flushUntil(() => !liveSession().paused, "outline cache repair");
+          await settleOutlineWritesForTests();
+        });
+      }
       expect(shown(0)).toEqual(keys);
       expect(result.current[0].model?.turns[0]?.items[2]).toMatchObject({ id: edited.id, version: 2 });
     } finally {
@@ -697,7 +722,7 @@ describe("cached outline open", () => {
     }
   });
 
-  it("drops a retained reader's bounded page when the session changes", async () => {
+  it.each(["switch", "clear", "delete"])("drops a retained reader's bounded page on %s", async (action) => {
     const keys = await seedLocalPages(85);
     await previewCachedThread(REF);
     const pane: OpenPaneRecord = { id: "session-change", type: "session", params: { ref: REF }, slot: "main" };
@@ -711,10 +736,12 @@ describe("cached outline open", () => {
       await act(() => result.current.loadOlder());
       expect(shown(result.current)).toEqual(keys);
       expect(view.getReaderPage()).toBeDefined();
-      rerender({ target: "local:other-session" });
+      if (action === "clear") await clearOutlineCache();
+      if (action === "delete") act(() => markCacheSessionsDeleted([REF]));
+      rerender({ target: action === "switch" ? "local:other-session" : REF });
       expect(view.getReaderPage()).toBeUndefined();
       rerender({ target: REF });
-      expect(shown(result.current)).toEqual(keys.slice(-40));
+      expect(shown(result.current)).toEqual(action === "delete" ? undefined : keys.slice(-40));
     } finally {
       unmount();
       view.dispose();
@@ -1134,7 +1161,7 @@ describe("cached outline open", () => {
     }
   });
 
-  it.each(["miss", "round trip"])("moves the reader only to a Find match across local pages: %s", async (mode) => {
+  it.each(["miss", "round trip", "failed read"])("moves the reader only to a local Find match: %s", async (mode) => {
     const keys = await openPagedReader(101, [0, 100]);
     const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
     const { result, unmount } = renderHook(() => {
@@ -1169,6 +1196,16 @@ describe("cached outline open", () => {
       const shown = () => result.current.reader.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
       act(() => result.current.find.view?.setQuery(mode === "miss" ? "absent" : "needle"));
       expect(shown()).toEqual(keys.slice(-40));
+      if (mode === "failed read") {
+        const disk = currentTranscriptCachePort();
+        if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+        const reads = vi.spyOn(disk, "readOutlineWindow").mockRejectedValueOnce(new Error("storage unavailable"));
+        act(() => result.current.find.view?.step(-1));
+        await waitFor(() => expect(result.current.find.view?.status).toBe("incomplete"));
+        expect(result.current.find.view).toMatchObject({ position: 1, count: 1, canStepOlder: true });
+        expect(shown()).toEqual(keys.slice(-40));
+        expect(reads).toHaveBeenCalledTimes(1);
+      }
       act(() => result.current.find.view?.step(-1));
       if (mode === "miss") {
         await waitFor(() => expect(result.current.find.view?.status).toBe("none"));

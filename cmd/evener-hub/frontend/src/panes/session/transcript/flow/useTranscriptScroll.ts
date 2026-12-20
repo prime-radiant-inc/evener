@@ -72,6 +72,8 @@ export interface UseTranscriptScrollOptions {
   viewId?: string;
   keepViewRemount?: () => boolean;
   model: ThreadModel | undefined;
+  /** Live failures can arrive outside the displayed window. */
+  tail?: ThreadModel;
   listRef: RefObject<VirtualListHandle | null>;
   loadOlder: () => Promise<void>;
   cancelOlder?: () => void;
@@ -314,6 +316,7 @@ export function useTranscriptScroll({
   viewId,
   keepViewRemount,
   model,
+  tail = model,
   listRef,
   loadOlder,
   cancelOlder,
@@ -343,12 +346,8 @@ export function useTranscriptScroll({
     return retainTranscriptView(viewId, ref, () => keepViewRemountRef.current?.() ?? true);
   }, [viewId, ref]);
   const [pillCount, setPillCount] = useState(0);
-  // The first failed turn's index, while the reader hasn't seen it yet
-  // (null = no active anchor). State (not just a ref) because clearing it
-  // from inside the scroll listener (see handleScroll below) must trigger
-  // a re-render so pillError updates live, exactly like pillCount already
-  // does for the same reason.
-  const [errorAnchorIndex, setErrorAnchorIndex] = useState<number | null>(null);
+  // A live failure has an identity even when its row is outside this page.
+  const [errorAnchorTurnId, setErrorAnchorTurnId] = useState<string>();
   // Arrow direction for the pill: "up" when the anchor is above the visible
   // range, "down" otherwise (normal case or no anchor). Updated whenever
   // scroll position changes (in handleScroll), so it's always in sync with
@@ -497,7 +496,7 @@ export function useTranscriptScroll({
   // with no key), so clicking a different session in the sidebar updates
   // params.ref on the SAME mounted component instance - useTranscriptScroll's
   // own refs (initializedRef, wasAtBottomRef, baselineItemCountRef,
-  // firstTurnIdRef, resolvedFailedTurnIdsRef, errorAnchorIndex) all persist
+  // firstTurnIdRef, resolvedFailedTurnIdsRef, errorAnchorTurnId) all persist
   // across that change. Without a reset, the new session opens wherever the
   // virtualizer defaults (initializedRef is already true, so the mount
   // effect's scroll-to-bottom is skipped) and stick-to-bottom / pill counts
@@ -522,20 +521,10 @@ export function useTranscriptScroll({
   // finding: the wire's real turn/completed EventError path streams items
   // normally, THEN settles via a bare stamp with no new items - see
   // failedTurnCount's own comment for the trigger half of that fix). IDs
-  // are also prepend-safe for free: unlike errorAnchorIndex (a position,
-  // shifted explicitly below), a turn's identity doesn't change when
-  // older turns are prepended in front of it. The active target's row index is
-  // resolved from its source turn id on every transformed-row update.
+  // are also stable when prepending older turns or switching reader pages.
   const resolvedFailedTurnIdsRef = useRef<Set<string>>(new Set());
-  // Latest-ref mirror of errorAnchorIndex (state) for the same reason
-  // itemCountRef/renderedRowCountRef/modelRef exist: handleScroll is a
-  // long-lived closure (attached once per mount/hasContent transition, not
-  // every render - see that effect's own comment) and the content-changed
-  // effect's dependency array deliberately excludes it, so both must read
-  // the CURRENT value through a ref rather than close over a stale one.
-  const errorAnchorIndexRef = useRef<number | null>(null);
-  errorAnchorIndexRef.current = errorAnchorIndex;
-  const errorAnchorTurnIdRef = useRef<string | undefined>(undefined);
+  const errorAnchorTurnIdRef = useRef(errorAnchorTurnId);
+  errorAnchorTurnIdRef.current = errorAnchorTurnId;
 
   // "Latest" ref so the scroll listener - attached far less often than every
   // render - never invokes a stale loadOlder closure. Necessary specifically
@@ -558,7 +547,7 @@ export function useTranscriptScroll({
   // Content-changed effect trigger (see that effect's own dependency-array
   // comment for why itemCount/firstTurnId alone can't reach a bare-stamp
   // turn failure).
-  const failedTurns = failedTurnCount(model);
+  const failedTurns = failedTurnCount(tail);
   // NOT turnsLength > 0 (kata cmjb): a real evener session's transcript
   // always carries at least the synthetic prelude turn (isDormantTranscript's
   // own comment), so turnsLength is already 1 - and this would already be
@@ -589,8 +578,17 @@ export function useTranscriptScroll({
   itemCountRef.current = itemCount;
   const renderedRowCountRef = useRef(renderedRowCount);
   renderedRowCountRef.current = renderedRowCount;
-  const sourceTurnRowIndexesRef = useRef(sourceTurnRowIndexes);
-  sourceTurnRowIndexesRef.current = sourceTurnRowIndexes;
+  // Resolve against this render before a pending jump resumes. Several turns
+  // can share one row, and the same index on another page is unrelated.
+  const errorAnchorIndexRef = useRef<number | null>(null);
+  const errorRow =
+    errorAnchorTurnId === undefined
+      ? undefined
+      : sourceTurnRowIndexes
+        ? sourceTurnRowIndexes.get(errorAnchorTurnId)
+        : model?.turns.findIndex((turn) => turn.id === errorAnchorTurnId);
+  errorAnchorIndexRef.current =
+    errorRow === undefined || errorRow < 0 ? null : Math.min(errorRow, Math.max(0, renderedRowCount - 1));
   // Latest ref for model itself: the content-changed effect below needs the
   // full turns array (to size a detected prepend), but must NOT re-run on
   // every streaming delta just because `model` is a fresh object reference -
@@ -600,6 +598,8 @@ export function useTranscriptScroll({
   // constraint in spirit even though this hook's own work is cheap either way.
   const modelRef = useRef(model);
   modelRef.current = model;
+  const tailRef = useRef(tail);
+  tailRef.current = tail;
   // The store owns whether this ref's recorded history is still being restored
   // from disk (the entry-backed local opening). While it is, the pane's first
   // paint shows the evicted snapshot - rows the virtualizer measures at zero -
@@ -691,11 +691,6 @@ export function useTranscriptScroll({
     resumeOpening();
   });
 
-  const rowIndexForTurn = useCallback((turnId: string, sourceIndex: number): number => {
-    const mapped = sourceTurnRowIndexesRef.current?.get(turnId) ?? sourceIndex;
-    return Math.max(0, Math.min(mapped, Math.max(0, renderedRowCountRef.current - 1)));
-  }, []);
-
   // The count half of the pill's state: what arrived below the reader, and the
   // baseline it is counted from. Cleared whenever the reader is caught up.
   const clearNewContent = useCallback(() => {
@@ -708,7 +703,7 @@ export function useTranscriptScroll({
   // at the bottom while the failure sits a page up is not seeing it, so the
   // count's "caught up" reasoning must not resolve the anchor.
   const clearErrorAnchor = useCallback(() => {
-    setErrorAnchorIndex(null);
+    setErrorAnchorTurnId(undefined);
     errorAnchorIndexRef.current = null;
     errorAnchorTurnIdRef.current = undefined;
     // With the anchor gone the pill's next jump heads for the bottom, never
@@ -786,8 +781,8 @@ export function useTranscriptScroll({
     const anchor = errorAnchorIndexRef.current;
     if (anchor === null) cancelOlder?.();
     // A held page is reported by returnToLive's presence; release it even when
-    // its first page still includes the tail (hasNewer false). A failed-turn
-    // jump (anchor !== null) stays a jump within the window.
+    // its first page still includes the tail (hasNewer false). Only a failure
+    // with a row on this page can land without first returning to live.
     if (anchor === null && returnToLiveRef.current !== undefined) {
       pendingLiveJumpRef.current = true;
       returnToLiveRef.current();
@@ -1060,7 +1055,7 @@ export function useTranscriptScroll({
       pendingLiveJumpRef.current = false;
       wheelAwayOffsetRef.current = null;
       resolvedFailedTurnIdsRef.current = new Set();
-      setErrorAnchorIndex(null);
+      setErrorAnchorTurnId(undefined);
       errorAnchorIndexRef.current = null;
       errorAnchorTurnIdRef.current = undefined;
       setPillCount(0);
@@ -1125,14 +1120,9 @@ export function useTranscriptScroll({
       firstTurnIdRef.current = firstTurnId;
       firstItemKeyRef.current = firstItemKey;
       baselineItemCountRef.current = itemCountRef.current;
-      // Turns present at mount (e.g. a cold-opened session whose history
-      // already contains a failed turn) are not "newly appended" - see the
-      // content-changed effect's failed-turn scan below. model is read
-      // directly (not through modelRef) since this block runs exactly once,
-      // at whichever render actually mounts - same reasoning as firstTurnId
-      // just above, and the same pattern the mount effect's own closing
-      // comment already documents for that field.
-      for (const t of model?.turns ?? []) {
+      // Failures already present at mount are history, even if the reader
+      // opens on a retained page that does not include the live end.
+      for (const t of tailRef.current?.turns ?? []) {
         if (isFailedTurn(t)) resolvedFailedTurnIdsRef.current.add(t.id);
       }
       initializedRef.current = true;
@@ -1740,29 +1730,19 @@ export function useTranscriptScroll({
       }
       const prevIndex = moved?.turnIndex ?? currentModel.turns.findIndex((t) => t.id === prevFirstTurnId);
       if (prevIndex === -1) {
-        // Not a simple prepend (e.g. a full resync after reconnect) - don't
-        // misattribute; re-baseline entirely rather than guess. An existing
-        // anchor's index can't be trusted to still mean anything, and
-        // neither can the resolved-turn bookkeeping (a turn's very identity
-        // may not be stable across an unpredictable resync) - drop it
-        // wholesale rather than risk stale entries.
+        // A disjoint page changes the item baseline. Only a replacement that
+        // also lost the live failure invalidates the reader's target.
         baselineItemCountRef.current = itemCount;
-        resolvedFailedTurnIdsRef.current = new Set();
-        clearErrorAnchor();
+        const target = errorAnchorTurnIdRef.current;
+        if (target && !tailRef.current?.turns.some((turn) => turn.id === target && isFailedTurn(turn))) {
+          clearErrorAnchor();
+        }
       } else {
         const prependedCount =
           moved?.itemCount ?? currentModel.turns.slice(0, prevIndex).reduce((sum, t) => sum + t.items.length, 0);
         // Prepended history is backfill, not "new" - advance the baseline by
         // exactly what loadOlder added so the pill count stays unaffected.
         baselineItemCountRef.current += prependedCount;
-        // The active error target is keyed by source turn id. Re-resolve its
-        // transformed row below instead of adding the source prepend count;
-        // several source turns may occupy one rendered row.
-        const activeTurnId = errorAnchorTurnIdRef.current;
-        if (activeTurnId !== undefined) {
-          const activeSourceIndex = currentModel.turns.findIndex((turn) => turn.id === activeTurnId);
-          if (activeSourceIndex >= 0) setErrorAnchorIndex(rowIndexForTurn(activeTurnId, activeSourceIndex));
-        }
         // Prepended (historical) turns are backfill, not new - same
         // "backfill, not new" reasoning as baselineItemCountRef just above,
         // applied to failure tracking: a failed turn the reader is only
@@ -1803,19 +1783,19 @@ export function useTranscriptScroll({
       // already active (contracts §5's anchor points at a single row - a
       // later failure doesn't steal it, it stays pending for its own turn
       // once this one clears).
-      if (currentModel) {
+      const live = tailRef.current;
+      if (live) {
         if (followingEnd) {
-          for (const t of currentModel.turns) {
+          for (const t of live.turns) {
             if (isFailedTurn(t)) resolvedFailedTurnIdsRef.current.add(t.id);
           }
-        } else if (errorAnchorIndexRef.current === null) {
-          const firstUnresolved = currentModel.turns.find(
+        } else if (errorAnchorTurnIdRef.current === undefined) {
+          const firstUnresolved = live.turns.find(
             (t) => isFailedTurn(t) && !resolvedFailedTurnIdsRef.current.has(t.id),
           );
           if (firstUnresolved) {
             resolvedFailedTurnIdsRef.current.add(firstUnresolved.id);
-            errorAnchorTurnIdRef.current = firstUnresolved.id;
-            setErrorAnchorIndex(rowIndexForTurn(firstUnresolved.id, currentModel.turns.indexOf(firstUnresolved)));
+            setErrorAnchorTurnId(firstUnresolved.id);
           }
         }
       }
@@ -1852,23 +1832,8 @@ export function useTranscriptScroll({
     measure,
     renderedRowCount,
     sourceTurnRowIndexes,
-    rowIndexForTurn,
     clearErrorAnchor,
   ]);
-
-  // A transformed row set can change without changing the source turn/item
-  // shape (for example, an Intent run coalescing three turns into one row).
-  // Keep an active failure target coupled to its source turn id, not its old
-  // source-turn index.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: row count/map are deliberate trigger dependencies for ref-backed target remapping
-  useLayoutEffect(() => {
-    const turnId = errorAnchorTurnIdRef.current;
-    if (turnId === undefined || modelRef.current === undefined) return;
-    const sourceIndex = modelRef.current.turns.findIndex((turn) => turn.id === turnId);
-    if (sourceIndex < 0) return;
-    const rowIndex = rowIndexForTurn(turnId, sourceIndex);
-    if (errorAnchorIndexRef.current !== rowIndex) setErrorAnchorIndex(rowIndex);
-  }, [renderedRowCount, sourceTurnRowIndexes, rowIndexForTurn]);
 
   // pillVisible is the union of every reason to offer the jump: scrolled
   // back (the always-on case), unseen items pending, or an unseen failure
@@ -1876,7 +1841,7 @@ export function useTranscriptScroll({
   // ever set while wasAtBottomRef is false, which handleScroll had already
   // mirrored into awayFromBottom) - listing them just keeps the value right
   // even in the gap between a content change and the next scroll event.
-  const pillVisible = hasNewer || awayFromBottom || pillCount > 0 || errorAnchorIndex !== null;
+  const pillVisible = hasNewer || awayFromBottom || pillCount > 0 || errorAnchorTurnId !== undefined;
 
   const markReaderScrolledUp = useCallback(() => {
     readerScrolledUpRef.current = true;
@@ -1902,7 +1867,7 @@ export function useTranscriptScroll({
     // notification carries it), so a live-arriving ask would otherwise read
     // as generic "new" content until the next snapshot.
     pillNeedsYou: pillVisible && (isAttentionWorthy(model) || askDockPending),
-    pillError: errorAnchorIndex !== null,
+    pillError: errorAnchorTurnId !== undefined,
     pillArrowDirection,
     isFollowingBottom,
     jumpToBottom,

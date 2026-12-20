@@ -184,7 +184,9 @@ for the background queue.
    recorded replacement before `overlay/end` retires its live preview.
    [Overlay notices](history-content.md#live-overlay-notice-placement) wait for
    their anchors. In scrollback, notices follow their recorded neighbors;
-   live previews and streams stay at the tail.
+   live previews and streams stay at the tail. If a live turn fails while
+   the reader is in scrollback, the jump button follows the turn's identity
+   back to its displayed row.
    The [shared reducer](../../appwire-client/typescript/reducer.ts)
    applies stream changes in memory. The browser groups display notifications
    for deltas and derives background display turns on first access. The
@@ -194,8 +196,9 @@ for the background queue.
    batches writes after publication, keyed by origin, ref and incarnation.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
    in memory. After commit the shared model keeps the latest 40 items; open
-   panes keep their own scrollback. A missed write can require another read
-   from the committed cut.
+   panes keep their own scrollback. If a write fails, readers keep those
+   pages. New page requests skip disk until the cache recovers from the
+   committed cut.
    Quota pressure sheds optional detail before whole cold sessions. Clear-cache
    and deletion fences reject late writes. See [cache recovery](history-content.md#browser-transcript-cache).
 5. **Extend or expand.** Each pane pages through IndexedDB first, including
@@ -209,6 +212,8 @@ for the background queue.
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
    protect detail; failed reads leave summaries available for another attempt.
+   If Find cannot read a local page, it reports an incomplete search and
+   keeps the current match until the reader retries.
 
 ## Sending and recovering work
 

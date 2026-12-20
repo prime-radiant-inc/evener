@@ -19,8 +19,8 @@ import { useConnectionStore } from "../../../stores/connection";
 import { olderTranscriptPageKey } from "../../../stores/entryTranscriptRoutes";
 import {
   limitOutlineTurns,
-  localOutlineSession,
   outlineBounds,
+  readerOutlineSession,
   readLocalOutlinePage,
   shouldPrefetchOlderOutline,
 } from "../../../stores/outlineTranscriptSync";
@@ -72,7 +72,7 @@ export interface UseTranscriptResult {
     model?: ThreadModel;
     olderPageKey: string | null | undefined;
     hasNewer: boolean;
-    step(direction: "older" | "newer"): void;
+    step(direction: "older" | "newer"): Promise<void> | undefined;
     land(): void;
   };
   // Report the first and last positioned items in the reader's viewport and
@@ -183,11 +183,12 @@ function useTranscriptInternal(
   const viewId = typeof reader === "string" ? reader : (reader?.id ?? ref);
   const tail = useThreadsStore((s) => s.threads.get(ref));
   const hubPageKey = useThreadsStore(() => olderTranscriptPageKey(ref));
-  const session = localOutlineSession(ref);
+  const readerSession = readerOutlineSession(ref);
+  const session = readerSession?.paused ? undefined : readerSession;
   const [probe, setProbe] = useState<ReaderPage>();
   const forThisView = useCallback(
-    (current?: ReaderPage) => (current?.session === session && current?.viewId === viewId ? current : undefined),
-    [session, viewId],
+    (current?: ReaderPage) => (current?.session === readerSession && current?.viewId === viewId ? current : undefined),
+    [readerSession, viewId],
   );
   const [page, setPage] = useState(() => view?.getReaderPage());
   const held = forThisView(page);
@@ -195,20 +196,20 @@ function useTranscriptInternal(
   const searching = forThisView(probe);
   const holdsRows = !!held || !!searching;
   useLayoutEffect(() => {
-    if (!session || !holdsRows) return;
+    if (!readerSession || !holdsRows) return;
     const update = (changes?: { items: ItemModel[]; turns: TurnModel[] }) => {
       const merge = (current: ReaderPage | undefined) => {
-        if (current?.session !== session || !changes) return undefined;
+        if (current?.session !== readerSession || !changes) return undefined;
         return mergeReaderChanges(current, changes);
       };
       setPage(merge);
       setProbe(merge);
     };
-    session.readers.add(update);
+    readerSession.readers.add(update);
     return () => {
-      session.readers.delete(update);
+      readerSession.readers.delete(update);
     };
-  }, [session, holdsRows]);
+  }, [readerSession, holdsRows]);
   const tailTurns = tail?.history?.turns;
   const display = useReaderWindow(tail, session?.oldest, held);
   const probeWindow = useReaderWindow(searching && tail, session?.oldest, searching);
@@ -496,8 +497,8 @@ function useTranscriptInternal(
       step(direction) {
         if (!readerActive) return;
         const local = readPage(findConsumer, direction, true);
-        if (local) void local.catch(() => {});
-        else if (direction === "older") {
+        if (local) return local;
+        if (direction === "older") {
           if (!searching && tailTurns) setProbe(held ?? holdPage(session, viewId, tailTurns, hasNewer));
           void committedEntry()
             .paging.request(findConsumer)

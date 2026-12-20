@@ -656,15 +656,18 @@ function validatedWindow(cached: CachedSessionOutline): boolean {
   return comparePositions(cached.items.at(-1)?.position, cached.meta.newestOutlinePosition) === 0;
 }
 
-/** The durable frontier belongs to the session, not to a pane's visible rows. */
-export function localOutlineSession(ref: string): OutlineSession | undefined {
+/** A refused write pauses new reads but leaves already displayed pages usable. */
+export function readerOutlineSession(ref: string): OutlineSession | undefined {
   const session = sessions.get(ref);
-  return session?.cacheWritten &&
-    !session.paused &&
-    !suppressionReader(ref) &&
-    tryCurrentTranscriptCachePort()?.readOutlineWindow
+  return session?.cacheWritten && !suppressionReader(ref) && tryCurrentTranscriptCachePort()?.readOutlineWindow
     ? session
     : undefined;
+}
+
+/** The durable frontier belongs to the session, not to a pane's visible rows. */
+export function localOutlineSession(ref: string): OutlineSession | undefined {
+  const session = readerOutlineSession(ref);
+  return session?.paused ? undefined : session;
 }
 
 export async function readLocalOutlinePage(
@@ -1662,6 +1665,7 @@ export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
 export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: number }> {
   for (const session of sessions.values()) {
     session.paused = true;
+    session.cacheWritten = false;
     clearPendingLive(session);
   }
   try {
@@ -1699,6 +1703,7 @@ export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<v
     const session = sessions.get(ref);
     if (session !== undefined) {
       session.paused = true;
+      session.cacheWritten = false;
       clearPendingLive(session);
     }
   }

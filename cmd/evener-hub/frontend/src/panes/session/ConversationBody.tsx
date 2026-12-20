@@ -569,6 +569,7 @@ function LiveConversationBody({
     viewId: seat.readView?.id ?? seat.viewFallbackId,
     keepViewRemount: seat.keepViewRemount,
     model,
+    tail,
     listRef: virtualListRef,
     initialViewCapture,
     openAtRow: openAtRow >= 0 ? openAtRow : undefined,

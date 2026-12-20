@@ -143,8 +143,7 @@ interface FindState {
    * older than the current one, or the current match itself after a refresh
    * or resync dropped the page that held it. */
   seek: null | "older" | "newer" | "restore";
-  /** A sweep stopped on a body no layer could produce: the search has an
-   * unread body it cannot answer for. */
+  /** A sweep stopped on a page or body it could not read. */
   incomplete?: boolean;
   exhaustedBefore?: string;
 }
@@ -758,7 +757,7 @@ export function useFindInSession({
       // cannot read, which is the bar's "incomplete" state.
       if (direction === "older" && olderPermanent) return;
       setState((previous) => (previous === null ? previous : { ...previous, seek: direction }));
-      if (findWindow) findWindow.step(direction);
+      if (findWindow) void findWindow.step(direction)?.catch(() => stop(true));
       else findOlder();
     };
 
