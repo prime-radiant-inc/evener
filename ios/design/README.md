@@ -531,6 +531,10 @@ opened stays open per conversation on the phone, across leaving, reopening
 and a relaunch. Each notice folds alone. Only a level change made on the
 phone resets what is open.
 
+An opened notice can be copied: "Its words can be selected, and touch and
+hold copies the whole notice, as a sent message does. A tap still folds
+it." (board 3).
+
 The taps are: a stretch's count line opens to its intents; an intent opens
 its tool call and body together; the "Full details" row opens the evidence
 page. The intent row is the step's one fold control, and a file's name
@@ -671,6 +675,7 @@ the same change.
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
+| Touch and hold on an opened notice copies the whole notice, as on a sent message (board 3) | `FoldedNotice` (`NoticeViews.swift`) lets its words be selected (`textSelection`) and has no touch and hold menu; `messageMenu` (`MessageBubbles.swift`) is applied only to a sent message |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks | Not in `EvenerDesign` |
