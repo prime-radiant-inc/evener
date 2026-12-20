@@ -934,6 +934,13 @@ public final class TranscriptPresentation {
             // back to the level's defaults: one made since these were saved,
             // or one that changes the level this arrangement shows. A level
             // from the hub resets nothing.
+            //
+            // The count is taken once, here, so the arrangement that first
+            // sees it must already show the new level. It does because the
+            // store changes `effective` before it raises the count, so the
+            // scope's projection of the level runs before this arrangement.
+            // An arrangement that saw the count first would take it with
+            // `changesDetail` false and never reset.
             if foldsChecked != nil, arrangedVerbosity == nil || changesDetail {
                 opened.removeAll()
                 if !previewGrowth.isEmpty { previewGrowth.removeAll() }
