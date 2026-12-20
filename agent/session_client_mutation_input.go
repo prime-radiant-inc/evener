@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -426,6 +427,27 @@ func (s *HeadlessClientMutationStore) AcceptTurnQueue(params appwire.TurnQueuePa
 		return replayed, nil
 	}
 	return response, nil
+}
+
+// AcceptDaemonSteer queues daemon-authored steering (task reminders and the
+// like) for the next turn boundary, or for its own carrier turn when idle.
+func (s *HeadlessClientMutationStore) AcceptDaemonSteer(text, kind string) error {
+	if strings.TrimSpace(text) == "" {
+		return appwire.InvalidParams("steering text is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		snapshot.NextTurnSequence++
+		seq := snapshot.NextTurnSequence
+		snapshot.DaemonSteering = append(snapshot.DaemonSteering, headlessDaemonSteering{
+			ID:     fmt.Sprintf("daemon-steer-%d", seq),
+			TurnID: appwire.ClientMutationTurnID(seq),
+			Text:   text,
+			Kind:   kind,
+		})
+		return nil
+	})
 }
 
 // AcceptTurnSteer durably accepts or replays one steering input on a headless

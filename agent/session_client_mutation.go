@@ -285,6 +285,19 @@ type clientMutationSnapshot struct {
 	InterruptFence         *clientMutationInterruptFence              `json:"interrupt_fence,omitempty"`
 	PendingExecutions      clientMutationPendingExecutions            `json:"pending_executions"`
 	SteeringOrder          []string                                   `json:"steering_order,omitempty"`
+	// DaemonSteering holds daemon-authored steering (task reminders and the
+	// like) that rides the next turn boundary or becomes its own carrier.
+	DaemonSteering []headlessDaemonSteering `json:"daemon_steering,omitempty"`
+}
+
+// headlessDaemonSteering is one durable daemon steering entry: its synthetic
+// identity marks the transcript row, its reserved turn names a carrier when it
+// stands alone, and kind is the events.SteeringKind* label clients render.
+type headlessDaemonSteering struct {
+	ID     string `json:"id"`
+	TurnID string `json:"turn_id"`
+	Text   string `json:"text"`
+	Kind   string `json:"kind,omitempty"`
 }
 
 type clientMutationRequest struct {
@@ -2710,6 +2723,7 @@ func cloneClientMutationSnapshot(src clientMutationSnapshot) clientMutationSnaps
 		dst.PendingExecutions[id] = pending
 	}
 	dst.SteeringOrder = append([]string(nil), src.SteeringOrder...)
+	dst.DaemonSteering = append([]headlessDaemonSteering(nil), src.DaemonSteering...)
 	return dst
 }
 
@@ -2772,29 +2786,23 @@ func humanNoteValue(snapshot *clientMutationSnapshot, note string) (stored strin
 }
 
 // applyHumanNoteCommit stores the canonical note and returns the projection its
-// receipt reports. A steering-free store (a headless ACP worker) has no loop to
-// consume a note notification, so a changed note is already reflected. A
-// steering store arms the native notification and reports pending, which is
-// what the native daemon's clients render as a queued edit.
-func applyHumanNoteCommit(snapshot *clientMutationSnapshot, record *clientMutationRecord, stored string, changed, noSteering bool) appwire.MutationProjectionState {
+// receipt reports. A changed note arms pending steering for the next turn
+// boundary and reports pending, which is what clients render as a queued edit.
+func applyHumanNoteCommit(snapshot *clientMutationSnapshot, record *clientMutationRecord, stored string, changed bool) appwire.MutationProjectionState {
 	projection := appwire.MutationProjectionRemoved
 	if changed {
-		if noSteering {
-			projection = appwire.MutationProjectionReflected
+		reserveClientMutationTurnID(snapshot, record)
+		record.SteeringKind = events.SteeringKindHumanNote
+		// The note's lines indent under the prefix as the notes block
+		// indents them; clients that show the note strip that indent.
+		var text string
+		if stored == "" {
+			text = humanNoteSteerPrefix + " (whiteboard cleared)"
 		} else {
-			reserveClientMutationTurnID(snapshot, record)
-			record.SteeringKind = events.SteeringKindHumanNote
-			// The note's lines indent under the prefix as the notes block
-			// indents them; clients that show the note strip that indent.
-			var text string
-			if stored == "" {
-				text = humanNoteSteerPrefix + " (whiteboard cleared)"
-			} else {
-				text = formatNotesField(humanNoteSteerPrefix, stored)
-			}
-			addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: text}})
-			projection = acceptedClientMutationProjection(record.Method)
+			text = formatNotesField(humanNoteSteerPrefix, stored)
 		}
+		addPendingSteering(snapshot, record, []appwire.InputItem{{Type: "text", Text: text}})
+		projection = acceptedClientMutationProjection(record.Method)
 	}
 	snapshot.HumanNote = &stored
 	return projection
@@ -2802,10 +2810,6 @@ func applyHumanNoteCommit(snapshot *clientMutationSnapshot, record *clientMutati
 
 // HeadlessClientMutationConfig configures a headless client-mutation store.
 type HeadlessClientMutationConfig struct {
-	// NoSteering records a changed human note as reflected instead of arming
-	// the native steering notification. The ACP worker has no steering loop to
-	// consume one.
-	NoSteering bool
 	// UpdateMeta persists URL removals into session metadata before the removal
 	// receipt is marked reflected. Human notes live directly in the canonical
 	// client-mutation journal and do not touch session metadata. Nil skips the
@@ -2857,7 +2861,7 @@ func (s *HeadlessClientMutationStore) SetHumanNote(clientMutationID, note string
 			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
 			return nil
 		}
-		projection := applyHumanNoteCommit(snapshot, record, stored, changed, s.cfg.NoSteering)
+		projection := applyHumanNoteCommit(snapshot, record, stored, changed)
 		response := appwire.NotesHumanSetResponse{Note: stored, Receipt: mutationReceipt(s.store.sessionID, *record, appwire.MutationDispositionApplied, projection)}
 		result, err := json.Marshal(response)
 		if err != nil {

@@ -20,7 +20,7 @@ func newTestACPWorker(t *testing.T) *acpWorker {
 		t.Fatalf("acpbridge.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	input, err := agent.NewHeadlessClientMutationStore(stateDir, "thread-acp-worker-test", agent.HeadlessClientMutationConfig{NoSteering: true})
+	input, err := agent.NewHeadlessClientMutationStore(stateDir, "thread-acp-worker-test", agent.HeadlessClientMutationConfig{})
 	if err != nil {
 		t.Fatalf("NewHeadlessClientMutationStore: %v", err)
 	}

@@ -23,7 +23,7 @@ func TestACPWorkerStartReplaysAKnownMutationDuringShutdown(t *testing.T) {
 		t.Fatalf("open the session archive: %v", err)
 	}
 	defer func() { _ = store.Close() }()
-	input, err := agent.NewHeadlessClientMutationStore(stateDir, sessionID, agent.HeadlessClientMutationConfig{NoSteering: true, UpdateMeta: store.UpdateMeta})
+	input, err := agent.NewHeadlessClientMutationStore(stateDir, sessionID, agent.HeadlessClientMutationConfig{UpdateMeta: store.UpdateMeta})
 	if err != nil {
 		t.Fatalf("open the input journal: %v", err)
 	}

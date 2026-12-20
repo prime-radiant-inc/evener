@@ -27,13 +27,15 @@ const (
 	HeadlessInputSteering HeadlessInputKind = "steering"
 )
 
-// HeadlessSteeringInput is one accepted user steering entry claimed for a
-// prompt turn.
+// HeadlessSteeringInput is one pending steering entry claimed for a prompt
+// turn, either user-authored or daemon-authored.
 type HeadlessSteeringInput struct {
 	ClientMutationID string
 	StableTurnID     string
 	Text             string
 	Actor            schema.SessionActor
+	Source           string
+	SteeringKind     string
 }
 
 // HeadlessInputClaim is the input one ACP prompt turn delivers. The headless
@@ -98,7 +100,8 @@ func HeadlessUserInputTurn(clientMutationID, stableTurnID, text string, actor sc
 // headless engine delivers with a prompt turn.
 func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) schema.Turn {
 	turn := schema.NewTurn(schema.TurnSteering, llm.User(steer.Text))
-	turn.SteeringSource = events.SteeringSourceUser
+	turn.SteeringSource = steer.Source
+	turn.SteeringKind = steer.SteeringKind
 	turn.ClientMutationID = steer.ClientMutationID
 	turn.StableTurnID = steer.StableTurnID
 	turn.OwningTurnID = owningTurnID
@@ -231,8 +234,8 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 	return response, nil
 }
 
-// headlessSteeringInputs collects the pending user steering entries in
-// SteeringOrder, the same order native drains them.
+// headlessSteeringInputs collects pending user steering entries in
+// SteeringOrder, the same order native drains them, then daemon steering.
 func headlessSteeringInputs(snapshot *clientMutationSnapshot) []HeadlessSteeringInput {
 	var out []HeadlessSteeringInput
 	for _, id := range snapshot.SteeringOrder {
@@ -241,11 +244,22 @@ func headlessSteeringInputs(snapshot *clientMutationSnapshot) []HeadlessSteering
 			continue
 		}
 		queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
+		origin := steeringOriginFromJournal(snapshot.Journal, id)
 		out = append(out, HeadlessSteeringInput{
 			ClientMutationID: id,
 			StableTurnID:     pending.TurnID,
-			Text:             queued.Text,
+			Text:             rebuiltSteeringText(origin, queued.Text),
 			Actor:            schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
+			Source:           events.SteeringSourceUser,
+			SteeringKind:     origin.steeringKind(),
+		})
+	}
+	for _, entry := range snapshot.DaemonSteering {
+		out = append(out, HeadlessSteeringInput{
+			ClientMutationID: entry.ID,
+			StableTurnID:     entry.TurnID,
+			Text:             entry.Text,
+			SteeringKind:     entry.Kind,
 		})
 	}
 	return out
@@ -448,6 +462,15 @@ func (s *HeadlessClientMutationStore) IncorporateClaim(claim HeadlessInputClaim)
 			}
 			finalizeSteeringInSnapshot(snapshot, steer.ClientMutationID, "incorporated")
 		}
+		deliveredDaemon := make(map[string]bool)
+		for _, steer := range claim.Steering {
+			deliveredDaemon[steer.ClientMutationID] = true
+		}
+		if len(deliveredDaemon) > 0 {
+			snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry headlessDaemonSteering) bool {
+				return deliveredDaemon[entry.ID]
+			})
+		}
 		return nil
 	})
 }
@@ -529,7 +552,7 @@ func (s *HeadlessClientMutationStore) CompleteTurn(claim HeadlessInputClaim, exe
 							Slots:  1,
 						}
 					}
-				} else if (pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) {
+				} else if pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue {
 					record.OperationState = clientMutationOperationTerminal
 					record.ExecutionState = executionState
 					if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == pending.TurnID && executionState != "terminal" {

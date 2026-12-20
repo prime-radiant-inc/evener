@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/internal/testfs"
@@ -208,12 +209,17 @@ func (p *inputPeer) threadWithTurns() appwire.Thread {
 
 func (p *inputPeer) promptTexts() []string {
 	p.t.Helper()
-	raw, err := os.ReadFile(filepath.Join(p.wd, "prompt-texts.jsonl"))
+	return readPromptTextsAt(p.t, p.wd)
+}
+
+func readPromptTextsAt(t *testing.T, wd string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(wd, "prompt-texts.jsonl"))
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
-		p.t.Fatal(err)
+		t.Fatal(err)
 	}
 	var texts []string
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
@@ -222,7 +228,7 @@ func (p *inputPeer) promptTexts() []string {
 		}
 		var text string
 		if err := json.Unmarshal([]byte(line), &text); err != nil {
-			p.t.Fatalf("prompt text line %q: %v", line, err)
+			t.Fatalf("prompt text line %q: %v", line, err)
 		}
 		texts = append(texts, text)
 	}
@@ -463,4 +469,55 @@ func TestServeACPInputStopParksQueueAndSteeringUntilFreshTurn(t *testing.T) {
 	p.awaitPrompts("hold", "after stop\n\nparked steer", "parked queue")
 	p.awaitQueue(0)
 	p.awaitItem("steering", "user", "parked steer")
+}
+
+func TestServeACPMCPHumanNoteSteeringReachesHarness(t *testing.T) {
+	f := newOptedInFixture(t)
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+	if _, err := client.TurnStart(f.ctx, appwire.TurnStartParams{
+		Ref: entry.WorkspaceRef, ExpectedInstanceID: entry.SessionID,
+		ClientMutationID: "note-hold", Input: []appwire.InputItem{{Type: "text", Text: "hold:note"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "peer read held note prompt", func() bool {
+		texts := readPromptTextsAt(t, f.wd)
+		return len(texts) == 1 && texts[0] == "hold:note"
+	})
+	const marker = "changed-note-1750"
+	response, err := client.NotesHumanSet(f.ctx, appwire.NotesHumanSetParams{
+		Ref: entry.WorkspaceRef, ExpectedInstanceID: entry.SessionID,
+		ClientMutationID: "note-1", Note: marker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Receipt.Disposition != appwire.MutationDispositionApplied || response.Receipt.ProjectionState != appwire.MutationProjectionPending {
+		t.Fatalf("note receipt = %+v", response.Receipt)
+	}
+	if err := os.WriteFile(filepath.Join(f.wd, "release-note"), []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "harness received human-note steering", func() bool {
+		texts := readPromptTextsAt(t, f.wd)
+		return len(texts) >= 2 && strings.Contains(texts[len(texts)-1], marker)
+	})
+	testwait.Until(t, "human-note steering transcript row", func() bool {
+		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
+			Ref: entry.WorkspaceRef, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull),
+		})
+		if err != nil {
+			return false
+		}
+		for _, turn := range page.Thread.Turns {
+			for _, item := range turn.Items {
+				if item.Type == "steering" && item.Source == events.SteeringSourceUser &&
+					item.SteeringKind == events.SteeringKindHumanNote && strings.Contains(item.Text, marker) {
+					return true
+				}
+			}
+		}
+		return false
+	})
 }

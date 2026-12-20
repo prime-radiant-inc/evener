@@ -31,6 +31,12 @@ func formatCurrentTaskSteering(task taskpkg.Task, canUseTaskList bool) string {
 	return finishSystemReminderBlock(b)
 }
 
+// TaskCurrentSteering is formatCurrentTaskSteering for callers outside this
+// package (the ACP worker's MCP task surface).
+func TaskCurrentSteering(task taskpkg.Task, canUseTaskList bool) string {
+	return formatCurrentTaskSteering(task, canUseTaskList)
+}
+
 // writeCurrentTaskBlock renders one task as the CURRENT-TASK element that both
 // the standalone reminder and the combined startup plan carry.
 func writeCurrentTaskBlock(b *strings.Builder, task taskpkg.Task) {
@@ -201,13 +207,28 @@ func (s *Session) hasTaskListAnnouncement() bool {
 // taskReminderAllDone signals that the agent has completed all tasks on its
 // list and should either add new work or finish up. resultTool is the session's
 // own name for the result tool, which a session may rename — "communicate" is
-// a tool some sessions do not have.
+// a tool some sessions do not have; an empty name ends the instruction without
+// naming a tool.
 func taskReminderAllDone(resultTool string) string {
 	return "<SYSTEM-REMINDER>\n" +
 		"You have completed all tasks on your task list. " +
 		"If you have other work to do, add it to the task list now. " +
-		"Otherwise, deliver your final output with the " + resultTool + " tool.\n" +
+		finalOutputInstruction(resultTool) + "\n" +
 		"</SYSTEM-REMINDER>"
+}
+
+func finalOutputInstruction(resultTool string) string {
+	if resultTool == "" {
+		return "Otherwise, deliver your final output."
+	}
+	return "Otherwise, deliver your final output with the " + resultTool + " tool."
+}
+
+func finalOutputInstructionAfterDelegates(resultTool string) string {
+	if resultTool == "" {
+		return "Otherwise, deliver your final output after that result."
+	}
+	return "Otherwise, deliver your final output with the " + resultTool + " tool after that result."
 }
 
 // taskReminderAllDoneWhileDelegatesRun keeps the completion signal from
@@ -224,7 +245,7 @@ func taskReminderAllDoneWhileDelegatesRun(resultTool string, delegateIDs []strin
 			"You have completed all tasks on your task list, but delegate(s) " + strings.Join(delegateIDs, ", ") +
 			" are still running. Wait for their result before deciding whether to finish. " +
 			"If you have other work to do, add it to the task list after the delegate result arrives. " +
-			"Otherwise, deliver your final output with the " + resultTool + " tool after that result.\n" +
+			finalOutputInstructionAfterDelegates(resultTool) + "\n" +
 			"</SYSTEM-REMINDER>"
 	}
 	return reminder + "\n" + formatTaskCompletionMachineBlock(taskCompletionSteeringData(delegateIDs))
@@ -242,17 +263,23 @@ func taskReminderTerminalWhileDelegatesRun(resultTool string, delegateIDs []stri
 		reminder = "<SYSTEM-REMINDER>\n" +
 			"No actionable tasks remain on your task list. " +
 			"If you have other work to do, add it to the task list now. " +
-			"Otherwise, deliver your final output with the " + resultTool + " tool.\n" +
+			finalOutputInstruction(resultTool) + "\n" +
 			"</SYSTEM-REMINDER>"
 	} else {
 		reminder = "<SYSTEM-REMINDER>\n" +
 			"No actionable tasks remain on your task list, but delegate(s) " + strings.Join(delegateIDs, ", ") +
 			" are still running. Wait for their result before deciding whether to finish. " +
 			"If you have other work to do, add it to the task list after the delegate result arrives. " +
-			"Otherwise, deliver your final output with the " + resultTool + " tool after that result.\n" +
+			finalOutputInstructionAfterDelegates(resultTool) + "\n" +
 			"</SYSTEM-REMINDER>"
 	}
 	return reminder + "\n" + formatTaskCompletionMachineBlock(taskCompletionSteeringData(delegateIDs))
+}
+
+// TaskCompletionSteering is taskReminderTerminalWhileDelegatesRun for callers
+// outside this package (the ACP worker's MCP task surface).
+func TaskCompletionSteering(resultTool string, delegateIDs []string, allDone bool) string {
+	return taskReminderTerminalWhileDelegatesRun(resultTool, delegateIDs, allDone)
 }
 
 func taskCompletionSteeringData(delegateIDs []string) events.TaskCompletionSteeringData {

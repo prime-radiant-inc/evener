@@ -103,7 +103,7 @@ func observationWorker(t *testing.T) (*acpWorker, acpprofile.Profile, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	input, err := agent.NewHeadlessClientMutationStore(state, id, agent.HeadlessClientMutationConfig{NoSteering: true, UpdateMeta: store.UpdateMeta})
+	input, err := agent.NewHeadlessClientMutationStore(state, id, agent.HeadlessClientMutationConfig{UpdateMeta: store.UpdateMeta})
 	if err != nil {
 		t.Fatal(err)
 	}

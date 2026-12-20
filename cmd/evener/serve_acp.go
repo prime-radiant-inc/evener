@@ -185,7 +185,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 					surfaceRevoked:    surfaceEver && !profile.MCPToolsEnabled(),
 					delegationEver:    delegationEver,
 					delegationRevoked: delegationEver && len(delegateAllowlist) == 0,
-				}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit)
+				}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit, w.daemonSteer)
 				if err != nil {
 					return nil, err
 				}
@@ -201,7 +201,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			delegationEver = len(profile.MCPChildren()) > 0
 			admittedChildren = profile.MCPChildren()
 			delegateAllowlist = admittedChildren
-			surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{surfaceEver: surfaceEver, delegationEver: delegationEver}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit)
+			surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{surfaceEver: surfaceEver, delegationEver: delegationEver}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit, w.daemonSteer)
 			if err != nil {
 				return nil, err
 			}
@@ -404,6 +404,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				agentNote = meta.AgentNote
 			}
 			w.emit(events.New(events.NotesUpdatedData{HumanNote: response.Note, AgentNote: agentNote}))
+			w.kickInput()
 			return response, nil
 		})
 		srv.SetUrlsRemoveFunc(func(clientMutationID, urlID string) (bool, error) {

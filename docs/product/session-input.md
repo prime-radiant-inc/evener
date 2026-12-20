@@ -51,6 +51,27 @@ so the ref's own thread ID is the session the replacement superseded. A query
 with no `threadId` reads the journal the ref names. Unknown status ids are
 omitted, so a client resends only what the target does not already know.
 
+## Queue, steering and Stop holds
+
+Native sessions and ACP roots share one durable input journal for `turn/start`,
+`turn/queue`, `turn/steer`, `turn/drainAsSteer`, `turn/promoteQueuedAsSteer` and
+`turn/cancelQueued`. The queue head opens the next turn; pending steering rides in
+that same prompt after the queued text, and when no queue head exists the
+steering batch becomes its own carrier turn. Multiple steering rows stay
+separate transcript turns but reach the model as one prompt. ACP steering
+arrives at the turn boundary instead of interrupting the current step, so both
+clients describe the timing as sending when the turn ends.
+
+A Stop parks the durable queue and pending steering with `QueueHeld` and
+`SteeringHeld`. A fresh start, queue, steer, drain or promote clears both holds;
+removing one queued entry does not. Holds survive worker exit, Stop timeout and
+harness failure. A harness failure retires the generation without setting a
+hold, so after a successful resume unparked input runs again; the uncertain
+prompt of a failed turn is never replayed automatically. ACP task reminders and
+human-note edits use the same steering rail, with daemon-sourced task steering
+rows carrying their `steeringKind` and user-sourced note steering carrying
+`source: user`.
+
 ## Inline images
 
 An accepted inline image rides the turn as an image content part, and its bytes

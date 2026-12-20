@@ -482,6 +482,12 @@ func claimableSteeringCarrier(snapshot *clientMutationSnapshot, inFlight map[str
 		}
 		return id, pending.TurnID
 	}
+	if len(snapshot.DaemonSteering) > 0 {
+		entry := snapshot.DaemonSteering[0]
+		if entry.TurnID != "" {
+			return entry.ID, entry.TurnID
+		}
+	}
 	return "", ""
 }
 
@@ -1456,6 +1462,9 @@ func (s *Session) reflectDurableClientSteering() {
 // that append fails the steer is still deliverable and still needs parking,
 // and if it lands the steer is gone and rule H releases a hold that named it.
 func snapshotHasPendingUserSteering(snapshot *clientMutationSnapshot) bool {
+	if len(snapshot.DaemonSteering) > 0 {
+		return true
+	}
 	for _, id := range snapshot.SteeringOrder {
 		if pending, ok := snapshot.PendingExecutions[id]; ok && pending.ExecutionState == "accepted" {
 			return true

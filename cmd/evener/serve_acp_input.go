@@ -55,7 +55,6 @@ func (w *acpWorker) ensureInputLocked() (*agent.HeadlessClientMutationStore, err
 		return w.input, nil
 	}
 	input, err := agent.NewHeadlessClientMutationStore(w.stateDir, w.id, agent.HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: w.store.UpdateMeta,
 	})
 	if err != nil {
@@ -307,6 +306,34 @@ func (w *acpWorker) cancelQueued(p appwire.TurnCancelQueuedParams) (appwire.Turn
 	}
 	w.publishQueueLocked(response.Receipt.ConsumedClientMutationIDs...)
 	return response, nil
+}
+
+// daemonSteer queues daemon-authored steering (task reminders) through the
+// shared input journal, then wakes a carrier when the worker is idle.
+func (w *acpWorker) daemonSteer(text, kind string) error {
+	w.mu.Lock()
+	journal, err := w.ensureInputLocked()
+	if err == nil {
+		err = journal.AcceptDaemonSteer(text, kind)
+	}
+	if err != nil {
+		err = w.admissionErrorLocked("", err)
+		w.mu.Unlock()
+		return err
+	}
+	w.mu.Unlock()
+	w.kickInput()
+	return nil
+}
+
+// kickInput starts any runnable durable input when the worker is idle and
+// publishes the queue state after an out-of-band mutation (a human-note edit or
+// daemon steering) released held or pending entries.
+func (w *acpWorker) kickInput() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.startNextLocked()
+	w.publishQueueLocked()
 }
 
 // afterInputLocked runs runnable input (a queue or steer accepted while idle,

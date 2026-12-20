@@ -83,6 +83,11 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				finalizeSteeringInSnapshot(snapshot, id, state)
 			}
 		}
+		// Daemon steering has no journal record: a transcript row proves it
+		// reached the harness, so it is not delivered a second time.
+		snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry headlessDaemonSteering) bool {
+			return recordedSteering(entry.ID) != ""
+		})
 		// A Stop fence left by the previous owner finalizes from the transcript.
 		if snapshot.InterruptFence != nil {
 			claimedRecorded := map[string]bool{}

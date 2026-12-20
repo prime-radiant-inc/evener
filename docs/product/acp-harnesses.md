@@ -207,8 +207,10 @@ An opted-in session offers ten tools: `notes_read`, `notes_agent_set`,
 same session whiteboards and URL list, the same file-backed task store, and the
 same project and personal memory pages as a native session. `notes_read`
 returns both notes and links. A bare `task_list` is a view; `add` and `update`
-steer the list, and completion information comes back in the tool output
-because an ACP worker has no steering channel. `memory_read` covers both
+steer the list. Like a native session, the worker queues current-task and
+completion reminders as steering for the harness's next turn boundary, and the
+tool result still carries the started and settled snapshot inline. Human-note
+changes from the hub steer the harness the same way. `memory_read` covers both
 scopes and is text-only: image and PDF inputs are refused. `MEMORY.md` is a
 generated index, so `memory_read` renders it read-only and writes, edits and
 deletes against it are refused. Memory writes and edits stamp `by:` frontmatter
@@ -309,7 +311,20 @@ If the harness asks you to sign in before it creates a conversation, sign in on 
 
 When the harness asks permission, the session appears in **Needs You** on both the workspace host and a connected hub. The connected session list says a decision is pending; open the conversation to see the harness's actual choices. The approval indicator clears on both hubs when no request remains.
 
-Foreign threads support text turns, observed text and tool activity, Stop, and permission choices the harness actually offers. Closing a client never grants permission. The web and phone composers accept text only. They pass a leading slash through: `/goal inspect the project` is a prompt for the harness. Use the session menu for Evener actions. If a draft already contains an attachment, it stays visible until you remove it; then you can send the text. Native goals, steering, jobs, delegates, and Evener tools are outside this contract. Evener does not implement ACP client filesystem, terminal, or credential callbacks for the harness.
+Foreign threads support text turns, observed text and tool activity, Stop,
+queueing and steering, and permission choices the harness actually offers.
+Closing a client never grants permission. The web and phone composers accept
+text only. They pass a leading slash through: `/goal inspect the project` is a
+prompt for the harness. Use the session menu for Evener actions. If a draft
+already contains an attachment, it stays visible until you remove it; then you
+can send the text. Active input offers Queue and Steer: a queued message opens
+the next turn after the harness finishes its current one, and steering rides
+that boundary in the same prompt. A fresh start, queue, steer, drain or promote
+releases any Stop holds; Stop parks both the queue and pending steering until
+then. Native goals, jobs, and actions outside the harness's observed surface
+are outside this contract, and an opted-in root gains the MCP tools and
+delegation described above. Evener does not implement ACP client filesystem,
+terminal, or credential callbacks for the harness.
 
 If Evener receives a confirmed final answer and the harness then exits, the turn stays complete. The owner keeps the answer readable and disables Send for that session. If the ACP connection closes before the SDK confirms the result, the owner records the outcome as unknown and does not retry the prompt.
 
@@ -325,7 +340,12 @@ Long assistant replies are saved in segments. Tool fields larger than 256 KiB ar
 
 The detached owner can keep running while a hub reconnects. You can read a saved thread on the web or phone without starting the harness. Choose **Resume harness** to continue. If the harness had exited, the thread still shows why. If its profile or executable is missing, the thread stays readable. Restore the installation on the same host, then choose **Resume harness** again. The native CLI’s `--resume`, `--resume-last`, and `--resume-with` leave ACP sessions untouched.
 
-Resuming leaves a parked message unsent. Once the owner can accept a new turn, choose **Retry** on that message in the web workspace (including iPhone), or **Send now** in the retained native client. You can also leave the message parked and compose a new one.
+Resuming leaves a parked queue and parked steering unsent. Once the owner can
+accept new input, choose a fresh start, queue, send or steer, or choose
+**Retry** on that message in the web workspace (including iPhone), or **Send
+now** in the retained native client. You can also leave the message parked and
+compose a new one. A fresh turn carries the parked steering with its own text,
+then the parked queue opens the following turn.
 
 If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. When a resume cannot restore, the conversation shows the harness's own explanation in the composer's place, with the [saved diagnostic](#diagnose-a-harness-that-will-not-start) beside it, and stays read-only; nothing in that thread can reach the failed generation. On an opted-in root, saved notes, links and tasks stay visible, and a human can still edit the notes or remove a saved link. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Evener ends the harness's process group when it learns the owner died without teardown, so a crashed worker does not leave harness processes running in the workspace. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.
 
