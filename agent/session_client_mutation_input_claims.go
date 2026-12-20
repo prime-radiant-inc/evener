@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 // HeadlessInputKind names the input a claimed prompt carries.
@@ -73,6 +75,37 @@ type HeadlessInterruptSample struct {
 	// ClaimedQueuedRecorded marks claimed queue entries whose user turn is
 	// already in the transcript.
 	ClaimedQueuedRecorded map[string]bool
+}
+
+// HeadlessUserInputTurn builds the transcript row for a start or queued input
+// the headless engine claimed. The fields match what a native session records
+// for client-authored input.
+func HeadlessUserInputTurn(clientMutationID, stableTurnID, text string, actor schema.SessionActor) schema.Turn {
+	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
+	turn.ClientMutationID = clientMutationID
+	turn.StableTurnID = stableTurnID
+	turn.Actor = actor
+	if clientMutationID != "" {
+		turn.ConversationInputIDs = []string{"client:" + clientMutationID}
+	}
+	turn.Authorship = humanTranscriptAuthorship()
+	return turn
+}
+
+// HeadlessSteeringTurn builds the user-sourced steering row for a steer the
+// headless engine delivers with a prompt turn.
+func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) schema.Turn {
+	turn := schema.NewTurn(schema.TurnSteering, llm.User(steer.Text))
+	turn.SteeringSource = events.SteeringSourceUser
+	turn.ClientMutationID = steer.ClientMutationID
+	turn.StableTurnID = steer.StableTurnID
+	turn.OwningTurnID = owningTurnID
+	turn.Actor = steer.Actor
+	if steer.ClientMutationID != "" {
+		turn.ConversationInputIDs = []string{"client:" + steer.ClientMutationID}
+	}
+	turn.Authorship = humanTranscriptAuthorship()
+	return turn
 }
 
 // applyStartInput is the shared effect of a turn/start acceptance.

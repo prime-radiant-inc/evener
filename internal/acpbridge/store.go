@@ -82,6 +82,11 @@ type Store struct {
 	// A failed write may already be visible but not proven durable. Only reopen,
 	// under sole ownership, may decide what crossed the boundary.
 	fault error
+	// promptTurnID names the engine-owned prompt turn whose transcript rows
+	// this store is currently recording. Legacy Begin/Finish admissions keep
+	// using disk.Active; the two modes share one writer and never run together.
+	promptTurnID      string
+	transcriptIndex   ClientMutationTranscriptIndex
 }
 
 // ProfileForSession returns the saved owner even when its journal cannot be
@@ -328,7 +333,11 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 			return err
 		}
 	}
-	return s.recover(entries)
+	if err := s.recover(entries); err != nil {
+		return err
+	}
+	s.transcriptIndex = buildClientMutationTranscriptIndex(entries)
+	return nil
 }
 
 // verifyChildLineage proves a hosted child's archive still carries the lineage
@@ -695,8 +704,12 @@ func (s *Store) active(turnID string) (*admission, error) {
 func (s *Store) Append(turnID string, turn schema.Turn) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.active(turnID); err != nil {
-		return err
+	if turnID == "" || turnID != s.promptTurnID {
+		if _, err := s.active(turnID); err != nil {
+			return err
+		}
+	} else if s.fault != nil {
+		return s.fault
 	}
 	switch turn.Kind {
 	case schema.TurnAssistant, schema.TurnTool, schema.TurnToolResults:
