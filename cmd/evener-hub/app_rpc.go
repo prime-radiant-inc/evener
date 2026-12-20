@@ -1229,7 +1229,7 @@ func forwardedMCPOverview(method string, params json.RawMessage) (string, bool) 
 		return "", false
 	}
 	var overview appwire.MCPOverviewParams
-	if json.Unmarshal(params, &overview) != nil {
+	if len(params) > 0 && json.Unmarshal(params, &overview) != nil {
 		return "", false
 	}
 	return appwire.LocalSourceID, true

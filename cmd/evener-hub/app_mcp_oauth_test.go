@@ -576,6 +576,20 @@ func TestHubMCPOAuth_StoreRetryAfterRepair(t *testing.T) {
 	}
 }
 
+func TestHubMCPOAuth_OverviewConcurrentAdmissionAllowsOmittedParams(t *testing.T) {
+	for _, params := range []json.RawMessage{nil, json.RawMessage(`{}`), json.RawMessage(`null`)} {
+		pool, ok := forwardedMCPOverview(appwire.MethodEvenerMCPOverview, params)
+		if !ok || pool != appwire.LocalSourceID {
+			t.Fatalf("forwardedMCPOverview(%q) = (%q, %v), want local concurrent pool", params, pool, ok)
+		}
+	}
+	for _, params := range []json.RawMessage{json.RawMessage(`{`), json.RawMessage(`{"cwd":"x"} trailing`)} {
+		if pool, ok := forwardedMCPOverview(appwire.MethodEvenerMCPOverview, params); ok {
+			t.Fatalf("forwardedMCPOverview(%q) = (%q, true), want malformed params kept inline", params, pool)
+		}
+	}
+}
+
 func TestHubMCPOAuth_OverviewRunsConcurrentlyWithOtherRequests(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("EVENER_NO_USER_SKILLS", "")
