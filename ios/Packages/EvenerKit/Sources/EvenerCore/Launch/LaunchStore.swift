@@ -586,8 +586,9 @@ public final class LaunchStore {
     private func reconciledRetryProblem() -> LaunchProblem? {
         guard unconfirmedCreation, isUnconfirmedDraft(), !lastStartBlocked else { return nil }
         if clientMutationId != nil, supportsStartIdempotency {
-            // A sources refresh and a reconnect (bind) both keep the hub message and
-            // diagnostic the start itself reported.
+            // A sources refresh and a reconnect (bind) both keep whatever the start
+            // reported. A retry-safe start reports a hub message; a start that
+            // reported a diagnostic is blocked and never reaches this branch.
             if case .uncertain(let hubMessage, _, let diagnostic, let diagnosticText) = problem {
                 return .uncertain(
                     hubMessage: hubMessage, retrySafe: true, diagnostic: diagnostic, diagnosticText: diagnosticText)
@@ -948,7 +949,9 @@ public final class LaunchStore {
         let hostChanged = setup.host != source
         movePlacement()
         update {
-            if hostChanged || !harness.isEmpty { problem = problem?.withoutDiagnostic }
+            // A setup has no harness, so it always resets to the default (native)
+            // harness, and a native start never carries a harness diagnostic.
+            problem = problem?.withoutDiagnostic
             source = setup.host
             advancedDrafts = []
             harness = ""
