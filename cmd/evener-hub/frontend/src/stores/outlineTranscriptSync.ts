@@ -360,7 +360,7 @@ interface PendingLive {
 }
 
 export interface OutlineSession {
-  readonly client: AppwireClientLike | undefined;
+  client: AppwireClientLike | undefined;
   readonly ref: string;
   readonly hubScope: string;
   readonly cacheKey: string;
@@ -576,8 +576,9 @@ export async function openCachedOutline(
   const port = tryCurrentTranscriptCachePort();
   if (port === undefined) return undefined;
   const hubScope = transcriptCacheHubScope();
+  const preview = options.preview && (await options.preview);
   const captured = options.preview
-    ? await options.preview.then((open) => open && { fence: open.fence, session: open.cached })
+    ? preview && { fence: preview.fence, session: preview.cached }
     : await withTimeout(
         (port.readOutlineWindow
           ? port
@@ -624,6 +625,7 @@ export async function openCachedOutline(
   const session = ensureSession({
     client,
     ref,
+    preview: preview?.heldSnapshot && preview.session,
     fence: captured.fence,
     authority,
     cacheKey: cached.meta.cacheKey,
@@ -891,6 +893,7 @@ async function readOutlineFenceNow(refs: readonly string[]): Promise<CacheFence 
 function ensureSession(input: {
   client: AppwireClientLike | undefined;
   ref: string;
+  preview?: OutlineSession;
   fence?: CacheFence;
   authority: CacheSourceAuthority;
   cacheKey?: string;
@@ -936,6 +939,13 @@ function ensureSession(input: {
     admission: sharedAdmission(),
     admissionOwner,
   });
+  // Only the exact preview whose fence we rechecked can carry its readers
+  // online. A replacement from the hub retires their pages at commit.
+  if (current && current === input.preview && !current.client && input.client) {
+    current.client = input.client;
+    current.hydrator = hydrator;
+    return current;
+  }
   const session: OutlineSession = {
     client: input.client,
     ref: input.ref,

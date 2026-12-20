@@ -1732,6 +1732,12 @@ export function useTranscriptScroll({
       // happened" and a turn-index count would treat the newly arrived items
       // as history even though they are the prepend itself.
       const moved = prevFirstItemKey === undefined ? undefined : itemsBefore(currentModel.turns, prevFirstItemKey);
+      if (firstItemMoved && !moved) {
+        // The old leading row was evicted, not pushed down by an older page.
+        // The list's anchor correction is not a fresh upward scroll.
+        readerScrolledUpRef.current = false;
+        lastScrollGeometryRef.current = measure(el);
+      }
       const prevIndex = moved?.turnIndex ?? currentModel.turns.findIndex((t) => t.id === prevFirstTurnId);
       if (prevIndex === -1) {
         // Not a simple prepend (e.g. a full resync after reconnect) - don't

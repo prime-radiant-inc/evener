@@ -148,7 +148,9 @@ for the background queue.
    validation, including time spent waiting before a pane joins. IndexedDB
    reads the newest 40 outline items. Only a validated range with a matching
    tail supplies a `heldSnapshot`. The source can confirm
-   those rows, send changes or replace the window. A miss, error or timeout
+   those rows, send changes or replace the window. Readers keep their offline
+   scrollback when the source confirms the preview or sends a delta. A
+   replacement retires those pages. A miss, error or timeout
    starts a latest-page request without a snapshot. A late hit can fill a
    still-empty pane while the request is pending. It cannot change the
    request, authorize a send or overwrite the answer.
@@ -181,7 +183,9 @@ for the background queue.
    A resync or gap can request another read. `history/updated` publishes a
    recorded replacement before `overlay/end` retires its live preview.
    [Overlay notices](history-content.md#live-overlay-notice-placement) wait for
-   their anchors. The [shared reducer](../../appwire-client/typescript/reducer.ts)
+   their anchors. In scrollback, notices follow their recorded neighbors;
+   live previews and streams stay at the tail.
+   The [shared reducer](../../appwire-client/typescript/reducer.ts)
    applies stream changes in memory. The browser groups display notifications
    for deltas and derives background display turns on first access. The
    [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts)
@@ -197,7 +201,9 @@ for the background queue.
 5. **Extend or expand.** Each pane pages through IndexedDB first, including
    offline, keeping up to two adjacent 1,000-item chunks. Missing ranges share
    [HistoryPaging](../../appwire-client/typescript/historyPaging.ts). A stored
-   hub page advances the shared cursor without moving other panes. Reads use
+   hub page advances the shared cursor without moving other panes. When a
+   forward page drops older rows, preserving the reading line does not count
+   as scrolling up. Older lookahead resumes on fresh upward input. Reads use
    a cursor or supported position read. A stale cursor refreshes the latest
    window. [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.

@@ -133,11 +133,27 @@ function useReaderWindow(tail: ThreadModel | undefined, oldest: ThreadItemPositi
   }, [turns, page, saved]);
   return useMemo(() => {
     const hasNewer = visible?.hasNewer ?? false;
-    const model =
-      tail?.history && visible
-        ? withDisplay(tail, { ...tail.history, turns: visible.turns }, hasNewer ? {} : (tail.overlay ?? {}))
-        : tail;
-    const { first, last } = outlineBounds(model?.history?.turns ?? []);
+    const { first, last } = outlineBounds(visible?.turns ?? tail?.history?.turns ?? []);
+    let model = tail;
+    if (tail?.history && visible) {
+      let overlay = tail.overlay ?? {};
+      if (hasNewer) {
+        // Only notices travel with recorded entries. A turn can straddle
+        // both edges, so a matching turn alone cannot place the notice.
+        overlay = Object.fromEntries(
+          Object.entries(overlay).filter(
+            ([, item]) =>
+              item.kind === "notice" &&
+              item.anchor &&
+              first &&
+              last &&
+              comparePositions(first, item.anchor) < 0 &&
+              item.anchor.entry <= last.entry,
+          ),
+        );
+      }
+      model = withDisplay(tail, { ...tail.history, turns: visible.turns }, overlay);
+    }
     const localKey = first && oldest && comparePositions(oldest, first) < 0 ? `local:${positionKey(first)}` : undefined;
     return { model, hasNewer, first, last, localKey };
   }, [tail, oldest, visible]);
