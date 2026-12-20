@@ -184,9 +184,11 @@ struct EvidenceBody: View {
     /// else it said as its result. The agent's status is the head's once
     /// the roster lists the agent.
     @ViewBuilder private func launchReceipt(_ receipt: [String: JSONValue]) -> some View {
-        let ids = receipt.filter { ToolValueContent.identityKeys.contains($0.key) }
+        // A launch's receipt also names the child session it started.
+        let identityKeys = ToolValueContent.identityKeys.union(["child_session_id"])
+        let ids = receipt.filter { identityKeys.contains($0.key) }
         let rest = receipt.filter { key, _ in
-            !ToolValueContent.identityKeys.contains(key) && !(key == "status" && agentState != nil)
+            !identityKeys.contains(key) && !(key == "status" && agentState != nil)
         }
         if !ids.isEmpty { IdentifiersFold(fields: ids) }
         if !rest.isEmpty {
