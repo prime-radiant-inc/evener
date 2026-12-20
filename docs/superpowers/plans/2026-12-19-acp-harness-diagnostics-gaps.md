@@ -341,11 +341,12 @@ The parent session starts fine, because the hub skips that child on purpose so t
 
 **Interfaces:**
 - `agent/acpdelegate`: `type LaunchCheck struct { State LaunchState; NextStep string }`. `NextStep` is documented as "for `LaunchNotInstalled`, what the host operator installs when a program is missing; empty otherwise". `ChildDriver.CheckAdmission(ctx context.Context, harness string) (LaunchCheck, error)`. In `admitStartLocked`, the `not_installed` refusal's message carries `NextStep` after the existing sentence when it is non-empty. The package stays ACP-free: `NextStep` is a plain string.
-- `cmd/evener`: when `found && entry.Missing != nil`, `NextStep` is `acpdiag.NextStep(acpdiag.Diagnostic{ID: harness, Class: acpdiag.ClassProgramMissing, Resolution: acpdiag.ResolutionFrom(entry)})`. No record is written.
+- `cmd/evener`: when `entry.Registered && entry.Missing != nil` (`missingProgramNextStep`, `serve_acp_delegates.go:991`), `NextStep` is `acpdiag.NextStep(acpdiag.Diagnostic{ID: harness, Class: acpdiag.ClassProgramMissing, Resolution: acpdiag.ResolutionFrom(entry)})`. No record is written.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestDelegateAdmissionNamesTheMissingProgram` in `cmd/evener`, calling `(&acpDelegateDriver{workingDir: t.TempDir()}).CheckAdmission(ctx, id)` directly:
-    - **Missing program:** use the `"not installed"` row's fixture (`serve_acp_delegation_lifecycle_test.go:716-723`: `opencode` with `t.Setenv("PATH", t.TempDir())`), with `row := inventoryRow(t, f.root, "opencode")`. Expect `State == acpdelegate.LaunchNotInstalled`, and `NextStep` contains `row.Missing.Program` and `row.Missing.Install`. Both are inventory data read at test time.
+    - **Missing program:** an enabled harness that then loses its program: the fixture installs the pi adapter, enables `pi`, then sets `t.Setenv("PATH", t.TempDir())`, with `row := inventoryRow(t, f.root, "pi")` (`Registered`, not `Installed`, `Missing != nil`). Expect `State == acpdelegate.LaunchNotInstalled`, and `NextStep` contains `row.Missing.Program` and `row.Missing.Install`. Both are inventory data read at test time.
+    - **Not enabled and missing a program:** the unregistered `opencode` row with an empty `PATH`. Expect `State == LaunchNotInstalled` and `NextStep == ""`: installing the program would not admit a harness that is not enabled, so the refusal stays bare.
     - **Disabled:** use `TestServeACPDelegationDisabledManagedHarnessRefusesWithoutSpendingSlot`'s disabled-pi fixture (`:258-268`). Expect `State == LaunchNotInstalled` and `NextStep == ""`.
   - In `controller_test.go`, a stub returning `LaunchCheck{State: LaunchNotInstalled, NextStep: "NEXT-STEP-SENTINEL"}` makes `Start` return a `*RefusalError` with code `RefusalNotInstalled` whose message contains the sentinel.
 - [ ] **Step 2: Run** `go test -count=1 ./cmd/evener/ -run TestDelegateAdmissionNamesTheMissingProgram` and `go test -count=1 ./agent/acpdelegate/`. Expected: build failure (`LaunchCheck` undefined).
@@ -381,11 +382,16 @@ The parent session starts fine, because the hub skips that child on purpose so t
     - fail the start as `aRefusedStartKeepsTheHarnessDiagnostic` does;
     - `await store.selectHarness(<second>)`, then expect `store.problem == .notStarted(hubMessage: "harness refused")`;
     - in a second case, fail again and `await store.changeHost(...)` following `:544`'s host-move fixture, with the same expectation.
-  - **iPhone `anUncertainRetryKeepsItsHarnessDiagnosticWhenTheSourcesRefresh`:**
-    - `LaunchHub(features: idempotentHub, ...)`, then `store.setSources([local idempotent])`;
-    - fail the start with data `{"mutationOutcome":"unknown","diagnostic":...,"diagnosticText":"TEXT-MARKER"}` (no `retryDisposition`);
-    - expect `.uncertain(hubMessage: "harness uncertain", retrySafe: true, diagnostic: expected, diagnosticText: "TEXT-MARKER")`;
-    - `store.setSources(<a different list>)`; the problem is still equal.
+  - **iPhone `aBlockedUncertainStartKeepsItsHarnessDiagnosticWhenTheSourcesRefresh`** (a blocked ACP failure carrying a diagnostic):
+    - `LaunchHub(features: idempotentHub, ...)`, `store.setSources([local idempotent])`, and an ACP harness chosen through `evener/harnesses/list` and `selectHarness`;
+    - fail the start with data `{"mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":...,"diagnosticText":"TEXT-MARKER"}`, and check the `thread/start` request names that harness;
+    - expect `.uncertain(hubMessage: "harness uncertain", retrySafe: false, diagnostic: expected, diagnosticText: "TEXT-MARKER")`;
+    - `store.setSources(<a different list>)`; the problem is untouched, because a blocked start never reaches `reconciledRetryProblem`'s retry-safe branch.
+  - **iPhone `aRetrySafeUncertainStartKeepsTheHubMessageWhenTheSourcesRefresh`** (a replayable failure carrying only the hub message):
+    - the same hub and sources, with the start failing as `{"mutationOutcome":"unknown"}` and message `lost reply`;
+    - expect `.uncertain(hubMessage: "lost reply", retrySafe: true)`, and the same problem after `store.setSources(<a different list>)`.
+  - **iPhone `anUncertainRetryStopsPromisingASafeRetryWhenTheSourcesRemoveRetrySupport`:** a retry-safe uncertain start (hub message `lost reply`) whose host then loses retry support in the sources keeps its hub message and reports `retrySafe: false`.
+  - Every test that injects a start diagnostic chooses an ACP harness first, since only an ACP harness's start carries one.
   - **Android `a start's diagnostic leaves with the harness or host that failed`:**
     - a `refusing`-style store (`:1789-1801`) whose stub also answers `evener/harnesses/list` with two ACP harnesses, as `:1512` does;
     - after `loadHarnesses`, select the first, set cwd and prompt, and submit a refused start with a diagnostic;
