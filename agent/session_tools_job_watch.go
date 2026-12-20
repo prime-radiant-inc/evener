@@ -44,18 +44,6 @@ func rejectHubWatchArgs(args map[string]any) error {
 	return errHubWatchUnavailable
 }
 
-// managerHubWatchPrevalidator lets Manager hub calls reach the hub runtime
-// while preserving any other inherited prevalidation.
-func managerHubWatchPrevalidator(previous func(map[string]any) error) func(map[string]any) error {
-	return func(args map[string]any) error {
-		err := previous(args)
-		if _, ok := args["hub"]; ok && errors.Is(err, errHubWatchUnavailable) {
-			return nil
-		}
-		return err
-	}
-}
-
 func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
 	jm, err := sessionJobManager(s)
 	if err != nil {

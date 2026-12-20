@@ -21,31 +21,6 @@ func managerPrevalidationFields(path string, value any) map[string]any {
 	return map[string]any{"hub": map[string]any{path[len("hub."):]: value}}
 }
 
-func TestManagerHubWatchPrevalidatorPreservesInheritedChecks(t *testing.T) {
-	t.Parallel()
-	hubArgs := map[string]any{
-		"operation": "create",
-		"hub":       map[string]any{"scope": "top_level"},
-	}
-	composed := managerHubWatchPrevalidator(rejectHubWatchArgs)
-	if err := composed(hubArgs); err != nil {
-		t.Fatalf("Manager hub call refused by inherited rejector: %v", err)
-	}
-
-	priorErr := errors.New("prior-watch-prevalidation-sentinel")
-	calls := 0
-	composed = managerHubWatchPrevalidator(func(args map[string]any) error {
-		calls++
-		return priorErr
-	})
-	if err := composed(hubArgs); !errors.Is(err, priorErr) || calls != 1 {
-		t.Fatalf("hub call lost inherited prevalidation: error=%v calls=%d", err, calls)
-	}
-	if err := composed(map[string]any{"operation": "create"}); !errors.Is(err, priorErr) || calls != 2 {
-		t.Fatalf("ordinary call lost inherited prevalidation: error=%v calls=%d", err, calls)
-	}
-}
-
 func TestManagerQuestionPrevalidationNumbers(t *testing.T) {
 	t.Parallel()
 	validate := managerQuestionPrevalidator(nil)
