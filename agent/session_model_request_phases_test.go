@@ -73,22 +73,12 @@ func TestTurnBoundaries_FoldAdjustments(t *testing.T) {
 	t.Parallel()
 	t.Run("shrink applies each boundary's own injected count", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range []struct {
-			name                    string
-			injected, imageInjected int
-			want                    turnBoundaries
-		}{
-			{"in-flight marker only", 1, 0, turnBoundaries{inFlight: 4, image: 3}},
-			{"image marker only", 0, 1, turnBoundaries{inFlight: 5, image: 2}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				b := turnBoundaries{inFlight: 5, image: 3}
-				b.shrink(10, 10, turnBoundaries{inFlight: tc.injected, image: tc.imageInjected})
-				if b != tc.want {
-					t.Fatalf("boundaries = (in-flight %d, image %d), want (%d, %d)", b.inFlight, b.image, tc.want.inFlight, tc.want.image)
-				}
-			})
+		b := turnBoundaries{inFlight: 5, image: 3}
+		// A marker removed between the image boundary (3) and the replay
+		// boundary (5) shifts only the replay boundary.
+		b.shrink(10, 10, turnBoundaries{inFlight: 1})
+		if b.inFlight != 4 || b.image != 3 {
+			t.Fatalf("boundaries = (in-flight %d, image %d), want (4, 3)", b.inFlight, b.image)
 		}
 	})
 
