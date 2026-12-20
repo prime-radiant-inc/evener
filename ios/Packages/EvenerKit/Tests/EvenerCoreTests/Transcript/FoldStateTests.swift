@@ -302,6 +302,28 @@ struct FoldStateTests {
         await wire.close()
     }
 
+    /// The transcript is already due to arrange again, here because older
+    /// history was asked for, when the phone's level changes.
+    @Test func aPhoneChangeResetsWhenAnArrangementIsAlreadyDue() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(on: storage, olderCursor: "previous")
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        let groups = presentation.blocks.filter(isActionGroup)
+        let first = try #require(presentation.blocks.first { $0.memberOf == groups[0].id })
+        presentation.toggle(first.id)
+        try #require(folds(presentation)[first.id] == true)
+        try #require(!TranscriptVerbosity.intent.stepDetailsOpenByDefault)
+
+        let leave = scope.thread.olderPages.activate("reader")
+        defer { leave() }
+        _ = scope.thread.olderPages.request("reader")
+        hub.transcriptDisplay.setLocal(.intent)
+        try await settled("the phone's level applies") { presentation.arrangedVerbosity == .intent }
+        #expect(folds(presentation)[first.id] == false)
+        await wire.close()
+    }
+
     @Test func aDefaultSavedOnAnotherDeviceShowsAtOnceAndResetsNothing() async throws {
         let storage = InMemoryPersistence()
         let (wire, hub, scope) = try await readConversation(

@@ -275,9 +275,7 @@ public final class SessionScope {
     /// view of it, so a fold or a rotation changes none of that.
     @ObservationIgnored public private(set) lazy var presentation: TranscriptPresentation = {
         madePresentation = true
-        return TranscriptPresentation(transcript: transcript, thread: thread) { [display = context.display] in
-            display.phoneLevelChanges
-        }
+        return TranscriptPresentation(transcript: transcript, thread: thread)
     }()
 
     // MARK: Activity
@@ -382,7 +380,7 @@ public final class SessionScope {
         let previous = questions.missingBodies
         questions.reconcile()
         if previous != questions.missingBodies { hydrateQuestionBodies(questions.missingBodies) }
-        transcript.project(verbosity: context.display.effective)
+        transcript.project(verbosity: context.display.effective, phoneLevelChanges: context.display.phoneLevelChanges)
         saveConversation()
         guard let model = thread.model else { return }
         if tasks?.threadId != model.threadId {

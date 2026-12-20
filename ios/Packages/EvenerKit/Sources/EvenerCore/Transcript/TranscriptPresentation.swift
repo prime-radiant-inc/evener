@@ -110,7 +110,6 @@ public final class TranscriptPresentation {
     /// The phone's count of its own level changes that `opened` and
     /// `previewGrowth` were last checked against.
     @ObservationIgnored private var foldsChecked: Int?
-    @ObservationIgnored private let phoneLevelChanges: @MainActor () -> Int
     public private(set) var arrangedVerbosity: TranscriptVerbosity?
     /// The block the person settled on, while this session stays open: finer
     /// than the row the transcript saves.
@@ -132,11 +131,9 @@ public final class TranscriptPresentation {
         var parsing = 0
     }
 
-    /// - Parameter phoneLevelChanges: `TranscriptDisplayStore.phoneLevelChanges`.
-    init(transcript: SessionTranscript, thread: ThreadStore, phoneLevelChanges: @escaping @MainActor () -> Int = { 0 }) {
+    init(transcript: SessionTranscript, thread: ThreadStore) {
         self.transcript = transcript
         self.thread = thread
-        self.phoneLevelChanges = phoneLevelChanges
         // A place saved up the transcript is where the person still is.
         isFollowing = transcript.readingAnchor == nil
         if let folds = transcript.folds {
@@ -880,7 +877,7 @@ public final class TranscriptPresentation {
             _ = transcript.rows
             _ = transcript.searchRows
             _ = transcript.verbosity
-            _ = phoneLevelChanges()
+            _ = transcript.phoneLevelChanges
             _ = transcript.opening
             _ = transcript.loaded
             _ = transcript.displayInstance
@@ -928,19 +925,16 @@ public final class TranscriptPresentation {
         }
         let rows = rowsForDisplay()
         let changesDetail = arrangedVerbosity != transcript.verbosity
-        let levelChanges = phoneLevelChanges()
+        let levelChanges = transcript.phoneLevelChanges
         if foldsChecked != levelChanges {
             // A level change made on this phone sets every fold and preview
             // back to the level's defaults: one made since these were saved,
             // or one that changes the level this arrangement shows. A level
             // from the hub resets nothing.
             //
-            // The count is taken once, here, so the arrangement that first
-            // sees it must already show the new level. It does because the
-            // store changes `effective` before it raises the count, so the
-            // scope's projection of the level runs before this arrangement.
-            // An arrangement that saw the count first would take it with
-            // `changesDetail` false and never reset.
+            // The count is taken once, here. The transcript projects it with
+            // the level it came with, so the arrangement that first sees it
+            // also sees that level.
             if foldsChecked != nil, arrangedVerbosity == nil || changesDetail {
                 opened.removeAll()
                 if !previewGrowth.isEmpty { previewGrowth.removeAll() }

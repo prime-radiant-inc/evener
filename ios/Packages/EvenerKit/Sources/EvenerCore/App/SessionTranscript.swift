@@ -58,6 +58,10 @@ public final class SessionTranscript {
     public private(set) var rows: [TranscriptRow] = []
     private(set) var searchRows: [TranscriptRow]?
     public private(set) var verbosity: TranscriptVerbosity = .tools
+    /// `TranscriptDisplayStore.phoneLevelChanges` as of `verbosity`. The two
+    /// are projected together, so an arrangement never sees a new count
+    /// beside the level it replaces.
+    private(set) var phoneLevelChanges = 0
     /// Nil until the conversation is in front and its thread has loaded.
     public private(set) var opening: TranscriptOpening?
 
@@ -205,9 +209,10 @@ public final class SessionTranscript {
         }
     }
 
-    func project(verbosity selected: TranscriptVerbosity? = nil) {
+    func project(verbosity selected: TranscriptVerbosity? = nil, phoneLevelChanges count: Int? = nil) {
         let changed = selected != nil && selected != verbosity
         if let selected, changed { verbosity = selected }
+        if let count, count != phoneLevelChanges { phoneLevelChanges = count }
         let deleted = thread.readFailure?.targetDeleted == true
         let model = deleted ? nil : thread.model
         let wasSaved = savedCheckpoint != nil

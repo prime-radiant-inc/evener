@@ -53,8 +53,7 @@ public final class TranscriptDisplayStore {
 
     /// Counts a change made in this phone's Settings that changed the level
     /// from `before`.
-    /// Callers change the level first: a conversation in front must show
-    /// the new level before it sees the count (`TranscriptPresentation.arrange`).
+    /// Callers change the level first, so `effective` is the level they leave.
     private func changedOnThisPhone(from before: TranscriptDisplayConfig) {
         guard effective != before else { return }
         phoneLevelChanges += 1
