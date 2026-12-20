@@ -305,7 +305,7 @@ private struct OverviewPage: View {
                     if query.isActive { message("No matching saved links").accessibilityIdentifier("overview.search.empty") }
                     else { message("No saved links") }
                 } else {
-                    OverviewLinks(notes: scope.notes, links: links, writable: model.canEditSharedNotes)
+                    OverviewLinks(notes: scope.notes, links: links, model: model, writable: model.canEditSharedNotes)
                         .sessionMarkdownLinks(scope: scope)
                 }
             } else { threadStatus }
