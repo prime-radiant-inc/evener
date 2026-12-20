@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"reflect"
@@ -35,7 +36,7 @@ func TestPastRowRetainsOnlyTheTitleProjectionOfThePrompt(t *testing.T) {
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	entry, ok := idx.FindIndexed(id)
@@ -71,7 +72,7 @@ func TestSlimRowsBoundTheRetainedPromptPrefix(t *testing.T) {
 		ID: id, OriginalPrompt: strings.Repeat("long prompt line ", 500), UpdatedAt: base,
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	row := idx.Rows()[0]
@@ -90,7 +91,7 @@ func TestSearchFindsTextEvictedFromTheRow(t *testing.T) {
 		ID: id, OriginalPrompt: promptPastTheTitleProjection(), UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	if results := idx.Search(evictedPromptTail, 10, 0); !containsEntryID(results, id) {
@@ -113,7 +114,7 @@ func TestShortSearchWordSearchesResidentFieldsOnly(t *testing.T) {
 		ID: named, Name: "щщ notes", UpdatedAt: base.Add(time.Minute),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	results := idx.Search("щщ", 10, 0)
@@ -140,7 +141,7 @@ func TestSearchFindsMixedTokenLiteralBeyondThePrefix(t *testing.T) {
 		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	if results := idx.Search("C++", 10, 0); !containsEntryID(results, id) {
@@ -159,7 +160,7 @@ func TestSearchMixedTokenLiteralExcludesBareCoreMatches(t *testing.T) {
 		ID: id, Name: "c notes", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	if results := idx.Search("C++", 10, 0); containsEntryID(results, id) {
@@ -187,7 +188,7 @@ func TestSearchListSeparatedMixedTokenTerms(t *testing.T) {
 		ID: bareCore, Name: "c notes Rust", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust", "C++: Rust"} {
@@ -219,7 +220,7 @@ func TestFTSDeltaStatusRescanDoesNotReadIndividualPrompts(t *testing.T) {
 				ID: id, OriginalPrompt: promptPastTheTitleProjection(), LastTurnEndedAt: endedAt,
 			})
 		}
-		if _, err := idx.Rebuild(); err != nil {
+		if _, err := idx.RebuildContext(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		hits, ok := idx.searchFTS(evictedPromptTail)
@@ -250,7 +251,7 @@ func TestFTSDeltaRefreshesACompactedPromptBeyondThePrefix(t *testing.T) {
 		ID: id, OriginalPrompt: header + "первый-щвост", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	// The new tail changes the meta's size, so the next scan decodes it.
@@ -258,7 +259,7 @@ func TestFTSDeltaRefreshesACompactedPromptBeyondThePrefix(t *testing.T) {
 		ID: id, OriginalPrompt: header + "второй-щвост-длиннее",
 		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(), Revision: 1,
 	})
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("second Rebuild: %v", err)
 	}
 	if got := ftsStoredPrompt(t, dbPath, id); got != header+"второй-щвост-длиннее" {

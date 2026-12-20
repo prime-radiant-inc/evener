@@ -206,7 +206,7 @@ func UnixMilliseconds(t time.Time) int64 {
 
 func liveEntryOrderKey(le LiveEntry, past *PastIndex) SessionOrderKey {
 	if past != nil && le.SessionID != "" {
-		if entry, ok := past.Find(le.SessionID); ok {
+		if entry, ok := past.FindForRead(le.SessionID); ok {
 			return sessionRowOrderKey(entry.Row())
 		}
 	}

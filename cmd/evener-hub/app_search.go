@@ -195,7 +195,7 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 	// project's ID, the same way pastSearchResult resolves a past entry's.
 	archiveEntry := le
 	if cfg.Past != nil {
-		if pe, ok := cfg.Past.Find(le.SessionID); ok {
+		if pe, ok := cfg.Past.FindForRead(le.SessionID); ok {
 			row := pe.Row()
 			lastActivity = hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)
 			if archiveEntry.Project.ID == "" {
@@ -224,7 +224,7 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 // does not have the session yet, fall back to a compact session ID.
 func liveTitle(id string, past *hubcore.PastIndex) string {
 	if past != nil {
-		if pe, ok := past.Find(id); ok {
+		if pe, ok := past.FindForRead(id); ok {
 			return pastTitle(pe)
 		}
 	}

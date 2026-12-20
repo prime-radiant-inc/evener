@@ -427,7 +427,10 @@ func (r *hubRuntime) openStores() (func(), error) {
 	}
 
 	r.past = hubcore.NewPastIndexWithDB(r.stateGlob, sessionSearchDBPath(r.pastIndexDB))
-	if _, err := r.past.Rebuild(); err != nil {
+	// Resident rows only: a mirror write here is a whole-table rewrite that
+	// would hold the listener dark for as long as it takes. Searches answer
+	// from these rows until startBackground publishes the mirror.
+	if _, err := r.past.RebuildResident(); err != nil {
 		r.logf("past index rebuild: %v", err)
 	}
 	r.archive = hubcore.NewArchiveStore(r.pastIndexDB)

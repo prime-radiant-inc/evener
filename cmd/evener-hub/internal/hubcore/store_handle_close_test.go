@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -366,7 +367,7 @@ func TestKeeperHandleReopensWhenTheFileIsReplaced(t *testing.T) {
 	})
 	dbPath := filepath.Join(root, "index.db")
 	index := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := index.Rebuild(); err != nil {
+	if _, err := index.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := index.searchFTS("needle"); !ok {
@@ -385,7 +386,7 @@ func TestKeeperHandleReopensWhenTheFileIsReplaced(t *testing.T) {
 		ID: bravo, Name: "bravo", UpdatedAt: base.Add(time.Minute),
 		OriginalPrompt: "bravo needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"},
 	})
-	if _, err := index.Rebuild(); err != nil {
+	if _, err := index.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	// ok=false would be the pre-change behavior (the query fails on a file the
@@ -421,7 +422,7 @@ func TestPastIndexCloseReleasesTheReadHandle(t *testing.T) {
 	}
 
 	index := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := index.Rebuild(); err != nil {
+	if _, err := index.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := index.searchFTS("closable"); !ok {

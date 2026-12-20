@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/execsupport/syncio"
 	"primeradiant.com/evener/internal/binresolve"
 	"primeradiant.com/evener/internal/credentials"
 
@@ -251,6 +252,10 @@ func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int
 }
 
 func runMain(args []string, stderr io.Writer, deps mainDeps) error {
+	// Every hub logger writes to this one destination from its own goroutine,
+	// so the destination is serialized once here instead of leaving concurrent
+	// records to race.
+	stderr = syncio.NewWriter(stderr)
 	log := componentlog.NewWriter("hub", stderr)
 	// Handle --version flag before full parsing
 	for _, arg := range args {
