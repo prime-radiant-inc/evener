@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/mcpauth"
@@ -28,12 +29,23 @@ const hubMCPAuthHTTPTimeout = 30 * time.Second
 // host/directory resolver so overview, login, completion, and logout agree.
 type hubMCPAuthController struct {
 	cfg        hubcore.WebConfig
-	store      *mcpauth.Store
-	tokens     *mcpauth.TokenManager
-	service    *mcpauth.Service
-	auth       *mcpauth.Authenticator
 	httpClient *http.Client
-	storeErr   error
+
+	mu        sync.Mutex
+	storeRoot string
+	store     *mcpauth.Store
+	tokens    *mcpauth.TokenManager
+	service   *mcpauth.Service
+	auth      *mcpauth.Authenticator
+	storeErr  error
+}
+
+type hubMCPAuthState struct {
+	store   *mcpauth.Store
+	tokens  *mcpauth.TokenManager
+	service *mcpauth.Service
+	auth    *mcpauth.Authenticator
+	err     error
 }
 
 // newHubMCPAuthController returns a non-nil controller even when the
@@ -44,51 +56,86 @@ func newHubMCPAuthController(cfg hubcore.WebConfig) (*hubMCPAuthController, erro
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: hubMCPAuthHTTPTimeout}
 	}
-	root := mcpauth.CleanStoreRoot(cfg.MCPOAuthStoreRoot)
+	c := &hubMCPAuthController{cfg: cfg, httpClient: httpClient}
+	state := c.authState()
+	if state.err != nil {
+		return c, state.err
+	}
+	return c, nil
+}
+
+// authState returns the wired OAuth components, retrying the credential store
+// open after an initial failure so later requests recover without a restart.
+func (c *hubMCPAuthController) authState() hubMCPAuthState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.store == nil {
+		c.openStoreLocked()
+	}
+	return hubMCPAuthState{
+		store:   c.store,
+		tokens:  c.tokens,
+		service: c.service,
+		auth:    c.auth,
+		err:     c.storeErr,
+	}
+}
+
+func (c *hubMCPAuthController) openStoreLocked() {
+	root := c.storeRoot
 	if root == "" {
-		resolved, err := mcpauth.DefaultStoreRoot()
-		if err != nil {
-			return &hubMCPAuthController{cfg: cfg, httpClient: httpClient, storeErr: err}, err
+		root = mcpauth.CleanStoreRoot(c.cfg.MCPOAuthStoreRoot)
+		if root == "" {
+			resolved, err := mcpauth.DefaultStoreRoot()
+			if err != nil {
+				c.storeErr = err
+				return
+			}
+			root = resolved
 		}
-		root = resolved
+		c.storeRoot = root
 	}
 	store, err := mcpauth.OpenStore(root)
 	if err != nil {
-		return &hubMCPAuthController{cfg: cfg, httpClient: httpClient, storeErr: err}, err
+		c.storeErr = err
+		return
 	}
-	tokens := mcpauth.NewTokenManager(store, mcpauth.ManagerOptions{HTTPClient: httpClient})
-	auth := mcpauth.NewAuthenticator(store, httpClient)
+	tokens := mcpauth.NewTokenManager(store, mcpauth.ManagerOptions{HTTPClient: c.httpClient})
+	auth := mcpauth.NewAuthenticator(store, c.httpClient)
 	auth.Manager = tokens
-	c := &hubMCPAuthController{
-		cfg:        cfg,
-		store:      store,
-		tokens:     tokens,
-		auth:       auth,
-		httpClient: httpClient,
-	}
-	c.service = mcpauth.NewService(store, httpClient, c.resolveServer)
-	c.service.Manager = tokens
-	c.service.FlowTTL = hubAuthFlowTTL
-	return c, nil
+	service := mcpauth.NewService(store, c.httpClient, c.resolveServer)
+	service.Manager = tokens
+	service.FlowTTL = hubAuthFlowTTL
+	c.store = store
+	c.tokens = tokens
+	c.auth = auth
+	c.service = service
+	c.storeErr = nil
 }
 
 // DrainPendingRefreshes waits for detached MCP OAuth refresh rotations to
 // settle within the authenticator's bounded drain timeout.
 func (c *hubMCPAuthController) DrainPendingRefreshes() error {
-	if c == nil || c.auth == nil {
+	if c == nil {
 		return nil
 	}
-	drainCtx, cancel := context.WithTimeout(context.Background(), c.auth.RefreshDrainTimeout())
+	c.mu.Lock()
+	auth := c.auth
+	c.mu.Unlock()
+	if auth == nil {
+		return nil
+	}
+	drainCtx, cancel := context.WithTimeout(context.Background(), auth.RefreshDrainTimeout())
 	defer cancel()
-	return c.auth.WaitPendingRefreshes(drainCtx)
+	return auth.WaitPendingRefreshes(drainCtx)
 }
 
-func (c *hubMCPAuthController) storeUnavailableDiagnostic() string {
+func (c *hubMCPAuthController) storeUnavailableDiagnostic(err error) string {
 	const message = "MCP OAuth credential store is unavailable"
-	if c.storeErr == nil {
+	if err == nil {
 		return message
 	}
-	if detail := mcpauth.SafeDiagnostic(c.storeErr); detail != "" {
+	if detail := mcpauth.SafeDiagnostic(err); detail != "" {
 		return message + ": " + detail
 	}
 	return message
@@ -136,6 +183,7 @@ func (c *hubMCPAuthController) resolveDir(cwd string) (string, error) {
 // the shared OAuth authenticator, and combines store status and live challenge
 // records into the Settings MCP overview shape.
 func (c *hubMCPAuthController) Overview(ctx context.Context, params appwire.MCPOverviewParams) (appwire.SettingsMCPOverview, error) {
+	state := c.authState()
 	dir, err := c.resolveDir(params.CWD)
 	if err != nil {
 		//nolint:nilerr // resolution failures are reported in the overview's Error field, matching evener/settings/overview
@@ -147,16 +195,23 @@ func (c *hubMCPAuthController) Overview(ctx context.Context, params appwire.MCPO
 		return appwire.SettingsMCPOverview{Error: err.Error()}, nil
 	}
 	diagnostics = append(diagnostics, result.Warnings...)
-	if c.storeErr != nil {
-		diagnostics = append(diagnostics, c.storeUnavailableDiagnostic())
+	if state.err != nil {
+		diagnostics = append(diagnostics, c.storeUnavailableDiagnostic(state.err))
 	}
 	probeConfigs := mcpprobe.AnchorRelativeCommands(result.Configs, dir)
+	for i := range probeConfigs {
+		if probeConfigs[i].OAuthEligible() {
+			if _, ok := hubMCPOAuthEndpoint(probeConfigs[i]); !ok {
+				probeConfigs[i].DisableOAuth = true
+			}
+		}
+	}
 	probeOptions := mcpprobe.ProbeOptions{}
 	if launchPath, ok := result.LaunchEnv["PATH"]; ok {
 		probeOptions.LookupPath = mcpprobe.LaunchLookupPath(launchPath, dir)
 	}
-	if c.auth != nil {
-		probeOptions.Auth = c.auth
+	if state.auth != nil {
+		probeOptions.Auth = state.auth
 		probeOptions.HTTPClient = c.httpClient
 	} else if c.cfg.MCPOAuthHTTPClient != nil {
 		// The OAuth-aware probe path rejects OAuth-eligible servers without an
@@ -177,8 +232,8 @@ func (c *hubMCPAuthController) Overview(ctx context.Context, params appwire.MCPO
 			Status:    results[i].Status,
 			Error:     results[i].Error,
 		}
-		if cfg.OAuthEligible() {
-			c.fillOverviewOAuth(ctx, &entry, cfg, results[i], now)
+		if endpoint, ok := hubMCPOAuthEndpoint(cfg); ok {
+			c.fillOverviewOAuth(ctx, &entry, cfg, endpoint, results[i], now, state)
 		}
 		servers = append(servers, entry)
 	}
@@ -191,18 +246,27 @@ func (c *hubMCPAuthController) Overview(ctx context.Context, params appwire.MCPO
 	}, nil
 }
 
-func (c *hubMCPAuthController) fillOverviewOAuth(ctx context.Context, entry *appwire.SettingsMCPServerEntry, cfg mcpconfig.ServerConfig, probe mcpprobe.Result, now time.Time) {
-	endpoint, err := mcpauth.CanonicalEndpoint(cfg.URL)
-	if err != nil {
-		return
+// hubMCPOAuthEndpoint returns the canonical endpoint when cfg is OAuth-eligible
+// and its scheme/host allows OAuth login and discovery.
+func hubMCPOAuthEndpoint(cfg mcpconfig.ServerConfig) (string, bool) {
+	if !cfg.OAuthEligible() {
+		return "", false
 	}
+	endpoint, err := mcpauth.CanonicalEndpoint(cfg.URL)
+	if err != nil || !mcpauth.EndpointAllowsOAuth(endpoint) {
+		return "", false
+	}
+	return endpoint, true
+}
+
+func (c *hubMCPAuthController) fillOverviewOAuth(ctx context.Context, entry *appwire.SettingsMCPServerEntry, cfg mcpconfig.ServerConfig, endpoint string, probe mcpprobe.Result, now time.Time, state hubMCPAuthState) {
 	entry.OAuthEligible = true
 	oauthCfg := mcpresolve.OAuthConfig(cfg)
 	fingerprint := mcpauth.EndpointFingerprint(endpoint, &oauthCfg)
 	entry.EndpointFingerprint = fingerprint
 	entry.LogoutEndpointFingerprint = mcpauth.EndpointFingerprint(endpoint, nil)
-	if c.store == nil {
-		entry.Error = appendEntryError(entry.Error, c.storeUnavailableDiagnostic())
+	if state.store == nil {
+		entry.Error = appendEntryError(entry.Error, c.storeUnavailableDiagnostic(state.err))
 		entry.OAuthState = string(mcpauth.AuthStateNeedsAuth)
 		if probe.AuthIssuer != "" {
 			entry.Issuer = probe.AuthIssuer
@@ -210,8 +274,8 @@ func (c *hubMCPAuthController) fillOverviewOAuth(ctx context.Context, entry *app
 		return
 	}
 
-	challenge, challengeErr := c.store.LoadLiveChallenge(endpoint, fingerprint, now)
-	selection := mcpstatus.Select(ctx, c.tokens, endpoint, oauthCfg, mcpstatus.ProbeResult{
+	challenge, challengeErr := state.store.LoadLiveChallenge(endpoint, fingerprint, now)
+	selection := mcpstatus.Select(ctx, state.tokens, endpoint, oauthCfg, mcpstatus.ProbeResult{
 		Status:        probe.Status,
 		AuthErrorKind: probe.AuthErrorKind,
 		AuthIssuer:    probe.AuthIssuer,
@@ -263,14 +327,15 @@ func appendEntryError(existing, detail string) string {
 
 // Login starts or retries an interactive login flow for one resolved server.
 func (c *hubMCPAuthController) Login(ctx context.Context, params appwire.MCPServerOAuthLoginParams) (appwire.MCPServerOAuthLoginResponse, error) {
-	if c.storeErr != nil {
+	state := c.authState()
+	if state.err != nil {
 		return appwire.MCPServerOAuthLoginResponse{}, c.storeUnavailableError()
 	}
 	cwd := params.CWD
 	if cwd == "" && params.Continuation == "" {
 		cwd = mcpOverviewDiscoveryDir(c.cfg)
 	}
-	resp, err := c.service.BeginLogin(ctx, mcpauth.BeginLoginRequest{
+	resp, err := state.service.BeginLogin(ctx, mcpauth.BeginLoginRequest{
 		Name:                        params.Name,
 		CWD:                         cwd,
 		ExpectedEndpointFingerprint: params.ExpectedEndpointFingerprint,
@@ -298,10 +363,11 @@ func (c *hubMCPAuthController) Login(ctx context.Context, params appwire.MCPServ
 
 // Complete finishes a live login flow with the pasted authorization redirect.
 func (c *hubMCPAuthController) Complete(ctx context.Context, params appwire.MCPServerOAuthCompleteParams) (appwire.MCPServerOAuthCompleteResponse, error) {
-	if c.storeErr != nil {
+	state := c.authState()
+	if state.err != nil {
 		return appwire.MCPServerOAuthCompleteResponse{}, c.storeUnavailableError()
 	}
-	resp, err := c.service.CompleteLogin(ctx, mcpauth.CompleteLoginRequest{
+	resp, err := state.service.CompleteLogin(ctx, mcpauth.CompleteLoginRequest{
 		Name:        params.Name,
 		FlowID:      params.FlowID,
 		RedirectURL: params.RedirectURL,
@@ -325,7 +391,8 @@ func (c *hubMCPAuthController) Logout(ctx context.Context, params appwire.MCPSer
 	if strings.TrimSpace(name) == "" {
 		return appwire.MCPServerOAuthLogoutResponse{}, appwire.InvalidParams("MCP server name is required")
 	}
-	if c.storeErr != nil {
+	state := c.authState()
+	if state.err != nil {
 		return appwire.MCPServerOAuthLogoutResponse{}, c.storeUnavailableError()
 	}
 	dir, err := c.resolveDir(params.CWD)
@@ -339,7 +406,7 @@ func (c *hubMCPAuthController) Logout(ctx context.Context, params appwire.MCPSer
 	if params.ExpectedEndpointFingerprint != "" && params.ExpectedEndpointFingerprint != mcpauth.EndpointFingerprint(resolved.Endpoint, nil) {
 		return appwire.MCPServerOAuthLogoutResponse{}, endpointConflict("%s no longer resolves to the endpoint this sign-out was confirmed for: refresh the server list and try again", name)
 	}
-	result, err := c.tokens.LogoutWithConfig(ctx, resolved.Endpoint, resolved.OAuth)
+	result, err := state.tokens.LogoutWithConfig(ctx, resolved.Endpoint, resolved.OAuth)
 	if err != nil {
 		return appwire.MCPServerOAuthLogoutResponse{}, mcpOAuthLogoutRefusal(err)
 	}

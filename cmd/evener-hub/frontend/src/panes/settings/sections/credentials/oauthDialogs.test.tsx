@@ -42,6 +42,62 @@ afterEach(() => {
 });
 
 describe("OAuthRedirectDialog", () => {
+  test("locks dismissal while completion is in flight and still reports the completed sign-in", async () => {
+    const fake = connectReadyFakeClient();
+    let complete!: (value: AuthLoginCompleteResponse) => void;
+    fake.on(
+      "evener/auth/login/complete",
+      () =>
+        new Promise<AuthLoginCompleteResponse>((resolve) => {
+          complete = resolve;
+        }),
+    );
+    fake.on("evener/instance/list", () => ({ instances: [], availableProviders: [] }));
+    const onAuthorized = vi.fn();
+    const onSuccess = vi.fn();
+    const onCancel = vi.fn();
+    render(
+      <>
+        <OAuthRedirectDialog
+          name="work"
+          flowId="flow"
+          authUrl="https://x"
+          onRestart={() => {}}
+          onCancel={onCancel}
+          onAuthorized={onAuthorized}
+          onSuccess={onSuccess}
+        />
+        <Toast />
+      </>,
+    );
+    const user = userEvent.setup();
+    const textbox = screen.getByRole("textbox");
+    await user.type(textbox, "https://redirect?code=1");
+    const form = textbox.closest("form");
+    if (!(form instanceof HTMLFormElement)) throw new Error("redirect dialog has no form");
+    const submit = form.querySelector('button[type="submit"]');
+    if (!(submit instanceof HTMLButtonElement)) throw new Error("redirect dialog has no submit action");
+    await user.click(submit);
+    await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/auth/login/complete")).toBe(true));
+
+    const cancel = Array.from(form.querySelectorAll("button")).find((button) => button.type === "button");
+    if (!(cancel instanceof HTMLButtonElement)) throw new Error("redirect dialog has no cancel action");
+    expect(cancel.disabled).toBe(true);
+    const dialog = screen.getByRole("dialog");
+    dialog.focus();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(onCancel).not.toHaveBeenCalled();
+
+    await act(async () =>
+      complete({
+        status: { provider: "work", supported: true, signedIn: true, activeSource: "oauth", hasStoredOAuth: true },
+      }),
+    );
+    await waitFor(() => expect(onSuccess).toHaveBeenCalled());
+    expect(onAuthorized).toHaveBeenCalledTimes(1);
+  });
+
   test("a dismissed redirect editor ignores a late completion", async () => {
     const fake = connectReadyFakeClient();
     let complete!: (value: AuthLoginCompleteResponse) => void;

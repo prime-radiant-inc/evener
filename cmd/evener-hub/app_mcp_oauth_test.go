@@ -458,6 +458,194 @@ func TestHubMCPOAuth_ControllerStoreRootResolution(t *testing.T) {
 	}
 }
 
+// hubTestRewriteHostTransport sends HTTP requests to a test server while
+// keeping the configured endpoint's host so non-loopback plain-HTTP URLs
+// reach a deterministic local listener.
+type hubTestRewriteHostTransport struct {
+	base http.RoundTripper
+	host string
+}
+
+func (t hubTestRewriteHostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	cloned.URL.Host = t.host
+	cloned.Host = t.host
+	return t.base.RoundTrip(cloned)
+}
+
+func TestHubMCPOAuth_OverviewPlainHTTPNonLoopbackNotOAuthEligible(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+
+	mcpServer := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "hub-plain-http-test-mcp", Version: "v1"}, nil)
+	plain := httptest.NewUnstartedServer(mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server {
+		return mcpServer
+	}, &mcpsdk.StreamableHTTPOptions{JSONResponse: true}))
+	plain.Config.ErrorLog = log.New(io.Discard, "", 0)
+	plain.Start()
+	t.Cleanup(plain.Close)
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(base.CloseIdleConnections)
+	httpClient := &http.Client{
+		Timeout: hubMCPAuthHTTPTimeout,
+		Transport: hubTestRewriteHostTransport{
+			base: base,
+			host: strings.TrimPrefix(plain.URL, "http://"),
+		},
+	}
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeHubMCPConfig(t, configPath, map[string]map[string]any{
+		"plain-http": {"type": "http", "url": "http://mcp.example.test/mcp"},
+	})
+	client := startHubOAuthRPC(t, newHubOAuthTestConfig(t, startHubOAuthStoreRoot(t), configPath, httpClient))
+	var overview appwire.SettingsMCPOverview
+	if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &overview); err != nil {
+		t.Fatalf("evener/mcp/overview: %v", err)
+	}
+	row, ok := findHubMCPOverviewRow(overview, "plain-http")
+	if !ok {
+		t.Fatalf("overview missing plain-http row: %+v", overview.Servers)
+	}
+	if row.Status != "available" {
+		t.Fatalf("plain-http row = %+v, want anonymously probed available status", row)
+	}
+	if row.OAuthEligible || row.OAuthState != "" || row.EndpointFingerprint != "" || row.LogoutEndpointFingerprint != "" {
+		t.Fatalf("plain-http row = %+v, want OAuthEligible=false and no OAuth fields", row)
+	}
+}
+
+func TestHubMCPOAuth_StoreRetryAfterRepair(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	oauth := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
+	httpClient := trustHubOAuthServers(t, oauth.srv)
+	storeRoot := startHubOAuthStoreRoot(t)
+	if err := os.WriteFile(storeRoot, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("writing blocking store-root file: %v", err)
+	}
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeHubMCPConfig(t, configPath, map[string]map[string]any{
+		"alpha": {
+			"type":  "http",
+			"url":   oauth.Endpoint,
+			"oauth": map[string]any{"clientId": "config-client", "scopes": []string{"read"}},
+		},
+	})
+	client := startHubOAuthRPC(t, hubcore.WebConfig{
+		MCPOAuthStoreRoot:  storeRoot,
+		MCPOAuthHTTPClient: httpClient,
+		MCPConfigPath:      configPath,
+		MCPDiscoveryDir:    t.TempDir(),
+		LaunchConfigRoot:   t.TempDir(),
+	})
+
+	var failedOverview appwire.SettingsMCPOverview
+	if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &failedOverview); err != nil {
+		t.Fatalf("evener/mcp/overview before repair: %v", err)
+	}
+	if failedOverview.Error == "" {
+		t.Fatal("overview.Error = empty, want store-open diagnostic before repair")
+	}
+	if row, ok := findHubMCPOverviewRow(failedOverview, "alpha"); !ok || !row.OAuthEligible || row.OAuthState == "" || row.Error == "" {
+		t.Fatalf("alpha row before repair = (%+v, ok=%v), want eligible row with OAuth state and store diagnostic", row, ok)
+	}
+	var blockedLogin appwire.MCPServerOAuthLoginResponse
+	assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "alpha"}, &blockedLogin, appwire.CodeUnavailable)
+
+	if err := os.Remove(storeRoot); err != nil {
+		t.Fatalf("removing blocking store-root file: %v", err)
+	}
+
+	var repairedOverview appwire.SettingsMCPOverview
+	if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &repairedOverview); err != nil {
+		t.Fatalf("evener/mcp/overview after repair: %v", err)
+	}
+	if repairedOverview.Error != "" {
+		t.Fatalf("overview.Error after store repair = %q, want empty", repairedOverview.Error)
+	}
+	if row, ok := findHubMCPOverviewRow(repairedOverview, "alpha"); !ok || !row.OAuthEligible || row.Error != "" || row.OAuthState == "" {
+		t.Fatalf("alpha row after repair = (%+v, ok=%v), want eligible row without diagnostic", row, ok)
+	}
+
+	var login appwire.MCPServerOAuthLoginResponse
+	if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "alpha"}, &login); err != nil {
+		t.Fatalf("mcpServer/oauth/login after repair: %v", err)
+	}
+	if login.AuthURL == "" || login.FlowID == "" || login.Issuer != oauth.URL {
+		t.Fatalf("login after repair = %+v, want authUrl, flowId, issuer %q", login, oauth.URL)
+	}
+}
+
+func TestHubMCPOAuth_OverviewRunsConcurrentlyWithOtherRequests(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var startOnce sync.Once
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseProbe) }) }
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		startOnce.Do(func() { close(probeStarted) })
+		select {
+		case <-releaseProbe:
+			w.WriteHeader(http.StatusUnauthorized)
+		case <-r.Context().Done():
+		}
+	}))
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.Start()
+	t.Cleanup(server.Close)
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeHubMCPConfig(t, configPath, map[string]map[string]any{
+		"slow": {
+			"type":  "http",
+			"url":   server.URL + "/mcp",
+			"oauth": map[string]any{"clientId": "config-client"},
+		},
+	})
+	client := startHubOAuthRPC(t, hubcore.WebConfig{
+		MCPOAuthStoreRoot:  startHubOAuthStoreRoot(t),
+		MCPOAuthHTTPClient: server.Client(),
+		MCPConfigPath:      configPath,
+		MCPDiscoveryDir:    t.TempDir(),
+		LaunchConfigRoot:   t.TempDir(),
+	})
+	t.Cleanup(release)
+
+	overviewDone := make(chan error, 1)
+	var overview appwire.SettingsMCPOverview
+	go func() {
+		overviewDone <- client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &overview)
+	}()
+	select {
+	case <-probeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("overview probe never reached the MCP server")
+	}
+
+	requestCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var unrelated json.RawMessage
+	if err := client.Request(requestCtx, appwire.MethodEvenerInstanceList, appwire.EmptyParams{}, &unrelated); err != nil {
+		t.Fatalf("unrelated request stalled behind the MCP overview probe: %v", err)
+	}
+
+	release()
+	select {
+	case err := <-overviewDone:
+		if err != nil {
+			t.Fatalf("evener/mcp/overview: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("overview request did not finish after releasing the probe")
+	}
+}
+
 func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 	t.Run("success stores token and notifies completion", func(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())

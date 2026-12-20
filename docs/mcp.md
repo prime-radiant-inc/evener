@@ -319,10 +319,11 @@ replace closes the old session, cancels its lifetime context, and detaches its
 observer so no old stream or logged-out token survives, and a failed replacement
 honors reconnect backoff until the window elapses or the fingerprint changes
 again. A standalone `GET` auth refusal during replacement fails replacement
-rather than swapping in a dead session. A live 401 or failed
-refresh returns an auth-required error for the refused call without replaying
-it, marks the connection `needs_auth`, and preserves existing tool
-registrations; a successful call clears `needs_auth`. Call outcomes, pending or
+rather than swapping in a dead session. After a 401, replayable requests may
+refresh credentials and retry a bounded number of times; a terminal auth
+refusal ends the call with an auth-required error, marks the connection
+`needs_auth`, and preserves existing tool registrations. A successful call
+clears `needs_auth`. Call outcomes, pending or
 denied scope updates, `reauth_required` transitions, and session-cleanup `DELETE`
 requests — as well as non-`DELETE` cached-token requests such as background SSE
 `GET` reconnects — are fenced to the active sign-in identity and generation, so
