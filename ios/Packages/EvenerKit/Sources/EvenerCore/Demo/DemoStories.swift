@@ -778,17 +778,6 @@ extension DemoWorld {
                     """),
                 ])],
                 answer: "The limiter is sound. Two notes: the bucket map never shrinks, and the test sleeps instead of using the fake clock.")),
-            (DemoProjects.tidewater, "Profile launch time on older devices", 600, true, exchange(
-                "Launch takes three seconds on older phones. Where does the time go?",
-                [DemoRound(prose: "Looking at the launch trace.", tools: [launchTraceRead]),
-                 DemoRound(prose: "Reading the launch path.", tools: [
-                    DemoTools.read("Tidewater/App/TidewaterApp.swift", "Read the app entry point", """
-                    @main struct TidewaterApp: App {
-                        @State private var stations = StationStore(preload: .all)
-
-                    """),
-                ])],
-                answer: "The app decodes all 3,000 stations at launch. Loading saved stations first and the rest in the background brings launch to 0.8 seconds.")),
             (DemoProjects.orchard, "Document the rollup schema", 1_500, true, exchange(
                 "Write up the rollup tables' schema for the analytics team.",
                 [DemoRound(prose: "Reading the table definitions.", tools: [
@@ -817,6 +806,7 @@ extension DemoWorld {
                     docs/webhooks/retries.md:7:Read [backoff](/guides/backoff) first.
 
                     """),
+                    linkCheck,
                 ])],
                 answer: "Fixed 31 links across 12 pages and added redirects for the old paths.")),
             (DemoProjects.ledgerline, "Upgrade the date library", 3_100, true, exchange(
@@ -836,6 +826,7 @@ extension DemoWorld {
             addHistory(session, [script])
             if seen { markSeen(session) }
         }
+        addLaunchTimeConversation(launchTraceRead: launchTraceRead)
 
         for (project, title, minutesAgo, forkedFrom) in [
             (DemoProjects.harbor, "Write the receiver signing guide", 7_200, DemoSessionAlias.long as DemoSessionAlias?),
@@ -875,6 +866,82 @@ extension DemoWorld {
             output: "[image: png, \(size) bytes, base64 data follows]",
             outputImages: [OutputImage(source: "read-file", name: "launch-trace.png", mediaType: "image/png", size: size,
                                        url: url, sha: sha, path: path)])
+    }
+
+    /// The launch-time conversation. Its first steer delivers two
+    /// notifications together: the ending of the job that recorded the launch
+    /// trace, which goes to that job's log, and the reminder about two shell
+    /// jobs gone quiet, which folds.
+    ///
+    /// The conversation is created 40 minutes before the person's first
+    /// message. Every job the steer names starts after the conversation does:
+    /// the quiet jobs 26 and 14 minutes before the steer, as the reminder
+    /// says, and the recording three minutes before it, ending just before.
+    /// The demo records no calls that started them.
+    private func addLaunchTimeConversation(launchTraceRead: DemoTool) {
+        let session = addSession("Profile launch time on older devices", in: DemoProjects.tidewater, minutesAgo: 640)
+        addFinishedJob(to: session, command: "xcrun xctrace record --template 'App Launch' --launch Tidewater.app",
+                       intent: "Record a launch trace", minutesAgo: 603, output: """
+                       Starting recording with the App Launch template. Launching process: Tidewater.
+                       Recording completed. Saving output file...
+                       Output file saved as: Launch_Tidewater_2026-12-20.trace
+
+                       """, exitCode: 0)
+        let recording = session.jobs.last!
+        addHistory(session, [exchange(
+            "Launch takes three seconds on older phones. Where does the time go?",
+            [DemoRound(preface: [Self.deliveredTogether(Self.jobEnded(recording), quietJobsReminder)],
+                       prose: "The launch trace is recorded. Two jobs have gone quiet; leaving them running for now."),
+             DemoRound(prose: "Looking at the launch trace.", tools: [launchTraceRead]),
+             DemoRound(prose: "Reading the launch path.", tools: [
+                DemoTools.read("Tidewater/App/TidewaterApp.swift", "Read the app entry point", """
+                @main struct TidewaterApp: App {
+                    @State private var stations = StationStore(preload: .all)
+
+                """),
+             ])],
+            answer: "The app decodes all 3,000 stations at launch. Loading saved stations first and the rest in the background brings launch to 0.8 seconds.")],
+            startMinutes: 40)
+        markSeen(session)
+    }
+
+    /// The reminder about two shell jobs gone quiet, oldest first, as the
+    /// daemon writes one reminder for every quiet job
+    /// (agent/job_long_running_reminder.go, longRunningJobsNotification).
+    private var quietJobsReminder: ThreadItem {
+        Self.silentJobsReminder("""
+            2 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
+            unexpected, stop it with job_stop.
+            - job_e8b6f1027c3a: running 26m, last output 12m ago: tail -f /tmp/tidewater-launch.log
+            - job_5d21a7c4e093: running 14m, last output 11m ago: xcrun simctl launch --console booted tidewater
+            """)
+    }
+
+    /// An MCP link check that failed with a report of every broken link and
+    /// a link to the report's file, as the MCP client records a tool error
+    /// (`[MCP Error]` and the result's content). Its words run a few lines
+    /// past what an opened call's preview shows before Show more, so one
+    /// Show more shows all of them and the call grows by little.
+    private var linkCheck: DemoTool {
+        let pages = ["quickstart", "signing", "retries", "delivery", "backoff", "events", "receivers", "errors", "limits"]
+        let broken = pages.flatMap { page in
+            (1...7).map { index in
+                "- `docs/\(page).md` line \(index * 7): the link to `../guides/\(pages[(index + page.count) % pages.count]).md` "
+                    + "points into the old guides folder, so the docs build stops there."
+            }
+        }
+        let report = (["The docs build found \(broken.count) relative links that point nowhere:"] + broken)
+            .joined(separator: "\n")
+        let result: JSONValue = [
+            "isError": true,
+            "content": [
+                ["type": "text", "text": .string(report)],
+                ["type": "resource_link", "uri": "file:///tmp/docs-links/report.txt", "mimeType": "text/plain"],
+            ],
+        ]
+        return DemoTool(
+            name: "docs__check_links", arguments: #"{"path":"docs"}"#, intent: "Check every relative link",
+            error: "[MCP Error] " + String(decoding: DemoWire.encode(result), as: UTF8.self))
     }
 
     // MARK: The long conversation
@@ -1283,6 +1350,14 @@ extension DemoWorld {
                 \(note)
                 </job-notification>
                 """,
+            status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
+    }
+
+    /// Notifications drained into one steer, one block after another
+    /// (agent/session_notifications.go).
+    static func deliveredTogether(_ notifications: ThreadItem...) -> ThreadItem {
+        ThreadItem(
+            type: DemoValue.steering, text: notifications.map(\.text).joined(separator: "\n"),
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
     }
 

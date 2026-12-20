@@ -18,6 +18,9 @@ public final class TranscriptDisplayStore {
         var drafts: [TranscriptViewportClass: Draft] = [:]
         var local: TranscriptDisplayConfig?
         var choseLocal = false
+        /// `phoneLevelChanges`, saved with the level it counts so the two
+        /// are always written together. A record without it has seen none.
+        var phoneLevelChanges: Int?
     }
     private let session: HubSession
     private let settings: AppSettings
@@ -44,8 +47,32 @@ public final class TranscriptDisplayStore {
         catch { saved = Saved(); storageFailed = true; unreadable = true }
     }
 
+    /// Rises with every change this phone's own Settings make that changes
+    /// `effective`. It is saved, so what a conversation's reader opened
+    /// learns after a relaunch that the phone changed the level since.
+    public var phoneLevelChanges: Int { saved.phoneLevelChanges ?? 0 }
+
+    /// Counts a change made in this phone's Settings that changed the level
+    /// from `before`. Callers change the level first, so `effective` is the
+    /// level they leave, and save the two together after.
+    private func changedOnThisPhone(from before: TranscriptDisplayConfig) {
+        guard effective != before else { return }
+        saved.phoneLevelChanges = phoneLevelChanges + 1
+    }
+
     public var local: TranscriptDisplayConfig? { saved.choseLocal ? saved.local : settings.transcriptOverride }
-    public var effective: TranscriptDisplayConfig { local ?? confirmed(.mobile).config }
+    /// This phone's own level, else the mobile default it saved that is
+    /// still on its way to the hub, else the hub's confirmed mobile default.
+    /// A save the hub refused, or one another device's default overtook,
+    /// stays a draft in Settings and is not shown.
+    public var effective: TranscriptDisplayConfig {
+        local ?? submittedDraft(.mobile) ?? confirmed(.mobile).config
+    }
+    private func submittedDraft(_ layout: TranscriptViewportClass) -> TranscriptDisplayConfig? {
+        guard let draft = saved.drafts[layout], draft.submitted,
+              !failed.contains(layout), !conflicted(layout) else { return nil }
+        return draft.config
+    }
     public var unsupported: Bool { session.isConnectionReady && !session.features.transcriptDisplaySettings }
     public var online: Bool { session.isConnectionReady && session.features.transcriptDisplaySettings && confirmedThisConnection }
 
@@ -61,21 +88,29 @@ public final class TranscriptDisplayStore {
         return draft.base != confirmed(layout)
     }
     public func setLocal(_ value: TranscriptDisplayConfig?) {
+        let before = effective
         saved.choseLocal = true
         saved.local = value
+        changedOnThisPhone(from: before)
         persist()
     }
     public func edit(_ layout: TranscriptViewportClass, _ value: TranscriptDisplayConfig) {
         guard !saving.contains(layout) else { return }
+        let before = effective
         let base = saved.drafts[layout]?.base ?? confirmed(layout)
         saved.drafts[layout] = value == confirmed(layout).config ? nil : Draft(config: value, base: base)
         failed.remove(layout)
+        // An edit that takes the place of a default waiting to save changes
+        // what the phone shows.
+        if effective != before { changedOnThisPhone(from: before) }
         persist()
     }
     public func discard(_ layout: TranscriptViewportClass) {
         guard !saving.contains(layout) else { return }
+        let before = effective
         saved.drafts[layout] = nil
         failed.remove(layout)
+        if layout == .mobile { changedOnThisPhone(from: before) }
         persist()
     }
 
@@ -89,10 +124,12 @@ public final class TranscriptDisplayStore {
     public func save(_ layout: TranscriptViewportClass, replacingConflict: Bool = false) {
         guard !unsupported, !saving.contains(layout), var draft = saved.drafts[layout] else { return }
         guard !conflicted(layout) || replacingConflict else { return }
+        let before = effective
         if replacingConflict { draft.base = confirmed(layout) }
         draft.submitted = true
         saved.drafts[layout] = draft
         failed.remove(layout)
+        if layout == .mobile { changedOnThisPhone(from: before) }
         if persist() { sendIfReady(layout) }
     }
 

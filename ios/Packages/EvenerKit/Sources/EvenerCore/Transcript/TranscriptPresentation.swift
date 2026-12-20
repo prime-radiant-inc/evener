@@ -45,6 +45,10 @@ public final class TranscriptPresentation {
     public private(set) var isReady = false
     /// Find, while it is open.
     public private(set) var find: TranscriptFind?
+    /// How many times the presentation opened Find with its own words (an
+    /// unavailable board hit hands its query to Find). Words the person
+    /// types do not count.
+    public private(set) var findsOpenedWithOwnWords = 0
     public private(set) var resultReveals = 0
     public private(set) var boardHitAnchor: String?
     public private(set) var readingPassage: TranscriptMatch?
@@ -100,8 +104,16 @@ public final class TranscriptPresentation {
     @ObservationIgnored private let transcript: SessionTranscript
     @ObservationIgnored private let thread: ThreadStore
     @ObservationIgnored private var replies: [String: Reply] = [:]
-    /// Disclosures the person toggled away from the preset's default.
-    @ObservationIgnored private var opened: Set<String> = []
+    /// Whether the person opened (true) or closed (false) each disclosure
+    /// they set. Any other stands at the level's default.
+    @ObservationIgnored private var opened: [String: Bool] = [:]
+    /// How many times the person tapped each Show more of an opened call's
+    /// preview: by `TranscriptBlock.id`, then by the control's place in the
+    /// preview. It is kept and reset as folds are.
+    public private(set) var previewGrowth: [String: [String: Int]] = [:]
+    /// The phone's count of its own level changes that `opened` and
+    /// `previewGrowth` were last checked against.
+    @ObservationIgnored private var foldsChecked: Int?
     public private(set) var arrangedVerbosity: TranscriptVerbosity?
     /// The block the person settled on, while this session stays open: finer
     /// than the row the transcript saves.
@@ -128,6 +140,11 @@ public final class TranscriptPresentation {
         self.thread = thread
         // A place saved up the transcript is where the person still is.
         isFollowing = transcript.readingAnchor == nil
+        if let folds = transcript.folds {
+            opened = folds.opened
+            previewGrowth = folds.grown
+            foldsChecked = folds.phoneLevelChanges
+        }
         arrange()
         follow()
     }
@@ -155,15 +172,11 @@ public final class TranscriptPresentation {
     /// Opens what the block folds, or folds it again: an action group, a
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
-        clearMembers(of: blockID)
-        if find != nil, let isOpen = blocks.first(where: { $0.id == blockID })?.callDetailsOpen {
+        if find != nil, blocks.first(where: { $0.id == blockID })?.isCall == true {
             find?.manuallyToggledCalls.insert(blockID)
-            let wantsOpen = !isOpen
-            if wantsOpen != transcript.verbosity.stepDetailsOpenByDefault { opened.insert(blockID) }
-            else { opened.remove(blockID) }
-        } else if opened.remove(blockID) == nil {
-            opened.insert(blockID)
         }
+        opened[blockID] = !(isShownOpen(blockID) ?? opened[blockID] ?? false)
+        saveFolds()
         arrange()
         // Opening this disclosure requests its evidence. An automatic Find match does not.
         if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
@@ -171,20 +184,35 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Collapsing a group hides its calls and thoughts; reopening starts them
-    /// folded. Only the blocks the group lists are its members, so a
-    /// standalone step that follows a closed group keeps its own disclosure.
-    private func clearMembers(of blockID: String) {
-        opened = Self.openedAfterClearingMembers(of: blockID, in: blocks, opened: opened)
+    /// Whether the disclosure `id` is open as the blocks show it; nil when
+    /// no block shows it.
+    private func isShownOpen(_ id: String) -> Bool? {
+        for block in blocks {
+            if block.id == id {
+                switch block.content {
+                case .row(_, let open), .actionGroup(_, let open), .step(_, let open), .warning(_, let open): return open
+                default: return nil
+                }
+            }
+            guard case .row(let row, _) = block.content, case .notice(let notice) = row.content,
+                  let fragments = notice.notifications,
+                  let index = fragments.indices.first(where: { block.notificationFoldID($0) == id }) else { continue }
+            return block.openNotifications.contains(index)
+        }
+        return nil
     }
 
-    static func openedAfterClearingMembers(
-        of blockID: String, in blocks: [TranscriptBlock], opened: Set<String>
-    ) -> Set<String> {
-        guard let index = blocks.firstIndex(where: { $0.id == blockID }),
-              case .actionGroup(_, true) = blocks[index].content
-        else { return opened }
-        return opened.subtracting(blocks[(index + 1)...].lazy.filter { $0.memberOf == blockID }.map(\.id))
+    /// How many times the Show more at `place` in the opened call's preview
+    /// was tapped.
+    public func previewGrowth(of blockID: String, at place: String) -> Int {
+        previewGrowth[blockID]?[place] ?? 0
+    }
+
+    /// The person tapped the Show more at `place` in the opened call's
+    /// preview.
+    public func growPreview(_ blockID: String, at place: String) {
+        previewGrowth[blockID, default: [:]][place, default: 0] += 1
+        saveFolds()
     }
 
     // MARK: Where the person is reading
@@ -605,7 +633,11 @@ public final class TranscriptPresentation {
         let query = boardHitQuery.isEmpty ? (boardHit?.snippet.first(where: \.match)?.text ?? "") : boardHitQuery
         cancelBoardHit()
         leaveLocatedHistory()
-        find = TranscriptFind(query: "", results: [], current: nil)
+        // Find holds the hit's words before the count rises, so a bar the
+        // count rebuilds, or one built while the search runs, starts from
+        // them.
+        find = TranscriptFind(query: query, results: [], current: nil)
+        findsOpenedWithOwnWords += 1
         setFindQuery(query, near: startBlockID, selectsMatch: false)
         boardHitUnavailable = true
     }
@@ -853,6 +885,7 @@ public final class TranscriptPresentation {
             _ = transcript.rows
             _ = transcript.searchRows
             _ = transcript.verbosity
+            _ = transcript.phoneLevelChanges
             _ = transcript.opening
             _ = transcript.loaded
             _ = transcript.displayInstance
@@ -900,7 +933,23 @@ public final class TranscriptPresentation {
         }
         let rows = rowsForDisplay()
         let changesDetail = arrangedVerbosity != transcript.verbosity
-        if changesDetail { opened.removeAll() }
+        let levelChanges = transcript.phoneLevelChanges
+        if foldsChecked != levelChanges {
+            // A level change made on this phone sets every fold and preview
+            // back to the level's defaults: one made since these were saved,
+            // or one that changes the level this arrangement shows. A level
+            // from the hub resets nothing.
+            //
+            // The count is taken once, here. The transcript projects it with
+            // the level it came with, so the arrangement that first sees it
+            // also sees that level.
+            if foldsChecked != nil, arrangedVerbosity == nil || changesDetail {
+                opened.removeAll()
+                if !previewGrowth.isEmpty { previewGrowth.removeAll() }
+            }
+            foldsChecked = levelChanges
+            saveFolds()
+        }
         parseReplies(of: rows)
         // A settled reply still being parsed has no rows to show yet. The
         // arrangement on screen stands until it has; its parse arranges again.
@@ -945,6 +994,16 @@ public final class TranscriptPresentation {
         continueBoardHit()
     }
 
+    /// Saves what the person opened, except the warnings the thread could
+    /// not place in a turn: those stay in `opened` while this thread store
+    /// lives, and a later store's warnings reuse their ids.
+    private func saveFolds() {
+        guard let foldsChecked else { return }
+        let kept = opened.filter { !UnplacedWarning.isBlockID($0.key) }
+        transcript.folds = kept.isEmpty && previewGrowth.isEmpty
+            ? nil : SessionTranscript.Folds(phoneLevelChanges: foldsChecked, opened: kept, grown: previewGrowth)
+    }
+
     /// The turn whose failure Retry can act on: the latest turn, while it is
     /// the conversation's live tail and failed.
     private var retryableFailureTurnId: String? {
@@ -966,12 +1025,16 @@ public final class TranscriptPresentation {
             shown.insert(row.key)
             if case .run(let run) = row.content { shown.formUnion(run.steps.map(\.key)) }
         }
-        func visible(_ row: TranscriptRow) -> Bool {
-            shown.contains(row.key) || TranscriptMatch.exists(for: query, in: row)
+        func visible(_ row: TranscriptRow) -> TranscriptRow? {
+            if shown.contains(row.key) { return row }
+            guard TranscriptMatch.exists(for: query, in: row) else { return nil }
+            var revealed = row
+            revealed.revealedByFind = true
+            return revealed
         }
         return all.compactMap { row in
-            guard case .run(var run) = row.content else { return visible(row) ? row : nil }
-            run.steps = run.steps.filter(visible)
+            guard case .run(var run) = row.content else { return visible(row) }
+            run.steps = run.steps.compactMap(visible)
             guard !run.steps.isEmpty else { return nil }
             var row = row
             row.content = .run(run)
@@ -987,11 +1050,21 @@ public final class TranscriptPresentation {
         var result: [String: Bool] = [:]
         func reveal(_ row: TranscriptRow, group: String? = nil) {
             guard TranscriptMatch.exists(for: query, in: row) else { return }
-            if let group { result[group] = true }
+            // A row only Find reveals opens no stretch.
+            if let group, !row.revealedByFind { result[group] = true }
             guard !find.manuallyToggledCalls.contains(row.key) else { return }
-            if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {
+            if case .notice(let notice) = row.content, let fragments = notice.notifications {
+                // A notification that folds opens apart from the others the
+                // steer delivers; one that goes somewhere has nothing to open.
+                for (index, fragment) in fragments.enumerated() {
+                    guard case .notification(let notification) = fragment else { continue }
+                    let facts = NotificationRowFacts(notification)
+                    guard facts.isNotice, TranscriptMatch.exists(for: query, in: facts.searchText) else { continue }
+                    result[TranscriptBlock.notificationFoldID(steer: row.key, index)] = true
+                }
+            } else if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {
                 // An untouched outline stays folded even at a preset that opens calls by default.
-                if !opened.contains(row.key) { result[row.key] = false }
+                if opened[row.key] == nil { result[row.key] = false }
             } else {
                 result[row.key] = true
             }

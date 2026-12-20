@@ -159,7 +159,12 @@ struct TranscriptBlockView: View, Equatable {
             }
         case .notice(let notice):
             NoticeView(
-                notice: notice, isOpen: isOpen, toggle: toggle, scope: scope,
+                notice: notice, isOpen: isOpen, toggle: toggle,
+                openNotifications: block.openNotifications,
+                toggleNotification: { [presentation = scope.presentation, block] index in
+                    presentation.toggle(block.notificationFoldID(index))
+                },
+                scope: scope,
                 openDelegate: openAgent,
                 openJob: { app.router.push(.jobLog(ownerRef: scope.ref, jobId: $0)) })
         case .failure(let failure):
@@ -227,6 +232,7 @@ struct TranscriptBlockView: View, Equatable {
                 app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
             }
             .equatable()
+            .environment(\.previewGrowth, PreviewGrowth(presentation: scope.presentation, blockID: block.id))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("transcript.call.\(activity.toolName ?? activity.item.type).\(step.key)")
         }

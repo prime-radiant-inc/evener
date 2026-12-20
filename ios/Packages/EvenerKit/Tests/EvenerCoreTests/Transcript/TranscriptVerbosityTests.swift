@@ -232,8 +232,8 @@ import Testing
         }
         let turn = makeTurn(calls)
         let rows = TranscriptRows.session(TranscriptRows.timeline(turns: [turn]), turns: [turn], calendar: .current)
-        func group(_ level: TranscriptVerbosity, toggled: Set<String> = []) throws -> (id: String, open: Bool) {
-            let blocks = TranscriptBlock.arrange(rows: rows, opened: toggled, verbosity: level) { _ in nil }
+        func group(_ level: TranscriptVerbosity) throws -> (id: String, open: Bool) {
+            let blocks = TranscriptBlock.arrange(rows: rows, verbosity: level) { _ in nil }
             for block in blocks {
                 if case .actionGroup(_, let open) = block.content { return (block.id, open) }
             }
@@ -242,7 +242,7 @@ import Testing
         let chat = try group(.chat)
         #expect(!chat.open)
         #expect(try group(.intent).open)
-        let opened = TranscriptBlock.arrange(rows: rows, opened: [chat.id], verbosity: .chat) { _ in nil }
+        let opened = TranscriptBlock.arrange(rows: rows, opened: [chat.id: true], verbosity: .chat) { _ in nil }
         #expect(opened.compactMap { block -> Bool? in
             if case .step(_, let open) = block.content { return open }
             return nil

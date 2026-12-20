@@ -101,6 +101,15 @@ final class BoardHarness {
         socket?.deliver(#"{"id":\#(id),"error":{"code":\#(code),"message":"failed"}}"#)
     }
 
+    /// Answers `frame` with a hub error that carries `data`.
+    func fail<D: Encodable>(_ frame: SentFrame?, code: Int = -32603, data: D) {
+        guard let id = frame?.id, let encoded = try? JSONEncoder().encode(data) else {
+            Issue.record("nothing to answer")
+            return
+        }
+        socket?.deliver(#"{"id":\#(id),"error":{"code":\#(code),"message":"failed","data":\#(String(decoding: encoded, as: UTF8.self))}}"#)
+    }
+
     func notify<P: Codable & Sendable>(_ notification: WireNotification<P>, _ params: P) {
         guard let data = try? JSONEncoder().encode(params) else { return }
         socket?.deliver(#"{"method":"\#(notification.name)","params":\#(String(decoding: data, as: UTF8.self))}"#)

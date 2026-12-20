@@ -380,7 +380,7 @@ public final class SessionScope {
         let previous = questions.missingBodies
         questions.reconcile()
         if previous != questions.missingBodies { hydrateQuestionBodies(questions.missingBodies) }
-        transcript.project(verbosity: context.display.effective)
+        transcript.project(verbosity: context.display.effective, phoneLevelChanges: context.display.phoneLevelChanges)
         saveConversation()
         guard let model = thread.model else { return }
         if tasks?.threadId != model.threadId {
