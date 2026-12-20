@@ -103,19 +103,14 @@ func (s *movingWindowManagerSource) ReadThread(_ context.Context, params appwire
 }
 
 func movingWindowTestTurns() []appwire.Turn {
-	return movingWindowTestTurnsWith("reasoning", 15_000)
-}
-
-func movingWindowTestTurnsWith(itemType string, textBytes int) []appwire.Turn {
 	turns := make([]appwire.Turn, 0, 4)
 	for i, id := range []string{"turn-a", "turn-b", "turn-c", "turn-d"} {
 		position := appwire.ThreadItemPosition{Entry: uint64(i + 1)}
-		text := strings.Repeat(id, textBytes/len(id)+1)[:textBytes]
 		turns = append(turns, appwire.Turn{
 			ID: id, Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull,
 			Items: []appwire.ThreadItem{{
-				ID: id + "-" + itemType, Type: itemType, TurnID: id, TranscriptKey: id + "-" + itemType,
-				Text: text, Position: &position, Version: 1,
+				ID: id + "-reasoning", Type: "reasoning", TurnID: id, TranscriptKey: id + "-reasoning",
+				Text: strings.Repeat(id, 2_500), Position: &position, Version: 1,
 			}},
 		})
 	}
@@ -739,6 +734,7 @@ func TestSessionOperationsContinuesAcrossEmptyBoundary(t *testing.T) {
 	operations, source := newMovingWindowOperations(t, []appwire.Turn{turnA, turnB, turnC})
 	params := appwire.ThreadTurnsListParams{
 		Ref:               "local:moving",
+		ThreadID:          "moving",
 		TurnWindow:        &appwire.ThreadTurnWindow{Latest: 3},
 		WindowBudgetBytes: 1,
 	}
@@ -773,6 +769,8 @@ func TestSessionOperationsContinuesAcrossEmptyBoundary(t *testing.T) {
 	if got := turnIDsFromTurns(continued.Data); !slices.Equal(got, []string{"turn-a"}) {
 		t.Fatalf("continued empty-boundary turns = %v, want [turn-a]", got)
 	}
+	item := truncatedItemWithCursor(t, appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: continued.Data}})
+	requireRetainedJournal(t, operations, params.Ref, item.FetchCursor, "moving")
 
 	source.turns = cloneTranscriptTurnShells([]appwire.Turn{turnA, turnB, turnC})
 	source.turns[2].Items[0].Version++

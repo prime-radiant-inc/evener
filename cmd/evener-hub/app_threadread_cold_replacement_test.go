@@ -739,34 +739,6 @@ func TestPeerTurnsContinuationRetainsOnlyTheNamedThread(t *testing.T) {
 	}
 }
 
-// A live window continuation packs through the generic continuation path and
-// must retain the threadId the request named, so a later fetch opens that
-// journal rather than re-resolving the ref alone.
-func TestLiveWindowContinuationRetainsTheNamedThread(t *testing.T) {
-	turns := movingWindowTestTurnsWith("agentMessage", 4_600)
-	operations, _ := newMovingWindowOperations(t, turns)
-	params := appwire.ThreadTurnsListParams{
-		Ref: "local:moving", ThreadID: coldReplacementThreadID,
-		TurnWindow:        &appwire.ThreadTurnWindow{Latest: 4},
-		WindowBudgetBytes: 1,
-		MessageBytes:      4096,
-	}
-	first, err := operations.turns(t.Context(), params)
-	if err != nil {
-		t.Fatalf("initial live window: %v", err)
-	}
-	if first.Window == nil || first.Window.ContinuationCursor == "" {
-		t.Fatalf("initial live window = %+v, want a continuation cursor", first.Window)
-	}
-	params.Cursor = first.Window.ContinuationCursor
-	continued, err := operations.turns(t.Context(), params)
-	if err != nil {
-		t.Fatalf("continued live window: %v", err)
-	}
-	item := truncatedItemWithCursor(t, appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: continued.Data}})
-	requireRetainedJournal(t, operations, params.Ref, item.FetchCursor, coldReplacementThreadID)
-}
-
 // A ref-only forwarded window keeps its fetch ref-only. The peer resolves the
 // requested ref itself, so naming the response's thread would pin a live
 // replacement to the session it superseded and send an explicit threadId the
