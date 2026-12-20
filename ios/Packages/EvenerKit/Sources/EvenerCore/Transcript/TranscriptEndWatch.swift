@@ -7,7 +7,7 @@ public struct TranscriptEndWatch: Equatable, Sendable {
     /// Where in the content the readable part of the screen begins.
     public var readableTop: CGFloat
     public var viewportHeight: CGFloat
-    public var contentHeight: CGFloat
+    var contentHeight: CGFloat
 
     /// The scroll view's own measures: the bars' heights are its insets,
     /// so the readable height is never negative.
@@ -17,12 +17,8 @@ public struct TranscriptEndWatch: Equatable, Sendable {
         self.contentHeight = contentHeight
     }
 
-    public init(readableTop: CGFloat, readableBottom: CGFloat, contentHeight: CGFloat) {
-        self.init(readableTop: readableTop, viewportHeight: readableBottom - readableTop, contentHeight: contentHeight)
-    }
-
     /// Where in the content the readable part of the screen ends.
-    public var readableBottom: CGFloat { readableTop + viewportHeight }
+    var readableBottom: CGFloat { readableTop + viewportHeight }
 
     /// The last of the content is in sight, or all but a line of it.
     public var atEnd: Bool { contentHeight - readableBottom < Self.endMargin }
@@ -36,12 +32,14 @@ public struct TranscriptEndWatch: Equatable, Sendable {
         readableTop < old.readableTop - 0.5 && contentHeight == old.contentHeight
     }
 
-    /// The reader's own scroll brought them to the end. Only a scroll moves
-    /// the whole readable part of the screen, top and bottom, down the
-    /// content. A bar that comes or goes, at the top or the bottom, moves
-    /// one edge and holds the other, whichever of them the list keeps
-    /// still, and rows that shrink below move neither; each can put the
-    /// end in sight without the reader going there.
+    /// The reader's own scroll brought them to the end. A scroll moves the
+    /// whole readable part of the screen, top and bottom, down the content,
+    /// and so does content measured or arriving above the screen when the
+    /// list keeps the reader's place by moving the offset with the content's
+    /// height; the two are not told apart. A bar that comes or goes, at the
+    /// top or the bottom, moves one edge and holds the other, whichever of
+    /// them the list keeps still, and rows that shrink below move neither;
+    /// each can put the end in sight without the reader going there.
     ///
     /// A reader whose whole conversation is on screen has nowhere else to
     /// be and nothing to scroll, so they are at the end, unless it fits
@@ -79,8 +77,8 @@ public struct TranscriptEndWatch: Equatable, Sendable {
     /// A follower at the end stays one, whatever changed; anyone else
     /// follows again only by reaching the end themselves.
     public func following(from old: Self, isFollowing: Bool, motion: Motion) -> Following {
-        if isFollowing ? atEnd : reachedEnd(from: old) { return .follow }
-        guard isFollowing else { return .keep }
+        guard isFollowing else { return reachedEnd(from: old) ? .follow : .keep }
+        if atEnd { return .follow }
         if motion == .reader || scrolledBack(from: old) { return .leave }
         return motion == .still ? .bringBackEnd : .keep
     }
