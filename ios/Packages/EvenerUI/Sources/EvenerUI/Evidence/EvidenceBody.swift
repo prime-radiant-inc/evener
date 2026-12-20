@@ -348,9 +348,9 @@ private struct OpenWorkingFileRow: View {
     }
 }
 
-/// The ids a call recorded, folded under one row until asked for. They
+/// The ids a launch recorded, folded under one row until asked for. They
 /// unfold in place, so the chevron follows the words.
-struct IdentifiersFold: View {
+private struct IdentifiersFold: View {
     let fields: [String: JSONValue]
     @State private var isOpen = false
     private let column = MarkColumn()
