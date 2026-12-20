@@ -2,9 +2,12 @@
 
 ## What this is
 
-Two documents describe the iPhone app. [The design
+What the iPhone app does is in [the product docs](../../docs/product/README.md)
+and in the app. [The design
 spec](../../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
-says what the app does and how it is put together. The boards in
+is the app's original design and no longer holds where they differ; its
+ruling that the transcript has no detail-level setting is one such place,
+since the app keeps Transcript verbosity. The boards in
 [boards/](boards/) say how it looks. The `EvenerDesign` module
 ([ios/Packages/EvenerUI/Sources/EvenerDesign/](../Packages/EvenerUI/Sources/EvenerDesign/))
 is the look in code. This guide says the boards' rules in words and maps
@@ -13,7 +16,7 @@ each board name and value to the code that carries it.
 When a board and the code disagree, the board is the intent and the
 difference is a gap to close. Every table below shows the board's value
 beside the code's, and [Where the code differs](#where-the-code-differs)
-collects the gaps in one place. "Not in code" means no `EvenerDesign`
+lists the gaps found so far. "Not in code" means no `EvenerDesign`
 symbol carries the value.
 
 Read this before adding or changing UI. The rules in
@@ -557,6 +560,14 @@ From the bottom edge up (board 15):
 3. What floats: Jump to latest, centred, and Needs you at the trailing edge.
    On glass, 8 above whatever is under them.
 
+Board 17 keeps, among what stays: "A question or approval replaces the
+composer. Stop and Send take no room while a decision is up. Stopping from
+an approval stays two taps." Board 18 keeps, among Find's parts: "Stop
+stays reachable." The two meet when Find is open while a decision is up;
+there board 18, the later board, holds, and Stop stays reachable. Neither
+board says what Stop does in located history or when a fold divides the
+screen and the dock has its own half.
+
 Bars are the system's: the top in `.toolbar` and `safeAreaBar`, the bottom
 in the bottom inset. The composer is `ComposerCapsule`: 44 pt at rest, its
 corner 22.
@@ -573,14 +584,18 @@ Bold is not a match mark: on the Board, bold means unread.
 
 ### Where the code differs
 
-A change that closes one of these differences removes its row in the same
-change.
+These are the differences found so far. A builder who finds another adds
+its row. A change that closes one of these differences removes its row in
+the same change.
 
 | Board | Code |
 |---|---|
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
 | The current match's block at `block` radius, 12 | `TranscriptBlockView` draws it at corner 10 |
+| The current match's words on the accent fill in `onAccent` ink | Inside a reply, `MarkdownRow.marking(_:)` (`FindHighlight.swift`) sets the current match on `Theme.selection` in `Theme.ink`, the same as every other match |
+| A match in Find's results on the selection ground, ink unchanged; bold is not a match mark | `FindPassage` sets the match bold on `Theme.accentInk` at 20% |
+| A match in Board search on the selection ground, ink unchanged; bold is not a match mark | `SearchResultRow.hitPreview` (EvenerCore, `BoardSearch.swift`) sets the match bold with no ground |
 | The Board's section headers show no count; the jump strip carries them (board 16) | `BoardDeck.swift` and `BoardSections.swift` pass a count to `SectionHeader` |
 | A block is 12 inside at the sides | `BlockSurface` is 14 (`BlockMetrics.inset`) |
 | `aside` is italic on a one-line label | `aside` and `rowAside` are regular |

@@ -729,6 +729,9 @@ This writes the light, dark and tinted icons into the asset catalog's
 ## Where things are
 
 See [AGENTS.md](AGENTS.md) for the module layout and the rules the code
-follows, [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
-for what the app is and why, and [the design system guide](design/README.md)
-for how it looks: the design boards and how they map to `EvenerDesign`.
+follows, [the product docs](../docs/product/README.md) for what the app
+does, [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
+for the app's original design and why (the product docs and the app hold
+where it differs, as with Transcript verbosity), and [the design system
+guide](design/README.md) for how it looks: the design boards and how they
+map to `EvenerDesign`.

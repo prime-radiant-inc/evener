@@ -5,7 +5,10 @@ specific to the native iOS app.
 
 Read [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
 before changing anything under `ios/`. It says what the app is for, how it
-should feel, and how it is put together.
+should feel, and how it is put together. It is the app's original design:
+where it differs from [the product docs](../docs/product/README.md) or the
+app, they hold. Its ruling that the transcript has no detail-level setting
+is one such place; the app keeps Transcript verbosity.
 
 ## Layout
 
@@ -149,8 +152,8 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
 
 - Read [the design system guide](design/README.md) before adding or
   changing UI. The boards in `design/boards/` say how the app looks (the
-  design spec above says what it does), and the guide maps them to
-  `EvenerDesign`.
+  product docs under `docs/product/` and the app say what it does), and
+  the guide maps them to `EvenerDesign`.
 - A token a board names (a colour role, spacing step, radius or text style)
   lives in `EvenerDesign` from the change that lands the board, ahead of
   its first caller. This is the one exception to the
