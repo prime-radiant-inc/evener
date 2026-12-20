@@ -234,11 +234,11 @@ private struct LinkRow: View {
             MarkedRow {
                 RowGlyph(symbol: OverviewSection.links.symbol)
             } content: {
-                // The arrow, not an accent title, says a tap leaves Evener.
+                // The end mark, not an accent title, says where a tap goes.
                 // A link saved without a label is titled by its address, set
                 // as the address line is, and the address is not repeated.
                 let titledByAddress = title == link.url
-                OverviewRowLines(end: .leaves) {
+                OverviewRowLines(end: end) {
                     Text(verbatim: title)
                         .textStyle(titledByAddress ? .code : .rowTitle)
                         .fontWeight(.regular)
@@ -286,6 +286,14 @@ private struct LinkRow: View {
     private var title: String {
         let label = link.label.trimmingCharacters(in: .whitespacesAndNewlines)
         return label.isEmpty ? link.url : label
+    }
+
+    /// The session link handler this page sits under hands an external
+    /// address to the system and keeps every other one inside Evener, so the
+    /// mark asks the handler's own question.
+    private var end: OverviewRowEnd {
+        guard let url = URL(string: link.url), !MarkdownLinks.isExternal(url) else { return .leaves }
+        return .push
     }
 
     private func copy() {
