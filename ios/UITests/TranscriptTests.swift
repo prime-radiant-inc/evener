@@ -2476,7 +2476,8 @@ final class TranscriptTests: EvenerUITestCase {
     // MARK: A failed turn
 
     /// Chat shows the failed turn's card in the transcript, as every level
-    /// does, and Retry is on the card. The dock offers no second Retry.
+    /// does, and Retry is on the card. The dock offers no second Retry. Find
+    /// hides Retry with the composer, and closing Find brings it back.
     func testChatOffersRetryOnTheCardInTheTranscript() {
         launch("-demo", "-session", "failed", "-sheet", "settings")
         setTranscriptVerbosity("chat")
@@ -2489,6 +2490,16 @@ final class TranscriptTests: EvenerUITestCase {
                        "the dock offers a second Retry")
         assertOneEnabledRetry()
         shot("transcript-chat-failed", wholeScreen: true)
+
+        // At Chat, Find hides Retry with the composer; the card stays.
+        tap("conversation.find")
+        waitFor("find.field")
+        waitUntilGone(element("transcript.retry"))
+        XCTAssertTrue(element("transcript.row.failure").exists, "Find took the failed turn's card away")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitFor("transcript.retry")
+        assertOneEnabledRetry()
 
         retry.tap()
         waitUntilGone(retry)
@@ -2512,6 +2523,8 @@ final class TranscriptTests: EvenerUITestCase {
                        "the one Retry is not enabled", file: file, line: line)
     }
 
+    /// At Intent the failed turn's card keeps its one Retry, with Find open
+    /// too, and Retry takes the turn up again.
     func testAFailedTurnEndsInACardThatRetries() {
         launch("-demo", "-session", "failed")
         waitFor("transcript")
@@ -2519,6 +2532,13 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(retry.isEnabled)
         assertOneEnabledRetry()
         shot("transcript-failed")
+
+        // Above Chat the card keeps its Retry while Find is open.
+        tap("conversation.find")
+        waitFor("find.field")
+        assertOneEnabledRetry()
+        tap("find.done")
+        waitUntilGone(element("find.field"))
 
         retry.tap()
         // The agent takes the turn up again, and there is nothing left to

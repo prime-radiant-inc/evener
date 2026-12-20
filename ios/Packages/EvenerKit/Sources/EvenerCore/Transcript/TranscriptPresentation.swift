@@ -945,6 +945,12 @@ public final class TranscriptPresentation {
         continueBoardHit()
     }
 
+    /// Whether the failed turn's card offers Retry. At Chat, Find hides
+    /// Retry with the composer; at every other level the card keeps it.
+    public var failedTurnOffersRetry: Bool {
+        find == nil || arrangedVerbosity?.chatOnly != true
+    }
+
     /// The turn whose failure Retry can act on: the latest turn, while it is
     /// the conversation's live tail and failed.
     private var retryableFailureTurnId: String? {

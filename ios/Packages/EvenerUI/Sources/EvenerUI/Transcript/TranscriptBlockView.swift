@@ -378,7 +378,9 @@ private struct TurnFailure: View {
 
     var body: some View {
         if retryable {
-            FailedTurnCard(error: error, retry: scope.retryEligibility) {
+            FailedTurnCard(
+                error: error, retry: scope.presentation.failedTurnOffersRetry ? scope.retryEligibility : nil
+            ) {
                 scope.retry()
             }
         } else {

@@ -624,6 +624,30 @@ struct TranscriptPresentationTests {
         #expect(retryable().first?.turnId == failed.id)
     }
 
+    /// At Chat, Find hides the failed turn's Retry with the composer, and
+    /// closing Find brings it back. At every other level the card keeps it
+    /// while Find is open.
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func findHidesTheFailedTurnsRetryOnlyAtChat(_ level: TranscriptVerbosity) async throws {
+        let latest = Kit.item("latest", 30)
+        var failed = Kit.turn("latest", 31, [latest], status: "failed")
+        failed.error = TurnError(message: "model call failed")
+        let (_, hub, handle) = try await indexedSearchConversation(
+            positioned: true, turnWindows: true, latestTurn: failed)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+        try #require(presentation.blocks.contains { $0.isRetryableFailure }, "the live transcript holds no card")
+        #expect(presentation.failedTurnOffersRetry)
+
+        presentation.beginFind()
+        #expect(presentation.failedTurnOffersRetry == (level != .chat))
+
+        presentation.endFind()
+        #expect(presentation.failedTurnOffersRetry)
+    }
+
     private func unreadActionGroups(withGap: Bool = false) async throws -> (HubScope, SessionScope, TranscriptBlock, TranscriptBlock) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
