@@ -423,6 +423,24 @@ final class TranscriptTests: EvenerUITestCase {
                      withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
+    /// A reader who scrolls back a little from the live end of a turn that
+    /// is still arriving stays where they put it: the heading hiding as they
+    /// read back does not bring the end into sight and set them following.
+    /// The live turn's timing varies from launch to launch, so the read back
+    /// is tried a few times, each from a fresh launch.
+    func testAShortScrollBackFromTheLiveEndKeepsTheReadersPlace() {
+        for attempt in 0..<4 {
+            readBackFromLiveWatch()
+            // The turn goes on arriving for a few seconds after the match.
+            Thread.sleep(forTimeInterval: 4)
+            shot("short-scroll-back-\(attempt)")
+            XCTAssertTrue(element("transcript.newBelow").exists || element("transcript.jumpToLatest").exists,
+                          "attempt \(attempt): the reader is following the live end again")
+            XCTAssertNotNil(onScreen("transcript.watch.match"),
+                            "attempt \(attempt): the row read back to left the screen")
+        }
+    }
+
     func testWatchRowsAreNamedByTheirNoteAndAMatchShowsItsLine() {
         readBackFromLiveWatch()
         let notice = visibleTranscriptAction("transcript.watch.match", searchEarlier: true)
