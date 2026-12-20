@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ItemModel, TurnModel } from "@evener/appwire-client";
-import { documentPath, documentReferences, fileWrites, messageDocuments, writtenPaths } from "./documentReferences";
+import { messageDocuments, scanSession } from "./documentReferences";
 
 const cwd = "/home/jesse/git/evener";
 const FENCE = "`".repeat(3);
@@ -23,14 +23,50 @@ const turn = (id: string, items: ItemModel[], completedAt?: string): TurnModel =
 	items,
 	...(completedAt ? { completedAt } : {}),
 });
+const bound = (path: string, provenance: "relative" | "absolute" = "relative") => ({
+	path,
+	cwd,
+	readTarget: `${cwd}/${path}`,
+	provenance,
+});
 
 describe("a path inside the session's folder", () => {
+	it("trims outer whitespace from tool paths before binding, preserving internal spaces", () => {
+		const at = "2026-09-26T11:45:00.000Z";
+		const turns = [
+			turn("t1", [
+				wrote("a", "write_file", `  ${cwd}/docs/plan.md\t`, at),
+				wrote("b", "edit_file", "  docs/with space.md  ", at),
+			]),
+		];
+		const scan = scanSession(turns, cwd);
+		expect(scan.writes).toEqual(
+			new Map([
+				[`${cwd}/docs/plan.md`, at],
+				[`${cwd}/docs/with space.md`, at],
+			]),
+		);
+		expect(scan.written).toEqual(new Set([`${cwd}/docs/plan.md`, `${cwd}/docs/with space.md`]));
+		expect(scan.references).toEqual([
+			{ reference: bound("docs/plan.md", "absolute"), updatedAt: at },
+			{ reference: bound("docs/with space.md"), updatedAt: at },
+		]);
+	});
+
 	it("is relative, without a leading ./, and nothing outside the folder is one", () => {
-		expect(documentPath("/home/jesse/git/evener/docs/plan.md", cwd)).toBe("docs/plan.md");
-		expect(documentPath("./docs/plan.md", cwd)).toBe("docs/plan.md");
-		expect(documentPath("/etc/hosts", cwd)).toBeUndefined();
-		expect(documentPath("../other/plan.md", cwd)).toBeUndefined();
-		expect(documentPath("./", cwd)).toBeUndefined();
+		const at = "2026-09-26T11:45:00.000Z";
+		const turns = [
+			turn("t1", [
+				wrote("a", "write_file", "/home/jesse/git/evener/docs/plan.md", at),
+				wrote("b", "write_file", "./docs/other.md", at),
+				wrote("c", "write_file", "/etc/hosts", at),
+				wrote("d", "write_file", "../other/plan.md", at),
+				wrote("e", "write_file", "./", at),
+			]),
+		];
+		const scan = scanSession(turns, cwd);
+		expect([...scan.writes.keys()]).toEqual([`${cwd}/docs/plan.md`, `${cwd}/docs/other.md`]);
+		expect(scan.references.map(({ reference }) => reference.path)).toEqual(["docs/plan.md", "docs/other.md"]);
 	});
 });
 
@@ -47,17 +83,19 @@ describe("the documents a message names (spec 8.2)", () => {
 			"| `internal/hubcore/tree.go` | the lock |",
 		].join("\n");
 		expect(messageDocuments(markdown, cwd, none)).toEqual([
-			"docs/superpowers/plans/2026-09-25-settle-race.md",
-			"docs/superpowers/specs/x.md",
-			"agent/retirement.go",
-			"internal/hubcore/tree.go",
+			bound("docs/superpowers/plans/2026-09-25-settle-race.md"),
+			bound("docs/superpowers/specs/x.md"),
+			bound("agent/retirement.go", "absolute"),
+			bound("internal/hubcore/tree.go"),
 		]);
 	});
 
 	it("reads local targets, including a file URL inside the folder, but excludes paths outside it", () => {
-		expect(messageDocuments("[plan](file:///home/jesse/git/evener/docs/plan.md)", cwd, none)).toEqual(["docs/plan.md"]);
+		expect(messageDocuments("[plan](file:///home/jesse/git/evener/docs/plan.md)", cwd, none)).toEqual([
+			bound("docs/plan.md", "absolute"),
+		]);
 		expect(messageDocuments("[hosts](file:///etc/hosts)", cwd, none)).toEqual([]);
-		expect(messageDocuments("[`plan.md`](docs/plan.md)", cwd, none)).toEqual(["docs/plan.md"]);
+		expect(messageDocuments("[`plan.md`](docs/plan.md)", cwd, none)).toEqual([bound("docs/plan.md")]);
 		expect(
 			messageDocuments(
 				"[`docs/plan.md`](https://github.com/prime-radiant-inc/evener/blob/main/docs/plan.md)",
@@ -69,16 +107,16 @@ describe("the documents a message names (spec 8.2)", () => {
 
 	it("discovers prose with the same normalized URI identity as inline actions", () => {
 		expect(messageDocuments("Spec: docs/./plan.md:12. [R](./docs/a%26b.md) `src/Makefile`", cwd, none)).toEqual([
-			"docs/plan.md",
-			"docs/a&b.md",
-			"src/Makefile",
+			bound("docs/plan.md"),
+			bound("docs/a&b.md"),
+			bound("src/Makefile"),
 		]);
 	});
 
 	it("rejects adjacent traversal formatting and literal percent decoding", () => {
 		expect(messageDocuments("../**docs/plan.md** `docs/100%25.md` [R](./docs/100%25.md)", cwd, none)).toEqual([
-			"docs/100%25.md",
-			"docs/100%.md",
+			bound("docs/100%25.md"),
+			bound("docs/100%.md"),
 		]);
 	});
 
@@ -96,13 +134,14 @@ describe("the documents a message names (spec 8.2)", () => {
 
 	it("takes a bare file name only when the session wrote that file", () => {
 		expect(messageDocuments("Updated `README.md`.", cwd, none)).toEqual([]);
-		expect(messageDocuments("Updated `README.md`.", cwd, new Set(["README.md"]))).toEqual(["README.md"]);
+		expect(messageDocuments("Updated `README.md`.", cwd, new Set([`${cwd}/README.md`]))).toEqual([bound("README.md")]);
 	});
 
 	it("takes a bare file name the session wrote with no time it can read", () => {
 		const turns = [turn("t1", [wrote("w", "write_file", "README.md")])];
-		expect(writtenPaths(turns, cwd)).toEqual(new Set(["README.md"]));
-		expect(messageDocuments("Updated `README.md`.", cwd, writtenPaths(turns, cwd))).toEqual(["README.md"]);
+		const { written } = scanSession(turns, cwd);
+		expect(written).toEqual(new Set([`${cwd}/README.md`]));
+		expect(messageDocuments("Updated `README.md`.", cwd, written)).toEqual([bound("README.md")]);
 	});
 });
 
@@ -118,7 +157,7 @@ describe("when the session wrote each file", () => {
 			turn("turn-2", [wrote("e", "edit_file", "./docs/plan.md")], "2026-09-26T11:45:00.000Z"),
 			turn("turn-3", [wrote("f", "write_file", "docs/undated.md")]),
 		];
-		expect(fileWrites(turns, cwd)).toEqual(new Map([["docs/plan.md", "2026-09-26T11:45:00.000Z"]]));
+		expect(scanSession(turns, cwd).writes).toEqual(new Map([[`${cwd}/docs/plan.md`, "2026-09-26T11:45:00.000Z"]]));
 	});
 });
 
@@ -156,26 +195,26 @@ describe("files changed through apply_patch", () => {
 
 	it("counts each file a patch adds or updates inside the folder, under its new name when it moves", () => {
 		const at = "2026-09-26T11:50:00.000Z";
-		expect(fileWrites([turn("t1", [patched("p", PATCH, at)])], cwd)).toEqual(
+		expect(scanSession([turn("t1", [patched("p", PATCH, at)])], cwd).writes).toEqual(
 			new Map([
-				["docs/new.md", at],
-				["docs/plan.md", at],
-				["docs/final.md", at],
+				[`${cwd}/docs/new.md`, at],
+				[`${cwd}/docs/plan.md`, at],
+				[`${cwd}/docs/final.md`, at],
 			]),
 		);
 	});
 
 	it("counts nothing from a patch that failed", () => {
-		expect(fileWrites([turn("t1", [patched("p", PATCH, "2026-09-26T11:50:00.000Z", "hunk failed")])], cwd)).toEqual(
-			new Map(),
-		);
+		expect(
+			scanSession([turn("t1", [patched("p", PATCH, "2026-09-26T11:50:00.000Z", "hunk failed")])], cwd).writes,
+		).toEqual(new Map());
 	});
 });
 
 describe("every document the session named or wrote (spec 10.1)", () => {
 	it("lists a file the session wrote with no time it can read, without an age", () => {
-		expect(documentReferences([turn("t1", [wrote("w", "write_file", "docs/undated.md")])], cwd)).toEqual([
-			{ path: "docs/undated.md" },
+		expect(scanSession([turn("t1", [wrote("w", "write_file", "docs/undated.md")])], cwd).references).toEqual([
+			{ reference: bound("docs/undated.md") },
 		]);
 	});
 
@@ -190,10 +229,68 @@ describe("every document the session named or wrote (spec 10.1)", () => {
 				said("m2", "Revised `docs/a.md` and `docs/b.md`."),
 			]),
 		];
-		expect(documentReferences(turns, cwd)).toEqual([
-			{ path: "docs/a.md", updatedAt: "2026-09-26T11:45:00.000Z" },
-			{ path: "agent/x.go" },
-			{ path: "docs/b.md", updatedAt: "2026-09-26T11:39:00.000Z" },
+		expect(scanSession(turns, cwd).references).toEqual([
+			{ reference: bound("docs/a.md"), updatedAt: "2026-09-26T11:45:00.000Z" },
+			{ reference: bound("agent/x.go") },
+			{ reference: bound("docs/b.md"), updatedAt: "2026-09-26T11:39:00.000Z" },
+		]);
+	});
+});
+
+describe("documents under a retained served root", () => {
+	const artifactsDir = "/state/proj/sessions/s1/artifacts";
+	const scratchDir = "/tmp/evener-scratch/s1";
+	const served = { artifactsDir, scratchDir };
+	const artifactsReport = {
+		path: "report.md",
+		cwd: artifactsDir,
+		readTarget: `${artifactsDir}/report.md`,
+		provenance: "absolute" as const,
+		root: "artifacts" as const,
+	};
+
+	it("binds writes into artifacts or scratch and keys their writes by full target", () => {
+		const at = "2026-09-26T11:45:00.000Z";
+		const turns = [
+			turn("t1", [
+				wrote("a", "write_file", `${artifactsDir}/report.md`, at),
+				wrote("b", "write_file", `${scratchDir}/notes.txt`),
+			]),
+		];
+		expect(scanSession(turns, cwd, served).written).toEqual(
+			new Set([`${artifactsDir}/report.md`, `${scratchDir}/notes.txt`]),
+		);
+		expect(scanSession(turns, cwd, { artifactsDir }).written).toEqual(new Set([`${artifactsDir}/report.md`]));
+		expect(scanSession(turns, cwd, served).writes).toEqual(new Map([[`${artifactsDir}/report.md`, at]]));
+	});
+
+	it("names a served-root file a message links, even without a write", () => {
+		const markdown = `See [the report](file://${artifactsDir}/report.md).`;
+		expect(messageDocuments(markdown, cwd, none, served)).toEqual([artifactsReport]);
+		expect(scanSession([turn("t1", [said("m", markdown)])], cwd, served).references).toEqual([
+			{ reference: artifactsReport },
+		]);
+	});
+
+	it("keeps same-name files in the folder and artifacts root distinct, with their own writes", () => {
+		const cwdAt = "2026-09-26T11:39:00.000Z";
+		const artifactsAt = "2026-09-26T11:45:00.000Z";
+		const cwdReport = {
+			path: "report.md",
+			cwd,
+			readTarget: `${cwd}/report.md`,
+			provenance: "relative" as const,
+		};
+		const turns = [
+			turn("t1", [
+				wrote("a", "write_file", `${artifactsDir}/report.md`, artifactsAt),
+				wrote("b", "write_file", "report.md", cwdAt),
+				said("m", `Wrote [the report](file://${artifactsDir}/report.md) and \`report.md\`.`),
+			]),
+		];
+		expect(scanSession(turns, cwd, served).references).toEqual([
+			{ reference: artifactsReport, updatedAt: artifactsAt },
+			{ reference: cwdReport, updatedAt: cwdAt },
 		]);
 	});
 });
