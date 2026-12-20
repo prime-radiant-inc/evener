@@ -1,4 +1,3 @@
-import AppWireTypes
 import Foundation
 import Testing
 @testable import EvenerCore
@@ -32,6 +31,12 @@ struct SessionLinkDestinationTests {
     @Test func aFileInsideTheWorkingDirectoryOpensInsideEvener() throws {
         let file = try #require(WorkingFile(path: "/project/Sources/Foo.swift", model: model()))
         #expect(try destination("file:///project/Sources/Foo.swift") == .file(file))
+    }
+
+    @Test func aRelativeAddressResolvesAgainstTheWorkingDirectory() throws {
+        let file = try #require(WorkingFile(path: "/project/Sources/Foo.swift", model: model()))
+        #expect(try destination("Sources/Foo.swift") == .file(file))
+        #expect(try destination("Sources/Foo.swift") == destination("file:///project/Sources/Foo.swift"))
     }
 
     @Test func aFileOutsideTheSessionOpensNothing() throws {
