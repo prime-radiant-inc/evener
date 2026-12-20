@@ -72,13 +72,27 @@ export function outlineBounds(turns: readonly TurnModel[]) {
 }
 
 /** Retain empty turn scalars and the requested end of the positioned window. */
-export function limitOutlineTurns(turns: TurnModel[], limit: number, keep: "oldest" | "newest"): TurnModel[] {
+export function limitOutlineTurns(
+  turns: TurnModel[],
+  limit: number,
+  keep: "oldest" | "newest",
+  preserveBefore?: ThreadItemPosition,
+): TurnModel[] {
   const excess = turns.reduce((count, turn) => count + turn.items.length, 0) - limit;
   if (excess <= 0) return turns;
   let skip = keep === "newest" ? excess : 0;
-  if (outlineBounds(turns).interleaved) {
-    const ordered = turns.flatMap((turn) => turn.items).sort((a, b) => comparePositions(a.position, b.position));
+  const { interleaved } = outlineBounds(turns);
+  if (interleaved || preserveBefore) {
+    const ordered = turns.flatMap((turn) => turn.items);
+    if (interleaved) ordered.sort((a, b) => comparePositions(a.position, b.position));
     const selected = new Set(ordered.slice(skip, skip + limit));
+    if (preserveBefore) {
+      for (const item of ordered) {
+        if (comparePositions(item.position, preserveBefore) >= 0) break;
+        selected.add(item);
+      }
+      if (selected.size === ordered.length) return turns;
+    }
     return turns.flatMap((turn) => {
       const items = turn.items.filter((item) => selected.has(item));
       if (items.length === turn.items.length) return [turn];

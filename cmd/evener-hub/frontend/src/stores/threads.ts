@@ -10025,7 +10025,7 @@ export function resetThreadsStoreForTests(): void {
 // state it needs to gate writes and to ask for an authoritative repair.
 function installOutlineCacheHooks(): void {
   setOutlineWriteSuppressionReader((ref) => outlineWritesSuppressed(ref));
-  setOutlineCommitListener(({ ref, storedAuthority, olderCursor }, prefetchedCursor) => {
+  setOutlineCommitListener(({ ref, storedAuthority, olderCursor, oldest }, prefetchedCursor) => {
     const trim = (model: ThreadModel | undefined, limit: number) => {
       const history = model?.history;
       if (
@@ -10044,7 +10044,13 @@ function installOutlineCacheHooks(): void {
         return;
       }
       if (history.length !== storedAuthority.snapshotLength) return;
-      const turns = limitOutlineTurns(history.turns, limit, "newest");
+      // The saved prefix has no copy on disk for a reader to page back to.
+      const turns = limitOutlineTurns(
+        history.turns,
+        limit,
+        "newest",
+        historyFallback(model.servingFacts) ? oldest : undefined,
+      );
       if (turns !== history.turns) return withDisplay(model, { ...history, turns }, model.overlay ?? {});
     };
     const state = threadsStore.getState();

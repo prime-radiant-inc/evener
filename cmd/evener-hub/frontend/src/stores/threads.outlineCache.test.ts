@@ -1607,7 +1607,7 @@ describe("cached outline open", () => {
       );
       const snapshot = { incarnation: INCARNATION, length: rows.length };
       const cursors: unknown[] = [];
-      connectOutlineClient((client) => {
+      const client = connectOutlineClient((client) => {
         client.on("thread/read", () =>
           responseFixture({
             response: { olderCursor: "earlier" },
@@ -1669,9 +1669,22 @@ describe("cached outline open", () => {
           expect(result.current[0].hasOlder).toBe(false);
           expect(result.current[1].hasOlder).toBe(true);
           act(pinLivePane);
-          expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));
+          const next = itemFixture({ id: "row_90", turnId: "turn", position: { entry: 90, item: 0 } });
+          await act(async () => {
+            emitHistory(client, { length: 91, items: [{ ...rows[89]!, version: 2 }, next] });
+            await flushLiveWrite(liveSession());
+            await settleOutlineWritesForTests();
+          });
+          const ids = [...rows, next].map((row) => row.id);
+          expect(result.current[0].model?.turns.at(-1)?.items.at(-2)?.version).toBe(2);
+          expect(shown(0)).toEqual(ids);
+          expect(shown(1)).toEqual(ids.slice(50));
+          expect(result.current[0].tail?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toEqual([
+            ...ids.slice(0, 5),
+            ...ids.slice(-40),
+          ]);
           await act(() => result.current[1].loadOlder());
-          expect(shown(1)).toEqual(rows.map((row) => row.id));
+          expect(shown(1)).toEqual(ids);
           expect(result.current[1].hasOlder).toBe(false);
           expect(cursors).toEqual(["earlier"]);
           return;
