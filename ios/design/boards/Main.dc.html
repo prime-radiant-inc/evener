@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Diagnosis: today and proposed</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--desk:#E9ECF1}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--desk:#060607}
+.sheet{background:var(--desk);color:var(--ink);font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;box-sizing:border-box}
+.T{font:700 34px/40px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0}
+.h{font:600 15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink);margin:0}
+.w{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}.w b{color:var(--ink);font-weight:600}
+.ph{width:402px;background:var(--paper);color:var(--ink);padding:0 16px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif}
+.scr{height:874px;position:relative;overflow:hidden;border-radius:40px;box-shadow:0 0 0 1px var(--hair)}
+.p{font:17px/25.5px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0;color:var(--ink)}
+.q{color:var(--ink2)}
+.a{font:15px/21px ui-serif,"New York","Iowan Old Style",Georgia,serif;color:var(--ink2);margin:0}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}.k{flex:none}.n{color:var(--ink)}
+.i{font:italic 15px/20px ui-serif,"New York","Iowan Old Style",Georgia,serif}
+.m{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink3);font-variant-numeric:tabular-nums;margin:0}
+.c{font:13px/19.5px ui-monospace,"SF Mono",Menlo,monospace;margin:0}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}.l::after{margin-left:auto;margin-right:3px}
+.gy{position:absolute;left:-1px;top:13px;width:14px;height:14px;padding:2px 0;box-sizing:content-box;background:var(--paper);color:var(--ink3)}
+.g{position:relative}.g::before{content:"";position:absolute;left:6px;top:0;bottom:14px;width:1px;background:var(--hair)}
+.dot,.dia,.ring{position:absolute;left:1px;top:17px;width:11px;height:11px;box-sizing:border-box;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:18px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.ring{border:2px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green)}
+.x{margin:-8px 0 12px 20px}.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.b{margin:-4px 0 12px 8px;padding:10px 12px;background:var(--inset);border-radius:12px;overflow:hidden}
+.red{color:var(--redink)}.amb{color:var(--amberink)}
+.gl{height:44px;border-radius:22px;background:var(--raised);border:1px solid var(--hair);box-shadow:0 2px 8px rgba(20,24,32,.06);display:flex;align-items:center;justify-content:center;padding:0;color:var(--ink);box-sizing:border-box}
+.gl button{background:none;border:0;width:44px;height:42px;padding:0;color:var(--link);display:flex;align-items:center;justify-content:center}
+.dock{position:absolute;left:0;right:0;bottom:0;padding:28px 12px 30px;background:linear-gradient(to bottom,transparent,var(--paper) 24px)}
+</style>
+</helmet>
+<div class="sheet L" style="width: 1816px; height: 1330px; padding: 48px; display: flex; flex-direction: column; gap: 28px">
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h1 class="T">Diagnosis</h1>
+<p class="w" style="font-size: 15px; line-height: 21px; max-width: 900px">Two screens from the current build, each beside the same rows redrawn: same events, same order, same words. On the right the stretches of work are drawn open to their intents, so every row can be compared. Their two heading lines make the list longer, so its last two rows sit under the composer.</p>
+</div>
+
+<div style="display: flex; gap: 24px; align-items: flex-start">
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<p class="h">Today <span style="font-weight: 400; color: var(--ink3)">rows-all-folded</span></p>
+<img src="/_blob/9b4c8a78676e0a9c1c1b599d12ee227e" alt="Current build: a run of machinery rows at mixed indents and heights" style="width: 402px; height: 874px; display: block; border-radius: 40px; box-shadow: 0 0 0 1px var(--hair)">
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<p class="h">Proposed</p>
+<div class="ph scr">
+<div style="display: flex; justify-content: space-between; padding-top: 58px">
+<button class="gl" aria-label="Back" style="width: 44px"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"></path></svg></button>
+<div class="gl" style="padding: 0 4px"><button aria-label="Session details"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10M3 5h.01M3 10h.01M3 15h.01"></path></svg></button><button aria-label="Find"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"></circle><path d="m13.5 13.5 3.5 3.5"></path></svg></button></div>
+</div>
+<p style="font: 700 22px/27px ui-serif,'New York','Iowan Old Style',Georgia,serif; margin: 14px 0 2px">Tidy the hook notes and watch the build</p>
+<p class="m">harbor</p>
+<div style="display: inline-flex; align-items: center; height: 32px; padding: 0 12px; margin: 6px 0 2px -2px; border-radius: 16px; background: var(--raised); border: 1px solid var(--hair); font-size: 15px">1 watch armed</div>
+<div class="r o"><span class="dia" role="img" aria-label="Failed"></span><span class="t">5 actions</span><span class="k red">· 2 failed</span></div>
+<div class="g">
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the hook notes</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the watch notes</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for other mentions</span></div>
+<div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t i">Save what I learned</span><span class="k red">· failed</span></div>
+<div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t red">A hook failed</span></div>
+</div>
+<p class="p" style="margin: 4px 0">Editing the hook notes.</p>
+<div class="r o"><span class="t">4 actions</span></div>
+<div class="g">
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Retitle the notes</span></div>
+<div class="r f"><span class="t">A hook added context</span></div>
+<div class="r f"><span class="t">A hook added context</span></div>
+<div class="r f"><span class="t">Notes handed over</span></div>
+<div class="r f"><span class="t i">The notes are tidy. What is left is to see whether the race run</span><span class="k">· ~20 tokens</span></div>
+</div>
+<p class="p" style="margin: 4px 0">Checking on the race run.</p>
+<div class="r l"><span class="k">Watch matched</span><span class="t n">Tell me as soon as the race run reports a failing test</span></div>
+<p class="c x c1" style="color: var(--ink3)">--- FAIL: TestRetryBudget/endpoint_07 (0.02s)</p>
+<div class="dock"><div class="gl" style="justify-content: flex-start; gap: 8px; padding: 0 5px 0 12px"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12"></path></svg><span style="flex: 1; font-size: 17px; color: var(--ink3)">Message</span><span style="width: 34px; height: 34px; border-radius: 50%; background: var(--accent); opacity: .35; display: flex; align-items: center; justify-content: center; color: var(--onaccent)"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5"></path></svg></span></div></div>
+</div>
+</div>
+
+<div style="width: 40px"></div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<p class="h">Today <span style="font-weight: 400; color: var(--ink3)">notifications-and-delegate-folded</span></p>
+<img src="/_blob/6d473276316109b08a542fe589687dfb" alt="Current build: job, watch and agent rows with their own indents and sizes" style="width: 402px; height: 874px; display: block; border-radius: 40px; box-shadow: 0 0 0 1px var(--hair)">
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 10px">
+<p class="h">Proposed</p>
+<div class="ph scr">
+<div style="display: flex; justify-content: space-between; padding-top: 58px; position: absolute; left: 16px; right: 16px; top: 0; z-index: 1">
+<button class="gl" aria-label="Back" style="width: 44px"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"></path></svg></button>
+<div class="gl" style="padding: 0 4px"><button aria-label="Session details"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10M3 5h.01M3 10h.01M3 15h.01"></path></svg></button><button aria-label="Find"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"></circle><path d="m13.5 13.5 3.5 3.5"></path></svg></button></div>
+</div>
+<div style="height: 116px"></div>
+<p class="p" style="margin: 0 0 4px">I'll hand the audit to a delegate and look at the replay metrics meanwhile.</p>
+<div class="r l"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 4.5c.6 2.6 1.4 3.4 4 4-2.6.6-3.4 1.4-4 4-.6-2.6-1.4-3.4-4-4 2.6-.6 3.4-1.4 4-4z"></path><path d="M12 2c.3 1.3.7 1.7 2 2-1.3.3-1.7.7-2 2-.3-1.3-.7-1.7-2-2 1.3-.3 1.7-.7 2-2z"></path></svg><span class="k">Started agent</span><span class="t n">replay-budget-audit</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for budget checks in replays</span></div>
+<div class="r l"><span class="k">Agent reported</span><span class="t n">replay-budget-audit</span></div>
+<p class="a x c3">Replayer never consults the budget. Bulk replays (harbor deadletter replay --all) can send 5,000 requests to one endpoint in under a minute.</p>
+<div class="r l"><span class="k">Job finished</span><span class="t n">Repeat the dead-letter tests</span></div>
+<p class="c x c1" style="color: var(--ink3)">ok    github.example/harbor/internal/deadletter  2.917s</p>
+<div class="r l"><span class="dia" role="img" aria-label="Failed"></span><span class="k red">Job failed · exit 1</span><span class="t n">Lint the signing package</span></div>
+<p class="c x c1" style="color: var(--ink3)">3 issues.</p>
+<div class="r f"><span class="t">Jobs still running</span></div>
+<div class="r l"><span class="dot" role="img" aria-label="Needs you"></span><span class="k amb">Agent finished</span><span class="t n">replay-budget-audit</span></div>
+<p class="a x c3" style="margin-bottom: 2px">Replays bypass the per-endpoint retry limit. The bulk path in deadletter/replay.go posts every letter straight to the receiver, and nothing throttles it.</p>
+<p class="a amb" style="margin: 0 0 12px 20px">Bulk replays (--all) were not run against a live receiver.</p>
+<p class="p" style="margin: 4px 0 14px">The audit confirms it: replays bypass the budget entirely. A bulk replay can send up to 5,000 requests to one endpoint at once, which is exactly what the budget exists to stop.</p>
+<p class="p">This query finds endpoints that received bulk replays last week:</p>
+<div class="dock"><div class="gl" style="justify-content: flex-start; gap: 8px; padding: 0 5px 0 12px"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12"></path></svg><span style="flex: 1; font-size: 17px; color: var(--ink3)">Message</span><span style="width: 34px; height: 34px; border-radius: 50%; background: var(--accent); opacity: .35; display: flex; align-items: center; justify-content: center; color: var(--onaccent)"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5"></path></svg></span></div></div>
+</div>
+</div>
+
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 40px">
+<p class="w"><b>1. Rows are drawn by where they come from on the wire, so the type cannot say who is speaking.</b> A hook's notice and an agent's quiet note share a style; a thought and a delegate's report share another. Proposed: New York means an agent wrote it, SF means the app did, mono means a machine printed it.</p>
+<p class="w"><b>2. Point size is doing three jobs.</b> It changes with importance, with kind, and with length (a notice is 13 pt or 15 pt by how long it is). Proposed: three sizes with one meaning each. 17 is said to you, 15 is the work, 13 is a label.</p>
+<p class="w"><b>3. Five left edges, none with a meaning.</b> 0, 14, 21, 22 and 36 pt today, and a status mark pushes its row's words sideways. Proposed: two. What is said starts at 16. The work starts at 36, and the tool glyph or status mark sits between them.</p>
+<p class="w"><b>4. The 44 pt target is a layout unit for some rows and not for others.</b> That is the 44, 18, 44 rhythm. Proposed: every row is one 44 pt slot, tappable or not, so a run of rows keeps one pitch.</p>
+<p class="w"><b>5. Failure has four drawings and warnings a fifth.</b> Proposed: one. A red diamond or amber dot in the mark column, and the fact in the signal ink on the row itself. No second line, no chip, no neutral failure.</p>
+<p class="w"><b>6. Folding is being asked to do a filter's job.</b> Six levels re-fold what the person opened, and nothing remembers it. Decided: the levels stay and set how rows arrive. A tap takes one row a step deeper, and it stays as you left it.</p>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1816,"height":1330}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

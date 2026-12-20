@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Session details</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--sel:#B1C2FF;--desk:#E9ECF1;--glass:rgba(255,255,255,.82)}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--sel:#454C74;--desk:#060607;--glass:rgba(37,41,49,.86)}
+.D [data-today],.D [data-light-only],.D .lo{display:none}
+.sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
+.sheet *{box-sizing:border-box}
+.sheet :where(p,h1,h2,ul){margin:0}
+.sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
+.T{font:700 34px/40px var(--ny)}
+.lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
+.lede b{color:var(--ink);font-weight:600}
+.h{font:600 15px/20px var(--sf);color:var(--ink)}
+.w{font:13px/18px var(--sf);color:var(--ink2)}
+.w b,.ul b{color:var(--ink);font-weight:600}
+.w code,.ul code,.tk code,.lede code{font:12px/18px var(--mono);color:var(--ink)}
+.m{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.pans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;align-items:start}
+.pans.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pan{background:var(--paper);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.ul{padding-left:16px;display:flex;flex-direction:column;gap:6px;font:13px/18px var(--sf);color:var(--ink2)}
+.pick{display:inline-block;padding:0 6px;border-radius:8px;background:var(--accent);color:var(--onaccent);font:600 11px/16px var(--sf);vertical-align:1px}
+.scs{display:flex;flex-wrap:wrap;gap:44px 32px;align-items:flex-start}
+.sc{display:flex;flex-direction:column;gap:10px}
+.lb,.pr{display:flex;gap:24px;align-items:flex-start}
+.lb .m{width:402px}
+.sc>.ul{max-width:828px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
+.none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
+.tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
+.tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
+.tk thead th{border-top:0;color:var(--ink3);padding-top:0}
+.tk tbody th{color:var(--ink);font-weight:600;white-space:nowrap}
+
+.ph{width:402px;flex:none;position:relative;overflow:hidden;background:var(--paper);color:var(--ink);padding:0 16px 16px;font:15px/20px var(--sf)}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tb{display:flex;align-items:center;gap:8px;height:60px}
+.gap{flex:1}
+.tt{flex:1;min-width:0;text-align:center;font:600 17px/22px var(--sf);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .gb,.gp{height:44px;border-radius:22px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);display:flex;align-items:center;justify-content:center;flex:none;color:var(--ink)}
+.sheet .gb{width:44px}
+.gp{padding:0 4px}
+.sheet .gp button{width:40px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--link)}
+.sheet .gb.new{background:var(--accent);color:var(--onaccent);box-shadow:none}
+.sheet .gb.wd{width:auto;padding:0 16px;gap:8px;font:600 15px/20px var(--sf)}
+.mh{font:700 34px/41px var(--ny);display:flex;align-items:center;gap:10px;padding:2px 0 10px}
+.dn::after{content:"";width:9px;height:9px;border:solid var(--ink2);border-width:0 2.4px 2.4px 0;transform:rotate(45deg);margin-top:-6px}
+.ct{font:700 22px/27px var(--ny)}
+.ct.dn{display:flex;align-items:center;gap:8px}
+.ct.dn::after{width:7px;height:7px;border-width:0 2px 2px 0;margin-top:-4px}
+.sh{font:600 20px/25px var(--ny);padding:24px 0 4px}
+.strip{display:flex;gap:22px;border-block:1px solid var(--hair);padding:8px 0;white-space:nowrap}
+.strip span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}.strip b{display:flex;align-items:center;font:600 17px/22px var(--sf);color:var(--ink)}
+.strip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim);margin-right:6px}
+
+.lr{position:relative;display:flex;flex-direction:column;gap:2px;min-height:44px;padding:12px 0 12px 20px;justify-content:center}
+.lr+.lr::before,.hr::before{content:"";position:absolute;left:20px;right:0;top:0;height:1px;background:var(--hair)}
+.l1{display:flex;align-items:flex-start;gap:10px}
+.ti{flex:1;min-width:0;font:17px/22px var(--sf);color:var(--ink)}
+.hv{font-weight:600}
+.l1 .m{flex:none;padding-top:3px}
+.l2{font:15px/20px var(--sf);color:var(--ink2)}
+.l3{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.nest{margin-left:16px}
+.dim .ti{color:var(--ink3)}
+.lr>.ic,.r>.ic{position:absolute;left:-2px;top:15px;width:16px;height:16px;color:var(--ink3)}
+.dot,.dia,.ring,.un,.half,.open,.done{position:absolute;left:1px;top:18px;width:11px;height:11px;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:19px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.ring{border:1.8px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green);transform:rotate(40deg)}
+.un{left:2.5px;top:19.5px;width:8px;height:8px;background:var(--ink)}
+.open,.half,.done{left:0;top:17px;width:13px;height:13px;border:1.6px solid var(--ink2)}
+.half{background:linear-gradient(90deg,var(--ink2) 50%,transparent 50%)}
+.done{background:var(--ink2)}
+.st .dot,.st .dia,.st .ring,.ll .dot,.ll .dia,.ll .ring{position:static;flex:none}
+.pt{display:flex;align-items:flex-end;gap:3px;height:20px;flex:none;margin-top:1px}
+.pt i{width:3px;height:3px;border-radius:1.5px;background:var(--green)}
+.pt .z{background:var(--ink3);opacity:.6}
+
+.p{font:17px/25.5px var(--ny);color:var(--ink)}
+.a{font:15px/21px var(--ny);color:var(--ink2)}
+.s{font:15px/20px var(--sf);color:var(--ink2)}
+.c{font:13px/19.5px var(--mono);color:var(--ink)}
+.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;font:15px/20px var(--sf);color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.k{flex:none}
+.n{color:var(--ink)}
+.i{font:italic 15px/20px var(--ny)}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}
+.l::after{margin-left:auto;margin-right:3px}
+.out::after{content:"";flex:none;margin-left:auto;margin-right:2px;width:8px;height:8px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;background:linear-gradient(to top right,transparent calc(50% - .8px),var(--ink3) calc(50% - .8px),var(--ink3) calc(50% + .8px),transparent calc(50% + .8px))}
+.ud{width:8px;height:14px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-left:3px}
+.bub{margin-left:auto;width:fit-content;max-width:310px;padding:10px 14px;border-radius:20px;background:#4F5BF5;color:#fff;font:17px/23.5px var(--sf)}
+.red{color:var(--redink)}
+.amb{color:var(--amberink)}
+.hl{background:var(--sel);border-radius:4px;padding:1px 0}
+.hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
+.st .m{margin-left:auto;font-weight:400}
+.rt{font:600 17px/22px var(--sf);color:var(--ink)}
+.row{display:flex;align-items:center;gap:12px}
+.end{justify-content:flex-end}
+.sheet .btn{height:44px;padding:0 20px;border-radius:22px;background:var(--wash);color:var(--ink);font:600 17px/22px var(--sf);flex:none;display:flex;align-items:center;gap:8px}
+.sheet .btn.go{background:var(--accent);color:var(--onaccent)}
+.sheet .btn.sq{width:44px;padding:0;justify-content:center}
+.sheet .opt{display:flex;align-items:center;gap:12px;min-height:44px;padding:11px 12px;border-radius:12px;background:var(--wash);font:500 17px/22px var(--sf);color:var(--ink);width:100%}
+.opt i{flex:none;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.opt i.on{background:var(--accent);box-shadow:inset 0 0 0 5px var(--accent),inset 0 0 0 20px var(--onaccent)}
+.fld{min-height:44px;padding:11px 12px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--edge);font:17px/22px var(--sf);color:var(--ink3)}
+.dock{display:flex;flex-direction:column;gap:8px;padding-top:8px}
+.flo{display:flex;align-items:center;justify-content:flex-end;height:44px;position:relative}
+.flo .mid{position:absolute;left:50%;transform:translateX(-50%)}
+.cmp{display:flex;align-items:center;gap:10px;min-height:44px;border-radius:22px;padding:0 5px 0 12px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);font:17px/22px var(--sf);color:var(--ink3)}
+.cmp.tall{flex-direction:column;align-items:stretch;gap:0;padding:0 5px 5px 12px}
+.cmp .tx{color:var(--ink);padding:11px 4px 6px}
+.cmp .ft{display:flex;align-items:center;gap:8px;min-height:34px;font:15px/20px var(--sf);color:var(--ink2)}
+.cmp .ic{color:var(--ink)}
+.disc{width:34px;height:34px;border-radius:17px;background:var(--accent);color:var(--onaccent);display:flex;align-items:center;justify-content:center;flex:none;margin-left:auto}
+.cmp .disc .ic{color:var(--onaccent);width:18px;height:18px}
+.disc.off{opacity:.35}
+.cx{width:16px;height:16px;border-radius:50%;border:2px solid var(--wash);border-top-color:var(--accent);flex:none}
+.chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px 0 8px;border-radius:8px;background:var(--wash);font:13px/18px var(--mono);color:var(--ink)}
+.chip .ic{width:14px;height:14px;color:var(--ink3)}
+.thumb{width:56px;height:56px;border-radius:8px;background:linear-gradient(135deg,var(--wash),var(--edge));flex:none}
+.lab{font:600 13px/18px var(--sf);color:var(--ink2);padding:16px 0 6px}
+.b{background:var(--inset);border-radius:12px;padding:10px 12px;overflow:hidden}
+.b .c{white-space:pre-wrap;word-break:break-word}
+.bh{display:flex;align-items:center;gap:8px;padding-bottom:8px;color:var(--ink3)}
+.bh .c{color:var(--ink2);flex:1;min-width:0}
+.bh .ic{width:16px;height:16px}
+.dl{margin:0 -12px;padding:0 12px}
+.da{background:var(--add)}
+.dd{background:var(--del)}
+.ll{display:flex;align-items:center;gap:8px;min-height:44px;font:15px/20px var(--sf);color:var(--ink2)}
+.kv{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:11px 0;font:15px/20px var(--sf);color:var(--ink2)}
+.kv .v{color:var(--ink);text-align:right;min-width:0}
+.gauge{height:4px;border-radius:2px;background:var(--wash);overflow:hidden}
+.gauge i{display:block;height:4px;width:8%;background:var(--ink2);border-radius:2px}
+.tog{width:51px;height:31px;border-radius:16px;background:var(--accent);position:relative;flex:none}
+.tog::after{content:"";position:absolute;right:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--edge);margin:6px auto 0}
+.sw{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.sw div{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.sw i{display:block;width:96px;height:60px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)}
+
+.ax .ti{font-size:53px;line-height:62px}
+.ax .l2{font-size:49px;line-height:58px}
+.ax .l3,.ax .m{font-size:44px;line-height:52px}
+.ax .mh{font-size:58px;line-height:66px}
+.ax .sh{font-size:55px;line-height:62px;padding-top:28px}
+.ax .lr{padding-left:28px;gap:4px}
+.ax .lr+.lr::before{left:28px}
+.ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:33px}
+.ax .dia{width:16px;height:16px;left:2px;top:35px;border-radius:3px}
+.ax .ring{border-width:3px}
+.ax .st{font-size:49px;line-height:58px;gap:14px}
+.ax .rt{font-size:53px;line-height:62px}
+.ax .s{font-size:49px;line-height:58px}
+.sheet .ax .btn{height:auto;min-height:88px;padding:12px 28px;border-radius:44px;font-size:53px;line-height:62px;justify-content:center;width:100%;flex-wrap:wrap}
+.ax .card{padding:20px;gap:12px}
+.ax .strip{font-size:44px;line-height:52px;min-height:76px}
+.l2 b{font-weight:600}
+.c2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cv{display:inline-block;flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin:0 2px 1px 6px}
+.cv.op{transform:rotate(135deg);margin-bottom:3px}
+.big{font:17px/22px var(--sf)}
+.sheet .pl{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--ink2);margin:-12px -10px -12px 0;flex:none}
+.stk{display:flex;gap:26px;border-block:1px solid var(--hair);padding:8px 0;width:370px}
+.stk span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}
+.stk b{font:700 20px/24px var(--ny);color:var(--ink)}
+.fold{position:absolute;left:0;right:0;top:812px;height:0;border-top:1px dashed var(--edge);z-index:2}
+.fold::after{content:"bottom of the screen";position:absolute;right:8px;top:-17px;font:11px/14px var(--sf);color:var(--ink3);background:var(--paper);padding:0 4px;border-radius:4px}
+.sheet .chip button{display:flex;color:var(--ink3)}
+.sheet .pill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:17px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 4px 12px rgba(0,0,0,.06);font:15px/20px var(--sf);color:var(--ink)}
+.pill .ring,.pill .dot,.pill .dia{position:static;flex:none}
+.pill .ic{width:16px;height:16px;color:var(--ink3)}
+.fadetop{-webkit-mask-image:linear-gradient(transparent,#000 30px);mask-image:linear-gradient(transparent,#000 30px)}
+.r>.dot,.r>.ring{top:17px}
+.r>.dia{top:18px}
+.blk{background:var(--wash);border-radius:12px;margin:0 -8px;padding:8px}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ax .ti{flex:none}
+.ax .pt{zoom:1.6}
+.ax .cv{width:14px;height:14px;border-width:3.5px 3.5px 0 0}
+.ax.ph{padding-bottom:24px}
+.tile{display:flex;flex-direction:column;gap:8px}
+.tile>div:first-child{height:96px;display:flex;align-items:center;justify-content:center;padding:12px}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px}
+.rad{display:flex;gap:20px;align-items:flex-end}
+.rad div{display:flex;flex-direction:column;gap:6px}
+.rad i{display:block;width:88px;height:56px;background:var(--raised);box-shadow:0 0 0 1px var(--edge)}
+.sheet .pill{max-width:100%;white-space:nowrap}
+.ou{width:12px;height:12px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin:5px 2px 0 auto}
+.kv.hr::before{left:0}
+.tk.wr tbody th{white-space:normal;width:48%}
+</style>
+</helmet>
+<div class="sheet L" style="width: 1800px; height: 4150px">
+<h1 class="T" data-light-only>Session details</h1>
+<p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). Session details is the sheet behind the toolbar's list button: what the session has running, and what it is. Its structure stays. <b>Every list in it becomes the same row the Board uses</b>, weight comes to mean "running", and the things that go somewhere all say so the same way.</p>
+<div class="pans lo">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>Agents, jobs, watches, tasks and links share the list row</b> of board 15, with the age on the title line. Why: today each section builds its own row.</li>
+<li><b>Semibold means running or in progress.</b> Finished things are regular. Why: on the Board weight means live or unread; here every title is bold today.</li>
+<li><b>"1 finished agent" and "2 finished tasks"</b> carry the chevron after the words, at the text edge. The words are in secondary ink and the chevron in tertiary. Why: board 2's mark for "opens here"; today it is an accent chevron in the mark column.</li>
+<li><b>"Finished" loses its check icon.</b> Why: no icon inside the words, and a finished thing carries no mark.</li>
+<li><b>A section's title stands alone, centred.</b> Why: the session's name under every title is cut off, and the landing already names it.</li>
+<li><b>A saved link is a row that leaves Evener:</b> link glyph, title in ink, address in SF Mono, the arrow at the trailing edge. Why: no accent-blue titles, and the arrow says what a tap does.</li>
+<li><b>Session info's settings are plain rows</b>, like the workspace facts under them. The white cards go. Why: one kind of row on the page.</li>
+<li><b>The session's name wraps to two lines</b> on Session info. Why: this is the page for reading it whole.</li>
+<li><b>"Session actions"</b> takes the chevron after the words.</li>
+<li><b>The context meter is the system's linear progress view.</b> Why: it is two capsules drawn by hand today. It looks the same.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">What stays</p>
+<ul class="ul">
+<li>The sheet, its landing page, and the two groups: Activity and Session.</li>
+<li>A landing row: glyph, name, count or "1 of 2 running", chevron.</li>
+<li>A section's bar: Back, the sections menu and Close.</li>
+<li>Search fields on Agents, Jobs and Saved links.</li>
+<li>Task marks: empty, half and filled circles in the mark column. At accessibility sizes they stop at 20 pt like every mark (board 13), so task titles keep the text edge every other section has.</li>
+<li>A running agent that has gone silent keeps its "Quiet for 3m" line under the description, as the row's caption line. The Agents scene shows one that is not quiet.</li>
+<li>Notes: the person's note in SF and editable, the agent's in New York under its label.</li>
+<li>What every Session info row opens, and the Goal and Context fields.</li>
+<li>Row menus, swipe to remove a link, the Stop dialog for an agent, and the Files browser. They are the system's.</li>
+<li>The empty states of each section keep their words.</li>
+</ul>
+<p class="h" style="padding-top:8px">Data the app may not have</p>
+<ul class="ul">
+<li><b>A watch's "Notifies".</b> Today it shows a raw reference. Naming the session ("This session", or its title) needs the app to resolve that reference. If it cannot, the row is left out; a raw id is never shown.</li>
+<li><b>The working directory from <code>~</code>.</b> The same need as the approval card on board 17: the host's home folder, or the short form from the hub.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Overview/</code>.</li>
+<li>The list row, the link row, the leaves-Evener arrow and the pick-a-value mark are on board 15. The fold's chevron is board 2's.</li>
+<li>Session info's rows: label in secondary ink at the leading edge, value in ink at the trailing edge. A value that a machine made (a path, a repository, a branch) is SF Mono. A row that goes somewhere ends in the chevron; a row that picks a value ends in the up-down mark.</li>
+</ul>
+<p class="h" style="padding-top:8px">Captures left out or cropped</p>
+<ul class="ul">
+<li>Watch details: today's capture shows a raw reference id.</li>
+<li>Saved links: the only capture is mid-swipe.</li>
+<li>Session info: cropped above its workspace rows, which show a path from the root of the disk.</li>
+</ul>
+<p class="h" style="padding-top:8px">Your call</p>
+<ul class="ul">
+<li>Nothing on this board needs a decision. It applies rules you have already set.</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc">
+<p class="h">Landing</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:620px" data-today role="img" aria-label="Today: the Session details landing page with Activity and Session groups"><img src="/_blob/ecb3037dff249eeec0cd7d59ce0dcd1e" style="margin-top:-50px" alt=""></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><div class="gap"><p class="rt" style="font-size:15px;line-height:20px">Session details</p><p class="m">Add a retry budget to the webhook dispatcher</p></div><button class="gb" aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<p class="lab" style="padding-top:6px">Activity</p>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19c0-3.3 2.7-5 6-5s6 1.7 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14c2.5 0 4 1.5 4 4"/></svg><p class="l1 row"><span class="ti">Agents</span><span class="m">1 of 2 running</span><i class="cv"></i></p></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10l3 2-3 2M12.5 15H16"/></svg><p class="l1 row"><span class="ti">Jobs</span><span class="m">1 of 2 running</span><i class="cv"></i></p></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/></svg><p class="l1 row"><span class="ti">Watches</span><span class="m">1</span><i class="cv"></i></p></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="7" r="2"/><circle cx="5.5" cy="17" r="2"/><path d="M11 7h9M11 17h9"/></svg><p class="l1 row"><span class="ti">Tasks</span><span class="m">5</span><i class="cv"></i></p></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><p class="l1 row"><span class="ti">Files</span><i class="cv"></i></p></div>
+<p class="lab">Session</p>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/></svg><p class="l1 row"><span class="ti">Session info</span><i class="cv"></i></p></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1"/><path d="M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1"/></svg><p class="l1 row"><span class="ti">Saved links</span><span class="m">1</span><i class="cv"></i></p></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 9h16M8 13.500h8"/></svg><p class="l1 row"><span class="ti">Notes</span><span class="m">2</span><i class="cv"></i></p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays. It is already the list row: glyph in the mark column, name at the text edge, count and chevron at the trailing edge.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Agents</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:380px" data-today role="img" aria-label="Today: the Agents section with one running agent and a fold for one finished agent"><img src="/_blob/a234414c5d5d7c3944c1132248eb7399" style="margin-top:-50px" alt=""></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Agents</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
+<div class="cmp" style="margin-bottom:4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><span>Search agents</span></div>
+<div class="lr"><span class="ring"></span><p class="l1 row"><span class="ti hv">backoff-load-test</span><span class="m">18m</span><i class="cv"></i></p><p class="l2">Run the backoff load test against a failing receiver</p></div>
+<div class="r hr"><span class="t">1 finished agent</span><i class="cv"></i></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The age joins the title line, as on the Board. The fold starts at the text edge with its chevron after the words.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Jobs</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:480px" data-today role="img" aria-label="Today: the Jobs section with every title bold and a check icon before Finished"><img src="/_blob/56bb6927d896ae8baae7599b8566f950" style="margin-top:-50px" alt=""></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Jobs</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
+<div class="cmp" style="margin-bottom:4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><span>Search jobs</span></div>
+<div class="lr"><span class="ring"></span><p class="l1 row"><span class="ti hv">Run the dispatcher tests under the race detector</span><span class="m">3m</span><i class="cv"></i></p><p class="l2 c" style="color:var(--ink2)">go test ./internal/dispatch/... -race -count=5</p></div>
+<div class="lr"><p class="l1 row"><span class="ti">Run the retry tests twenty times</span><i class="cv"></i></p><p class="l2 c" style="color:var(--ink2)">go test ./internal/dispatch/... -run 'TestRetry' -count=20</p><p class="l3">Finished</p></div>
+<div class="lr"><p class="l1 row"><span class="ti">Vet the dispatcher package</span><i class="cv"></i></p><p class="l2 c" style="color:var(--ink2)">go vet ./...</p><p class="l3">Finished</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Only the running job is semibold and marked. The command stays SF Mono.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Watches</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:330px" data-today role="img" aria-label="Today: the Watches section with one watch"><img src="/_blob/d00f64f30d63854637d5d57aaeab7377" style="margin-top:-50px" alt=""></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Watches</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/></svg><p class="l1 row"><span class="ti hv">Tell me if the race run fails</span><i class="cv"></i></p><p class="l2">Run the dispatcher tests under the race detector</p><p class="l2 c c1" style="color:var(--ink2)">(?m)^(?:--- FAIL:|WARNING: DATA RACE)[^\n]*</p><p class="l3">Watching</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>An armed watch is live, so its title is semibold. Its chevron is the standard one; today's is paler than the other sections'.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Watch details</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="none" data-today>Capture left out: it shows a raw reference id on the Notifies row. Today the page lists the watch, a Job link row, Notifies, Created and the output rule.</div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Watch</p><span style="width:44px"></span></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/></svg><p class="l1"><span class="ti hv">Tell me if the race run fails</span></p><p class="l3">Watching</p></div>
+<div class="r l hr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10l3 2-3 2M12.5 15H16"/></svg><span class="k">Job</span><span class="t n">Run the dispatcher tests under the race detector</span></div>
+<div class="kv hr"><span>Notifies</span><span class="v">This session</span></div>
+<div class="kv hr"><span>Created</span><span class="v">Dec 17, 2026 at 10:12 PM</span></div>
+<p class="lab">Output rule</p>
+<div class="b"><p class="c">(?m)^(?:--- FAIL:|WARNING: DATA RACE)[^\n]*</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The Job row is the one link row. The rule is a machine's text, so it sits in a block.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Tasks</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:330px" data-today role="img" aria-label="Today: the Tasks section with three open tasks and a fold for two finished tasks"><img src="/_blob/f5fbf3c6b2fbc80840865a4f8c060f34" style="margin-top:-50px" alt=""></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Tasks</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
+<div class="lr"><span class="half" role="img" aria-label="In progress"></span><p class="l1 row"><span class="ti hv">Wire the budget into the retry scheduler</span><i class="cv"></i></p></div>
+<div class="lr"><span class="open" role="img" aria-label="Not started"></span><p class="l1 row"><span class="ti">Load test backoff against a failing receiver</span><i class="cv"></i></p></div>
+<div class="lr"><span class="open" role="img" aria-label="Not started"></span><p class="l1 row"><span class="ti">Document the budget settings</span><i class="cv"></i></p></div>
+<div class="r hr"><span class="t">2 finished tasks</span><i class="cv"></i></div>
+</div>
+</div>
+</section>
+<section class="sc">
+<p class="h">Saved links</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="none" data-today>The only capture of this section is mid-swipe. Today a link is its title in accent blue over its address in SF Mono, with no mark for leaving the app.</div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Saved links</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
+<div class="cmp" style="margin-bottom:4px"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><span>Search saved links</span></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1"/><path d="M14 10a4 4 0 0 0-5.700 0l-3 3A4 4 0 0 0 11 18.700l1-1"/></svg><p class="l1"><span class="ti">Retry budget pull request</span><svg class="ou" viewBox="0 0 12 12" role="img" aria-label="Opens outside Evener"><path d="M3 9l6-6M4 3h5v5"/></svg></p><p class="l3 c" style="color:var(--ink3)">git.harbor.example/harbor/harbor/pulls/412</p></div>
+</div>
+</div>
+</section>
+<section class="sc">
+<p class="h">Notes</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:330px" data-today role="img" aria-label="Today: the Notes section with the person's note and the agent's note"><img src="/_blob/e048a8cae9511826c0a37deb3c9ca0be" style="margin-top:-50px" alt=""></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Notes</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.500"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/></svg><p class="big" style="color:var(--ink)">Keep the default generous; ops will tune it per customer.</p></div>
+<div class="lr"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.800 5.200L19 10l-5.200 1.800L12 17l-1.800-5.200L5 10l5.200-1.800z"/></svg><p class="l3">The agent's note</p><p class="p">Budget lives in <span style="color:var(--link);text-decoration:underline">internal/dispatch/budget.go</span>. Default: 20 retries per endpoint per 10 minutes.</p></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays. It already follows the faces: SF for what you wrote, New York for what the agent wrote.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Session info</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:600px" data-today role="img" aria-label="Today: Session info with the name cut to one line and the Agent and Board settings in white cards"><img src="/_blob/68c8c43fc7c43feae6359554b92e1797" style="margin-top:-50px" alt=""></div>
+<div class="ph sp">
+<div class="grab"></div>
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Session info</p><div class="gp"><button aria-label="Sections"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>
+<p class="lab" style="padding-top:4px">Name</p>
+<div class="row" style="align-items:flex-start"><h2 class="ct gap">Add a retry budget to the webhook dispatcher</h2><button class="pl" style="margin:-8px -10px 0 0" aria-label="Rename"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16.500 4.500l3 3L8 19z"/></svg></button></div>
+<p class="lab">Goal · Active</p>
+<p class="p">Every outbound webhook respects a per-endpoint retry budget</p>
+<p class="lab">Agent</p>
+<div class="kv"><span>Model</span><span class="v">meridian-large-2<i class="cv"></i></span></div>
+<div class="kv hr"><span>Reasoning effort</span><span class="v">Model default (High)<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></span></div>
+<p class="lab">Board</p>
+<div class="kv"><span>Pinned section</span><span class="v">Not pinned<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></span></div>
+<div class="r hr" style="margin-top:6px"><span class="t n big" style="font-weight:600;margin-left:-20px">Session actions</span><i class="cv"></i></div>
+<p class="lab">Context</p>
+<div class="gauge" role="img" aria-label="8 percent of the context used"><i></i></div>
+<p class="m" style="padding-top:6px">17K of 200K tokens · 8%</p>
+<p class="lab">Workspace</p>
+<div class="kv"><span>Working directory</span><span class="v c">~/src/harbor<i class="cv"></i></span></div>
+<div class="kv hr"><span>Host</span><span class="v">Demo</span></div>
+<div class="kv hr"><span>Repository</span><span class="v c">harbor/harbor</span></div>
+<div class="kv hr"><span>Branch</span><span class="v c">retry-budget</span></div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The three settings lose their white cards and line up with the workspace facts. Model goes to a page, so it ends in the chevron; effort and pinned section pick a value in place, so they end in the up-down mark, as today.</li>
+<li>The name is shown whole.</li>
+</ul>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":4150}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

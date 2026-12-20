@@ -124,6 +124,13 @@ public struct TextStyle: Sendable {
         lineHeight: nil
     )
 
+    /// A label over a group inside a page: Activity, Workspace, Output rule.
+    /// Pair it with secondary ink, never a signal's.
+    public static let groupLabel = TextStyle(
+        font: .system(.footnote, design: .default, weight: .semibold),
+        lineHeight: nil
+    )
+
     /// A state word: Question, Approval, Failed. Pair it with a signal's ink.
     public static let state = TextStyle(
         font: .system(.subheadline, design: .default, weight: .semibold),

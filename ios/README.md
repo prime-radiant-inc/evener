@@ -691,6 +691,15 @@ ios/scripts/capture-screen.sh --appearance dark --out ios/build/screenshots/boar
 Run `ios/scripts/capture-screen.sh --help` for text sizes, the Duo's two
 displays, and capturing without relaunching.
 
+The design boards in `ios/design/boards/` that have sources in
+`ios/design/src/` are built from them. After editing a source, rebuild the
+boards and commit both; CI runs the check:
+
+```sh
+ios/scripts/build-design-boards.py           # rebuild the boards from their sources
+ios/scripts/build-design-boards.py --check   # write nothing; name each board that differs
+```
+
 ## Look at pairing
 
 A debug build opens each pairing screen directly in a scripted state:
@@ -720,5 +729,9 @@ This writes the light, dark and tinted icons into the asset catalog's
 ## Where things are
 
 See [AGENTS.md](AGENTS.md) for the module layout and the rules the code
-follows, and [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
-for what the app is and why.
+follows, [the product docs](../docs/product/README.md) for what the app
+does, [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
+for the app's original design and why (the product docs and the app hold
+where it differs, as with Transcript verbosity), and [the design system
+guide](design/README.md) for how it looks: the design boards and how they
+map to `EvenerDesign`.

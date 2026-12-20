@@ -66,6 +66,8 @@ jobs:
       - name: Check distribution controls against the local Apple API fixture
         working-directory: ios
         run: bundle exec ruby scripts/test-ios-distribution.rb
+      - name: Check the design boards match their sources
+        run: ios/scripts/build-design-boards.py --check
       - name: Check client behavior
         run: ios/scripts/test-kit.sh
       - name: Set up the Go toolchain for the disposable hub
