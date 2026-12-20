@@ -655,6 +655,7 @@ function LiveConversationBody({
     olderPermanent,
     findOlder,
     findWindow,
+    returnToLive,
     cancelFindOlder,
     ownsKeyboard,
     itemLoaded,

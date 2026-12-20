@@ -24,6 +24,7 @@ import { resetConnectionStoreForTests } from "../../stores/connection";
 import { IndexedDBTranscriptCachePort } from "../../stores/indexedDBTranscriptCache";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import {
+  localOutlineSession,
   outlineHydratorFor,
   setTranscriptCachePortForTests,
   settleOutlineWritesForTests,
@@ -154,6 +155,7 @@ function FindHarness() {
     olderPermanent: transcript.olderPermanent,
     findOlder: transcript.findOlder,
     findWindow: transcript.findWindow,
+    returnToLive: transcript.returnToLive,
     cancelFindOlder: transcript.cancelFindOlder,
     ownsKeyboard: () => true,
     itemLoaded: (itemId) => model?.turns.some((each) => each.items.some((item) => item.id === itemId)) ?? false,
@@ -394,14 +396,15 @@ test("In session section action hands off directly to FindBar with the typed que
   expect(request.result.current?.itemId).toBeUndefined();
 });
 
-test.each(["hub", "local"])("steps from an older %s palette match in Find", async (source) => {
+test.each(["hub", "local", "intermediate"])("steps from an older %s palette match in Find", async (source) => {
   const user = userEvent.setup();
-  if (source === "local") {
+  const local = source !== "hub";
+  if (local) {
     setTranscriptCachePortForTests(
       new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory(), keyRange: IDBKeyRange }),
     );
-    const turns = Array.from({ length: 41 }, (_, entry) => {
-      const turn = wireTurn(`turn_${entry}`, entry === 0 || entry === 40 ? `frobnitz ${entry}` : "other");
+    const turns = Array.from({ length: 121 }, (_, entry) => {
+      const turn = wireTurn(`turn_${entry}`, entry % 40 === 0 ? `frobnitz ${entry}` : "other");
       return {
         ...turn,
         version: 1,
@@ -419,6 +422,11 @@ test.each(["hub", "local"])("steps from an older %s palette match in Find", asyn
   }
   await hydrateFocusedSession();
   await settleOutlineWritesForTests();
+  if (local) {
+    const session = localOutlineSession(REF);
+    if (!session) throw new Error("missing local outline session");
+    session.readerPageSize = 40;
+  }
 
   render(
     <NeedsYouProvider>
@@ -434,10 +442,10 @@ test.each(["hub", "local"])("steps from an older %s palette match in Find", asyn
 
   await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
   await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(2));
-  expect(paletteRowsOfKind("searchOlder")).toHaveLength(0);
+  expect(paletteRowsOfKind("searchOlder")).toHaveLength(local ? 1 : 0);
 
   // Pick the older match (first chronological row -> oldest).
-  if (source === "local") expect(threadsStore.getState().threads.get(REF)?.turns).toHaveLength(40);
+  if (local) expect(threadsStore.getState().threads.get(REF)?.turns).toHaveLength(40);
   await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
   expect(screen.queryByRole("dialog")).toBeNull();
 
@@ -454,12 +462,31 @@ test.each(["hub", "local"])("steps from an older %s palette match in Find", asyn
   // Step back to the older match.
   await user.click(within(bar).getByTestId("find-older"));
   expect(bar.getAttribute("data-find-position")).toBe("2");
+  const searchbox = within(bar).getByRole("searchbox");
+  if (local) {
+    // Go back far enough to push entries 80 and 120 out of the two-page reader.
+    await user.clear(searchbox);
+    await user.type(searchbox, "frobnitz 0");
+    await user.click(within(bar).getByTestId("find-older"));
+    await waitFor(() => expect(bar.getAttribute("data-find-position")).toBe("1"));
+    expect(bar.getAttribute("data-find-more")).toBe("false");
+  }
 
   // Escape closes FindBar cleanly.
-  const searchbox = within(bar).getByRole("searchbox");
   searchbox.focus();
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByTestId("find-bar")).toBeNull());
+  if (local) {
+    act(() => openPalette());
+    await user.type(screen.getByRole("combobox"), source === "intermediate" ? "frobnitz 80" : "frobnitz 120");
+    if (source === "intermediate") {
+      await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
+      await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+    }
+    await user.click(paletteRowsOfKind("insession")[0] as HTMLElement);
+    const reopened = await screen.findByTestId("find-bar");
+    await waitFor(() => expect(reopened.getAttribute("data-find-position")).toBe("1"));
+  }
   act(() => closePalette());
 });
 

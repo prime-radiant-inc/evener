@@ -109,6 +109,7 @@ interface FindInSessionOptions {
   olderPermanent: boolean;
   findOlder(): void;
   findWindow?: UseTranscriptResult["findWindow"];
+  returnToLive?: UseTranscriptResult["returnToLive"];
   cancelFindOlder(): void;
   /** Whether this conversation is the one the keyboard is in. */
   ownsKeyboard(): boolean;
@@ -227,6 +228,7 @@ export function useFindInSession({
   olderPermanent,
   findOlder,
   findWindow,
+  returnToLive,
   cancelFindOlder,
   ownsKeyboard,
   itemLoaded,
@@ -429,9 +431,12 @@ export function useFindInSession({
   const request = useFindRequest(ref, paneId);
   useEffect(() => {
     if (!request) return;
+    // The palette searches back from the live tail. Start an off-window
+    // restore there too, so it can reach matches newer than this reader.
+    if (request.itemId && findWindow?.hasNewer && !itemLoaded(request.itemId)) returnToLive?.();
     openWith(request);
     consumeFindRequest(ref);
-  }, [request, openWith, ref]);
+  }, [request, findWindow?.hasNewer, itemLoaded, returnToLive, openWith, ref]);
 
   const close = useCallback(() => {
     cancelSweep();
