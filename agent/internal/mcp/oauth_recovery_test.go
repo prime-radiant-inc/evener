@@ -1170,6 +1170,13 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		var getAttempts atomic.Int32
 		secondGetServed := make(chan struct{})
 		var secondOnce sync.Once
+		// The first GET stays open until NewManager returns: ending it earlier
+		// lets the 1ms reconnect's refusal land while the first connect is
+		// still in tools/list, which fails that connect instead.
+		firstGetRelease := make(chan struct{})
+		var releaseFirstOnce sync.Once
+		releaseFirstGet := func() { releaseFirstOnce.Do(func() { close(firstGetRelease) }) }
+		t.Cleanup(releaseFirstGet)
 		loserSrv := newManagerTestMCPTLSServer(t, "http", newMultiToolServer("loser2", "w", "y"), func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
@@ -1179,6 +1186,10 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 						_, _ = io.WriteString(w, "retry: 1\n\n")
 						if flusher, ok := w.(http.Flusher); ok {
 							flusher.Flush()
+						}
+						select {
+						case <-r.Context().Done():
+						case <-firstGetRelease:
 						}
 						return
 					}
@@ -1215,6 +1226,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 			t.Fatalf("NewManager outcomes = %+v, want empty", outcomes)
 		}
 		t.Cleanup(mgr.Close)
+		releaseFirstGet()
 
 		select {
 		case <-secondGetServed:
