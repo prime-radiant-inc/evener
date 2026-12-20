@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -59,14 +60,23 @@ type PastIndex struct {
 	mu   sync.RWMutex
 	all  []PastEntry // sorted by the Hub session ordering contract
 	byID map[string]PastEntry
-	fts  bool
+	// fts records that the mirror currently stands for the resident rows: a
+	// write committed and no newer edit has superseded it. A write in flight,
+	// a failed write, and a fresh process all clear it, so reads answer from
+	// the resident rows instead of waiting on the mirror.
+	fts bool
 	// gen is a monotonic generation bumped under mu by every index-mutating
 	// swap (Rebuild, UpdateMeta, foldOne, SeedForTest). A publisher captures the
 	// generation of the snapshot it built and abandons its (FTS + fingerprint)
 	// write once a newer mutation has superseded it, so an older snapshot can
 	// never clobber a fresher one's mirror or lock the mirror into stale data.
 	gen uint64
-	// A committed mirror remains a delta baseline even after newer resident edits.
+	// ftsGen records that a mirror write has committed a baseline at some
+	// point, which a later write extends as a delta. It is left alone by a
+	// failed or in-flight write, so it answers "has this mirror ever been
+	// built" where fts answers "is it current". A process that has never
+	// written one (see RebuildResident) must rewrite the mirror whole, which
+	// belongs to the publisher, not to a read.
 	ftsGen uint64
 	// rebuildGen is bumped only by Rebuild's swap. Find captures it before
 	// probing so foldOne does not re-insert a probe when a Rebuild completed in
@@ -283,7 +293,37 @@ func (i *PastIndex) SetBeforeRebuildSwapForTest(fn func()) { i.beforeRebuildSwap
 // rebuild that swapped nothing, or swapped a scan that dropped a session, must
 // not be read as "the index now matches disk". With no state glob there is
 // nothing to scan, so an empty index is complete and covered.
+//
+// The scan writes the search mirror when one has a committed baseline to
+// extend (see takesMirrorNow); the first whole-mirror write belongs to
+// RebuildContext.
 func (i *PastIndex) Rebuild() (bool, error) {
+	return i.rebuild(context.Background(), i.takesMirrorNow(true))
+}
+
+// RebuildContext is Rebuild with a lifetime, and it always writes the mirror:
+// it is the publisher that settles a write a resident rebuild left for it, so
+// it must not defer. The write stops at its next row once ctx ends, rolls its
+// transaction back, and reports the context's error.
+// Shutdown cancels it, so a whole-mirror write cannot hold hub exit and
+// hub.lock.
+func (i *PastIndex) RebuildContext(ctx context.Context) (bool, error) {
+	return i.rebuild(ctx, true)
+}
+
+// RebuildResident rescans the tree and installs the rows without writing the
+// search mirror. It is the startup path's rebuild: opening the mirror rewrites
+// it whole (a fresh process has no published baseline), which is unbounded work
+// the hub must not do before it serves. Searches answer from the resident rows
+// until a later rebuild publishes the mirror; a read cannot repair a mirror
+// that has no committed baseline, so it leaves that write to the publisher.
+func (i *PastIndex) RebuildResident() (bool, error) {
+	return i.rebuild(context.Background(), false)
+}
+
+// rebuild is the scan-and-swap every rebuild shares; publishSearch says whether
+// the swap also mirrors the scan's text.
+func (i *PastIndex) rebuild(ctx context.Context, publishSearch bool) (bool, error) {
 	if i.stateGlob == "" {
 		i.setCovered(true)
 		return false, nil
@@ -334,7 +374,7 @@ func (i *PastIndex) Rebuild() (bool, error) {
 		// superseded attempt's stale view must not move the skip baseline or
 		// emit a diagnostic for a scan that was discarded.
 		i.reportSkips(skipped)
-		return i.publishAndSignal(all, prompts, gen, true), nil
+		return i.publishAndSignal(ctx, all, prompts, gen, publishSearch), nil
 	}
 	// Contended on every attempt: keep the newer in-memory snapshot rather than
 	// overwrite it with a scan already known to be stale.
@@ -732,7 +772,7 @@ func (i *PastIndex) updateMeta(updates map[string]PastEntry, searchPrompts map[s
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	return i.publishAndSignal(fresh, searchPrompts, gen, searchPrompts != nil)
+	return i.publishAndSignal(context.Background(), fresh, searchPrompts, gen, i.takesMirrorNow(searchPrompts != nil))
 }
 
 // sortPastEntries orders entries by the rail's order, the rule the live rail
@@ -766,9 +806,9 @@ func insertSorted(entries []PastEntry, pe PastEntry) []PastEntry {
 // publisher owns both the FTS mirror and rootFingerprint, so writing this
 // stale snapshot would regress rootFingerprint (a spurious onRootChange on
 // unchanged disk) and could lock stale rows into the mirror.
-func (i *PastIndex) publishAndSignal(all []PastEntry, prompts map[string]string, gen uint64, publishSearch bool) bool {
+func (i *PastIndex) publishAndSignal(ctx context.Context, all []PastEntry, prompts map[string]string, gen uint64, publishSearch bool) bool {
 	if publishSearch && i.dbPath != "" {
-		i.publishFTS(all, prompts, gen)
+		_ = i.publishFTS(ctx, all, prompts, gen)
 	}
 	rootFP := rootFingerprint(all)
 	i.mu.Lock()
@@ -780,6 +820,20 @@ func (i *PastIndex) publishAndSignal(all []PastEntry, prompts map[string]string,
 	i.rootFingerprint = rootFP
 	i.mu.Unlock()
 	return rootChanged && i.hook.Fire()
+}
+
+// takesMirrorNow reports whether request-side work should write the mirror now.
+// A mirror with no committed baseline can only be written whole, and the
+// publisher that owns the first write (see RebuildResident) mirrors the rows
+// this work installs, so the request answers from the resident rows instead of
+// paying for that rewrite. Once a baseline exists this work extends it.
+func (i *PastIndex) takesMirrorNow(want bool) bool {
+	if !want {
+		return false
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.ftsGen != 0
 }
 
 // RefreshOne re-reads one already-indexed session's on-disk meta and folds it
@@ -952,15 +1006,34 @@ func (i *PastIndex) ftsCurrentLocked() bool {
 	return i.fts && i.ftsGen == i.gen
 }
 
+// SearchMirrorCurrent reports whether the mirror holds the installed rows. A
+// caller that just rebuilt uses it to tell a publish that landed from one that
+// failed and still owes a retry. An index without a mirror path has nothing to
+// publish and always reports current.
+func (i *PastIndex) SearchMirrorCurrent() bool {
+	if i == nil || i.dbPath == "" {
+		return true
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.ftsCurrentLocked()
+}
+
 // ensureFTSFresh catches up deferred edits and repairs failed publications.
+// A read runs it, so it never waits: a mirror that has never committed a
+// baseline (see RebuildResident) leaves its first write to the publisher, and
+// a write another goroutine is running makes this attempt a no-op rather than
+// a wait. Either way the query answers from the resident rows.
 func (i *PastIndex) ensureFTSFresh() {
 	i.mu.RLock()
 	ftsStale := i.dbPath != "" && !i.ftsCurrentLocked()
+	baseline := i.ftsGen != 0
 	i.mu.RUnlock()
-	if ftsStale {
-		all, gen := i.installedSnapshot()
-		i.publishAndSignal(all, nil, gen, true)
+	if !ftsStale || !baseline {
+		return
 	}
+	all, gen := i.installedSnapshot()
+	i.publishFTSIfIdle(context.Background(), all, nil, gen)
 }
 
 func (i *PastIndex) searchMemory(q string, limit, offset int) []PastEntry {
@@ -1084,25 +1157,55 @@ seq INTEGER NOT NULL
 //
 // Skip a superseded snapshot before writing. If superseded during the write,
 // retain the commit as a baseline; readers require ftsGen to match gen.
-func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen uint64) {
+//
+// It returns the write's error so a caller publishing off the serving path can
+// report the mirror's state; the mirror is marked stale either way.
+func (i *PastIndex) publishFTS(ctx context.Context, all []PastEntry, prompts map[string]string, gen uint64) error {
+	i.beforePublishSeam()
+	i.ftsMu.Lock()
+	defer i.ftsMu.Unlock()
+	return i.publishFTSLocked(ctx, all, prompts, gen)
+}
+
+// publishFTSIfIdle publishes only when no other writer holds the mirror, and
+// reports whether it ran. A read uses it so that a mirror write already in
+// flight — minutes on a large index — never becomes the read's wait.
+func (i *PastIndex) publishFTSIfIdle(ctx context.Context, all []PastEntry, prompts map[string]string, gen uint64) bool {
+	i.beforePublishSeam()
+	if !i.ftsMu.TryLock() {
+		return false
+	}
+	defer i.ftsMu.Unlock()
+	_ = i.publishFTSLocked(ctx, all, prompts, gen)
+	return true
+}
+
+// beforePublishSeam runs pastBeforePublishFTS, which must run before the
+// publisher takes ftsMu: it interleaves a newer mutation between an older
+// publisher's snapshot capture and its write, and a test that publishes from
+// inside it must not find the mirror lock already held.
+func (i *PastIndex) beforePublishSeam() {
 	if pastBeforePublishFTS != nil {
 		pastBeforePublishFTS()
 	}
-	i.ftsMu.Lock()
-	defer i.ftsMu.Unlock()
+}
 
+// publishFTSLocked is publishFTS with ftsMu held by the caller. It reports the
+// mirror write's error so a caller running the write off the serving path can
+// say the mirror stays unavailable; the mirror is marked stale either way.
+func (i *PastIndex) publishFTSLocked(ctx context.Context, all []PastEntry, prompts map[string]string, gen uint64) error {
 	i.mu.Lock()
 	if i.gen != gen {
 		// A newer mutation superseded this snapshot before we could write; the
 		// newer publisher owns the mirror. Abandon without touching it.
 		i.mu.Unlock()
-		return
+		return nil
 	}
 	// A waiter can supply a full prompt or recover one that a racing search
 	// resolved only to its prefix. Reuse only an exact match.
 	if prompts == nil && i.ftsCurrentLocked() && len(i.promptIDs) == 0 {
 		i.mu.Unlock()
-		return
+		return nil
 	}
 	healthy := i.fts
 	i.fts = false
@@ -1110,26 +1213,27 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 
 	var err error
 	if healthy && i.published != nil {
-		err = i.rewriteFTSDelta(i.published, all, prompts)
+		err = i.rewriteFTSDelta(ctx, i.published, all, prompts)
 		if errors.Is(err, errFTSBaselineStale) {
 			// The mirror no longer holds the snapshot the delta was computed
 			// against (its DB file was deleted or replaced); rebuild it whole.
-			err = i.rebuildFTS(all, prompts)
+			err = i.rebuildFTS(ctx, all, prompts)
 		}
 	} else {
-		err = i.rebuildFTS(all, prompts)
+		err = i.rebuildFTS(ctx, all, prompts)
 	}
 	if err != nil {
 		// The table may now reflect neither snapshot, so drop the baseline and
 		// let the next publish (or Search's repair) do a full rewrite.
 		i.published = nil
 		i.ftsRowIDs = nil
-		return
+		return err
 	}
 	i.published = all
 	i.mu.Lock()
 	i.fts, i.ftsGen = true, gen
 	i.mu.Unlock()
+	return nil
 }
 
 // pastBeforePublishFTS, when non-nil, runs at the top of publishFTS just before
@@ -1137,6 +1241,11 @@ func (i *PastIndex) publishFTS(all []PastEntry, prompts map[string]string, gen u
 // mutation between an older publisher's snapshot capture and its write; nil in
 // production.
 var pastBeforePublishFTS func()
+
+// pastAfterFTSRow, when non-nil, runs after each mirror row is written inside a
+// publish. It is a deterministic test seam for ending a write between its rows;
+// nil in production.
+var pastAfterFTSRow func()
 
 // ftsRowEqual reports whether two entries write identical content to
 // past_sessions_fts. Search joins matches in resident order, so a change
@@ -1178,7 +1287,7 @@ var errFTSBaselineStale = errors.New("fts mirror does not match the published sn
 // check would accept it, skip the "unchanged" ids, and leave foreign text in a
 // mirror marked healthy. Either mismatch returns errFTSBaselineStale for
 // publishFTS to repair with a rewrite.
-func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]string) error {
+func (i *PastIndex) rewriteFTSDelta(ctx context.Context, prev, next []PastEntry, prompts map[string]string) error {
 	prevIdx := make(map[string]int, len(prev))
 	for k, e := range prev {
 		prevIdx[e.row.ID] = k
@@ -1200,16 +1309,16 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 	for _, k := range prevIdx {
 		removals = append(removals, i.ftsRowIDs[k])
 	}
-	return i.writeFTSTx(func(tx *sql.Tx) error {
+	return i.writeFTSTx(ctx, func(tx *sql.Tx) error {
 		var rows int
-		if err := tx.QueryRow(countPastSessionsFTS).Scan(&rows); err != nil { //nolint:noctx
+		if err := tx.QueryRowContext(ctx, countPastSessionsFTS).Scan(&rows); err != nil {
 			return err
 		}
 		if rows != len(prev) {
 			return errFTSBaselineStale
 		}
 		var owner, seq int64
-		if err := tx.QueryRow(`SELECT owner, seq FROM past_sessions_fts_state`).Scan(&owner, &seq); err != nil { //nolint:noctx
+		if err := tx.QueryRowContext(ctx, `SELECT owner, seq FROM past_sessions_fts_state`).Scan(&owner, &seq); err != nil {
 			// No state row means a fresh, empty, or foreign DB: treat as stale
 			// (a genuine read error will resurface on the rebuild fallback).
 			if errors.Is(err, sql.ErrNoRows) {
@@ -1223,23 +1332,24 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		i.ftsRowIDs = nextRowIDs
 		i.promptIDs = make(map[string][sha256.Size]byte)
 		for chunk := range slices.Chunk(removals, ftsDeleteChunk) {
-			if _, err := tx.Exec(deletePastSessionsFTS(len(chunk)), chunk...); err != nil { //nolint:noctx
+			if _, err := tx.ExecContext(ctx, deletePastSessionsFTS(len(chunk)), chunk...); err != nil {
 				return err
 			}
 		}
 		if len(inserts) == 0 {
 			return nil
 		}
-		stmt, err := tx.Prepare(insertPastSessionsFTS) //nolint:noctx
+		stmt, err := tx.PrepareContext(ctx, insertPastSessionsFTS)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, rank := range inserts {
 			entry := next[rank]
-			if err := i.execInsertPastSessionsFTS(stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
+			if err := i.execInsertPastSessionsFTS(ctx, stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
 				return err
 			}
+			i.afterFTSRow()
 		}
 		return nil
 	})
@@ -1249,7 +1359,14 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 // transaction, and commits and closes (then chmods the index files) before
 // returning. Both the full rewrite and the incremental delta go through it so
 // they share the open/schema/commit/close/chmod discipline.
-func (i *PastIndex) writeFTSTx(fn func(*sql.Tx) error) error {
+//
+// The transaction takes ctx, so ending that lifetime rolls the write back
+// wherever it has got to: at a statement, between rows, or after the last row
+// but before the commit.
+func (i *PastIndex) writeFTSTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dbDir := filepath.Dir(i.dbPath)
 	if err := i.fs.MkdirAll(dbDir, 0o700); err != nil {
 		return err
@@ -1269,9 +1386,8 @@ func (i *PastIndex) writeFTSTx(fn func(*sql.Tx) error) error {
 			_ = db.Close()
 		}
 	}()
-	// These are local, in-process SQLite file operations (modernc.org/sqlite);
-	// PastIndex.Rebuild is a context-free API, so the non-Context variants are
-	// used deliberately. (noctx)
+	// Schema setup runs before the transaction, so it is not covered by the
+	// rollback: it only creates the tables a fresh mirror needs. (noctx)
 	if err := dropForeignFTSTokenizer(db); err != nil {
 		return err
 	}
@@ -1281,7 +1397,7 @@ func (i *PastIndex) writeFTSTx(fn func(*sql.Tx) error) error {
 	if _, err := db.Exec(createPastSessionsFTSState); err != nil { //nolint:noctx
 		return err
 	}
-	tx, err := db.Begin() //nolint:noctx
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1296,10 +1412,10 @@ func (i *PastIndex) writeFTSTx(fn func(*sql.Tx) error) error {
 	// different owner or an older seq. Bump the seq before the write so a failed
 	// commit never leaves lastSeq claiming a token the file does not have.
 	i.ftsSeq++
-	if _, err := tx.Exec(`DELETE FROM past_sessions_fts_state`); err != nil { //nolint:noctx
+	if _, err := tx.ExecContext(ctx, `DELETE FROM past_sessions_fts_state`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO past_sessions_fts_state(owner, seq) VALUES (?, ?)`, i.ftsOwner, i.ftsSeq); err != nil { //nolint:noctx
+	if _, err := tx.ExecContext(ctx, `INSERT INTO past_sessions_fts_state(owner, seq) VALUES (?, ?)`, i.ftsOwner, i.ftsSeq); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1333,30 +1449,41 @@ func (i *PastIndex) Close() error {
 	return i.readHandle_.close()
 }
 
-func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) error {
+func (i *PastIndex) rebuildFTS(ctx context.Context, entries []PastEntry, prompts map[string]string) error {
 	i.ftsRowIDs = make([]int64, len(entries))
 	i.promptIDs = make(map[string][sha256.Size]byte)
-	return i.writeFTSTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
+	return i.writeFTSTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM past_sessions_fts`); err != nil {
 			return err
 		}
-		return i.insertFTSEntries(tx, entries, prompts)
+		return i.insertFTSEntries(ctx, tx, entries, prompts)
 	})
 }
 
-// insertFTSEntries writes every entry with the prompt prompts holds for it.
-func (i *PastIndex) insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string) error {
-	stmt, err := tx.Prepare(insertPastSessionsFTS) //nolint:noctx
+// insertFTSEntries writes every entry with the prompt prompts holds for it. The
+// statement takes ctx, so a canceled rebuild stops there and rolls its
+// transaction back instead of holding hub exit for the whole mirror write.
+func (i *PastIndex) insertFTSEntries(ctx context.Context, tx *sql.Tx, entries []PastEntry, prompts map[string]string) error {
+	stmt, err := tx.PrepareContext(ctx, insertPastSessionsFTS)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = stmt.Close() }()
 	for rank, entry := range entries {
-		if err := i.execInsertPastSessionsFTS(stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
+		if err := i.execInsertPastSessionsFTS(ctx, stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
 			return err
 		}
+		i.afterFTSRow()
 	}
 	return nil
+}
+
+// afterFTSRow runs pastAfterFTSRow, which must see each row only once its
+// insert has landed inside the write's transaction.
+func (i *PastIndex) afterFTSRow() {
+	if pastAfterFTSRow != nil {
+		pastAfterFTSRow()
+	}
 }
 
 // execInsertPastSessionsFTS writes one mirror row. The full rebuild and the
@@ -1364,12 +1491,12 @@ func (i *PastIndex) insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts ma
 // carries searchFold's result, matching the query side. The id stays verbatim
 // because Search joins match ids back to the resident rows, and the state
 // directory stays verbatim because it is UNINDEXED.
-func (i *PastIndex) execInsertPastSessionsFTS(stmt *sql.Stmt, entry PastEntry, prompt string, rank int) error {
+func (i *PastIndex) execInsertPastSessionsFTS(ctx context.Context, stmt *sql.Stmt, entry PastEntry, prompt string, rank int) error {
 	row := entry.row
 	if id := sha256.Sum256([]byte(prompt)); id != entry.promptID {
 		i.promptIDs[row.ID] = id
 	}
-	result, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), entry.StateDir, rank) //nolint:noctx
+	result, err := stmt.ExecContext(ctx, row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), entry.StateDir, rank)
 	if err != nil {
 		return err
 	}
@@ -1691,7 +1818,7 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 	lower := strings.ToLower(strings.TrimSpace(q))
 	candidateIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
-		_, ok := i.Find(id)
+		_, ok := i.FindForRead(id)
 		if !ok {
 			continue
 		}
@@ -2081,7 +2208,7 @@ func (i *PastIndex) evict(id string, expectedRebuildGen, expectedIDGen uint64, p
 	gen := i.gen
 	all := i.all
 	i.mu.Unlock()
-	i.publishAndSignal(all, nil, gen, publishSearch)
+	i.publishAndSignal(context.Background(), all, nil, gen, i.takesMirrorNow(publishSearch))
 	return true
 }
 
@@ -2215,7 +2342,7 @@ func (i *PastIndex) foldOne(entry PastEntry, prompt string, probeRebuildGen, pro
 	i.gen++
 	gen := i.gen
 	i.mu.Unlock()
-	i.publishAndSignal(all, map[string]string{entry.row.ID: prompt}, gen, publishSearch)
+	i.publishAndSignal(context.Background(), all, map[string]string{entry.row.ID: prompt}, gen, i.takesMirrorNow(publishSearch))
 	return true
 }
 

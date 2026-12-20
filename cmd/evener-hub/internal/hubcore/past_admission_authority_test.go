@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -25,7 +26,7 @@ func admissionAuthorityIndex(t *testing.T, prompt string) (*PastIndex, string, s
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	return idx, dbPath, id
@@ -123,7 +124,7 @@ func TestAdmissionFallsBackWithoutAMirror(t *testing.T) {
 		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 
@@ -162,7 +163,7 @@ func TestSearchAdmittedAppliesAdmitBeforeTheLimit(t *testing.T) {
 		})
 	}
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 

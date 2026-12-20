@@ -277,6 +277,18 @@ func TestSweepRebuildDoesNotWaitBehindASlowRefresh(t *testing.T) {
 		<-release
 	}
 
+	// Park the initial rebuild after its scan and before it swaps the rows in,
+	// so the rename below falls outside every scan the initial pass performs and
+	// only the injected tick can find it.
+	scanned := make(chan struct{})
+	rebuildHold := make(chan struct{})
+	var scannedOnce sync.Once
+	f.past.SetBeforeRebuildSwapForTest(func() {
+		scannedOnce.Do(func() { close(scanned) })
+		<-rebuildHold
+	})
+	var releaseRebuild sync.Once
+
 	ticks := make(chan time.Time, 1)
 	oldTicker := hubTicker
 	hubTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
@@ -293,17 +305,22 @@ func TestSweepRebuildDoesNotWaitBehindASlowRefresh(t *testing.T) {
 		close(release)
 		<-done
 	})
+	// Registered after the shutdown cleanup so it runs first: an assertion that
+	// fails while the rebuild is parked must not leave run() waiting on it.
+	t.Cleanup(func() { releaseRebuild.Do(func() { close(rebuildHold) }) })
 
 	<-entered
-	// The refresh's first pass must not start before the rebuild that gives it
-	// a session list: an empty list reads as "every indexed session is gone"
-	// and Refresh forgets all of them.
-	if sweep.rebuildCount() == 0 {
-		t.Fatal("the first refresh pass ran before any rebuild; an empty list forgets every indexed session")
+	<-scanned
+	// The refresh's first pass may start before a tick's rebuild, but only on an
+	// index that already names sessions: an empty list reads as "every indexed
+	// session is gone" and Refresh forgets all of them.
+	if _, ok := f.past.Lookup(f.sessionID); !ok {
+		t.Fatal("the first refresh pass ran on an index that names no sessions")
 	}
 
 	f.renameSession(t, "Renamed while the refresh was stuck")
 	before := sweep.rebuildCount()
+	releaseRebuild.Do(func() { close(rebuildHold) })
 	ticks <- time.Now()
 
 	// Wait on the rebuild's published result, not on the rebuild counter: the
@@ -326,5 +343,85 @@ func TestSweepRebuildDoesNotWaitBehindASlowRefresh(t *testing.T) {
 	}
 	if sweep.rebuildCount() == before {
 		t.Fatalf("the tick ran %d rebuilds, want at least one: the held refresh blocked the rebuild", sweep.rebuildCount()-before)
+	}
+}
+
+// TestSweepRetriesAMirrorWriteThatDidNotLand pins the gate against a mirror
+// write that fails: the scan still covers the tree, so only the mirror's own
+// state can keep the gate open for the next tick to retry.
+func TestSweepRetriesAMirrorWriteThatDidNotLand(t *testing.T) {
+	root := t.TempDir()
+	projectsRoot := filepath.Join(root, "projects")
+	stateDir := hubtest.ProjectDir(t, projectsRoot, "alpha")
+	now := time.Now().UTC()
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+		ID: hubtest.SessionID(t), CreatedAt: now, UpdatedAt: now, Name: "Sweep fixture",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A file where the mirror's directory belongs: every write to it fails.
+	blocked := filepath.Join(root, "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(projectsRoot, "*"), filepath.Join(blocked, "index.db")))
+	search, err := hubcore.OpenMessageSearch(filepath.Join(t.TempDir(), "search.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = search.Close() })
+	sweep := newHubPastSweep(past, search)
+
+	ctx := context.Background()
+	sweep.sweepRebuild(ctx)
+	if past.SearchMirrorCurrent() {
+		t.Fatal("the mirror reports current after a write that could not land")
+	}
+	before := sweep.rebuildCount()
+	sweep.sweepRebuild(ctx)
+	if got := sweep.rebuildCount() - before; got != 1 {
+		t.Fatalf("the next tick ran %d rebuilds, want 1: a mirror that never landed must be retried", got)
+	}
+}
+
+// TestSweepRefreshesMessagesWhileTheFirstRebuildPublishes pins the startup
+// ordering: startup has already covered the tree, so the message-search refresh
+// reads the resident session list instead of waiting for the first rebuild's
+// mirror write.
+func TestSweepRefreshesMessagesWhileTheFirstRebuildPublishes(t *testing.T) {
+	f := newSweepFixture(t)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.past.SetBeforeRebuildSwapForTest(func() { <-release })
+	t.Cleanup(func() { f.past.SetBeforeRebuildSwapForTest(nil) })
+
+	refreshed := make(chan struct{}, 1)
+	sweep := newHubPastSweep(f.past, f.search)
+	sweep.refresh = func(context.Context) {
+		select {
+		case refreshed <- struct{}{}:
+		default:
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sweep.run(ctx, time.Hour)
+	}()
+
+	select {
+	case <-refreshed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the message-search refresh waited for the first rebuild's mirror write")
+	}
+	unblock()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sweep did not stop")
 	}
 }

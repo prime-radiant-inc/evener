@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -77,7 +78,7 @@ func fuzzScenarioDecisionStoresSurfaceStorageFailures(t *testing.T) {
 		}
 
 		i := closeOnCleanup(t, NewPastIndexWithDB("", "x").SetFs(failingFs{Fs: afero.NewMemMapFs(), mkdirErr: errBoom}))
-		if err := i.rebuildFTS(nil, nil); !errors.Is(err, errBoom) {
+		if err := i.rebuildFTS(context.Background(), nil, nil); !errors.Is(err, errBoom) {
 			t.Fatal(err)
 		}
 		if err := chmodSQLiteIndexFilesFS(failingFs{Fs: afero.NewMemMapFs(), chmodErr: errBoom}, "x"); !errors.Is(err, errBoom) {
