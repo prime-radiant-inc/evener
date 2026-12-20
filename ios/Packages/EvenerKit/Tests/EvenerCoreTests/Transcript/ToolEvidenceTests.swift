@@ -40,6 +40,26 @@ import Testing
         #expect(diff.lines.filter { $0.kind == .added }.count == 2)
     }
 
+    @Test func aFileSearchLooksInTheWorkingFolderWhenItNamesNoFolder() throws {
+        guard case .search(let glob) = try evidence("call_glob") else {
+            Issue.record("not a search")
+            return
+        }
+        #expect(glob.place == ".")
+        guard case .search(let grep) = try evidence("call_grep_capped") else {
+            Issue.record("not a search")
+            return
+        }
+        #expect(grep.place == "agent/tree.go")
+        let blank = SearchEvidence(tool: .listDir, pattern: nil, path: "", globFilter: nil, lines: [])
+        #expect(blank.place == ".")
+    }
+
+    @Test func aWebSearchLooksInNoFolder() {
+        let web = SearchEvidence(tool: .webSearch, pattern: "swift", path: "src", globFilter: nil, lines: [])
+        #expect(web.place == nil)
+    }
+
     @Test func aWriteShowsItsContent() throws {
         #expect(try evidence("call_write_file") == .written(path: "agent/tree_order.go", content: "package agent\n"))
     }

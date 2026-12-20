@@ -69,6 +69,13 @@ public struct SearchEvidence: Equatable, Sendable {
     /// The output's lines, the trailing empty line after a final newline
     /// left out.
     public var lines: [String]
+
+    /// The folder or file a file search looked in: the working folder, `.`,
+    /// when the call named none. A web search looks in no folder.
+    public var place: String? {
+        guard tool != .webSearch else { return nil }
+        return path?.nonEmpty ?? "."
+    }
 }
 
 private func outputLines(_ output: String?) -> [String] {

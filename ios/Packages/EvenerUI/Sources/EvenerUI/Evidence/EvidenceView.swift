@@ -323,10 +323,8 @@ private struct EvidenceHeader: View {
     /// Where a search with a pattern looked. A search without one has the
     /// place as its subject instead.
     private var searchPlace: String? {
-        guard case .search(let search) = evidence, search.tool != .webSearch,
-              search.pattern?.isEmpty == false, let path = search.path,
-              !path.isEmpty, path != "." else { return nil }
-        return path
+        guard case .search(let search) = evidence, search.pattern?.isEmpty == false else { return nil }
+        return search.place
     }
 
     /// A count's words with the noun agreeing with it: 1 match, 2 matches.
@@ -369,8 +367,7 @@ extension ToolEvidence {
         // A search is about its pattern; a listing without one, its folder.
         case .search(let search):
             if let pattern = search.pattern, !pattern.isEmpty { pattern }
-            else if search.tool != .webSearch, let path = search.path, !path.isEmpty { path }
-            else { nil }
+            else { search.place }
         case .skill, .taskList, .questions, .watch, .housekeeping, .raw: nil
         }
     }
