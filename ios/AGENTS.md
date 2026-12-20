@@ -148,8 +148,12 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
 ## Look
 
 - Read [the design system guide](design/README.md) before adding or
-  changing UI. The boards in `design/boards/` are the design; the guide
-  maps them to `EvenerDesign`.
+  changing UI. The boards in `design/boards/` say how the app looks (the
+  design spec above says what it does), and the guide maps them to
+  `EvenerDesign`.
+- A token a board names lives in `EvenerDesign` from the change that lands
+  the board, ahead of its first caller. This is the one exception to the
+  root rule that every production symbol needs a production caller.
 - Colors come from `EvenerDesign`. No color literals in feature code.
 - Match the roles in `appwire-client/typescript/palette.ts`. Use indigo for
   primary actions, links and selection, with the fixed indigo fill for delivered
