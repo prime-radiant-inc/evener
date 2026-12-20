@@ -52,6 +52,10 @@ type acpWorker struct {
 	// The root worker admits every turn verb through it; acpbridge remains the
 	// vendor binding, transcript writer and legacy receipt store.
 	input *agent.HeadlessClientMutationStore
+	// inputProjection mirrors input for the lock-free queue sampler the server
+	// calls during event commits. Emitting a queue change re-enters that
+	// sampler while callers still hold mu, so it must never take mu itself.
+	inputProjection atomic.Pointer[agent.HeadlessClientMutationStore]
 	// srv is the serve path's server, installed once setup finishes. The
 	// MCP surface reads it from its HTTP goroutines, which can serve calls
 	// before the install, so both sides go through the atomic pointer and an

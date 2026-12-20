@@ -51,6 +51,7 @@ func (w *acpWorker) openInputStore() {
 // after an earlier open failed. Caller holds w.mu.
 func (w *acpWorker) ensureInputLocked() (*agent.HeadlessClientMutationStore, error) {
 	if w.input != nil {
+		w.inputProjection.Store(w.input)
 		return w.input, nil
 	}
 	input, err := agent.NewHeadlessClientMutationStore(w.stateDir, w.id, agent.HeadlessClientMutationConfig{
@@ -61,8 +62,10 @@ func (w *acpWorker) ensureInputLocked() (*agent.HeadlessClientMutationStore, err
 		return nil, err
 	}
 	w.input = input
+	w.inputProjection.Store(input)
 	if err := w.recoverInputs(); err != nil {
 		w.input = nil
+		w.inputProjection.Store(nil)
 		return nil, err
 	}
 	w.seedQueueSignature()
@@ -82,14 +85,15 @@ func (w *acpWorker) headlessStore(clientMutationID string) (*agent.HeadlessClien
 }
 
 // queueProjection is the server's queue-facet sampler; it is empty while the
-// input journal has not opened.
+// input journal has not opened. It runs during event commits and stays
+// lock-free with respect to the worker mutex because queue events are emitted
+// while callers hold that mutex.
 func (w *acpWorker) queueProjection() (appwire.QueueState, []appwire.PendingMutation) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.input == nil {
+	input := w.inputProjection.Load()
+	if input == nil {
 		return appwire.QueueState{}, nil
 	}
-	return w.input.QueueProjection()
+	return input.QueueProjection()
 }
 
 func acpPersistenceError(err error) bool {

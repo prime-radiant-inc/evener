@@ -43,7 +43,7 @@ func TestServeACPWirePeer(t *testing.T) {
 	mode := os.Args[len(os.Args)-1]
 	resumable := mode == "acp-wire-resumable-peer"
 	mcpHelper := mode == "acp-wire-mcp-peer"
-	if !resumable && !mcpHelper && mode != "acp-wire-peer" {
+	if !resumable && !mcpHelper && mode != "acp-wire-peer" && mode != "acp-wire-queue-peer" {
 		return
 	}
 	if os.WriteFile("peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600) != nil {
@@ -51,7 +51,10 @@ func TestServeACPWirePeer(t *testing.T) {
 	}
 	scan := bufio.NewScanner(os.Stdin)
 	scan.Buffer(nil, 2<<20)
+	var sendMu sync.Mutex
 	send := func(message map[string]any) {
+		sendMu.Lock()
+		defer sendMu.Unlock()
 		message["jsonrpc"] = "2.0"
 		if json.NewEncoder(os.Stdout).Encode(message) != nil {
 			os.Exit(2)
@@ -156,6 +159,26 @@ func TestServeACPWirePeer(t *testing.T) {
 			}
 			fmt.Fprintln(f, text)
 			f.Close()
+			if raw, err := json.Marshal(text); err == nil {
+				if logFile, err := os.OpenFile("prompt-texts.jsonl", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
+					_, _ = logFile.Write(append(raw, '\n'))
+					_ = logFile.Close()
+				}
+			}
+			if token, ok := strings.CutPrefix(text, "hold:"); ok {
+				active = msg.ID
+				go func(id json.RawMessage, token string) {
+					deadline := time.Now().Add(5 * time.Minute)
+					for time.Now().Before(deadline) {
+						if _, err := os.Stat("release-" + token); err == nil {
+							break
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					reply(id, map[string]string{"stopReason": "end_turn"})
+				}(msg.ID, token)
+				continue
+			}
 			send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "echo:" + text}}}})
 			switch text {
 			case "permission":
