@@ -43,11 +43,27 @@ struct HarnessReconnectBar: View {
                         .textStyle(.caption)
                         .foregroundStyle(Theme.inkSecondary)
                 }
-                if let shown = shownDiagnostic {
-                    // Each diagnostic source gets its own disclosure, so a
-                    // newly shown report starts closed.
-                    HarnessDiagnosticView(diagnostic: shown.diagnostic, text: shown.text)
-                        .id(diagnostic != nil)
+                // Each diagnostic source gets its own disclosure, so a newly
+                // shown report starts closed.
+                if let model = scope.thread.model {
+                    switch HarnessDiagnosticPlacement.choose(
+                        needsHarnessReconnect: model.needsHarnessReconnect,
+                        hasRefusedResume: diagnostic != nil,
+                        hasSavedFailure: model.harnessFailure != nil)
+                    {
+                    case .reconnectBarRefusedResume:
+                        if let diagnostic {
+                            HarnessDiagnosticView(diagnostic: diagnostic, text: diagnosticText)
+                                .id(true)
+                        }
+                    case .reconnectBarSavedFailure:
+                        if let failure = model.harnessFailure {
+                            HarnessDiagnosticView(diagnostic: failure, text: model.harnessFailureText)
+                                .id(false)
+                        }
+                    case .failureBarSavedFailure, .none:
+                        EmptyView()
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -56,17 +72,6 @@ struct HarnessReconnectBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dock.harness.reconnect")
         }
-    }
-
-    private var shownDiagnostic: ShownHarnessDiagnostic? {
-        guard let model = scope.thread.model else { return nil }
-        return HarnessBarDiagnostics.choose(
-            needsHarnessReconnect: model.needsHarnessReconnect,
-            resumeFailure: diagnostic.map { ShownHarnessDiagnostic(diagnostic: $0, text: diagnosticText) },
-            threadFailure: model.harnessFailure.map {
-                ShownHarnessDiagnostic(diagnostic: $0, text: model.harnessFailureText)
-            }
-        ).reconnect
     }
 
     private func resume() {
