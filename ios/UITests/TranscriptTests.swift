@@ -1068,9 +1068,9 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(first("transcript.step.evidence", in: reset).exists, "the call stayed open under a new level")
     }
 
-    /// The steer on screen that delivers notifications that each fold, read
-    /// back to from the live end. It holds two of them, at least.
-    private func steerOfFoldingNotifications() throws -> XCUIElement {
+    /// The steer on screen that delivers a job's ending and a notification
+    /// that folds, read back to from the live end.
+    private func steerOfAnEndingAndAFold() throws -> XCUIElement {
         let transcript = waitFor("transcript")
         let folds = { (row: XCUIElement) in
             row.buttons.count == 1 && !row.buttons.firstMatch.identifier.hasPrefix("transcript.")
@@ -1081,37 +1081,39 @@ final class TranscriptTests: EvenerUITestCase {
             let steer = onScreen(NSPredicate(format: "identifier == %@", "transcript.notifications")).first { steer in
                 let rows = steer.descendants(matching: .any).matching(identifier: "transcript.notification")
                     .allElementsBoundByIndex
-                return rows.count >= 2 && rows.allSatisfy(folds) && steer.frame.maxY <= room
+                return rows.count == 2 && rows.contains(where: folds)
+                    && steer.descendants(matching: .any)["transcript.go.job"].exists && steer.frame.maxY <= room
             }
             if let steer { return steer }
             drag(transcript, by: 160)
         }
-        return try XCTUnwrap(nil as XCUIElement?, "no steer delivers two notifications that fold")
+        return try XCTUnwrap(nil as XCUIElement?, "no steer delivers a job's ending beside a notification that folds")
     }
 
-    func testNotificationsDeliveredTogetherFoldOneByOne() throws {
+    func testAReminderDeliveredWithAJobsEndingFoldsOnItsOwn() throws {
         // The launch-time conversation, which no other test counts.
         launch("-demo", "transcript-rows", "-session", "local:56cebc86a2563f2e8ba968")
-        let steer = try steerOfFoldingNotifications()
-        let rows = steer.descendants(matching: .any).matching(identifier: "transcript.notification")
-        let (first, second) = (rows.element(boundBy: 0), rows.element(boundBy: 1))
-        let opened = { (row: XCUIElement) in row.descendants(matching: .any)["transcript.opened"].firstMatch }
-        XCTAssertFalse(opened(first).exists)
-        XCTAssertFalse(opened(second).exists)
+        let steer = try steerOfAnEndingAndAFold()
+        let reminder = steer.descendants(matching: .any).matching(identifier: "transcript.notification")
+            .allElementsBoundByIndex.first { !$0.descendants(matching: .any)["transcript.go.job"].exists }
+        let fold = try XCTUnwrap(reminder).buttons.firstMatch
+        let opened = steer.descendants(matching: .any)["transcript.opened"].firstMatch
+        XCTAssertFalse(opened.exists)
 
-        first.buttons.firstMatch.tap()
-        waitFor(opened(first))
-        XCTAssertFalse(opened(second).exists, "opening one notification opened the other")
-        second.buttons.firstMatch.tap()
-        waitFor(opened(second))
-        XCTAssertTrue(opened(first).exists)
-        shot("notifications-both-open")
-        // At the live end the opened words push the first row up, under the
-        // conversation's heading, so the second is the one folded.
-        second.buttons.firstMatch.tap()
-        waitUntilGone(opened(second))
-        XCTAssertTrue(opened(first).exists, "folding one notification folded the other")
-        shot("notifications-one-folded")
+        fold.tap()
+        waitFor(opened)
+        XCTAssertEqual(steer.descendants(matching: .any).matching(identifier: "transcript.opened").count, 1,
+                       "opening the reminder opened another row")
+        shot("reminder-open-beside-a-jobs-ending")
+        // The job's ending still goes to its job's log.
+        let ending = first("transcript.go.job", in: steer)
+        ending.tap()
+        waitFor("jobLog.command")
+        tap("BackButton")
+        waitFor(opened)
+        fold.tap()
+        waitUntilGone(opened)
+        shot("reminder-folded-beside-a-jobs-ending")
     }
 
     func testAGrownPreviewStaysGrownAfterLeavingAndReturning() {

@@ -63,7 +63,7 @@ import Testing
         })
     }
 
-    @Test func twoRemindersDeliveredTogetherEachFoldOnTheirOwn() async throws {
+    @Test func aQuietJobsReminderFoldsOnItsOwnBesideAJobsEnding() async throws {
         // The launch-time conversation, by the ref the UI tests launch it with.
         let (harness, presentation) = try await transcriptRows(at: .intent, ref: "local:56cebc86a2563f2e8ba968")
         defer { withExtendedLifetime(harness) {} }
@@ -75,19 +75,25 @@ import Testing
             if case .notification(let notification) = fragment { return notification }
             return nil
         }
-        // Each goes nowhere and holds the system's words, so each folds.
-        #expect(notifications.count == 2)
-        #expect(notifications.allSatisfy { NotificationRowFacts($0).isNotice })
-        presentation.toggle(steer.notificationFoldID(1))
-        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [1])
+        // A job's ending goes to the job's log; the reminder, which lists the
+        // quiet jobs and goes nowhere, folds.
+        try #require(notifications.count == 2)
+        let ending = try #require(notifications.firstIndex { $0.source == .job })
+        let reminder = try #require(notifications.firstIndex { NotificationRowFacts($0).isNotice })
+        #expect(notifications[ending].jobId?.isEmpty == false)
+        #expect(!NotificationRowFacts(notifications[ending]).isNotice)
+        presentation.toggle(steer.notificationFoldID(reminder))
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [reminder])
+        presentation.toggle(steer.notificationFoldID(reminder))
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications.isEmpty == true)
 
-        // Find opens the one that holds the words, and ending it puts back
-        // what the person set.
+        // Find opens the reminder when it holds the words, and ending Find
+        // puts back what the person set.
         presentation.beginFind()
         presentation.setFindQuery("xcrun simctl launch", near: nil)
-        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [0, 1])
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [reminder])
         presentation.endFind()
-        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [1])
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications.isEmpty == true)
     }
 
     @Test func aFailedLinkCheckReturnsMoreProseThanAPreviewShows() async throws {
