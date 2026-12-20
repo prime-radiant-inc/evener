@@ -756,6 +756,54 @@ describe("cached outline open", () => {
     expect(open?.model?.turns[0]?.items).toHaveLength(40);
   });
 
+  it("keeps an open cached reader paging locally when the cache clear transaction aborts", async () => {
+    const keys = await seedLocalPages(125);
+    await previewCachedThread(REF);
+    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    try {
+      expect(shown()).toEqual(keys.slice(-40));
+      expect(result.current.hasOlder).toBe(true);
+
+      const originalPut = IDBObjectStore.prototype.put;
+      let aborted = 0;
+      let cleared = { committed: true };
+      await act(async () => {
+        const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+          this: IDBObjectStore,
+          ...args: Parameters<IDBObjectStore["put"]>
+        ) {
+          const request = originalPut.apply(this, args);
+          this.transaction.abort();
+          aborted += 1;
+          return request;
+        });
+        try {
+          cleared = await clearCachedSessions();
+        } finally {
+          putSpy.mockRestore();
+        }
+      });
+      expect(aborted).toBeGreaterThan(0);
+      expect(cleared).toEqual({ committed: false });
+      const disk = currentTranscriptCachePort();
+      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+      expect((await disk.getSessionByRef(HUB, REF)).session?.items).toHaveLength(125);
+
+      // The intact cache keeps serving the open reader and its local older pages.
+      expect(shown()).toEqual(keys.slice(-40));
+      expect(result.current.hasOlder).toBe(true);
+      await act(() => result.current.loadOlder());
+      expect(shown()).toEqual(keys);
+      expect(result.current.hasOlder).toBe(false);
+      rerender();
+      expect(shown()).toEqual(keys);
+    } finally {
+      unmount();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
   it("withholds the predecessor when the stored tail is missing", async () => {
     const factory = new IDBFactory();
     await seedLocalPages(42, false, factory);

@@ -1681,16 +1681,34 @@ export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
 
 /** Clears the whole cache, bumping the durable epoch. */
 export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: number }> {
+  const sessionsBefore = [...sessions.values()].map((session) => ({
+    session,
+    paused: session.paused,
+    cacheWritten: session.cacheWritten,
+  }));
   for (const session of sessions.values()) {
     session.paused = true;
     session.cacheWritten = false;
     clearPendingLive(session);
   }
+  // An uncommitted clear left the durable rows intact; restore the sessions'
+  // paging state so open readers keep using them.
+  const restoreSessions = () => {
+    for (const { session, paused, cacheWritten } of sessionsBefore) {
+      if (sessions.get(session.ref) !== session) continue;
+      if (!session.paused || session.cacheWritten) continue;
+      session.paused = paused;
+      session.cacheWritten = cacheWritten;
+    }
+  };
   try {
-    return await currentTranscriptCachePort().clear(transcriptCacheHubScope());
+    const result = await currentTranscriptCachePort().clear(transcriptCacheHubScope());
+    if (!result.committed) restoreSessions();
+    return result;
   } catch {
     // A runtime without IndexedDB has no durable clear to commit; the
     // settings row must report the uncertain outcome, never claim success.
+    restoreSessions();
     return { committed: false, epoch: 0 };
   }
 }
