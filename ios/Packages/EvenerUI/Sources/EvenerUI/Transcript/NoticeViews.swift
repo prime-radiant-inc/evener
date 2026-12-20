@@ -24,25 +24,14 @@ struct NoticeView: View {
     let openJob: (String) -> Void
 
     var body: some View {
-        if let fragments = notice.notifications {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(fragments.enumerated()), id: \.offset) { index, fragment in
-                    switch fragment {
-                    case .notification(let notification):
-                        NotificationRow(
-                            notification: notification, isOpen: openNotifications.contains(index),
-                            toggle: { toggleNotification(index) }, scope: scope,
-                            openDelegate: openDelegate, openJob: openJob)
-                    case .text(let text):
-                        RowSlot {
-                            SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .row)
-                                .foregroundStyle(Theme.inkSecondary)
-                        }
-                    }
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("transcript.notifications")
+        if let fragments = notice.notifications, fragments.count > 1 {
+            notifications(fragments)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("transcript.notifications")
+        } else if let fragments = notice.notifications {
+            // A container over a single row takes the row's own identifier,
+            // so a steer of one fragment has none.
+            notifications(fragments)
         } else if case .quietYield(let note?, let commentary) = notice.event {
             QuietNote(note: note, commentary: commentary)
         } else if notice.needsAttention {
@@ -53,6 +42,27 @@ struct NoticeView: View {
             FoldingCaption(words: NoticeWords(notice), isOpen: isOpen, toggle: toggle)
                 // A hook that failed is a counted failure of its stretch.
                 .accessibilityIdentifier(notice.failedHook ? "transcript.row.notice.failedHook" : "transcript.row.notice")
+        }
+    }
+
+    /// A steer's fragments: each notification a row that folds on its own,
+    /// and the text between them.
+    private func notifications(_ fragments: [SteeringFragment]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(fragments.enumerated()), id: \.offset) { index, fragment in
+                switch fragment {
+                case .notification(let notification):
+                    NotificationRow(
+                        notification: notification, isOpen: openNotifications.contains(index),
+                        toggle: { toggleNotification(index) }, scope: scope,
+                        openDelegate: openDelegate, openJob: openJob)
+                case .text(let text):
+                    RowSlot {
+                        SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .row)
+                            .foregroundStyle(Theme.inkSecondary)
+                    }
+                }
+            }
         }
     }
 
