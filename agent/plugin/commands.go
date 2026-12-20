@@ -87,7 +87,7 @@ func ParseCommand(data []byte, name string, pluginName string) (Command, error) 
 //
 // A file that cannot be read or parsed is skipped and reported, so one bad file
 // leaves the plugin's other commands usable.
-func discoverPluginCommands(pluginDir string, commandsOverride json.RawMessage, pluginName string) (map[string]Command, []SkippedComponent, error) {
+func discoverPluginCommands(pluginDir string, commandsOverride json.RawMessage, pluginName string, rec *readRecorder) (map[string]Command, []SkippedComponent, error) {
 	var override any
 	if len(commandsOverride) > 0 {
 		if err := json.Unmarshal(commandsOverride, &override); err != nil {
@@ -95,7 +95,7 @@ func discoverPluginCommands(pluginDir string, commandsOverride json.RawMessage, 
 		}
 	}
 
-	files, err := componentMarkdownFiles(resolveComponentDirs(pluginDir, "commands", override))
+	files, err := componentMarkdownFilesWithReadSet(resolveComponentDirs(pluginDir, "commands", override, rec), rec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -103,7 +103,7 @@ func discoverPluginCommands(pluginDir string, commandsOverride json.RawMessage, 
 	commands := map[string]Command{}
 	var skipped []SkippedComponent
 	for _, file := range files {
-		data, err := pluginReadFile(file)
+		data, err := rec.readFile(file)
 		if err != nil {
 			skipped = append(skipped, SkippedComponent{Kind: "command", File: file, Reason: err.Error()})
 			continue

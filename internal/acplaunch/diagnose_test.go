@@ -110,23 +110,25 @@ func TestDiagnoseScrubsTheAgentVersion(t *testing.T) {
 	const token = "tokenvalue123"
 	t.Setenv("PATH", bin)
 	t.Setenv("OFFICE_TOKEN", token)
-	agent := filepath.Join(bin, "office-agent")
-	script := "#!/bin/sh\nprintf '\\033[31mv1 \\001 %s ' \"$OFFICE_TOKEN\"\n" +
-		"i=0; while [ $i -lt 60 ]; do printf 'abcdefghi '; i=$((i+1)); done\necho\n"
-	if err := os.WriteFile(agent, []byte(script), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "codex-acp"), []byte("#!/bin/sh\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	registry := "[[harness]]\nid='office'\ncommand='" + agent + "'\nenv=['OFFICE_TOKEN']\n"
+	script := "#!/bin/sh\nprintf '\\033[31mv1 \\001 %s ' \"$OFFICE_TOKEN\"\n" +
+		"i=0; while [ $i -lt 60 ]; do printf 'abcdefghi '; i=$((i+1)); done\necho\n"
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	registry := "[[harness]]\nid='codex'\nenv=['OFFICE_TOKEN']\n"
 	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(registry), 0600); err != nil {
 		t.Fatal(err)
 	}
-	profile, err := acpprofile.Lookup(root, "office")
+	profile, err := acpprofile.Lookup(root, "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	d, ok := Diagnose(context.Background(), Input{
-		Root: root, ID: "office", Profile: profile, Resolved: true, Err: errors.New("failed"), Env: os.Environ(),
+		Root: root, ID: "codex", Profile: profile, Resolved: true, Err: errors.New("failed"), Env: os.Environ(),
 	})
 	if !ok {
 		t.Fatal("Diagnose declined a failure")

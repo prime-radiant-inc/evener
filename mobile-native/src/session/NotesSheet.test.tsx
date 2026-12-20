@@ -106,7 +106,14 @@ let controller: NotesController | null = null;
 
 /** The screen's side: a controller over a hub that saves and removes, and the
  * host it provides under the session's key. */
-function provide(current: Session, { removeThrows }: { removeThrows?: string } = {}) {
+function provide(
+	current: Session,
+	{
+		removeThrows,
+		artifactsDir,
+		scratchDir,
+	}: { removeThrows?: string; artifactsDir?: string; scratchDir?: string } = {},
+) {
 	const requests: { method: string; params: Record<string, unknown> }[] = [];
 	const client = {
 		request: async (method: string, params: Record<string, unknown>) => {
@@ -134,7 +141,15 @@ function provide(current: Session, { removeThrows }: { removeThrows?: string } =
 	controller = notes;
 	const saved = vi.fn<(outcome: SaveOutcome) => void>();
 	owner = {};
-	notesHosts.provide(sheetKey(HUB, REF), owner, { session: current, notes, saved, cwd: CWD, title: "Fix race" });
+	notesHosts.provide(sheetKey(HUB, REF), owner, {
+		session: current,
+		notes,
+		saved,
+		cwd: CWD,
+		...(artifactsDir === undefined ? {} : { artifactsDir }),
+		...(scratchDir === undefined ? {} : { scratchDir }),
+		title: "Fix race",
+	});
 	return { notes, saved, requests };
 }
 
@@ -386,6 +401,34 @@ describe("links", () => {
 		});
 		expect(symbols(tree)).toEqual(["doc.text"]);
 		expect(browser.openBrowserAsync).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["artifacts", "/state/sessions/s1/artifacts", "artifactsDir", "artifacts"],
+		["scratch", "/tmp/evener-scratch/s1", "scratchDir", "scratch"],
+	] as const)("opens a file link inside the session's %s root in the Reader", (_rootName, dir, option, root) => {
+		const report: SessionURL = { id: "u5", url: `file://${dir}/report.md`, label: "The report" };
+		provide(
+			session({ sessionUrls: [report] }),
+			option === "artifactsDir" ? { artifactsDir: dir } : { scratchDir: dir },
+		);
+		const tree = sheet();
+		const row = pressable(tree, `The report, file://${dir}/report.md`);
+		expect(row?.props.accessibilityRole).toBe("link");
+		act(() => row?.props.onPress());
+		expect(navigation.navigate).toHaveBeenCalledWith("Reader", {
+			hubId: HUB,
+			sessionRef: REF,
+			path: "report.md",
+			reference: {
+				path: "report.md",
+				cwd: dir,
+				readTarget: `${dir}/report.md`,
+				provenance: "absolute",
+				root,
+			},
+			sessionTitle: "Fix race",
+		});
 	});
 
 	it("opens a file link from a covered session for the resolved message target", () => {

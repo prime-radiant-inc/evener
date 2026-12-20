@@ -1143,6 +1143,43 @@ func TestDrainEventsHuman(t *testing.T) {
 	}
 }
 
+func TestDrainEventsHuman_CloseBudgetWarningPrintsHintOnlyForItsCode(t *testing.T) {
+	now := time.Date(2025, 6, 1, 12, 0, 0, 0, time.UTC)
+	const closeHint = "The session's close time budget expired; check the session log at /state/sessions/s.log.jsonl."
+	evs := []events.SessionEvent{
+		{Kind: events.EventWarning, Timestamp: now, SessionID: "sess1", Data: events.WarningData{
+			Message: "session s at 2025-06-01T12:00:00Z: close budget expired; close stopped waiting for recorded execution emitter; late events may be dropped",
+			Code:    events.WarningCodeSessionCloseBudget,
+			Hint:    closeHint,
+		}},
+		{Kind: events.EventWarning, Timestamp: now, SessionID: "sess1", Data: events.WarningData{
+			Message: "context nearly full",
+			Code:    events.WarningCodeContextBudget,
+			Hint:    "unrelated hint must stay hidden",
+		}},
+		{Kind: events.EventWarning, Timestamp: now, SessionID: "sess1", Data: events.WarningData{
+			Message: "plain warning",
+			Hint:    "plain hint must stay hidden",
+		}},
+	}
+	var buf bytes.Buffer
+	done := drainEventsHuman(feedEvents(evs), &buf)
+	<-done
+	output := buf.String()
+	if !strings.Contains(output, "[warning:"+events.WarningCodeSessionCloseBudget+"] ") {
+		t.Fatalf("missing close-budget warning line:\n%s", output)
+	}
+	if !strings.Contains(output, closeHint) {
+		t.Fatalf("close-budget hint missing from output:\n%s", output)
+	}
+	if strings.Contains(output, "unrelated hint must stay hidden") || strings.Contains(output, "plain hint must stay hidden") {
+		t.Fatalf("unrelated warning hint leaked into output:\n%s", output)
+	}
+	if !strings.Contains(output, "[warning:"+events.WarningCodeContextBudget+"] context nearly full") || !strings.Contains(output, "[warning] plain warning") {
+		t.Fatalf("unrelated warning lines changed:\n%s", output)
+	}
+}
+
 // TestDrainEventsHuman_CommunicateEchoesAssistantText pins the non-interactive
 // printer's dedupe (kata sc17): a model that streams assistant text and then
 // calls communicate with the same content produced one answer, so the user

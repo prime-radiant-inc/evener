@@ -1,7 +1,7 @@
 import { canWriteSharedNotes, sessionHosts } from "@evener/appwire-client";
 import { isValidTranscriptRef } from "@evener/appwire-client";
 import { reconcilePendingEntries } from "@evener/appwire-client/state/mutation";
-import { bindFilePath, type FileReference } from "@evener/appwire-client/docContent";
+import type { FileReference } from "@evener/appwire-client/docContent";
 import { ownPendingTurnInput } from "@evener/appwire-client/state/mutation";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useNavigationState, type NavigatorScreenParams } from "@react-navigation/native";
@@ -80,7 +80,7 @@ import { NATIVE_MUTATION_HOST_UNAVAILABLE } from "./nativeMutationHost";
 import { getNativeMutationRuntime, nativeMutationTargetKey, subscribeNativeIdentities } from "./nativeMutationRuntime";
 import { readerPositions } from "./nativeReaderPosition";
 import { MessageDocuments } from "./reader/DocumentChip";
-import { documentReferences, fileWrites, writtenPaths } from "./reader/documentReferences";
+import { scanSession } from "./reader/documentReferences";
 import type { NativeFileOpenContext } from "./reader/markdownFileReferences";
 import { documentMemory } from "./reader/nativeDocumentMemory";
 import { documentFreshness, type SessionDocument, sessionDocuments } from "./reader/sessionDocuments";
@@ -1160,17 +1160,38 @@ function ConversationScreenView({
 		if (follow.state.current.following)
 			(timeline.current?.getScrollResponder() as ScrollViewInstance | null)?.scrollToEnd({ animated: false });
 	}, [barHeight]);
+	const documentCwd = conversation?.cwd ?? "";
+	const artifactsDir = conversation?.artifactsDir;
+	const scratchDir = conversation?.scratchDir;
+	const turns = conversation?.turns;
+	// One scan finds the session's writes and every document its transcript
+	// names or writes; Files and the message chips share the result.
+	const sessionScan = useMemo(
+		() => scanSession(turns ?? [], documentCwd, { artifactsDir, scratchDir }),
+		[turns, documentCwd, artifactsDir, scratchDir],
+	);
 	// Files (spec 10.1): what the session wrote or linked, and
 	// whether any of it is new or changed since you last opened it.
-	const documents = useMemo(() => {
-		const cwd = conversation?.cwd ?? "";
-		return sessionDocuments(documentReferences(conversation?.turns ?? [], cwd), conversation?.sessionUrls ?? [], cwd);
-	}, [conversation?.turns, conversation?.sessionUrls, conversation?.cwd]);
+	const documents = useMemo(
+		() =>
+			sessionDocuments(sessionScan.references, conversation?.sessionUrls ?? [], documentCwd, {
+				artifactsDir,
+				scratchDir,
+			}),
+		[sessionScan, conversation?.sessionUrls, documentCwd, artifactsDir, scratchDir],
+	);
 	const memory = documentMemory(route.params.hubId);
 	useSyncExternalStore(memory.subscribe, memory.getRevision);
 	const freshDocuments = documents.some(
-		({ path, updatedAt }) =>
-			documentFreshness(memory.lastRead({ sessionRef: route.params.ref, path }), updatedAt) !== "read",
+		({ path, reference, updatedAt }) =>
+			documentFreshness(
+				memory.lastRead({
+					sessionRef: route.params.ref,
+					path,
+					...(reference?.root !== undefined ? { root: reference.root } : {}),
+				}),
+				updatedAt,
+			) !== "read",
 	);
 	const badgeActivity = useHeldSubagentTree(
 		route.params.hubId,
@@ -1568,19 +1589,22 @@ function ConversationScreenView({
 	);
 	// The documents the agent names become chips under its messages (spec
 	// 8.2), aged by the session's own writes. Every publish hands the screen
-	// new turns, even while the agent only streams text, so the writes are
-	// keyed by their content: a publish that changed no write keeps the same
-	// Map, and each message's chips skip re-reading its markdown.
-	const documentCwd = conversation?.cwd ?? "";
-	const artifactsDir = conversation?.artifactsDir;
-	const scratchDir = conversation?.scratchDir;
-	const turns = conversation?.turns;
-	const writesKey = useMemo(() => JSON.stringify([...fileWrites(turns ?? [], documentCwd)]), [turns, documentCwd]);
-	const writes = useMemo(() => new Map<string, string>(JSON.parse(writesKey) as [string, string][]), [writesKey]);
-	// The paths the session wrote, with or without a time, so a bare file name
+	// new turns, even while the agent only streams text, so the writes and
+	// written targets are scanned once and keyed by their content: a publish
+	// that changed no write keeps the same Map and Set, and each message's
+	// chips skip re-reading its markdown.
+	const writeStateKey = useMemo(
+		() => JSON.stringify({ writes: [...sessionScan.writes], written: [...sessionScan.written] }),
+		[sessionScan],
+	);
+	const writeState = useMemo(
+		() => JSON.parse(writeStateKey) as { writes: [string, string][]; written: string[] },
+		[writeStateKey],
+	);
+	const writes = useMemo(() => new Map<string, string>(writeState.writes), [writeState]);
+	// The files the session wrote, with or without a time, so a bare file name
 	// it wrote becomes a chip even when the write carried no time.
-	const writtenKey = useMemo(() => JSON.stringify([...writtenPaths(turns ?? [], documentCwd)]), [turns, documentCwd]);
-	const written = useMemo(() => new Set<string>(JSON.parse(writtenKey) as string[]), [writtenKey]);
+	const written = useMemo(() => new Set<string>(writeState.written), [writeState]);
 	const openFile = useCallback(
 		(reference: FileReference, updatedAt?: string) => {
 			navigation.navigate("Reader", {
@@ -1601,13 +1625,6 @@ function ConversationScreenView({
 				: undefined,
 		[documentCwd, route.params.hubId, route.params.ref, artifactsDir, scratchDir, openFile],
 	);
-	const openDocument = useCallback(
-		(path: string, updatedAt: string | undefined) => {
-			const reference = bindFilePath(path, documentCwd);
-			if (reference) openFile(reference, updatedAt);
-		},
-		[documentCwd, openFile],
-	);
 	// A message still streaming shows its chips once it settles.
 	const documentChips = useCallback(
 		(message: { id: string; markdown: string; streaming: boolean }) =>
@@ -1617,12 +1634,14 @@ function ConversationScreenView({
 					sessionRef={route.params.ref}
 					markdown={message.markdown}
 					cwd={documentCwd}
+					artifactsDir={artifactsDir}
+					scratchDir={scratchDir}
 					writes={writes}
 					written={written}
-					open={openDocument}
+					open={openFile}
 				/>
 			),
-		[route.params.hubId, route.params.ref, documentCwd, writes, written, openDocument],
+		[route.params.hubId, route.params.ref, documentCwd, artifactsDir, scratchDir, writes, written, openFile],
 	);
 	// Quote in reply from a screen above this session (the Reader) holds the
 	// words until this session is in front again.
@@ -2384,11 +2403,15 @@ function ConversationScreenView({
 						notes,
 						saved: notesSaved,
 						cwd: conversation.cwd,
+						...(conversation.artifactsDir === undefined ? {} : { artifactsDir: conversation.artifactsDir }),
+						...(conversation.scratchDir === undefined ? {} : { scratchDir: conversation.scratchDir }),
 						title: route.params.title,
 					}
 				: undefined,
 		[
 			conversation?.cwd,
+			conversation?.artifactsDir,
+			conversation?.scratchDir,
 			route.params.title,
 			conversation?.humanNote,
 			conversation?.agentNote,

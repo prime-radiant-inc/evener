@@ -25,20 +25,19 @@ private struct SessionMarkdownLinks: ViewModifier {
             for job in scope.activity.jobs.rows { titles[job.jobId] = shellJobTitle(job) }
             for delegate in scope.delegates.delegates.rows { titles[delegate.delegateId] = subagentTitle(delegate) }
             let linked = SessionEntityLink.linkingBareIDs(in: files, titles: titles) { titleLists.request(for: scope) }
-            return MarkdownLinks.keepingLinks(in: linked) { url in
-                if MarkdownLinks.isExternal(url) || SessionEntityLink(url.absoluteString) != nil { return true }
-                return model.flatMap { WorkingFile(url: url, model: $0) } != nil
-            }
+            return MarkdownLinks.keepingLinks(in: linked) { SessionLinkDestination($0, model: model) != nil }
         }
         .environment(\.openURL, OpenURLAction { url in
             opening?.cancel()
-            if MarkdownLinks.isExternal(url) { return .systemAction }
-            guard let scope else { return .discarded }
-            if let link = SessionEntityLink(url.absoluteString) {
+            guard let scope else { return MarkdownLinks.isExternal(url) ? .systemAction : .discarded }
+            switch SessionLinkDestination(url, model: scope.thread.model) {
+            case .outside: return .systemAction
+            case let .entity(link):
                 opening = Task { await app.router.open(link, from: scope, fromBoard: fromBoard) }
-            } else if let model = scope.thread.model, let file = WorkingFile(url: url, model: model) {
+            case let .file(file):
                 app.router.push(.document(file), fromBoard: fromBoard ? scope.ref : nil)
-            } else { return .discarded }
+            case nil: return .discarded
+            }
             return .handled
         })
         .onDisappear {

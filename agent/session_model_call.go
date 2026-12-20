@@ -240,7 +240,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	if !baselineSynced {
 		s.mu.Lock()
 		if round == 0 && !s.turnBaselineCaptured {
-			s.turnHistoryBaseline = len(s.history)
+			s.turnBoundaries.capture(len(s.history))
 		}
 		s.mu.Unlock()
 	}
@@ -272,7 +272,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// Re-snapshot so the request expands the refreshed history. The
 	// in-flight boundary is re-captured alongside the final history copy
 	// under the same lock: a concurrent compaction landing between the two
-	// snapshots would otherwise shrink history and update turnHistoryBaseline
+	// snapshots would otherwise shrink history and update turnBoundaries.inFlight
 	// against the new history while this round expands the old one with the
 	// stale boundary, losing thinking/signature content on live fallback
 	// rounds (G4). The appended turn is plain user-role text, unaffected by
@@ -305,7 +305,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// A request's coverage belongs to its history snapshot. A later fold may
 	// replace a retracted frontier before this request stages its inputs.
 	historyCoverage := s.snapshotConversationCoverageLocked(historyTurns)
-	inFlightFrom := s.turnHistoryBaseline
+	boundaries := s.turnBoundaries
 	suppressedDocuments := make(map[string]struct{}, len(s.rejectedToolResultDocuments)+len(s.pendingToolResultDocuments))
 	for id := range s.rejectedToolResultDocuments {
 		suppressedDocuments[id] = struct{}{}
@@ -343,7 +343,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		Model:          profile.Model(),
 		WireID:         profile.Resolved().WireID,
 		Protocol:       profile.Protocol(),
-		InFlightFrom:   inFlightFrom,
+		boundaries:     boundaries,
 		ResultToolName: s.resultToolName(),
 		dropsToolResult: func(tr *llm.ToolResultData) bool {
 			_, rejected := suppressedDocuments[tr.ToolCallID]
@@ -399,10 +399,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			projection, droppedAt = s.delegateAutomaticAttentionHistorySnapshotWithCoverage()
 			heldDropped = len(droppedAt) > 0
 			// Each drop shifts every later turn one position left, so the
-			// in-flight boundary — an index into the projection — moves with
-			// each drop strictly before it, the same rule the resident drop
-			// applies to the baseline.
-			projection.inFlightFrom = shiftBoundaryForDrops(projection.inFlightFrom, droppedAt)
+			// in-flight and image-ownership boundaries — indexes into the
+			// projection — move with each drop strictly before them, the same
+			// rule the resident drop applies to the baselines.
+			projection.boundaries.shiftForDrops(droppedAt)
 		} else {
 			projection = s.delegateModelHistorySnapshotWithCoverage()
 		}
@@ -414,7 +414,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		}
 		snapshot = hydrated
 		historyCoverage = projection.coverage
-		scope.InFlightFrom = projection.inFlightFrom
+		scope.boundaries = projection.boundaries
 		// The boundary is the unfiltered snapshot's length: the skill-rebuild
 		// path below measures what was appended since this capture against it,
 		// and a filtered projection must not reopen that window.
@@ -456,10 +456,10 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			// dropped row look like a freshly appended turn, and the rebuild would
 			// re-append exactly the notice this drop just removed.
 			//
-			// scope.InFlightFrom is different: it indexes the projection this
-			// request expands, so a drop before it must shift it, the same rule
-			// the held-attention drop applies.
-			scope.InFlightFrom = shiftBoundaryForDrops(scope.InFlightFrom, droppedAt)
+			// scope.boundaries indexes the projection this request expands, so
+			// a drop before either boundary must shift it, the same rule the
+			// held-attention drop applies.
+			scope.boundaries.shiftForDrops(droppedAt)
 			historyTurns = filtered
 			// Continuation planning rebuilds the request from the turns it is
 			// given, so it must see the same filtered projection this request
@@ -604,8 +604,8 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 				return false, nil
 			}
 		}
-		// The appended turns land after the in-flight boundary and project
-		// as-is; append them rather than re-running the delegate claim.
+		// The appended turns land after both boundaries and project as-is;
+		// append them rather than re-running the delegate claim.
 		for _, notification := range appended {
 			// The appended turns carry no replay-sensitive thinking or
 			// tool-result media; both the dispatched history and the unprojected
@@ -826,7 +826,7 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// exactly "nothing folded". A strategy that replaced turns in place
 			// (ooda's orientation banner) reports a zero net delta but still
 			// changed history, so its report alone forces a publication.
-			if commit.stagedCompactionCount() == 0 && len(filteredDroppedAt) == 0 && injectedTurns == 0 && !strategyReported && managedLen == filteredPreLen {
+			if commit.stagedCompactionCount() == 0 && len(filteredDroppedAt) == 0 && injectedTurns.inFlight == 0 && injectedTurns.image == 0 && !strategyReported && managedLen == filteredPreLen {
 				return baselineSynced
 			}
 
@@ -840,9 +840,9 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			// the wrong version.
 			ok, refused := s.publishFoldTransaction(preManageLen, snapRevision, snapAppends, historyTurns, commit, func(published []schema.Turn, restoredAt []int) {
 				if round == 0 && !s.turnBaselineCaptured {
-					s.turnHistoryBaseline = len(published)
+					s.turnBoundaries.capture(len(published))
 				} else {
-					s.rebaseTurnHistoryBaselineAfterFilteredFold(filteredDroppedAt, filteredPreLen, managedLen, injectedTurns, restoredAt)
+					s.turnBoundaries.rebaseAfterFilteredFold(filteredDroppedAt, filteredPreLen, managedLen, injectedTurns, restoredAt)
 				}
 				baselineSynced = true
 			})
@@ -866,47 +866,80 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 	return baselineSynced
 }
 
-// shrinkTurnHistoryBaseline adjusts the N4 in-flight-turn boundary down so it
-// keeps pointing at the same logical turn after a fold. preLen/postLen are the
+// turnBoundaries pairs the two history boundaries that track the in-flight
+// turn: inFlight opens its N4 replay-provenance region, and image marks the
+// end of the user images it owns for an image-blind target (#7719). Capture
+// and history adjustments move both together; only a quota-wait model switch
+// moves inFlight alone (see applyModelSwitchPickedDuringWait). Callers mutate
+// a Session's pair under s.mu. Fold-context callbacks carry the same pair as
+// contextmgr.TurnBoundaries.
+type turnBoundaries struct {
+	inFlight int
+	image    int
+}
+
+// capture sets both boundaries one past the opening user turn at historyLen.
+func (b *turnBoundaries) capture(historyLen int) {
+	b.inFlight = historyLen
+	b.image = historyLen
+}
+
+// shiftForDrops moves each boundary left by the number of dropped rows
+// strictly before it, clamped at 0.
+func (b *turnBoundaries) shiftForDrops(droppedAt []int) {
+	b.inFlight = shiftBoundaryForDrops(b.inFlight, droppedAt)
+	b.image = shiftBoundaryForDrops(b.image, droppedAt)
+}
+
+// grow moves each boundary past inserted rows in insertion order. An
+// insertion strictly before a boundary shifts it; atOrBefore also shifts a
+// boundary an insertion lands exactly on: repair splices a synthetic result
+// that completes the pre-boundary call at that index, while restored attention
+// rows only precede the turn they were inserted ahead of.
+func (b *turnBoundaries) grow(insertedAt []int, atOrBefore bool) {
+	for _, at := range insertedAt {
+		if at < b.inFlight || (atOrBefore && at == b.inFlight) {
+			b.inFlight++
+		}
+		if at < b.image || (atOrBefore && at == b.image) {
+			b.image++
+		}
+	}
+}
+
+// shrink adjusts both boundaries down for a fold. preLen/postLen are the
 // caller's own turn counts immediately before/after the fold call
-// (ManageContext or ForceCompact); injected is that same call's
-// compactionEmitFunc-reported count of turns runPreCompactHook appended
-// mid-fold (pinned-note handoff, PreCompact plugin hook, goal-objective
-// steering).
+// (ManageContext or ForceCompact); injected is that same call's per-boundary
+// correction for turns appended mid-fold after the fold's layers
+// (runPreCompactHook's pinned-note handoff, PreCompact plugin hook,
+// goal-objective steering, plus any ooda marker removal shifts relative to
+// each boundary).
 //
 // A plain preLen-postLen delta nets the fold's real removal against those
-// appends and under-shrinks the boundary by exactly the injected count: the
+// appends and under-shrinks the boundaries by exactly the injected count: the
 // injected turns land strictly after whatever the fold preserved, so they
 // never change where an earlier turn ends up, but they do inflate postLen.
 // Adding injected back (preLen - postLen + injected) recovers the count the
 // fold actually removed regardless of which compaction layers ran or how they
 // interacted with the injected turns — issue #634 Finding 1.
 //
-// Clamped at 0. Shared by prepareModelRequestWithError's mid-turn ManageContext
-// shrink and every ForceCompact caller that keeps the boundary consistent
-// (handleModelError's content-filter retry, applyPendingForceCompact's
-// compact_context tool) — they all fold history through the same
-// compactionEmitFunc/runPreCompactHook mechanism and so share this one
-// correction. Callers must hold s.mu.
-func (s *Session) shrinkTurnHistoryBaseline(preLen, postLen, injected int) {
-	shrink := preLen - postLen + injected
-	if shrink <= 0 {
-		return
+// The two injected counts are separate because image can stay at the opening
+// user turn while a quota-wait model switch moves inFlight to the end of
+// history (#7719). An ooda marker removed between them shifts inFlight but not
+// image; sharing the in-flight count would decrement image past the opening
+// prompt and let an older historical image survive to an image-blind target.
+// Clamped at 0. Shared by prepareModelRequestWithError's mid-turn
+// ManageContext shrink and every ForceCompact caller that keeps the boundary
+// consistent (handleModelError's content-filter retry,
+// applyPendingForceCompact's compact_context tool) — they all fold history
+// through the same compactionEmitFunc/runPreCompactHook mechanism and so
+// share this correction.
+func (b *turnBoundaries) shrink(preLen, postLen int, injected turnBoundaries) {
+	if shrink := preLen - postLen + injected.inFlight; shrink > 0 {
+		b.inFlight = max(0, b.inFlight-shrink)
 	}
-	s.turnHistoryBaseline -= shrink
-	if s.turnHistoryBaseline < 0 {
-		s.turnHistoryBaseline = 0
-	}
-}
-
-// growTurnHistoryBaseline moves the boundary past each restored attention turn
-// inserted ahead of it, in insertion order (restoredAt), so the in-flight turn
-// still starts where the boundary says. Callers must hold s.mu.
-func (s *Session) growTurnHistoryBaseline(restoredAt []int) {
-	for _, at := range restoredAt {
-		if at < s.turnHistoryBaseline {
-			s.turnHistoryBaseline++
-		}
+	if shrink := preLen - postLen + injected.image; shrink > 0 {
+		b.image = max(0, b.image-shrink)
 	}
 }
 
@@ -927,16 +960,16 @@ func shiftBoundaryForDrops(boundary int, droppedAt []int) int {
 	return shifted
 }
 
-// rebaseTurnHistoryBaselineAfterFilteredFold adjusts turnHistoryBaseline for a
-// fold that ran over a watch-filtered projection of resident history. The
-// boundary was captured against the unfiltered resident history, so withheld
-// rows before it are shifted out first, then the fold's own shrink (measured
-// against the filtered pre-fold length) and any restored attention rows are
-// applied. Callers must hold s.mu.
-func (s *Session) rebaseTurnHistoryBaselineAfterFilteredFold(droppedAt []int, filteredPreLen, postLen, injected int, restoredAt []int) {
-	s.turnHistoryBaseline = shiftBoundaryForDrops(s.turnHistoryBaseline, droppedAt)
-	s.shrinkTurnHistoryBaseline(filteredPreLen, postLen, injected)
-	s.growTurnHistoryBaseline(restoredAt)
+// rebaseAfterFilteredFold adjusts both boundaries for a fold that ran over a
+// watch-filtered projection of resident history. The boundaries were captured
+// against the unfiltered resident history, so withheld rows before them are
+// shifted out first, then the fold's own shrink (measured against the filtered
+// pre-fold length, with each boundary's own injected-turn correction) and any
+// restored attention rows are applied.
+func (b *turnBoundaries) rebaseAfterFilteredFold(droppedAt []int, filteredPreLen, postLen int, injected turnBoundaries, restoredAt []int) {
+	b.shiftForDrops(droppedAt)
+	b.shrink(filteredPreLen, postLen, injected)
+	b.grow(restoredAt, false)
 }
 
 // roundRoute is one configured route with the byte count of the tool list it
@@ -1321,10 +1354,12 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 	}) {
 		return messages
 	}
-	// from is the message index where the in-flight turn begins. The boundary
-	// is recorded one past the input the turn accepted, so the opening prompt
-	// itself sits before it and is retained by keep below.
-	from := len(expandHistory(turns[:min(max(scope.InFlightFrom, 0), len(turns))], scope))
+	// from is the message index just past the opening prompt of the in-flight
+	// turn. scope.boundaries.image, unlike scope.boundaries.inFlight, stays at
+	// the opening turn across a model switch picked during a quota wait
+	// (#7719): the opening prompt itself sits before it and is retained by
+	// keep below, while steering images after it stay at i >= from.
+	from := len(expandHistory(turns[:min(max(scope.boundaries.image, 0), len(turns))], scope))
 	keep := -1
 	if s != nil {
 		s.mu.Lock()
@@ -2985,10 +3020,12 @@ func (s *Session) forceCompactForModelRecovery(ctx context.Context) {
 // replayScope carries the outgoing target identity that decides whether
 // provider/model-scoped content — thinking/redacted_thinking and web_search raw
 // blocks — from completed prior turns may replay after a mid-session model
-// switch (spec N4). A zero replayScope (empty Protocol) disables all
-// filtering, so history expansion for a target that keeps its own builder
-// guards (openai Responses, openai-chat) or for the Responses-continuation
-// delta path is byte-identical to before this rule existed.
+// switch (spec N4), together with the image-ownership baseline that decides
+// which user-message attachments project to an image-blind target (#7719). A
+// zero replayScope (empty Protocol) disables all filtering, so history
+// expansion for a target that keeps its own builder guards (openai Responses,
+// openai-chat) or for the Responses-continuation delta path is byte-identical
+// to before this rule existed.
 type replayScope struct {
 	Instance       string // outgoing instance (req.Provider)
 	Model          string // outgoing requested model (req.Model)
@@ -2996,11 +3033,13 @@ type replayScope struct {
 	Protocol       string // outgoing wire protocol; empty ⇒ no filtering
 	ResultToolName string // session's configured result tool name (empty defaults != "web_search")
 
-	// InFlightFrom is the history index of the first turn belonging to the
-	// in-flight turn. Turns at or after it are exempt from filtering: a
-	// same-protocol fallback round earlier in the current turn keeps its
-	// thinking (N4 exempts in-flight rounds and the fallback path).
-	InFlightFrom int
+	// boundaries pairs the history indexes that track the in-flight turn:
+	// inFlight is the first turn belonging to it (turns at or after it are
+	// exempt from filtering: a same-protocol fallback round earlier in the
+	// current turn keeps its thinking, per N4); image is one past its opening
+	// user turn for outbound user-image ownership. A model switch picked during
+	// a quota wait moves inFlight but not image (#7719).
+	boundaries turnBoundaries
 
 	// protocolOf resolves a stored turn's instance to the protocol it speaks
 	// today, for turns written before ResponseProtocol existed; "" means the
@@ -3523,7 +3562,7 @@ func expandHistory(historyTurns []schema.Turn, scope replayScope) []llm.Message 
 			// Never sent to the model, and interrupts no tool round.
 			continue
 		}
-		inFlight := scope.active() && i >= scope.InFlightFrom
+		inFlight := scope.active() && i >= scope.boundaries.inFlight
 		if t.Kind == schema.TurnNotesContext && !scope.notesSelfEchoFiltered && isNotesSelfEchoTurn(historyTurns, i) {
 			continue
 		}

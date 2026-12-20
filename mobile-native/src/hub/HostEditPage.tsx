@@ -15,6 +15,7 @@ import {
 	type HostEntry,
 	type HostRow,
 	hostChangedSinceOpened,
+	hostEntryAddress,
 	hostFieldError,
 	rootsFromText,
 	rootsToText,
@@ -45,8 +46,7 @@ export function HostEditPage(props: Props) {
 
 function fieldsFrom(row: HostRow): Fields {
 	return {
-		address: row.address ?? "",
-		user: row.user ?? "",
+		address: hostEntryAddress(row),
 		keyPath: row.keyPath ?? "",
 		evenerPath: row.evenerPath ?? "",
 		configPath: row.configPath ?? "",
@@ -58,7 +58,7 @@ function fieldsFrom(row: HostRow): Fields {
 function entryFrom(fields: Fields): HostEntry {
 	return {
 		address: fields.address.trim(),
-		user: fields.user.trim(),
+		user: "",
 		keyPath: fields.keyPath.trim(),
 		evenerPath: fields.evenerPath.trim(),
 		configPath: fields.configPath.trim(),

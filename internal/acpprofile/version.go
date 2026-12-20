@@ -2,7 +2,6 @@ package acpprofile
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"os"
 	"os/exec"
@@ -22,11 +21,12 @@ const versionProbeOutput = 4096
 // output line. The probe is a vendor invocation like any other: it runs in the
 // profile's filtered environment and never inherits Evener's bearer or
 // configuration, it runs in a disposable directory rather than the hub's own,
-// and its diagnostics on stderr never become a version. A manual row resolves
-// no agent path, so its command is the agent. A failed, silent, or slow probe
-// degrades to no version: an agent without a working --version still launches.
+// and its diagnostics on stderr never become a version. A profile probes only
+// an identified underlying agent; one that identifies no agent reports no
+// version. A failed, silent, or slow probe degrades to no version: an agent
+// without a working --version still launches.
 func (p Profile) Version(ctx context.Context) string {
-	path := cmp.Or(p.agentPath, p.Command)
+	path := p.agentPath
 	if path == "" {
 		return ""
 	}

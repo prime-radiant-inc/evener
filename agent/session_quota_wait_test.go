@@ -95,11 +95,11 @@ type inputRun struct {
 	err  error
 }
 
-func startInput(ctx context.Context, s *Session, input string, kind EntryKind) *inputRun {
+func startInput(ctx context.Context, s *Session, input string, kind EntryKind, images ...ImageAttachment) *inputRun {
 	run := &inputRun{done: make(chan struct{})}
 	go func() {
 		defer close(run.done)
-		run.out, run.err = s.ProcessInputKind(ctx, input, nil, kind)
+		run.out, run.err = s.ProcessInputKind(ctx, input, images, kind)
 	}()
 	return run
 }

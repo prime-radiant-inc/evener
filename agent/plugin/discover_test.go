@@ -20,7 +20,7 @@ func TestDiscoverPluginHooks(t *testing.T) {
 			t.Fatal(err)
 		}
 		manifestHooks, _ := json.Marshal("hooks.json") // a JSON string value = path
-		hooks, _, _, err := discoverPluginHooksDiag(dir, manifestHooks, "p")
+		hooks, _, _, err := discoverPluginHooksDiag(dir, manifestHooks, "p", nil)
 		if err != nil {
 			t.Fatalf("discoverPluginHooksDiag: %v", err)
 		}
@@ -34,7 +34,7 @@ func TestDiscoverPluginHooks(t *testing.T) {
 	})
 
 	t.Run("inline object", func(t *testing.T) {
-		hooks, _, _, err := discoverPluginHooksDiag(t.TempDir(), json.RawMessage(hooksJSON), "p")
+		hooks, _, _, err := discoverPluginHooksDiag(t.TempDir(), json.RawMessage(hooksJSON), "p", nil)
 		if err != nil {
 			t.Fatalf("discoverPluginHooksDiag: %v", err)
 		}
@@ -45,7 +45,7 @@ func TestDiscoverPluginHooks(t *testing.T) {
 
 	t.Run("missing hooks file errors", func(t *testing.T) {
 		manifestHooks, _ := json.Marshal("nonexistent.json")
-		if _, _, _, err := discoverPluginHooksDiag(t.TempDir(), manifestHooks, "p"); err == nil {
+		if _, _, _, err := discoverPluginHooksDiag(t.TempDir(), manifestHooks, "p", nil); err == nil {
 			t.Fatal("err = nil, want a read error for a missing hooks file")
 		}
 	})
@@ -60,7 +60,7 @@ func TestDiscoverPluginAgents_Override(t *testing.T) {
 		dir := t.TempDir()
 		writeAgentFile(t, dir, "extra", "other.md", "---\nname: other\ndescription: d\n---\nx\n")
 		override, _ := json.Marshal([]string{"extra"})
-		agents, _, err := discoverPluginAgents(dir, override, "p")
+		agents, _, err := discoverPluginAgents(dir, override, "p", nil)
 		if err != nil {
 			t.Fatalf("discoverPluginAgents: %v", err)
 		}
@@ -75,7 +75,7 @@ func TestDiscoverPluginAgents_Override(t *testing.T) {
 		dir := t.TempDir()
 		writeAgentFile(t, dir, "agents", "browser-user.md", "---\nname: browser-user\ndescription: d\ntools: Read, Grep\n---\nx\n")
 		override, _ := json.Marshal([]string{"./agents/browser-user.md"})
-		agents, _, err := discoverPluginAgents(dir, override, "p")
+		agents, _, err := discoverPluginAgents(dir, override, "p", nil)
 		if err != nil {
 			t.Fatalf("discoverPluginAgents: %v", err)
 		}
@@ -85,7 +85,7 @@ func TestDiscoverPluginAgents_Override(t *testing.T) {
 	})
 
 	t.Run("malformed override errors", func(t *testing.T) {
-		if _, _, err := discoverPluginAgents(t.TempDir(), json.RawMessage(`{bad`), "p"); err == nil {
+		if _, _, err := discoverPluginAgents(t.TempDir(), json.RawMessage(`{bad`), "p", nil); err == nil {
 			t.Fatal("err = nil, want an agents-override parse error")
 		}
 	})
@@ -103,7 +103,7 @@ func TestDiscoverPluginCommands_FileOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	override, _ := json.Marshal([]string{"./extra/solo.md"})
-	commands, _, err := discoverPluginCommands(dir, override, "p")
+	commands, _, err := discoverPluginCommands(dir, override, "p", nil)
 	if err != nil {
 		t.Fatalf("discoverPluginCommands: %v", err)
 	}

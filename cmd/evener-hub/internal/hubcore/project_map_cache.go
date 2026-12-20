@@ -70,6 +70,14 @@ func pathIsAbsent(path string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
+// pathAbsentFailure reports whether a resolution failure means the path itself
+// is absent. A dangling symlink or a broken worktree pointer can surface
+// fs.ErrNotExist from resolution while the path still exists, so the error
+// and lstat must both agree the path is gone.
+func pathAbsentFailure(path string, err error) bool {
+	return errors.Is(err, fs.ErrNotExist) && pathIsAbsent(path)
+}
+
 // projectMapInputs is the resolvable read set of one working directory:
 // the directory itself, its .git entry, and — when that entry is a readable
 // pointer file — the pointer's bytes. It is read before and after a
@@ -207,7 +215,7 @@ func (c *ProjectMapCache) ResolveProject(path string) (identifier.Project, error
 			// A failure is memoized only when the path itself is absent and the
 			// resolution agrees: a path that exists (a dangling symlink, a
 			// malformed pointer, an unreachable mount) retries every call.
-			if errors.Is(err, fs.ErrNotExist) && pathIsAbsent(path) {
+			if pathAbsentFailure(path, err) {
 				c.storeFailure(path, err)
 			}
 			return project, err

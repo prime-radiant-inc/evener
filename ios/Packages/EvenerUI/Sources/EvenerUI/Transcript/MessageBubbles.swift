@@ -174,10 +174,13 @@ extension View {
             .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: BubbleMetrics.corner, style: .continuous))
     }
 
-    /// Copy and Share for a message, on touch and hold.
-    func messageMenu(text: String, fork: (() -> Void)? = nil) -> some View {
+    /// Copy and Share for a message, on touch and hold. Select text… shows
+    /// the words as the row draws them: `text` read as inline Markdown, or
+    /// `text` itself when the row draws it verbatim.
+    func messageMenu(text: String, drawnVerbatim: Bool = false, fork: (() -> Void)? = nil) -> some View {
         contextMenu {
-            MessageQuoteMenu(passage: { text }, source: { String(MarkdownLinks.inline(text).characters) })
+            MessageQuoteMenu(
+                passage: { text }, source: { drawnVerbatim ? text : String(MarkdownLinks.inline(text).characters) })
             Button {
                 UIPasteboard.general.string = text
             } label: {

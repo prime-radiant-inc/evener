@@ -565,7 +565,7 @@ func TestProjectDeleteRemovesCanonicalProjectMembers(t *testing.T) {
 	}
 }
 
-func TestProjectDeleteResolutionFailureDoesNotPartiallyDelete(t *testing.T) {
+func TestProjectDeleteTreatsMissingHomeAsProjectMember(t *testing.T) {
 	root := t.TempDir()
 	projectDir := filepath.Join(root, "project")
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
@@ -579,6 +579,94 @@ func TestProjectDeleteResolutionFailureDoesNotPartiallyDelete(t *testing.T) {
 	stateDir := filepath.Join(projectsRoot, project.ID)
 	writeSession(t, stateDir, projectDeleteCanonicalSessionIDs[0], projectDir)
 	writeSession(t, stateDir, projectDeleteCanonicalSessionIDs[1], filepath.Join(root, "missing"))
+	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
+	web := NewWebServer(hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries()})
+
+	resp, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
+		Key:        project.ID,
+		WorkingDir: project.CanonicalPath,
+	})
+	if err != nil {
+		t.Fatalf("dispatch project delete: %v", err)
+	}
+	if len(resp.Deleted) != 2 {
+		t.Fatalf("deleted=%v, want both sessions", resp.Deleted)
+	}
+	for i := range 2 {
+		metaPath := filepath.Join(stateDir, "sessions", projectDeleteCanonicalSessionIDs[i]+".meta.json")
+		if _, err := os.Stat(metaPath); !os.IsNotExist(err) {
+			t.Fatalf("session %d meta survived deletion: %v", i, err)
+		}
+	}
+}
+
+func TestProjectDeleteMissingHomeInAnotherProjectDoesNotBlock(t *testing.T) {
+	root := t.TempDir()
+	projectADir := filepath.Join(root, "project-a")
+	projectBDir := filepath.Join(root, "project-b")
+	for _, dir := range []string{projectADir, projectBDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projectA, err := identifier.ResolveProject(projectADir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectB, err := identifier.ResolveProject(projectBDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectsRoot := filepath.Join(root, "projects")
+	stateDirA := filepath.Join(projectsRoot, projectA.ID)
+	stateDirB := filepath.Join(projectsRoot, projectB.ID)
+	sessionA := projectDeleteCanonicalSessionIDs[0]
+	sessionB := projectDeleteCanonicalSessionIDs[1]
+	writeSession(t, stateDirA, sessionA, filepath.Join(root, "missing-home"))
+	writeSession(t, stateDirB, sessionB, projectBDir)
+	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
+	web := NewWebServer(hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries()})
+
+	resp, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
+		Key:        projectB.ID,
+		WorkingDir: projectB.CanonicalPath,
+	})
+	if err != nil {
+		t.Fatalf("dispatch project delete: %v", err)
+	}
+	if len(resp.Deleted) != 1 || resp.Deleted[0] != sessionB {
+		t.Fatalf("deleted=%v, want only %s", resp.Deleted, sessionB)
+	}
+	for _, suffix := range []string{".meta.json", ".transcript.jsonl"} {
+		sessionFile := filepath.Join(stateDirA, "sessions", sessionA+suffix)
+		if _, err := os.Stat(sessionFile); err != nil {
+			t.Fatalf("project A session file %s was not left intact: %v", sessionFile, err)
+		}
+	}
+	metaB := filepath.Join(stateDirB, "sessions", sessionB+".meta.json")
+	if _, err := os.Stat(metaB); !os.IsNotExist(err) {
+		t.Fatalf("project B session meta survived deletion: %v", err)
+	}
+}
+
+func TestProjectDeleteResolutionFailureDoesNotPartiallyDelete(t *testing.T) {
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "project")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project, err := identifier.ResolveProject(projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectsRoot := filepath.Join(root, "projects")
+	stateDir := filepath.Join(projectsRoot, project.ID)
+	writeSession(t, stateDir, projectDeleteCanonicalSessionIDs[0], projectDir)
+	notDirectory := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(notDirectory, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeSession(t, stateDir, projectDeleteCanonicalSessionIDs[1], notDirectory)
 	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
 	web := NewWebServer(hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries()})
 

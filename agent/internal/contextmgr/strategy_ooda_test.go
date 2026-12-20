@@ -92,9 +92,12 @@ func TestOODAStrategy_ManageContext_InjectsOrientMessageWhenLogHasEntries(t *tes
 
 	history := pingPongHistory("hello", "world")
 
-	var reported int
+	var reportedInFlight, reportedImage int
 	var reportedCalled bool
-	ctx := WithPostFoldInjectionCallback(context.Background(), func(n int) { reported = n; reportedCalled = true })
+	ctx := WithPostFoldInjectionCallback(context.Background(), func(injected TurnBoundaries) {
+		reportedInFlight, reportedImage = injected.InFlight, injected.Image
+		reportedCalled = true
+	})
 	err := ooda.ManageContext(ctx, &history, 0, func(events.EventKind, events.EventData) {})
 	if err != nil {
 		t.Fatalf("ManageContext returned error: %v", err)
@@ -106,8 +109,8 @@ func TestOODAStrategy_ManageContext_InjectsOrientMessageWhenLogHasEntries(t *tes
 	}
 	// No pre-existing orient turn, no compaction (thresholds forced to 0.99):
 	// net +1 turn appended purely by the orient injection.
-	if !reportedCalled || reported != 1 {
-		t.Errorf("expected post-fold injection report of 1, got %d (called=%v)", reported, reportedCalled)
+	if !reportedCalled || reportedInFlight != 1 || reportedImage != 1 {
+		t.Errorf("expected post-fold injection reports of (1, 1), got (%d, %d) (called=%v)", reportedInFlight, reportedImage, reportedCalled)
 	}
 
 	// Last turn should be the orient message.

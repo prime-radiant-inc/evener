@@ -92,11 +92,11 @@ func TestHarnessesShellDiffers(t *testing.T) {
 	}
 
 	same := acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, PATH: path,
-		Resolution: acpdiag.Resolution{AgentPath: "/bin/sh"}}
+		Resolution: acpdiag.Resolution{Command: "/bin/sh"}}
 	recordFailure(t, root, same)
 	report, _ = Harnesses(root, "mine")
 	if harnessByID(t, report, "mine").ShellDiffers {
-		t.Error("ShellDiffers true although connector, agent path and PATH match")
+		t.Error("ShellDiffers true although connector, command, agent path and PATH match")
 	}
 
 	other := same
@@ -114,6 +114,14 @@ func TestHarnessesShellDiffers(t *testing.T) {
 	if !harnessByID(t, report, "mine").ShellDiffers {
 		t.Error("ShellDiffers false although the agent path differs")
 	}
+
+	other = same
+	other.Resolution.Command = "/usr/bin/other"
+	recordFailure(t, root, other)
+	report, _ = Harnesses(root, "mine")
+	if !harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers false although the command differs")
+	}
 }
 
 // The recorded PATH is the one the harness received, which drops relative and
@@ -125,7 +133,7 @@ func TestHarnessesShellDiffersComparesNormalizedPath(t *testing.T) {
 	t.Setenv("PATH", path+string(os.PathListSeparator))
 	manualHarness(t, root, "mine")
 	recordFailure(t, root, acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, PATH: path,
-		Resolution: acpdiag.Resolution{AgentPath: "/bin/sh"}})
+		Resolution: acpdiag.Resolution{Command: "/bin/sh"}})
 	report, err := Harnesses(root, "mine")
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +149,7 @@ func TestHarnessesShellDiffersWhenConnectorDiffers(t *testing.T) {
 	t.Setenv("PATH", path)
 	manualHarness(t, root, "mine")
 	recordFailure(t, root, acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, PATH: path,
-		Resolution: acpdiag.Resolution{AgentPath: "/bin/sh", Connector: "/old/connector"}})
+		Resolution: acpdiag.Resolution{Command: "/bin/sh", Connector: "/old/connector"}})
 	report, err := Harnesses(root, "mine")
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +157,65 @@ func TestHarnessesShellDiffersWhenConnectorDiffers(t *testing.T) {
 	if !harnessByID(t, report, "mine").ShellDiffers {
 		t.Error("ShellDiffers false although the connector differs")
 	}
+}
+
+func TestHarnessesShellDiffersReadsLegacyManualAgentPathAsCommand(t *testing.T) {
+	root, path := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", path)
+	manualHarness(t, root, "mine")
+	legacy := acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, PATH: path,
+		Resolution: acpdiag.Resolution{Source: "manual", AgentPath: "/bin/sh"}}
+
+	recordFailure(t, root, legacy)
+	report, err := Harnesses(root, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers true although the legacy manual command matches")
+	}
+
+	changedCommand := legacy
+	changedCommand.Resolution.AgentPath = "/usr/bin/other"
+	recordFailure(t, root, changedCommand)
+	report, _ = Harnesses(root, "mine")
+	if !harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers false although the legacy manual command differs")
+	}
+
+	changedConnector := legacy
+	changedConnector.Resolution.Connector = "/old/connector"
+	recordFailure(t, root, changedConnector)
+	report, _ = Harnesses(root, "mine")
+	if !harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers false although the connector differs from a legacy manual record")
+	}
+
+	changedPath := legacy
+	changedPath.PATH = "/somewhere/else"
+	recordFailure(t, root, changedPath)
+	report, _ = Harnesses(root, "mine")
+	if !harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers false although PATH differs from a legacy manual record")
+	}
+
+	t.Run("historical agent path stays unknown", func(t *testing.T) {
+		nativeRoot := t.TempDir()
+		writeFile(t, filepath.Join(nativeRoot, "acp-harnesses.toml"), "[[harness]]\nid='opencode'\ncommand='/bin/sh'\n")
+		recordFailure(t, nativeRoot, acpdiag.Diagnostic{ID: "opencode", Class: acpdiag.ClassHarnessError, PATH: path,
+			Resolution: acpdiag.Resolution{Source: "manual", AgentPath: "/bin/sh"}})
+		nativeReport, err := Harnesses(nativeRoot, "opencode")
+		if err != nil {
+			t.Fatal(err)
+		}
+		native := harnessByID(t, nativeReport, "opencode")
+		if native.Resolution.AgentPath == "" {
+			t.Fatal("native override did not identify an agent path")
+		}
+		if native.ShellDiffers {
+			t.Error("ShellDiffers true against an unknown historical agent path")
+		}
+	})
 }
 
 func TestHarnessesUnreadableRecordKeepsOtherProfiles(t *testing.T) {

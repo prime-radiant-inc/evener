@@ -574,8 +574,8 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		if _, ok := resolvedProjects[path]; ok {
 			continue
 		}
-		if id, ok := stateDirProjectID(entry.StateDir); ok {
-			addNavigationProjectCandidate(projectCandidates, path, identifier.Project{ID: id})
+		if project, ok := pastEntryProject(entry, resolvedProjects); ok {
+			addNavigationProjectCandidate(projectCandidates, path, project)
 		}
 	}
 	for path, candidates := range carriedProjectCandidates {
@@ -666,6 +666,27 @@ func stateDirProjectID(stateDir string) (string, bool) {
 		return "", false
 	}
 	return id, true
+}
+
+// pastEntryProject reports the project identity a past entry belongs to: the
+// resolved working-directory identity when fresh resolution succeeded,
+// otherwise the project named by the state directory the entry was indexed
+// from. A path that resolved keeps its resolved identity; the state-dir
+// fallback never overrides it. ok is false when the entry has no working
+// directory or no attribution.
+func pastEntryProject(entry hubcore.PastEntry, resolvedProjects map[string]identifier.Project) (identifier.Project, bool) {
+	path := hubcore.EffectiveWorkingDir(entry.Row().Meta())
+	if path == "" {
+		return identifier.Project{}, false
+	}
+	if project, ok := resolvedProjects[path]; ok {
+		return project, true
+	}
+	id, ok := stateDirProjectID(entry.StateDir)
+	if !ok {
+		return identifier.Project{}, false
+	}
+	return identifier.Project{ID: id}, true
 }
 
 func selectNavigationProjects(candidates map[string]map[string]identifier.Project) (map[string]identifier.Project, map[string][]identifier.Project, map[string]bool) {

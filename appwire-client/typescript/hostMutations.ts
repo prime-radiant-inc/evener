@@ -198,15 +198,24 @@ export function createHostMutations(ports: HostMutationPorts): HostMutations {
   };
 }
 
-/** A host field an edit can change: every HostEntry field but the immutable
- * name, under the wire's own spelling, which is the spelling a refusal's field
- * uses, so a message lands on the input it names. */
-export type EditableHostField = Exclude<keyof HostEntry, "name">;
+/** A host field an edit form exposes: every HostEntry field but the immutable
+ * name and the retired separate user, under the wire's own spelling, which is
+ * the spelling a refusal's field uses, so a message lands on the input it
+ * names. */
+export type EditableHostField = Exclude<keyof HostEntry, "name" | "user">;
+
+/** The SSH address an edit form shows: the address is the form's only
+ * SSH-user surface, so a hand-edited row that still names its login user
+ * separately is shown as ssh's own user@host form. */
+export function hostEntryAddress(row?: Pick<HostRow, "address" | "user">): string {
+  const address = row?.address ?? "";
+  const user = row?.user ?? "";
+  return user !== "" && !address.includes("@") ? `${user}@${address}` : address;
+}
 
 /** The editable fields in the order the Edit form shows them. */
 export const HOST_ENTRY_FIELD_ORDER: readonly EditableHostField[] = [
   "address",
-  "user",
   "keyPath",
   "evenerPath",
   "configPath",
@@ -218,7 +227,6 @@ export const HOST_ENTRY_FIELD_ORDER: readonly EditableHostField[] = [
  * dialog and the phone's Edit page. */
 export const HOST_ENTRY_FIELD_TEXT: Readonly<Record<EditableHostField, { label: string; help: string }>> = {
   address: { label: "SSH address", help: "SSH destination, e.g. host.example or user@host.example." },
-  user: { label: "User", help: "Optional SSH user; leave empty when the address already names one." },
   keyPath: { label: "Key path", help: "Optional SSH private-key path used when dialing this host." },
   evenerPath: { label: "Evener path", help: "Optional path to the evener binary on the host, when it is not on PATH." },
   configPath: { label: "Hub config path", help: "Optional path to the host's hub.toml, when it is not the default." },
@@ -230,7 +238,6 @@ export const HOST_ENTRY_FIELD_TEXT: Readonly<Record<EditableHostField, { label: 
  * treats it (sshconn/runner.go): a placeholder, where the address, the one
  * required field, has none. */
 export const HOST_ENTRY_FIELD_WHEN_EMPTY: Readonly<Partial<Record<EditableHostField, string>>> = {
-  user: "From the address or SSH config",
   keyPath: "From your SSH config",
   evenerPath: "evener on PATH",
   configPath: "The default hub.toml",

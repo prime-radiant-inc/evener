@@ -13,32 +13,39 @@ import (
 )
 
 // replaceSteeringMarkerTurn removes every TurnSteering turn whose text
-// begins with marker — counting how many sat before the N4 boundary, not just
-// recording the last match's index — appends a fresh steering turn carrying
-// text at the end (the strongest recency position, inside the preserved
-// window for the next compaction), and reports the baseline-corrected
-// injection delta via reportPostFoldInjection. Used by the
-// self-injecting ooda strategy, whose marker banner is replaced, not
+// begins with marker — counting separately how many sat before each tracked
+// boundary, not just recording the last match's index — appends a fresh
+// steering turn carrying text at the end (the strongest recency position,
+// inside the preserved window for the next compaction), and reports the
+// boundary-corrected injection deltas via reportPostFoldInjection. Used by
+// the self-injecting ooda strategy, whose marker banner is replaced, not
 // accumulated, on every ManageContext.
 //
-// Each removal before the boundary shifts every in-flight turn left by one,
-// and the re-append does not undo that — recording only the last match
-// would undercount when an earlier duplicate is before the boundary but the
-// last match isn't, or when several are (each shifts left by one more, not
-// a flat +1). The net turn-count delta alone (e.g. 0 for a one-for-one swap)
-// can't see a pre-boundary removal (issue #634), so one is added back per
-// pre-boundary removal.
+// Each removal before a boundary shifts every turn after it left by one, and
+// the re-append does not undo that — recording only the last match would
+// undercount when an earlier duplicate is before the boundary but the last
+// match isn't, or when several are (each shifts left by one more, not a flat
+// +1). The net turn-count delta alone (e.g. 0 for a one-for-one swap) can't
+// see a pre-boundary removal (issue #634), so one is added back per
+// pre-boundary removal. The image-ownership boundary can sit earlier than the
+// N4 boundary after a quota-wait model switch, so it gets its own removal
+// count (#7719).
 func replaceSteeringMarkerTurn(ctx context.Context, history *[]schema.Turn, marker, text string) {
 	preLen := len(*history)
 	baseline, haveBaseline := currentBaseline(ctx)
-	removedBeforeBaseline := 0
+	removedBeforeBaseline, removedBeforeImageBaseline := 0, 0
 	filtered := (*history)[:0]
 	for i, t := range *history {
 		// A banner BEGINS with its marker; a steering turn that merely
 		// mentions the marker text is someone else's turn and stays.
 		if t.Kind == schema.TurnSteering && strings.HasPrefix(t.Message.Text(), marker) {
-			if haveBaseline && i < baseline {
-				removedBeforeBaseline++
+			if haveBaseline {
+				if i < baseline.InFlight {
+					removedBeforeBaseline++
+				}
+				if i < baseline.Image {
+					removedBeforeImageBaseline++
+				}
 			}
 			continue
 		}
@@ -48,7 +55,11 @@ func replaceSteeringMarkerTurn(ctx context.Context, history *[]schema.Turn, mark
 
 	*history = append(*history, schema.NewTurn(schema.TurnSteering, llm.User(text)))
 
-	reportPostFoldInjection(ctx, len(*history)-preLen+removedBeforeBaseline)
+	net := len(*history) - preLen
+	reportPostFoldInjection(ctx, TurnBoundaries{
+		InFlight: net + removedBeforeBaseline,
+		Image:    net + removedBeforeImageBaseline,
+	})
 }
 
 // applyLayer runs one compaction layer over *history and reports it: fn

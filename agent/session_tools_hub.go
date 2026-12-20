@@ -1012,13 +1012,18 @@ func (s *Session) composeHubInputTools() {
 		if !enabled || client == nil {
 			return nil, appwire.InvalidRequest("Manager tool unavailable")
 		}
-		response, err := client.Invoke(ctx, appwire.SessionOperationRequest{Control: &request})
-		if err != nil {
-			return nil, err
-		}
-		return response, nil
+		return invokeHubResult(client.Invoke(ctx, appwire.SessionOperationRequest{Control: &request}))
 	}
 	_ = s.reg.Register(registered)
+}
+
+// invokeHubResult keeps the hub's error instead of returning a zero-value
+// response envelope beside it.
+func invokeHubResult(response appwire.SessionOperationResponse, err error) (any, error) {
+	if err != nil {
+		return nil, err
+	}
+	return response, nil
 }
 
 func (s *Session) invokeHubInput(ctx context.Context, args map[string]any) (any, error) {
@@ -1092,7 +1097,7 @@ func (s *Session) invokeHubInput(ctx context.Context, args map[string]any) (any,
 	if !enabled || client == nil {
 		return nil, appwire.InvalidRequest("Manager tool unavailable")
 	}
-	return client.Invoke(ctx, request)
+	return invokeHubResult(client.Invoke(ctx, request))
 }
 
 func validateManagerAskFence(fields map[string]any, revision *uint64, bootGeneration string) error {
@@ -1280,9 +1285,5 @@ func (s *Session) invokeHubRead(ctx context.Context, name string, args map[strin
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
-	response, err := client.Invoke(ctx, request)
-	if err != nil {
-		return nil, err
-	}
-	return response, nil
+	return invokeHubResult(client.Invoke(ctx, request))
 }

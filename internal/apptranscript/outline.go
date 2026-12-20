@@ -18,8 +18,9 @@ import (
 )
 
 // Outline stripping thresholds. They are the wire contract: appwire-client
-// applies the same numbers to live items, and transcriptindex stores the Go
-// result once at build time.
+// applies the same numbers to live items (OUTLINE_COMMAND_OUTPUT_LIMIT names
+// outlineCommandOutputLimit), and transcriptindex stores the Go result once at
+// build time.
 const (
 	outlineMessageInlineLimit    = 16 << 10
 	outlinePreviewLimit          = 512
@@ -48,6 +49,9 @@ var (
 	patchFileHeader      = regexp.MustCompile(`^\*\*\* (?:Add|Update|Delete) File: (.+)$`)
 	numberedRow          = regexp.MustCompile(`^(\d+)\t`)
 	jobStopFooter        = regexp.MustCompile(`^\[([^\]\n]*)\]`)
+	outlineFooterBracket = regexp.MustCompile(`\[([^\[\]]*)\]`)
+	outlineFooterStart   = regexp.MustCompile(`^(?:exit -?\d+|timed out|the foreground wait ended|stopped by evener's runtime limit|no output before the limit|output windowed|output accumulates durably|completion arrives by notification|\d+ bytes dropped|still running as|running in background as)`)
+	outlineReceiptJob    = regexp.MustCompile(`(?:still running as|running in background as) (job_[A-Za-z0-9_]+)`)
 )
 
 // ExtractOutlineMeta pre-extracts the collapsed-row display metadata of a
@@ -438,7 +442,11 @@ func stripCommandToOutline(item appwire.ThreadItem) appwire.ThreadItem {
 		stripped = true
 	}
 	if originalOutput > outlineCommandOutputLimit {
-		item.Output = ""
+		if slices.Contains(transcript.ShellToolNames, item.ToolName) {
+			item.Output = outlineBackgroundReceipt(item.Output)
+		} else {
+			item.Output = ""
+		}
 		stripped = true
 	}
 	if originalRaw > outlineCommandRawLimit && !item.IsHTMLDisplay() {
@@ -454,6 +462,32 @@ func stripCommandToOutline(item appwire.ThreadItem) appwire.ThreadItem {
 		item.OutlineMeta = meta
 	}
 	return item
+}
+
+// outlineBackgroundReceipt returns the bounded background-job receipt from a
+// shell output's last footer-shaped bracket, matching the clients'
+// backgroundReceiptOf. A collapsed outline row keeps just this receipt so it
+// can resolve the job while the full output still hydrates on expansion.
+func outlineBackgroundReceipt(output string) string {
+	text := strings.ReplaceAll(output, "\r\n", "\n")
+	floor := max(0, len(text)-outlineOutputTailWindow)
+	tail := text[floor:]
+	footer := ""
+	for _, match := range outlineFooterBracket.FindAllStringSubmatch(tail, -1) {
+		content := match[1]
+		first, _, _ := strings.Cut(content, " · ")
+		if outlineFooterStart.MatchString(first) {
+			footer = content
+		}
+	}
+	if footer == "" {
+		return ""
+	}
+	receipt := outlineReceiptJob.FindString(footer)
+	if receipt == "" || len(receipt)+2 > outlineCommandOutputLimit {
+		return ""
+	}
+	return "[" + receipt + "]"
 }
 
 func stripReasoningToOutline(item appwire.ThreadItem) appwire.ThreadItem {

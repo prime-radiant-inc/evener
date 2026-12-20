@@ -416,7 +416,7 @@ func TestForceCompactForModelRecoveryAdjustsTurnHistoryBaseline(t *testing.T) {
 			sess := compactSession(t)
 			defer sess.Close()
 			before := len(sess.history)
-			sess.turnHistoryBaseline = tc.baseline
+			sess.turnBoundaries.inFlight = tc.baseline
 
 			sess.forceCompactForModelRecovery(context.Background())
 
@@ -426,8 +426,8 @@ func TestForceCompactForModelRecoveryAdjustsTurnHistoryBaseline(t *testing.T) {
 				t.Fatalf("recovery compaction did not shrink history: %d -> %d", before, after)
 			}
 			want := max(0, tc.baseline-shrink)
-			if got := sess.turnHistoryBaseline; got != want {
-				t.Fatalf("turnHistoryBaseline = %d after history shrank %d -> %d, want %d", got, before, after, want)
+			if got := sess.turnBoundaries.inFlight; got != want {
+				t.Fatalf("turnBoundaries.inFlight = %d after history shrank %d -> %d, want %d", got, before, after, want)
 			}
 		})
 	}

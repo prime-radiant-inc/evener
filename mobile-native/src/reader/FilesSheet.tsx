@@ -16,6 +16,7 @@ import { allowFontScaling, useColors, useTextScale } from "../ui";
 import { useReadingFace } from "../display/displayContext";
 import { useDocumentFacts } from "./DocumentChip";
 import { FreshDot } from "./FreshDot";
+import { namedFileTarget } from "./markdownFileReferences";
 import type { SessionDocument } from "./sessionDocuments";
 
 export function FilesSheet({ route, navigation }: NativeStackScreenProps<Routes, "FilesSheet">) {
@@ -30,17 +31,17 @@ export function FilesSheet({ route, navigation }: NativeStackScreenProps<Routes,
 	const sheet = useSheet();
 	const { palette } = useColors();
 	const scale = useTextScale();
-	const open = ({ path, updatedAt }: SessionDocument) => {
-		const reference = bindFilePath(path, cwd);
-		if (!reference) return;
+	const open = ({ path, reference, updatedAt }: SessionDocument) => {
+		const bound = reference ?? bindFilePath(path, cwd);
+		if (!bound) return;
 		sheet.finish(() => {
 			navigation.goBack();
 			navigation.navigate("Reader", {
 				hubId,
 				sessionRef: ref,
 				...(messageRef.current !== ref ? { messageSessionRef: messageRef.current } : {}),
-				path: reference.path,
-				reference,
+				path: bound.path,
+				reference: bound,
 				sessionTitle: title,
 				...(updatedAt === undefined ? {} : { updatedAt }),
 			});
@@ -50,7 +51,7 @@ export function FilesSheet({ route, navigation }: NativeStackScreenProps<Routes,
 		<Sheet title="Files" done={{ onPress: () => sheet.finish() }}>
 			<FlatList
 				data={documents}
-				keyExtractor={(document) => document.path}
+				keyExtractor={(document) => document.reference?.readTarget ?? document.path}
 				contentContainerStyle={{ paddingVertical: 8 }}
 				ListEmptyComponent={
 					<Text
@@ -83,15 +84,17 @@ function DocumentRow({
 	const { palette } = useColors();
 	const scale = useTextScale();
 	const face = useReadingFace();
+	const shownPath = namedFileTarget(document.reference ?? { path: document.path });
 	const { kind, title, lines, age, spokenAge, freshness } = useDocumentFacts(
 		hubId,
 		sessionRef,
 		document.path,
 		document.updatedAt,
+		document.reference,
 	);
 	const fresh = freshness === "read" ? null : freshness;
 	const facts = [lines, age].filter((fact) => fact !== null);
-	const label = [kind, title, document.path, lines, spokenAge, fresh].filter((part) => part !== null).join(", ");
+	const label = [kind, title, shownPath, lines, spokenAge, fresh].filter((part) => part !== null).join(", ");
 	const small = { fontSize: 13 * scale, lineHeight: 18 * scale, color: palette.inkLow };
 	return (
 		<Pressable
@@ -136,7 +139,7 @@ function DocumentRow({
 					ellipsizeMode="middle"
 					style={{ ...small, flexShrink: 1, fontFamily: fonts.mono, fontSize: 12 * scale }}
 				>
-					{document.path}
+					{shownPath}
 				</Text>
 				{facts.length > 0 ? (
 					<Text allowFontScaling={allowFontScaling} style={{ ...small, fontVariant: ["tabular-nums"] }}>

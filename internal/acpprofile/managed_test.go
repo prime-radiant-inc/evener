@@ -455,6 +455,139 @@ func TestInventoryNamesTheCommandOfAManualEntryThatDoesNotResolve(t *testing.T) 
 	}
 }
 
+func TestInventoryCommandlessManualCodexReportsTheRecipeAgent(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	connector := installAdapter(t, bin, "codex-acp")
+	agent := installAdapter(t, bin, "codex")
+	installAdapter(t, bin, "node")
+	writeRegistry(t, root, "[[harness]]\nid='codex'\n")
+
+	entry := inventoryByID(t, root, "codex")
+	if entry.Agent != "codex" || entry.AgentPath != agent || entry.AgentSource != "manual" {
+		t.Fatalf("agent = %q path = %q source = %q, want agent \"codex\" at %q", entry.Agent, entry.AgentPath, entry.AgentSource, agent)
+	}
+	if entry.ConfiguredCommand != connector {
+		t.Fatalf("manual command = %q, want resolved connector %q", entry.ConfiguredCommand, connector)
+	}
+}
+
+func TestInventoryExplicitManualCommandReportsNoAgent(t *testing.T) {
+	for _, tc := range []struct{ id, exe string }{{"office", "office"}, {"codex", "codex-acp"}} {
+		t.Run(tc.id, func(t *testing.T) {
+			root := t.TempDir()
+			command := installAdapter(t, t.TempDir(), tc.exe)
+			writeRegistry(t, root, "[[harness]]\nid='"+tc.id+"'\ncommand='"+command+"'\n")
+
+			entry := inventoryByID(t, root, tc.id)
+			if entry.Agent != "" || entry.AgentPath != "" || entry.AgentSource != "manual" {
+				t.Fatalf("explicit manual row agent = %q path = %q source = %q, want no agent", entry.Agent, entry.AgentPath, entry.AgentSource)
+			}
+			if !entry.Installed || entry.ConfiguredCommand != command {
+				t.Fatalf("explicit manual command = %q installed = %v, want %q", entry.ConfiguredCommand, entry.Installed, command)
+			}
+		})
+	}
+}
+
+func TestInventoryExplicitNativeRecipeOverrideKeepsTheAgent(t *testing.T) {
+	root := t.TempDir()
+	command := installAdapter(t, t.TempDir(), "opencode")
+	writeRegistry(t, root, "[[harness]]\nid='opencode'\ncommand='"+command+"'\n")
+
+	entry := inventoryByID(t, root, "opencode")
+	if entry.Agent != "opencode" || entry.AgentPath != command || entry.AgentSource != "manual" {
+		t.Fatalf("agent = %q path = %q source = %q, want agent \"opencode\" at %q", entry.Agent, entry.AgentPath, entry.AgentSource, command)
+	}
+	if !entry.Installed || entry.ConfiguredCommand != command {
+		t.Fatalf("manual command = %q installed = %v, want %q", entry.ConfiguredCommand, entry.Installed, command)
+	}
+
+	missing := filepath.Join(t.TempDir(), "absent")
+	writeRegistry(t, root, "[[harness]]\nid='opencode'\ncommand='"+missing+"'\n")
+	unresolved := inventoryByID(t, root, "opencode")
+	if unresolved.Agent != "opencode" || unresolved.AgentPath != "" || unresolved.AgentSource != "manual" {
+		t.Fatalf("unresolved native override agent = %q path = %q source = %q", unresolved.Agent, unresolved.AgentPath, unresolved.AgentSource)
+	}
+	if unresolved.Installed || unresolved.ConfiguredCommand != missing {
+		t.Fatalf("unresolved native override command = %q installed = %v, want %q", unresolved.ConfiguredCommand, unresolved.Installed, missing)
+	}
+}
+
+func TestCommandlessManualCodexKeepsLaunchCommandAndEnvironment(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	connector := installAdapter(t, bin, "codex-acp")
+	installAdapter(t, bin, "codex")
+	writeRegistry(t, root, "[[harness]]\nid='codex'\nenv=['CODEX_PATH']\n")
+
+	p, err := Lookup(root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Command != connector {
+		t.Fatalf("launch command = %q, want %q", p.Command, connector)
+	}
+	parent := []string{"PATH=" + bin, "CODEX_PATH=/some/other/codex"}
+	if env := p.Environment(parent); !slices.Equal(env, parent) {
+		t.Fatalf("manual codex environment = %v, want unchanged %v", env, parent)
+	}
+}
+
+func TestCommandlessManualCodexResolvesEffectiveCodexPathOverride(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	connector := installAdapter(t, bin, "codex-acp")
+	pathAgent := filepath.Join(bin, "codex")
+	if err := os.Symlink(versionProbe(t, "#!/bin/sh\necho path-1.0\n"), pathAgent); err != nil {
+		t.Fatal(err)
+	}
+	override := versionProbe(t, "#!/bin/sh\necho override-2.0\n")
+	t.Setenv("CODEX_PATH", override)
+
+	// A CODEX_PATH the connector does not receive leaves PATH in charge.
+	writeRegistry(t, root, "[[harness]]\nid='codex'\n")
+	entry := inventoryByID(t, root, "codex")
+	if entry.ConfiguredCommand != connector || entry.AgentPath != pathAgent {
+		t.Fatalf("without allowlist command = %q agent path = %q, want %q and %q", entry.ConfiguredCommand, entry.AgentPath, connector, pathAgent)
+	}
+	p, err := Lookup(root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Version(t.Context()); got != "path-1.0" {
+		t.Fatalf("without allowlist version = %q, want path-1.0", got)
+	}
+
+	// An allowlisted override is what the connector receives, so it selects the agent.
+	writeRegistry(t, root, "[[harness]]\nid='codex'\nenv=['CODEX_PATH']\n")
+	entry = inventoryByID(t, root, "codex")
+	if entry.ConfiguredCommand != connector || entry.AgentPath != override {
+		t.Fatalf("with allowlist command = %q agent path = %q, want %q and %q", entry.ConfiguredCommand, entry.AgentPath, connector, override)
+	}
+	p, err = Lookup(root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Version(t.Context()); got != "override-2.0" {
+		t.Fatalf("with allowlist version = %q, want override-2.0", got)
+	}
+
+	// An active override that cannot resolve leaves the agent path and version unknown.
+	t.Setenv("CODEX_PATH", filepath.Join(t.TempDir(), "absent"))
+	entry = inventoryByID(t, root, "codex")
+	if entry.AgentPath != "" || entry.Agent != "codex" {
+		t.Fatalf("unresolved override agent = %q path = %q, want codex with no path", entry.Agent, entry.AgentPath)
+	}
+	p, err = Lookup(root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Version(t.Context()); got != "" {
+		t.Fatalf("unresolved override version = %q, want none", got)
+	}
+}
+
 func TestRegistryReadErrorNamesTheFileOnce(t *testing.T) {
 	for _, file := range []string{"acp-harnesses.toml", managedFile} {
 		root := t.TempDir()

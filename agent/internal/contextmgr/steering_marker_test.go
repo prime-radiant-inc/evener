@@ -35,8 +35,11 @@ func markerTexts(history []schema.Turn, marker string) []string {
 func TestReplaceSteeringMarkerTurn_AppendsWhenAbsent(t *testing.T) {
 	t.Parallel()
 	history := []schema.Turn{plainMarkerTestTurn("a"), plainMarkerTestTurn("b")}
-	total := 0
-	ctx := WithPostFoldInjectionCallback(context.Background(), func(n int) { total += n })
+	totalInFlight, totalImage := 0, 0
+	ctx := WithPostFoldInjectionCallback(context.Background(), func(injected TurnBoundaries) {
+		totalInFlight += injected.InFlight
+		totalImage += injected.Image
+	})
 
 	replaceSteeringMarkerTurn(ctx, &history, "[MARK]", "[MARK] fresh")
 
@@ -46,8 +49,8 @@ func TestReplaceSteeringMarkerTurn_AppendsWhenAbsent(t *testing.T) {
 	if got := history[2].Message.Text(); got != "[MARK] fresh" {
 		t.Fatalf("appended turn = %q, want the fresh marker at the end", got)
 	}
-	if total != 1 {
-		t.Fatalf("reported injection delta = %d, want 1 for a plain append", total)
+	if totalInFlight != 1 || totalImage != 1 {
+		t.Fatalf("reported injection deltas = (%d, %d), want (1, 1) for a plain append", totalInFlight, totalImage)
 	}
 }
 
@@ -58,8 +61,11 @@ func TestReplaceSteeringMarkerTurn_SwapWithoutBaselineReportsZero(t *testing.T) 
 		steeringMarkerTurn("[MARK] stale"),
 		plainMarkerTestTurn("b"),
 	}
-	total := 0
-	ctx := WithPostFoldInjectionCallback(context.Background(), func(n int) { total += n })
+	totalInFlight, totalImage := 0, 0
+	ctx := WithPostFoldInjectionCallback(context.Background(), func(injected TurnBoundaries) {
+		totalInFlight += injected.InFlight
+		totalImage += injected.Image
+	})
 
 	replaceSteeringMarkerTurn(ctx, &history, "[MARK]", "[MARK] fresh")
 
@@ -69,8 +75,8 @@ func TestReplaceSteeringMarkerTurn_SwapWithoutBaselineReportsZero(t *testing.T) 
 	if got := history[len(history)-1].Message.Text(); got != "[MARK] fresh" {
 		t.Fatalf("fresh marker at %q, want the end of history", got)
 	}
-	if total != 0 {
-		t.Fatalf("reported injection delta = %d, want 0 for a one-for-one swap with no baseline installed", total)
+	if totalInFlight != 0 || totalImage != 0 {
+		t.Fatalf("reported injection deltas = (%d, %d), want (0, 0) for a one-for-one swap with no baseline installed", totalInFlight, totalImage)
 	}
 }
 
@@ -84,7 +90,7 @@ func TestReplaceSteeringMarkerTurn_ReportsZeroDeltaSwap(t *testing.T) {
 		steeringMarkerTurn("[MARK] stale"),
 	}
 	reports := 0
-	ctx := WithPostFoldInjectionCallback(context.Background(), func(int) { reports++ })
+	ctx := WithPostFoldInjectionCallback(context.Background(), func(TurnBoundaries) { reports++ })
 
 	replaceSteeringMarkerTurn(ctx, &history, "[MARK]", "[MARK] fresh")
 
@@ -100,9 +106,14 @@ func TestReplaceSteeringMarkerTurn_PreBaselineSwapAddsCorrection(t *testing.T) {
 		plainMarkerTestTurn("x"),
 		plainMarkerTestTurn("y"),
 	}
-	total := 0
-	ctx := WithPostFoldInjectionCallback(context.Background(), func(n int) { total += n })
-	ctx = WithBaselineQuery(ctx, func() (int, bool) { return 2, true })
+	totalInFlight, totalImage := 0, 0
+	ctx := WithPostFoldInjectionCallback(context.Background(), func(injected TurnBoundaries) {
+		totalInFlight += injected.InFlight
+		totalImage += injected.Image
+	})
+	ctx = WithBaselineQuery(ctx, func() (TurnBoundaries, bool) {
+		return TurnBoundaries{InFlight: 2, Image: 2}, true
+	})
 
 	replaceSteeringMarkerTurn(ctx, &history, "[MARK]", "[MARK] fresh")
 
@@ -112,8 +123,8 @@ func TestReplaceSteeringMarkerTurn_PreBaselineSwapAddsCorrection(t *testing.T) {
 	// The removal at index 0 sits before the baseline (2): every in-flight
 	// turn shifted left by one, which the trailing re-append does not undo,
 	// so the net delta (0) must be corrected by +1.
-	if total != 1 {
-		t.Fatalf("reported injection delta = %d, want 1 (net 0 swap + 1 pre-baseline removal)", total)
+	if totalInFlight != 1 || totalImage != 1 {
+		t.Fatalf("reported injection deltas = (%d, %d), want (1, 1) (net 0 swap + 1 pre-baseline removal)", totalInFlight, totalImage)
 	}
 }
 
@@ -128,8 +139,11 @@ func TestReplaceSteeringMarkerTurn_KeepsTurnsThatOnlyMentionTheMarker(t *testing
 		steeringMarkerTurn(mention),
 		plainMarkerTestTurn("x"),
 	}
-	total := 0
-	ctx := WithPostFoldInjectionCallback(context.Background(), func(n int) { total += n })
+	totalInFlight, totalImage := 0, 0
+	ctx := WithPostFoldInjectionCallback(context.Background(), func(injected TurnBoundaries) {
+		totalInFlight += injected.InFlight
+		totalImage += injected.Image
+	})
 
 	replaceSteeringMarkerTurn(ctx, &history, "[MARK]", "[MARK] fresh")
 
@@ -145,8 +159,8 @@ func TestReplaceSteeringMarkerTurn_KeepsTurnsThatOnlyMentionTheMarker(t *testing
 	if got := markerTexts(history, "[MARK]"); len(got) != 2 || got[1] != "[MARK] fresh" {
 		t.Fatalf("marker-bearing turns after swap = %v, want the mention kept and exactly one fresh banner at the end", got)
 	}
-	if total != 0 {
-		t.Fatalf("reported injection delta = %d, want 0 for a one-for-one banner swap", total)
+	if totalInFlight != 0 || totalImage != 0 {
+		t.Fatalf("reported injection deltas = (%d, %d), want (0, 0) for a one-for-one banner swap", totalInFlight, totalImage)
 	}
 }
 
@@ -159,9 +173,14 @@ func TestReplaceSteeringMarkerTurn_CountsEveryPreBaselineRemoval(t *testing.T) {
 		plainMarkerTestTurn("y"),
 		steeringMarkerTurn("[MARK] stale three"),
 	}
-	total := 0
-	ctx := WithPostFoldInjectionCallback(context.Background(), func(n int) { total += n })
-	ctx = WithBaselineQuery(ctx, func() (int, bool) { return 3, true })
+	totalInFlight, totalImage := 0, 0
+	ctx := WithPostFoldInjectionCallback(context.Background(), func(injected TurnBoundaries) {
+		totalInFlight += injected.InFlight
+		totalImage += injected.Image
+	})
+	ctx = WithBaselineQuery(ctx, func() (TurnBoundaries, bool) {
+		return TurnBoundaries{InFlight: 3, Image: 3}, true
+	})
 
 	replaceSteeringMarkerTurn(ctx, &history, "[MARK]", "[MARK] fresh")
 
@@ -177,7 +196,43 @@ func TestReplaceSteeringMarkerTurn_CountsEveryPreBaselineRemoval(t *testing.T) {
 	// Three removals, two of them (indexes 0 and 2) before the baseline (3):
 	// net delta 3-5 = -2, corrected by +2 — one per pre-baseline removal,
 	// not a flat +1 for the last match.
-	if total != 0 {
-		t.Fatalf("reported injection delta = %d, want 0 (net -2 + 2 pre-baseline removals)", total)
+	if totalInFlight != 0 || totalImage != 0 {
+		t.Fatalf("reported injection deltas = (%d, %d), want (0, 0) (net -2 + 2 pre-baseline removals)", totalInFlight, totalImage)
+	}
+}
+
+// TestReplaceSteeringMarkerTurn_CountsRemovalsSeparatelyPerBoundary pins the
+// #7719 divergence: a marker removed between the image-ownership boundary and
+// the N4 in-flight boundary shifts only the N4 boundary, so the strategy's
+// reported deltas must differ.
+func TestReplaceSteeringMarkerTurn_CountsRemovalsSeparatelyPerBoundary(t *testing.T) {
+	t.Parallel()
+	history := []schema.Turn{
+		plainMarkerTestTurn("a"),
+		steeringMarkerTurn("[MARK] stale before image boundary"),
+		plainMarkerTestTurn("b"),
+		steeringMarkerTurn("[MARK] stale between boundaries"),
+		plainMarkerTestTurn("c"),
+	}
+	totalInFlight, totalImage := 0, 0
+	ctx := WithPostFoldInjectionCallback(context.Background(), func(injected TurnBoundaries) {
+		totalInFlight += injected.InFlight
+		totalImage += injected.Image
+	})
+	// The image boundary (2) is before the second marker; the N4 boundary (4)
+	// is after both markers.
+	ctx = WithBaselineQuery(ctx, func() (TurnBoundaries, bool) {
+		return TurnBoundaries{InFlight: 4, Image: 2}, true
+	})
+
+	replaceSteeringMarkerTurn(ctx, &history, "[MARK]", "[MARK] fresh")
+
+	if got := markerTexts(history, "[MARK]"); len(got) != 1 || got[0] != "[MARK] fresh" {
+		t.Fatalf("marker turns after swap = %v, want exactly the fresh one", got)
+	}
+	// Net delta is -1 (two removed, one appended). Both boundaries see the
+	// first removal; only the N4 boundary sees the second.
+	if totalInFlight != 1 || totalImage != 0 {
+		t.Fatalf("reported injection deltas = (%d, %d), want (1, 0)", totalInFlight, totalImage)
 	}
 }

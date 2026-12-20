@@ -4,13 +4,13 @@
 // sheet lists the same documents, plus the files the session wrote without
 // naming them (spec 10.1).
 import type { TurnModel } from "@evener/appwire-client";
-import { cwdRelative } from "@evener/appwire-client/docContent";
+import { bindServedPath, type FileReference, type ServedRoots } from "@evener/appwire-client/docContent";
 import { markdownFileReferences } from "./markdownFileReferences";
 
-/** A document the session named or wrote. */
+/** A document the session named or wrote, bound to whichever served root holds it. */
 export interface DocumentReference {
-	/** The path inside the session's folder. */
-	path: string;
+	/** The file's binding, including which served root holds it. */
+	reference: FileReference;
 	/** When the session last wrote it (a hub time); absent for a file it only named. */
 	updatedAt?: string;
 }
@@ -20,27 +20,29 @@ export interface DocumentReference {
  * names its files inside its `patch` text instead (patchedFiles). */
 const WRITING_TOOLS = new Set(["write_file", "edit_file"]);
 
-/** The file's path inside the session's folder, "./" dropped so two names for
- * one file agree; undefined outside the folder, where the hub serves nothing. */
-export function documentPath(path: string, cwd: string): string | undefined {
-	const inFolder = cwdRelative(path, cwd)?.replace(/^(?:\.\/)+/, "");
-	return inFolder || undefined;
-}
-
 /** The documents one message names, in order, each once: prose, inline code and
- * link targets that name a file inside the session's folder. A name needs a
- * directory ("docs/plan.md") unless the session wrote that file, so a passing
- * "README.md" never becomes a chip for a file that isn't there. Fenced code
- * is code, not a reference. `written` is the paths the session wrote, whatever
- * their write time. */
-export function messageDocuments(markdown: string, cwd: string, written: ReadonlySet<string>): string[] {
-	const paths: string[] = [];
-	for (const { reference } of markdownFileReferences(markdown, cwd)) {
-		const path = reference.path;
-		if (paths.includes(path)) continue;
-		if (path.includes("/") || written.has(path)) paths.push(path);
+ * link targets that name a file inside one of the session's served roots. A
+ * name needs a directory ("docs/plan.md") unless the session wrote that file,
+ * so a passing "README.md" never becomes a chip for a file that isn't there;
+ * a served-root reference names its root, so it always has one. Fenced code
+ * is code, not a reference. `written` is the files' full read targets,
+ * whatever their write time. */
+export function messageDocuments(
+	markdown: string,
+	cwd: string,
+	written: ReadonlySet<string>,
+	served?: ServedRoots,
+): FileReference[] {
+	const documents: FileReference[] = [];
+	const seen = new Set<string>();
+	for (const { reference } of markdownFileReferences(markdown, cwd, served)) {
+		if (seen.has(reference.readTarget)) continue;
+		if (reference.root !== undefined || reference.path.includes("/") || written.has(reference.readTarget)) {
+			seen.add(reference.readTarget);
+			documents.push(reference);
+		}
 	}
-	return paths;
+	return documents;
 }
 
 function argument(argumentsJSON: string | undefined, name: string): string | undefined {
@@ -70,15 +72,15 @@ function patchedFiles(patch: string): string[] {
 	return files;
 }
 
-/** The files one successful tool call wrote, inside the session's folder. */
-function writtenFiles(item: TurnModel["items"][number], cwd: string): string[] {
+/** The files one successful tool call wrote, bound to whichever served root holds them. */
+function writtenFiles(item: TurnModel["items"][number], cwd: string, served?: ServedRoots): FileReference[] {
 	if (!item.toolName || item.error !== undefined) return [];
 	let named: string[] = [];
 	if (WRITING_TOOLS.has(item.toolName)) {
 		const file = argument(item.argumentsJSON, "file_path");
 		named = file === undefined ? [] : [file];
 	} else if (item.toolName === "apply_patch") named = patchedFiles(argument(item.argumentsJSON, "patch") ?? "");
-	return named.flatMap((file) => documentPath(file, cwd) ?? []);
+	return named.flatMap((file) => bindServedPath(file.trim(), cwd, served) ?? []);
 }
 
 function later(a: string | undefined, b: string | undefined): string | undefined {
@@ -87,46 +89,47 @@ function later(a: string | undefined, b: string | undefined): string | undefined
 	return Date.parse(b) > Date.parse(a) ? b : a;
 }
 
-/** When the session last wrote each file inside its folder: the newest
- * successful write_file, edit_file or apply_patch, by the call's completion
- * time (or its turn's, for a call that carries none). A write with no time
- * that parses gives no age. */
-export function fileWrites(turns: readonly TurnModel[], cwd: string): Map<string, string> {
+/** The documents one scan of the session's turns finds, and its write state:
+ * each file's newest write time (only successful writes with a parseable time)
+ * and every written file's read target, whatever its write time. */
+export interface SessionScan {
+	references: DocumentReference[];
+	writes: Map<string, string>;
+	written: Set<string>;
+}
+
+/** Scan the session's turns once: collect its first binding per read target
+ * and its write state, then keep the named files that have a directory or a
+ * served root, plus every file the session wrote. */
+export function scanSession(turns: readonly TurnModel[], cwd: string, served?: ServedRoots): SessionScan {
+	const firstByFile = new Map<string, FileReference>();
 	const writes = new Map<string, string>();
-	for (const turn of turns)
-		for (const item of turn.items) {
-			// ISO strings: the reducer converts the wire's epoch milliseconds.
-			const at = item.completedAt ?? turn.completedAt;
-			if (at === undefined || !Number.isFinite(Date.parse(at))) continue;
-			for (const path of writtenFiles(item, cwd)) writes.set(path, later(writes.get(path), at) ?? at);
-		}
-	return writes;
-}
-
-/** The paths the session wrote inside its folder, with or without a write time:
- * a bare file name in a message becomes a chip only for one of these. */
-export function writtenPaths(turns: readonly TurnModel[], cwd: string): Set<string> {
-	const paths = new Set<string>();
-	for (const turn of turns) for (const item of turn.items) for (const path of writtenFiles(item, cwd)) paths.add(path);
-	return paths;
-}
-
-/** Every document the session named in its messages or wrote, each once, in
- * the order it first appeared, with its newest write. */
-export function documentReferences(turns: readonly TurnModel[], cwd: string): DocumentReference[] {
-	const writes = fileWrites(turns, cwd);
-	const written = writtenPaths(turns, cwd);
-	const order: string[] = [];
-	const add = (path: string) => {
-		if (!order.includes(path)) order.push(path);
+	const written = new Set<string>();
+	const remember = (reference: FileReference) => {
+		if (!firstByFile.has(reference.readTarget)) firstByFile.set(reference.readTarget, reference);
 	};
 	for (const turn of turns)
 		for (const item of turn.items) {
-			if (item.type === "agentMessage") for (const path of messageDocuments(item.text, cwd, written)) add(path);
-			else for (const path of writtenFiles(item, cwd)) add(path);
+			const references = writtenFiles(item, cwd, served);
+			if (references.length > 0) {
+				// ISO strings: the reducer converts the wire's epoch milliseconds.
+				const at = item.completedAt ?? turn.completedAt;
+				const timed = at !== undefined && Number.isFinite(Date.parse(at)) ? at : undefined;
+				for (const reference of references) {
+					const { readTarget } = reference;
+					written.add(readTarget);
+					if (timed !== undefined) writes.set(readTarget, later(writes.get(readTarget), timed) ?? timed);
+					remember(reference);
+				}
+			}
+			if (item.type === "agentMessage")
+				for (const { reference } of markdownFileReferences(item.text, cwd, served)) remember(reference);
 		}
-	return order.map((path) => {
-		const updatedAt = writes.get(path);
-		return updatedAt === undefined ? { path } : { path, updatedAt };
-	});
+	const references: DocumentReference[] = [];
+	for (const reference of firstByFile.values()) {
+		if (!written.has(reference.readTarget) && reference.root === undefined && !reference.path.includes("/")) continue;
+		const updatedAt = writes.get(reference.readTarget);
+		references.push(updatedAt === undefined ? { reference } : { reference, updatedAt });
+	}
+	return { references, writes, written };
 }

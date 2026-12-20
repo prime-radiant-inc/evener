@@ -10,6 +10,7 @@ import {
   HOST_GATE_TIMEOUT_MS,
   type HostMutationPair,
   hostChangedSinceOpened,
+  hostEntryAddress,
   rootsFromText,
   rootsToText,
 } from "./hostMutations";
@@ -235,21 +236,27 @@ describe("the roots field", () => {
 });
 
 describe("the editable host fields", () => {
-  test("list every mutable HostEntry field under its wire spelling, in the dialog's order", () => {
-    expect(HOST_ENTRY_FIELD_ORDER).toEqual(["address", "user", "keyPath", "evenerPath", "configPath", "addr", "roots"]);
+  test("list every editable form field under its wire spelling, in the dialog's order", () => {
+    expect(HOST_ENTRY_FIELD_ORDER).toEqual(["address", "keyPath", "evenerPath", "configPath", "addr", "roots"]);
   });
 
   test("say what each optional field means while it's empty, as the hub's ssh dial treats it", () => {
-    // sshconn/runner.go: no user is added to the address, no -i without a key
-    // path, `evener` when no path is set, and no --config or --addr flags.
+    // sshconn/runner.go: no -i without a key path, `evener` when no path is
+    // set, and no --config or --addr flags.
     expect(HOST_ENTRY_FIELD_WHEN_EMPTY).toEqual({
-      user: "From the address or SSH config",
       keyPath: "From your SSH config",
       evenerPath: "evener on PATH",
       configPath: "The default hub.toml",
       addr: "The default address",
       roots: "No project roots. One per line.",
     });
+  });
+
+  test("show a hand-edited separate user in the address as user@host, and leave an address that already names one", () => {
+    expect(hostEntryAddress({ address: "b.example", user: "bob" })).toBe("bob@b.example");
+    expect(hostEntryAddress({ address: "bob@b.example", user: "" })).toBe("bob@b.example");
+    expect(hostEntryAddress({ address: "b.example", user: "" })).toBe("b.example");
+    expect(hostEntryAddress(undefined)).toBe("");
   });
 
   test("name each field and say what it takes, as the web's Edit dialog does", () => {

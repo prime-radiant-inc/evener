@@ -1,9 +1,10 @@
-import type { ActivityTree } from "@evener/appwire-client";
+import type { ActivityJob, ActivityTree } from "@evener/appwire-client";
 import { buildEntityView, stripRedundantCd, TOOL_BODY_MAX_CHARS, tailFold, toolExitCode } from "@evener/appwire-client";
 import { connectJobOutputPeer } from "@evener/appwire-client/testing/jobOutputPeer";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
@@ -16,6 +17,7 @@ import {
 } from "../../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { EntityViewsProvider } from "../../../../transcriptDisplay/entityViews";
+import { NOW_TICK_MS, SessionNowContext, useNowTick } from "../../liveness";
 import { SUMMARY_ENTITY_JOB, summaryEntityView } from "../entityView.testFixture";
 import { toolRendererFor } from "../toolRenderers";
 import { useEntityView } from "../useEntityView";
@@ -604,6 +606,26 @@ function backgroundedItem(overrides: Partial<ItemModel> = {}): ItemModel {
   });
 }
 
+function singleShellJobEntityView(job: ActivityJob, sessionId: string) {
+  const tree: ActivityTree = {
+    revision: 1,
+    root: {
+      kind: "session",
+      sessionId,
+      ref: "local:s",
+      label: "root",
+      aggregate: "running",
+      counts: { active: 1, failed: 0, completed: 0, complete: false },
+      entries: [{ kind: "shell", job }],
+      branch: {},
+    },
+  };
+  return {
+    tree,
+    entities: buildEntityView({ sessionRef: "local:s", tree, turns: [], stale: false, ended: false }),
+  };
+}
+
 const TAIL_DATA =
   "LANE 1/3: codex-jesse-fsck.com/gpt-6.2-sol (30 trials)\n[trial 1/5] arm=A task=git-bisect PASS (38s)\n[trial 2/5] arm=B task=git-bisect PASS (41s)\n[trial 3/5] arm=A task=git-bisect running…\n";
 
@@ -688,15 +710,17 @@ function CollapsedJobs({ ids }: { ids: string[] }) {
   if (!StatusLine) throw new Error("shell descriptor has no status line");
   return (
     <EntityViewsProvider {...projection} routingRef={routingRef}>
-      {ids.map((id) => (
-        <StatusLine
-          key={id}
-          item={backgroundedItem({ id, output: `[running in background as ${id}]` })}
-          live={false}
-          sessionRef={routingRef}
-          expanded={false}
-        />
-      ))}
+      <PaneClock>
+        {ids.map((id) => (
+          <StatusLine
+            key={id}
+            item={backgroundedItem({ id, output: `[running in background as ${id}]` })}
+            live={false}
+            sessionRef={routingRef}
+            expanded={false}
+          />
+        ))}
+      </PaneClock>
     </EntityViewsProvider>
   );
 }
@@ -712,6 +736,11 @@ function jobListClient() {
   }));
   connectionStore.getState().connect(client);
   return client;
+}
+
+function PaneClock({ children }: { children: ReactNode }) {
+  const now = useNowTick(NOW_TICK_MS);
+  return <SessionNowContext.Provider value={now}>{children}</SessionNowContext.Provider>;
 }
 
 test("66 collapsed jobs share the Jobs tab's pages and stop at the last requested row", async () => {
@@ -845,6 +874,42 @@ test.each([true, false])("live jobs share one refresh and stop on settlement (co
   }
 });
 
+test("a collapsed running strip follows the pane clock when the job list does not resample", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-12-20T09:00:00Z"));
+    const StatusLine = toolRendererFor("shell").statusLine;
+    if (!StatusLine) throw new Error("shell descriptor has no status line");
+    const now = Date.now();
+    const job = activityJob({
+      jobId: BG_JOB_ID,
+      ownerSessionId: BG_OWNER,
+      ownerRef: "local:s",
+      description: "long build",
+      command: "sleep 999",
+      startedAt: new Date(now - 8 * 60_000).toISOString(),
+      lastOutputAt: new Date(now - 5 * 60_000).toISOString(),
+      outputBytes: 10,
+    });
+    const { entities } = singleShellJobEntityView(job, BG_OWNER);
+    const view = render(
+      <EntityViewsProvider entities={entities} ownerRef="local:s">
+        <PaneClock>
+          <StatusLine item={backgroundedItem()} live={false} sessionRef="local:s" expanded={false} />
+        </PaneClock>
+      </EntityViewsProvider>,
+    );
+    const strip = () => view.container.querySelector("[data-shell-status]")?.textContent ?? "";
+    expect(strip()).toBe("running 8m00s · quiet 5m");
+    act(() => {
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(strip()).toBe("running 8m30s · quiet 5m");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("an expanded read without a rider leaves the strip stating the entity row's status", async () => {
   const peer = await connectedPeer();
   const d = toolRendererFor("shell");
@@ -854,35 +919,17 @@ test("an expanded read without a rider leaves the strip stating the entity row's
   const lastOutputAt = new Date(Date.now() - 5 * 60_000).toISOString();
   // An older daemon's output pages carry no job rider; the entity projection is
   // the row's only statement of state.
-  const entityJob = {
+  const entityJob = activityJob({
     jobId: BG_JOB_ID,
     ownerSessionId: "s",
     ownerRef: "local:s",
-    type: "shell",
-    status: "running",
-    terminal: false,
-    background: true,
-    hasOutput: true,
     description: "run the lane",
     command: "while ! test -e done; do sleep 2; done",
     startedAt,
     lastOutputAt,
     outputBytes: 190,
-  };
-  const tree: ActivityTree = {
-    revision: 1,
-    root: {
-      kind: "session",
-      sessionId: "s",
-      ref: "local:s",
-      label: "root",
-      aggregate: "running",
-      counts: { active: 1, failed: 0, completed: 0, complete: false },
-      entries: [{ kind: "shell", job: entityJob }],
-      branch: {},
-    },
-  };
-  const entities = buildEntityView({ sessionRef: "local:s", tree, turns: [], stale: false, ended: false });
+  });
+  const { tree, entities } = singleShellJobEntityView(entityJob, "s");
   const view = render(
     <EntityViewsProvider entities={entities} ownerRef="local:s">
       <Body item={backgroundedItem()} live={false} sessionRef="local:s" />

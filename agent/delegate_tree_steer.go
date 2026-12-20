@@ -243,8 +243,8 @@ func (c *delegateTreeController) BeginModelRequest(lease delegateLease) (*delega
 }
 
 // CompleteModelRequest binds the claim's admitted steers, drops the steers that
-// landed after it, and returns the filtered turns with the in-flight boundary
-// moved into that projection's coordinates. The caller expands these turns and
+// landed after it, and returns the filtered turns with both boundaries moved
+// into that projection's coordinates. The caller expands these turns and
 // records the same scope as the round's fallback source.
 func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelRequestClaim, history []schema.Turn, scope replayScope) ([]schema.Turn, replayScope, error) {
 	defer c.retirementChanged()
@@ -282,9 +282,10 @@ func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelReques
 		}
 	}
 	presented, bound, removedAt := projectDelegatePendingSteers(history, pending, lateIDs)
-	// The boundary indexes the returned projection: each removed row before it
-	// shifts, whether the controller dropped a late steer or lifted a bound one.
-	scope.InFlightFrom = shiftBoundaryForDrops(scope.InFlightFrom, removedAt)
+	// The boundaries index the returned projection: each removed row before
+	// either shifts, whether the controller dropped a late steer or lifted a
+	// bound one.
+	scope.boundaries.shiftForDrops(removedAt)
 	if len(bound) != 0 {
 		if err := c.escalateCompletionRequirementLocked(claim.lease); err != nil {
 			c.releaseModelClaimLocked(claim.token)
@@ -473,19 +474,20 @@ func (s *Session) delegateModelHistorySnapshot() []schema.Turn {
 }
 
 // delegateModelProjection is a leased request's transcript, its coverage, and
-// the in-flight boundary, all read from one history.
+// its in-flight and image-ownership boundaries, all read from one history.
 type delegateModelProjection struct {
-	turns        []schema.Turn
-	coverage     map[string][]string
-	inFlightFrom int
+	turns      []schema.Turn
+	coverage   map[string][]string
+	boundaries turnBoundaries
 }
 
 // delegateModelHistorySnapshotWithCoverage copies the transcript a leased
 // delegate request projects together with the conversation coverage of those
-// exact turns and the in-flight boundary expressed against them. All three are
-// taken under one attentionMu-then-mu hold, so a fold committing between them
-// cannot pair the request's turns with a frontier they never projected, nor
-// leave the boundary pointing at an index its own snapshot does not hold.
+// exact turns and the in-flight and image-ownership boundaries expressed
+// against them. All four are taken under one attentionMu-then-mu hold, so a
+// fold committing between them cannot pair the request's turns with a frontier
+// they never projected, nor leave either boundary pointing at an index its own
+// snapshot does not hold.
 func (s *Session) delegateModelHistorySnapshotWithCoverage() delegateModelProjection {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
@@ -493,15 +495,15 @@ func (s *Session) delegateModelHistorySnapshotWithCoverage() delegateModelProjec
 }
 
 // delegateModelHistorySnapshotWithCoverageLocked copies the same transcript,
-// coverage and in-flight boundary. Callers hold attentionMu.
+// coverage and both boundaries. Callers hold attentionMu.
 func (s *Session) delegateModelHistorySnapshotWithCoverageLocked() delegateModelProjection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	turns := append([]schema.Turn(nil), s.history...)
 	return delegateModelProjection{
-		turns:        turns,
-		coverage:     s.snapshotConversationCoverageLocked(turns),
-		inFlightFrom: s.turnHistoryBaseline,
+		turns:      turns,
+		coverage:   s.snapshotConversationCoverageLocked(turns),
+		boundaries: s.turnBoundaries,
 	}
 }
 

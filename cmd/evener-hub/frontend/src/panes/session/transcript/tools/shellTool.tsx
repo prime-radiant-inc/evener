@@ -43,8 +43,8 @@ import {
 import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { AnsiLineContent, CodeBlock, OpenButton, ShellCommandBlock } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { jobStatusStrip } from "../../chrome/activityFormat";
-import { useNowTick } from "../../liveness";
+import { type JobStatusStripJob, jobStatusStrip } from "../../chrome/activityFormat";
+import { useNowTick, useSessionNow } from "../../liveness";
 import { fetchLatestJobTail, type LatestJobTail } from "../jobTail";
 import { openTranscript } from "../openTranscript";
 import type { ToolRenderProps, ToolStatusLineProps } from "../toolRenderers";
@@ -140,7 +140,6 @@ function BackgroundedShellBody({
   const tail = read?.tail.length ? read.tail : undefined;
   // The body owns the strip while expanded: one read states both the tail
   // and the outcome, so they never disagree across a settlement.
-  const strip = read?.job ? jobStatusStrip(read.job, now) : undefined;
   return (
     <>
       {command !== "" && <ShellCommandBlock command={command} copyText={rawCommand} />}
@@ -154,11 +153,7 @@ function BackgroundedShellBody({
           ))}
         </div>
       )}
-      {strip !== undefined && (
-        <span className={CLASS.statusLine} data-shell-status>
-          {strip}
-        </span>
-      )}
+      {read?.job && <BackgroundStatusStrip job={read.job} now={now} />}
       <OpenButton label="Open job log" onClick={() => openTranscript(`job:${jobId}`, sessionRef)} />
     </>
   );
@@ -178,7 +173,23 @@ function BackgroundStatusLine({ jobId, sessionRef }: { jobId: string; sessionRef
   const demand = meta ? "live" : "missing";
   useJobStatusDemand(jobId, ownerRef !== contextOwner || meta?.terminal ? undefined : demand);
   if (meta === undefined) return null;
-  const strip = jobStatusStrip(meta, Date.now());
+  return meta.terminal ? (
+    <BackgroundStatusStrip job={meta} now={Date.now()} />
+  ) : (
+    <RunningBackgroundStatusStrip job={meta} />
+  );
+}
+
+// A running strip follows the pane clock so its elapsed and quietness keep
+// advancing while the jobs sampler is offline (for example while disconnected);
+// a settled strip reads only its own endpoints and never subscribes.
+function RunningBackgroundStatusStrip({ job }: { job: JobStatusStripJob }) {
+  const now = useSessionNow();
+  return <BackgroundStatusStrip job={job} now={now} />;
+}
+
+function BackgroundStatusStrip({ job, now }: { job: JobStatusStripJob; now: number }) {
+  const strip = jobStatusStrip(job, now);
   if (strip === undefined) return null;
   return (
     <span className={CLASS.statusLine} data-shell-status>

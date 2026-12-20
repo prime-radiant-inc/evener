@@ -8,12 +8,13 @@ import (
 )
 
 // classify applies the class table in order; the first match wins. registered
-// is true when the registry has an enabled row for the id. While the profile
-// did not resolve, only the inventory facts speak, so the class agrees with
-// the Settings row. Once it resolved, the launch error does.
+// is true when the registry has an enabled row for the id, and installed is
+// true when the inventory says the row can launch. While the profile did not
+// resolve, only the inventory facts speak, so the class agrees with the
+// Settings row. Once it resolved, the launch error does.
 // sandboxRefused means the hub refused the launch before any harness ran, so it
 // outranks every other fact.
-func classify(r acpdiag.Resolution, sandboxRefused, registered, resolved bool, inspectErr, err error) acpdiag.Class {
+func classify(r acpdiag.Resolution, sandboxRefused, registered, installed, resolved bool, inspectErr, err error) acpdiag.Class {
 	if sandboxRefused {
 		return acpdiag.ClassSandboxRefused
 	}
@@ -27,7 +28,7 @@ func classify(r acpdiag.Resolution, sandboxRefused, registered, resolved bool, i
 			return acpdiag.ClassProgramMissing
 		case r.ConnectorVersion != "" && (r.Connector == "" || r.LaunchBlocked):
 			return acpdiag.ClassConnectorUnavailable
-		case r.Source == "manual" && r.AgentPath == "":
+		case r.Source == "manual" && !installed:
 			// The entry's command did not resolve to an executable.
 			return acpdiag.ClassSpawnFailed
 		}

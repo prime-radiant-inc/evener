@@ -134,15 +134,24 @@ struct SessionInfoFields: View {
     }
 
     private var goalCaption: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
             caption("Goal")
             switch scope.thread.model?.goal.map({ GoalStatus(rawValue: $0.status) }) {
-            case .active: GroupLabel("Active", isHeading: false)
-            case .complete: GroupLabel("Met", isHeading: false)
-            case .blocked: GroupLabel("Blocked", isHeading: false)
+            case .active: goalState("Active")
+            case .complete: goalState("Met")
+            case .blocked: goalState("Blocked")
             default: EmptyView()
             }
         }
+    }
+
+    /// The goal's state, set after the label with a dot that VoiceOver skips.
+    @ViewBuilder private func goalState(_ words: LocalizedStringKey) -> some View {
+        Text(verbatim: "·")
+            .textStyle(.groupLabel)
+            .foregroundStyle(Theme.inkSecondary)
+            .accessibilityHidden(true)
+        GroupLabel(words, isHeading: false)
     }
 
     @ViewBuilder private func agentControls(_ model: ThreadModel) -> some View {

@@ -1502,7 +1502,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	// give, through the controllers those methods use (S11).
 	notices := &hubNotices{
 		auth:        func() (appwire.AuthListResponse, error) { return authController.List(appwire.EmptyParams{}) },
-		plugins:     pluginsController.ListPlugins,
+		plugins:     pluginsController.NoticePlugins,
 		pluginStamp: pluginsController.RegistryStamp,
 		sources:     sources,
 		roster:      cfg.Roster,
