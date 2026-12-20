@@ -431,11 +431,15 @@ final class TranscriptTests: EvenerUITestCase {
     func testAShortScrollBackFromTheLiveEndKeepsTheReadersPlace() {
         for attempt in 0..<4 {
             readBackFromLiveWatch()
-            // The turn goes on arriving for a few seconds after the match.
-            Thread.sleep(forTimeInterval: 4)
+            // The turn goes on arriving after the match. A reader who kept
+            // their place is offered the way back once it pushes the end
+            // out of sight; a follower never is.
+            let newBelow = element("transcript.newBelow")
+            let jumpToLatest = element("transcript.jumpToLatest")
+            waitUntil("attempt \(attempt): the way back to the live end is offered") {
+                newBelow.exists || jumpToLatest.exists
+            }
             shot("short-scroll-back-\(attempt)")
-            XCTAssertTrue(element("transcript.newBelow").exists || element("transcript.jumpToLatest").exists,
-                          "attempt \(attempt): the reader is following the live end again")
             XCTAssertNotNil(onScreen("transcript.watch.match"),
                             "attempt \(attempt): the row read back to left the screen")
         }
