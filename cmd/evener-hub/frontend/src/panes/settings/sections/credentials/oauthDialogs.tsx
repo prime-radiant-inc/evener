@@ -16,7 +16,7 @@ import { CONNECTION_REPLACED_ERROR, errorText } from "@evener/appwire-client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { openInNewTab } from "../../../../shell/openInNewTab";
 import { credentialsStore, devicePollOnHost, fetchHost, isStaleListingRefusal } from "../../../../stores/credentials";
-import { Button, CopyButton, Dialog, FormRow, Input, OpenButton, useToasts } from "../../../../widgets";
+import { Button, CopyButton, Dialog, FormRow, Input, OpenButton, useFocusRehome, useToasts } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./oauthDialogs.module.css";
 import { refreshListingAfterMutation } from "./reconcileListing";
@@ -84,6 +84,8 @@ export function OAuthRedirectForm({
   const [discarded, setDiscarded] = useState(false);
   const submitting = useRef(false);
   const active = useEditorLifetime();
+  const formRef = useRef<HTMLFormElement>(null);
+  useFocusRehome(formRef);
   const cancelLocked = disableCancelWhileBusy === true && busy;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -125,7 +127,7 @@ export function OAuthRedirectForm({
       }}
       title={`Sign in to ${name}`}
     >
-      <form className={CLASS.body} onSubmit={(event) => void handleSubmit(event)}>
+      <form ref={formRef} className={CLASS.body} onSubmit={(event) => void handleSubmit(event)}>
         <p className={CLASS.help}>
           Authorize in browser, then paste the full redirect URL back here.{" "}
           <OpenButton href={authUrl} word={openLabel} />

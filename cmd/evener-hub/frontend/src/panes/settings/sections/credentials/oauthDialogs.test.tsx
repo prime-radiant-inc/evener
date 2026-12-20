@@ -84,7 +84,7 @@ describe("OAuthRedirectDialog", () => {
     if (!(cancel instanceof HTMLButtonElement)) throw new Error("redirect dialog has no cancel action");
     expect(cancel.disabled).toBe(true);
     const dialog = screen.getByRole("dialog");
-    dialog.focus();
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
     await user.keyboard("{Escape}");
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(onCancel).not.toHaveBeenCalled();
