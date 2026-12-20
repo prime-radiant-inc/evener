@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -174,5 +175,12 @@ func TestHubACPQueueSteerAndDrainForwarding(t *testing.T) {
 		t.Fatalf("turn/cancelQueued through hub: %v", err)
 	}
 	awaitQueue(1, "keep me")
+	read, err := client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref})
+	if err != nil {
+		t.Fatalf("thread/read provenance: %v", err)
+	}
+	if read.Thread.Evener.ConversationProvenance == nil || !slices.Contains(read.Thread.Evener.ConversationProvenance.RetiredInputs, "client:hub-queue-6") {
+		t.Fatalf("ACP conversation provenance after cancel = %+v, want canceled queue input retired", read.Thread.Evener.ConversationProvenance)
+	}
 	release("four", "keep me")
 }

@@ -30,12 +30,13 @@ const (
 // HeadlessSteeringInput is one pending steering entry claimed for a prompt
 // turn, either user-authored or daemon-authored.
 type HeadlessSteeringInput struct {
-	ClientMutationID string
-	StableTurnID     string
-	Text             string
-	Actor            schema.SessionActor
-	Source           string
-	SteeringKind     string
+	ClientMutationID     string
+	StableTurnID         string
+	Text                 string
+	Actor                schema.SessionActor
+	Source               string
+	SteeringKind         string
+	ConversationInputIDs []string
 }
 
 // HeadlessInputClaim is the input one ACP prompt turn delivers. The headless
@@ -107,9 +108,11 @@ func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) sche
 	turn.OwningTurnID = owningTurnID
 	turn.Actor = steer.Actor
 	if steer.Source == events.SteeringSourceUser {
-		if steer.ClientMutationID != "" {
-			turn.ConversationInputIDs = []string{"client:" + steer.ClientMutationID}
+		ids := slices.Clone(steer.ConversationInputIDs)
+		if len(ids) == 0 && steer.ClientMutationID != "" {
+			ids = []string{"client:" + steer.ClientMutationID}
 		}
+		turn.ConversationInputIDs = ids
 		turn.Authorship = humanTranscriptAuthorship()
 	}
 	return turn
@@ -248,12 +251,13 @@ func headlessSteeringInputs(snapshot *clientMutationSnapshot) []HeadlessSteering
 		queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
 		origin := steeringOriginFromJournal(snapshot.Journal, id)
 		out = append(out, HeadlessSteeringInput{
-			ClientMutationID: id,
-			StableTurnID:     pending.TurnID,
-			Text:             rebuiltSteeringText(origin, queued.Text),
-			Actor:            schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
-			Source:           events.SteeringSourceUser,
-			SteeringKind:     origin.steeringKind(),
+			ClientMutationID:     id,
+			StableTurnID:         pending.TurnID,
+			Text:                 rebuiltSteeringText(origin, queued.Text),
+			Actor:                schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
+			Source:               events.SteeringSourceUser,
+			SteeringKind:         origin.steeringKind(),
+			ConversationInputIDs: slices.Clone(snapshot.Journal[id].ConversationInputIDs),
 		})
 	}
 	for _, entry := range snapshot.DaemonSteering {

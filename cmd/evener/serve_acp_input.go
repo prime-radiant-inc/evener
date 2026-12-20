@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -85,6 +86,16 @@ func (w *acpWorker) headlessStore(clientMutationID string) (*agent.HeadlessClien
 	return journal, nil
 }
 
+// conversationProvenance is the server's input-provenance sampler; it is nil
+// until the shared input journal has opened.
+func (w *acpWorker) conversationProvenance() *appwire.ConversationProvenanceState {
+	input := w.inputProjection.Load()
+	if input == nil {
+		return nil
+	}
+	return input.ConversationProvenance()
+}
+
 // queueProjection is the server's queue-facet sampler; it is empty while the
 // input journal has not opened. It runs during event commits and stays
 // lock-free with respect to the worker mutex because queue events are emitted
@@ -155,6 +166,7 @@ func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse,
 }
 
 func (w *acpWorker) startAs(p appwire.TurnStartParams, actor schema.SessionActor) (appwire.TurnStartResponse, error) {
+	originalInput := p.Input
 	input, err := normalizeACPInput(p.Input)
 	if err != nil {
 		return appwire.TurnStartResponse{}, err
@@ -171,9 +183,12 @@ func (w *acpWorker) startAs(p appwire.TurnStartParams, actor schema.SessionActor
 	if p.RequireIdle && !w.knownMutationLocked(p.ClientMutationID) && (w.active != nil || len(w.pending) > 0) {
 		return appwire.TurnStartResponse{}, appwire.TargetBusy("target session is busy").NotAccepted(p.ClientMutationID)
 	}
+	if response, ok, err := w.legacyStartReplayLocked(p, originalInput); ok || err != nil {
+		return response, err
+	}
 	journal, err := w.ensureInputLocked()
 	if err != nil {
-		return appwire.TurnStartResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+		return appwire.TurnStartResponse{}, agent.NormalizeClientMutationError(p.ClientMutationID, err)
 	}
 	response, err := journal.AcceptTurnStart(p, actor, len(w.pending) > 0)
 	if err != nil {
@@ -206,7 +221,7 @@ func (w *acpWorker) queueAs(p appwire.TurnQueueParams, actor schema.SessionActor
 	}
 	journal, err := w.ensureInputLocked()
 	if err != nil {
-		return appwire.TurnQueueResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+		return appwire.TurnQueueResponse{}, agent.NormalizeClientMutationError(p.ClientMutationID, err)
 	}
 	response, err := journal.AcceptTurnQueue(p, actor)
 	if err != nil {
@@ -233,7 +248,7 @@ func (w *acpWorker) steerAs(p appwire.TurnSteerParams, actor schema.SessionActor
 	}
 	journal, err := w.ensureInputLocked()
 	if err != nil {
-		return appwire.TurnSteerResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+		return appwire.TurnSteerResponse{}, agent.NormalizeClientMutationError(p.ClientMutationID, err)
 	}
 	response, err := journal.AcceptTurnSteer(p, actor)
 	if err != nil {
@@ -260,7 +275,7 @@ func (w *acpWorker) drainAs(p appwire.TurnDrainAsSteerParams, actor schema.Sessi
 	}
 	journal, err := w.ensureInputLocked()
 	if err != nil {
-		return appwire.TurnDrainAsSteerResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+		return appwire.TurnDrainAsSteerResponse{}, agent.NormalizeClientMutationError(p.ClientMutationID, err)
 	}
 	response, err := journal.AcceptTurnDrainAsSteer(p, actor)
 	if err != nil {
@@ -282,7 +297,7 @@ func (w *acpWorker) promoteAs(p appwire.TurnPromoteQueuedAsSteerParams, actor sc
 	}
 	journal, err := w.ensureInputLocked()
 	if err != nil {
-		return appwire.TurnPromoteQueuedAsSteerResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+		return appwire.TurnPromoteQueuedAsSteerResponse{}, agent.NormalizeClientMutationError(p.ClientMutationID, err)
 	}
 	response, err := journal.AcceptTurnPromoteQueuedAsSteer(p, actor)
 	if err != nil {
@@ -300,7 +315,7 @@ func (w *acpWorker) cancelQueued(p appwire.TurnCancelQueuedParams) (appwire.Turn
 	}
 	journal, err := w.ensureInputLocked()
 	if err != nil {
-		return appwire.TurnCancelQueuedResponse{}, w.admissionErrorLocked(p.ClientMutationID, err)
+		return appwire.TurnCancelQueuedResponse{}, agent.NormalizeClientMutationError(p.ClientMutationID, err)
 	}
 	response, err := journal.AcceptTurnCancelQueued(p)
 	if err != nil {
@@ -315,10 +330,15 @@ func (w *acpWorker) cancelQueued(p appwire.TurnCancelQueuedParams) (appwire.Turn
 func (w *acpWorker) daemonSteer(text, kind string) error {
 	w.mu.Lock()
 	journal, err := w.ensureInputLocked()
-	if err == nil {
-		err = journal.AcceptDaemonSteer(text, kind)
-	}
 	if err != nil {
+		w.mu.Unlock()
+		return agent.NormalizeClientMutationError("", err)
+	}
+	var replaceKinds []string
+	if kind == events.SteeringKindCurrentTask || kind == events.SteeringKindTasksDone {
+		replaceKinds = []string{events.SteeringKindCurrentTask, events.SteeringKindTasksDone}
+	}
+	if err := journal.AcceptDaemonSteer(text, kind, replaceKinds...); err != nil {
 		err = w.admissionErrorLocked("", err)
 		w.mu.Unlock()
 		return err
@@ -326,6 +346,45 @@ func (w *acpWorker) daemonSteer(text, kind string) error {
 	w.mu.Unlock()
 	w.kickInput()
 	return nil
+}
+
+// legacyStartReplayLocked resolves a Start recorded by the pre-engine acp.json
+// journal before it can enter the shared journal again. The legacy store also
+// validates the retry payload against its recorded digest.
+func (w *acpWorker) legacyStartReplayLocked(p appwire.TurnStartParams, originalInput []appwire.InputItem) (appwire.TurnStartResponse, bool, error) {
+	if w.store == nil {
+		return appwire.TurnStartResponse{}, false, nil
+	}
+	if _, known := w.store.Lookup(p.ClientMutationID); !known {
+		return appwire.TurnStartResponse{}, false, nil
+	}
+	parts := make([]string, 0, len(originalInput))
+	for _, item := range originalInput {
+		parts = append(parts, item.Text)
+	}
+	payload, err := json.Marshal(originalInput)
+	if err != nil {
+		return appwire.TurnStartResponse{}, true, err
+	}
+	receipt, fresh, err := w.store.Begin(p.ClientMutationID, strings.Join(parts, "\n"), payload)
+	if err != nil {
+		return appwire.TurnStartResponse{}, true, legacyACPAdmissionError(err)
+	}
+	return appwire.TurnStartResponse{
+		Turn:    appwire.Turn{ID: receipt.TurnID, Status: acpWireTurnStatus(receipt.Status)},
+		Receipt: receipt.MutationReceipt(w.id, p.ClientMutationID, !fresh),
+	}, true, nil
+}
+
+func legacyACPAdmissionError(err error) error {
+	switch {
+	case errors.Is(err, acpbridge.ErrBusy):
+		return appwire.TargetBusy(err.Error())
+	case errors.Is(err, acpbridge.ErrConflict):
+		return appwire.Conflict(err.Error())
+	default:
+		return err
+	}
 }
 
 // kickInput starts any runnable durable input when the worker is idle and

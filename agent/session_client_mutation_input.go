@@ -431,13 +431,24 @@ func (s *HeadlessClientMutationStore) AcceptTurnQueue(params appwire.TurnQueuePa
 
 // AcceptDaemonSteer queues daemon-authored steering (task reminders and the
 // like) for the next turn boundary, or for its own carrier turn when idle.
-func (s *HeadlessClientMutationStore) AcceptDaemonSteer(text, kind string) error {
+// replaceKinds supersedes pending daemon entries of those kinds, so a newer
+// task reminder replaces a stale one instead of replaying both at the boundary.
+func (s *HeadlessClientMutationStore) AcceptDaemonSteer(text, kind string, replaceKinds ...string) error {
 	if strings.TrimSpace(text) == "" {
 		return appwire.InvalidParams("steering text is required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		if len(replaceKinds) > 0 {
+			replace := make(map[string]bool, len(replaceKinds))
+			for _, replaceKind := range replaceKinds {
+				replace[replaceKind] = true
+			}
+			snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry headlessDaemonSteering) bool {
+				return replace[entry.Kind]
+			})
+		}
 		var id, turnID string
 		for {
 			snapshot.NextTurnSequence++
@@ -571,6 +582,54 @@ func (s *HeadlessClientMutationStore) AcceptTurnCancelQueued(params appwire.Turn
 		return replayed, nil
 	}
 	return response, nil
+}
+
+// ConversationProvenance derives the materialized input provenance for an
+// owner with no native Session (an ACP root): admitted input IDs from journal
+// records and retired IDs for queue entries canceled before history.
+func (s *HeadlessClientMutationStore) ConversationProvenance() *appwire.ConversationProvenanceState {
+	snapshot := s.store.snapshot()
+	state := &appwire.ConversationProvenanceState{
+		Version:        1,
+		Authoritative:  true,
+		InstanceID:     s.store.sessionID,
+		Revision:       snapshot.ConversationRevision,
+		AdmittedInputs: []string{},
+		RetiredInputs:  []string{},
+		Frontiers:      []appwire.ConversationFrontier{},
+	}
+	admitted := make(map[string]bool)
+	retired := make(map[string]bool)
+	for _, entry := range snapshot.InputQueue {
+		if len(snapshot.Journal[entry.ClientMutationID].ConversationInputIDs) == 0 {
+			state.Authoritative = false
+		}
+	}
+	for id, pending := range snapshot.PendingExecutions {
+		if len(pending.Input) > 0 && len(snapshot.Journal[id].ConversationInputIDs) == 0 {
+			state.Authoritative = false
+		}
+	}
+	for _, record := range snapshot.Journal {
+		if record.OperationState == clientMutationOperationRejected || record.OperationState == clientMutationOperationInFlight {
+			continue
+		}
+		for _, id := range record.ConversationInputIDs {
+			admitted[id] = true
+			if record.ExecutionState == "canceled" {
+				retired[id] = true
+			}
+		}
+	}
+	for id := range admitted {
+		state.AdmittedInputs = append(state.AdmittedInputs, id)
+	}
+	for id := range retired {
+		state.RetiredInputs = append(state.RetiredInputs, id)
+	}
+	slices.Sort(state.AdmittedInputs)
+	slices.Sort(state.RetiredInputs)
+	return state
 }
 
 // QueueProjection returns the reconstructible queue and pending-input view

@@ -192,7 +192,9 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	}
 	finishErr := w.store.FinishPromptTurn(run.id, status, reason)
 	var completeErr error
-	if w.input != nil {
+	// Only retire the input execution once the transcript completion row is
+	// durable; otherwise recovery keeps the pending turn and closes it later.
+	if finishErr == nil && w.input != nil {
 		completeErr = w.input.CompleteTurn(run.claim, acpEngineExecutionState(status))
 	}
 	if finishErr != nil || completeErr != nil {
@@ -302,6 +304,16 @@ func (w *acpWorker) retireLocked(failedTurn, failedMutation string) {
 
 func (w *acpWorker) interrupt(ctx context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 	w.mu.Lock()
+	if w.store != nil {
+		if _, legacy := w.store.Lookup(p.ClientMutationID); legacy {
+			receipt, fresh, err := w.store.Interrupt(p.ClientMutationID, "")
+			w.mu.Unlock()
+			if err != nil {
+				return appwire.TurnInterruptResponse{}, legacyACPAdmissionError(err)
+			}
+			return appwire.TurnInterruptResponse{Receipt: receipt.MutationReceipt(w.id, p.ClientMutationID, !fresh)}, nil
+		}
+	}
 	if _, err := w.ensureInputLocked(); err != nil {
 		w.mu.Unlock()
 		normalized := agent.NormalizeClientMutationError(p.ClientMutationID, err)

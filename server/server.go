@@ -303,6 +303,9 @@ type Server struct {
 	// for an owner with no native session (an ACP worker). It supplies only the
 	// queue facet; every other facet stays with the event carriers.
 	clientMutationProjection func() (appwire.QueueState, []appwire.PendingMutation)
+	// clientConversationProvenance samples the materialized input provenance
+	// for an owner with no native session (an ACP worker).
+	clientConversationProvenance func() *appwire.ConversationProvenanceState
 	// appActivity is the root tree's pulse meter (S5). The projection commits
 	// feed it and the thread list reads it, all under mu; see activityMeter.
 	appActivity activityMeter

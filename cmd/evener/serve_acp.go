@@ -544,6 +544,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	srv.SetClientMutationStatusFunc(w.clientMutationStatus)
 	srv.SetClientMutationProjectionFunc(w.queueProjection)
+	srv.SetClientConversationProvenanceFunc(w.conversationProvenance)
 	srv.RefreshThreadEnvelope()
 	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{
 		Start:     w.start,
