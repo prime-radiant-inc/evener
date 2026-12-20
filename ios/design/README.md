@@ -484,14 +484,23 @@ between its header lines and 14 above its actions.
 ### Inset blocks
 
 What a machine wrote sits in an inset block: `Theme.inset`, `block` radius,
-10 above and below and 12 at the sides (`shared.css`). In an opened tool
-call's preview, code, diffs and command output are set in `code` and cut
-at the edge: "code lines are cut at the edge and no longer wrap" (board
-14). Code and diff blocks in a reply keep how they are drawn today (board
-14 lists "Your messages, replies, Markdown and code blocks" as not
-changed): a long line scrolls sideways. In code `CodeBlockView` does this
-through `SidewaysScroll` and `DiffView` through a horizontal `ScrollView`.
-An error message is machine text, so it is set in `code` and wraps.
+10 above and below and 12 at the sides (`shared.css`). What a long line does
+depends on where the block is shown. The environment value
+`wrapsToolContent` (`BlockSurface.swift`) decides it: where it is false a
+line scrolls sideways, where it is true the line wraps.
+
+- A reply: code and diff blocks keep how they are drawn today (board 14
+  lists "Your messages, replies, Markdown and code blocks" as not changed),
+  and a long line scrolls sideways.
+- An opened tool call's preview: code, diffs and command output are set in
+  `code` and cut at the edge, one line each: "code lines are cut at the
+  edge and no longer wrap" (board 14). Arguments and results that are not
+  lines of machine text wrap.
+- An error's text in an opened call: set in `code`, and "wraps" (board 3).
+  Windowing limits how many lines show, not how a long line is drawn.
+- An evidence page (board 19): every line wraps. The board does not rule on
+  a long line; it says only that "here nothing is cut", about the lines
+  shown.
 
 An opened step is one block holding the call's line (kind, target, a file
 name in link ink), a short preview, and a "Full details" link row that goes
@@ -502,7 +511,7 @@ diff, and where it touches several files each file's path is one quiet line
 between them, with no patch markers.
 
 On an evidence page (board 19), every block is shown whole, command output
-and search results included.
+and search results included, with long lines wrapped.
 
 Two views draw blocks in code. The block a call opens in the transcript is
 `BlockUnderRow` in `EvenerUI`'s `Transcript/RowSlot.swift`: `Theme.inset`,
@@ -657,6 +666,8 @@ the same change.
 | Option row: 12 inside at the sides, `block` radius | `OptionButtonStyle`: 16 at the sides, corner 14 |
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
+| An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
+| Code in an opened call's preview is cut at the edge (board 14) | A fenced block inside a result that is prose or structured (`ToolResultContent`, inside `ToolPreviewSection`) wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks | Not in `EvenerDesign` |
@@ -823,7 +834,8 @@ The builders and the designer made these calls; most are on no board.
   settings. A failure is never hidden by a level or setting: "A hook
   failed" stays in its stretch at Chat and counts as a failure.
 - A failed or interrupted call's error is windowed like output when opened:
-  six lines at most, keeping the last three, with terminal escapes not
+  six lines of text at most, keeping the last three (a long line is not
+  counted again), with terminal escapes not
   shown raw. The whole error is on the details page.
 - A path or command on a call's line never shows a character that is not in
   it.
