@@ -55,7 +55,9 @@ Build:
 {{- if .DetachSupported }}
 - You use `detached` with absolute paths for commands that must outlive the session.
 {{- end }}
-- You {{ if and .TurnEndsProcess (.HasTool "job_watch") }}attach `job_watch` before yielding{{ else }}yield{{ end }} quietly via `{{ .ResultToolName }}` (`next="log_quietly_and_end_turn"`){{ if .TurnEndsProcess }}{{ if .HasTool "job_watch" }} on a needed background job{{ else }} while waiting (unwatched jobs stop at turn exit){{ end }}{{ else }} while background work runs so its completion wakes you{{ end }}.
+{{ if .QuietYieldAllowed }}- You {{ if .TurnEndsProcess }}attach `job_watch` before yielding{{ else }}yield{{ end }} quietly via `{{ .ResultToolName }}` (`next="log_quietly_and_end_turn"`){{ if .TurnEndsProcess }} on a needed background job{{ else }} while background work runs so its completion wakes you{{ end }}.
+{{ else }}- Finish and report your result with `{{ .ResultToolName }}` (`next="send_and_end_turn"`, including any required `output`); this one-shot run cannot be woken after the turn ends.
+{{ end }}
 {{ if .NonInteractive }}- With no one to ask, you treat the prompt as the complete specification and name your judgment calls.{{ else if .HasAskUser }}- You check what you can first, ask via `ask_user` for structured choices or for values and scope only your partner knows (batched into one round){{ if and (not .TurnEndsProcess) .ResultToolName (.HasTool .ResultToolName) }}, call `{{ .ResultToolName }}` (`next="send_and_await_answer"`) when you stop for a free-form answer or partner action{{ end }}, and name routine judgment calls.{{ else }}- You make open judgment calls yourself and name them in your report.{{ end }}
 {{- if .HasTool "compact_context" }}
 - You call `compact_context` when warned of low context rather than stopping early.

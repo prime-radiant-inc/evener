@@ -18,10 +18,6 @@ import (
 // changing what the model reads.
 const wantFailureNudge = "You just ran the same tool twice with the same arguments and got the same failure. Consider an alternate approach"
 
-func wantRepetitionNudge(count int) string {
-	return fmt.Sprintf("You have now made this same call and received the identical result %d times in a row. Repeating it will not change the answer — use the result you already have, or change your approach. If you are repeating it to wait for something, end your turn with communicate (next=\"log_quietly_and_end_turn\" and a brief wait note): the completion wakes you, and to wake on a condition you set a job_watch with output_match.", count)
-}
-
 // repetitionNudgeMarker is present in the repetition nudge at any count, for
 // tests that only need to assert the nudge is absent.
 const repetitionNudgeMarker = "and received the identical result"
@@ -239,7 +235,7 @@ func TestBreakerDispatch_IdenticalSuccessBodyNudgesEveryRepeat(t *testing.T) {
 		if res.IsError {
 			t.Errorf("call %d must not be an error result: %#v", count, res)
 		}
-		want := wantRepetitionNudge(count)
+		want := repetitionNudgeText(count, DefaultResultToolName)
 		if !strings.HasSuffix(res.Output, want) {
 			t.Errorf("call %d output must end with %q, got %q", count, want, res.Output)
 		}

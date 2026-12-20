@@ -294,6 +294,13 @@ func (d promptData) HasTool(name string) bool {
 	return d.CallableTools[name]
 }
 
+// QuietYieldAllowed reports whether the prompt may offer quiet yield:
+// persistent sessions can be woken by background work, while one-shot sessions
+// need job_watch to be woken.
+func (d promptData) QuietYieldAllowed() bool {
+	return !d.TurnEndsProcess || d.HasTool("job_watch")
+}
+
 // resolveRolePrompt returns the role body and its PROMPT_LOADED source: the
 // role prompt override when one is set, otherwise the bundled agent
 // definition's body with its frontmatter stripped. A bundled definition

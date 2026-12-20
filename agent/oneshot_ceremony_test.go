@@ -201,36 +201,34 @@ func TestWatchPromptCapabilitiesBySession(t *testing.T) {
 	}
 }
 
-// TestSystemPromptQuietYieldHintGatedByTurnEndsProcess uses an opaque result-tool
-// sentinel to prove the override branch drops its quiet-yield hint for one-shot
-// sessions without asserting any prompt wording.
-func TestSystemPromptQuietYieldHintGatedByTurnEndsProcess(t *testing.T) {
+// TestPromptQuietYieldGatingByTurnEndsProcess proves the prompt branch gate:
+// persistent sessions can yield quietly on background work; one-shot runs need
+// job_watch to be woken.
+func TestPromptQuietYieldGatingByTurnEndsProcess(t *testing.T) {
 	t.Parallel()
-	const (
-		sentinelResultTool = "SENTINEL_RESULT_TOOL_8a3c"
-		sentinelBase       = "SENTINEL_BASE_INSTRUCTIONS_4f1c"
-	)
-	data := promptData{
-		BaseInstructionsOverride: sentinelBase,
-		ResultToolName:           sentinelResultTool,
-		CallableTools:            map[string]bool{sentinelResultTool: true},
-	}
-	persistent, err := executeSystemPromptTemplate(data)
-	if err != nil {
-		t.Fatalf("render persistent prompt: %v", err)
-	}
-	data.TurnEndsProcess = true
-	oneShot, err := executeSystemPromptTemplate(data)
-	if err != nil {
-		t.Fatalf("render one-shot prompt: %v", err)
-	}
-	if !strings.Contains(persistent, sentinelBase) || !strings.Contains(oneShot, sentinelBase) {
-		t.Fatal("base instructions override did not cross the template boundary")
-	}
-	persistentCount := strings.Count(persistent, sentinelResultTool)
-	oneShotCount := strings.Count(oneShot, sentinelResultTool)
-	if persistentCount <= oneShotCount {
-		t.Fatalf("result tool mentions persistent=%d one-shot=%d, want TurnEndsProcess to drop one gated mention", persistentCount, oneShotCount)
+	for _, tc := range []struct {
+		name        string
+		turnEnds    bool
+		hasJobWatch bool
+		want        bool
+	}{
+		{"persistent without job_watch", false, false, true},
+		{"persistent with job_watch", false, true, true},
+		{"one-shot without job_watch", true, false, false},
+		{"one-shot with job_watch", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tools := map[string]bool{}
+			if tc.hasJobWatch {
+				tools["job_watch"] = true
+			}
+			data := promptData{TurnEndsProcess: tc.turnEnds, CallableTools: tools}
+			checkPromptInput(t, "QuietYieldAllowed", data.QuietYieldAllowed(), tc.want)
+			if _, err := executeSystemPromptTemplate(data); err != nil {
+				t.Fatalf("executeSystemPromptTemplate: %v", err)
+			}
+		})
 	}
 }
 

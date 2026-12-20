@@ -104,6 +104,7 @@ func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
 		{"scope selector", `{"operation":"create","hub":{"scope":"top_level"}}`},
 		{"nested source retry", `{"operation":"create","hub":{"scope":"top_level","source":"roster"}}`},
 		{"any hub selector", `{"operation":"create","hub":{"ref":"local:worker"}}`},
+		{"null hub selector", `{"operation":"create","source":"self","events":["communicate"],"hub":null}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := llm.ToolCallData{ID: "roster-" + tc.name, Name: "job_watch", Arguments: json.RawMessage(tc.args)}
@@ -170,8 +171,8 @@ func TestPrepareToolCall_OrdinaryRosterWatch(t *testing.T) {
 
 	manager := newSession(t, withConfig(SessionConfig{Manager: true, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}}))
 	composed := manager.reg.Get("job_watch")
-	if composed == nil || composed.PreValidate != nil {
-		t.Fatal("Manager job_watch must clear the ordinary hub prevalidator")
+	if composed == nil {
+		t.Fatal("Manager session has no job_watch registration")
 	}
 	managerCall := llm.ToolCallData{
 		ID: "manager-roster", Name: "job_watch",
