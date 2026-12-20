@@ -442,7 +442,7 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 		if s.hasWakeableWork() {
 			return nil
 		}
-		return errQuietYieldWithoutWake
+		return fmt.Errorf("nothing can wake this turn. Start the work or arm a wake source before yielding, or report the result with `%s` (next=\"send_and_end_turn\", content and any required output)", s.resultToolName())
 	}
 	if s.communicatedUnblocked() || ctx.Value(keepingDelegateReportKey{}) == s {
 		return nil
@@ -475,7 +475,7 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 	if s.cfg.TurnEndsProcess {
 		return s.oneShotNoWakeRefusal()
 	}
-	return errors.New("nothing can wake this turn, and you have not sent your report yet. Start the work, or send your final report with the result tool")
+	return fmt.Errorf("nothing can wake this turn, and you have not sent your report yet. Start the work, or report the result with `%s` (next=\"send_and_end_turn\", content and any required output)", s.resultToolName())
 }
 
 func (s *Session) oneShotNoWakeRefusal() error {

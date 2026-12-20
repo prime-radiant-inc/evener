@@ -626,7 +626,7 @@ func DefJobStatus() llm.ToolDefinition {
 // It is the one mode-neutral wording shared by the job tool descriptions, the
 // refusals of wait-shaped calls, and the repetition nudge.
 func EndTurnToWait(resultTool string) string {
-	return "While idle on background work, yield quietly with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"`, brief wait note; `next=\"send_and_continue\"` to update) only when an existing watch or running work can wake this session; otherwise arm a supported `job_watch` or finish with `" + resultTool + "` (`next=\"send_and_end_turn\"`, including any required `output`)."
+	return "While idle on background work, yield quietly with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"`, brief wait note; `next=\"send_and_continue\"` to update) only when an existing watch or running work can wake this session; otherwise arrange a wake source or finish with `" + resultTool + "` (`next=\"send_and_end_turn\"`, including any required `output`)."
 }
 
 // DefJobStatusNamed is DefJobStatus for a session whose result tool is named

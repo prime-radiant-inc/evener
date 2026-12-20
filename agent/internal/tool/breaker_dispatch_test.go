@@ -235,12 +235,13 @@ func TestBreakerDispatch_IdenticalSuccessBodyNudgesEveryRepeat(t *testing.T) {
 		if res.IsError {
 			t.Errorf("call %d must not be an error result: %#v", count, res)
 		}
-		want := repetitionNudgeText(count, DefaultResultToolName)
-		if !strings.HasSuffix(res.Output, want) {
-			t.Errorf("call %d output must end with %q, got %q", count, want, res.Output)
+		outputNudge, outputOK := strings.CutPrefix(res.Output, body+"\n\n")
+		if !outputOK || !IsBreakerNudge(outputNudge) || !strings.Contains(outputNudge, fmt.Sprintf("identical result %d times", count)) {
+			t.Errorf("call %d output must end with the repetition nudge for count %d, got %q", count, count, res.Output)
 		}
-		if !strings.HasSuffix(res.FullOutput, want) {
-			t.Errorf("call %d FullOutput must end with %q, got %q", count, want, res.FullOutput)
+		fullNudge, fullOK := strings.CutPrefix(res.FullOutput, body+"\n\n")
+		if !fullOK || !IsBreakerNudge(fullNudge) || !strings.Contains(fullNudge, fmt.Sprintf("identical result %d times", count)) {
+			t.Errorf("call %d FullOutput must end with the repetition nudge for count %d, got %q", count, count, res.FullOutput)
 		}
 	}
 }
