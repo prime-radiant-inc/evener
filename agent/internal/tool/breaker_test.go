@@ -375,6 +375,18 @@ func TestRepetitionNudgeText_StatesActualCount(t *testing.T) {
 	}
 }
 
+func TestRepetitionNudgeText_NamesSupportedWake(t *testing.T) {
+	got := repetitionNudgeText(2, "report_done")
+	for _, token := range []string{"job_watch", "after_seconds", "output_match", "report_done", "log_quietly_and_end_turn"} {
+		if !strings.Contains(got, token) {
+			t.Fatalf("repetitionNudgeText(2, report_done) = %q, missing API token %q", got, token)
+		}
+	}
+	if strings.Contains(got, "send_and_end_turn") {
+		t.Fatalf("repetitionNudgeText(2, report_done) = %q, must not prescribe final report", got)
+	}
+}
+
 // IsBreakerNudge is what the compaction summarizer uses to tell the registry's
 // intervention from a search result's own notes (#4223), so it must recognize
 // both nudges at any count and reject the notes a search actually writes.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,6 +142,23 @@ func TestSleepOnlyShellCommandIsRefused(t *testing.T) {
 				t.Fatalf("%q was refused: %+v", cmd, res)
 			}
 		})
+	}
+}
+
+func TestSleepOnlyShellRefusalNamesSupportedWakeAndQuietYield(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	res := callTool(s, "shell", map[string]any{"command": "sleep 30"})
+	if !isWaitRefused(res) {
+		t.Fatalf("sleep-only shell was not refused: %+v", res)
+	}
+	for _, token := range []string{"job_watch", "after_seconds", tool.CommunicateNextLogQuietlyAndEndTurn} {
+		if !strings.Contains(res.Output, token) {
+			t.Fatalf("sleep-only refusal = %q, missing API token %q", res.Output, token)
+		}
+	}
+	if strings.Contains(res.Output, tool.CommunicateNextSendAndEndTurn) {
+		t.Fatalf("sleep-only refusal = %q, must not prescribe final report", res.Output)
 	}
 }
 

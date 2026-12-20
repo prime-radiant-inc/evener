@@ -437,7 +437,7 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 			if err != nil || work {
 				return err
 			}
-			return fmt.Errorf("nothing can wake this turn. An unfired watch alone cannot keep this run alive. Start the needed work, or report the result and any pending handoff with `%s(next=\"send_and_end_turn\", content=\"...\")`, including any required `output`. Do not retry quiet yield", s.resultToolName())
+			return s.oneShotNoWakeRefusal()
 		}
 		if s.hasWakeableWork() {
 			return nil
@@ -472,7 +472,14 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 	if work, err := s.subagentHasDrainableWork(); work || err != nil {
 		return err
 	}
+	if s.cfg.TurnEndsProcess {
+		return s.oneShotNoWakeRefusal()
+	}
 	return errors.New("nothing can wake this turn, and you have not sent your report yet. Start the work, or send your final report with the result tool")
+}
+
+func (s *Session) oneShotNoWakeRefusal() error {
+	return fmt.Errorf("nothing can wake this turn. An unfired watch alone cannot keep this run alive. Start the needed work, or report the result and any pending handoff with `%s(next=\"send_and_end_turn\", content=\"...\")`, including any required `output`. Do not retry quiet yield", s.resultToolName())
 }
 
 // unmarshalCommunicateArguments keeps the structured output's numbers exact.
