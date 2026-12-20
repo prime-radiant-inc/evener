@@ -628,9 +628,16 @@ describe("cached outline open", () => {
     expect(open?.heldSnapshot).toBeUndefined();
   });
 
-  it("turns over a local reader in both directions and drops cancelled requests", async () => {
-    const keys = await seedLocalPages(2500);
+  // Exercise eviction past two full pages without thousands of emulator cursor steps.
+  async function openPagedReader(count: number, matches: number[] = []) {
+    const keys = await seedLocalPages(count, false, new IDBFactory(), matches);
     await previewCachedThread(REF);
+    liveSession().readerPageSize = 50;
+    return keys;
+  }
+
+  it("turns over a local reader in both directions and drops cancelled requests", async () => {
+    const keys = await openPagedReader(165);
     const { result, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
     const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
     try {
@@ -642,14 +649,16 @@ describe("cached outline open", () => {
       expect(shown()).toEqual(keys.slice(-40));
       await act(() => result.current.loadOlder());
       await act(() => result.current.loadOlder());
-      expect(shown()).toEqual(keys.slice(460, 2460));
+      expect(shown()).toEqual(keys.slice(25, 125));
       expect(result.current.hasNewer).toBe(true);
       await act(() => result.current.loadOlder());
-      expect(shown()).toEqual(keys.slice(0, 2000));
+      expect(shown()).toEqual(keys.slice(0, 100));
       expect(result.current.hasOlder).toBe(false);
-      await act(() => result.current.onVisiblePosition?.({ entry: 1990, item: 0 }, { entry: 1999, item: 0 }));
+      await act(() => result.current.onVisiblePosition?.({ entry: 90, item: 0 }, { entry: 99, item: 0 }));
+      await waitFor(() => expect(shown()).toEqual(keys.slice(50, 150)));
+      await act(() => result.current.onVisiblePosition?.({ entry: 140, item: 0 }, { entry: 149, item: 0 }));
       await waitFor(() => expect(result.current.hasNewer).toBe(false));
-      expect(shown()).toEqual(keys.slice(-2000));
+      expect(shown()).toEqual(keys.slice(-100));
       act(() => result.current.returnToLive?.());
       expect(shown()).toEqual(keys.slice(-40));
     } finally {
@@ -678,8 +687,7 @@ describe("cached outline open", () => {
   });
 
   it.each(["miss", "round trip"])("moves the reader only to a Find match across local pages: %s", async (mode) => {
-    const keys = await seedLocalPages(2001, false, new IDBFactory(), [0, 2000]);
-    await previewCachedThread(REF);
+    const keys = await openPagedReader(101, [0, 100]);
     const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
     const { result, unmount } = renderHook(() => {
       const reader = useTranscript(REF, "scrollback");
@@ -719,7 +727,7 @@ describe("cached outline open", () => {
         expect(shown()).toEqual(keys.slice(-40));
       } else {
         await waitFor(() => expect(result.current.find.view?.status).toBe("matches"));
-        expect(shown()?.[0]).toBe(keys[0]);
+        expect(shown()).toEqual(keys.slice(0, 100));
         expect(result.current.find.view?.canStepNewer).toBe(true);
         act(() => result.current.find.view?.step(1));
         await waitFor(() => expect(result.current.find.view?.status).toBe("matches"));

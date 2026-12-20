@@ -362,6 +362,7 @@ export interface OutlineSession {
   hydrator: BodyHydrator;
   /** Older pages a prefetch already read, keyed by the cursor they answered. */
   prefetchedOlder: Map<string, ThreadTurnsListResponse>;
+  readerPageSize: number;
   readonly readers: Set<(changes?: { items: ItemModel[]; turns: TurnModel[] }) => void>;
   pending: PendingLive;
   paused: boolean;
@@ -659,7 +660,7 @@ async function readFencedOutlinePage(
   const port = tryCurrentTranscriptCachePort();
   if (!port?.readOutlineWindow) return;
   const { ref, hubScope, storedAuthority } = session;
-  const result = await port.readOutlineWindow(hubScope, ref, OUTLINE_ITEM_LIMIT, edge);
+  const result = await port.readOutlineWindow(hubScope, ref, session.readerPageSize, edge);
   const cached = result.window;
   if (
     !cached?.meta.cachedHeader ||
@@ -930,6 +931,7 @@ function ensureSession(input: {
     header: input.header,
     hydrator,
     prefetchedOlder: new Map(),
+    readerPageSize: OUTLINE_ITEM_LIMIT,
     readers: new Set(),
     pending: {
       items: new Map(),

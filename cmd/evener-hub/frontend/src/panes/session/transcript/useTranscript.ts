@@ -18,7 +18,6 @@ import { olderTranscriptPageKey } from "../../../stores/entryTranscriptRoutes";
 import {
   limitOutlineTurns,
   localOutlineSession,
-  OUTLINE_ITEM_LIMIT,
   type OutlineSession,
   readLocalOutlinePage,
   shouldPrefetchOlderOutline,
@@ -118,7 +117,7 @@ function mergeReaderChanges(page: ReaderPage, changes: { items: ItemModel[]; tur
   const items = prepend ? changes.items : changes.items.filter((item) => comparePositions(item.position, start) >= 0);
   const merged = mergeHistory(page.turns, { items, turns: changes.turns }, page.hasNewer && !prepend, false);
   if (merged === page.turns) return page;
-  const turns = limitOutlineTurns(merged, 2 * OUTLINE_ITEM_LIMIT, page.offEnd ? "oldest" : "newest");
+  const turns = limitOutlineTurns(merged, 2 * page.session.readerPageSize, page.offEnd ? "oldest" : "newest");
   return { ...page, turns, hasNewer: page.hasNewer || (page.offEnd && turns !== merged) };
 }
 
@@ -338,7 +337,7 @@ function useTranscriptInternal(
             const base = latest ? { ...model, history: { ...history, turns: latest.turns } } : model;
             const merged = mergeTranscriptReaderWindow(base, result.turns).history?.turns;
             if (!merged) return current;
-            const turns = limitOutlineTurns(merged, 2 * OUTLINE_ITEM_LIMIT, forward ? "newest" : "oldest");
+            const turns = limitOutlineTurns(merged, 2 * session.readerPageSize, forward ? "newest" : "oldest");
             return {
               session,
               viewId,
