@@ -30,7 +30,9 @@ func childEnvHarnessRegistry(t *testing.T, parentID, parent string, children map
 		adapter := installHarnessAdapter(t, filepath.Dir(parent), id+"-acp")
 		fmt.Fprintf(&b, "\n[[harness]]\nid=%q\ncommand=%q\nargs=[]\nenv=[%s]\n", id, adapter, strconv.Quote(key))
 	}
-	fmt.Fprintf(&b, "\n[mcp.%s]\nchildren=[%s]\n", parentID, tomlStringList(allowlist))
+	if allowlist != nil {
+		fmt.Fprintf(&b, "\n[mcp.%s]\nchildren=[%s]\n", parentID, tomlStringList(allowlist))
+	}
 	return b.String()
 }
 
@@ -197,7 +199,7 @@ func TestHubSpawnerSpawnSkipsUninstalledAllowlistedChild(t *testing.T) {
 	for _, parentID := range []string{"parent", "pi"} {
 		t.Run(parentID, func(t *testing.T) {
 			parent := installHarnessAdapter(t, t.TempDir(), parentID+"-acp")
-			body := fmt.Sprintf("[[harness]]\nid=%q\ncommand=%q\nargs=[]\n\n[mcp.%s]\nchildren=[\"ghost\"]\n", parentID, parent, parentID)
+			body := childEnvHarnessRegistry(t, parentID, parent, nil, []string{"ghost"})
 			t.Setenv("GHOST_KEY", "ghost-value")
 
 			r, envOut := envCaptureRuntime(t, body)
@@ -220,19 +222,7 @@ func TestHubSpawnerSpawnSkipsUninstalledAllowlistedChild(t *testing.T) {
 // allowlist, a host value declared by a child row stays out of the owner env.
 func TestHubSpawnerSpawnPiWithoutChildOptInForwardsNoChildEnv(t *testing.T) {
 	parent := installHarnessAdapter(t, t.TempDir(), "pi-acp")
-	child := installHarnessAdapter(t, t.TempDir(), "child-acp")
-	body := fmt.Sprintf(`
-[[harness]]
-id = "pi"
-command = %q
-args = []
-
-[[harness]]
-id = "child"
-command = %q
-args = []
-env = ["CHILD_VISIBLE_KEY"]
-`, parent, child)
+	body := childEnvHarnessRegistry(t, "pi", parent, map[string]string{"child": "CHILD_VISIBLE_KEY"}, nil)
 	t.Setenv("CHILD_VISIBLE_KEY", "child-value")
 
 	r, envOut := envCaptureRuntime(t, body)

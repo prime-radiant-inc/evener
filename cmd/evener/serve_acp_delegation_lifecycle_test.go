@@ -478,13 +478,7 @@ func TestServeACPDelegationSendRefusesNarrowedAllowlist(t *testing.T) {
 	for _, harness := range []string{"fixture", "pi"} {
 		t.Run(harness, func(t *testing.T) {
 			f := newACPMCPFixture(t)
-			if harness == "pi" {
-				f.installManagedPi("acp-wire-resumable-peer")
-			}
-			rootRow := ""
-			if harness != "pi" {
-				rootRow = f.wireHarness("acp-wire-resumable-peer")
-			}
+			rootRow := f.rootHarness(harness, "acp-wire-resumable-peer")
 			childRows := func() string {
 				return f.delegationChildHarness(narrowHarness, t.TempDir(), "resume-capable") +
 					f.delegationChildHarness(keepHarness, t.TempDir(), "echo-brief")

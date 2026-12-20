@@ -27,19 +27,11 @@ func resumeBothEnabledRootWithOverlay(t *testing.T, harness, resumedOverlay stri
 	t.Helper()
 	f := newACPMCPFixture(t)
 	overlay := fmt.Sprintf("\n[mcp.%s]\ntools = true\nchildren = [\"opencode\"]\n", harness)
-	if harness == "pi" {
-		f.installManagedPi("acp-wire-resumable-peer")
-		f.writeHarnesses(overlay)
-	} else {
-		f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + overlay)
-	}
+	rootRow := f.rootHarness(harness, "acp-wire-resumable-peer")
+	f.writeHarnesses(rootRow + overlay)
 	_, entry, closeOwner := f.boot("--acp-harness", harness)
 	closeOwner()
-	if harness == "pi" {
-		f.writeHarnesses(resumedOverlay)
-	} else {
-		f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + resumedOverlay)
-	}
+	f.writeHarnesses(rootRow + resumedOverlay)
 	_, _, closeResumed := f.boot("--resume", entry.SessionID)
 	servers := f.recordedServers("session-resume-mcp.json")
 	return f, servers, closeResumed
@@ -53,12 +45,8 @@ func TestServeACPMCPBothEnabledRootListsSurfaceAndDelegationTools(t *testing.T) 
 		t.Run(harness, func(t *testing.T) {
 			f := newACPMCPFixture(t)
 			overlay := fmt.Sprintf("\n[mcp.%s]\ntools = true\nchildren = [\"opencode\"]\n", harness)
-			if harness == "pi" {
-				f.installManagedPi("acp-wire-peer")
-				f.writeHarnesses(overlay)
-			} else {
-				f.writeHarnesses(f.wireHarness("acp-wire-peer") + overlay)
-			}
+			rootRow := f.rootHarness(harness, "acp-wire-peer")
+			f.writeHarnesses(rootRow + overlay)
 			client, entry, closeOwner := f.boot("--acp-harness", harness)
 			defer closeOwner()
 			f.completeTurn(client, entry, "mcp-both-enabled")
@@ -86,12 +74,8 @@ func TestServeACPMCPDelegationDisabledRefusesDelegationTools(t *testing.T) {
 		t.Run(harness, func(t *testing.T) {
 			f := newACPMCPFixture(t)
 			overlay := fmt.Sprintf("\n[mcp.%s]\ntools = true\n", harness)
-			if harness == "pi" {
-				f.installManagedPi("acp-wire-peer")
-				f.writeHarnesses(overlay)
-			} else {
-				f.writeHarnesses(f.wireHarness("acp-wire-peer") + overlay)
-			}
+			rootRow := f.rootHarness(harness, "acp-wire-peer")
+			f.writeHarnesses(rootRow + overlay)
 			client, entry, closeOwner := f.boot("--acp-harness", harness)
 			defer closeOwner()
 			f.completeTurn(client, entry, "mcp-surface-only")

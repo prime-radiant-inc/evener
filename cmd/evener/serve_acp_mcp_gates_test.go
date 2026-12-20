@@ -201,19 +201,11 @@ func resumeOptedInRootWithOverlay(t *testing.T, harness, resumedOverlay string) 
 	t.Helper()
 	f := newACPMCPFixture(t)
 	overlay := "\n[mcp." + harness + "]\ntools = true\n"
-	if harness == "pi" {
-		f.installManagedPi("acp-wire-resumable-peer")
-		f.writeHarnesses(overlay)
-	} else {
-		f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + overlay)
-	}
+	rootRow := f.rootHarness(harness, "acp-wire-resumable-peer")
+	f.writeHarnesses(rootRow + overlay)
 	_, entry, closeOwner := f.boot("--acp-harness", harness)
 	closeOwner()
-	if harness == "pi" {
-		f.writeHarnesses(resumedOverlay)
-	} else {
-		f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + resumedOverlay)
-	}
+	f.writeHarnesses(rootRow + resumedOverlay)
 	_, _, closeResumed := f.boot("--resume", entry.SessionID)
 	servers := f.recordedServers("session-resume-mcp.json")
 	return f, servers, closeResumed

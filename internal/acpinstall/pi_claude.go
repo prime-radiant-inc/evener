@@ -13,11 +13,6 @@ func piClaude(id, goos, goarch string) []artifact {
 	if sum == "" {
 		return nil
 	}
-	arch := goarch
-	if arch == "amd64" {
-		arch = "x64"
-	}
-	platform := goos + "-" + arch
 	switch id {
 	case "pi":
 		return []artifact{{
@@ -27,6 +22,11 @@ func piClaude(id, goos, goarch string) []artifact {
 			member: "pi-acp", format: "zip",
 		}}
 	case "claude":
+		arch := goarch
+		if arch == "amd64" {
+			arch = "x64"
+		}
+		platform := goos + "-" + arch
 		ext, format := ".tar.gz", "tgz"
 		if goos == "darwin" {
 			ext, format = ".zip", "zip"

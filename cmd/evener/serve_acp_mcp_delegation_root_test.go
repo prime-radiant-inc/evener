@@ -41,12 +41,8 @@ func TestServeACPMCPDelegationOnlyRootSurface(t *testing.T) {
 		t.Run(harness, func(t *testing.T) {
 			f := newACPMCPFixture(t)
 			overlay := "\n[mcp." + harness + "]\nchildren = [\"opencode\"]\n"
-			if harness == "pi" {
-				f.installManagedPi("acp-wire-peer")
-				f.writeHarnesses(overlay)
-			} else {
-				f.writeHarnesses(f.wireHarness("acp-wire-peer") + overlay)
-			}
+			rootRow := f.rootHarness(harness, "acp-wire-peer")
+			f.writeHarnesses(rootRow + overlay)
 			client, entry, closeOwner := f.boot("--acp-harness", harness)
 			defer closeOwner()
 

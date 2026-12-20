@@ -85,12 +85,8 @@ func startResumableOptedInRoot(t *testing.T, harness string) (*acpMCPFixture, *a
 	t.Helper()
 	f := newACPMCPFixture(t)
 	overlay := "\n[mcp." + harness + "]\ntools = true\n"
-	if harness == "pi" {
-		f.installManagedPi("acp-wire-resumable-peer")
-		f.writeHarnesses(overlay)
-	} else {
-		f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + overlay)
-	}
+	rootRow := f.rootHarness(harness, "acp-wire-resumable-peer")
+	f.writeHarnesses(rootRow + overlay)
 	client, entry, closeOwner := f.boot("--acp-harness", harness)
 	f.completeTurn(client, entry, "resume-seed")
 	// The completed turn is observable before the worker's post-turn settle
