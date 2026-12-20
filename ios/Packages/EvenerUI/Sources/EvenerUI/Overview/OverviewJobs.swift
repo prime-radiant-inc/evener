@@ -286,6 +286,7 @@ struct WatchDetail: View {
                             .foregroundStyle(Theme.inkSecondary)
                             .accessibilityIdentifier("overview.watch.note")
                     }
+                    .overviewSection()
                 }
                 if let recorded {
                     Section("Recorded watch") {
