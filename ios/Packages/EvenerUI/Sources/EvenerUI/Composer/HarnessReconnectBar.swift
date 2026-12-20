@@ -44,7 +44,10 @@ struct HarnessReconnectBar: View {
                         .foregroundStyle(Theme.inkSecondary)
                 }
                 if let shown = shownDiagnostic {
+                    // Each diagnostic source gets its own disclosure, so a
+                    // newly shown report starts closed.
                     HarnessDiagnosticView(diagnostic: shown.diagnostic, text: shown.text)
+                        .id(diagnostic != nil)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
