@@ -336,6 +336,9 @@ working, unread, then the row's glyph.
 
 `StatusMark` is 13 pt at the default text size and stops at 20.
 
+A task's mark stops at 20 pt at accessibility sizes like every mark, so
+task titles keep the same text edge as every other section (board 20).
+
 Every tool call has a glyph, from the app's set (board 4 counts nineteen),
 including starting an agent and sending a message. Rows that report (a job
 finished, a watch matched, an agent reported or finished, hook and goal
@@ -389,6 +392,8 @@ The Board, search, and every list in Session details use one row (board
 - Lines: a title in `message`, or `rowTitle` when the thing is live, unread
   or needs the person. Then at most one line in `supporting` and one in
   `caption`.
+- A running agent that has gone quiet keeps its quiet line ("Quiet for
+  3m") under the description, as the row's caption line (board 20).
 - The lines' leading, from `shared.css`: the title 17 on 22, the
   supporting line 15 on 20, the caption 13 on 18.
 - The trailing end of the title line holds one short fact in `caption`: an
