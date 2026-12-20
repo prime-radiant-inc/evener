@@ -92,21 +92,36 @@ private struct DiffFileLabel: View {
             if let path {
                 BlockLabel(text: path, ink: Theme.inkSecondary)
                     .layoutPriority(-1)
+                changeLabel
+                Spacer(minLength: 0)
+                countsText
+                    .font(.system(.caption, design: .monospaced, weight: .regular))
+                    .foregroundStyle(Theme.inkSecondary)
+            } else {
+                // With no path to name the file, the counts lead the header.
+                countsText
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkTertiary)
+                changeLabel
+                Spacer(minLength: 0)
             }
-            changeWord?
-                .textStyle(.caption)
-                .foregroundStyle(Theme.inkTertiary)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-            Text(verbatim: counts)
-                .font(.system(.caption, design: .monospaced, weight: .regular))
-                .foregroundStyle(Theme.inkSecondary)
-                .lineLimit(1)
-                .accessibilityLabel(
-                    Text("\(additions) added, \(deletions) removed", comment: "VoiceOver: how many lines a diff adds and removes.")
-                )
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var changeLabel: some View {
+        changeWord?
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+            .lineLimit(1)
+    }
+
+    private var countsText: some View {
+        Text(verbatim: counts)
+            .lineLimit(1)
+            .accessibilityLabel(
+                Text("\(additions) added, \(deletions) removed", comment: "VoiceOver: how many lines a diff adds and removes.")
+            )
     }
 
     /// How many lines went in and came out. A side with nothing is left unsaid.
