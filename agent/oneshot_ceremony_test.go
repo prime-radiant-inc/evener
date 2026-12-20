@@ -194,32 +194,51 @@ func TestWatchPromptCapabilitiesBySession(t *testing.T) {
 	}
 }
 
-// TestPromptQuietYieldGatingByTurnEndsProcess proves the prompt branch gate:
-// persistent sessions can yield quietly on background work; one-shot runs need
-// job_watch to be woken.
-func TestPromptQuietYieldGatingByTurnEndsProcess(t *testing.T) {
+// TestPromptQuietYieldRenderingByCapabilities proves the rendered prompt's
+// quiet-yield gate across default and base-override templates: persistent
+// sessions can yield quietly on background work; one-shot runs need job_watch
+// to be woken.
+func TestPromptQuietYieldRenderingByCapabilities(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		turnEnds    bool
 		hasJobWatch bool
-		want        bool
+		override    bool
 	}{
-		{"persistent without job_watch", false, false, true},
-		{"persistent with job_watch", false, true, true},
+		{"persistent without job_watch", false, false, false},
+		{"persistent with job_watch", false, true, false},
 		{"one-shot without job_watch", true, false, false},
-		{"one-shot with job_watch", true, true, true},
+		{"one-shot with job_watch", true, true, false},
+		{"persistent without job_watch override", false, false, true},
+		{"persistent with job_watch override", false, true, true},
+		{"one-shot without job_watch override", true, false, true},
+		{"one-shot with job_watch override", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tools := map[string]bool{}
-			if tc.hasJobWatch {
-				tools["job_watch"] = true
+			cfg := SessionConfig{
+				TurnEndsProcess: tc.turnEnds,
+				ResultToolName:  "submit_report",
+				AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+				testOnly:        testConfig{skipGitSnapshot: true, noSyncJobStore: true},
 			}
-			data := promptData{TurnEndsProcess: tc.turnEnds, CallableTools: tools}
-			checkPromptInput(t, "QuietYieldAllowed", data.QuietYieldAllowed(), tc.want)
-			if _, err := executeSystemPromptTemplate(data); err != nil {
-				t.Fatalf("executeSystemPromptTemplate: %v", err)
+			if tc.override {
+				path := filepath.Join(t.TempDir(), "base-prompt.md")
+				if err := os.WriteFile(path, []byte("Override base instructions.\n"), 0o600); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+				cfg.SystemPromptFile = path
+			}
+			s := newSession(t, withConfig(cfg))
+			if !tc.hasJobWatch {
+				s.reg.Remove("job_watch")
+				refreshModelFacingCaches(s)
+			}
+			prompt := renderPromptChecked(t, s)
+			want := !tc.turnEnds || tc.hasJobWatch
+			if got := strings.Contains(prompt, "log_quietly_and_end_turn"); got != want {
+				t.Errorf("rendered prompt mentions log_quietly_and_end_turn = %v, want %v", got, want)
 			}
 		})
 	}

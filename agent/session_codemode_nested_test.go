@@ -310,6 +310,25 @@ func TestNestedJobWatchRejectsHubOnOrdinarySession(t *testing.T) {
 		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 		testOnly:       testConfig{skipGitSnapshot: true, noSyncJobStore: true},
 	}))
+	registered := sess.reg.Get("job_watch")
+	if registered == nil || registered.PreValidate == nil {
+		t.Fatal("job_watch prevalidator is not registered")
+	}
+	original := registered.PreValidate
+	var observedHub bool
+	var observedErr error
+	wrapped := *registered
+	wrapped.PreValidate = func(args map[string]any) error {
+		err := original(args)
+		if _, ok := args["hub"]; ok {
+			observedHub = true
+			observedErr = err
+		}
+		return err
+	}
+	if err := sess.reg.Register(wrapped); err != nil {
+		t.Fatalf("register observed job_watch prevalidator: %v", err)
+	}
 	out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-hub", "cell-hub", nil, NestedToolRequest{
 		CallID: "hub-watch",
 		Tool:   "job_watch",
@@ -323,6 +342,9 @@ func TestNestedJobWatchRejectsHubOnOrdinarySession(t *testing.T) {
 	}
 	if !out.Result.Rejected || !out.Result.ValidationRejected {
 		t.Fatalf("nested hub watch result = %+v, want validation rejection", out.Result)
+	}
+	if !observedHub || !errors.Is(observedErr, errHubWatchUnavailable) {
+		t.Fatalf("dispatch prevalidation observed hub=%v error=%v, want errHubWatchUnavailable", observedHub, observedErr)
 	}
 	if got := sess.jobManager.watchCount(); got != 0 {
 		t.Fatalf("nested hub watch installed %d watch(es)", got)

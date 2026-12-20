@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -159,6 +160,25 @@ func TestIntg_ExecTool_PreToolUseRewriteJobWatchRejectsHub(t *testing.T) {
 		}
 	}`)
 	defer sess.Close()
+	registered := sess.reg.Get("job_watch")
+	if registered == nil || registered.PreValidate == nil {
+		t.Fatal("job_watch prevalidator is not registered")
+	}
+	original := registered.PreValidate
+	var observedHub bool
+	var observedErr error
+	wrapped := *registered
+	wrapped.PreValidate = func(args map[string]any) error {
+		err := original(args)
+		if _, ok := args["hub"]; ok {
+			observedHub = true
+			observedErr = err
+		}
+		return err
+	}
+	if err := sess.reg.Register(wrapped); err != nil {
+		t.Fatalf("register observed job_watch prevalidator: %v", err)
+	}
 
 	res := sess.execTool(context.Background(), llm.ToolCallData{
 		ID:        "hook-hub-watch",
@@ -170,6 +190,9 @@ func TestIntg_ExecTool_PreToolUseRewriteJobWatchRejectsHub(t *testing.T) {
 	}
 	if !res.Rejected || !res.ValidationRejected {
 		t.Fatalf("hook-rewritten hub watch = %+v, want validation rejection", res)
+	}
+	if !observedHub || !errors.Is(observedErr, errHubWatchUnavailable) {
+		t.Fatalf("dispatch prevalidation observed hub=%v error=%v, want errHubWatchUnavailable", observedHub, observedErr)
 	}
 	if got := sess.jobManager.watchCount(); got != 0 {
 		t.Fatalf("hook-rewritten hub watch installed %d watch(es)", got)

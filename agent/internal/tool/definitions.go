@@ -574,7 +574,7 @@ func DefJobWatchNamed(eventKinds []string, resultTool string) llm.ToolDefinition
 		kinds = "none available this session"
 	}
 	desc := "Wake yourself later: set a timer (persistent sessions only) or watch a source you can observe. " +
-		"On `create`, pass a trigger (`output_match`, `progress_interval_ms`, `events`, or a timer); granted cross-session sources like `parent` may omit triggers for all bounded public events. " +
+		"On `create` of a source or timer watch, pass a trigger (`output_match`, `progress_interval_ms`, `events`, or a timer); granted cross-session sources like `parent` may omit triggers for all bounded public events. " +
 		"Session-event watches require a running target; on a finished shell job, `output_match` scans retained output and pure `progress_interval_ms` returns a terminal catch-up. " +
 		"Delivery is implicit and coalesces. Events (available: " + kinds + "). " + ObserverReporting(resultTool)
 	return llm.ToolDefinition{
