@@ -30,6 +30,7 @@ import { chromeStore, useChromeStore } from "./chromeStore";
 import styles from "./DockHost.module.css";
 import { PaneTab } from "./PaneTab";
 import { PopoutHeaderAction } from "./PopoutHeaderAction";
+import { cancelPendingPopoutResize } from "./paneActions";
 import { PaneDocumentContext } from "./paneDocument";
 import { type PaneTitleCtx, paneFor } from "./paneRegistry";
 import { PaneVisibilityContext } from "./paneVisibility";
@@ -146,6 +147,10 @@ const PANE_COMPONENT_KEY = "pane";
 // params object shaped exactly like PanePanelParams, so the cast reflects a
 // real, enforced invariant rather than papering over a type mismatch.
 const COMPONENTS = { [PANE_COMPONENT_KEY]: PaneHost as React.FunctionComponent<IDockviewPanelProps> };
+
+function cancelPopoutResizeOnBeforeUnload(event: Event): void {
+  cancelPendingPopoutResize(event.currentTarget as Window);
+}
 
 function readStoredLayout(): unknown {
   // Undefined covers malformed JSON and localStorage itself being unavailable.
@@ -364,12 +369,23 @@ export function DockHost() {
     // Publish the ownership at the move itself, and again when the group is
     // docked back.
     const popoutAddSub = api.onDidAddPopoutGroup((popout) => {
+      popout.window.addEventListener("beforeunload", cancelPopoutResizeOnBeforeUnload, {
+        capture: true,
+        once: true,
+      });
       chromeStore.getState().setPaneDocumentsFor(
         popout.group.panels.map((panel) => panel.id),
         popout.window.document,
       );
     });
     const popoutRemoveSub = api.onDidRemovePopoutGroup((popout) => {
+      // Explicit removals fire while the popout window is live; a native
+      // window close may report a cleared handle here after its beforeunload
+      // listener has already run.
+      if (popout.window) {
+        popout.window.removeEventListener("beforeunload", cancelPopoutResizeOnBeforeUnload, { capture: true });
+        cancelPendingPopoutResize(popout.window);
+      }
       chromeStore.getState().setPaneDocumentsFor(
         popout.group.panels.map((panel) => panel.id),
         document,
@@ -424,6 +440,10 @@ export function DockHost() {
       removeSub.dispose();
       popoutAddSub.dispose();
       popoutRemoveSub.dispose();
+      for (const popout of api.getPopouts()) {
+        popout.window.removeEventListener("beforeunload", cancelPopoutResizeOnBeforeUnload, { capture: true });
+        cancelPendingPopoutResize(popout.window);
+      }
       activeSub.dispose();
       layoutSub.dispose();
       registerDockviewApi(null);

@@ -82,7 +82,34 @@ export function popOutPane(paneId: string): void {
         inheritOpenerTheme(document.documentElement, popoutWindow.document.documentElement);
       });
     },
+    onWillClose: ({ window: popoutWindow }) => {
+      cancelPendingPopoutResize(popoutWindow);
+    },
   });
+}
+
+// dockview-core 7.0.2's onDidWindowResizeEnd debounces resize-end with a 100 ms
+// timer whose disposable only removes the resize listener, so a timer queued
+// just before close fires after PopoutWindow.close() has nulled its window and
+// the size callback throws reading innerWidth. Close runs before Dockview
+// disposes that listener, so firing one final resize while setTimeout is
+// suppressed replaces the queued timer with a no-op: the listener clears the
+// old one and the replacement never schedules. (dockview-core 8.11.1 cancels
+// the timer on dispose.)
+const cancelledPopoutResizeWindows = new WeakSet<Window>();
+
+export function cancelPendingPopoutResize(popoutWindow: Window): void {
+  if (cancelledPopoutResizeWindows.has(popoutWindow)) return;
+  cancelledPopoutResizeWindows.add(popoutWindow);
+  const originalSetTimeout = window.setTimeout;
+  window.setTimeout = (() => 0) as unknown as typeof window.setTimeout;
+  try {
+    const resize = popoutWindow.document.createEvent("Event");
+    resize.initEvent("resize", false, false);
+    popoutWindow.dispatchEvent(resize);
+  } finally {
+    window.setTimeout = originalSetTimeout;
+  }
 }
 
 // inheritOpenerTheme copies the opener document root's data-theme attribute onto
