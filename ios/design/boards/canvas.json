@@ -23,7 +23,7 @@
     "Board.dc.html": {"x": 1640, "y": 12340, "w": 1800, "h": 4675, "title": "16 The Board"},
     "Composer.dc.html": {"x": 3520, "y": 12340, "w": 1800, "h": 3220, "title": "17 Composer and dock"},
     "Frame.dc.html": {"x": 5400, "y": 12340, "w": 1800, "h": 3425, "title": "18 Conversation frame"},
-    "Evidence.dc.html": {"x": 7280, "y": 12340, "w": 1800, "h": 3555, "title": "19 Evidence pages"},
+    "Evidence.dc.html": {"x": 7280, "y": 12340, "w": 1800, "h": 3690, "title": "19 Evidence pages"},
     "Details.dc.html": {"x": 9160, "y": 12340, "w": 1800, "h": 4150, "title": "20 Session details"},
     "BoardLargest.dc.html": {"x": 11040, "y": 12340, "w": 1800, "h": 2840, "title": "21 The Board at the largest text size"},
     "BoardDark.dc.html": {"x": 1640, "y": 17330, "w": 1800, "h": 1890, "title": "22 The Board, dark"},
