@@ -553,6 +553,9 @@ reader's older-page midpoint prefetches the next outline chunk. An authoritative
 page goes into the cache. A saved fallback waits in memory for demand and leaves
 the live snapshot and cursor intact. Each pane reaches the oldest cached row
 before it shows the saved prefix, so it can still page through the middle.
+Only the pane asking for older rows trades newer rows for saved history.
+It can scroll back through that history in memory and continue forward from
+the cache without fetching the same page again.
 
 Each pane walks the local range in either direction, even offline. Its window
 holds at most two chunks of 1,000 items each, selected by transcript position

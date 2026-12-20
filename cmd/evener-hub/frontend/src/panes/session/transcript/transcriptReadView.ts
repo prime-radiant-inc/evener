@@ -10,6 +10,7 @@ export interface TranscriptReaderPage {
   readonly viewId: string;
   readonly turns: TurnModel[];
   readonly hasNewer: boolean;
+  readonly requestedOlder?: boolean;
   readonly offEnd: boolean;
 }
 export interface TranscriptReadView {

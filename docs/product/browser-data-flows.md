@@ -203,8 +203,8 @@ for the background queue.
    batches writes after publication, keyed by origin, ref and incarnation.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
    in memory. After commit the shared model keeps the latest 40 cached items
-   and any saved prefix that only exists in memory. Each pane shows the prefix
-   when it reaches the oldest cached row. If a write fails, readers keep their
+   and any saved prefix that only exists in memory. Each pane can page into the
+   prefix at the oldest cached row. If a write fails, readers keep their
    pages. New page requests skip disk until the cache recovers from the
    committed cut.
    Quota pressure sheds optional detail before whole cold sessions. Clear-cache

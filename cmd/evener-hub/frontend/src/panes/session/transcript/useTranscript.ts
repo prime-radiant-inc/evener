@@ -119,24 +119,68 @@ function holdPage(session: ReaderPage["session"], viewId: string, turns: TurnMod
 function mergeReaderChanges(page: ReaderPage, changes: { items: ItemModel[]; turns: TurnModel[] }, saved = false) {
   const start = outlineBounds(page.turns).first;
   // A saved page borders the durable range, not every pane's current window.
-  const prepend =
+  const adjacent =
     saved &&
     comparePositions(start, page.session.oldest) <= 0 &&
     comparePositions(outlineBounds(changes.turns).first, start) < 0;
-  const items = prepend ? changes.items : changes.items.filter((item) => comparePositions(item.position, start) >= 0);
+  const limit = 2 * page.session.readerPageSize;
+  const current = changes.items.filter((item) => comparePositions(item.position, start) >= 0);
+  // Only the requesting pane can trade newer rows for a saved page.
+  const prepend =
+    adjacent &&
+    (page.requestedOlder ||
+      page.turns.reduce((count, turn) => count + turn.items.length, 0) + changes.items.length - current.length <=
+        limit);
+  const items = prepend ? changes.items : current;
   const merged = mergeHistory(page.turns, { items, turns: changes.turns }, page.hasNewer && !prepend, false);
   if (merged === page.turns) return page;
-  const turns = limitOutlineTurns(merged, 2 * page.session.readerPageSize, page.offEnd ? "oldest" : "newest");
-  return { ...page, turns, hasNewer: page.hasNewer || (page.offEnd && turns !== merged) };
+  const turns = limitOutlineTurns(merged, limit, page.offEnd ? "oldest" : "newest");
+  return {
+    ...page,
+    turns,
+    requestedOlder: prepend ? false : page.requestedOlder,
+    hasNewer: page.hasNewer || (page.offEnd && turns !== merged),
+  };
 }
 
-function useReaderWindow(tail: ThreadModel | undefined, oldest: ThreadItemPosition | undefined, page?: ReaderPage) {
+// Saved rows precede the disk range. Page across them in memory until the
+// next adjacent item belongs to the cache.
+function savedOutlinePage(
+  session: ReaderPage["session"],
+  turns: TurnModel[],
+  edge: ThreadItemPosition,
+  forward: boolean,
+) {
+  const { oldest, readerPageSize } = session;
+  if (!oldest || comparePositions(edge, oldest) > 0) return;
+  const adjacent = turns.flatMap((turn) => {
+    const items = turn.items.filter((item) =>
+      forward
+        ? comparePositions(item.position, edge) > 0 && comparePositions(item.position, oldest) < 0
+        : comparePositions(item.position, edge) < 0,
+    );
+    return items.length ? [{ ...turn, items }] : [];
+  });
+  if (adjacent.length)
+    return { turns: limitOutlineTurns(adjacent, readerPageSize, forward ? "oldest" : "newest"), more: true };
+}
+
+function useReaderWindow(
+  tail: ThreadModel | undefined,
+  oldest: ThreadItemPosition | undefined,
+  page: ReaderPage | undefined,
+  publish: (page: ReaderPage) => void,
+) {
   const turns = tail?.history?.turns;
-  const saved = historyFallback(tail?.servingFacts);
+  const fallback = historyFallback(tail?.servingFacts);
+  const saved = useMemo(() => {
+    if (fallback && oldest && turns && comparePositions(outlineBounds(turns).first, oldest) < 0)
+      return { turns, items: turns.flatMap((turn) => turn.items) };
+  }, [fallback, oldest, turns]);
   const visible = useMemo(() => {
     if (!turns) return;
-    if (page) return mergeReaderChanges(page, { items: turns.flatMap((turn) => turn.items), turns }, saved);
-    if (!saved || !oldest || comparePositions(outlineBounds(turns).first, oldest) >= 0) return;
+    if (page) return mergeReaderChanges(page, saved ?? { items: turns.flatMap((turn) => turn.items), turns }, fallback);
+    if (!saved || !oldest) return;
     // Leave the local page key on the live tail until this pane reaches the
     // oldest cached row. A saved prefix alone cannot bridge the missing rows.
     let newer = 0;
@@ -148,7 +192,10 @@ function useReaderWindow(tail: ThreadModel | undefined, oldest: ThreadItemPositi
       }
     }
     return { turns: limitOutlineTurns(turns, newer, "newest"), hasNewer: false };
-  }, [turns, page, saved, oldest]);
+  }, [turns, page, saved, oldest, fallback]);
+  useLayoutEffect(() => {
+    if (page?.requestedOlder && visible && "session" in visible && !visible.requestedOlder) publish(visible);
+  }, [page, visible, publish]);
   return useMemo(() => {
     const hasNewer = visible?.hasNewer ?? false;
     const { first, last } = outlineBounds(visible?.turns ?? tail?.history?.turns ?? []);
@@ -172,9 +219,10 @@ function useReaderWindow(tail: ThreadModel | undefined, oldest: ThreadItemPositi
       }
       model = withDisplay(tail, { ...tail.history, turns: visible.turns }, overlay);
     }
-    const localKey = first && oldest && comparePositions(oldest, first) < 0 ? `local:${positionKey(first)}` : undefined;
-    return { model, hasNewer, first, last, localKey };
-  }, [tail, oldest, visible]);
+    const start = saved ? outlineBounds(saved.turns).first : oldest;
+    const localKey = first && start && comparePositions(start, first) < 0 ? `local:${positionKey(first)}` : undefined;
+    return { model, hasNewer, first, last, localKey, saved };
+  }, [tail, oldest, visible, saved]);
 }
 
 export function useTranscript(
@@ -251,8 +299,8 @@ function useTranscriptInternal(
       readerSession.readers.delete(update);
     };
   }, [readerSession, holdsRows]);
-  const display = useReaderWindow(restoring ? undefined : tail, session?.oldest, held);
-  const probeWindow = useReaderWindow(searching && tail, session?.oldest, searching);
+  const display = useReaderWindow(restoring ? undefined : tail, session?.oldest, held, setPage);
+  const probeWindow = useReaderWindow(searching && tail, session?.oldest, searching, setProbe);
   const search = searching ? probeWindow : display;
   const { model, hasNewer, first, last, localKey } = display;
   const tailTurns = model?.history?.turns;
@@ -407,8 +455,15 @@ function useTranscriptInternal(
   const readPage = useCallback(
     (id: string, direction: "older" | "newer" = "older", sweep = false) => {
       const forward = direction === "newer";
-      const { model, first, last, localKey, hasNewer } = sweep ? search : display;
-      if ((!forward && !localKey) || !session || !first || !last) return;
+      const { model, first, last, localKey, hasNewer, saved } = sweep ? search : display;
+      if (!session || !first || !last) return;
+      const publish = sweep ? setProbe : setPage;
+      if (!forward && !localKey) {
+        if (hubPageKey && model?.history) {
+          publish({ ...holdPage(session, viewId, model.history.turns, hasNewer), requestedOlder: true });
+        }
+        return;
+      }
       if (!readerActive) return Promise.resolve();
       const active = pending.current.get(id);
       if (active) return active;
@@ -416,15 +471,20 @@ function useTranscriptInternal(
       const key = sweep ? undefined : forward ? newerKey : localKey;
       if (key) setLocalFailure(undefined);
       setReading(true);
-      const request = readLocalOutlinePage(session, forward ? { after: last } : { before: first })
+      const adjacent = saved && savedOutlinePage(session, saved.turns, forward ? last : first, forward);
+      const request = (
+        adjacent
+          ? Promise.resolve(adjacent)
+          : readLocalOutlinePage(session, forward ? { after: last } : { before: first })
+      )
         .then((result) => {
           const history = model?.history;
           if (pending.current.get(id) !== request || !result || !history) return;
-          const publish = sweep ? setProbe : setPage;
           const anchor = forward && !sweep ? firstVisible.current : undefined;
           publish((current) => {
             // Live edits can reach the held rows while the adjacent range is reading.
-            const latest = forThisView(current);
+            const held = forThisView(current);
+            const latest = held && saved ? mergeReaderChanges(held, saved, true) : held;
             const base = latest ? { ...model, history: { ...history, turns: latest.turns } } : model;
             const limit = 2 * session.readerPageSize;
             let incoming = result.turns;
@@ -458,7 +518,7 @@ function useTranscriptInternal(
       pending.current.set(id, request);
       return request;
     },
-    [session, readerActive, viewId, search, display, searching, held, forThisView, cancelLocal, newerKey],
+    [session, readerActive, viewId, search, display, searching, held, forThisView, cancelLocal, newerKey, hubPageKey],
   );
   const loadOlder = useCallback(
     () =>
@@ -562,7 +622,7 @@ function useTranscriptInternal(
         const local = readPage(findConsumer, direction, true);
         if (local) return local;
         if (direction === "older") {
-          if (!searching && tailTurns) setProbe(held ?? holdPage(session, viewId, tailTurns, hasNewer));
+          if (!searching && !hubPageKey && tailTurns) setProbe(held ?? holdPage(session, viewId, tailTurns, hasNewer));
           void committedEntry()
             .paging.request(findConsumer)
             .catch(() => {});

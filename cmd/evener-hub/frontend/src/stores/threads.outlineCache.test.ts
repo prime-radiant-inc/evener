@@ -1698,6 +1698,76 @@ describe("cached outline open", () => {
     }
   });
 
+  it("scrolls both ways across a full reader of saved and cached pages", async () => {
+    resetThreadsStoreForTests();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));
+    const rows = Array.from({ length: 210 }, (_, entry) =>
+      itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 } }),
+    );
+    const snapshot = { incarnation: INCARNATION, length: rows.length };
+    const requests: number[] = [];
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({ response: { olderCursor: "earlier" }, turns: turnsFromRows(rows.slice(125)), snapshot }),
+      );
+      client.on("thread/turns/list", ({ before }) => {
+        const end = before?.entry ?? 125;
+        requests.push(end);
+        const start = Math.max(end - 40, 0);
+        return {
+          data: turnsFromRows(rows.slice(start, end)),
+          nextCursor: start ? `before_${start}` : undefined,
+          snapshot,
+          bootGeneration: "daemonless",
+          epoch: 0,
+          servedFrom: "saved-index",
+          fallbackReason: "live-read-failed",
+        };
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    liveSession().readerPageSize = 43;
+    const { result, unmount } = renderHook(
+      () => [useTranscript(REF, "first"), useTranscript(REF, "second"), useTranscript(REF, "pinned")] as const,
+    );
+    const shown = (pane = 0) => result.current[pane]?.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+    const ids = rows.map((row) => row.id);
+    try {
+      await act(() => result.current[2].loadOlder());
+      await act(() => result.current[2].loadOlder());
+      act(() => result.current[2].onVisiblePosition?.(rows[160]?.position, rows[170]?.position));
+      for (const start of [127, 125, 85, 45, 5, 0]) {
+        await act(() => result.current[0].loadOlder());
+        expect(shown()).toEqual(ids.slice(start, start + 86));
+      }
+      expect(result.current[0].hasOlder).toBe(false);
+      expect(shown(2)).toContain(ids[160]);
+      for (const [end, next] of [
+        [86, 125],
+        [125, 168],
+        [168, 210],
+      ] as const) {
+        await act(async () => {
+          result.current[0].onVisiblePosition?.(rows[end - 6]?.position, rows[end - 1]?.position, true);
+        });
+        await waitFor(() => expect(shown()).toEqual(ids.slice(next - 86, next)));
+      }
+      expect(result.current[0].hasNewer).toBe(false);
+      expect(result.current[0].hasOlder).toBe(true);
+      await act(() => result.current[0].loadOlder());
+      expect(shown()).toEqual(ids.slice(81, 167));
+      for (const start of [127, 125, 82, 39, 0]) {
+        await act(() => result.current[1].loadOlder());
+        expect(shown(1)).toEqual(ids.slice(start, start + 86));
+      }
+      expect(requests).toEqual([125, 85, 45, 5]);
+    } finally {
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
   it.each(["direct", "prefetch", "quota", "prefetch-quota", "find-quota", "direct-saved", "prefetch-saved"])(
     "keeps hub backfill out of another pane's live tail (%s)",
     async (mode) => {
