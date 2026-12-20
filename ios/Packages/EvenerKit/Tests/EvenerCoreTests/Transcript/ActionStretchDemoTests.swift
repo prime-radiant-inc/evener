@@ -1,4 +1,5 @@
 import AppWireTypes
+import Foundation
 import Testing
 @testable import EvenerCore
 
@@ -98,6 +99,31 @@ import Testing
         #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications.isEmpty == true)
         presentation.endFind()
         #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications.isEmpty == true)
+    }
+
+    /// The job whose ending the launch-time conversation's steer delivers
+    /// is one of the conversation's jobs, started no earlier than the
+    /// conversation and ended no later than the steer arrived.
+    @Test func theLaunchTimeSteersEndedJobRanWithinTheConversationBeforeTheSteer() throws {
+        let world = DemoWorld(clock: SteppedClock(), wallOrigin: 1_800_000_000_000)
+        DemoScenario.idle.build(in: world)
+        let session = try #require(world.sessions[
+            DemoWorld.sessionID(title: "Profile launch time on older devices", in: DemoProjects.tidewater)])
+        let steer = try #require(session.turns.flatMap(\.items).first {
+            $0.steeringKind == SteeringKind.notification.rawValue
+        })
+        let arrived = try #require(steer.startedAt)
+        let endingJobID = try #require(parseSteeringNotifications(steer.text).lazy.compactMap { fragment in
+            if case .notification(let notification) = fragment, notification.source == .job { return notification.jobId }
+            return nil
+        }.first)
+        let ended = try #require(session.jobs.first { $0.row.jobId == endingJobID })
+        let ms = { (time: String?) throws -> Int in
+            let date = try Date.ISO8601FormatStyle().parse(try #require(time))
+            return Int(date.timeIntervalSince1970 * 1000)
+        }
+        #expect(try ms(ended.row.startedAt) >= session.createdAt)
+        #expect(try ms(ended.row.endedAt) <= arrived)
     }
 
     @Test func aFailedLinkCheckReturnsMoreProseThanAPreviewShows() async throws {
