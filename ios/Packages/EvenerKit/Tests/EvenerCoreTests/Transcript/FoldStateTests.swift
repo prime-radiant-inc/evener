@@ -440,18 +440,29 @@ struct FoldStateTests {
         try #require(!before.isEmpty)
         let shown = Set(presentation.blocks.map(\.id))
         presentation.beginFind()
-        var revealed = 0
         for words in ["release-notes", "green across"] {
             presentation.setFindQuery(words, near: nil)
-            let new = presentation.blocks.filter { !shown.contains($0.id) && $0.actionTally == nil }
-            revealed += new.count
+            let blocks = presentation.blocks
+            let new = blocks.filter { !shown.contains($0.id) && $0.actionTally == nil }
+            if words == "green across" && !level.chatOnly {
+                // Only Chat hides the jobs' endings; elsewhere they were shown.
+                let steer = try #require(notificationSteer(presentation)?.block)
+                #expect(shown.contains(steer.id) && new.isEmpty, "\(level.rawValue) hid the jobs' endings")
+            } else {
+                #expect(!new.isEmpty, "revealing \(words) at \(level.rawValue) revealed nothing")
+            }
             #expect(stretches() == before, "revealing \(words) at \(level.rawValue)")
             // Inside an open stretch, a revealed row is one of its members.
             for block in new where before[block.memberOf ?? ""] == nil {
                 #expect(level.chatOnly, "revealing \(words) at \(level.rawValue) left a row outside its open stretch")
+                // At Chat the stretch stays closed, and the row stands right
+                // after its count line.
+                let index = try #require(blocks.firstIndex { $0.id == block.id })
+                let previous = index > 0 ? blocks[index - 1] : nil
+                #expect(previous.map { before[$0.id] != nil } == true,
+                        "revealing \(words) at \(level.rawValue) did not stand right after its stretch")
             }
         }
-        #expect(revealed > 0, "Find revealed nothing at \(level.rawValue)")
         presentation.endFind()
         #expect(stretches() == before)
         await wire.close()
