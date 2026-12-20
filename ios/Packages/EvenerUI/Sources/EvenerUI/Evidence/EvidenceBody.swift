@@ -117,7 +117,7 @@ struct EvidenceBody: View {
         if activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
             let parts = ToolPayload(activity.item).result
             if !parts.isEmpty {
-                EvidenceSection(Text("Recorded result")) { ToolResultContent(parts: parts, scope: scope) }
+                EvidenceSection(Text("Recorded result")) { ToolResultContent(parts: parts, literalSurface: .inset, scope: scope) }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(identifier)
             }
@@ -133,7 +133,7 @@ struct EvidenceBody: View {
                     if agents.isEmpty, case .message(let to?) = activity.summary {
                         Text("To \(to)").textStyle(.rowTitle).textSelection(.enabled)
                     }
-                    ToolResultContent(parts: payload.outgoingMessage, scope: scope)
+                    ToolResultContent(parts: payload.outgoingMessage, literalSurface: .inset, scope: scope)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.outgoingMessage")
@@ -162,7 +162,7 @@ struct EvidenceBody: View {
             launchReceipt(receipt)
         } else if !parts.isEmpty, activity.item.error?.isEmpty != false {
             EvidenceSection(payload.isError ? Text("Error") : Text("Result")) {
-                ToolResultContent(parts: parts, scope: scope)
+                ToolResultContent(parts: parts, literalSurface: .inset, scope: scope)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("evidence.output")
@@ -259,7 +259,7 @@ struct EvidenceBody: View {
             EvidenceSection(Text("Arguments")) { ToolProse(source: raw, compact: false) }
         }
         if fields.output != nil, activity.item.error?.isEmpty != false {
-            EvidenceSection(Text("Result")) { ToolResultContent(parts: ToolPayload(activity.item).result, scope: scope) }
+            EvidenceSection(Text("Result")) { ToolResultContent(parts: ToolPayload(activity.item).result, literalSurface: .inset, scope: scope) }
         }
     }
 
@@ -525,7 +525,14 @@ private struct SearchEvidenceView: View {
         if search.lines.isEmpty {
             EvidenceNote(Text("Nothing found", comment: "Evidence: a search that returned nothing."))
         } else if search.tool == .webSearch {
-            EvidenceSection(Text("Results")) { ToolProse(source: search.lines.joined(separator: "\n"), compact: false) }
+            EvidenceSection(Text("Results")) {
+                // Prose, so its Markdown links stay; the block is the page's own.
+                ToolProse(source: search.lines.joined(separator: "\n"), compact: false)
+                    .padding(.horizontal, Space.m)
+                    .padding(.vertical, Space.s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.inset, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
+            }
                 .accessibilityIdentifier("evidence.output")
         } else {
             EvidenceSection(Text("Results")) {

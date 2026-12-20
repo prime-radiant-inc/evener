@@ -343,7 +343,7 @@ struct EvidenceError: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             GroupLabel("Error")
-            ToolResultContent(parts: parts, scope: scope)
+            ToolResultContent(parts: parts, literalSurface: .inset, scope: scope)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contextMenu {

@@ -24,6 +24,9 @@ struct ToolResultContent: View {
     let parts: [ToolPayload.Part]
     var compact = false
     var rendersTerminalOutput = false
+    /// How a literal result sits in the page. The conversation's opened step
+    /// keeps it plain; an evidence page sets it in an inset block.
+    var literalSurface: BlockSurfaceStyle = .plain
     let scope: SessionScope
     @State private var limit = 20
 
@@ -50,7 +53,7 @@ struct ToolResultContent: View {
                             : Text(verbatim: window)
                         output.textStyle(.code).lineLimit(3)
                     } else {
-                        CodeBlockView(code: text, surface: .plain)
+                        CodeBlockView(code: text, surface: literalSurface)
                     }
                 case .message(let role, let text):
                     VStack(alignment: .leading, spacing: 3) {
