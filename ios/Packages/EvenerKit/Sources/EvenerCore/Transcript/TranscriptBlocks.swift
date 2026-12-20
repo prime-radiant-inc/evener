@@ -93,8 +93,10 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     }
 
     /// On a steer that delivers notifications, the indexes into its
-    /// `Notice.notifications` of the ones the person opened. Each folds on
-    /// its own; the block's own `isOpen` does not apply to them.
+    /// `Notice.notifications` of the ones that are open. Only a notification
+    /// that folds (`NotificationRowFacts.isNotice`, such as the reminder about
+    /// quiet jobs) has a fold, apart from the others; the block's own
+    /// `isOpen` does not apply to them.
     public internal(set) var openNotifications: Set<Int> = []
 
     /// What `TranscriptPresentation.toggle(_:)` takes to open or fold the
