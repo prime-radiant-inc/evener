@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -80,7 +81,10 @@ func TestManagerAdmissionOrdinaryForgedDiscovery(t *testing.T) {
 	}
 }
 
-type managerStateForUnit struct{ enabled atomic.Bool }
+type managerStateForUnit struct {
+	enabled atomic.Bool
+	err     error
+}
 
 type managerInputForUnit struct {
 	managerStateForUnit
@@ -123,6 +127,37 @@ func TestManagerInputToolUsesBoundTypedOperations(t *testing.T) {
 		if !result.IsError || len(client.requests) != 2 {
 			t.Fatalf("forged Manager argument reached hub: %+v, requests=%+v", result, client.requests)
 		}
+	}
+}
+
+// A hub refusal on a Manager tool must reach the model as the hub's error
+// message. Returning the zero response beside the error would marshal as an
+// empty actor envelope and hide the diagnostic.
+func TestManagerHubErrorReachesToolResult(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tool string
+		args string
+		err  string
+	}{
+		{"input", "delegate_send", `{"to":"local:worker","input_mode":"start","content":"reply","client_mutation_id":"reply-1","expected_instance_id":"instance-1","intent":"Answering the worker question"}`, "hub refused start: session crashed"},
+		{"stop", "job_stop", `{"hub":{"mode":"job","arguments":{"ref":"local:worker","jobId":"job_1"}},"intent":"Stopping the worker job"}`, "hub refused stop: job already closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+			root.SetHubClient(&managerStateForUnit{err: errors.New(tc.err)})
+			result := root.reg.ExecuteCall(t.Context(), root.currentEnv(), llm.ToolCallData{
+				ID:        "hub-refused-" + tc.name,
+				Name:      tc.tool,
+				Arguments: json.RawMessage(tc.args),
+			})
+			if !result.IsError {
+				t.Fatalf("hub error was not reported as a tool error: %+v", result)
+			}
+			if !strings.Contains(result.Output, tc.err) {
+				t.Fatalf("tool output omitted the hub error: %q", result.Output)
+			}
+		})
 	}
 }
 
@@ -212,7 +247,10 @@ func TestManagerModeKeepsRunningAndIdleOwnedDelegateSend(t *testing.T) {
 func (c *managerStateForUnit) State(context.Context) (appwire.ManagerView, error) {
 	return appwire.ManagerView{Manager: c.enabled.Load()}, nil
 }
-func (*managerStateForUnit) Invoke(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+func (c *managerStateForUnit) Invoke(context.Context, appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	if c.err != nil {
+		return appwire.SessionOperationResponse{}, c.err
+	}
 	return appwire.SessionOperationResponse{}, errors.New("unit fixture does not implement hub operations")
 }
 func (*managerStateForUnit) Watch(context.Context, appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
