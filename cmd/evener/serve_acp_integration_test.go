@@ -1469,6 +1469,29 @@ func TestACPResumeSuccessClearsThreadDiagnostic(t *testing.T) {
 	stopWorker(t, done, stop)
 }
 
+// A failed resume that builds no diagnostic leaves the thread without the
+// diagnostic an earlier exit saved, so an old report does not sit beside the
+// new failure title.
+func TestACPResumeWithoutADiagnosticClearsTheEarlierOne(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	fresh, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	stopWorker(t, done, stop)
+	if err := acpbridge.SaveHarnessFailure(r.state, fresh.SessionID, acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassExited, Launcher: acpdiag.LauncherSession}); err != nil {
+		t.Fatal(err)
+	}
+	// With no state root the resumed worker's open cannot build a diagnostic.
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", "")
+	entry, done, stop := r.startRegistered(t, "--resume", fresh.SessionID, "--acp-harness", "fixture")
+	requireNoHarnessFailure(t, r.state, entry.SessionID)
+	row := readOwnerThread(t, connectOwner(t, entry), entry)
+	if row.Status.Type != appwire.ThreadStatusSystemError || row.Evener.Failure == nil || row.Evener.Failure.Title == "" || row.Evener.HarnessFailure != nil {
+		t.Fatalf("resumed thread: status %s, failure %+v, harness failure %+v", row.Status.Type, row.Evener.Failure, row.Evener.HarnessFailure)
+	}
+	stopWorker(t, done, stop)
+}
+
 // TestServeACPMCPApprovalAllowsThroughRootResolve pins the harness approval
 // path to allow. The opted-in vendor asks permission for an MCP tool call,
 // the human reaches the offered allow-once choice through the root-only
