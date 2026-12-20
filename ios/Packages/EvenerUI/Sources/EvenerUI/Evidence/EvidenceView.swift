@@ -110,17 +110,21 @@ private struct EvidencePage: View, Equatable {
                                    jobs: jobs, agents: agents, agentState: agentState)
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                // The head and its rows are one short piece; the evidence
+                // under them comes on screen a piece at a time.
+                VStack(alignment: .leading, spacing: Space.s) {
                     VStack(alignment: .leading, spacing: 0) {
                         EvidenceHeader(activity: activity, evidence: evidence, summary: summary,
                                        agent: launched, agentState: agentState)
                         EvidenceDestinations(scope: scope, activity: activity, evidence: evidence)
                     }
-                    if !content.showsAssignmentRequest { content.agentRows }
-                    if let error = specializedError(for: evidence) {
-                        error
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        if !content.showsAssignmentRequest { content.agentRows }
+                        if let error = specializedError(for: evidence) {
+                            error
+                        }
+                        content
                     }
-                    content
                 }
                 .padding(.horizontal, Metrics.pageMargin)
                 .padding(.top, 8)
