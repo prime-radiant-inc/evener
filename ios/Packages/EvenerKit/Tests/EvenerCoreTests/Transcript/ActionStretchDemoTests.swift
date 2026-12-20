@@ -6,7 +6,7 @@ import Testing
 /// reference conversation of the transcript's row design.
 @MainActor
 @Suite struct ActionStretchDemoTests {
-    @Test(arguments: [TranscriptVerbosity.intent, .tools, .activity, .full])
+    @Test(arguments: [TranscriptVerbosity.chat, .intent, .tools, .activity, .full])
     func aFailedHookIsACountedFailureInsideItsStretch(_ level: TranscriptVerbosity) async throws {
         let (harness, hub) = try await AppHarness.exploring(.transcriptRows)
         harness.app.router.open(DemoHub.transcriptRowsRef)
@@ -19,11 +19,16 @@ import Testing
         let groups = presentation.blocks.filter { $0.actionTally != nil }
         // Reading the notes ends at the hook that failed after them; editing
         // them gathers two hooks' context, the notes handed over and a thought.
+        // Chat keeps the failed hook but shows no hook context or notes.
         #expect(groups.compactMap(\.actionTally) == [
             ActionTally(count: 5, failed: 2, isRunning: false),
-            ActionTally(count: 4, failed: 0, isRunning: false),
+            ActionTally(count: level == .chat ? 1 : 4, failed: 0, isRunning: false),
         ])
         let first = try #require(groups.first)
+        // Chat arrives with its groups closed; open the first to see inside.
+        if level == .chat {
+            presentation.toggle(first.id)
+        }
         let failedHook = try #require(presentation.blocks.first { block in
             guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return false }
             return notice.failedHook

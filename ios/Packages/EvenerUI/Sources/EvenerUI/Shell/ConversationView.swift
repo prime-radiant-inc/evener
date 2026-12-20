@@ -21,7 +21,7 @@ struct ConversationView: View {
         let presentation = scope.presentation
         let isReading = presentation.find != nil || presentation.showingLocatedHistory
         let canRevealDraft = !scope.awaitsQuestionOrApproval
-        let showsComposer = !isReading && canRevealDraft
+        let showsComposer = scope.showsComposer
         // The floating triage queue, read once and shared with the dock: it
         // is away beside a rail, where the chrome's toolbar item carries it,
         // and while this conversation asks its question or waits on its

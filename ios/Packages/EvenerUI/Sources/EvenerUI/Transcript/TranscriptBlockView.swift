@@ -69,12 +69,12 @@ struct TranscriptBlockView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         // An open group's members keep its header's edge. A line down
         // their marks joins them, so the eye sees where the group ends.
-        // What stands among them and is not a row, as a warning is, stands
-        // clear of that line, on their words' edge.
+        // What stands among them and is not a row stands clear of that
+        // line, on their words' edge.
         .padding(.leading, block.memberOf != nil && !block.content.takesSlot ? column.width : 0)
         .background(alignment: .topLeading) {
             if block.memberOf != nil {
-                GroupRail(above: topSpace, hasMark: block.isCall, continues: !block.isLastMember)
+                GroupRail(above: topSpace, hasMark: block.isCall || carriesMark, continues: !block.isLastMember)
             }
         }
         .background {
@@ -112,8 +112,12 @@ struct TranscriptBlockView: View, Equatable {
             }
         case .moreQueued(let count):
             MoreQueuedLine(count: count)
-        case .warning(let warning):
-            WarningChip(title: warning.warning.title, message: Text(verbatim: warning.text), hint: warning.warning.hint)
+        case .warning(let warning, let isOpen):
+            if let facts = warning.facts {
+                AlertRow(
+                    signal: .needsYou, title: facts.title, message: Text(verbatim: facts.message), hint: facts.hint,
+                    isOpen: isOpen, toggle: toggle)
+            }
         }
     }
 
@@ -161,9 +165,12 @@ struct TranscriptBlockView: View, Equatable {
         case .failure(let failure):
             switch failure.kind {
             case .turn(let error):
-                TurnFailure(scope: scope, error: error, turnId: row.turnId)
+                TurnFailure(
+                    scope: scope, error: error, retryable: block.isRetryableFailure, isOpen: isOpen, toggle: toggle)
             case .warning(let warning):
-                WarningChip(title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint)
+                AlertRow(
+                    signal: .needsYou, title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint,
+                    isOpen: isOpen, toggle: toggle)
             case .thought(let text, _):
                 ThoughtLine(text: text, recordedLength: nil, duration: nil, isOpen: isOpen, toggle: toggle)
                     .equatable()
@@ -177,12 +184,15 @@ struct TranscriptBlockView: View, Equatable {
         case .time(let date):
             TimeMarker(date: date)
         case .metrics(let duration, let usage, let cost):
+            // A marker, as a time is: the turn's numbers on one line, or one
+            // under another where the line will not fit.
             ViewThatFits(in: .horizontal) {
-                HStack { turnFacts(duration, usage: usage, cost: cost) }
-                VStack(alignment: .leading) { turnFacts(duration, usage: usage, cost: cost) }
+                HStack(spacing: Space.xs) { turnFacts(duration, usage: usage, cost: cost, separated: true) }
+                VStack(alignment: .leading) { turnFacts(duration, usage: usage, cost: cost, separated: false) }
             }
-            .textStyle(.supporting)
-            .foregroundStyle(Theme.inkSecondary)
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
         case .assistant, .run, .question:
             // A reply is its rows, a run its calls, and a waiting question
@@ -191,14 +201,20 @@ struct TranscriptBlockView: View, Equatable {
         }
     }
 
+    /// The turn's numbers, a dot between each two when `separated`.
     @ViewBuilder
-    private func turnFacts(_ duration: Int?, usage: EvenerUsage?, cost: String?) -> some View {
+    private func turnFacts(_ duration: Int?, usage: EvenerUsage?, cost: String?, separated: Bool) -> some View {
+        let separator = Text(verbatim: "·").accessibilityHidden(true)
         if let duration { Text(verbatim: elapsed(Double(duration) / 1000)) }
         if let usage {
+            if separated, duration != nil { separator }
             Text("↑\(usage.inputTokens.formatted()) ↓\(usage.outputTokens.formatted())")
                 .accessibilityLabel(Text("\(usage.inputTokens) input tokens, \(usage.outputTokens) output tokens"))
         }
-        if let cost { Text(verbatim: cost) }
+        if let cost {
+            if separated, duration != nil || usage != nil { separator }
+            Text(verbatim: cost)
+        }
     }
 
     @ViewBuilder
@@ -230,6 +246,14 @@ struct TranscriptBlockView: View, Equatable {
         return path.flatMap { WorkingFile(path: $0, model: model) }
     }
 
+    /// Whether a row that is not a call has a status mark in its column: a
+    /// hook that failed, or a warning.
+    private var carriesMark: Bool {
+        if block.content.isWarning { return true }
+        guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return false }
+        return notice.failedHook || notice.needsAttention
+    }
+
     private var toggle: () -> Void {
         { [presentation = scope.presentation, id = block.id] in presentation.toggle(id) }
     }
@@ -252,6 +276,15 @@ struct TranscriptBlockView: View, Equatable {
     /// turn before, even beside a reply, measured from words to words.
     private var topSpace: CGFloat {
         let scale = unit * (comfortableSpacing ? 1 : 0.65)
+        // A turn's numbers are a marker close under the turn's last line,
+        // or under the slot of a row that ends it, which already holds that
+        // space.
+        if case .row(let row, _) = block.content, case .metrics = row.content {
+            switch block.lead {
+            case .first, .besideRow, .followsRow: return 0
+            case .continues, .followsAside, .follows: return Space.s * scale
+            }
+        }
         switch block.lead {
         case .first, .besideRow:
             return 0
@@ -334,17 +367,24 @@ private struct ReplyMenu: View {
     }
 }
 
-/// A failed turn's cap. Retry belongs to the conversation's last turn only,
-/// so only that turn's cap asks the session whether it may.
+/// A failed turn: a card while Retry can still act on it, which asks the
+/// session whether retrying would do something now; a row after that.
 private struct TurnFailure: View {
     let scope: SessionScope
     let error: TurnError
-    let turnId: String?
+    let retryable: Bool
+    let isOpen: Bool
+    let toggle: () -> Void
 
     var body: some View {
-        let isLast = turnId != nil && scope.thread.model?.turns.last?.id == turnId
-        FailureCap(error: error, retry: isLast ? scope.retryEligibility : nil) {
-            scope.retry()
+        if retryable {
+            FailedTurnCard(
+                error: error, retry: scope.failedTurnOffersRetry ?scope.retryEligibility : nil
+            ) {
+                scope.retry()
+            }
+        } else {
+            FailedTurnRow(error: error, isOpen: isOpen, toggle: toggle)
         }
     }
 }

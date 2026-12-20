@@ -2,8 +2,9 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The dock holds the latest failure in Chat, messages waiting to reach the
-/// agent, a harness permission choice, and the composer. A question replaces
+/// The dock holds messages waiting to reach the agent, a harness permission
+/// choice, and the composer. A failed turn's Retry is on its card in the
+/// transcript. A question replaces
 /// the composer with one form in the transcript. The Needs you button floats
 /// over the first row or lives in the system rail. A sandbox approval's card
 /// is a transcript row too. While the hub can take its Deny it stands in for the
@@ -59,9 +60,6 @@ struct ConversationDock: View {
                 // part and a field in a card keeps the keyboard.
                 HuggingScroll(mostHeight: aboveDecisionsRoom) {
                     VStack(alignment: .leading, spacing: Self.gap) {
-                        if showsComposer {
-                            ChatFailureStatus(scope: scope)
-                        }
                         WaitingMessages(scope: scope, revealDraft: revealDraft)
                         AcpPermissionDock(scope: scope)
                     }
@@ -156,9 +154,8 @@ struct ConversationDock: View {
     }
 
     /// What the dock always keeps: the decisions and the composer, and a few
-    /// lines of messages or a failure waiting above the composer. A short
-    /// window, as with the keyboard up in landscape, puts the decision
-    /// beside the composer.
+    /// lines of messages waiting above the composer. A short window, as with
+    /// the keyboard up in landscape, puts the decision beside the composer.
     private var essentialHeight: CGFloat {
         essentialsHeight + Self.topInset + Self.bottomInset
             + (reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
@@ -167,11 +164,9 @@ struct ConversationDock: View {
 
     /// Whether the scrolling part of the dock has anything to show. Reserving
     /// a few lines for it keeps a taller composer from squeezing a waiting
-    /// message or failure out of sight.
+    /// message out of sight.
     private var hasScrollingContent: Bool {
         WaitingMessages.hasEntries(in: scope) || showsAcpPermission
-            || (scope.presentation.arrangedVerbosity?.chatOnly == true
-                && scope.thread.model?.turns.last?.error != nil)
     }
 
     /// Where the dock owns a half of its own below a fold, the transcript is
@@ -216,21 +211,6 @@ struct ConversationDock: View {
     /// the line the floating triage button shares when there is one, so it
     /// never covers the composer's own actions.
     @State private var firstRowHeight: CGFloat = 0
-}
-
-/// Chat keeps failures outside the transcript, with the same Retry action
-/// as the latest turn's failure cap in the other presets.
-private struct ChatFailureStatus: View {
-    let scope: SessionScope
-
-    var body: some View {
-        if scope.presentation.arrangedVerbosity?.chatOnly == true,
-           let error = scope.thread.model?.turns.last?.error {
-            FailureCap(error: error, retry: scope.retryEligibility) {
-                scope.retry()
-            }
-        }
-    }
 }
 
 /// How far above the dock the floating triage button reaches, for the

@@ -58,13 +58,14 @@ private func parsed(_ rows: [TranscriptRow]) async -> [String: MarkdownContent] 
 private func arrange(
     _ turns: [TurnModel], opened: Set<String> = [], findDisclosures: [String: Bool] = [:],
     verbosity: TranscriptVerbosity = .tools, dividerTurnId: String? = nil, pending: PendingRows? = nil,
-    warnings: [UnplacedWarning] = []
+    warnings: [UnplacedWarning] = [], retryableFailureTurnId: String? = nil
 ) async -> [TranscriptBlock] {
     let rows = sessionRows(turns, verbosity: verbosity)
     let replies = await parsed(rows)
     return TranscriptBlock.arrange(
         rows: rows, opened: opened, findDisclosures: findDisclosures, verbosity: verbosity,
-        dividerTurnId: dividerTurnId, pending: pending, warnings: warnings, reply: { replies[$0] })
+        dividerTurnId: dividerTurnId, pending: pending, warnings: warnings,
+        retryableFailureTurnId: retryableFailureTurnId, reply: { replies[$0] })
 }
 
 extension TranscriptBlock {
@@ -459,8 +460,8 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             .followsRow, .follows, .follows,
         ])
 
-        // An amber chip is not a small thing, and neither is a warning the
-        // thread could not place: what follows either stands apart.
+        // A warning is a row like any notice, and so is a warning the thread
+        // could not place: each sits close beside the small things around it.
         var chip = notice
         chip.id = "chip"
         if case .notice(var words) = chip.content {
@@ -473,32 +474,76 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
                    small("metrics", .metrics(durationMs: 1_000, usage: nil, cost: nil), turnId: "turn-1")],
             verbosity: .intent, warnings: [unplaced], reply: { _ in nil })
         #expect(shape(chips) == ["row", "row", "row", "warning", "row"])
-        // The chip stands under a notice's row, whose slot is part of the
-        // space between them.
-        #expect(chips.map(\.lead) == [.first, .followsRow, .follows, .follows, .follows])
+        #expect(chips.map(\.lead) == [.first, .besideRow, .besideRow, .besideRow, .besideRow])
+        // The warning notice and the placed warning each take a row's slot.
+        #expect(chips[1].content.takesSlot)
+        #expect(chips[3].content.takesSlot)
     }
 
-    @Test func aWarningUnderARowCountsTheRowsOwnSpace() async throws {
+    @Test func aWarningItemIsARowAsAWarningNoticeIs() async throws {
+        let warning = makeItem("w", "warning", text: "Rate limited")
+        let blocks = await arrange([makeTurn([user("u"), tool("a"), warning])], verbosity: .intent)
+        let row = try #require(blocks.first { $0.rowKey == "w" })
+        guard case .row(let content, _) = row.content, case .failure(let failure) = content.content,
+              case .warning = failure.kind else {
+            Issue.record("the warning item is not a warning failure")
+            return
+        }
+        #expect(row.content.takesSlot)
+        // Under the call's row it sits close beside it, as notices do.
+        #expect(row.lead == .besideRow)
+    }
+
+    @Test func aWarningWithNoPlaceIsARowBesideTheRowsAroundIt() async throws {
         func lead(ofWarningIn blocks: [TranscriptBlock]) -> TranscriptBlock.Lead? {
             blocks.first { if case .warning = $0.content { true } else { false } }?.lead
         }
         let nowhere = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "gone")
 
-        // With no place of its own it closes the transcript, under a call.
+        // With no place of its own it closes the transcript, a row touching
+        // the call above it.
         let underCall = await arrange([makeTurn([user("u"), tool("a")])], warnings: [nowhere])
         #expect(shape(underCall) == ["user", "actions:1:open", "step:a:closed", "warning"])
-        #expect(lead(ofWarningIn: underCall) == .followsRow)
+        #expect(lead(ofWarningIn: underCall) == .besideRow)
 
-        // Under a reply it stands a full gap away.
+        // Under a reply it stands as a row under prose does.
         let underReply = await arrange([makeTurn([user("u"), reply("r", "Done.")])], warnings: [nowhere])
         #expect(lead(ofWarningIn: underReply) == .follows)
 
-        // Placed between two of an open group's members, it stands under
-        // the first one's row.
+        // Placed between two of an open group's members, it is a row among
+        // them, touching the rows on either side.
         let between = UnplacedWarning(id: 2, text: "Rate limited", warning: ItemWarning(), afterItem: "a")
         let amongMembers = await arrange([makeTurn([tool("a"), tool("b")])], verbosity: .intent, warnings: [between])
         #expect(shape(amongMembers) == ["actions:2:open", "step:a:closed", "warning", "step:b:closed"])
-        #expect(lead(ofWarningIn: amongMembers) == .followsRow)
+        #expect(amongMembers.map(\.lead) == [.first, .continues, .besideRow, .besideRow])
+        #expect(amongMembers[2].content.takesSlot)
+    }
+
+    @Test func aQuietNoteShowsAtEveryLevelAndStandsAsAReplyDoes() async throws {
+        let quiet = makeItem("quiet", "systemMessage", text: "Nothing to do yet.") {
+            $0.eventKind = .quietYield
+            $0.raw = ["commentary": "The race run is at 40 of 100."]
+        }
+        let silent = makeItem("silent", "systemMessage") { $0.eventKind = .quietYield }
+        var custom = TranscriptVerbosity.tools
+        custom.content = .init(kind: .custom, custom: .init())
+        for level in TranscriptVerbosity.allCases + [custom] {
+            let blocks = await arrange([makeTurn([user("u"), tool("a"), quiet, user("u2"), silent])], verbosity: level)
+            let notes = blocks.compactMap { block -> (TranscriptBlock, Notice)? in
+                guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return nil }
+                return (block, notice)
+            }
+            #expect(notes.map(\.0.id) == ["quiet", "silent"])
+            // The note with words is the agent speaking; the quiet end is a row.
+            #expect(notes.map(\.1.isQuietNote) == [true, false])
+            let note = try #require(notes.first?.0)
+            // It stands as a reply does: apart from the row above it, and
+            // what follows stands apart from it as from prose.
+            #expect(note.lead == .followsRow)
+            #expect(!note.content.takesSlot)
+            let next = try #require(blocks.first { $0.rowKey == "u2" })
+            #expect(next.lead == .follows)
+        }
     }
 
     @Test func aCallIsAStepWhetherOrNotItFailedAndAThoughtIsNot() async throws {
@@ -564,6 +609,140 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
 
         #expect(shape(blocks) == ["user", "prose0", "pending", "pending", "pending", "more:2"])
         #expect(blocks.suffix(4).map(\.lead) == [.follows, .continues, .continues, .continues])
+    }
+
+    @Test func aNoticeOfSomethingThatFailedIsAFailureAndAConcernIsNot() {
+        func system(_ id: String, _ kind: ThreadItemEventKind, exitCode: Int? = nil) -> ItemModel {
+            makeItem(id, "systemMessage", text: "\(id) happened") {
+                $0.eventKind = kind
+                $0.exitCode = exitCode
+            }
+        }
+        let items = [
+            system("error", .error),
+            system("hook-failed", .hookCompleted, exitCode: 127),
+            system("attention", .warning),
+            system("loop", .loopDetection),
+            system("turn-limit", .turnLimit),
+            system("hook-ran", .hookCompleted, exitCode: 0),
+        ]
+        var everything = TranscriptVerbosity.full
+        everything.advanced.hookExits = .all
+        everything.advanced.systemEvents = true
+        let notices = Dictionary(uniqueKeysWithValues: sessionRows([makeTurn(items)], verbosity: everything).compactMap {
+            row -> (String, Notice)? in
+            guard case .notice(let notice) = row.content else { return nil }
+            return (row.id, notice)
+        })
+
+        // What failed: an error event and a hook that exited nonzero.
+        #expect(notices["error"]?.reportsFailure == true)
+        #expect(notices["hook-failed"]?.reportsFailure == true)
+        // A concern, where nothing has failed yet, needs the person and is
+        // not a failure.
+        for id in ["attention", "loop", "turn-limit"] {
+            #expect(notices[id]?.needsAttention == true, "\(id) does not need attention")
+            #expect(notices[id]?.reportsFailure == false, "\(id) reports a failure")
+        }
+        #expect(notices["hook-ran"]?.reportsFailure == false)
+    }
+
+    @Test(arguments: [TranscriptVerbosity.chat, .intent, .full])
+    func aFailedTurnStatesItsErrorOnce(_ level: TranscriptVerbosity) {
+        func error(_ id: String, _ text: String, turnId: String) -> ItemModel {
+            makeItem(id, "systemMessage", turnId: turnId, text: text) {
+                $0.eventKind = .error
+                $0.status = "failed"
+            }
+        }
+        func errorNotices(_ turns: [TurnModel]) -> [String] {
+            sessionRows(turns, verbosity: level).compactMap { row in
+                guard case .notice(let notice) = row.content, notice.eventKind == .error else { return nil }
+                return row.id
+            }
+        }
+        func turnFailures(_ turns: [TurnModel]) -> Int {
+            sessionRows(turns, verbosity: level).filter { row in
+                guard case .failure(let failure) = row.content, case .turn = failure.kind else { return false }
+                return true
+            }.count
+        }
+        let failure = TurnError(message: "The model provider is overloaded")
+
+        // The notice of the same error that failed the turn: one entry.
+        let echoed = [makeTurn([user("u"), error("e", failure.message, turnId: "turn-1")], status: "failed", error: failure)]
+        #expect(errorNotices(echoed) == [])
+        #expect(turnFailures(echoed) == 1)
+
+        // An earlier, different error in the failed turn is news of its own.
+        let both = [makeTurn(
+            [user("u"), error("earlier", "The relay dropped a frame", turnId: "turn-1"),
+             error("e", failure.message, turnId: "turn-1")], status: "failed", error: failure)]
+        #expect(errorNotices(both) == ["earlier"])
+        #expect(turnFailures(both) == 1)
+
+        // A failed turn with no error notice keeps its failure.
+        let alone = [makeTurn([user("u")], status: "failed", error: failure)]
+        #expect(turnFailures(alone) == 1)
+
+        // An error notice in a turn that did not fail stays.
+        let completed = [makeTurn([user("u"), error("e", failure.message, turnId: "turn-1")])]
+        #expect(errorNotices(completed) == ["e"])
+        #expect(turnFailures(completed) == 0)
+    }
+
+    @Test func anOlderFailedTurnIsARowAndTheRetryableOneIsACard() async throws {
+        let error = TurnError(message: "The model provider is overloaded")
+        let afterCall = makeTurn(
+            [user("u1", turnId: "turn-1"), tool("a", turnId: "turn-1")], id: "turn-1", status: "failed", error: error)
+        let afterReply = makeTurn(
+            [user("u2", turnId: "turn-2"), reply("r2", "Trying.", turnId: "turn-2")], id: "turn-2", status: "failed",
+            error: error)
+        let latest = makeTurn(
+            [user("u3", turnId: "turn-3"), tool("c", turnId: "turn-3")], id: "turn-3", status: "failed", error: error)
+
+        let blocks = await arrange([afterCall, afterReply, latest], verbosity: .intent, retryableFailureTurnId: "turn-3")
+        let failures = blocks.filter { shape([$0]) == ["failure"] }
+        #expect(failures.map(\.turnId) == ["turn-1", "turn-2", "turn-3"])
+        // An older failure is a row: it touches a row above it and stands a
+        // row's small gap under prose.
+        #expect(failures.map(\.content.takesSlot) == [true, true, false])
+        #expect(failures[0].lead == .besideRow)
+        #expect(failures[1].lead == .follows)
+        // The card Retry acts on stands apart, as a card does.
+        #expect(failures[2].lead == .followsRow)
+    }
+
+    @Test func aWarningNoticeIsFoundByTheTitleItsLineShows() async throws {
+        let warning = makeItem("n", "systemMessage", text: "MCP server down") {
+            $0.eventKind = .warning
+            $0.raw = ["warning": ["title": "Lost the tools", "hint": "Restart it"]]
+        }
+        let blocks = await arrange([makeTurn([user("u"), warning])], verbosity: .intent)
+        let row = try #require(blocks.first { $0.rowKey == "n" })
+        #expect(!TranscriptMatch.occurrences(of: "lost the tools", in: row).isEmpty)
+    }
+
+    @Test func aWarningWithNoPlaceOpensLikeARow() async throws {
+        let turns = [makeTurn([user("u"), reply("r", "Done.")])]
+        let placed = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "u")
+        let trailing = UnplacedWarning(id: 2, text: "Slow provider", warning: ItemWarning(), afterItem: "gone")
+        func openness(_ blocks: [TranscriptBlock]) -> [Bool] {
+            blocks.compactMap { if case .warning(_, let isOpen) = $0.content { isOpen } else { nil } }
+        }
+
+        let folded = await arrange(turns, warnings: [placed, trailing])
+        #expect(openness(folded) == [false, false])
+        let ids = folded.filter { if case .warning = $0.content { true } else { false } }.map(\.id)
+        #expect(ids.count == 2)
+
+        let opened = await arrange(turns, opened: Set(ids), warnings: [placed, trailing])
+        #expect(openness(opened) == [true, true])
+
+        // Find opens one as it opens any fold, and may fold it again.
+        let found = await arrange(turns, opened: [ids[1]], findDisclosures: [ids[0]: true, ids[1]: false],
+                                  warnings: [placed, trailing])
+        #expect(openness(found) == [true, false])
     }
 
     @Test func aWarningWithNoPlaceFollowsTheItemItArrivedAfter() async {

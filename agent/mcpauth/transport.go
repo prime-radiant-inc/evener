@@ -675,11 +675,7 @@ func sameTokenSnapshotRecord(a, b TokenRecord) bool {
 }
 
 func allowsBearerURL(target *url.URL) bool {
-	if target == nil {
-		return false
-	}
-	return strings.EqualFold(target.Scheme, "https") ||
-		(strings.EqualFold(target.Scheme, "http") && isLoopbackRedirectHost(target.Hostname()))
+	return urlAllowsOAuth(target)
 }
 
 func (t *authenticatingTransport) allowsBearerAndOAuth() bool {

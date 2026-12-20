@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Row system: rows that open in place (dark)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--desk:#E9ECF1}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--desk:#060607}
+.sheet{background:var(--desk);color:var(--ink);font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;box-sizing:border-box}
+.T{font:700 34px/40px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0}
+.h{font:600 15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink);margin:0}
+.w{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}.w b{color:var(--ink);font-weight:600}
+.w code{font:12px/18px ui-monospace,"SF Mono",Menlo,monospace;color:var(--ink)}
+.e{display:grid;grid-template-columns:170px 402px 402px minmax(0,1fr);gap:0 24px;align-items:start;padding:18px 0;border-top:1px solid var(--hair)}
+.ph{width:402px;background:var(--paper);color:var(--ink);padding:0 16px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.p{font:17px/25.5px ui-serif,"New York","Iowan Old Style",Georgia,serif;margin:0;color:var(--ink)}
+.a{font:15px/21px ui-serif,"New York","Iowan Old Style",Georgia,serif;color:var(--ink2);margin:0}
+.s{font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);margin:0}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;box-sizing:border-box;font:15px/20px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}.k{flex:none}.n{color:var(--ink)}
+.i{font:italic 15px/20px ui-serif,"New York","Iowan Old Style",Georgia,serif}
+.m{font:13px/18px -apple-system,system-ui,"Helvetica Neue",sans-serif;color:var(--ink3);font-variant-numeric:tabular-nums;margin:0}
+.c{font:13px/19.5px ui-monospace,"SF Mono",Menlo,monospace;margin:0}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}.l::after{margin-left:auto;margin-right:3px}
+.dot,.dia,.ring{position:absolute;left:1px;top:17px;width:11px;height:11px;box-sizing:border-box;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:18px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.ring{border:2px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green)}
+.x{margin:-8px 0 12px 20px}
+.gy{position:absolute;left:-1px;top:13px;width:14px;height:14px;padding:2px 0;box-sizing:content-box;background:var(--paper);color:var(--ink3)}
+.g{position:relative}.g::before{content:"";position:absolute;left:6px;top:0;bottom:14px;width:1px;background:var(--hair)}
+.b{margin:-4px 0 12px 8px;padding:0 12px 10px;background:var(--inset);border-radius:12px;overflow:hidden}
+.dl{margin:0 -12px;padding:0 12px;white-space:pre;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}.da{background:var(--add)}.dd{background:var(--del)}
+.red{color:var(--redink)}.amb{color:var(--amberink)}
+</style>
+</helmet>
+<div class="sheet D" style="width: 1480px; height: 3633px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h1 class="T">The row system, part 1: rows that open in place, dark</h1>
+<p class="w" style="font-size: 15px; line-height: 21px; max-width: 980px">Everything in the conversation that is not a chat message is one of five row types. This sheet covers the two that stay on the page. Part 2 covers the three that do not.</p>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px">
+<div style="background: var(--paper); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 6px"><p class="h">Fold row</p><p class="w">What the agent thought or did, or a notice with more to say. One line, chevron after the words, opens in place.</p></div>
+<div style="background: var(--paper); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 6px"><p class="h">Plain row</p><p class="w">A fold row with nothing behind it. Same slot, same type, no chevron, not a button.</p></div>
+<div style="background: var(--paper); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 6px"><p class="h">Link row</p><p class="w">Something that lives elsewhere: a job, a watch, an agent. What happened, then the name, chevron at the trailing edge. One tap, one destination.</p></div>
+<div style="background: var(--paper); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 6px"><p class="h">Marker</p><p class="w">A 13 pt line on the voice edge that separates: a time, a new day, unread, a turn's numbers.</p></div>
+<div style="background: var(--paper); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 6px"><p class="h">Card</p><p class="w">The only container. It exists while something needs the person, then leaves a row behind.</p></div>
+</div>
+
+<div style="display: flex; flex-direction: column">
+<div class="e" style="border-top: 0; padding: 0 0 8px"><p class="m">Event</p><p class="m">Folded</p><p class="m">Opened</p><p class="m">What changed and why</p></div>
+
+<div class="e">
+<div><p class="h">Action group</p><p class="m">Fold row. Chat shows it closed; the other levels show it opened.</p></div>
+<div class="ph sp"><div class="r f"><span class="t">3 actions</span></div></div>
+<div class="ph sp"><div class="r o"><span class="t">3 actions</span></div><div class="g">
+<div class="r f"><span class="t i">While the survey runs, check what a budget would need to count</span><span class="k">· ~20 tokens</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Find the endpoint key</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the retry scheduler</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for a sliding window to reuse</span></div>
+</div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A group is one turn's work between two things the agent said.</b> It counts its actions: tool calls, hook results and notes handed over. Thoughts sit inside it uncounted. It never takes in a later turn. Why: "3 actions" can no longer become "7 actions" under the reader.</p><p class="w"><b>Members stay on the work edge, joined by a hairline rail</b> in the mark column, not by a third indent. Why: one edge for all the work; the rail shows where the group ends.</p><p class="w">Thoughts sit inside the group, as ruled. Truncation: the label never truncates.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">A failure inside a group</p><p class="m">Fold row with a failed mark</p></div>
+<div class="ph sp"><div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t">4 actions</span><span class="k red">· 1 failed</span></div></div>
+<div class="ph sp"><div class="r o"><span class="dia" role="img" aria-label="Failed"></span><span class="t">4 actions</span><span class="k red">· 1 failed</span></div><div class="g">
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the hook notes</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4z"></path><path d="M6.2 8h3.6M6.2 10.5h3.6"></path></svg><span class="t i">Read the watch notes</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg><span class="t i">Look for other mentions</span></div>
+<div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t i">Save what I learned</span><span class="k red">· failed</span></div>
+</div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A fold never hides a failure.</b> The diamond and the count come up to the group's line. Why: today a failed step inside a closed group is invisible until opened.</p><p class="w">The failed member keeps its place and its spacing among its siblings. Today it is built as a different block kind and takes different gaps.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Running call</p><p class="m">Fold row with the working ring</p></div>
+<div class="ph sp"><div class="r f"><span class="ring" role="img" aria-label="Working"></span><span class="t">3 actions</span></div></div>
+<div class="ph sp"><div class="r o"><span class="ring" role="img" aria-label="Working"></span><span class="t">3 actions</span></div><div class="g">
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Sign replays with a fresh timestamp</span></div>
+<div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Update the header test and add a signature test</span></div>
+<div class="r f"><span class="ring" role="img" aria-label="Working"></span><span class="t i">Run the replay tests</span></div>
+</div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A call joins the list when it starts, not when it finishes.</b> While it runs, the working ring sits in the mark column. Why: today a running call is held out of the transcript, so rows and counts jump as work settles.</p><p class="w">Calls stay in start order. The ring is one of the three things allowed to move, and it stops under Reduce Motion.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Step: the intent</p><p class="m">Fold row. Intent shows it folded; Tools adds the call's line.</p></div>
+<div class="ph sp"><div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Sign replays with a fresh timestamp</span></div></div>
+<div class="ph sp"><div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Sign replays with a fresh timestamp</span></div>
+<div class="r"><span class="k m" style="font-weight: 600; color: var(--ink2)">Edit</span><span class="t c n">internal/deadletter/replay.go</span><span class="k m">+3 −4</span></div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>The tool's glyph sits in the mark column.</b> A step's words start on the same edge as a thought's and a group's. Why: today the glyph has its own 22 pt column, so a step starts further in than a thought. A failed or working mark takes the glyph's place. Decided: glyphs kept.</p><p class="w"><b>The intent is the step's one fold control, as today.</b> One tap opens the call and its body together. Tools shows the call's line under the folded intent on arrival: kind, then target, on one line.</p><p class="w">Truncation: the intent is one line, cut at the tail. Paths are cut in the middle, keeping the file name.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Opened step: an edit</p><p class="m">One tap on the intent. Activity shows it on arrival.</p></div>
+<div class="ph sp"><div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Sign replays with a fresh timestamp</span></div></div>
+<div class="ph sp"><div class="r o"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13l1-3.5 7-7 2.5 2.5-7 7L3 13z"></path></svg><span class="t i">Sign replays with a fresh timestamp</span></div>
+<div class="b" style="padding-bottom: 0">
+<div class="r" style="padding-left: 0"><span class="k m" style="font-weight: 600; color: var(--ink2)">Edit</span><span class="t c" style="color: var(--link)">internal/deadletter/replay.go</span><span class="k m">+3 −4</span></div>
+<p class="c dl dd">−   req.Header.Set("Content-Type", letter.Header.Get("Content-Type"))</p>
+<p class="c dl dd">−   req.Header.Set("X-Harbor-Event", letter.Header.Get("X-Harbor-Event"))</p>
+<p class="c dl dd">−   _, err = http.DefaultClient.Do(req)</p>
+<p class="c dl dd">−   return err</p>
+<p class="c dl da">+   req.Header = letter.Header.Clone()</p>
+<p class="c dl da">+   r.signer.Sign(req, letter.Body, r.now())</p>
+<div class="r l" style="padding-left: 0"><span class="t">Full details</span><span class="k m">· 1 more line</span></div>
+</div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>The call and its body open together, as today,</b> in one inset block with their text on the work edge. A file's name still opens the file.</p><p class="w"><b>The preview is short, and a label says how much was cut.</b> Where today's preview can grow in place, it still can. That state moves out of the view, so scrolling cannot reset it.</p><p class="w"><b>The block ends in a link row to the full details.</b> It is today's document-magnifier button drawn as a row: the same one tap. Why: one way to go elsewhere, everywhere.</p><p class="w">Code lines never wrap here.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Opened step: a command</p><p class="m">Read, search, list, fetch, skill, tasks and MCP calls use the same block.</p></div>
+<div class="ph sp"><div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="M4.5 6.2l2.3 1.8-2.3 1.8M8.6 10.2h2.9"></path></svg><span class="t i">Run the dead-letter tests</span></div></div>
+<div class="ph sp"><div class="r o"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="M4.5 6.2l2.3 1.8-2.3 1.8M8.6 10.2h2.9"></path></svg><span class="t i">Run the dead-letter tests</span></div>
+<div class="b" style="padding-bottom: 0">
+<div class="r" style="padding-left: 0"><span class="k m" style="font-weight: 600; color: var(--ink2)">Shell</span><span class="t c n">go test ./internal/deadletter/... -count=10</span></div>
+<p class="c dl">ok    github.example/harbor/internal/deadletter    2.917s</p>
+<div class="r l" style="padding-left: 0"><span class="t">Full details</span><span class="k m">· exit 0 · 2 min 20 sec</span></div>
+</div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>Every tool kind opens to the same block</b>: the call's line, a short preview, then the link row, which carries the facts. Code, diffs and command output preview in the code style, cut at the edge. A result that is prose previews as today: up to three wrapped lines. Why: <code>apply_patch</code> opens to raw patch markers today while <code>edit_file</code> beside it opens to a coloured diff. A patch gets the diff. Where it touches several files, each file's path is one quiet line between them, with no patch markers.</p><p class="w">Output keeps the last three lines when it is cut, because the result is at the end.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Failed step</p><p class="m">Fold row with a failed mark</p></div>
+<div class="ph sp"><div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t i">Save what I learned</span><span class="k red">· failed</span></div></div>
+<div class="ph sp"><div class="r o"><span class="dia" role="img" aria-label="Failed"></span><span class="t i">Save what I learned</span><span class="k red">· failed</span></div>
+<div class="b" style="padding-bottom: 0">
+<div class="r" style="padding-left: 0"><span class="t m" style="font-weight: 600; color: var(--ink2)">memory_write</span></div>
+<p class="m">Arguments</p>
+<p class="m">Scope</p>
+<p class="s" style="color: var(--ink); margin-bottom: 8px">personal</p>
+<p class="c" style="color: var(--ink)">arguments did not match the schema. Required arguments: file_path (string), when (string)</p>
+<div class="r l" style="padding-left: 0"><span class="t">Full details</span><span class="k m red">· error</span></div>
+</div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>One line, not two.</b> The red "Failed" caption and its own icon become a diamond in the mark column and one word on the row. Why: failure is drawn one way everywhere, and the row keeps the 44 pt pitch.</p><p class="w"><b>One tap on the intent reaches the error,</b> as for any step, and as today.</p><p class="w">An error message is machine text, so it is set in the code style and wraps. Today it is set as serif prose.</p><p class="w"><b>A call with no file or command to name shows its arguments,</b> as today: the ones its line does not already give, as a short list capped at a few lines, with the rest in the full details. This covers an MCP tool, a job call and a tool the app does not know. Decided.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Thought</p><p class="m">Fold row. Shown where Reasoning is on; Full shows it opened.</p></div>
+<div class="ph sp"><div class="r f"><span class="t i">Replays probably rebuild the request without going through the signer</span><span class="k">· ~20 tokens</span></div></div>
+<div class="ph sp"><div class="r o"><span class="t">Thought</span><span class="k">· ~20 tokens</span></div>
+<p class="a x">Replays probably rebuild the request without going through the signer. If so, the fix is to send them down the dispatcher's own path, not to patch the headers.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>Kept as ruled:</b> opening words in italic serif, the estimated token count in the same run, Markdown when open. The count never truncates; the words give way first.</p><p class="w"><b>Open, the line reads "Thought"</b> so the opening words are not shown twice.</p><p class="w">Data: the hub sends no summary, so opening words are all a folded thought can show. Before the body has loaded the line reads "Thought · ~20 tokens"; the words replace it in the same slot, with no change of height.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Hook added context, nudge, reminder</p><p class="m">Fold row. Hook context is an action: inside its group, and counted.</p></div>
+<div class="ph sp"><div class="r f"><span class="t">A hook added context</span></div><div class="r f"><span class="t">Jobs still running</span></div></div>
+<div class="ph sp"><div class="r o"><span class="t">A hook added context</span></div>
+<p class="s x">Run make lint before pushing.</p><div class="r f"><span class="t">Jobs still running</span></div></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A notice is a row.</b> Same style and slot whether it is short, long, or has a body. Why: today a notice is 13 pt until it passes 140 characters, then 15 pt behind a generic label.</p><p class="w"><b>A hook's result and a notes hand-over are actions.</b> They sit inside their stretch's group and its count includes them. A failed hook counts as a failure there. Decided. Nudges and reminders are not counted.</p><p class="w"><b>Each notice folds alone.</b> Why: several notifications delivered together share one fold today, so opening one opens all.</p><p class="w">What the hub or a hook wrote is set in the row style. Hook output is code.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Hook failed</p><p class="m">Fold row with a failed mark</p></div>
+<div class="ph sp"><div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="t red">A hook failed</span></div></div>
+<div class="ph sp"><div class="r o"><span class="dia" role="img" aria-label="Failed"></span><span class="t red">A hook failed</span></div>
+<p class="c x" style="color: var(--ink)">PostToolUse hook impeccable Edit|Write command exit 127</p></div>
+<div><p class="w"><b>A failed hook looks like a failure.</b> Why: it is a neutral fold line today, the fourth way failure is drawn.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Goal restated, goal or task changed</p><p class="m">Fold row</p></div>
+<div class="ph sp"><div class="r f"><span class="t">Goal restated</span></div></div>
+<div class="ph sp"><div class="r o"><span class="t">Goal restated</span></div>
+<p class="s x">Continue toward the goal: every outbound webhook respects a per-endpoint retry budget.</p></div>
+<div><p class="w">Same row. When this is what started the turn it stays at the top level under its time marker; it is never folded into a group.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Notes handed over, compaction summary, whiteboard update</p><p class="m">Fold row. Notes handed over is an action: inside its group, and counted.</p></div>
+<div class="ph sp"><div class="r f"><span class="t">Notes handed over</span></div><div class="r f"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3H3.5a1 1 0 0 0-1 1v8.5a1 1 0 0 0 1 1H12a1 1 0 0 0 1-1V9"></path><path d="M6.5 9.5l.5-2 6-6 1.5 1.5-6 6-2 .5z"></path></svg><span class="t">Updated its note</span></div></div>
+<div class="ph sp"><div class="r o"><span class="t">Notes handed over</span></div>
+<p class="a x">Keep the summary to two sentences.</p>
+<div class="r o"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3H3.5a1 1 0 0 0-1 1v8.5a1 1 0 0 0 1 1H12a1 1 0 0 0 1-1V9"></path><path d="M6.5 9.5l.5-2 6-6 1.5 1.5-6 6-2 .5z"></path></svg><span class="t">Updated its note</span></div>
+<p class="a x" style="margin-bottom: 4px">Budget type is in; load test next.</p>
+<p class="a x" style="margin-top: 0"><span class="m" style="font-weight: 600">Now</span> Wiring the budget check into the retry scheduler.<br><span class="m" style="font-weight: 600">Next</span> Load test with a sliding ten-minute window.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>The body's face follows who wrote it.</b> These are an agent's words, so New York at the aside size. Why: a whiteboard note is SF or New York today depending on its format and on whether it has a line break.</p><p class="w">"Now" and "Next" are labels. No accent colour on them.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Warning</p><p class="m">Fold row with a needs-you mark. Not in the demo data; the wording is a stand-in.</p></div>
+<div class="ph sp"><div class="r f"><span class="dot" role="img" aria-label="Needs you"></span><span class="t amb">The context window is almost full</span></div></div>
+<div class="ph sp"><div class="r o"><span class="dot" role="img" aria-label="Needs you"></span><span class="t amb">The context window is almost full</span></div>
+<p class="s x">The next turn will compact the conversation first.</p></div>
+<div><p class="w"><b>The amber chip becomes a row.</b> Dot in the mark column, words in <code>Signal.needsYou.ink</code>, no tinted ground. Why: a chip is a second container style and a fifth size; the dot already means "look here" on the Board.</p></div>
+</div>
+
+<div class="e">
+<div><p class="h">Short notices</p><p class="m">Plain row</p></div>
+<div class="ph sp"><div class="r"><span class="t">Context compacted · 48K to 12K tokens</span></div><div class="r"><span class="k">Allowed once ·</span><span class="t c n">…/billing/v2/invoice.proto</span></div><div class="r"><span class="t">Plugin loaded · impeccable</span></div><div class="r"><span class="t">Ended the turn quietly</span></div></div>
+<div style="display: flex; align-items: center; min-height: 44px"><p class="w">Nothing to open, so no chevron and no tap.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>Short notices take the full slot.</b> Why: they were 13 pt with no minimum height, which is the 44, 18, 44 rhythm in a run of notices.</p><p class="w">A recorded approval decision is one of these and is kept in every view. Today the Chat level hides it. "Ended the turn quietly" is only for a quiet yield with no note; a note is drawn as the agent's voice (see the voice sheet).</p></div>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1480,"height":3633}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

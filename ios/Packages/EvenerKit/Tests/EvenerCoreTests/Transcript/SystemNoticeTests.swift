@@ -57,6 +57,25 @@ import Testing
         #expect(SystemEvent(repair) == .other(kind: .toolRepair, text: repair.text))
     }
 
+    @Test func aLongNoticeOpensInItsLineUnlessItIsTheAgentsToRead() {
+        func notice(_ kind: ThreadItemEventKind, _ text: String) -> Notice {
+            Notice(
+                origin: .system, family: .lifecycle, tone: .system, steeringKind: nil, labelledSteeringKind: nil,
+                fromParent: false, eventKind: kind, exitCode: nil, text: text,
+                event: .other(kind: kind, text: text), notifications: nil, hint: nil, decidedAt: nil)
+        }
+        func opensInItsLine(_ notice: Notice) -> Bool { notice.opensInItsLine(folding: notice.foldedText) }
+        let long = String(repeating: "word ", count: 40)
+        #expect(opensInItsLine(notice(.turnUncertain, long)))
+        #expect(!opensInItsLine(notice(.turnUncertain, "short")))
+        // A prompt or an environment is named by its line and opens under it.
+        for kind in [ThreadItemEventKind.systemPrompt, .promptLoaded, .environment] {
+            let prompt = notice(kind, long)
+            #expect(!opensInItsLine(prompt), "\(kind.rawValue)")
+            #expect(prompt.foldedText != nil, "\(kind.rawValue)")
+        }
+    }
+
     @Test func aHookUnfoldsToItsRawDetailLiterally() {
         func notice(text: String, exitCode: Int) -> Notice {
             Notice(
@@ -164,6 +183,24 @@ import Testing
         #expect(titleOnly?.title == nil)
         let repeatedHint = WarningFacts(text: "Free space", title: nil, hint: "Free space")
         #expect(repeatedHint?.hint == nil)
+    }
+
+    @Test func aWarningWithNoPlaceSaysWhatEveryWarningSays() {
+        func unplaced(_ text: String, title: String? = nil, hint: String? = nil) -> UnplacedWarning {
+            UnplacedWarning(id: 1, text: text, warning: ItemWarning(title: title, hint: hint), afterItem: nil)
+        }
+        // Words that are only a hint or only a title are its line, with
+        // nothing more to open.
+        let hintOnly = unplaced("", hint: "Free space")
+        #expect(hintOnly.facts == WarningFacts(text: nil, title: nil, hint: "Free space"))
+        #expect(hintOnly.facts?.opens == false)
+        let titleOnly = unplaced("", title: "Storage")
+        #expect(titleOnly.facts == WarningFacts(text: nil, title: "Storage", hint: nil))
+        #expect(titleOnly.facts?.opens == false)
+        // A title or a hint beside its message opens.
+        #expect(unplaced("Disk low", title: "Storage").facts?.opens == true)
+        #expect(unplaced("Disk low", hint: "Free space").facts?.opens == true)
+        #expect(unplaced("Disk low").facts?.opens == false)
     }
 
     @Test func anUncodedDaemonWarningIsAnAttentionWarning() {

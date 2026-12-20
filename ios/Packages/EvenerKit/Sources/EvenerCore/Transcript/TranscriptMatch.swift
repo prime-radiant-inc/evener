@@ -61,7 +61,11 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     }
 
     static func exists(for query: String, in row: TranscriptRow) -> Bool {
-        row.searchText(isOpen: true).range(of: query, options: searchOptions) != nil
+        exists(for: query, in: row.searchText(isOpen: true))
+    }
+
+    static func exists(for query: String, in text: String) -> Bool {
+        text.range(of: query, options: searchOptions) != nil
     }
 
     @MainActor static func occurrences(of query: String, in block: TranscriptBlock) -> [Self] {

@@ -588,16 +588,7 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
                         transport is the meta. */}
                     <ListRow
                       label={<span className={CLASS.serverName}>{s.name}</span>}
-                      chips={
-                        <>
-                          <Chip tone={s.status === "available" ? "alive" : "danger"}>{s.status}</Chip>
-                          {grantedScopes.length > 0 && (
-                            <Chip kind="mcp-granted-scopes" variant="quiet" mono>
-                              {grantedScopes.join(" ")}
-                            </Chip>
-                          )}
-                        </>
-                      }
+                      chips={<Chip tone={s.status === "available" ? "alive" : "danger"}>{s.status}</Chip>}
                       meta={s.transport}
                       action={rowAction(s)}
                     />
@@ -607,6 +598,11 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
                     {s.error !== undefined && (
                       <InlineNotice tone="danger" live="off" data-reason="probe-failed">
                         {s.error}
+                      </InlineNotice>
+                    )}
+                    {grantedScopes.length > 0 && (
+                      <InlineNotice tone="neutral" live="off" data-reason="mcp-oauth-granted-scopes">
+                        {`Granted scopes: ${grantedScopes.join(", ")}`}
                       </InlineNotice>
                     )}
                     {requiredScopes.length > 0 && (

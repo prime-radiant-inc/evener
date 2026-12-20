@@ -2257,12 +2257,13 @@ func TestMCPLoginRedirectInputErrors(t *testing.T) {
 		fields := waitForMCPFields(t, output, "authorize_url", "flow_id", "redirect_uri")
 		redirectURL := authorizeMCPURL(t, oauth, fields["authorize_url"])
 		badRedirectURL := wrongStateRedirect(t, redirectURL)
-		before := len(output.String())
+		waitForMCPEcho(t, slave, false)
+		beforeLines := strings.Count(output.String(), "\n")
 		if _, err := master.WriteString(badRedirectURL + "\n"); err != nil {
 			t.Fatalf("writing bad redirect URL to terminal: %v", err)
 		}
 		testwait.Until(t, "terminal redirect rejection output", func() bool {
-			return len(output.String()) > before
+			return strings.Count(output.String(), "\n") > beforeLines
 		})
 		waitForMCPEcho(t, slave, false)
 		if _, err := master.WriteString(redirectURL + "\n"); err != nil {

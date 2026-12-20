@@ -56,6 +56,16 @@ public struct WarningFacts: Hashable, Sendable {
         self.title = title.flatMap(\.nonBlank).flatMap { $0 == message ? nil : $0 }
         self.hint = hint.flatMap(\.nonBlank).flatMap { $0 == message ? nil : $0 }
     }
+
+    /// Whether the warning has more to show than its line: a title, whose
+    /// line folds the message under it, or a hint.
+    public var opens: Bool { title != nil || hint != nil }
+}
+
+extension UnplacedWarning {
+    /// What the warning says, read as every warning is read; nil when it
+    /// says nothing.
+    public var facts: WarningFacts? { WarningFacts(text: text, title: warning.title, hint: warning.hint) }
 }
 
 /// A daemon warning notice (a systemMessage with eventKind "warning") that is
@@ -313,8 +323,38 @@ extension Notice {
         }
     }
 
+    /// Whether a long notice's own words are its line, folded to their first
+    /// words and opening in the line itself. A system prompt, a loaded
+    /// prompt and an environment are the agent's to read: a line names them
+    /// and their text opens under it, as do a failed hook's output and
+    /// every other folded text.
+    ///
+    /// - Parameter folded: the notice's `foldedText`, which can be a whole
+    ///   system prompt, so a caller that draws the notice reads it once.
+    public func opensInItsLine(folding folded: String?) -> Bool {
+        guard origin == .system, case .other(let kind, _) = event, !failedHook, folded != nil else { return false }
+        guard let kind else { return true }
+        return ![ThreadItemEventKind.systemPrompt, .promptLoaded, .environment].contains(kind)
+    }
+
     /// A hook that exited nonzero.
     public var failedHook: Bool { eventKind == .hookCompleted && (exitCode ?? 0) != 0 }
+
+    /// Whether the notice reports that something failed: an error event, or
+    /// a hook that exited nonzero. It is drawn as a failure. A notice that
+    /// needs attention without reporting a failure (a warning, a loop, a
+    /// turn limit) is a concern.
+    public var reportsFailure: Bool {
+        failedHook || (origin == .system && eventKind == .error)
+    }
+
+    /// The agent speaking quietly: a quiet yield with words of its own (its
+    /// label, and its commentary when it wrote any). It is the agent's voice,
+    /// set as a reply is. A quiet yield with no words is a plain row.
+    public var isQuietNote: Bool {
+        if case .quietYield(let label, _) = event { return label != nil }
+        return false
+    }
 
     /// Whether the folded text is a command's own output, to be set as code.
     public var foldedIsLiteral: Bool { failedHook }

@@ -178,16 +178,23 @@ struct NestedRows: View {
     }
 }
 
+/// The ink of a heading of `level`: secondary when the Markdown is quiet or
+/// the heading is below the third level, else the headings' own ink.
+func markdownHeadingInk(level: Int, quiet: Bool, headings: Color) -> Color {
+    quiet || level > 3 ? Theme.inkSecondary : headings
+}
+
 private struct HeadingView: View {
     let level: Int
     let text: AttributedString
     let trailsCaret: Bool
     @Environment(\.compactMarkdownHeadings) private var compactHeadings
     @Environment(\.quietMarkdown) private var quiet
+    @Environment(\.markdownHeadingInk) private var headingInk
 
     var body: some View {
         InlineText(text: text, style: style, trailsCaret: trailsCaret)
-            .environment(\.markdownInk, quiet || level > 3 ? Theme.inkSecondary : Theme.ink)
+            .environment(\.markdownInk, markdownHeadingInk(level: level, quiet: quiet, headings: headingInk))
             .accessibilityAddTraits(.isHeader)
             .accessibilityHeading(accessibilityLevel)
     }
