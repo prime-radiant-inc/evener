@@ -516,7 +516,7 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 	switch {
 	case err != nil && s.input.sessionNewUndelivered.Load():
 		s.setTrace(StepSessionNew, SessionNewNotSent)
-	case (err == nil && r.SessionId == "") || (err != nil && s.replies.answeredWithoutSession()):
+	case s.replies.answeredWithoutSession():
 		s.setTrace(StepSessionNew, SessionNewAnswered)
 	}
 	if err != nil {

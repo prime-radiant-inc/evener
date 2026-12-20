@@ -206,6 +206,15 @@ func TestAnswerWithoutSessionIDIsRefused(t *testing.T) {
 	}
 }
 
+// An answer without a session id after a line Evener cannot read may not be the
+// answer the harness gave to session/new, so the start stays uncertain.
+func TestAnswerWithoutSessionIDAfterUnreadableLineIsUncertain(t *testing.T) {
+	le, _ := openFailure(deadline(t), t, command(t, "noise-then-no-session-id"), "")
+	if le.SessionNew != SessionNewPending || le.Refused() {
+		t.Fatalf("session/new %v refused %v", le.SessionNew, le.Refused())
+	}
+}
+
 func TestUndecodableSuccessReplyIsUncertain(t *testing.T) {
 	le, _ := openFailure(deadline(t), t, command(t, "undecodable-session-id"), "")
 	if le.SessionNew != SessionNewPending || le.Refused() {

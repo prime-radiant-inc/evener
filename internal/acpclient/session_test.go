@@ -205,6 +205,9 @@ func peer(mode string) int {
 					}
 				}
 				switch mode {
+				case "noise-then-no-session-id":
+					fmt.Fprintln(os.Stdout, "starting harness")
+					response(f.ID, `{}`)
 				case "no-session-id":
 					response(f.ID, `{}`)
 				case "undecodable-session-id":
@@ -613,6 +616,11 @@ func TestBindReportsAuthenticationWithoutVendorDiagnostics(t *testing.T) {
 				}
 				if errors.Is(err, ErrStartAuthRequired) != (resume == "" && code == "-32000") {
 					t.Fatalf("wrong fresh admission classification: %v", err)
+				}
+				var le *LaunchError
+				wantCode, _ := strconv.Atoi(code)
+				if !errors.As(err, &le) || le.Peer == nil || le.Peer.Code != wantCode {
+					t.Fatalf("peer error not attributed to the %s reply: %+v", method, le)
 				}
 				var raw *acp.RequestError
 				if errors.As(err, &raw) || strings.Contains(err.Error(), "peer-message-canary") || strings.Contains(err.Error(), "peer-data-canary") {
