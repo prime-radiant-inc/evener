@@ -100,7 +100,7 @@ func TestUnsandboxedGrepTimesOutWhenWalkStalls(t *testing.T) {
 }
 
 // TestConfinedGrepTimesOutWhenWalkStalls covers GrepConfinedFiles (backing
-// memory_search) under the production default 10s grep budget. Not parallel:
+// memory_search) under the production confined 10s grep budget. Not parallel:
 // swaps secureBrowseWalkDir.
 func TestConfinedGrepTimesOutWhenWalkStalls(t *testing.T) {
 	env, err := NewConfinedFileEnvironment(realTempDir(t), "memory/personal")
@@ -259,7 +259,10 @@ type scriptedExitRuntime struct {
 	scriptedCommandRuntime
 	code         int
 	delay        time.Duration
+	earlyStdout  string
+	lateStdout   string
 	searchStdout string
+	waitErr      error
 	filesDelay   time.Duration
 	filesStdout  string
 	terminated   chan struct{}
@@ -275,13 +278,17 @@ func (r *scriptedExitRuntime) Argv(_ string, args ...string) commandRuntime {
 		return &scriptedExitRuntime{
 			delay:        r.filesDelay,
 			searchStdout: r.filesStdout,
+			waitErr:      r.waitErr,
 			terminated:   make(chan struct{}),
 		}
 	}
 	return &scriptedExitRuntime{
 		code:         r.code,
 		delay:        r.delay,
+		earlyStdout:  r.earlyStdout,
+		lateStdout:   r.lateStdout,
 		searchStdout: r.searchStdout,
+		waitErr:      r.waitErr,
 		terminated:   make(chan struct{}),
 	}
 }
@@ -298,12 +305,21 @@ func (r *scriptedExitRuntime) Kill() {
 
 func (r *scriptedExitRuntime) Wait() error {
 	r.waitCalls++
+	if r.earlyStdout != "" && r.config.Stdout != nil {
+		_, _ = r.config.Stdout.Write([]byte(r.earlyStdout))
+	}
 	if r.delay > 0 {
 		select {
 		case <-time.After(r.delay):
 		case <-r.terminated:
+			if r.lateStdout != "" && r.config.Stdout != nil {
+				_, _ = r.config.Stdout.Write([]byte(r.lateStdout))
+			}
 			return scriptedExitError(143)
 		}
+	}
+	if r.waitErr != nil {
+		return r.waitErr
 	}
 	if r.searchStdout != "" && r.config.Stdout != nil {
 		_, _ = r.config.Stdout.Write([]byte(r.searchStdout))

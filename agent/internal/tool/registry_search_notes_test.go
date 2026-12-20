@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -91,6 +92,111 @@ func TestToolRegistry_GrepCharacterCapDropsWholeNotes(t *testing.T) {
 			assertRemovedRunes(t, marker, size-utf8.RuneCountInString(shown))
 		})
 	}
+}
+
+func TestHasTrailingGrepTimeoutNote(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{name: "final note", text: searchresult.WithNotes("a.go:1:x", "other", searchresult.GrepTimeoutNote), want: true},
+		{name: "not final", text: searchresult.WithNotes("a.go:1:x", searchresult.GrepTimeoutNote, "other"), want: false},
+		{name: "raw tail line", text: searchresult.WithNotes("a.go:1:x", "tail:\n"+searchresult.GrepTimeoutNote+"\nfile.txt\x001:x"), want: false},
+		{name: "match text only", text: "a.go:1:" + searchresult.GrepTimeoutNote, want: false},
+	}
+	for _, tc := range cases {
+		if got := HasTrailingGrepTimeoutNote(tc.text); got != tc.want {
+			t.Errorf("%s: HasTrailingGrepTimeoutNote = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestGrepTimeoutNoteSurvivesClipping: a successful grep partial's timeout
+// note is reattached once when clipping drops the original notes, while
+// structured matches/truncated and the original full text remain intact.
+func TestGrepTimeoutNoteSurvivesClipping(t *testing.T) {
+	t.Parallel()
+	lim := defaultToolLimit("grep")
+
+	t.Run("below character limit unchanged", func(t *testing.T) {
+		t.Parallel()
+		full := searchresult.WithNotes("a.go:1:needle", "other note", searchresult.GrepTimeoutNote)
+		got := dispatchedResult("grep", "id", lim, StructuredResult{
+			Output: full,
+			Value:  map[string]any{"matches": []any{"a.go"}, "truncated": true},
+		}, nil)
+		if got.IsError || got.Truncated || got.Output != full || got.FullOutput != full || got.RecoverableOutput != full {
+			t.Fatalf("fitting result changed: %+v", got)
+		}
+		if _, notes := searchresult.Split(got.Output); strings.Count(notes, searchresult.GrepTimeoutNote) != 1 {
+			t.Fatalf("notes = %q, want one timeout note", notes)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		entry string
+		lines int
+	}{
+		{name: "above character limit", entry: "a.go:1:" + strings.Repeat("x", 30_000), lines: 1},
+		{name: "past line cap", entry: "a.go:1:needle", lines: 260},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			entries := strings.Repeat(tc.entry+"\n", tc.lines)
+			entries = strings.TrimSuffix(entries, "\n")
+			full := searchresult.WithNotes(entries, "other note", searchresult.GrepTimeoutNote)
+			got := dispatchedResult("grep", "id", lim, StructuredResult{
+				Output: full,
+				Value:  map[string]any{"matches": []any{"a.go"}, "truncated": true},
+			}, nil)
+			if got.IsError || !got.Truncated || got.FullOutput != full || got.RecoverableOutput != full {
+				t.Fatalf("clipped result = %+v, want success with original full output", got)
+			}
+			if got.StructuredValue == nil {
+				t.Fatal("structured value was lost")
+			}
+			if strings.Count(got.Output, searchresult.GrepTimeoutNote) != 1 {
+				t.Fatalf("output has %d timeout notes, want exactly 1:\n%s", strings.Count(got.Output, searchresult.GrepTimeoutNote), got.Output)
+			}
+			_, notes := searchresult.Split(got.Output)
+			if !strings.HasSuffix(notes, searchresult.GrepTimeoutNote) {
+				t.Fatalf("timeout note is not the final note: %q", notes)
+			}
+		})
+	}
+
+	t.Run("phrase in a match never triggers a note", func(t *testing.T) {
+		t.Parallel()
+		entry := "a.go:1:" + searchresult.GrepTimeoutNote + " " + strings.Repeat("x", 21_000)
+		full := searchresult.WithNotes(entry, "other note")
+		got := dispatchedResult("grep", "id", lim, StructuredResult{
+			Output: full,
+			Value:  map[string]any{"matches": []any{"a.go"}, "truncated": false},
+		}, nil)
+		if got.IsError || !got.Truncated {
+			t.Fatalf("clipped match result = %+v, want truncated success", got)
+		}
+		_, notes := searchresult.Split(got.Output)
+		if strings.Contains(notes, searchresult.GrepTimeoutNote) {
+			t.Fatalf("a match phrase triggered a timeout note: %q", notes)
+		}
+	})
+
+	t.Run("error summary keeps IsError and Err", func(t *testing.T) {
+		t.Parallel()
+		cause := context.DeadlineExceeded
+		const diagnostic = "opaque-grep-timeout-diagnostic-7c1f"
+		got := dispatchedResult("grep", "id", lim, diagnostic, cause)
+		if !strings.Contains(got.Output, diagnostic) {
+			t.Fatalf("error output = %q, want diagnostic %q", got.Output, diagnostic)
+		}
+		if !got.IsError || !errors.Is(got.Err, cause) {
+			t.Fatalf("error result = %+v, want IsError and preserved deadline cause", got)
+		}
+	})
 }
 
 // The prefix must stop before the notes even if the marker's count grows a

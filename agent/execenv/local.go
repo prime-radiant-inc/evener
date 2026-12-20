@@ -558,17 +558,21 @@ func (e *LocalExecutionEnvironment) terminationGraceDuration() time.Duration {
 	return terminateGrace
 }
 
-// defaultGrepTimeout bounds one Grep or GrepConfinedFiles call across both the
-// rg subprocess watchdog and the native directory walk.
-const defaultGrepTimeout = 10 * time.Second
+// defaultGrepTimeout bounds one ordinary Grep call across both the rg
+// subprocess watchdog and the native directory walk.
+const defaultGrepTimeout = 30 * time.Second
+
+// confinedGrepTimeout bounds GrepConfinedFiles, backing memory_search, on the
+// same shared child deadline.
+const confinedGrepTimeout = 10 * time.Second
 
 // effectiveGrepTimeout returns one search call's wall-clock budget: the seam's
-// positive value when a test sets one, else defaultGrepTimeout.
-func (e *LocalExecutionEnvironment) effectiveGrepTimeout() time.Duration {
+// positive value when a test sets one, else fallback.
+func (e *LocalExecutionEnvironment) effectiveGrepTimeout(fallback time.Duration) time.Duration {
 	if e.grepTimeout != nil && *e.grepTimeout > 0 {
 		return *e.grepTimeout
 	}
-	return defaultGrepTimeout
+	return fallback
 }
 
 // outputCaptureCapBytes is the per-stream capture bound for buffered commands:

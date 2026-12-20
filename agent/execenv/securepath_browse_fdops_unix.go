@@ -225,7 +225,11 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 			a.namedFilePath = grepDisplayPath(canonical, displayRoot)
 		}
 		out, err := grepNamedFile(ctx, baseFd, canonical, a, globFilters, skip)
-		return StructuredGrepResult{Text: out, Rows: a.rows, Truncated: a.resultTruncated()}, err
+		res := a.structured(out)
+		if scopeRelative && err != nil {
+			res.Text = ""
+		}
+		return res, err
 	}
 	defer func() { _ = unix.Close(baseFd) }()
 	basePath := browseBasePath(baseFd, canonical)
@@ -246,7 +250,11 @@ func (s *sandboxFS) grepNativeInternal(ctx context.Context, pattern, base, globF
 		read:        func(rel string) ([]byte, error) { return secureBrowseReadFile(fsys, rel) },
 		masked:      s.underMasked,
 	}.run()
-	return StructuredGrepResult{Text: out, Rows: a.rows, Truncated: a.resultTruncated()}, err
+	res := a.structured(out)
+	if scopeRelative && err != nil {
+		res.Text = ""
+	}
+	return res, err
 }
 
 // grepNamedFile searches the one file a grep's path names, given its
@@ -279,7 +287,7 @@ func grepNamedFile(ctx context.Context, fd int, path string, a *grepAccum, globF
 	}
 	data, err := grepCappedRead(&grepCtxFile{File: f, ctx: ctx})
 	if cancelErr := ctx.Err(); cancelErr != nil {
-		return "", cancelErr
+		return a.finish(), cancelErr
 	}
 	if errors.Is(err, errGrepFileTooLarge) {
 		// A file named as the target is a deliberate request: search the
@@ -289,12 +297,12 @@ func grepNamedFile(ctx context.Context, fd int, path string, a *grepAccum, globF
 			// A cancellation that landed mid-scan is the search's error, not
 			// an empty success; anything else is the unreadable-file skip.
 			if cancelErr := ctx.Err(); cancelErr != nil {
-				return "", cancelErr
+				return a.finish(), cancelErr
 			}
 			return "", nil //nolint:nilerr // best-effort grep: a stalled or failed stream is skipped, like an unreadable file
 		}
 		if cancelErr := ctx.Err(); cancelErr != nil {
-			return "", cancelErr
+			return a.finish(), cancelErr
 		}
 		return a.finish(), nil
 	}

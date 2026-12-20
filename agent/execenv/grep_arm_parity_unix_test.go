@@ -86,7 +86,7 @@ func TestGrepNativeArmsAgreeOnOneTree(t *testing.T) {
 	// Not parallel: stubGrepMaxFileBytes swaps the package's read cap, which
 	// both arms read. The cap is fixture-sized because the named oversize case
 	// searches the whole file: under the production 16 MiB cap, that search
-	// spends the sandboxed arm's 10s production grep budget on a loaded runner,
+	// spends the sandboxed arm's 30s production grep budget on a loaded runner,
 	// and the case fails before either arm disagrees.
 	stubGrepMaxFileBytes(t, 64<<10)
 	sandboxed, _, root := sandboxedEnv(t, sandbox.ModeReadOnly)
