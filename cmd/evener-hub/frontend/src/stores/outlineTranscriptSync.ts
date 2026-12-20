@@ -412,6 +412,7 @@ const sessions = new Map<string, OutlineSession>();
 // same key and version can still carry a body or new observation evidence.
 const capturedOutlines = new WeakSet<ItemModel>();
 const inFlightWrites = new Set<Promise<unknown>>();
+const inFlightClears = new Set<Promise<unknown>>();
 const refWriteChains = new Map<string, Promise<unknown>>();
 // A session adopted without a cache lookup has no fence to write under; an
 // epoch no store can hold makes every write attempt a refusal, so the session
@@ -485,7 +486,8 @@ export function settleOutlineWritesForTests(): Promise<void> {
   return settleOutlineWrites();
 }
 
-let suppressionReader: (ref: string) => boolean = () => false;
+type CacheAccess = "display" | "storage";
+let suppressionReader: (ref: string, access?: CacheAccess) => boolean = () => false;
 let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
 let onCommitted: ((session: OutlineSession, prefetchedCursor?: string) => void) | undefined;
 let archivedReader: (ref: string) => boolean | undefined = () => undefined;
@@ -500,7 +502,7 @@ export function getOutlineAdmissionSnapshotForTests(): EntryWriteAdmissionSnapsh
 }
 
 /** Install the store's clear-suppression predicate. */
-export function setOutlineWriteSuppressionReader(reader: (ref: string) => boolean): void {
+export function setOutlineWriteSuppressionReader(reader: typeof suppressionReader): void {
   suppressionReader = reader;
 }
 
@@ -671,23 +673,23 @@ function validatedWindow(cached: CachedSessionOutline): boolean {
 }
 
 /** A refused write pauses new reads but leaves already displayed pages usable. */
-export function readerOutlineSession(ref: string): OutlineSession | undefined {
+export function readerOutlineSession(ref: string, access: CacheAccess = "display"): OutlineSession | undefined {
   const session = sessions.get(ref);
-  return session?.cacheWritten && !suppressionReader(ref) && tryCurrentTranscriptCachePort()?.readOutlineWindow
+  return session?.cacheWritten && !suppressionReader(ref, access) && tryCurrentTranscriptCachePort()?.readOutlineWindow
     ? session
     : undefined;
 }
 
 /** The durable frontier belongs to the session, not to a pane's visible rows. */
 export function localOutlineSession(ref: string): OutlineSession | undefined {
-  const session = readerOutlineSession(ref);
+  const session = readerOutlineSession(ref, "storage");
   return session?.paused ? undefined : session;
 }
 
 // Clear retires the local page, but its lower bound still proves which rows
 // the display trimmed. The server cursor (or end) borders that wider range.
 export function clearedOutlineGap(ref: string, model: ThreadModel) {
-  if (!model.capabilities?.pageBefore || !suppressionReader(ref)) return;
+  if (!model.capabilities?.pageBefore || !suppressionReader(ref, "display")) return;
   const session = sessions.get(ref);
   const history = model.history;
   if (
@@ -1157,6 +1159,9 @@ export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutco
   // watermarks arriving after an intervening refresh read.
   clearPendingLive(session);
   return serializeRefWrite(session.ref, async (): Promise<CacheWriteOutcome> => {
+    // Keep this batch in order until Clear commits or aborts. Dropping it
+    // on an abort would let a later snapshot advance past missing rows.
+    while (inFlightClears.size) await Promise.allSettled(inFlightClears);
     if (suppressionReader(session.ref) || !session.cacheWritten || session.paused) return "skipped";
     const headerOnly = items.length === 0 && turns.length === 0;
     if (headerOnly && !headerDirty) return "applied";
@@ -1700,14 +1705,25 @@ export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
 }
 
 /** Clears the whole cache, bumping the durable epoch. */
-export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: number }> {
-  for (const session of sessions.values()) {
-    session.paused = true;
-    session.cacheWritten = false;
-    clearPendingLive(session);
-  }
+export function clearOutlineCache(): Promise<{ committed: boolean; epoch: number }> {
+  const clear = commitOutlineClear();
+  inFlightClears.add(clear);
+  void clear.then(() => inFlightClears.delete(clear));
+  return clear;
+}
+
+async function commitOutlineClear(): Promise<{ committed: boolean; epoch: number }> {
   try {
-    return await currentTranscriptCachePort().clear(transcriptCacheHubScope());
+    const result = await currentTranscriptCachePort().clear(transcriptCacheHubScope());
+    if (result.committed) {
+      for (const session of sessions.values()) {
+        if (session.fence.clearEpoch >= result.epoch) continue;
+        session.paused = true;
+        session.cacheWritten = false;
+        clearPendingLive(session);
+      }
+    }
+    return result;
   } catch {
     // A runtime without IndexedDB has no durable clear to commit; the
     // settings row must report the uncertain outcome, never claim success.
@@ -1781,6 +1797,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   sessions.clear();
   olderPrefetchFor.clear();
   inFlightWrites.clear();
+  inFlightClears.clear();
   refWriteChains.clear();
   outlineFallbackRefs.clear();
   resetOutlineWriteAdmissionForTests();

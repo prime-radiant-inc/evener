@@ -202,12 +202,14 @@ for the background queue.
 4. **Save confirmed rows.** [Outline sync](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
    batches writes after publication, keyed by origin, ref and incarnation.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
-   in memory. After commit the shared model keeps the latest 40 items; open
-   panes keep their own scrollback. If a write fails, readers keep those
+   in memory. After commit the shared model keeps the latest 40 cached items
+   and any saved prefix that only exists in memory. Each pane shows the prefix
+   when it reaches the oldest cached row. If a write fails, readers keep their
    pages. New page requests skip disk until the cache recovers from the
    committed cut.
    Quota pressure sheds optional detail before whole cold sessions. Clear-cache
-   and deletion fences reject late writes. See [cache recovery](history-content.md#browser-transcript-cache).
+   and deletion fences reject late writes. A failed Clear leaves local paging
+   available. See [cache recovery](history-content.md#browser-transcript-cache).
 5. **Extend or expand.** Each pane pages through IndexedDB first, including
    offline, keeping up to two adjacent 1,000-item chunks. Missing ranges share
    [HistoryPaging](../../appwire-client/typescript/historyPaging.ts). A stored

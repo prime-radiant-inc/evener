@@ -494,7 +494,9 @@ refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction and schema resets. A reset drops only
 reconstructible transcript data. Drafts and the outbox are separate.
 
-After Clear, an open pane can still retrieve trimmed rows from a hub that
+While Clear is pending, open panes keep their pages and live writes wait.
+If the transaction aborts, local paging resumes and queued edits commit in
+order. After a successful Clear, an open pane can retrieve trimmed rows from a hub that
 supports position reads. It asks for the page before the first item in
 memory and leaves cache writes suppressed.
 

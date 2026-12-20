@@ -83,7 +83,7 @@ import {
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
-import { holdNextTransaction } from "./testing/stalledIndexedDB";
+import { CACHE_STATE_STORE, holdNextTransaction } from "./testing/stalledIndexedDB";
 import {
   acquireBackgroundThread,
   clearCachedSessions,
@@ -796,6 +796,112 @@ describe("cached outline open", () => {
     liveSession().readerPageSize = 50;
     return keys;
   }
+
+  async function abortSettingsClear(whilePending?: () => void) {
+    let aborted = false;
+    const put = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value,
+      key,
+    ) {
+      const request = put.call(this, value, key);
+      if (this.name === CACHE_STATE_STORE && value.hubScope === HUB) {
+        this.transaction.addEventListener("abort", () => {
+          aborted = true;
+        });
+        request.addEventListener("success", () => this.transaction.abort());
+      }
+      return request;
+    });
+    try {
+      let clearing!: ReturnType<typeof clearCachedSessions>;
+      act(() => {
+        clearing = clearCachedSessions();
+      });
+      whilePending?.();
+      await act(async () => expect(await clearing).toEqual({ committed: false }));
+      expect(aborted).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it.each([false, true])(
+    "keeps offline scrollback usable after an aborted Settings Clear (rerender: %s)",
+    async (rerenders) => {
+      resetThreadsStoreForTests();
+      const keys = await openPagedReader(145);
+      const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+      const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+      try {
+        await act(() => result.current.loadOlder());
+        expect(shown()).toEqual(keys.slice(55));
+        await abortSettingsClear(rerenders ? rerender : undefined);
+        if (rerenders) rerender();
+        expect(shown()).toEqual(keys.slice(55));
+        expect(result.current.hasOlder).toBe(true);
+        await act(() => result.current.loadOlder());
+        expect(shown()).toEqual(keys.slice(5, 105));
+
+        await act(async () => expect(await clearCachedSessions()).toEqual({ committed: true }));
+        expect(result.current.model).toBeUndefined();
+        expect((await currentTranscriptCachePort().getSessionByRef(HUB, REF)).session).toBeUndefined();
+      } finally {
+        unmount();
+        releaseCachedThreadPreview(REF);
+      }
+    },
+  );
+
+  it.each(["before", "during"])("pages through an edit queued %s an aborted Settings Clear", async (when) => {
+    resetThreadsStoreForTests();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+    setTranscriptCachePortForTests(disk);
+    const row = (entry: number, version = 1) =>
+      itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 }, version });
+    const rows = Array.from({ length: 125 }, (_, entry) => row(entry));
+    const client = connectOutlineClient((fake) =>
+      fake.on("thread/read", () =>
+        responseFixture({ turns: turnsFromRows(rows), snapshot: { incarnation: INCARNATION, length: rows.length } }),
+      ),
+    );
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    liveSession().readerPageSize = 50;
+    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items);
+    const edit = () =>
+      act(() => {
+        emitHistory(client, { length: 126, items: [row(2, 2)] });
+        client.emitStateChange("reconnecting");
+      });
+    try {
+      await act(() => result.current.loadOlder());
+      expect(shown()?.[0]?.id).toBe(rows[35]?.id);
+      if (when === "before") edit();
+      await abortSettingsClear(() => {
+        if (when === "during") {
+          edit();
+          void flushLiveWrite(liveSession());
+        }
+      });
+      rerender();
+      expect(result.current.hasOlder).toBe(true);
+      await act(() => result.current.loadOlder());
+      expect(shown()?.map((item) => item.id)).toEqual(rows.slice(0, 100).map((item) => item.id));
+      expect(result.current.hasOlder).toBe(false);
+      await act(async () => {
+        await flushLiveWrite(liveSession());
+      });
+      expect(shown()?.[2]?.version).toBe(2);
+      expect((await disk.getSessionByRef(HUB, REF)).session?.meta.snapshotLength).toBe(126);
+    } finally {
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+      disk.close();
+    }
+  });
 
   it.each(["midpoint", "end", "hidden", "retry"])("keeps the reading line on forward paging: %s", async (trigger) => {
     const hidden = trigger !== "midpoint" ? { from: 19, to: trigger === "hidden" ? 59 : 40 } : undefined;

@@ -4209,11 +4209,13 @@ function readErrorBootGeneration(err: unknown): string | undefined {
   });
 }
 
-// Clear and deletion suppression gate every outline cache write while live
-// reads and the body hydrator keep working.
-function outlineWritesSuppressed(ref: string): boolean {
+// A pending Clear fences storage immediately. Retire displayed pages only
+// when the Clear commits, even if a pane renders during the transaction.
+function outlineWritesSuppressed(ref: string, access: "display" | "storage" = "storage"): boolean {
   const state = threadsStore.getState();
-  return state.clearInFlight !== undefined || state.cacheLifetimes.get(ref)?.suppressed === true;
+  return (
+    (access === "storage" && state.clearInFlight !== undefined) || state.cacheLifetimes.get(ref)?.suppressed === true
+  );
 }
 
 async function readThreadHydration(
@@ -10024,7 +10026,7 @@ export function resetThreadsStoreForTests(): void {
 // The outline cache module never imports the store. The store installs the
 // state it needs to gate writes and to ask for an authoritative repair.
 function installOutlineCacheHooks(): void {
-  setOutlineWriteSuppressionReader((ref) => outlineWritesSuppressed(ref));
+  setOutlineWriteSuppressionReader(outlineWritesSuppressed);
   setOutlineCommitListener(({ ref, storedAuthority, olderCursor, oldest }, prefetchedCursor) => {
     const trim = (model: ThreadModel | undefined, limit: number) => {
       const history = model?.history;
