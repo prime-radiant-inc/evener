@@ -811,6 +811,25 @@ func TestServeACPMCPHumanMutationRetryReplays(t *testing.T) {
 		t.Fatalf("notes_read humanNote = %q, want the settled %q", got, first.Note)
 	}
 
+	// The note steering carrier starts at the next turn boundary; wait for it
+	// to settle before opening another turn.
+	testwait.Until(t, "human-note steering carrier settled", func() bool {
+		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
+			Ref: entry.WorkspaceRef, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull),
+		})
+		if err != nil || page.Thread.Status.Type != appwire.ThreadStatusIdle {
+			return false
+		}
+		for _, turn := range page.Thread.Turns {
+			for _, item := range turn.Items {
+				if item.Type == "steering" && item.SteeringKind == "human-note" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+
 	// A URL removal settles under its client mutation ID and replays.
 	hold := f.startHeldTurn(client, entry)
 	defer f.cancelHeldTurn(client, entry, hold.Turn)
