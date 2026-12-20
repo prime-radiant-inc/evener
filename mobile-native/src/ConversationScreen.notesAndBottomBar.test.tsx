@@ -315,8 +315,16 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 			await refusal;
 			throw new WireError("refused", -32014, {
 				evenerErrorInfo: "actionUnavailable",
-				program: "pi-acp",
-				diagnostic: { id: "pi", launcher: "resume", class: "program_missing", headline: "H", nextStep: "N" },
+				program: "pi",
+				install: "https://github.com/earendil-works/pi",
+				diagnostic: {
+					id: "pi",
+					launcher: "resume",
+					class: "program_missing",
+					resolution: { missing: { program: "pi", install: "https://github.com/earendil-works/pi" } },
+					headline: "H",
+					nextStep: "N",
+				},
 				diagnosticText: "DETAIL-MARKER",
 			});
 		};
@@ -481,8 +489,15 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 			hub.client.resumeThread = async () => {
 				throw new WireError("refused", -32014, {
 					evenerErrorInfo: "actionUnavailable",
-					program: "pi-acp",
-					diagnostic: { id: "pi", launcher: "resume", class: "program_missing", headline: "RESUME-HEADLINE-MARKER" },
+					program: "pi",
+					install: "https://github.com/earendil-works/pi",
+					diagnostic: {
+						id: "pi",
+						launcher: "resume",
+						class: "program_missing",
+						resolution: { missing: { program: "pi", install: "https://github.com/earendil-works/pi" } },
+						headline: "RESUME-HEADLINE-MARKER",
+					},
 					diagnosticText: "RESUME-TEXT-MARKER",
 				});
 			};
@@ -503,8 +518,15 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 			hub.client.resumeThread = async () => {
 				throw new WireError("refused", -32014, {
 					evenerErrorInfo: "actionUnavailable",
-					program: "pi-acp",
-					diagnostic: { id: "pi", launcher: "resume", class: "program_missing", headline: "RESUME-HEADLINE-MARKER" },
+					program: "pi",
+					install: "https://github.com/earendil-works/pi",
+					diagnostic: {
+						id: "pi",
+						launcher: "resume",
+						class: "program_missing",
+						resolution: { missing: { program: "pi", install: "https://github.com/earendil-works/pi" } },
+						headline: "RESUME-HEADLINE-MARKER",
+					},
 					diagnosticText: "RESUME-TEXT-MARKER",
 				});
 			};
