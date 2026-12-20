@@ -2471,19 +2471,10 @@ final class TranscriptTests: EvenerUITestCase {
         for level in ["intent", "chat"] {
             launch("-demo", "idle", "-session", "working", "-sheet", "settings")
             setTranscriptVerbosity(level)
-            // Words without doubled letters, which typing can drop.
             for (words, tool) in [("outbound request", "delegate"), ("background", "delegate_send"),
                                   ("window takes", "delegate_send")] {
                 tap("conversation.find")
-                let field = waitFor("find.field")
-                field.tap()
-                // Typing into a field that searches as it changes can drop a
-                // key; type again until the field holds the words.
-                for _ in 0..<3 where (field.value as? String) != words {
-                    let typed = (field.value as? String) ?? ""
-                    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed.count) + words)
-                }
-                XCTAssertEqual(field.value as? String, words)
+                type(words, into: "find.field")
                 // What matched shows.
                 let shown = app.descendants(matching: .any)
                     .matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch
