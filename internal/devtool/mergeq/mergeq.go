@@ -18,7 +18,7 @@
 //	MERGEQ dropped: <reason>            (exit 1: left the queue unmerged)
 //	MERGEQ timeout position=P state=S   (exit 1: still queued after the wait)
 //
-// Exit 2: a usage error, or the enqueue call failed.
+// Exit 2: a usage, lookup or enqueue failure.
 package mergeq
 
 import (
@@ -55,11 +55,8 @@ const (
 	// asked for bounded nothing. The allowance is a read's notion of bounded, the
 	// same one every other observation uses.
 	startupAllowance = pollInterval
-	// dropDiagnosticAllowance bounds the two reads that only EXPLAIN a drop the
-	// status read already observed: the merge-group run and the removal reason.
-	// They share one allowance, because neither is what decided the run -- the
-	// drop was decided before either was asked -- and a diagnostic that can hold
-	// the command past its own limit is a wait with no limit.
+	// The removal event and the PR confirmation or merge-group lookup share
+	// one allowance, even when the wait's budget has already run out.
 	dropDiagnosticAllowance = pollInterval
 	// stalenessWindow is how old a queue removal event may be and still
 	// explain the drop it is read for. An older one is a prior drop's event,
@@ -444,9 +441,8 @@ func Execute(ctx context.Context, opts Options, c Client, clock Clock) (Outcome,
 					}
 					return Outcome{}, &ExitError{Kind: EnqueueLeftNoEntry, PRState: st.State}
 				}
-				// The mutation's reply named an entry and the read finds none, so the
-				// queue took the entry and removed it: that is a drop, not a failed
-				// mutation, and the drop diagnostics are what the operator needs.
+				// The mutation confirmed an entry. Its disappearance is a queue
+				// removal, so check how the PR left the queue.
 				return dropOutcome(ctx, opts, st, c, clock.Now)
 			}
 		}
@@ -539,10 +535,8 @@ func Execute(ctx context.Context, opts Options, c Client, clock Clock) (Outcome,
 			return Outcome{Kind: Merged, SHA: st.MergeSHA()}, nil
 		}
 		if st.Entry == nil {
-			// The run's own context, not the wait's budget: observing the drop is
-			// what ended the wait, so there is no budget left for it to spend. What
-			// decides the reason read is dropOutcome, which reads the context to tell
-			// "the operator stopped asking" from "GitHub said this".
+			// The entry is gone. Resolve the removal on the run's context
+			// because the wait's budget may already be spent.
 			return dropOutcome(ctx, opts, st, c, clock.Now)
 		}
 	}

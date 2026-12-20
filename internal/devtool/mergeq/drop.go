@@ -2,6 +2,7 @@ package mergeq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -83,26 +84,23 @@ func (r RunRef) String() string {
 	return genericRun
 }
 
-// dropOutcome decides the outcome line for a queue drop: the class of its
-// removal reason, the reason as the operator should read it, and the
-// merge-group run it names. Every branch names the run, including the one where
-// the removal event could not be read at all: the operator's next step is the
-// same either way.
+// dropOutcome reconciles a missing queue entry with the latest removal event.
+// A drop names the merge-group run even when the event could not be read.
 func dropOutcome(ctx context.Context, opts Options, st Status, c Client, now func() time.Time) (Outcome, *ExitError) {
-	// Both diagnostic reads share ONE finite allowance. The drop has already been
-	// observed -- the status read is what saw the queue entry gone -- so the two
-	// reads that only explain it must not be able to hold the command past its own
-	// limit: on the operator's signal-only context they could stall indefinitely,
-	// after `--wait` and after the final observation's allowance, and the run would
-	// never report the drop it had already decided. Whatever the reads do not
-	// produce in that allowance is answered by the fallbacks below, which is the
-	// same answer an unreadable reason already gets.
 	readCtx, stopReads := context.WithTimeout(ctx, dropDiagnosticAllowance)
 	defer stopReads()
 	event, err := c.QueueDrop(readCtx, opts.Repo, opts.PR)
 	reason := ""
 	if event != nil {
 		reason = event.Reason
+	}
+	// The PR read can precede the merge. Only a fresh removal for a merge
+	// warrants another read, and only the PR itself can confirm success.
+	if err == nil && reason == "merged" && now().Sub(event.CreatedAt) <= stalenessWindow {
+		if out, merged, _ := mergedOutcome(readCtx, ctx, opts, c); merged {
+			return out, nil
+		}
+		return Outcome{}, refusalFor(ctx, LookupFailed, errors.New("the queue reported a merge but the PR did not confirm it; check the PR state"))
 	}
 	ref := mergeGroupRef(readCtx, opts, st.Base, c, reason)
 	// The context is checked whether or not the read returned an error, and it is
