@@ -111,6 +111,17 @@ Responses replay preserves assistant item order and groups same-phase text acros
 
 ## Image recovery
 
+If a model rejects image input, Evener keeps the original attachments in the
+transcript. It never retries without an image you supplied in the current turn,
+including one added through steering. Later turns omit older attachments only
+for the provider and model that refused them. Switching to an image-capable
+model makes the originals available again.
+
+If only earlier turns contain images, as can happen after a restart, Evener
+retries once without those images. An unsupported format, an image-count limit
+or an unrelated bad request does not disable attachment replay. Tool-result
+images have separate recovery.
+
 The [Chat Completions adapter](../llm/providers/chatcompletions/image_recovery.go)
 owns JPEG normalization recovery for browser, native, CLI and tool images using
 that protocol. [S15](product/subsystems.md#capabilities-and-configuration) owns this

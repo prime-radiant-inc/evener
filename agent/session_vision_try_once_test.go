@@ -153,6 +153,15 @@ func TestNativeVisionTryOnce_UnknownModalityChatModelSucceedsNatively(t *testing
 // -> no repeat 400 on 2nd image -> fresh attempt after SetModel lifecycle.
 func TestNativeVisionTryOnce_RejectLatchesRecoversAndFreshOnModelSwitch(t *testing.T) {
 	t.Parallel()
+	t.Run("model", func(t *testing.T) {
+		testNativeVisionRejection(t, "Invalid content type. image_url is only supported by certain models.")
+	})
+	t.Run("format", func(t *testing.T) {
+		testNativeVisionRejection(t, "Unsupported image format")
+	})
+}
+
+func testNativeVisionRejection(t *testing.T, rejection string) {
 	dir := t.TempDir()
 	r, err := registry.Load(
 		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
@@ -183,7 +192,7 @@ func TestNativeVisionTryOnce_RejectLatchesRecoversAndFreshOnModelSwitch(t *testi
 			hasImg := len(toolResultImages(req)) > 0 || len(userMessageImages(req)) > 0
 			if req.Model == "blind-unknown" && hasImg {
 				rejectedModelImageCalls.Add(1)
-				return llm.ErrorFromHTTPStatus("gw", 400, "Invalid content type. image_url is only supported by certain models.", nil, nil)
+				return llm.ErrorFromHTTPStatus("gw", 400, rejection, nil, nil)
 			}
 			return nil
 		},

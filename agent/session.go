@@ -263,6 +263,9 @@ type Session struct {
 	// IDs already steered by the vision side-channel. Both guarded by mu.
 	nativeImageUnsupported    map[nativeImageUnsupportedKey]bool
 	describedToolResultImages map[string]struct{}
+	// A rejected user attachment affects history replay, not tool delivery.
+	// Guarded by mu.
+	rejectedUserImages map[nativeImageUnsupportedKey]bool
 	// httpClient issues the web_fetch HTTP GET. Nil means the production default
 	// (http.DefaultClient); tests set it on their own session to serve a fabricated
 	// response through an injected transport without touching the network.

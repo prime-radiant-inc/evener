@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -448,6 +449,156 @@ func userImagesInHistory(history []schema.Turn) [][]byte {
 		}
 	}
 	return out
+}
+
+func TestRejectedUserImageDoesNotStrandSession(t *testing.T) {
+	t.Parallel()
+	for _, start := range []string{"same session", "cold resume"} {
+		t.Run(start, func(t *testing.T) {
+			refusal := llm.ErrorFromHTTPStatus("gw", 400, "model does not support image input", nil, nil)
+			adapter := &agenttest.ScriptedAdapter{
+				Provider: "gw",
+				FaultResponder: func(req llm.Request) error {
+					if req.Model == "blind-unknown" && len(userMessageImages(req)) > 0 {
+						return refusal
+					}
+					return nil
+				},
+				Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
+			}
+			dir := t.TempDir()
+			sess := newSession(t, withProfile(newOpenAICompatProfile("gw", "blind-unknown", 0)), withAdapter(adapter), withStateDir(dir))
+			ctx := t.Context()
+			first := []ImageAttachment{{MediaType: "image/png", Data: validPNGFixture(t)}}
+			if _, err := sess.ProcessInput(ctx, "look", first); !errors.Is(err, refusal) {
+				t.Fatalf("new attachment: %v, want provider refusal", err)
+			}
+			if reqs := adapter.Requests(); len(reqs) != 1 || len(userMessageImages(reqs[0])) != 1 {
+				t.Fatal("want one request with the original attachment")
+			}
+			if start == "cold resume" {
+				meta := sess.Meta()
+				sess.Close()
+				restored, err := RestoreSessionFromMetaWithConfig(sess.client, sess.profile, sess.env, meta, RestoreSessionConfig{StateDir: dir})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(restored.Close)
+				sess = restored
+			}
+			if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
+				t.Fatalf("text follow-up failed after %d requests: %v", len(adapter.Requests()), err)
+			}
+			reqs := adapter.Requests()
+			if start == "cold resume" {
+				if len(reqs) != 3 || len(userMessageImages(reqs[1])) != 1 {
+					t.Fatal("cold resume must try the saved image once")
+				}
+			} else if len(reqs) != 2 {
+				t.Fatalf("known refusal cost an extra attempt: %d requests", len(reqs))
+			}
+			if len(userMessageImages(reqs[len(reqs)-1])) != 0 {
+				t.Fatal("text follow-up replayed the rejected attachment")
+			}
+			before := len(reqs)
+			fresh := []ImageAttachment{{MediaType: "image/png", Data: []byte("new-png")}}
+			if _, err := sess.ProcessInput(ctx, "look again", fresh); !errors.Is(err, refusal) {
+				t.Fatalf("fresh attachment: %v, want provider refusal", err)
+			}
+			reqs = adapter.Requests()
+			if got := userMessageImages(reqs[len(reqs)-1]); len(reqs) != before+1 || len(got) != 1 || !bytes.Equal(got[0], fresh[0].Data) {
+				t.Fatalf("want only the new attachment once, got %d images in %d requests", len(got), len(reqs)-before)
+			}
+			if err := sess.SetModel("", "gw/vision-unknown"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sess.ProcessInput(ctx, "inspect both", nil); err != nil {
+				t.Fatal(err)
+			}
+			reqs = adapter.Requests()
+			if got := userMessageImages(reqs[len(reqs)-1]); len(got) != 2 || !bytes.Equal(got[0], first[0].Data) || !bytes.Equal(got[1], fresh[0].Data) {
+				t.Fatalf("other model received %d images, want both originals", len(got))
+			}
+		})
+	}
+}
+
+func TestRejectedUserImageInSteeringFailsThatTurn(t *testing.T) {
+	t.Parallel()
+	refusal := llm.ErrorFromHTTPStatus("gw", 400, "unsupported image input", nil, nil)
+	var sess *Session
+	steered := false
+	adapter := &agenttest.ScriptedAdapter{
+		Provider: "gw",
+		FaultResponder: func(req llm.Request) error {
+			if len(userMessageImages(req)) > 0 {
+				return refusal
+			}
+			return nil
+		},
+		Responder: func(llm.Request) llm.Response {
+			if steered {
+				return agenttest.FinalResponse("ok")
+			}
+			steered = true
+			if sess.consumeSteeringMessage(steeringMessage{Text: "look", Images: []ImageAttachment{{MediaType: "image/png", Data: []byte("steered")}}}) != steeringDelivered {
+				t.Error("steering not admitted")
+			}
+			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "round-one", Name: "task_list", Arguments: []byte(`{}`), Type: "function"})
+		},
+	}
+	sess = newSession(t, withProfile(newOpenAICompatProfile("gw", "blind-unknown", 0)), withAdapter(adapter))
+	if _, err := sess.ProcessInput(t.Context(), "start", nil); !errors.Is(err, refusal) || len(adapter.Requests()) != 2 {
+		t.Fatalf("steered attachment: got %v after %d requests, want refusal on second request", err, len(adapter.Requests()))
+	}
+	if _, err := sess.ProcessInput(t.Context(), "continue", nil); err != nil || len(adapter.Requests()) != 3 {
+		t.Fatalf("follow-up: got %v after %d requests, want success on third request", err, len(adapter.Requests()))
+	}
+}
+
+func TestRejectedUserImageOnFallbackOnlyFiltersThatModel(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{
+		"invalid tool schema",
+		"only supported up to 1 image per request",
+		"This model does not support more than 1 image per request",
+		"Unsupported image format",
+		"unsupported_image_format",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			adapter := &agenttest.ScriptedAdapter{
+				Provider: "gw",
+				FaultResponder: func(req llm.Request) error {
+					if req.Model == "primary" {
+						return llm.ErrorFromHTTPStatus("gw", 400, reason, nil, nil)
+					}
+					if len(userMessageImages(req)) > 0 {
+						return llm.ErrorFromHTTPStatus("gw", 400, "unsupported image input", nil, nil)
+					}
+					return nil
+				},
+				Responder: func(llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
+			}
+			sess := newSession(t, withProfile(newOpenAICompatProfile("gw", "primary", 0)), withAdapter(adapter),
+				withConfig(SessionConfig{ModelFallbacks: []string{"backup"}}))
+			sess.appendTurn(schema.TurnUserInput, userImageMessage("first"))
+			sess.appendTurn(schema.TurnUserInput, userImageMessage("second"))
+			for range 2 {
+				if _, err := sess.ProcessInput(t.Context(), "continue", nil); err != nil {
+					t.Fatalf("follow-up after %d requests: %v", len(adapter.Requests()), err)
+				}
+			}
+			reqs := adapter.Requests()
+			if len(reqs) != 5 {
+				t.Fatalf("got %d requests, want two per turn plus one recovery", len(reqs))
+			}
+			for i, want := range []int{2, 2, 0, 2, 0} {
+				if got := len(userMessageImages(reqs[i])); got != want {
+					t.Errorf("request %d (%s): got %d images, want %d", i, reqs[i].Model, got, want)
+				}
+			}
+		})
+	}
 }
 
 // TestImageBlindTargetDropsHistoricalUserImages is #7629: an attachment the
