@@ -55,10 +55,13 @@ const (
 	// asked for bounded nothing. The allowance is a read's notion of bounded, the
 	// same one every other observation uses.
 	startupAllowance = pollInterval
-	// dropDiagnosticAllowance bounds the two reads that only EXPLAIN a drop the
-	// status read already observed: the merge-group run and the removal reason.
-	// They share one allowance, because neither is what decided the run -- the
-	// drop was decided before either was asked -- and a diagnostic that can hold
+	// dropDiagnosticAllowance bounds the reads made once the status read saw the
+	// queue entry gone: the merge-state probe that decides whether the PR merged
+	// and, when it did not, the two diagnostic reads (the removal reason and the
+	// merge-group run). They share one allowance so a confirmed merge returns
+	// without reading diagnostics, and no probe or diagnostic can hold the
+	// command past the drop it already observed. On the operator's signal-only
+	// context those reads would carry no deadline at all; a read that can hold
 	// the command past its own limit is a wait with no limit.
 	dropDiagnosticAllowance = pollInterval
 	// stalenessWindow is how old a queue removal event may be and still
@@ -445,8 +448,9 @@ func Execute(ctx context.Context, opts Options, c Client, clock Clock) (Outcome,
 					return Outcome{}, &ExitError{Kind: EnqueueLeftNoEntry, PRState: st.State}
 				}
 				// The mutation's reply named an entry and the read finds none, so the
-				// queue took the entry and removed it: that is a drop, not a failed
-				// mutation, and the drop diagnostics are what the operator needs.
+				// queue took the entry and removed it: that is for dropOutcome to
+				// decide (a merge or a drop), not a failed mutation, and its
+				// diagnostics are what the operator needs.
 				return dropOutcome(ctx, opts, st, c, clock.Now)
 			}
 		}
@@ -1031,8 +1035,11 @@ func refusalFor(ctx context.Context, kind ErrorKind, err error) *ExitError {
 }
 
 // mergedOutcome reports the merged outcome when the pull request's own state
-// says MERGED, and false when it does not (or cannot be read, which the queue
-// read that follows surfaces as a real failure).
+// says MERGED, and false when it does not. A state that cannot be read also
+// reports false, leaving the caller's existing path (a queue read during the
+// wait, the drop diagnostics when the entry is already gone) to decide the
+// outcome; a spent allowance or a cancelled invocation returns an error so the
+// caller can tell that read ending apart.
 //
 // Two contexts, for the reason readStatus gives. `readCtx` bounds how long the
 // run waits for the answer and `ctx` is the invocation, and only the invocation

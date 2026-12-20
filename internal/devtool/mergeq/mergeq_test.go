@@ -34,11 +34,14 @@ type fakeClient struct {
 	statusCalls int
 	// statusErr, when set, is returned by every status read.
 	statusErr error
-	// mergedSHA and merged say what the PR's own state reports; mergedErr
-	// makes the read fail.
-	mergedSHA string
-	merged    bool
-	mergedErr error
+	// mergedSHA and merged say what the PR's own state reports. mergedErr
+	// makes the read fail; mergedErrFromCall limits that failure to the Nth
+	// lookup on (1-based), so a test can fail only the drop-path probe after
+	// the earlier probes answered.
+	mergedSHA         string
+	merged            bool
+	mergedErr         error
+	mergedErrFromCall int
 	// mergedFromCall makes the merge visible only from the Nth merge lookup on
 	// (1-based), so a test can place the merge after the last poll. mergedCalls
 	// counts the lookups either way.
@@ -84,7 +87,7 @@ func (f *fakeClient) Status(_ context.Context, _, _ string) (Status, error) {
 
 func (f *fakeClient) MergedCommit(context.Context, string, string) (string, bool, error) {
 	f.mergedCalls++
-	if f.mergedErr != nil {
+	if f.mergedErr != nil && (f.mergedErrFromCall == 0 || f.mergedCalls >= f.mergedErrFromCall) {
 		return "", false, f.mergedErr
 	}
 	if f.mergedFromCall > 0 {
@@ -602,6 +605,102 @@ func TestDropWithoutAClassifiableReasonStillNamesTheRun(t *testing.T) {
 	}
 	if out.DropClass != DropReasonUnreadable {
 		t.Fatalf("DropClass = %v, want DropReasonUnreadable", out.DropClass)
+	}
+}
+
+// TestDropReconcilesAgainstFreshMergeState pins #9068: a poll can read the
+// queue entry gone while the PR's status snapshot still says OPEN, and the
+// removal event can say merged or fail to read. The PR's own merge state is
+// authoritative, so the drop path probes it before declaring a drop: a
+// confirmed merge returns Merged and skips the removal evidence, while a
+// failed or negative probe preserves the existing drop outcome and exit code.
+func TestDropReconcilesAgainstFreshMergeState(t *testing.T) {
+	t.Parallel()
+	const sha = "7b968b81e3024c4a5313d6c4b383b61a91ec0246"
+	now := time.Date(2026, 12, 19, 23, 0, 0, 0, time.UTC)
+	type testCase struct {
+		name              string
+		drop              *DropEvent
+		dropErr           error
+		mergedFromCall    int
+		mergedErr         error
+		mergedErrFromCall int
+		wantKind          Kind
+		wantClass         DropClass
+	}
+	tests := []testCase{
+		{
+			name: "removal reason merged and fresh read merged",
+			// Created at the poll that found the entry gone, not before the run
+			// started, so the removal event is fresh relative to the run's clock.
+			drop:           &DropEvent{CreatedAt: now.Add(pollInterval), Reason: "merged"},
+			mergedFromCall: 3,
+			wantKind:       Merged,
+		},
+		{
+			name:           "unreadable removal event and fresh read merged",
+			dropErr:        errors.New("HTTP 500"),
+			mergedFromCall: 3,
+			wantKind:       Merged,
+		},
+		{
+			name:      "removal reason merged but fresh read not merged",
+			drop:      &DropEvent{CreatedAt: now.Add(pollInterval), Reason: "merged"},
+			wantKind:  Dropped,
+			wantClass: DropReasonOther,
+		},
+		{
+			name:              "removal reason merged but fresh read fails",
+			drop:              &DropEvent{CreatedAt: now.Add(pollInterval), Reason: "merged"},
+			mergedErr:         errors.New("HTTP 500"),
+			mergedErrFromCall: 3,
+			wantKind:          Dropped,
+			wantClass:         DropReasonOther,
+		},
+	}
+	// staleOpenDropClient supplies the two status reads that reach the drop path:
+	// the PR is queued, then the next read finds the OPEN snapshot with no entry.
+	staleOpenDropClient := func(tt testCase) *fakeClient {
+		return &fakeClient{
+			statuses: []Status{
+				{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
+				{ID: "PR_6499", State: "OPEN", Base: "main"},
+			},
+			drop:              tt.drop,
+			dropErr:           tt.dropErr,
+			mergedSHA:         sha,
+			mergedFromCall:    tt.mergedFromCall,
+			mergedErr:         tt.mergedErr,
+			mergedErrFromCall: tt.mergedErrFromCall,
+		}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := staleOpenDropClient(tt)
+			out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
+			if exitErr != nil {
+				t.Fatalf("Execute: %v", exitErr)
+			}
+			if c.mergedCalls < 3 {
+				t.Fatalf("merge state was read %d time(s), want the drop-path probe consulted", c.mergedCalls)
+			}
+			if out.Kind != tt.wantKind {
+				t.Fatalf("outcome = %+v, want kind %v", out, tt.wantKind)
+			}
+			if tt.wantKind == Merged {
+				if out.SHA != sha {
+					t.Fatalf("SHA = %q, want %s", out.SHA, sha)
+				}
+				return
+			}
+			if out.PRState != "OPEN" {
+				t.Fatalf("PRState = %q, want OPEN", out.PRState)
+			}
+			if out.DropClass != tt.wantClass {
+				t.Fatalf("DropClass = %v, want %v", out.DropClass, tt.wantClass)
+			}
+		})
 	}
 }
 

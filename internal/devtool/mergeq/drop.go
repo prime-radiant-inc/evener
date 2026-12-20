@@ -83,22 +83,34 @@ func (r RunRef) String() string {
 	return genericRun
 }
 
-// dropOutcome decides the outcome line for a queue drop: the class of its
-// removal reason, the reason as the operator should read it, and the
-// merge-group run it names. Every branch names the run, including the one where
-// the removal event could not be read at all: the operator's next step is the
-// same either way.
+// dropOutcome decides whether a PR whose queue entry is gone has merged, and
+// otherwise the outcome line for a queue drop: the class of its removal reason,
+// the reason as the operator should read it, and the merge-group run it names.
+// A confirmed merge returns Merged instead of a drop. Every drop branch names
+// the run, including the one where the removal event could not be read at all:
+// the operator's next step is the same either way.
+//
+// The status read that found the entry gone can lag a merge and still say OPEN,
+// and the queue removal evidence can be missing, unreadable, or lag too. The
+// PR's own merge state is authoritative, so it is probed first; a confirmed
+// merge returns Merged without reading the removal evidence, and a failed or
+// negative probe leaves the existing drop diagnostics in place.
 func dropOutcome(ctx context.Context, opts Options, st Status, c Client, now func() time.Time) (Outcome, *ExitError) {
-	// Both diagnostic reads share ONE finite allowance. The drop has already been
-	// observed -- the status read is what saw the queue entry gone -- so the two
-	// reads that only explain it must not be able to hold the command past its own
-	// limit: on the operator's signal-only context they could stall indefinitely,
-	// after `--wait` and after the final observation's allowance, and the run would
-	// never report the drop it had already decided. Whatever the reads do not
-	// produce in that allowance is answered by the fallbacks below, which is the
-	// same answer an unreadable reason already gets.
 	readCtx, stopReads := context.WithTimeout(ctx, dropDiagnosticAllowance)
 	defer stopReads()
+	out, merged, probeErr := mergedOutcome(readCtx, ctx, opts, c)
+	if merged {
+		return out, nil
+	}
+	// A probe that could not answer does not decide the drop: its allowance
+	// running out leaves the diagnostics and their fallbacks to explain the drop.
+	// Only the operator's cancellation ends the run, reported from the probe's
+	// Interrupted error rather than reconstructed from ctx.
+	if probeErr != nil && probeErr.Kind == Interrupted && ctx.Err() != nil {
+		return Outcome{}, probeErr
+	}
+	// The probe did not confirm a merge, so the removal evidence explains the
+	// drop within the same allowance.
 	event, err := c.QueueDrop(readCtx, opts.Repo, opts.PR)
 	reason := ""
 	if event != nil {
@@ -115,10 +127,10 @@ func dropOutcome(ctx context.Context, opts Options, st Status, c Client, now fun
 	// distinction between "the operator stopped asking" and "GitHub said this" is
 	// the whole point of this branch, so it is asked first and on both paths.
 	//
-	// The run's OWN context is asked, not the reads': the allowance above is what
-	// bounds the diagnostics, and a spent allowance is an unread reason, not an
-	// interrupt. Asking the read context here would report an operator cancellation
-	// for a run nobody cancelled.
+	// The run's OWN context is asked, not the reads': the allowance above bounds
+	// the merge probe and diagnostics, and a spent allowance is an unread reason,
+	// not an interrupt. Asking the read context here would report an operator
+	// cancellation for a run nobody cancelled.
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return Outcome{}, &ExitError{Kind: Interrupted, Detail: ctxErr.Error()}
 	}

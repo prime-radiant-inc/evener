@@ -5,12 +5,14 @@ package mergeq
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
 
 // dropStub is a Client whose QueueDrop answers with a fixed event and error,
-// whatever the context says.
+// whatever the context says. cancel, when set, runs just before QueueDrop
+// answers so a test can cancel the invocation while the read is in flight.
 //
 // It exists to state the exact shape the drain bound produces: a read that
 // returns a complete, valid answer while the context it was given has already
@@ -20,16 +22,24 @@ import (
 // settable.
 type dropStub struct {
 	Client
-	event *DropEvent
-	err   error
+	event  *DropEvent
+	err    error
+	cancel func()
 }
 
 func (s dropStub) QueueDrop(context.Context, string, string) (*DropEvent, error) {
+	if s.cancel != nil {
+		s.cancel()
+	}
 	return s.event, s.err
 }
 
 func (s dropStub) MergeGroupRuns(context.Context, string) ([]GroupRun, error) {
 	return nil, nil
+}
+
+func (s dropStub) MergedCommit(context.Context, string, string) (string, bool, error) {
+	return "", false, nil
 }
 
 // TestQueueDropCancelledReadIsNotADrop pins that a cancelled wait cannot report
@@ -55,10 +65,10 @@ func TestQueueDropCancelledReadIsNotADrop(t *testing.T) {
 	t.Run("a valid answer during cancellation is not a drop", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(context.Background())
-		// Cancelled before the call, so no scheduling is involved: this is the
-		// state the drain leaves behind, with the answer already in hand.
-		cancel()
-		out, exitErr := dropOutcome(ctx, opts, st, dropStub{event: fresh}, func() time.Time { return now })
+		// Cancelled while QueueDrop is in flight, so the read can still hand back
+		// the event it had already received: this is the state the drain leaves
+		// behind, with the answer already in hand.
+		out, exitErr := dropOutcome(ctx, opts, st, dropStub{event: fresh, cancel: cancel}, func() time.Time { return now })
 		if exitErr == nil {
 			t.Fatalf("a cancelled read that returned %+v was reported as a %v with %q: the operator cancelled, and a drop with re-enqueue advice for a PR nobody is asking about sends them to look for a queue problem that may not exist", out.DropClass, out.Kind, out.Reason)
 		}
@@ -69,8 +79,7 @@ func TestQueueDropCancelledReadIsNotADrop(t *testing.T) {
 	t.Run("a failed read during cancellation is not a drop either", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		out, exitErr := dropOutcome(ctx, opts, st, dropStub{err: errors.New("context canceled")}, func() time.Time { return now })
+		out, exitErr := dropOutcome(ctx, opts, st, dropStub{err: errors.New("context canceled"), cancel: cancel}, func() time.Time { return now })
 		if exitErr == nil || exitErr.Kind != Interrupted {
 			t.Fatalf("cancelled read with an error gave (%v, %v), want Interrupted: this is the case the original check covered, and it must keep working", out.Kind, exitErr)
 		}
@@ -91,16 +100,17 @@ func TestQueueDropCancelledReadIsNotADrop(t *testing.T) {
 }
 
 // TestADropIsReportedWhenItsDiagnosticReadsStall pins the other limit on the
-// drop path: the two reads that only EXPLAIN a drop must not be able to hold the
-// run past its own limit.
+// drop path: the reads made after the status read observed the queue entry gone
+// must not be able to hold the run past their own limits.
 //
-// The drop is already decided when dropOutcome is called -- the status read saw
-// the queue entry gone. Everything after that is a diagnostic: which merge-group
-// run to read, and what the queue's removal reason was. On the operator's
-// signal-only context those reads carry no deadline at all, so a stalled
-// `gh run list` or removal-event query could keep the command running past
-// `--wait` and past the final observation's allowance, and the operator would
-// never be told about the drop the run had already observed.
+// The merge-state probe that decides whether this is a drop at all runs first,
+// and when it does not confirm a merge the two diagnostics -- the removal reason
+// and which merge-group run to read -- follow it. All three share one allowance
+// on the operator's signal-only context, where they would otherwise carry no
+// deadline at all, so a stalled `gh run list`, removal-event query, or
+// merge-state probe could keep the command running past `--wait` and past the
+// final observation's allowance, and the operator would never be told about the
+// drop the run had already observed.
 //
 // The assertion is on the allowance each read RECEIVES, not on waiting one out:
 // a read that carries a deadline is bounded, and one carrying the run's
@@ -115,18 +125,18 @@ func TestADropIsReportedWhenItsDiagnosticReadsStall(t *testing.T) {
 	// so only one of the two diagnostics would be exercised.
 	out, exitErr := dropOutcome(context.Background(), Options{Repo: "example.invalid/none", PR: "1"}, Status{State: "OPEN", Base: "main"}, c, func() time.Time { return now })
 	if exitErr != nil {
-		t.Fatalf("dropOutcome returned %v, want the drop it had already observed: the diagnostic reads explain a drop, they do not decide it", exitErr)
+		t.Fatalf("dropOutcome returned %v, want the drop after the merge probe did not confirm a merge: the diagnostic reads explain a drop, they do not decide it", exitErr)
 	}
 	if out.Kind != Dropped {
 		t.Fatalf("kind = %v, want Dropped: the queue entry was gone, and that is the outcome", out.Kind)
 	}
-	if len(c.hadDeadline) != 2 {
-		t.Fatalf("%d diagnostic reads were made, want both of them asked: the run reference and the removal reason", len(c.hadDeadline))
+	wantReads := []readRecord{
+		{name: "merge probe", hadDeadline: true},
+		{name: "removal reason", hadDeadline: true},
+		{name: "run reference", hadDeadline: true},
 	}
-	for i, had := range c.hadDeadline {
-		if !had {
-			t.Fatalf("diagnostic read %d of 2 was issued on the run's signal-only context, which carries no deadline: a stalled gh call there keeps the command running past --wait, and the operator never learns about the drop the run already saw", i+1)
-		}
+	if !slices.Equal(c.reads, wantReads) {
+		t.Fatalf("drop-path reads = %+v, want %+v: the merge probe runs first on the shared allowance, and the removal reason and run reference follow it within that same allowance", c.reads, wantReads)
 	}
 	// The fallback when a diagnostic does not arrive: the reason is reported as
 	// unavailable, which is the same answer an unreadable reason already gets.
@@ -138,25 +148,37 @@ func TestADropIsReportedWhenItsDiagnosticReadsStall(t *testing.T) {
 	}
 }
 
-// deadlineRecordingDiagnostics records the allowance each diagnostic read is
+// readRecord is one drop-path read: its name and whether the context it was
+// given carried a deadline.
+type readRecord struct {
+	name        string
+	hadDeadline bool
+}
+
+// deadlineRecordingDiagnostics records the allowance each drop-path read is
 // given and answers nothing, which is the shape of a read that has not come back
 // when its allowance runs out.
 type deadlineRecordingDiagnostics struct {
 	Client
-	hadDeadline []bool
+	reads []readRecord
 }
 
-func (c *deadlineRecordingDiagnostics) record(ctx context.Context) {
+func (c *deadlineRecordingDiagnostics) record(ctx context.Context, read string) {
 	_, ok := ctx.Deadline()
-	c.hadDeadline = append(c.hadDeadline, ok)
+	c.reads = append(c.reads, readRecord{name: read, hadDeadline: ok})
 }
 
 func (c *deadlineRecordingDiagnostics) QueueDrop(ctx context.Context, _, _ string) (*DropEvent, error) {
-	c.record(ctx)
+	c.record(ctx, "removal reason")
 	return nil, ctx.Err()
 }
 
 func (c *deadlineRecordingDiagnostics) MergeGroupRuns(ctx context.Context, _ string) ([]GroupRun, error) {
-	c.record(ctx)
+	c.record(ctx, "run reference")
 	return nil, ctx.Err()
+}
+
+func (c *deadlineRecordingDiagnostics) MergedCommit(ctx context.Context, _, _ string) (string, bool, error) {
+	c.record(ctx, "merge probe")
+	return "", false, ctx.Err()
 }
