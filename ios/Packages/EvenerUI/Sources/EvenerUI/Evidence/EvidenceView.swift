@@ -323,8 +323,8 @@ private struct EvidenceHeader: View {
     /// Where a search with a pattern looked. A search without one has the
     /// place as its subject instead.
     private var searchPlace: String? {
-        guard case .search(let search) = evidence, search.pattern?.isEmpty == false else { return nil }
-        return search.place
+        guard case .search(let search) = evidence else { return nil }
+        return search.placeBesidePattern
     }
 
     /// A count's words with the noun agreeing with it: 1 match, 2 matches.

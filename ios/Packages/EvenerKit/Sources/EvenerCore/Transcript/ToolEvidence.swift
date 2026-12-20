@@ -96,6 +96,14 @@ public struct SearchEvidence: Equatable, Sendable {
         guard tool != .webSearch else { return nil }
         return path?.nonEmpty ?? "."
     }
+
+    /// The folder a search with a pattern looked in. The pattern is that
+    /// page's subject, so the folder is shown beside the results. A search
+    /// without a pattern has the folder as its subject instead.
+    public var placeBesidePattern: String? {
+        guard pattern?.isEmpty == false else { return nil }
+        return place
+    }
 }
 
 private func outputLines(_ output: String?) -> [String] {

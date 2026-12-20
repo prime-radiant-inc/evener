@@ -60,6 +60,19 @@ import Testing
         #expect(web.place == nil)
     }
 
+    @Test func aSearchWithAPatternShowsItsFolderBesideThePattern() throws {
+        guard case .search(let grep) = try evidence("call_grep_capped") else {
+            Issue.record("not a search")
+            return
+        }
+        #expect(grep.placeBesidePattern == grep.place)
+        // Without a pattern the folder is the page's subject, not a second line.
+        let bare = SearchEvidence(tool: .listDir, pattern: nil, path: "agent", globFilter: nil, lines: [])
+        #expect(bare.placeBesidePattern == nil)
+        let web = SearchEvidence(tool: .webSearch, pattern: "swift", path: "src", globFilter: nil, lines: [])
+        #expect(web.placeBesidePattern == nil)
+    }
+
     @Test func aWriteShowsItsContent() throws {
         #expect(try evidence("call_write_file") == .written(path: "agent/tree_order.go", content: "package agent\n"))
     }
