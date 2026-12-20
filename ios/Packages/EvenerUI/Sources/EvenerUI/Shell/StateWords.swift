@@ -55,6 +55,8 @@ enum StateWords {
         "Its turn ended", comment: "A notification's text when a session stopped without a message to show.")
     /// A delegate whose run a stop ended.
     static var agentStopped: Text { Text("Stopped", comment: "A delegate's run was stopped.") }
+    /// A delegate whose run ended without failing.
+    static var agentFinished: Text { Text("Finished", comment: "A delegate's run ended without failing.") }
 }
 
 extension BoardRow {

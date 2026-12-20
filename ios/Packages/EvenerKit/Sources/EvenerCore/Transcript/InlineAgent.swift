@@ -44,7 +44,7 @@ public struct InlineAgent: Hashable, Identifiable, Sendable {
 
 /// What a launching call's page says about the call and its agent.
 public enum LaunchedAgentPageState: Hashable, Sendable {
-    case callRunning, callFailed, agentRunning, agentFailed, agentStopped, clean
+    case callRunning, callFailed, agentRunning, agentFailed, agentStopped, agentFinished, agentUnknown
 }
 
 /// The state a launch's page shows. The launch's own run or failure comes
@@ -58,8 +58,8 @@ public func launchedAgentPageState(call: Activity.State, agent: ActivityRowState
         switch agent {
         case .running: return .agentRunning
         case .failed: return .agentFailed
-        case .done: return agentStopped ? .agentStopped : .clean
-        case nil: return .clean
+        case .done: return agentStopped ? .agentStopped : .agentFinished
+        case nil: return .agentUnknown
         }
     }
 }

@@ -256,9 +256,9 @@ private struct EvidenceHeader: View {
         return intent
     }
 
-    /// A call that ran cleanly carries no state word. The call's own state
-    /// comes first; once a launch has run cleanly, its state is its agent's,
-    /// when the roster lists the agent.
+    /// The call's own state comes first; once a launch has run cleanly, its
+    /// state is its agent's. A call whose agent the roster does not list
+    /// carries no state word.
     private var state: EvidenceStateWords? {
         let pageState = launchedAgentPageState(call: activity.state, agent: agentState, agentStopped: agentStopped)
         if pageState == .callRunning {
@@ -284,7 +284,9 @@ private struct EvidenceHeader: View {
         case .agentStopped:
             // A stop is neither working nor failing, so it carries no mark.
             return EvidenceStateWords(word: StateWords.agentStopped)
-        case .clean:
+        case .agentFinished:
+            return EvidenceStateWords(word: StateWords.agentFinished)
+        case .agentUnknown:
             return nil
         }
     }

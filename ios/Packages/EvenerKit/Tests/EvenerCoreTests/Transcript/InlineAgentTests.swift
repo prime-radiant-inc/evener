@@ -42,8 +42,8 @@ import Testing
     @Test func aCleanLaunchTakesItsAgentsState() {
         #expect(launchedAgentPageState(call: .completed, agent: .running, agentStopped: false) == .agentRunning)
         #expect(launchedAgentPageState(call: .completed, agent: .failed, agentStopped: false) == .agentFailed)
-        #expect(launchedAgentPageState(call: .completed, agent: .done, agentStopped: false) == .clean)
-        #expect(launchedAgentPageState(call: .completed, agent: nil, agentStopped: false) == .clean)
+        #expect(launchedAgentPageState(call: .completed, agent: .done, agentStopped: false) == .agentFinished)
+        #expect(launchedAgentPageState(call: .completed, agent: nil, agentStopped: false) == .agentUnknown)
     }
 
     @Test func aLaunchsOwnRunOrFailureOutranksItsAgentBeingStopped() {
