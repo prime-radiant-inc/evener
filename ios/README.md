@@ -345,8 +345,9 @@ not, is a row with the amber needs-you dot in the column and its words in
 amber; its line opens to the rest of what it says and what to do about it.
 Notes handed over open in the agent's face. A failed turn that Retry can
 still act on is a card on the replies' edge, as the Board shows it, with
-Retry while retrying would do something (at Chat, Find hides Retry with
-the composer); an older failed turn is a row
+Retry while retrying would do something (at Chat, only while the
+composer is on screen: Find, located history, and the conversation's own
+question or approval hide Retry with it); an older failed turn is a row
 among the rows around it that opens to what failed. A failed turn states
 its error once: an error notice that says the same thing is left out, and
 an earlier, different error stays. When the agent ends a turn quietly, its

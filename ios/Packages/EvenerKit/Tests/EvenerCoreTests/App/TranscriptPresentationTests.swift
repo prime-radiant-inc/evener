@@ -579,8 +579,7 @@ struct TranscriptPresentationTests {
     }
 
     /// A located window paged later to the conversation's end shows its
-    /// failed latest turn as the failure Retry acts on, so Retry stays
-    /// reachable while the window is on screen.
+    /// failed latest turn as the failure Retry acts on, on its card.
     @Test(arguments: [TranscriptVerbosity.chat, .tools])
     func aLocatedWindowAtTheEndKeepsTheRetryableFailure(_ level: TranscriptVerbosity) async throws {
         let latest = Kit.item("latest", 30)
@@ -639,13 +638,99 @@ struct TranscriptPresentationTests {
         hub.transcriptDisplay.setLocal(level)
         try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
         try #require(presentation.blocks.contains { $0.isRetryableFailure }, "the live transcript holds no card")
-        #expect(presentation.failedTurnOffersRetry)
+        #expect(handle.scope.failedTurnOffersRetry)
 
         presentation.beginFind()
-        #expect(presentation.failedTurnOffersRetry == (level != .chat))
+        #expect(handle.scope.failedTurnOffersRetry == (level != .chat))
 
         presentation.endFind()
-        #expect(presentation.failedTurnOffersRetry)
+        #expect(handle.scope.failedTurnOffersRetry)
+    }
+
+    /// A located window whose hit lies partway through the failed latest
+    /// turn shows that turn's failure on its card. At Chat the card offers
+    /// Retry only with the composer on screen, so not in the window, even
+    /// paged to the live end, and again once located history is left. At
+    /// every other level the card offers it throughout.
+    @Test(arguments: [TranscriptVerbosity.chat, .tools])
+    func aLocatedWindowInsideTheFailedTurnOffersRetryAtChatOnlyWithTheComposer(
+        _ level: TranscriptVerbosity
+    ) async throws {
+        let middle = Kit.item("latest", 20)
+        let latest = Kit.item("latest", 30)
+        var failed = Kit.turn("latest", 31, [middle, latest], status: "failed")
+        failed.error = TurnError(message: "model call failed")
+        // The live read holds only the failed turn's tail, so the hit in its
+        // middle opens in a located window.
+        var tail = failed
+        tail.items = [latest]
+        tail.hasEarlierItems = true
+        let (wire, hub, handle) = try await indexedSearchConversation(
+            positioned: true, turnWindows: true, latestTurn: tail)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+        func cards() -> [TranscriptBlock] { presentation.blocks.filter(\.isRetryableFailure) }
+        try #require(cards().count == 1, "the live transcript holds no card")
+        #expect(handle.scope.failedTurnOffersRetry)
+
+        let pages = WireMethod.evenerThreadHistoryTurnsList.name
+        presentation.revealBoardHit(SearchHit(transcriptKey: middle.transcriptKey, position: try #require(middle.position)),
+                                    query: "entry 20")
+        wire.reply(await wire.next(pages), Kit.page([]))
+        wire.fail(await wire.next(WireMethod.evenerThreadHistoryItemsFetch.name), code: -32601)
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
+                   Kit.read([failed], incarnation: turnWindowIncarnation))
+        try await settled("the located window is open") { presentation.boardHitAnchor != nil }
+        #expect(presentation.showingLocatedHistory && presentation.locatedHistoryHasLater)
+        #expect(cards().map(\.turnId) == [failed.id])
+        #expect(handle.scope.failedTurnOffersRetry == (level != .chat))
+
+        presentation.pageLocatedHistory(earlier: false)
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
+                   Kit.read([failed], incarnation: turnWindowIncarnation))
+        var head = failed
+        head.items = [middle]
+        wire.reply(await wire.next(pages), Kit.page([head]))
+        try await settled("the window reaches the end") {
+            presentation.blocks.contains { $0.position == latest.position } && !presentation.locatedHistoryHasLater
+        }
+        #expect(presentation.showingLocatedHistory)
+        #expect(cards().map(\.turnId) == [failed.id])
+        #expect(handle.scope.failedTurnOffersRetry == (level != .chat))
+
+        presentation.leaveLocatedHistory()
+        #expect(!presentation.showingLocatedHistory)
+        #expect(cards().map(\.turnId) == [failed.id])
+        #expect(handle.scope.failedTurnOffersRetry)
+    }
+
+    /// At Chat the failed turn's card offers no Retry while the conversation
+    /// waits on its own approval, as the composer is away; at every other
+    /// level it keeps it.
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func anApprovalWaitingHidesTheFailedTurnsRetryOnlyAtChat(_ level: TranscriptVerbosity) async throws {
+        var failed = Kit.turn("latest", 31, [Kit.item("latest", 30)], status: "failed")
+        failed.error = TurnError(message: "model call failed")
+        let (wire, hub, handle) = try await indexedSearchConversation(latestTurn: failed)
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { scope.presentation.arrangedVerbosity == level }
+        try #require(scope.presentation.blocks.contains { $0.isRetryableFailure }, "the live transcript holds no card")
+        #expect(scope.failedTurnOffersRetry)
+
+        var approval = SandboxEscalationRequested()
+        approval.threadId = Kit.threadId
+        approval.ref = Kit.ref
+        approval.escalationId = "approval"
+        approval.tool = "exec"
+        approval.command = "cat /outside"
+        wire.notify(.evenerSandboxEscalationRequested, approval)
+        try await settled("the approval waits") { scope.awaitsQuestionOrApproval }
+        #expect(scope.presentation.blocks.contains { $0.isRetryableFailure })
+        #expect(scope.failedTurnOffersRetry == (level != .chat))
     }
 
     private func unreadActionGroups(withGap: Bool = false) async throws -> (HubScope, SessionScope, TranscriptBlock, TranscriptBlock) {
