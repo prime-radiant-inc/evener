@@ -30,7 +30,7 @@ func TestProjectThinkingForTarget_OpenAIChat_StripsPriorAndInFlight(t *testing.T
 	}
 	expanded := expandHistory(turns, replayScope{
 		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		InFlightFrom: 1, protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: 1}, protocolOf: replayProtocolOf,
 	})
 	if !hasContentKind(expanded, llm.ContentThinking) {
 		t.Fatal("test premise: expandHistory must preserve thinking before target projection")
@@ -114,7 +114,7 @@ func TestProjectThinkingForTarget_OpenAIChat_KeepsEncryptedDetails(t *testing.T)
 	}}}}
 	expanded := expandHistory(turns, replayScope{
 		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	out := projectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
 	for _, m := range out {
@@ -147,7 +147,7 @@ func TestProjectThinkingForTarget_OpenAIChat_SignatureItemKeepsItsText(t *testin
 	}}}}
 	expanded := expandHistory(turns, replayScope{
 		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	out := projectThinkingForTarget(nonReasoningProfile(t, "tiny-chat"), expanded)
 	for _, m := range out {

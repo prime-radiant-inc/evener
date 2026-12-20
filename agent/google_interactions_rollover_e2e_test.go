@@ -586,7 +586,7 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 		Model:          profile.Model(),
 		WireID:         profile.Resolved().WireID,
 		Protocol:       profile.Protocol(),
-		InFlightFrom:   len(restoredTurns),
+		boundaries:     turnBoundaries{inFlight: len(restoredTurns)},
 		ResultToolName: restored.resultToolName(),
 		protocolOf:     restored.instanceProtocol,
 		canonicalModel: func(m string) string {

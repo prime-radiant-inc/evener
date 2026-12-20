@@ -1392,7 +1392,7 @@ func TestSession_ContentFilterRecovery_FailsOnSecondFilterHit(t *testing.T) {
 }
 
 // testContentFilterRecoveryAdjustsBaseline pins the N4 in-flight-turn
-// boundary (turnHistoryBaseline) through a content-filter ForceCompact retry
+// boundary (turnBoundaries.inFlight) through a content-filter ForceCompact retry
 // (issue #634). It ground-truths the expected baseline against the ACTUAL
 // post-fold position of the turn that was at the baseline — found by its
 // unique text in the resulting history — rather than a hand-derived formula
@@ -1430,7 +1430,7 @@ func testContentFilterRecoveryAdjustsBaseline(t *testing.T, withGoalSteering boo
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnHistoryBaseline = baselineIdx
+	s.turnBoundaries.inFlight = baselineIdx
 	s.mu.Unlock()
 
 	contentFilterErr := llm.ErrorFromHTTPStatus(
@@ -1458,11 +1458,11 @@ func testContentFilterRecoveryAdjustsBaseline(t *testing.T, withGoalSteering boo
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnHistoryBaseline
+	gotBaseline := s.turnBoundaries.inFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnHistoryBaseline = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1548,7 +1548,7 @@ func TestHandleModelError_ContentFilterRetry_PreservesConcurrentAppendDuringSlow
 	}
 }
 
-// testManageContextShrinksBaselineOnFold pins turnHistoryBaseline through
+// testManageContextShrinksBaselineOnFold pins turnBoundaries.inFlight through
 // prepareModelRequestWithError's pre-existing mid-turn ManageContext fold —
 // the computation issue #634 asked the content-filter fix to mirror, which
 // turned out to inherit the same injected-turns under-shrink (see
@@ -1579,7 +1579,7 @@ func testManageContextShrinksBaselineOnFold(t *testing.T, withGoalSteering bool)
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnHistoryBaseline = baselineIdx
+	s.turnBoundaries.inFlight = baselineIdx
 	s.mu.Unlock()
 
 	var timings events.RoundTimings
@@ -1598,11 +1598,11 @@ func testManageContextShrinksBaselineOnFold(t *testing.T, withGoalSteering bool)
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnHistoryBaseline
+	gotBaseline := s.turnBoundaries.inFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnHistoryBaseline = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1617,7 +1617,7 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_WithInjectedSteering(t *tes
 	testManageContextShrinksBaselineOnFold(t, true)
 }
 
-// testManageContextShrinksBaselineWithStrategy pins turnHistoryBaseline
+// testManageContextShrinksBaselineWithStrategy pins the in-flight boundary
 // through a ooda-strategy ManageContext fold, parameterized over
 // which injection sources fire on the same fold:
 //
@@ -1626,13 +1626,14 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_WithInjectedSteering(t *tes
 //     counted via len(pendingSteering).
 //   - withOrientation seeds one session-log entry via AfterAction so the strategy's
 //     own post-fold append fires — the strategy-side contribution, counted via
-//     contextmgr.WithPostFoldInjectionCallback (strategyInjected).
+//     contextmgr.WithPostFoldInjectionCallback into compactionEmitFunc's
+//     foldInjection pair.
 //
 // (false, true) is the strategy-only pin
 // (TestSession_ManageContext_ShrinksBaselineOnFold_WithStrategyInjectedSteering):
 // a non-default context strategy appends its own steering turn AFTER
 // MaybeCompact returns,
-// not through runPreCompactHook, so compactionEmitFunc's injectedTurns()
+// not through runPreCompactHook, so compactionEmitFunc's foldInjection
 // alone couldn't see it and managedLen (measured after the whole strategy
 // call) silently absorbed the extra turn.
 //
@@ -1643,9 +1644,9 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_WithInjectedSteering(t *tes
 //
 // (true, true) is the composition that must hold explicitly: both
 // sources fire on the SAME fold (a legal config — an active goal alongside a
-// self-injecting strategy), S=2, proving compactionEmitFunc's injectedTurns()
-// sums len(pendingSteering) and strategyInjected correctly rather than one
-// clobbering, doubling, or masking the other.
+// self-injecting strategy), S=2, proving compactionEmitFunc's foldInjection
+// sums len(pendingSteering) and the strategy's reported injection correctly
+// rather than one clobbering, doubling, or masking the other.
 //
 // All three variants are ground-truthed against the actual post-fold
 // position of a uniquely-marked turn, not a re-derived formula.
@@ -1678,7 +1679,7 @@ func testManageContextShrinksBaselineWithStrategy(t *testing.T, withGoalSteering
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnHistoryBaseline = baselineIdx
+	s.turnBoundaries.inFlight = baselineIdx
 	s.mu.Unlock()
 
 	var timings events.RoundTimings
@@ -1718,11 +1719,11 @@ func testManageContextShrinksBaselineWithStrategy(t *testing.T, withGoalSteering
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnHistoryBaseline
+	gotBaseline := s.turnBoundaries.inFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnHistoryBaseline = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -1748,7 +1749,7 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_WithGoalSteering_StrategyPr
 // is the S=2 composition: an active goal
 // (hook-side injection) and a self-injecting strategy (strategy-side
 // injection) both fire on the same fold — a legal config the two isolated
-// S=1 variants above cannot see, since compactionEmitFunc's injectedTurns()
+// S=1 variants above cannot see, since compactionEmitFunc's foldInjection
 // claim is precisely that it SUMS the two sources rather than reporting
 // whichever fired.
 func TestSession_ManageContext_ShrinksBaselineOnFold_WithGoalAndStrategyInjectedSteering(t *testing.T) {
@@ -1758,7 +1759,7 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_WithGoalAndStrategyInjected
 
 // TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline pins
 // marker-before-baseline correction: a strategy marker (ooda here)
-// planted in an EARLIER turn can end up sitting BEFORE turnHistoryBaseline by
+// planted in an EARLIER turn can end up sitting BEFORE turnBoundaries.inFlight by
 // the time a LATER turn's fold refreshes it. Removing a pre-baseline marker
 // shifts every in-flight turn left by one; the marker's own re-append (always
 // at the end, after baseline) does not restore that. The net turn-count delta
@@ -1825,12 +1826,12 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 		schema.NewTurn(schema.TurnUserInput, llm.User(inFlight1)),
 		schema.NewTurn(schema.TurnUserInput, llm.User(inFlight2)),
 	)
-	baselineIdx := s.turnHistoryBaseline
+	baselineIdx := s.turnBoundaries.inFlight
 	s.mu.Unlock()
 
 	preHistory := currentHistory(t, s)
 	if baselineIdx < 0 || baselineIdx >= len(preHistory) || preHistory[baselineIdx].Message.Text() != inFlight0 {
-		t.Fatalf("test setup invalid: turnHistoryBaseline=%d does not point at %q in %d-turn history", baselineIdx, inFlight0, len(preHistory))
+		t.Fatalf("test setup invalid: turnBoundaries.inFlight=%d does not point at %q in %d-turn history", baselineIdx, inFlight0, len(preHistory))
 	}
 	markerIdx := indexOfSteeringMarker(preHistory, "[SESSION ORIENTATION]")
 	if markerIdx < 0 || markerIdx >= baselineIdx {
@@ -1853,11 +1854,11 @@ func TestSession_ManageContext_ShrinksBaselineOnFold_MarkerBeforeBaseline(t *tes
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnHistoryBaseline
+	gotBaseline := s.turnBoundaries.inFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnHistoryBaseline = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }

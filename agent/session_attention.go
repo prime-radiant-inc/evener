@@ -997,12 +997,13 @@ func (s *Session) restoreAttentionTurns(turns []schema.Turn, resident map[string
 
 // delegateAutomaticAttentionHistorySnapshotWithCoverage is the projection an
 // automatic attention drive asks for: the same transcript, coverage and
-// in-flight boundary delegateModelHistorySnapshotWithCoverage returns, plus the
-// user-stopped rows' turns kept out of it. The resident history can still hold
-// a held row's steering turn, so without the filter the drive would present the
-// stopped report through it — the immediate restart the stop exists to prevent.
-// The resident history keeps the turn: an explicit send presents it,
-// and so does the fresh arm that releases the hold.
+// in-flight and image-ownership boundaries
+// delegateModelHistorySnapshotWithCoverage returns, plus the user-stopped
+// rows' turns kept out of it. The resident history can still hold a held row's
+// steering turn, so without the filter the drive would present the stopped
+// report through it — the immediate restart the stop exists to prevent. The
+// resident history keeps the turn: an explicit send presents it, and so does
+// the fresh arm that releases the hold.
 //
 // The held-row set comes from delegatestore, the single authority: a row a user
 // stop holds stays durably queued there and never counts as a runnable wake, so
@@ -1024,8 +1025,8 @@ func (s *Session) delegateAutomaticAttentionHistorySnapshotWithCoverage() (proje
 		if _, stillHeld := held[turn.AttentionID]; turn.AttentionID != "" && stillHeld {
 			// The positions are in the captured history's coordinates: a drop
 			// shifts every later turn one position left, so the caller's
-			// in-flight boundary — an index into the projection — moves with
-			// each drop strictly before it.
+			// in-flight and image-ownership boundaries — indexes into the
+			// projection — move with each drop strictly before them.
 			droppedAt = append(droppedAt, i)
 			continue
 		}
@@ -2347,7 +2348,7 @@ func (s *Session) retainDelegateAttentionTurn(turn schema.Turn, later ...schema.
 	}
 	var at int
 	s.history, at = insertAttentionTurn(s.history, turn, later)
-	s.growTurnHistoryBaseline([]int{at})
+	s.turnBoundaries.grow([]int{at}, false)
 	if at < len(s.history)-1 {
 		s.bumpHistoryRevisionLocked()
 	}
@@ -2365,12 +2366,11 @@ func (s *Session) removeUnverifiedDelegateAttentionTurn(turn schema.Turn) {
 			s.history = append(s.history[:index], s.history[index+1:]...)
 			// Deleting a turn strictly before the N4 boundary shifts every
 			// in-flight turn left by one, so the boundary moves with them —
-			// atomically with the mutation.
+			// atomically with the mutation; the image-ownership baseline
+			// follows the same rule.
 			// Deleting AT the boundary leaves it correct: the next in-flight
 			// turn slides into the boundary index.
-			if index < s.turnHistoryBaseline {
-				s.turnHistoryBaseline--
-			}
+			s.turnBoundaries.shiftForDrops([]int{index})
 			s.bumpHistoryRevisionLocked()
 			return
 		}

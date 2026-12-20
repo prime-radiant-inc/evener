@@ -315,11 +315,11 @@ func TestWebSearch_ExpandHistoryOmitsGoogleGroundingAndLegacyToolPairs(t *testin
 			ResponseProtocol: registry.ProtocolGoogle,
 		}}
 		scope := replayScope{
-			Instance:     "google",
-			Model:        "gemini-3-pro",
-			Protocol:     registry.ProtocolGoogle,
-			InFlightFrom: len(turns),
-			protocolOf:   func(string) string { return registry.ProtocolGoogle },
+			Instance:   "google",
+			Model:      "gemini-3-pro",
+			Protocol:   registry.ProtocolGoogle,
+			boundaries: turnBoundaries{inFlight: len(turns)},
+			protocolOf: func(string) string { return registry.ProtocolGoogle },
 		}
 		if scope.webSearchReplayEligible(turns[0]) {
 			t.Fatal("webSearchReplayEligible returned true for ProtocolGoogle producer")

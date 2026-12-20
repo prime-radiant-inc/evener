@@ -261,6 +261,9 @@ func (s *Session) nextQuotaWaitStampLocked() uint64 {
 // in-flight boundary moves to the present, so the new target's replay
 // provenance rules filter them (no signed thinking or encrypted reasoning
 // another model produced is sent to it), as they would at a turn boundary.
+// The image-ownership baseline stays at the opening user turn: those rounds'
+// user attachments still belong to this turn and must reach the new target
+// for its actionable refusal (#7719).
 func (s *Session) applyModelSwitchPickedDuringWait() {
 	s.mu.Lock()
 	before := s.profile
@@ -268,7 +271,10 @@ func (s *Session) applyModelSwitchPickedDuringWait() {
 	s.applyQueuedModelSwitches(true)
 	s.mu.Lock()
 	if s.profile != before {
-		s.turnHistoryBaseline = len(s.history)
+		// Explicit in-flight-only divergence from the paired boundaries:
+		// replay provenance moves to the present, while image ownership stays
+		// at the opening user turn (#7719).
+		s.turnBoundaries.inFlight = len(s.history)
 	}
 	s.mu.Unlock()
 }
