@@ -564,7 +564,7 @@ func (s *HeadlessClientMutationStore) CompleteTurn(claim HeadlessInputClaim, exe
 // steering while its fence is pending, cancels the running prompt through the
 // caller's callback, and finalizes the fence.
 func (s *HeadlessClientMutationStore) InterruptTurn(
-	ctx context.Context,
+	_ context.Context,
 	params appwire.TurnInterruptParams,
 	sample HeadlessInterruptSample,
 ) (appwire.TurnInterruptResponse, error) {
@@ -622,20 +622,20 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 	if lookup.Lease == nil {
 		return appwire.TurnInterruptResponse{}, appwire.InternalError("interrupt mutation owner is missing")
 	}
-	response, err := s.finishInterruptMutation(ctx, lookup, params, sample)
+	response, err := s.finishInterruptMutation(lookup, params, sample)
 	lookup.Lease.Release()
 	return response, err
 }
 
+// finishInterruptMutation completes an admitted Stop regardless of the caller's
+// context. The reservation is durable and its fence blocks the input store;
+// abandoning it on a client disconnect would leave the fence in flight and let
+// a retry take over and report applied instead of replayed.
 func (s *HeadlessClientMutationStore) finishInterruptMutation(
-	ctx context.Context,
 	lookup clientMutationLookup,
 	params appwire.TurnInterruptParams,
 	sample HeadlessInterruptSample,
 ) (appwire.TurnInterruptResponse, error) {
-	if err := ctx.Err(); err != nil {
-		return appwire.TurnInterruptResponse{}, err
-	}
 	if sample.CancelAndWait != nil && !s.store.interruptCallbackCompleted(params.ClientMutationID) {
 		sample.CancelAndWait()
 		current, terminal, err := s.store.markInterruptCallbackCompleted(lookup.Lease)

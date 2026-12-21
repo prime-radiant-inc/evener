@@ -1327,9 +1327,11 @@ func TestCapacityReclamationDoesNotRaceALaunchingDrive(t *testing.T) {
 	driven, _ := startQuotaDelegate(t, root)
 	testwait.Until(t, "the delegate's first run finishes", func() bool { return subagentDone(driven) })
 	enqueueCompletedJobNotification(t, driven.sess, "job_for_racing_drive")
+	var driveLaunchingOnce sync.Once
 	root.cfg.testOnly.driveLaunching = func() {
-		root.cfg.testOnly.driveLaunching = nil
-		_ = root.createDelegate(context.Background(), delegateArgs{Task: "another piece of work"})
+		driveLaunchingOnce.Do(func() {
+			_ = root.createDelegate(context.Background(), delegateArgs{Task: "another piece of work"})
+		})
 	}
 
 	if !root.driveSubagentNotificationTurn(driven) {

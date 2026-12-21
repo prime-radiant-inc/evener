@@ -617,7 +617,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 	// pre-incorporation, non-transcript failure the start path's give-back keys
 	// on. Nil in production, where it is inert.
 	if fail := s.cfg.testOnly.failTurnBeforeRecording; fail != nil {
-		return "", fail()
+		if err := fail(); err != nil {
+			return "", err
+		}
 	}
 
 	outputs := []string{}

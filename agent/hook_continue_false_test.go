@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -288,8 +289,13 @@ func TestSessionStart_ContinueFalseDoesNotLeakPastAFailedAdmission(t *testing.T)
 	// Fail exactly the first input, before its user turn is recorded. The seam
 	// is the pre-incorporation failure a SessionStart stop can be recorded
 	// across; nil in production.
+	var failOnce sync.Once
 	sess.cfg.testOnly.failTurnBeforeRecording = func() error {
-		sess.cfg.testOnly.failTurnBeforeRecording = nil
+		first := false
+		failOnce.Do(func() { first = true })
+		if !first {
+			return nil
+		}
 		return errors.New("first prompt refused")
 	}
 	warnings := collectWarnings(sess)

@@ -1362,3 +1362,72 @@ func TestEveryMutationHandlerPublishesItsQueueChange(t *testing.T) {
 		})
 	}
 }
+
+type staleQueueEnvelopeSource struct {
+	stubThreadEnvelopeSource
+	provenance  appwire.ConversationProvenanceState
+	parkOnQueue func()
+}
+
+func (s *staleQueueEnvelopeSource) ConversationProvenance() *appwire.ConversationProvenanceState {
+	provenance := s.provenance
+	return &provenance
+}
+
+func (s *staleQueueEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
+	queue := s.queue
+	pending := append([]appwire.PendingMutation(nil), s.pendingMutations...)
+	if park := s.parkOnQueue; park != nil {
+		s.parkOnQueue = nil
+		park()
+	}
+	return queue, pending
+}
+
+// TestStaleQueueSampleCannotRestoreRetiredPendingMutation pins the queue
+// facet's ordering fence: an older sample that read a pending start before it
+// was incorporated must not overwrite a newer clean projection when it lands.
+func TestStaleQueueSampleCannotRestoreRetiredPendingMutation(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "thread")
+	src := &staleQueueEnvelopeSource{}
+	src.provenance = appwire.ConversationProvenanceState{Version: 1, Authoritative: true, InstanceID: "thread", Revision: 1}
+	src.queue = appwire.QueueState{Revision: 1}
+	src.pendingMutations = []appwire.PendingMutation{{
+		ClientMutationID: "start-settled", Method: appwire.MethodTurnStart,
+		ExecutionState: "accepted", TurnID: "turn_m1", ProjectionState: appwire.MutationProjectionPending,
+	}}
+	srv.SetThreadEnvelopeSource(src)
+	srv.RefreshThreadEnvelope()
+	if got := readThreadOverWire(t, srv, "local:thread").Evener.PendingMutations; len(got) != 1 || got[0].TurnID != "turn_m1" {
+		t.Fatalf("seeded pending mutations = %+v, want the initial accepted start", got)
+	}
+
+	parked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	src.parkOnQueue = func() {
+		close(parked)
+		<-release
+	}
+	go func() {
+		defer close(done)
+		srv.refreshFacets(facetQueue)
+	}()
+	<-parked
+	// The turn incorporates and completes while the older sample is in flight.
+	src.provenance.Revision = 2
+	src.queue = appwire.QueueState{Revision: 2}
+	src.pendingMutations = nil
+	srv.refreshFacets(facetQueue)
+	close(release)
+	<-done
+
+	thread := readThreadOverWire(t, srv, "local:thread")
+	if len(thread.Evener.PendingMutations) != 0 {
+		t.Fatalf("pendingMutations = %+v after a newer refresh, want none: a stale sample restored a retired start", thread.Evener.PendingMutations)
+	}
+	if thread.Evener.Queue.Revision != 2 {
+		t.Fatalf("queue revision = %d, want the newer sample's %d", thread.Evener.Queue.Revision, 2)
+	}
+}

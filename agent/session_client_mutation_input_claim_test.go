@@ -393,3 +393,66 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 		requireWireCode(t, err, appwire.CodeConflict)
 	}
 }
+
+// A client disconnect after a Stop's durable reservation must not abandon the
+// admitted Stop: its fence blocks the input store, and a retry that took over
+// would report applied instead of replayed.
+func TestHeadlessInputInterruptCompletesAfterCallerContextCanceled(t *testing.T) {
+	t.Parallel()
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	acceptHeadlessStart(t, store, "start-cancelled-stop", "long work", false)
+	active, ok, err := store.ClaimNextTurn()
+	if err != nil || !ok {
+		t.Fatalf("claim start = %+v ok=%t err=%v", active, ok, err)
+	}
+	if err := store.IncorporateClaim(active); err != nil {
+		t.Fatalf("IncorporateClaim start: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	store.store.faults.AfterReservation = func() error {
+		cancel()
+		return nil
+	}
+	defer func() {
+		store.store.faults.AfterReservation = nil
+		cancel()
+	}()
+	cancelCalled := false
+	stopParams := appwire.TurnInterruptParams{
+		ClientMutationID:   "stop-cancelled",
+		ExpectedInstanceID: headlessSessionID,
+	}
+	stop, err := store.InterruptTurn(ctx, stopParams, HeadlessInterruptSample{
+		Running:           true,
+		SessionProcessing: true,
+		ExecutionRunning:  true,
+		ExecutionTurnID:   active.TurnID,
+		CancelAndWait: func() {
+			cancelCalled = true
+			if err := store.CompleteTurn(active, "interrupted"); err != nil {
+				t.Errorf("CompleteTurn from cancel: %v", err)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("InterruptTurn with canceled caller context: %v", err)
+	}
+	if !cancelCalled {
+		t.Fatal("interrupt abandoned its cancel callback after the caller disconnected")
+	}
+	if stop.Receipt.Disposition != appwire.MutationDispositionApplied || stop.Receipt.TurnID != active.TurnID {
+		t.Fatalf("stop receipt = %+v, want applied on %s", stop.Receipt, active.TurnID)
+	}
+	if fence := store.store.snapshot().InterruptFence; fence != nil {
+		t.Fatalf("interrupt fence after disconnect = %+v, want cleared", fence)
+	}
+
+	replay, err := store.InterruptTurn(context.Background(), stopParams, HeadlessInterruptSample{})
+	if err != nil {
+		t.Fatalf("replay InterruptTurn: %v", err)
+	}
+	if replay.Receipt.Disposition != appwire.MutationDispositionReplayed || replay.Receipt.TurnID != active.TurnID {
+		t.Fatalf("replayed stop = %+v, want replayed for %s", replay, active.TurnID)
+	}
+}

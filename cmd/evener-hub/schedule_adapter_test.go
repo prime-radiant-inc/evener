@@ -115,6 +115,10 @@ func (s *scheduleDaemonEnvelopeSource) ClientMutationProjection() (appwire.Queue
 	return s.current().ClientMutationProjection()
 }
 
+func (s *scheduleDaemonEnvelopeSource) ConversationProvenance() *appwire.ConversationProvenanceState {
+	return s.current().ConversationProvenance()
+}
+
 func (s *scheduleDaemonEnvelopeSource) TaskAggregate() *appwire.TaskAggregate { return nil }
 
 func (s *scheduleDaemonEnvelopeSource) WorkMetrics() (int64, *appwire.EvenerUsage, int64) {

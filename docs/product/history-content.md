@@ -284,7 +284,10 @@ refresh outside the append lock.
 Construction-time first-record events wait for SessionStart publication without delaying the commit-time stamp or later runtime signals, and constructor failure or pre-start close drops held events and stops the emitter.
 Close joins that emitter through the ordinary session lifecycle.
 
-Root envelope refreshes sample `Session.LatestExecutionTurnID()`. Descendants
+Root envelope refreshes sample `Session.LatestExecutionTurnID()`. Queue and
+pending-mutation samples are ordered by the `ConversationProvenance` revision
+they were read at, so an older in-flight sample cannot restore a retired pending
+mutation after a newer refresh. Descendants
 use a `Server.mu`-owned sampler registry bound to runtime incarnation, not just
 session ID. A retained runtime owns its binding until release, before idle
 reclaim or ordinary teardown; failed construction releases its binding too.

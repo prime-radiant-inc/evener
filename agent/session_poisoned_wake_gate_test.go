@@ -445,11 +445,13 @@ func TestStartClaimGoesBackWhenTheTranscriptClosesAfterTheAnnounce(t *testing.T)
 		t.Fatalf("AcceptClientMutationStart: %v", err)
 	}
 	writer := sess.attachedTranscript()
+	var announcedOnce sync.Once
 	sess.cfg.testOnly.clientMutationStartAnnounced = func() {
-		sess.cfg.testOnly.clientMutationStartAnnounced = nil
-		if err := writer.Close(); err != nil {
-			t.Errorf("close the transcript: %v", err)
-		}
+		announcedOnce.Do(func() {
+			if err := writer.Close(); err != nil {
+				t.Errorf("close the transcript: %v", err)
+			}
+		})
 	}
 
 	_, _, err := sess.ProcessClientMutationStart(t.Context(), func(string, ClientMutationStartPhase) {})
@@ -561,9 +563,11 @@ func TestWakeRefusesTheSteeringCarrierWhenPoisonLandsBeforeTheClaim(t *testing.T
 	}
 	// The poisoning lands after the wake has decided the steer is work it could
 	// carry, and before the claim commits.
+	var carrierClaimOnce sync.Once
 	sess.cfg.testOnly.steeringCarrierClaiming = func() {
-		sess.cfg.testOnly.steeringCarrierClaiming = nil
-		poisonSessionTranscript(t, sess)
+		carrierClaimOnce.Do(func() {
+			poisonSessionTranscript(t, sess)
+		})
 	}
 
 	var announced []string
@@ -596,14 +600,16 @@ func TestWakeStandsDownWhenAStopParksTheSteerBeforeTheClaim(t *testing.T) {
 	poisonSessionTranscript(t, sess)
 	// The Stop lands after the wake has decided the steer is work, and before
 	// the claim commits: the claim finds the rail closed and claims nothing.
+	var carrierClaimOnce sync.Once
 	sess.cfg.testOnly.steeringCarrierClaiming = func() {
-		sess.cfg.testOnly.steeringCarrierClaiming = nil
-		if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
-			snapshot.SteeringHeld = true
-			return nil
-		}); err != nil {
-			t.Fatalf("park the steering rail: %v", err)
-		}
+		carrierClaimOnce.Do(func() {
+			if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+				snapshot.SteeringHeld = true
+				return nil
+			}); err != nil {
+				t.Fatalf("park the steering rail: %v", err)
+			}
+		})
 	}
 
 	var announced []string
@@ -668,18 +674,21 @@ func TestClaimSamplesSessionMuOutsideTheStoreSerializer(t *testing.T) {
 	// channel state the claim goroutine may have raced ahead to change.
 	sampled := make(chan struct{})
 	sampledBeforeEntry := make(chan bool, 1)
+	var sampledOnce, serializerOnce sync.Once
 	sess.cfg.testOnly.queueHeadClaimSampled = func() {
-		sess.cfg.testOnly.queueHeadClaimSampled = nil
-		close(sampled)
+		sampledOnce.Do(func() {
+			close(sampled)
+		})
 	}
 	sess.cfg.testOnly.queueHeadClaimInSerializer = func() {
-		sess.cfg.testOnly.queueHeadClaimInSerializer = nil
-		select {
-		case <-sampled:
-			sampledBeforeEntry <- true
-		default:
-			sampledBeforeEntry <- false
-		}
+		serializerOnce.Do(func() {
+			select {
+			case <-sampled:
+				sampledBeforeEntry <- true
+			default:
+				sampledBeforeEntry <- false
+			}
+		})
 	}
 	claimDone := make(chan struct{})
 	go func() {
@@ -712,9 +721,11 @@ func TestStartClaimDoesNotAnnounceATurnItRefused(t *testing.T) {
 	}
 	// The poisoning lands in the claim window, after the pre-check saw a healthy
 	// writer and before the claim commits.
+	var claimOnce sync.Once
 	sess.cfg.testOnly.clientMutationStartClaiming = func() {
-		sess.cfg.testOnly.clientMutationStartClaiming = nil
-		poisonSessionTranscript(t, sess)
+		claimOnce.Do(func() {
+			poisonSessionTranscript(t, sess)
+		})
 	}
 
 	var announced []string
@@ -985,10 +996,12 @@ func startSampledTurnGate(t *testing.T, sess *Session) (sample func() *transcrip
 	sampled := make(chan *transcript.Writer, 1)
 	release := make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
+	var gateOnce sync.Once
 	sess.cfg.testOnly.turnGateSampledTranscript = func(writer *transcript.Writer) {
-		sess.cfg.testOnly.turnGateSampledTranscript = nil
-		sampled <- writer
-		<-release
+		gateOnce.Do(func() {
+			sampled <- writer
+			<-release
+		})
 	}
 	gateDone := make(chan struct{})
 	var gateErr error

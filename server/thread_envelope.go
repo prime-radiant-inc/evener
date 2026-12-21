@@ -34,7 +34,10 @@ import (
 // two overlapping refreshes of one facet can commit in the opposite order to
 // their samples and leave the older value installed. That loss is bounded, not
 // permanent: the next event touching the facet corrects it and TURN_ENDED
-// re-samples everything. A live subscriber never sees it either, because the
+// re-samples everything. The exception is the queue/pending facet: its sample
+// carries the ConversationProvenance revision it was read at, which fences out
+// an older sample so a retired pending mutation cannot be restored after the
+// turn settled. A live subscriber never sees it either, because the
 // notification stream carries the truth. The exposure is a cold thread/read
 // landing inside the window.
 //
@@ -50,7 +53,13 @@ type threadEnvelope struct {
 	Detailed               *DetailedStatus
 	Queue                  appwire.QueueState
 	PendingMutations       []appwire.PendingMutation
-	Tasks                  *appwire.TaskAggregate
+	// queueSampleVersioned records whether the installed queue/pending sample
+	// carries the ConversationProvenance revision it was read at. Older samples
+	// are dropped so a delayed refresh cannot restore a retired pending mutation.
+	queueSampleVersioned  bool
+	queueSampleInstanceID string
+	queueSampleRevision   uint64
+	Tasks                 *appwire.TaskAggregate
 	// TaskStoreOwnerSessionID is projection routing state. It never enters
 	// EvenerThread or any other public AppWire shape.
 	TaskStoreOwnerSessionID string
@@ -472,18 +481,23 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		detailed := src.DetailedStatus()
 		next.Detailed = &detailed
 	}
+	if facets&(facetQueue|facetContext) != 0 {
+		if provenance, ok := src.(conversationProvenanceSource); ok {
+			next.ConversationProvenance = provenance.ConversationProvenance()
+		} else if src == nil && provenanceFn != nil {
+			next.ConversationProvenance = provenanceFn()
+		}
+	}
 	if facets&facetQueue != 0 {
 		if src != nil {
 			next.Queue, next.PendingMutations = src.ClientMutationProjection()
 		} else if projectionFn != nil {
 			next.Queue, next.PendingMutations = projectionFn()
 		}
-	}
-	if facets&(facetQueue|facetContext) != 0 {
-		if provenance, ok := src.(conversationProvenanceSource); ok {
-			next.ConversationProvenance = provenance.ConversationProvenance()
-		} else if src == nil && provenanceFn != nil {
-			next.ConversationProvenance = provenanceFn()
+		if provenance := next.ConversationProvenance; provenance != nil {
+			next.queueSampleVersioned = true
+			next.queueSampleInstanceID = provenance.InstanceID
+			next.queueSampleRevision = provenance.Revision
 		}
 	}
 	if facets&facetTasks != 0 {
@@ -632,8 +646,17 @@ func (e *threadEnvelope) assign(facets envelopeFacet, next threadEnvelope, cwdSt
 		e.Detailed = next.Detailed
 	}
 	if facets&facetQueue != 0 {
-		e.Queue = next.Queue
-		e.PendingMutations = next.PendingMutations
+		// The provenance revision orders concurrent queue/pending samples.
+		// Sources without provenance keep last-writer-wins.
+		if !e.queueSampleVersioned || !next.queueSampleVersioned ||
+			e.queueSampleInstanceID != next.queueSampleInstanceID ||
+			next.queueSampleRevision >= e.queueSampleRevision {
+			e.Queue = next.Queue
+			e.PendingMutations = next.PendingMutations
+			e.queueSampleVersioned = next.queueSampleVersioned
+			e.queueSampleInstanceID = next.queueSampleInstanceID
+			e.queueSampleRevision = next.queueSampleRevision
+		}
 	}
 	if facets&facetTasks != 0 {
 		e.Tasks = next.Tasks

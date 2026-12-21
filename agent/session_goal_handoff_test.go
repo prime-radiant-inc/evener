@@ -730,14 +730,26 @@ func TestGoalHandoffUncommittedDeliveryDoesNotArmSilentResume(t *testing.T) {
 		if arm != nil {
 			arm(t, sess)
 		}
-		// drainEvents rather than the lossless consumer: the legs assert on
-		// requests and events only, and ConsumeEventsLossless on a live-only
-		// session wedges the worker drive (reported, out of scope here).
-		stop := drainEvents(sess)
+		// Observe events synchronously: a drain goroutine over the event channel
+		// is best-effort when nothing authoritative reads it, so a lagging reader
+		// loses later events such as the silent resume once the 256-event buffer
+		// fills. The lossless consumer wedges a live-only session (reported, out
+		// of scope here), so collect through the synchronous descendant hook.
+		var (
+			evMu sync.Mutex
+			evs  []events.SessionEvent
+		)
+		sess.descendantEvent = func(ev events.SessionEvent) {
+			evMu.Lock()
+			evs = append(evs, ev)
+			evMu.Unlock()
+		}
 		processHandoff(ctx, t, sess, goal.Render(objective))
 		requests := adapter.Requests()
 		sess.Close()
-		return requests, stop()
+		evMu.Lock()
+		defer evMu.Unlock()
+		return requests, append([]events.SessionEvent(nil), evs...)
 	}
 
 	cases := []struct {

@@ -502,6 +502,9 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	if waiter == nil {
 		return delegateSendOutcome{result: result}
 	}
+	if observe := s.cfg.testOnly.delegateSendBeforeInlineWait; observe != nil {
+		observe()
+	}
 	resolution := runtime.waitInline(ctx, waiter, maxWaitMS)
 	if resolution.fallback || resolution.packet == nil || resolution.commit == nil {
 		result.TimedOut = true

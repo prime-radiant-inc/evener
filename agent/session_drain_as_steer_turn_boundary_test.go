@@ -1549,12 +1549,14 @@ func TestBufferedAcceptanceWakeDoesNotRetryAFailedInlineCarrier(t *testing.T) {
 // refuseTheNextCarrierClaimWrite arms the store to refuse the write of the next
 // carrier claim, and that write alone.
 func refuseTheNextCarrierClaimWrite(s *Session) {
+	var claimOnce sync.Once
 	s.cfg.testOnly.steeringCarrierClaiming = func() {
-		s.cfg.testOnly.steeringCarrierClaiming = nil
-		s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
-			s.clientMutations.faults.BeforeEffectSnapshotRename = nil
-			return errors.New("injected: claim write refused")
-		}
+		claimOnce.Do(func() {
+			s.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+				s.clientMutations.faults.BeforeEffectSnapshotRename = nil
+				return errors.New("injected: claim write refused")
+			}
+		})
 	}
 }
 
