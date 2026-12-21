@@ -321,6 +321,29 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
         }
     }
 
+    @Test func onlyRecognizedEnvelopesAreUnwrappedAsTransportJSON() throws {
+        let legacy = try #require(one(
+            #"<delegate-notification delegate_id="dlg_1" name="audit">{"service":"NEEDLE_SERVICE"}</delegate-notification>"#))
+        #expect(!legacy.excerptIsStructuredEnvelope)
+        #expect(legacy.message == nil)
+
+        let job = try #require(one("""
+            <job-notification job_id="job_1" event="completed" job_type="delegate" status="completed">
+            Job job_1 completed. Complete output below.
+            excerpt:
+            {"service":"NEEDLE_SERVICE"}
+            </job-notification>
+            """))
+        #expect(!job.excerptIsStructuredEnvelope)
+        #expect(job.message == nil)
+
+        let recognized = try #require(one(
+            #"<delegate-notification delegate_id="dlg_1" name="audit">{"message":"Reviewed.","data":{"verdict":"ship"}}</delegate-notification>"#))
+        #expect(recognized.excerptIsStructuredEnvelope)
+        #expect(recognized.message == "Reviewed.")
+        #expect(recognized.structuredResult == ["verdict": "ship"])
+    }
+
     @Test func aLegacyAttributeFrameKeepsItsStatusAndReasonCode() {
         let parsed = one(
             #"<delegate-notification delegate_id="dlg_2" name="Split the retry loop" status="failed" reason="exit_nonzero"></delegate-notification>"#

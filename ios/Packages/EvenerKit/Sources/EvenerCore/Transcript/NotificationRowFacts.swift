@@ -46,7 +46,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
     public init(_ notification: SteeringNotification, watchedJobName: String? = nil) {
         self.notification = notification
         usesCachedSearch = watchedJobName == nil
-        let excerpt = plainOutput(notification.excerpt)
+        let excerpt = Self.plainExcerpt(of: notification)
         evidence = nil
         concerns = notification.concerns
         isNotice = false
@@ -121,7 +121,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
         case nil: break
         }
         let preview = shown.map { previewForSearch($0) }
-        let excerpt = plainOutput(notification.excerpt)
+        let excerpt = Self.plainExcerpt(of: notification)
         return Self.assemble(
             name: name.map { Self.capped($0, toBytes: Self.searchDisplayLimit) },
             preview: preview.map { Self.tailCapped($0, toBytes: Self.searchDisplayLimit) },
@@ -178,17 +178,18 @@ public struct NotificationRowFacts: Equatable, Sendable {
         case .delegate, .job:
             fields.append(notification.message)
             fields.append(notification.prose)
+            if notification.source == .delegate { fields.append(notification.reason?.nonBlank) }
             if !notification.excerptIsStructuredEnvelope { fields.append(excerpt) }
         case .watch:
             fields.append(proseWithoutWatchNote(notification))
             fields.append(excerpt)
         case .watchSend:
             fields.append(watchSendSearchBody(notification))
-            if notification.watchSendBody == nil { fields.append(notification.message) }
+            fields.append(notification.message)
             fields.append(excerpt)
         case .observerCallback:
             fields.append(notification.message)
-            fields.append(excerpt)
+            if !notification.excerptIsStructuredEnvelope { fields.append(excerpt) }
         }
         fields.append(notification.error)
         switch notification.watchBody {
@@ -227,6 +228,11 @@ public struct NotificationRowFacts: Equatable, Sendable {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let data = try? encoder.encode(result) else { return nil }
         return String(decoding: data, as: UTF8.self).nonBlank
+    }
+
+    private static func plainExcerpt(of notification: SteeringNotification) -> String? {
+        if let cached = notification.plainExcerpt { return cached.nonBlank }
+        return plainOutput(notification.excerpt)
     }
 
     private static func proseWithoutWatchNote(_ notification: SteeringNotification) -> String? {
@@ -294,7 +300,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
 }
 
 /// Output as it reads, its terminal escapes read away; nil when blank.
-private func plainOutput(_ raw: String) -> String? {
+func plainOutput(_ raw: String) -> String? {
     let text = raw.contains("\u{1b}") ? TerminalOutput(parsing: raw).plainText : raw
     return text.nonBlank
 }

@@ -878,12 +878,14 @@ private struct TranscriptList: View {
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, navigating: Bool, includesContext: Bool
     ) -> some View {
         var source = block
+        let timestamp = block.timestamp
         if navigating { source.timestamp = nil }
         return TranscriptBlockView(
             block: source, isFound: false, findWords: words, noticeMatch: match,
-            noticeIncludesContext: includesContext, scope: scope, shelf: shelf, openImage: openImage)
+            noticeIncludesContext: includesContext, noticeTimestamp: navigating ? timestamp : nil,
+            scope: scope, shelf: shelf, openImage: openImage)
             .equatable()
-            .id(match.sourceAnchor + "-block")
+            .id(match.anchor)
     }
 
     private func inlinePassage(_ block: TranscriptBlock, match: TranscriptMatch) -> TranscriptBlockView? {

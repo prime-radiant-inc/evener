@@ -439,6 +439,144 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(!job.searchText.contains("\"concerns\""))
     }
 
+    @Test func envelopePayloadDataStaysSearchableForLegacyAndJobDelegates() throws {
+        let envelope = """
+            {
+              "message": "Reviewed.",
+              "data": {
+                "verdict": "ship",
+                "findings": ["one"],
+                "summary": "ENVELOPE_SUMMARY_NEEDLE_3f1a"
+              }
+            }
+            """
+        let legacyFrame = """
+            <delegate-notification delegate_id="dlg_1" name="audit" status="completed">\(envelope)</delegate-notification>
+            """
+        let legacy = NotificationRowFacts(try notification(legacyFrame))
+        #expect(legacy.searchText.contains("ENVELOPE_SUMMARY_NEEDLE_3f1a"))
+        #expect(legacy.searchText.contains("verdict"))
+        #expect(legacy.searchText.contains("ship"))
+        #expect(legacy.searchText.contains("findings"))
+        #expect(legacy.searchText.contains("one"))
+        #expect(occurrences(of: "Reviewed.", in: legacy.searchText) == 1)
+        #expect(!legacy.searchText.contains("\"message\""))
+        #expect(!legacy.searchText.contains("\"concerns\""))
+
+        let jobFrame = """
+            <job-notification job_id="job_16" event="completed" job_type="delegate" status="completed" reason="exit_zero" intent="Audit retries" output_bytes="\(envelope.utf8.count)" exit_code="0">
+            Job job_16 completed. Complete output below.
+            excerpt:
+            \(envelope)
+            </job-notification>
+            """
+        let job = NotificationRowFacts(try notification(jobFrame))
+        #expect(job.searchText.contains("ENVELOPE_SUMMARY_NEEDLE_3f1a"))
+        #expect(job.searchText.contains("verdict"))
+        #expect(job.searchText.contains("ship"))
+        #expect(job.searchText.contains("findings"))
+        #expect(job.searchText.contains("one"))
+        #expect(occurrences(of: "Reviewed.", in: job.searchText) == 1)
+        #expect(!job.searchText.contains("\"message\""))
+        #expect(!job.searchText.contains("\"concerns\""))
+
+        let dataOnly = """
+            <delegate-notification delegate_id="dlg_2" name="audit" status="completed">{"data":{"verdict":"ship","findings":["one"]}}</delegate-notification>
+            """
+        let dataOnlyFacts = NotificationRowFacts(try notification(dataOnly))
+        #expect(dataOnlyFacts.searchText.contains("verdict"))
+        #expect(dataOnlyFacts.searchText.contains("ship"))
+        #expect(dataOnlyFacts.searchText.contains("findings"))
+        #expect(dataOnlyFacts.searchText.contains("one"))
+    }
+
+    @Test func arbitraryJSONOutputStaysSearchableForLegacyAndJobDelegates() throws {
+        let output = """
+            {
+              "service": "NEEDLE_SERVICE_9d2e",
+              "nested": {"detail": "NESTED_JSON_NEEDLE_4c7f"}
+            }
+            """
+        let legacyFrame = """
+            <delegate-notification delegate_id="dlg_1" name="audit" status="completed">\(output)</delegate-notification>
+            """
+        let legacy = NotificationRowFacts(try notification(legacyFrame))
+        #expect(legacy.searchText.contains("NEEDLE_SERVICE_9d2e"))
+        #expect(legacy.searchText.contains("NESTED_JSON_NEEDLE_4c7f"))
+
+        let jobFrame = """
+            <job-notification job_id="job_16" event="completed" job_type="delegate" status="completed" reason="exit_zero" intent="Audit retries" output_bytes="\(output.utf8.count)" exit_code="0">
+            Job job_16 completed. Complete output below.
+            excerpt:
+            \(output)
+            </job-notification>
+            """
+        let job = NotificationRowFacts(try notification(jobFrame))
+        #expect(job.searchText.contains("NEEDLE_SERVICE_9d2e"))
+        #expect(job.searchText.contains("NESTED_JSON_NEEDLE_4c7f"))
+    }
+
+    @Test func findReadsADelegateTerminalErrorsReasonWhenItsMessageIsGone() throws {
+        let frame = """
+            <delegate-notification delegate_id="dlg_1" name="audit">{"kind":"terminal_error","message":"","metadata":{"outcome":"failed","reason":"run_error_needle"}}</delegate-notification>
+            """
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.searchText.contains("run_error_needle"))
+    }
+
+    @Test func observerCallbackEnvelopesSearchUnwrappedPayloadOnceWithoutRawJSON() throws {
+        let frame = #"""
+            Observer callback:
+            message: x
+            output: {"message":"first\nsecond","data":{"status":"completed","verdict":"OBSERVER_VERDICT_NEEDLE_6a9c"}}
+            """#
+        let parsed = try notification(frame)
+        #expect(parsed.tone == .warning)
+        let facts = NotificationRowFacts(parsed)
+        #expect(facts.evidence == .report("first\nsecond"))
+        #expect(occurrences(of: "first\nsecond", in: facts.searchText) == 1)
+        #expect(facts.searchText.contains("OBSERVER_VERDICT_NEEDLE_6a9c"))
+        #expect(!facts.searchText.contains(#"first\nsecond"#))
+        #expect(!facts.searchText.contains("\"message\""))
+        #expect(!facts.searchText.contains("\"status\""))
+
+        let plain = """
+            Observer callback:
+            output: {"service":"OBSERVER_RAW_NEEDLE_4b7d"}
+            """
+        #expect(NotificationRowFacts(try notification(plain)).searchText.contains("OBSERVER_RAW_NEEDLE_4b7d"))
+    }
+
+    @Test func aWatchSendMessageLongerThanThePreviewCapKeepsItsHeadSearchable() throws {
+        let cap = jobOutputPageMaxBytes
+        let head = "WATCH_SEND_MESSAGE_HEAD_NEEDLE_1a2b"
+        let tail = "WATCH_SEND_MESSAGE_TAIL_NEEDLE_3c4d"
+        let message = head + "\n" + String(repeating: "x", count: cap / 3) + "\n" + tail
+        let indented = message.replacingOccurrences(of: "\n", with: "\n    ")
+        let frame = """
+            <job-notification job_id="job_long" event="watch_send" delivery_id="wd_long" trigger="event: communicate">
+            Watch frame
+            watch_id: watch_long
+            delivery_id: wd_long
+            job_id: job_long
+            trigger: event: communicate
+            note: Watch the long message
+            provenance: external
+            event:
+              kind: communicate
+              message: \(indented)
+              end_turn: false
+              truncated: false
+            </job-notification>
+            """
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.evidence == .report(message))
+        #expect(facts.searchText.contains(head))
+        #expect(facts.searchText.contains(tail))
+        #expect(occurrences(of: head, in: facts.searchText) == 1)
+        #expect(facts.searchText.utf8.count <= cap)
+    }
+
     @Test func aPreviewLongerThanTheSearchCapKeepsItsTailSearchable() throws {
         let cap = jobOutputPageMaxBytes
         let early = "early-preview-needle-1a2b"

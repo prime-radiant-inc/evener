@@ -148,6 +148,9 @@ public struct SteeringNotification: Hashable, Sendable {
     /// and concerns are already separate facts, so its raw JSON is not search
     /// output).
     var excerptIsStructuredEnvelope = false
+    /// The excerpt as it reads, cached while parsing so row facts and Find
+    /// do not reparse terminal escapes. An empty string caches a blank excerpt.
+    var plainExcerpt: String? = nil
     /// Find's bounded search text, computed once when the notification parses.
     var searchableText: String? = nil
     /// A reported run's validated result; `.null` is a present null.
@@ -258,18 +261,40 @@ private struct CommunicateEnvelope {
     var message: String
     var status: String
     var concerns: [String]
+    var payload: JSONValue?
 }
 
-/// A communicate result's envelope {message, data:{status, concerns}}.
+/// A communicate result's envelope {message, data:{status, concerns, ...}}.
+/// Another JSON object is ordinary output, not the envelope.
 private func communicateEnvelope(_ text: String) -> CommunicateEnvelope? {
     guard let parsed = jsonRecord(text) else { return nil }
-    let data = parsed["data"]?.objectMembers ?? [:]
-    let concerns = data["concerns"]?.arrayElements?.map { jsonText($0).trimmed }.filter { !$0.isEmpty } ?? []
+    let data = parsed["data"]?.objectMembers
+    guard parsed["message"]?.stringValue != nil || data != nil else { return nil }
+    let concerns = data?["concerns"]?.arrayElements?.map { jsonText($0).trimmed }.filter { !$0.isEmpty } ?? []
     return CommunicateEnvelope(
-        message: parsed["message"].map(jsonText)?.trimmed ?? "",
-        status: data["status"].map(jsonText)?.trimmed ?? "",
-        concerns: concerns
+        message: parsed["message"]?.stringValue?.trimmed ?? "",
+        status: data?["status"].map(jsonText)?.trimmed ?? "",
+        concerns: concerns,
+        payload: envelopePayload(parsed)
     )
+}
+
+/// The envelope's payload fields, without the message, status and concerns
+/// already carried by the notification's own fields.
+private func envelopePayload(_ parsed: [String: JSONValue]) -> JSONValue? {
+    var fields: [String: JSONValue] = [:]
+    for (key, value) in parsed where key != "message" {
+        if key == "data" {
+            if let members = value.objectMembers {
+                for (member, memberValue) in members where member != "status" && member != "concerns" {
+                    fields[member] = memberValue
+                }
+            }
+        } else if key != "status" && key != "concerns" {
+            fields[key] = value
+        }
+    }
+    return fields.isEmpty ? nil : .object(fields)
 }
 
 /// A watch reason naming a failed delivery rather than a trigger.
@@ -470,6 +495,7 @@ private func parseDelegateNotification(_ block: String) -> SteeringNotification?
     legacy.excerpt = excerpt
     legacy.message = communicate?.message.nonEmpty
     legacy.concerns = communicate?.concerns ?? []
+    legacy.structuredResult = communicate?.payload
     legacy.excerptIsStructuredEnvelope = communicate != nil
     return legacy
 }
@@ -726,6 +752,7 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
     notification.exitCode = exitCode
     notification.transcriptRef = validTranscriptRef(attrs["transcript_ref"])
     notification.excerpt = excerpt
+    notification.structuredResult = communicate?.payload
     notification.excerptIsStructuredEnvelope = communicate != nil
     // A watch's body is its content; every other job's body only repeats the
     // head.
@@ -767,6 +794,8 @@ private func parseObserverCallback(_ stripped: String) -> SteeringNotification? 
     notification.excerpt = decodeNotificationEntities(output.isEmpty ? proseOnly : output)
     notification.message = communicate?.message.nonEmpty
     notification.concerns = communicate?.concerns ?? []
+    notification.structuredResult = communicate?.payload
+    notification.excerptIsStructuredEnvelope = communicate != nil
     return notification
 }
 
@@ -805,6 +834,7 @@ public func parseSteeringNotifications(_ text: String) -> [SteeringFragment] {
 /// and Find's repeated passes reuse the bounded result.
 private func withSearchableText(_ notification: SteeringNotification) -> SteeringNotification {
     var result = notification
+    result.plainExcerpt = plainOutput(result.excerpt) ?? ""
     result.searchableText = NotificationRowFacts(result).makeSearchText()
     return result
 }

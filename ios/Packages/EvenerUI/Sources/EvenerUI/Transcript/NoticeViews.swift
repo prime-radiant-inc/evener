@@ -25,6 +25,7 @@ struct NoticeView: View {
     let openJob: (String) -> Void
     var findMatch: TranscriptMatch? = nil
     var findIncludesContext = true
+    var findTimestamp: Date? = nil
 
     var body: some View {
         if let fragments = notice.notifications, fragments.count > 1 {
@@ -58,9 +59,9 @@ struct NoticeView: View {
                         .id(findMatch.sourceAnchor)
                     FindPassage(result: findMatch, includesContext: findIncludesContext)
                         .accessibilityIdentifier("find.passage")
+                        .modifier(TranscriptTime(timestamp: findTimestamp))
                         .textStyle(.message)
                         .padding(.vertical, 8)
-                        .id(findMatch.anchor)
                 } else {
                     fragmentView(fragment, index: index)
                 }
