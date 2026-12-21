@@ -157,16 +157,6 @@ describe("parseFileReference", () => {
       },
     ],
     [
-      "src/Makefile",
-      "code",
-      { path: "src/Makefile", cwd: "/work/a", readTarget: "/work/a/src/Makefile", provenance: "relative" },
-    ],
-    [
-      "./scripts/release:9:2",
-      "code",
-      { path: "scripts/release", cwd: "/work/a", readTarget: "/work/a/scripts/release", provenance: "relative" },
-    ],
-    [
       "docs/./plan.md",
       "code",
       { path: "docs/plan.md", cwd: "/work/a", readTarget: "/work/a/docs/plan.md", provenance: "relative" },
@@ -221,6 +211,61 @@ describe("parseFileReference", () => {
 
   it.each(accepted)("parses %s on the %s surface", (value, kind, expected) => {
     expect(parseFileReference(value, kind, cwd)).toEqual(expected);
+  });
+
+  it.each([
+    ["README.md", "README.md"],
+    [".settings.json", ".settings.json"],
+    ["docs/retry-budget.md", "docs/retry-budget.md"],
+    ["cmd/main.go", "cmd/main.go"],
+    ["dist/archive.7z", "dist/archive.7z"],
+    ["src/main.c++", "src/main.c++"],
+    ["docs/retry-budget.md:12:4", "docs/retry-budget.md"],
+  ])("links the code span %s under the phone's extension rule", (value, expectedPath) => {
+    expect(parseFileReference(value, "code", cwd)).toEqual({
+      path: expectedPath,
+      cwd: "/work/a",
+      readTarget: `/work/a/${expectedPath}`,
+      provenance: "relative",
+    });
+  });
+
+  it.each([
+    ["./README.md", "README.md"],
+    ["./main.go", "main.go"],
+    ["./vite.config.ts", "vite.config.ts"],
+    ["././README.md", "README.md"],
+  ])("accepts root-relative dotted basename %s on prose and code surfaces", (value, expectedPath) => {
+    for (const kind of ["prose", "code"] as const) {
+      expect(parseFileReference(value, kind, cwd)).toEqual({
+        path: expectedPath,
+        cwd: "/work/a",
+        readTarget: `/work/a/${expectedPath}`,
+        provenance: "relative",
+      });
+    }
+  });
+
+  it.each([
+    ["apostrophe", "src/bob's.go"],
+    ["double quote", 'src/bob"s.go'],
+    ["left single curly quote", "src/bob‘s.go"],
+    ["right single curly quote", "src/bob’s.go"],
+    ["left double curly quote", "src/bob“s.go"],
+    ["right double curly quote", "src/bob”s.go"],
+  ])("rejects prose and code literals containing a %s", (_name, value) => {
+    for (const kind of ["prose", "code"] as const) {
+      expect(parseFileReference(value, kind, cwd)).toBeUndefined();
+    }
+  });
+
+  it("keeps dotted numeric prose suffixes linkable while code requires a letter extension", () => {
+    expect(parseFileReference("logs/server.log.1", "prose", cwd)).toEqual({
+      path: "logs/server.log.1",
+      cwd: "/work/a",
+      readTarget: "/work/a/logs/server.log.1",
+      provenance: "relative",
+    });
   });
 
   it("keeps display identity separate from captured read authority", () => {
@@ -289,15 +334,31 @@ describe("parseFileReference", () => {
     ["a@example.test/docs/plan.md", "prose"],
     ["example.test/docs/plan.md", "prose"],
     ["v1.2/docs/plan.md", "prose"],
+    ["./example.test/docs/a.md", "prose"],
+    ["./v1.2/docs/a.md", "prose"],
+    ["././example.test/docs/a.md", "prose"],
+    ["././v1.2/main.go", "prose"],
     ["../docs/plan.md", "prose"],
     ["/work/a-other/docs/plan.md", "prose"],
     ["README", "code"],
     ["Makefile", "code"],
+    ["src/Makefile", "code"],
+    ["ios/Makefile", "code"],
+    ["./scripts/release:9:2", "code"],
+    ["cmd/evener-hub", "code"],
+    ["lunaroute/deepseek-4.1-flash", "code"],
+    ["anthropic/claude-3.5-sonnet", "code"],
+    ["z-ai/glm-4.6v", "code"],
+    ["logs/server.log.1", "code"],
     ["npm run build", "code"],
     ["go test ./...", "code"],
     ["src/", "code"],
     ["docs/archive.md/.", "code"],
     ["https://host/docs/plan.md", "code"],
+    ["./example.test/docs/a.md", "code"],
+    ["./v1.2/docs/a.md", "code"],
+    ["././example.test/docs/a.md", "code"],
+    ["././v1.2/main.go", "code"],
     ["README.md:12", "link"],
     ["https://host/docs/plan.md", "link"],
     ["HTTPS://host/docs/plan.md", "link"],
@@ -416,6 +477,10 @@ describe("findFileReferences", () => {
       "a@example.test/docs/plan.md",
       "example.test/docs/plan.md",
       "v1.2/docs/plan.md",
+      "./example.test/docs/a.md",
+      "./v1.2/docs/a.md",
+      "././example.test/docs/a.md",
+      "././v1.2/main.go",
       "docs/foo(bar)/plan.md",
       "//host/docs/plan.md",
       "[../docs/plan.md]",
@@ -484,6 +549,36 @@ describe("findFileReferences", () => {
           readTarget: "/work/a/src/good.ts",
           provenance: "absolute",
         },
+      },
+    ]);
+  });
+
+  it("recognizes root-relative dotted basenames in prose", () => {
+    expect(findFileReferences("./README.md ./main.go ./vite.config.ts ././README.md", cwd)).toEqual([
+      {
+        start: 0,
+        end: 11,
+        reference: { path: "README.md", cwd: "/work/a", readTarget: "/work/a/README.md", provenance: "relative" },
+      },
+      {
+        start: 12,
+        end: 21,
+        reference: { path: "main.go", cwd: "/work/a", readTarget: "/work/a/main.go", provenance: "relative" },
+      },
+      {
+        start: 22,
+        end: 38,
+        reference: {
+          path: "vite.config.ts",
+          cwd: "/work/a",
+          readTarget: "/work/a/vite.config.ts",
+          provenance: "relative",
+        },
+      },
+      {
+        start: 39,
+        end: 52,
+        reference: { path: "README.md", cwd: "/work/a", readTarget: "/work/a/README.md", provenance: "relative" },
       },
     ]);
   });
@@ -604,6 +699,79 @@ describe("scratch-rooted references", () => {
       expect(bindScratchPath(value, scratchDir)).toBeUndefined();
     }
     expect(bindScratchPath("shot.png", "")).toBeUndefined();
+  });
+});
+
+describe("worktree and scratch code-span paths", () => {
+  const worktreeCwd = "/home/jesse/.local/state/evener/projects/evener/worktrees/evener/settle-fix";
+  const scratchDir = "/tmp/evener-scratch-s1/s1";
+  const artifactsDir = "/state/projects/p/sessions/s1/artifacts";
+
+  it("binds relative and absolute code spans inside a worktree", () => {
+    expect(parseFileReference("agent/retirement.go", "code", worktreeCwd)).toEqual({
+      path: "agent/retirement.go",
+      cwd: worktreeCwd,
+      readTarget: `${worktreeCwd}/agent/retirement.go`,
+      provenance: "relative",
+    });
+    expect(parseFileReference(`${worktreeCwd}/internal/dispatch/retry.go:1977`, "code", worktreeCwd)).toEqual({
+      path: "internal/dispatch/retry.go",
+      cwd: worktreeCwd,
+      readTarget: `${worktreeCwd}/internal/dispatch/retry.go`,
+      provenance: "absolute",
+    });
+  });
+
+  it("binds an absolute scratch code span through its advertised root", () => {
+    expect(parseFileReference(`${scratchDir}/shot-6.png`, "code", worktreeCwd, { artifactsDir, scratchDir })).toEqual({
+      path: "shot-6.png",
+      cwd: scratchDir,
+      readTarget: `${scratchDir}/shot-6.png`,
+      provenance: "absolute",
+      root: "scratch",
+    });
+    expect(parseFileReference(`${scratchDir}/shot-6.png`, "code", worktreeCwd, { artifactsDir })).toBeUndefined();
+  });
+
+  it("applies the phone's extension rule to worktree and scratch code spans", () => {
+    expect(parseFileReference("lunaroute/deepseek-4.1-flash", "code", worktreeCwd)).toBeUndefined();
+    expect(parseFileReference("ios/Makefile", "code", worktreeCwd)).toBeUndefined();
+    expect(
+      parseFileReference(`${scratchDir}/logs/server.log.1`, "code", worktreeCwd, { artifactsDir, scratchDir }),
+    ).toBeUndefined();
+  });
+
+  it("keeps worktree prose and scratch prose bound under the existing prose rule", () => {
+    expect(findFileReferences("Edited agent/retirement.go in the worktree.", worktreeCwd)).toEqual([
+      {
+        start: 7,
+        end: 26,
+        reference: {
+          path: "agent/retirement.go",
+          cwd: worktreeCwd,
+          readTarget: `${worktreeCwd}/agent/retirement.go`,
+          provenance: "relative",
+        },
+      },
+    ]);
+    expect(
+      findFileReferences(`Screenshot at ${scratchDir}/logs/server.log.1 shows it.`, worktreeCwd, {
+        artifactsDir,
+        scratchDir,
+      }),
+    ).toEqual([
+      {
+        start: 14,
+        end: 57,
+        reference: {
+          path: "logs/server.log.1",
+          cwd: scratchDir,
+          readTarget: `${scratchDir}/logs/server.log.1`,
+          provenance: "absolute",
+          root: "scratch",
+        },
+      },
+    ]);
   });
 });
 

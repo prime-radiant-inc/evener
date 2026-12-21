@@ -1,3 +1,5 @@
+import { basename } from "./pathRows";
+
 export type FileReferenceKind = "prose" | "code" | "link";
 
 export interface FileReference {
@@ -41,6 +43,7 @@ export interface ServedRoots {
 }
 
 const WHITESPACE = /\s/u;
+const TOKEN_DELIMITER = /[\s"'“”‘’]/u;
 const SCHEME = /^[a-z][a-z\d+.-]*:/iu;
 const DOMAIN_SEGMENT = /^(?:[a-z\d-]+\.)+[a-z]{2,}$/iu;
 const VERSION_SEGMENT = /^v?\d+(?:\.\d+)+$/iu;
@@ -201,14 +204,25 @@ function proseSurface(value: string): LiteralSurface {
 }
 
 function hasFilenameExtension(path: string): boolean {
-  const filename = path.split("/").at(-1) ?? "";
-  return /^.+\.[^./]+$/u.test(filename);
+  return /^.+\.[^./]+$/u.test(basename(path));
+}
+
+// Code spans match the phone's WorkingFile.linkingPaths rule: the final
+// component needs an extension starting with an ASCII letter (or `7z`), so
+// model aliases such as `lunaroute/deepseek-4.1-flash` and extensionless paths
+// such as `ios/Makefile` stay code instead of becoming file links.
+function hasCodeFilenameExtension(path: string): boolean {
+  return /^.+(?:\.[A-Za-z][A-Za-z0-9+]*|\.7z)$/u.test(basename(path));
 }
 
 function hasAmbiguousLiteralPrefix(value: string): boolean {
   if (SCHEME.test(value) || value.includes("@")) return true;
-  if (!value.includes("/")) return false;
-  const firstSegment = value.replace(/^\.\//u, "").split("/")[0] ?? "";
+  if (!value.includes("/") || value.startsWith("/")) return false;
+  const normalized = normalizedPath(value);
+  if (!normalized) return false;
+  const separator = normalized.value.indexOf("/");
+  if (separator < 0) return false;
+  const firstSegment = normalized.value.slice(0, separator);
   return DOMAIN_SEGMENT.test(firstSegment) || VERSION_SEGMENT.test(firstSegment);
 }
 
@@ -221,12 +235,13 @@ function parseLiteral(
   const surface = kind === "prose" ? proseSurface(value) : stripLocation(value);
   if (
     surface.path === "" ||
-    WHITESPACE.test(value) ||
+    TOKEN_DELIMITER.test(value) ||
     hasAmbiguousLiteralPrefix(surface.path) ||
     AMBIGUOUS_BRACKET.test(surface.path)
   ) {
     return undefined;
   }
+  if (kind === "code" && !hasCodeFilenameExtension(surface.path)) return undefined;
 
   // bindFilePath returns any relative path bound to the working directory, so
   // only an absolute path the working directory refuses reaches a served root
@@ -238,7 +253,7 @@ function parseLiteral(
   if (kind === "prose") {
     return value.includes("/") && hasFilenameExtension(reference.path) ? reference : undefined;
   }
-  return value.includes("/") || hasFilenameExtension(reference.path) ? reference : undefined;
+  return reference;
 }
 
 function parseLink(value: string, cwd: string, served?: ServedRoots): FileReference | undefined {
@@ -278,7 +293,7 @@ export function parseFileReference(
 }
 
 function isTokenBoundary(character: string): boolean {
-  return WHITESPACE.test(character) || /["'“”‘’]/u.test(character);
+  return TOKEN_DELIMITER.test(character);
 }
 
 interface ProseCandidate {
