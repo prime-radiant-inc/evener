@@ -676,6 +676,18 @@ func TestNearestEditLineUsesAlignedContext(t *testing.T) {
 			wantLine: 2,
 		},
 		{
+			name:     "two-line comment keeps surviving first-line anchor",
+			content:  "func target() {\n# inserted one\n# inserted two\nprepare()\ncommit()\n}\n",
+			old:      []string{"func target() {", "prepare()", "commit()"},
+			wantLine: 1,
+		},
+		{
+			name:     "later-line fallback survives two-line comment when anchor is gone",
+			content:  "# inserted one\n# inserted two\nprepare()\ncommit()\n",
+			old:      []string{"func target() {", "prepare()", "commit()"},
+			wantLine: 2,
+		},
+		{
 			name:     "partial first-line score does not veto exact later line",
 			content:  "timeout = 3\nattempts = 5\nmode = production\n",
 			old:      []string{"retries = 3", "mode = production"},

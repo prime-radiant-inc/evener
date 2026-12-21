@@ -411,7 +411,9 @@ func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool)
 		return 0, false
 	}
 	best, bestScore := 0, -1.0
-	prevAnchor := false
+	// Keep an exact first-line anchor across the next two window starts.
+	anchorAge := 2
+	advanceAnchor := func() { anchorAge = min(anchorAge+1, 2) }
 	evaluate := func(start int, window []string) {
 		score, first := 0.0, 0.0
 		eligible := false
@@ -438,15 +440,15 @@ func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool)
 				}
 			}
 		}
-		if first < 0.5 && !eligible {
-			prevAnchor = false
+		if first < 0.5 && (!eligible || anchorAge < 2) {
+			advanceAnchor()
 			return
 		}
-		if first < 0.5 && prevAnchor {
-			prevAnchor = false
-			return
+		if firstExact {
+			anchorAge = 0
+		} else {
+			advanceAnchor()
 		}
-		prevAnchor = firstExact
 		switch {
 		case score > bestScore+nearestScoreTolerance:
 			best, bestScore, tied = start+1, score, false
@@ -650,10 +652,18 @@ func foldedSubstringColumn(line, want string) (int, bool) {
 	}
 	idx := strings.Index(fLine, fWant)
 	runes := utf8.RuneCountInString(fLine[:idx])
+	if runes == 0 && leadingWhitespace(line) == leadingWhitespace(want) {
+		return 1, true
+	}
 	if runes >= len(cols) {
 		return 0, false
 	}
 	return cols[runes], true
+}
+
+func leadingWhitespace(s string) string {
+	rest := strings.TrimLeftFunc(s, unicode.IsSpace)
+	return s[:len(s)-len(rest)]
 }
 
 func hasLetterOrDigit(s string) bool {

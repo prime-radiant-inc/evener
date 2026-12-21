@@ -321,6 +321,22 @@ func TestEditMissShowsOriginalDrift(t *testing.T) {
 			wantRegion: "L1:\ntitle = \"don’t\"",
 		},
 		{
+			name:       "folded indented line preserves matching leading whitespace",
+			content:    "\treturn \"don’t\"",
+			old:        "\treturn \"don't\"",
+			actual:     "\treturn \"don’t\"",
+			wantDetail: "first difference at L1, column 13: wanted '\\'', got '\\u2019'",
+			wantRegion: "L1:\n\treturn \"don’t\"",
+		},
+		{
+			name:       "folded mid-line match preserves file column after indentation",
+			content:    "\tstatus = \"don’t\"",
+			old:        "don't",
+			actual:     "don’t",
+			wantDetail: "first difference at L1, column 15: wanted '\\'', got '\\u2019'",
+			wantRegion: "L1:\n\tstatus = \"don’t\"",
+		},
+		{
 			name:       "missing final newline at EOF",
 			content:    "header\nship Friday",
 			old:        "header\nship Friday\n",
