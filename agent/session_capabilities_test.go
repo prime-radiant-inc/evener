@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -421,6 +423,62 @@ func TestProbeCapabilitiesLive(t *testing.T) {
 	}
 	if p.goCache == "" || p.goModCache == "" {
 		t.Errorf("go env must resolve GOCACHE/GOMODCACHE: %+v", p)
+	}
+}
+
+// TestProbeCapabilitiesGoEnvPinsToolchainLocal runs the real probe script
+// through a real execution environment with a stub `go` first on PATH that
+// records the GOTOOLCHAIN value each invocation carried. The pin must reach
+// every `go env` invocation the probe script makes, and the probe must still
+// consume the stub's answers.
+func TestProbeCapabilitiesGoEnvPinsToolchainLocal(t *testing.T) {
+	stubDir := t.TempDir()
+	record := filepath.Join(t.TempDir(), "go-invocations.txt")
+	stub := filepath.Join(stubDir, "go")
+	script := "#!/bin/sh\n" +
+		"echo \"GOTOOLCHAIN=${GOTOOLCHAIN-}\" >> \"$PROBE_STUB_RECORD\"\n" +
+		"if [ \"$1\" = \"env\" ]; then\n" +
+		"  case \"$2\" in\n" +
+		"    GOCACHE) echo /stub/gocache ;;\n" +
+		"    GOMODCACHE) echo /stub/gomodcache ;;\n" +
+		"  esac\n" +
+		"fi\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Force a known non-local starting state so the test is red on hosts whose
+	// ambient environment happens to set GOTOOLCHAIN=local.
+	t.Setenv("GOTOOLCHAIN", "auto")
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PROBE_STUB_RECORD", record)
+
+	dir := t.TempDir()
+	env := execenv.NewLocalExecutionEnvironment(dir)
+	t.Cleanup(env.Cleanup)
+
+	// Drive the tool probe directly: this test's contract is the tool probe's
+	// go env calls, and the un-asserted git probe adds host-dependent stall
+	// exposure without adding coverage here.
+	out, ok := runProbeScript(env, dir, toolProbeScript(), toolProbeTimeout)
+	if !ok {
+		t.Fatal("tool probe did not produce a usable reply")
+	}
+	p := parseToolProbe(out)
+	if !p.toolsProbed || p.goCache != "/stub/gocache" || p.goModCache != "/stub/gomodcache" {
+		t.Fatalf("probe did not consume the stub go's answers: %+v", p)
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("stub go was never invoked: %v", err)
+	}
+	entries := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(entries) < 2 {
+		t.Fatalf("expected both go env invocations recorded, got %q", string(data))
+	}
+	for _, e := range entries {
+		if e != "GOTOOLCHAIN=local" {
+			t.Errorf("probe invoked go without GOTOOLCHAIN=local: %q (all entries: %q)", e, string(data))
+		}
 	}
 }
 
