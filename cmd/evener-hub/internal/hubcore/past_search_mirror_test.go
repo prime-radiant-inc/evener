@@ -306,6 +306,29 @@ func TestSearchTrimsTrailingPunctuationFromPunctuationQueries(t *testing.T) {
 	}
 }
 
+// Escaped punctuation and regex lazy quantifiers keep their final question
+// mark, while sentence punctuation still trims from code and brace literals.
+func TestPastSearchTermsPreserveCodePunctuation(t *testing.T) {
+	cases := []struct {
+		query string
+		want  string
+	}{
+		{`\?`, `\?`},
+		{`.*?`, `.*?`},
+		{`!==.`, `!==`},
+		{`{ }.`, `{ }`},
+		{`C++?`, `c++`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.query, func(t *testing.T) {
+			got := pastSearchTerms(searchFold(tc.query))
+			if len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("pastSearchTerms(%q) = %q, want [%q]", tc.query, got, tc.want)
+			}
+		})
+	}
+}
+
 // The mirror folds Latin diacritics through remove_diacritics, so a saved
 // accent keeps its text while a plain-ASCII search still finds it.
 func TestFTSFoldsDiacritics(t *testing.T) {

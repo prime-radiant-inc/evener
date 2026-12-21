@@ -1735,7 +1735,8 @@ func pastSearchTermsSplit(folded string, trimTrailing bool) []string {
 }
 
 // trimPastSearchTrailingPunctuation strips trailing sentence punctuation from
-// a term while preserving a final "/.", "/..", or "/..." path component.
+// a term while preserving a final "/.", "/..", or "/..." path component,
+// escaped punctuation ("\?"), and lazy star quantifiers (".*?").
 func trimPastSearchTrailingPunctuation(term string) string {
 	for len(term) > 0 {
 		if strings.HasSuffix(term, "/.") || strings.HasSuffix(term, "/..") || strings.HasSuffix(term, "/...") {
@@ -1743,12 +1744,23 @@ func trimPastSearchTrailingPunctuation(term string) string {
 		}
 		switch term[len(term)-1] {
 		case '.', '!', '?':
+			if strings.HasSuffix(term, "*?") || trailingBackslashRunOdd(term[:len(term)-1]) {
+				return term
+			}
 			term = term[:len(term)-1]
 		default:
 			return term
 		}
 	}
 	return term
+}
+
+func trailingBackslashRunOdd(s string) bool {
+	n := 0
+	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
+		n++
+	}
+	return n%2 == 1
 }
 
 // isPastSearchListSeparator reports the punctuation that ends a search term
