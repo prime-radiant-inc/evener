@@ -27,7 +27,13 @@ struct BoardSearchTests {
     private func preview(of parts: [SearchSnippetPart]) throws -> AttributedString {
         let hit = SearchHit(transcriptKey: "item", snippet: parts)
         let row = SearchResultRow(result: SearchResult(hits: [hit]), nested: false, indirect: false)
-        return try #require(row.hitPreview)
+        let preview = try #require(row.hitPreview)
+        #expect(!hasFenceScalar(preview))
+        return preview
+    }
+
+    private func hasFenceScalar(_ preview: AttributedString) -> Bool {
+        String(preview.characters).unicodeScalars.contains { $0 == "\u{E000}" || $0 == "\u{E001}" }
     }
 
     /// Where each tagged run starts and ends, in characters of the preview.
@@ -89,6 +95,26 @@ struct BoardSearchTests {
         #expect(taggedTexts(doubled) == ["b"])
     }
 
+    @Test func aMatchedPartBeforeACombiningAccentTagsTheWholeAccentedCharacter() throws {
+        let word = "cafe\u{301}"
+        let preview = try preview(of: [
+            SearchSnippetPart(text: "a ", match: false),
+            SearchSnippetPart(text: "cafe", match: true),
+            SearchSnippetPart(text: "\u{301} b", match: false),
+        ])
+        #expect(taggedTexts(preview) == [word])
+        #expect(String(preview.characters).unicodeScalars.map(\.value) == "a \(word) b".unicodeScalars.map(\.value))
+    }
+
+    @Test func aMatchedAddressInsideAngleBracketsStillShowsAsTheParserWouldShowIt() throws {
+        let preview = try preview(of: [
+            SearchSnippetPart(text: "see <", match: false),
+            SearchSnippetPart(text: "https", match: true),
+            SearchSnippetPart(text: "://example.com> now", match: false),
+        ])
+        #expect(!String(preview.characters).contains("<"))
+    }
+
     @Test func aPreviewCutBeforeItsFirstMatchTagsExactlyTheMatchedWord() throws {
         let word = "needle"
         let preview = try preview(of: [
@@ -128,6 +154,7 @@ struct BoardSearchTests {
         let result = try #require(search.sessionResults().first { $0.result.ref == rootRef })
         let preview = try #require(result.hitPreview)
 
+        #expect(!hasFenceScalar(preview))
         let words = Set(query.lowercased().split(separator: " ").map(String.init))
         let tagged = taggedTexts(preview)
         #expect(!tagged.isEmpty)

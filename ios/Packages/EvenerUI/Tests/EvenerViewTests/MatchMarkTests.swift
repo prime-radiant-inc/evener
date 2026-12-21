@@ -1,4 +1,4 @@
-import EvenerDesign
+@testable import EvenerDesign
 import EvenerMarkdown
 import Foundation
 import SwiftUI
@@ -28,7 +28,7 @@ struct MatchMarkTests {
         #expect(runs(of: text, at: current).allSatisfy { $0.swiftUI.backgroundColor == Theme.accent })
         #expect(runs(of: text, at: current).allSatisfy { $0.swiftUI.foregroundColor == Theme.onAccent })
         #expect(runs(of: text, at: other).allSatisfy { $0.swiftUI.backgroundColor == Theme.selection })
-        #expect(runs(of: text, at: other).allSatisfy { $0.swiftUI.foregroundColor == Theme.ink })
+        #expect(runs(of: text, at: other).allSatisfy { $0.swiftUI.foregroundColor == nil })
         #expect(text.runs.allSatisfy { $0.inlinePresentationIntent == nil })
     }
 
@@ -46,7 +46,7 @@ struct MatchMarkTests {
         #expect(grounds[0].1 == Theme.onAccent)
         #expect(grounds[0].2 == matches[0].matched)
         #expect(grounds[1].0 == Theme.selection)
-        #expect(grounds[1].1 == Theme.ink)
+        #expect(grounds[1].1 == nil)
         #expect(text.runs.allSatisfy { $0.inlinePresentationIntent == nil })
     }
 
@@ -90,5 +90,58 @@ struct MatchMarkTests {
             #expect(text[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.accentFill })
         }
         #expect(text.runs.allSatisfy { $0.swiftUI.backgroundColor != Theme.accent })
+    }
+
+    /// "see ledger words now", with the middle two words carrying `style`.
+    private func styledParagraph(
+        marking mark: (AttributedString, TranscriptMatch) -> AttributedString?,
+        apply style: (inout AttributedSubstring) -> Void
+    ) throws -> (text: AttributedString, range: Range<AttributedString.Index>) {
+        let source = "see ledger words now"
+        var text = AttributedString(source)
+        let words = try #require(text.range(of: "ledger words"))
+        style(&text[words])
+        let match = try #require(TranscriptMatch.occurrences(of: "ledger", in: source, block: "reply").first)
+        let marked = try #require(mark(text, match))
+        let styled = InlineStyling.styled(marked, in: .message, codeSize: nil)
+        return (styled, try #require(match.inlineRange(in: styled)))
+    }
+
+    @Test func theCurrentMatchInsideALinkKeepsItsMarkAndTheLink() throws {
+        let link = try #require(URL(string: "https://example.com/ledger"))
+        let (text, range) = try styledParagraph(
+            marking: { $0.marking($1, ground: Theme.accent, ink: Theme.onAccent) },
+            apply: { $0.link = link })
+        #expect(text[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.onAccent })
+        #expect(text[range].runs.allSatisfy { $0.swiftUI.backgroundColor == Theme.accent })
+        #expect(text[range].runs.allSatisfy { $0.link == link })
+        #expect(text[range].runs.allSatisfy { $0.swiftUI.underlineStyle != nil })
+    }
+
+    @Test func theCurrentMatchInsideStruckThroughTextKeepsItsMarkAndTheLine() throws {
+        let (text, range) = try styledParagraph(
+            marking: { $0.marking($1, ground: Theme.accent, ink: Theme.onAccent) },
+            apply: { $0.inlinePresentationIntent = .strikethrough })
+        #expect(text[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.onAccent })
+        #expect(text[range].runs.allSatisfy { $0.swiftUI.strikethroughStyle != nil })
+    }
+
+    @Test func anotherMatchInsideALinkKeepsTheLinksInk() throws {
+        let link = try #require(URL(string: "https://example.com/ledger"))
+        let (text, range) = try styledParagraph(
+            marking: { text, _ in text.marking("ledger") },
+            apply: { $0.link = link })
+        #expect(text[range].runs.allSatisfy { $0.swiftUI.backgroundColor == Theme.selection })
+        #expect(text[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.accentInk })
+        #expect(text[range].runs.allSatisfy { $0.link == link })
+    }
+
+    @Test func aSentMessagesReversedMarkInsideALinkKeepsItsInk() throws {
+        let link = try #require(URL(string: "https://example.com/ledger"))
+        let (text, range) = try styledParagraph(
+            marking: { $0.marking($1, ground: Theme.onFill, ink: Theme.accentFill) },
+            apply: { $0.link = link })
+        #expect(text[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.accentFill })
+        #expect(text[range].runs.allSatisfy { $0.link == link })
     }
 }

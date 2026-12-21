@@ -9,25 +9,26 @@ import SwiftUI
 
 extension AttributedString {
     func marking(
-        _ match: TranscriptMatch, markdownSource: String? = nil, ground: Color = Theme.selection, ink: Color = Theme.ink
+        _ match: TranscriptMatch, markdownSource: String? = nil, ground: Color = Theme.selection, ink: Color? = nil
     ) -> AttributedString? {
         guard let range = match.inlineRange(in: self, markdownSource: markdownSource) else { return nil }
         var marked = self
         marked[range].swiftUI.backgroundColor = ground
-        marked[range].swiftUI.foregroundColor = ink
+        if let ink { marked[range].swiftUI.foregroundColor = ink }
         return marked
     }
 
     /// The text with every occurrence of `words` set on `ground` in `ink`,
-    /// compared as Find compares: ignoring case and accents.
-    func marking(_ words: String, ground: Color = Theme.selection, ink: Color = Theme.ink) -> AttributedString {
+    /// compared as Find compares: ignoring case and accents. A match with no
+    /// `ink` keeps the ink its words already have.
+    func marking(_ words: String, ground: Color = Theme.selection, ink: Color? = nil) -> AttributedString {
         var marked = self
         var from = marked.startIndex
         while from < marked.endIndex,
             let found = marked[from...].range(of: words, options: [.caseInsensitive, .diacriticInsensitive])
         {
             marked[found].swiftUI.backgroundColor = ground
-            marked[found].swiftUI.foregroundColor = ink
+            if let ink { marked[found].swiftUI.foregroundColor = ink }
             from = found.upperBound
         }
         return marked

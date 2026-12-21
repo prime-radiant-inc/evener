@@ -326,15 +326,16 @@ public struct SearchResultRow: Hashable, Sendable {
     /// inside the row independently actionable.
     public var hitPreview: AttributedString? {
         guard let hit = firstHit else { return nil }
-        // Each matched part is fenced by markers that no Markdown syntax or
-        // whitespace handling touches, so its place in the displayed text is
-        // read back after the text is flattened.
-        let open: Character = "\u{E000}"
-        let close: Character = "\u{E001}"
-        func flattened(_ text: String) -> [Character] {
-            Array(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+        // Each matched part is fenced by markers that no whitespace handling
+        // touches, so its place in the displayed text is read back after the
+        // text is flattened. The fences are found by scalar: a closing fence
+        // before a combining accent joins it into one Character.
+        let open: Unicode.Scalar = "\u{E000}"
+        let close: Unicode.Scalar = "\u{E001}"
+        func flattened(_ text: String) -> String {
+            text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
-        func plain(_ text: String) -> [Character] {
+        func plain(_ text: String) -> String {
             let decoded = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
             return flattened(decoded.map { String($0.characters) } ?? text)
         }
@@ -345,24 +346,61 @@ public struct SearchResultRow: Hashable, Sendable {
             else { return part.text }
             return "\(part.text[..<first])\(open)\(part.text[first...last])\(close)\(part.text[part.text.index(after: last)...])"
         }
+        let literal = hit.snippet.map(\.text).joined()
         let fenced = hit.snippet.map(fence).joined()
-        func unfenced(_ characters: [Character]) -> (text: [Character], matches: [Range<Int>]) {
-            var text: [Character] = []
-            var matches: [Range<Int>] = []
+        /// The text without its fences, and each fenced span as a range of
+        /// Characters, widened to whole Characters.
+        func unfenced(_ text: String) -> (display: [Character], matches: [Range<Int>]) {
+            var scalars = String.UnicodeScalarView()
+            var spans: [Range<Int>] = []
             var start: Int?
-            for character in characters {
-                if character == open {
-                    start = text.count
-                } else if character == close {
-                    if let from = start, text[from...].contains(where: { !$0.isWhitespace }) { matches.append(from..<text.count) }
+            for scalar in text.unicodeScalars {
+                if scalar == open {
+                    start = scalars.count
+                } else if scalar == close {
+                    if let from = start, scalars.dropFirst(from).contains(where: { !$0.properties.isWhitespace }) {
+                        spans.append(from..<scalars.count)
+                    }
                     start = nil
                 } else {
-                    text.append(character)
+                    scalars.append(scalar)
                 }
             }
-            return (text, matches)
+            let display = Array(String(scalars))
+            var starts: [Int] = []
+            var total = 0
+            for character in display {
+                starts.append(total)
+                total += character.unicodeScalars.count
+            }
+            let matches = spans.compactMap { span -> Range<Int>? in
+                guard let first = starts.lastIndex(where: { $0 <= span.lowerBound }),
+                    let last = starts.lastIndex(where: { $0 < span.upperBound })
+                else { return nil }
+                return first..<(last + 1)
+            }
+            return (display, matches)
         }
         var (display, matches) = unfenced(plain(fenced))
+        let direct = plain(literal)
+        if String(display) != direct {
+            // The fences changed how Markdown read the text (an address in
+            // angle brackets stops being an autolink): show what the text
+            // alone reads as, and find each matched part in order.
+            display = Array(direct)
+            matches = []
+            var cursor = direct.startIndex
+            for part in hit.snippet where part.match {
+                let term = plain(part.text)
+                guard !term.isEmpty,
+                    let found = direct.range(of: term, options: .caseInsensitive, range: cursor..<direct.endIndex)
+                else { continue }
+                matches.append(
+                    direct.distance(from: direct.startIndex, to: found.lowerBound)
+                        ..< direct.distance(from: direct.startIndex, to: found.upperBound))
+                cursor = found.upperBound
+            }
+        }
         if matches.isEmpty, hit.snippet.contains(where: \.match) {
             // A token may have matched a Markdown destination discarded by the parser.
             (display, matches) = unfenced(flattened(fenced))
