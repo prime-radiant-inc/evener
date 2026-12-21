@@ -28,7 +28,6 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// its words beneath its line.
     public var isNotice: Bool
     private let notification: SteeringNotification
-    private let usesCachedSearch: Bool
 
     /// How much of a matched line before the match leads into it.
     static let matchLeadIn = 24
@@ -45,7 +44,6 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// session's activity knows; it names the job in place of its id.
     public init(_ notification: SteeringNotification, watchedJobName: String? = nil) {
         self.notification = notification
-        usesCachedSearch = watchedJobName == nil
         let excerpt = Self.plainExcerpt(of: notification)
         evidence = nil
         concerns = notification.concerns
@@ -109,8 +107,12 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// and the notification's whole delivered output, capped for very large
     /// outputs. Parsing computes and caches this once per notification.
     public var searchText: String {
-        if usesCachedSearch, let cached = notification.searchableText { return cached }
-        return makeSearchText()
+        Self.searchText(for: notification)
+    }
+
+    static func searchText(for notification: SteeringNotification) -> String {
+        if let cached = notification.searchableText { return cached }
+        return NotificationRowFacts(notification).makeSearchText()
     }
 
     /// Builds the search text without using the parse-time cache.
@@ -137,15 +139,9 @@ public struct NotificationRowFacts: Equatable, Sendable {
 
     private static func assemble(name: String?, preview: String?, concerns: String?, output: String?) -> String {
         var prefix: [String] = []
-        func add(_ text: String?) {
-            guard let text, !text.isEmpty else { return }
-            if prefix.contains(where: { $0.contains(text) }) { return }
-            prefix.removeAll { text.contains($0) }
-            prefix.append(text)
-        }
-        add(name)
-        add(preview)
-        add(concerns)
+        appendDistinct(name, to: &prefix)
+        appendDistinct(preview, to: &prefix)
+        appendDistinct(concerns, to: &prefix)
         guard let output, !output.isEmpty else { return prefix.joined(separator: "\n") }
 
         func remaining(for prefix: [String]) -> Int {
@@ -210,17 +206,21 @@ public struct NotificationRowFacts: Equatable, Sendable {
     }
 
     private static func joinedUnique(_ fields: [String?], limit: Int) -> String? {
-        var seen = Set<String>()
         var unique: [String] = []
         for field in fields.compactMap({ $0 }) where !field.isEmpty {
             let piece = capped(field, toBytes: limit)
-            guard !piece.isEmpty, seen.insert(piece).inserted else { continue }
-            if unique.contains(where: { $0.contains(piece) }) { continue }
-            unique.removeAll { piece.contains($0) }
-            unique.append(piece)
+            guard !piece.isEmpty else { continue }
+            appendDistinct(piece, to: &unique)
         }
         guard !unique.isEmpty else { return nil }
         return capped(unique.joined(separator: "\n"), toBytes: limit)
+    }
+
+    private static func appendDistinct(_ text: String?, to values: inout [String]) {
+        guard let text, !text.isEmpty else { return }
+        if values.contains(where: { $0.contains(text) }) { return }
+        values.removeAll { text.contains($0) }
+        values.append(text)
     }
 
     private static func structuredResultText(_ result: JSONValue) -> String? {
@@ -270,6 +270,8 @@ public struct NotificationRowFacts: Equatable, Sendable {
 
     /// `text` cut to at most `limit` UTF-8 bytes without splitting a character.
     private static func capped(_ text: String, toBytes limit: Int) -> String {
+        guard limit > 0 else { return "" }
+        guard text.utf8.count > limit else { return text }
         var used = 0
         var end = text.startIndex
         while end < text.endIndex {
@@ -285,7 +287,8 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// `text`'s end cut to at most `limit` UTF-8 bytes without splitting a
     /// character, for a preview whose tail holds the words that matter.
     private static func tailCapped(_ text: String, toBytes limit: Int) -> String {
-        guard limit > 0, text.utf8.count > limit else { return limit > 0 ? text : "" }
+        guard limit > 0 else { return "" }
+        guard text.utf8.count > limit else { return text }
         var used = 0
         var start = text.endIndex
         while start > text.startIndex {

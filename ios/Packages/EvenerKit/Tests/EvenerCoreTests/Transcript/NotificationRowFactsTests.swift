@@ -414,15 +414,19 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
     }
 
     @Test func legacyDelegateEnvelopesSearchUnwrappedWordsOnceWithoutTransportJSON() throws {
+        func expectUnwrapped(_ facts: NotificationRowFacts) {
+            let text = facts.searchText
+            #expect(occurrences(of: "Replays bypass the per-endpoint retry limit.", in: text) == 1)
+            #expect(occurrences(of: "Bulk replays were not run.", in: text) == 1)
+            #expect(!text.contains("\"message\""))
+            #expect(!text.contains("\"concerns\""))
+        }
         let item = DemoWorld.legacyDelegateReport(
             id: "dlg_audit", name: "replay-budget-audit",
             message: "Replays bypass the per-endpoint retry limit.",
             concerns: ["Bulk replays were not run."])
         let facts = NotificationRowFacts(try notification(item.text))
-        #expect(occurrences(of: "Replays bypass the per-endpoint retry limit.", in: facts.searchText) == 1)
-        #expect(occurrences(of: "Bulk replays were not run.", in: facts.searchText) == 1)
-        #expect(!facts.searchText.contains("\"message\""))
-        #expect(!facts.searchText.contains("\"concerns\""))
+        expectUnwrapped(facts)
 
         let envelope = #"{"message":"Replays bypass the per-endpoint retry limit.","data":{"status":"completed","concerns":["Bulk replays were not run."]}}"#
         let jobFrame = """
@@ -433,13 +437,21 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
             </job-notification>
             """
         let job = NotificationRowFacts(try notification(jobFrame))
-        #expect(occurrences(of: "Replays bypass the per-endpoint retry limit.", in: job.searchText) == 1)
-        #expect(occurrences(of: "Bulk replays were not run.", in: job.searchText) == 1)
-        #expect(!job.searchText.contains("\"message\""))
-        #expect(!job.searchText.contains("\"concerns\""))
+        expectUnwrapped(job)
     }
 
     @Test func envelopePayloadDataStaysSearchableForLegacyAndJobDelegates() throws {
+        func expectPayload(_ facts: NotificationRowFacts) {
+            let text = facts.searchText
+            #expect(text.contains("ENVELOPE_SUMMARY_NEEDLE_3f1a"))
+            #expect(text.contains("verdict"))
+            #expect(text.contains("ship"))
+            #expect(text.contains("findings"))
+            #expect(text.contains("one"))
+            #expect(occurrences(of: "Reviewed.", in: text) == 1)
+            #expect(!text.contains("\"message\""))
+            #expect(!text.contains("\"concerns\""))
+        }
         let envelope = """
             {
               "message": "Reviewed.",
@@ -454,14 +466,7 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
             <delegate-notification delegate_id="dlg_1" name="audit" status="completed">\(envelope)</delegate-notification>
             """
         let legacy = NotificationRowFacts(try notification(legacyFrame))
-        #expect(legacy.searchText.contains("ENVELOPE_SUMMARY_NEEDLE_3f1a"))
-        #expect(legacy.searchText.contains("verdict"))
-        #expect(legacy.searchText.contains("ship"))
-        #expect(legacy.searchText.contains("findings"))
-        #expect(legacy.searchText.contains("one"))
-        #expect(occurrences(of: "Reviewed.", in: legacy.searchText) == 1)
-        #expect(!legacy.searchText.contains("\"message\""))
-        #expect(!legacy.searchText.contains("\"concerns\""))
+        expectPayload(legacy)
 
         let jobFrame = """
             <job-notification job_id="job_16" event="completed" job_type="delegate" status="completed" reason="exit_zero" intent="Audit retries" output_bytes="\(envelope.utf8.count)" exit_code="0">
@@ -471,14 +476,7 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
             </job-notification>
             """
         let job = NotificationRowFacts(try notification(jobFrame))
-        #expect(job.searchText.contains("ENVELOPE_SUMMARY_NEEDLE_3f1a"))
-        #expect(job.searchText.contains("verdict"))
-        #expect(job.searchText.contains("ship"))
-        #expect(job.searchText.contains("findings"))
-        #expect(job.searchText.contains("one"))
-        #expect(occurrences(of: "Reviewed.", in: job.searchText) == 1)
-        #expect(!job.searchText.contains("\"message\""))
-        #expect(!job.searchText.contains("\"concerns\""))
+        expectPayload(job)
 
         let dataOnly = """
             <delegate-notification delegate_id="dlg_2" name="audit" status="completed">{"data":{"verdict":"ship","findings":["one"]}}</delegate-notification>
@@ -501,8 +499,6 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
             <delegate-notification delegate_id="dlg_1" name="audit" status="completed">\(output)</delegate-notification>
             """
         let legacy = NotificationRowFacts(try notification(legacyFrame))
-        #expect(legacy.searchText.contains("NEEDLE_SERVICE_9d2e"))
-        #expect(legacy.searchText.contains("NESTED_JSON_NEEDLE_4c7f"))
 
         let jobFrame = """
             <job-notification job_id="job_16" event="completed" job_type="delegate" status="completed" reason="exit_zero" intent="Audit retries" output_bytes="\(output.utf8.count)" exit_code="0">
@@ -512,8 +508,10 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
             </job-notification>
             """
         let job = NotificationRowFacts(try notification(jobFrame))
-        #expect(job.searchText.contains("NEEDLE_SERVICE_9d2e"))
-        #expect(job.searchText.contains("NESTED_JSON_NEEDLE_4c7f"))
+        for facts in [legacy, job] {
+            #expect(facts.searchText.contains("NEEDLE_SERVICE_9d2e"))
+            #expect(facts.searchText.contains("NESTED_JSON_NEEDLE_4c7f"))
+        }
     }
 
     @Test func findReadsADelegateTerminalErrorsReasonWhenItsMessageIsGone() throws {

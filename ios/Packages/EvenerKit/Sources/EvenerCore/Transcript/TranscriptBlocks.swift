@@ -826,8 +826,7 @@ extension SteeringFragment {
         case .text(let text):
             return text
         case .notification(let notification):
-            if let cached = notification.searchableText { return cached }
-            return NotificationRowFacts(notification).makeSearchText()
+            return NotificationRowFacts.searchText(for: notification)
         }
     }
 }

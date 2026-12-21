@@ -282,17 +282,9 @@ private func communicateEnvelope(_ text: String) -> CommunicateEnvelope? {
 /// The envelope's payload fields, without the message, status and concerns
 /// already carried by the notification's own fields.
 private func envelopePayload(_ parsed: [String: JSONValue]) -> JSONValue? {
-    var fields: [String: JSONValue] = [:]
-    for (key, value) in parsed where key != "message" {
-        if key == "data" {
-            if let members = value.objectMembers {
-                for (member, memberValue) in members where member != "status" && member != "concerns" {
-                    fields[member] = memberValue
-                }
-            }
-        } else if key != "status" && key != "concerns" {
-            fields[key] = value
-        }
+    var fields = parsed.filter { !["message", "data", "status", "concerns"].contains($0.key) }
+    for (key, value) in parsed["data"]?.objectMembers ?? [:] where key != "status" && key != "concerns" {
+        fields[key] = value
     }
     return fields.isEmpty ? nil : .object(fields)
 }
