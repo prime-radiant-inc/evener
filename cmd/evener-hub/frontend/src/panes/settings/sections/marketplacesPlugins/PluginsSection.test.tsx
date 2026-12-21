@@ -948,13 +948,30 @@ test("an install re-modes the open sheet in place and moves the row to the flat 
     plugins: [],
     browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
   });
-  fake.on("evener/plugin/install", () => ({ plugins: [INSTALLED_LINTER] }));
+  let resolveInstall: (value: { plugins: PluginEntry[] }) => void = () => {};
+  fake.on(
+    "evener/plugin/install",
+    () =>
+      new Promise((resolve) => {
+        resolveInstall = resolve;
+      }),
+  );
   renderSection();
   await user.click(foldSummary("acme-plugins"));
   await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
   await user.click(screen.getByRole("button", { name: "Install" }));
   const confirm = screen.getByRole("dialog", { name: "Install plugin" });
   await user.click(within(confirm).getByRole("button", { name: "Install" }));
+  // The write gate disables both action buttons while the install is in
+  // flight. Put focus on the confirmation's still-enabled Close control before
+  // resolving so only the confirm's release fallback returns focus to the
+  // sheet; an earlier rehome or browser blur cannot satisfy the assertion.
+  const confirmClose = within(confirm).getByRole("button", { name: "Close" });
+  act(() => confirmClose.focus());
+  expect(document.activeElement).toBe(confirmClose);
+  await act(async () => {
+    resolveInstall({ plugins: [INSTALLED_LINTER] });
+  });
   // The install landed: the open sheet re-modes to the installed editor in
   // place (its switches appear), the confirm closes, and the plugin leaves
   // the fold for the flat installed list under its group header.
