@@ -490,6 +490,7 @@ func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool)
 func nearestFileRegion(content, oldString string) (region, detail string) {
 	oldLines := splitEditLines(strings.TrimSuffix(oldString, "\n"), "\n")
 	wantNewline := strings.HasSuffix(oldString, "\n")
+	lineBreakAfter := len(oldLines) > 1 || wantNewline
 	if len(oldLines) == 0 {
 		return "", ""
 	}
@@ -527,11 +528,11 @@ func nearestFileRegion(content, oldString string) (region, detail string) {
 		offset := lineNo - (start - 1)
 		if detail == "" && !suppressDetail && offset < len(oldLines) {
 			// A requested block can begin at a suffix of the selected line.
-			firstLineSuffix := offset == 0 && (len(oldLines) > 1 || wantNewline) && oldLines[0] != "" && strings.HasSuffix(line, oldLines[0])
+			firstLineSuffix := offset == 0 && lineBreakAfter && strings.HasSuffix(line, oldLines[0])
 			if !firstLineSuffix {
 				usedFold := false
 				if offset == 0 && oldLines[0] != "" && line != "" {
-					startCol, found, ambiguous := foldedSubstringColumn(line, oldLines[0])
+					startCol, found, ambiguous := foldedSubstringColumn(line, oldLines[0], lineBreakAfter)
 					if ambiguous {
 						suppressDetail = true
 					} else if found {
@@ -648,21 +649,26 @@ func foldLineWithColumns(s string) (string, []int) {
 	return b.String(), cols
 }
 
-func foldedSubstringColumn(line, want string) (int, bool, bool) {
+func foldedSubstringColumn(line, want string, atLineEnd bool) (int, bool, bool) {
 	fWant := foldEditLine(want)
 	if fWant == "" {
 		return 0, false, false
 	}
 	fLine, cols := foldLineWithColumns(line)
-	count := strings.Count(fLine, fWant)
-	if count == 0 {
-		return 0, false, false
+	var runes int
+	if atLineEnd && strings.HasSuffix(fLine, fWant) {
+		runes = utf8.RuneCountInString(fLine[:len(fLine)-len(fWant)])
+	} else {
+		count := strings.Count(fLine, fWant)
+		if count == 0 {
+			return 0, false, false
+		}
+		if count > 1 {
+			return 0, false, true
+		}
+		idx := strings.Index(fLine, fWant)
+		runes = utf8.RuneCountInString(fLine[:idx])
 	}
-	if count > 1 {
-		return 0, false, true
-	}
-	idx := strings.Index(fLine, fWant)
-	runes := utf8.RuneCountInString(fLine[:idx])
 	wantHasLeading := leadingWhitespace(want) != ""
 	if runes == 0 {
 		if wantHasLeading || leadingWhitespace(line) == leadingWhitespace(want) {

@@ -305,6 +305,22 @@ func TestEditMissShowsOriginalDrift(t *testing.T) {
 			wantRegion: "L1:\nstatus = ready\nship Monday",
 		},
 		{
+			name:       "leading newline starts after empty first-line suffix",
+			content:    "## Schedule\nship Monday\nbring a map",
+			old:        "\nship Friday\nbring a map",
+			actual:     "\nship Monday\nbring a map",
+			wantDetail: "first difference at L2, column 6: wanted 'F', got 'M'",
+			wantRegion: "L1:\n## Schedule\nship Monday\nbring a map",
+		},
+		{
+			name:       "multiline folded suffix aligns end of line before newline",
+			content:    "prefix: don’t, then don’t\nship Friday",
+			old:        "don't\nship Friday",
+			actual:     "don’t\nship Friday",
+			wantDetail: "first difference at L1, column 24: wanted '\\'', got '\\u2019'",
+			wantRegion: "L1:\nprefix: don’t, then don’t\nship Friday",
+		},
+		{
 			name:       "single-line suffix with requested newline at EOF",
 			content:    "version = latest",
 			old:        "latest\n",
