@@ -138,12 +138,14 @@ public struct WorkingFile: Hashable, Sendable {
         let text = String(source.characters)
         guard !model.cwd.isEmpty, text.contains("/") || text.contains(".") else { return source }
         var result = source
+        // Stretches that differ only in how they are drawn, such as a Find
+        // mark over part of a path, read as one.
+        let runs = source.runs[\.link, \.inlinePresentationIntent].map { (link: $0.0, intent: $0.1, range: $0.2) }
         for token in text.matches(of: /[^\s"'“”‘’]+/) {
             for candidate in proseCandidates(token.output) {
-                guard !candidate.isEmpty, let start = AttributedString.Index(candidate.startIndex, within: source) else { continue }
-                let run = source.runs[start]
-                guard run.link == nil else { continue }
-                let code = run.inlinePresentationIntent?.contains(.code) == true
+                guard !candidate.isEmpty, let start = AttributedString.Index(candidate.startIndex, within: source),
+                      let run = runs.first(where: { $0.range.contains(start) }), run.link == nil else { continue }
+                let code = run.intent?.contains(.code) == true
                 let located: Substring
                 if code {
                     guard let range = Range(run.range, in: text),

@@ -348,8 +348,32 @@ public struct SearchResultRow: Hashable, Sendable {
         }
         let literal = hit.snippet.map(\.text).joined()
         let fenced = hit.snippet.map(fence).joined()
+        /// Spans of scalar offsets as ranges of `display`'s Characters,
+        /// widened to whole Characters.
+        func covering(_ spans: [Range<Int>], in display: [Character]) -> [Range<Int>] {
+            var starts: [Int] = []
+            var total = 0
+            for character in display {
+                starts.append(total)
+                total += character.unicodeScalars.count
+            }
+            return spans.compactMap { span -> Range<Int>? in
+                guard let first = starts.lastIndex(where: { $0 <= span.lowerBound }),
+                    let last = starts.lastIndex(where: { $0 < span.upperBound })
+                else { return nil }
+                return first..<(last + 1)
+            }
+        }
+        /// The hub's word rule (hubcore.IsIndexWordRune): letters and digits.
+        /// A combining mark is neither, so it ends a word.
+        func isWordScalar(_ scalar: Unicode.Scalar?) -> Bool {
+            switch scalar?.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber: true
+            default: false
+            }
+        }
         /// The text without its fences, and each fenced span as a range of
-        /// Characters, widened to whole Characters.
+        /// Characters.
         func unfenced(_ text: String) -> (display: [Character], matches: [Range<Int>]) {
             var scalars = String.UnicodeScalarView()
             var spans: [Range<Int>] = []
@@ -367,19 +391,7 @@ public struct SearchResultRow: Hashable, Sendable {
                 }
             }
             let display = Array(String(scalars))
-            var starts: [Int] = []
-            var total = 0
-            for character in display {
-                starts.append(total)
-                total += character.unicodeScalars.count
-            }
-            let matches = spans.compactMap { span -> Range<Int>? in
-                guard let first = starts.lastIndex(where: { $0 <= span.lowerBound }),
-                    let last = starts.lastIndex(where: { $0 < span.upperBound })
-                else { return nil }
-                return first..<(last + 1)
-            }
-            return (display, matches)
+            return (display, covering(spans, in: display))
         }
         var (display, matches) = unfenced(plain(fenced))
         let direct = plain(literal)
@@ -387,19 +399,26 @@ public struct SearchResultRow: Hashable, Sendable {
             // The fences changed how Markdown read the text (an address in
             // angle brackets stops being an autolink): show what the text
             // alone reads as, and find each matched part in order.
+            // The hub matches whole words only, so a candidate inside a
+            // longer word is passed over.
             display = Array(direct)
-            matches = []
+            let scalars = direct.unicodeScalars
+            var spans: [Range<Int>] = []
             var cursor = direct.startIndex
             for part in hit.snippet where part.match {
                 let term = plain(part.text)
-                guard !term.isEmpty,
-                    let found = direct.range(of: term, options: .caseInsensitive, range: cursor..<direct.endIndex)
-                else { continue }
-                matches.append(
-                    direct.distance(from: direct.startIndex, to: found.lowerBound)
-                        ..< direct.distance(from: direct.startIndex, to: found.upperBound))
-                cursor = found.upperBound
+                guard !term.isEmpty else { continue }
+                while let found = direct.range(of: term, options: [.caseInsensitive, .literal], range: cursor..<direct.endIndex) {
+                    if !isWordScalar(scalars[..<found.lowerBound].last), !isWordScalar(scalars[found.upperBound...].first) {
+                        let from = scalars.distance(from: scalars.startIndex, to: found.lowerBound)
+                        spans.append(from..<(from + scalars.distance(from: found.lowerBound, to: found.upperBound)))
+                        cursor = found.upperBound
+                        break
+                    }
+                    cursor = scalars.index(after: found.lowerBound)
+                }
             }
+            matches = covering(spans, in: display)
         }
         if matches.isEmpty, hit.snippet.contains(where: \.match) {
             // A token may have matched a Markdown destination discarded by the parser.

@@ -115,6 +115,48 @@ struct BoardSearchTests {
         #expect(!String(preview.characters).contains("<"))
     }
 
+    /// An address in angle brackets sends the preview to its fallback, which
+    /// must mark whole words only, as the hub does.
+    private func fallbackTags(_ before: String, _ word: String, _ after: String) throws -> [Range<Int>] {
+        let preview = try preview(of: [
+            SearchSnippetPart(text: before, match: false),
+            SearchSnippetPart(text: word, match: true),
+            SearchSnippetPart(text: " with libhttps. See <", match: false),
+            SearchSnippetPart(text: word.lowercased(), match: true),
+            SearchSnippetPart(text: after, match: false),
+        ])
+        return taggedOffsets(preview)
+    }
+
+    @Test func theFallbackMarksWholeWordsNotTheTailOfALongerOne() throws {
+        // "Use HTTPS with libhttps. See https://example.com."
+        #expect(try fallbackTags("Use ", "HTTPS", "://example.com>.") == [4..<9, 29..<34])
+    }
+
+    @Test func theFallbackSkipsAWordInsideLargerWordsBeforeItsOwnPlace() throws {
+        let before = "libhttps and httpsd and xhttps2. See "
+        let preview = try preview(of: [
+            SearchSnippetPart(text: before + "<", match: false),
+            SearchSnippetPart(text: "https", match: true),
+            SearchSnippetPart(text: "://example.com>.", match: false),
+        ])
+        // The window keeps 16 characters before the first match, behind an ellipsis.
+        #expect(taggedOffsets(preview) == [17..<22])
+        #expect(taggedTexts(preview) == ["https"])
+    }
+
+    @Test func theFallbackMarksAWordFollowedByACombiningAccentWhole() throws {
+        let preview = try preview(of: [
+            SearchSnippetPart(text: "cafe\u{301} <", match: false),
+            SearchSnippetPart(text: "https", match: true),
+            SearchSnippetPart(text: "://example.com> ", match: false),
+            SearchSnippetPart(text: "cafe", match: true),
+            SearchSnippetPart(text: "\u{301} end", match: false),
+        ])
+        #expect(taggedTexts(preview) == ["https", "cafe\u{301}"])
+        #expect(taggedOffsets(preview).last?.lowerBound == "cafe\u{301} https://example.com ".count)
+    }
+
     @Test func aPreviewCutBeforeItsFirstMatchTagsExactlyTheMatchedWord() throws {
         let word = "needle"
         let preview = try preview(of: [

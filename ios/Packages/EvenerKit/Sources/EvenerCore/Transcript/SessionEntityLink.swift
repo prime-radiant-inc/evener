@@ -70,10 +70,13 @@ public enum SessionEntityLink: Hashable, Sendable {
         in source: AttributedString, titles: [String: String] = [:], untitled: () -> Void = {}
     ) -> AttributedString {
         var edits: [(offset: Int, length: Int, id: String)] = []
-        for run in source.runs where run.link == nil && run.inlinePresentationIntent?.contains(.code) != true {
-            let text = String(source[run.range].characters)
+        // Stretches that differ only in how they are drawn, such as a Find
+        // mark over part of an id, read as one.
+        for (link, intent, range) in source.runs[\.link, \.inlinePresentationIntent]
+        where link == nil && intent?.contains(.code) != true {
+            let text = String(source[range].characters)
             guard text.contains("job_") || text.contains("dlg_") || text.contains("watch_") else { continue }
-            let runOffset = source.characters.distance(from: source.startIndex, to: run.range.lowerBound)
+            let runOffset = source.characters.distance(from: source.startIndex, to: range.lowerBound)
             for token in text.matches(of: /[A-Za-z0-9_]+/) {
                 let word = String(token.output)
                 guard Self(rawID: word) != nil else { continue }

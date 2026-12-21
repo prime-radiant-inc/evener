@@ -144,4 +144,23 @@ struct MatchMarkTests {
         #expect(text[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.accentFill })
         #expect(text[range].runs.allSatisfy { $0.link == link })
     }
+
+    @Test func aPathMarkedByFindKeepsItsLinkAndItsMark() throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        var code = AttributedString("src/config.go")
+        code.inlinePresentationIntent = .code
+        let row = MarkdownRow(
+            id: MarkdownNodeID(path: [0], kind: .paragraph),
+            content: .paragraph(AttributedString("See ") + code), gap: .none)
+        guard case .paragraph(let marked) = row.marking("config").content else { throw CancellationError() }
+
+        let linked = WorkingFile.linkingPaths(in: marked, model: model)
+
+        let path = try #require(linked.range(of: "src/config.go"))
+        #expect(linked[path].runs.allSatisfy { $0.link == URL(filePath: "/project/src/config.go") })
+        let match = try #require(linked.range(of: "config"))
+        #expect(linked[match].runs.allSatisfy { $0.swiftUI.backgroundColor == Theme.selection })
+        #expect(linked[path].runs.filter { $0.swiftUI.backgroundColor != nil }.count == 1)
+    }
 }

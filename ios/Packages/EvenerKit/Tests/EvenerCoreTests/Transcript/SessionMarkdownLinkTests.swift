@@ -52,6 +52,21 @@ import Testing
         #expect(fallback?.contains(owner) == false)
     }
 
+    /// Find marks part of an id with a ground before links are resolved.
+    @Test func anIDMarkedInPartStillReadsAsItsLinkedLabel() throws {
+        for part in [0..<4, 10..<16] {
+            var text = AttributedString("Job \(job) is running")
+            let id = try #require(text.range(of: job))
+            let start = text.characters.index(id.lowerBound, offsetBy: part.lowerBound)
+            let end = text.characters.index(id.lowerBound, offsetBy: part.upperBound)
+            text[start..<end][SearchMatchAttribute.self] = true
+            let linked = SessionEntityLink.linkingBareIDs(in: text, titles: [job: "Ticker"])
+            #expect(linked.runs.compactMap { $0.link?.absoluteString } == [job])
+            let label = linked.runs.filter { $0.link != nil }.map { String(linked[$0.range].characters) }.joined()
+            #expect(label == "Ticker")
+        }
+    }
+
     @Test func onlyAnIDWithoutAKnownTitleAsksForTheListsThatNameIt() throws {
         let prose = MarkdownDocument.parse("Job \(job) and \(agent).")
         guard case .paragraph(let text) = prose.blocks.first?.content else { Issue.record(); return }

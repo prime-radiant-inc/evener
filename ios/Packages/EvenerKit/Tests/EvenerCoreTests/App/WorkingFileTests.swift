@@ -159,6 +159,30 @@ struct WorkingFileTests {
         ])
     }
 
+    /// Find marks part of a path with a ground before links are resolved.
+    @Test func aPathMarkedInPartIsStillLinkedWholeAndKeepsItsMark() throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        func linked(_ path: String, marking part: String, code: Bool) throws {
+            var span = AttributedString(path)
+            if code { span.inlinePresentationIntent = .code }
+            var text = AttributedString("See ") + span + AttributedString(" now")
+            let marked = try #require(text.range(of: part))
+            text[marked][SearchMatchAttribute.self] = true
+            let result = WorkingFile.linkingPaths(in: text, model: model)
+            let whole = try #require(result.range(of: path))
+            #expect(result[whole].runs.allSatisfy { $0.link == URL(filePath: "/project/" + path) })
+            #expect(result.runs.filter { $0.link != nil }.map { String(result[$0.range].characters) }.joined() == path)
+            #expect(result.runs.filter { $0[SearchMatchAttribute.self] == true }.map { String(result[$0.range].characters) } == [part])
+        }
+        for code in [true, false] {
+            try linked("src/config.go", marking: "config", code: code)
+            try linked("docs/config.md", marking: "config", code: code)
+            try linked("docs/config.md", marking: "docs", code: code)
+            try linked("docs/config.md", marking: ".md", code: code)
+        }
+    }
+
     @Test func aCodeSpanLinksOnlyWhenItNamesAFileWithAnExtension() throws {
         var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
         model.cwd = "/project"
