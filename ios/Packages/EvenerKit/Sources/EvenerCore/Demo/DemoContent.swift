@@ -10,15 +10,20 @@ extension DemoScenario {
         switch self {
         case .empty:
             return
-        case .standard:
+        case .standard, .steadyBands:
+            let steady = self == .steadyBands
             world.addProjects()
             world.addRecentWork()
             world.addRetryBudgetSession(live: true)
-            world.addStreamingExportsSession(live: true)
+            world.addStreamingExportsSession(live: !steady)
             world.addColdStartProfiling()
             world.addCachePolicyQuestion()
             world.addBillingClientApproval()
             world.addSchedulerFailure()
+            if steady {
+                let working = DemoSessionAlias.working.identity
+                world.sessions[DemoWorld.sessionID(title: working.title, in: working.project)]?.playback = nil
+            }
         case .busy:
             world.addProjects()
             world.addRecentWork()
@@ -60,17 +65,6 @@ extension DemoScenario {
                 threadId: session.id, ref: session.ref, escalationId: "esc_demo_tax_schema",
                 mode: "workspace-write", tool: "edit_file", kind: "file_tool",
                 deniedPath: path, requestedPath: path, command: ""), at: 0)
-        case .steadyBands:
-            world.addProjects()
-            world.addRecentWork()
-            world.addRetryBudgetSession(live: true)
-            world.addStreamingExportsSession(live: false)
-            world.addColdStartProfiling()
-            world.addCachePolicyQuestion()
-            world.addBillingClientApproval()
-            world.addSchedulerFailure()
-            let working = DemoSessionAlias.working.identity
-            world.sessions[DemoWorld.sessionID(title: working.title, in: working.project)]?.playback = nil
         case .queuedApproval:
             DemoScenario.approvalTesting.build(in: world)
             let approval = DemoSessionAlias.approval.identity
