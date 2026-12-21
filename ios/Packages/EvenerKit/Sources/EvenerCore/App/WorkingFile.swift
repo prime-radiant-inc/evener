@@ -33,23 +33,26 @@ public struct WorkingFile: Hashable, Sendable {
     }
 
     public init?(attachment: AttachedFile, inherited: Bool, model: ThreadModel) {
-        guard !inherited, !model.imageSessionId.isEmpty, let target = Self.normalize(attachment.path),
-              target.hasPrefix("/") else { return nil }
-        let name = (attachment.name as NSString).lastPathComponent
-        self.init(target: target, name: name.isEmpty ? (target as NSString).lastPathComponent : name,
-                  model: model, image: attachment.size <= 8 * 1024 * 1024,
-                  expectedSha: attachment.sha.isEmpty ? nil : attachment.sha)
+        guard !inherited else { return nil }
+        self.init(stagedPath: attachment.path, name: attachment.name, size: attachment.size,
+                  expectedSha: attachment.sha.trimmed.nonEmpty, model: model)
     }
 
     public init?(pendingFile item: InputItem, model: ThreadModel) {
-        guard item.type == InputItemTypeValue.file, !model.imageSessionId.isEmpty,
-              let target = Self.normalize(item.path), target.hasPrefix("/") else { return nil }
-        let name = (item.name as NSString).lastPathComponent
-        let size = item.metadata["size"].flatMap(Int.init) ?? 0
-        let sha = item.metadata["sha"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.init(target: target, name: name.isEmpty ? (target as NSString).lastPathComponent : name,
-                  model: model, image: size <= 8 * 1024 * 1024,
-                  expectedSha: sha?.isEmpty == false ? sha : nil)
+        guard item.type == InputItemTypeValue.file else { return nil }
+        self.init(stagedPath: item.path, name: item.name, size: item.metadata["size"].flatMap(Int.init) ?? 0,
+                  expectedSha: item.metadata["sha"].flatMap { $0.trimmed.nonEmpty }, model: model)
+    }
+
+    private init?(
+        stagedPath path: String, name: String, size: Int, expectedSha: String?, model: ThreadModel
+    ) {
+        guard !model.imageSessionId.isEmpty, let target = Self.normalize(path), target.hasPrefix("/") else {
+            return nil
+        }
+        let component = (name as NSString).lastPathComponent
+        self.init(target: target, name: component.isEmpty ? (target as NSString).lastPathComponent : component,
+                  model: model, image: size <= AttachmentLimits.maxImageBytes, expectedSha: expectedSha)
     }
 
     private init(target: String, name: String, model: ThreadModel, image: Bool, expectedSha: String? = nil) {
@@ -69,6 +72,12 @@ public struct WorkingFile: Hashable, Sendable {
         return (path.hasPrefix("/") ? "/" : "") + segments.filter { $0 != "." }.joined(separator: "/")
     }
 
+    func verify(_ data: Data) throws {
+        guard let expectedSha else { return }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard digest == expectedSha else { throw WorkingFileError.contentMismatch }
+    }
+
     func verify(_ response: HubHTTPResponse) throws {
         guard let expectedSha else { return }
         if let revision = response.revision {
@@ -76,8 +85,13 @@ public struct WorkingFile: Hashable, Sendable {
             return
         }
         guard !response.truncated else { throw WorkingFileError.contentUnverified }
-        let digest = SHA256.hash(data: response.body).map { String(format: "%02x", $0) }.joined()
-        guard digest == expectedSha else { throw WorkingFileError.contentMismatch }
+        try verify(response.body)
+    }
+
+    func verifyDownloadedFile(at destination: URL) throws {
+        guard expectedSha != nil else { return }
+        guard let data = try? Data(contentsOf: destination) else { throw WorkingFileError.contentUnverified }
+        try verify(data)
     }
 
     public init?(url: URL, model: ThreadModel) {
@@ -195,10 +209,25 @@ public enum WorkingFileError: Error, Equatable, Sendable {
 }
 
 extension HubSession {
+    func download(_ file: WorkingFile, to destination: URL) async throws -> HubHTTPResponse {
+        let response = try await download(
+            path: "/doc/file",
+            query: [("session", file.ref), ("path", file.path), ("format", "download"), ("name", file.name)],
+            to: destination)
+        guard response.status == 200 else { return response }
+        do {
+            try file.verifyDownloadedFile(at: destination)
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        return response
+    }
+
     func preview(_ file: WorkingFile) async throws -> WorkingFileContent {
         let query = [("session", file.ref), ("path", file.path)]
         if file.previewAsImage {
-            let image = try await get(path: "/doc/image", query: query, responseLimit: 8 * 1024 * 1024)
+            let image = try await get(path: "/doc/image", query: query, responseLimit: AttachmentLimits.maxImageBytes)
             if image.status == 200 {
                 try file.verify(image)
                 return .image(image.body)

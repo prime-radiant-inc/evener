@@ -103,8 +103,7 @@ struct TranscriptBlockView: View, Equatable {
         case .seenDivider:
             SeenDivider()
         case .pending(let pending):
-            PendingBubble(
-                pending: pending, model: scope.thread.model, openFile: { app.router.push(.document($0)) })
+            PendingBubble(pending: pending, model: scope.thread.model)
                 .equatable()
             let images = pending.images(sessionRoute: scope.thread.model?.imageSessionRoute)
             if !images.isEmpty {

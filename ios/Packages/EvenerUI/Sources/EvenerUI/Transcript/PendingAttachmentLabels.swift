@@ -9,7 +9,7 @@ struct PendingAttachmentLabels: View {
     let items: [InputItem]
     let count: Int
     let model: ThreadModel?
-    let openFile: (WorkingFile) -> Void
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -27,7 +27,7 @@ struct PendingAttachmentLabels: View {
             .textStyle(.caption)
             .foregroundStyle(Theme.inkSecondary)
             if !isImage, let model, let file = WorkingFile(pendingFile: item, model: model) {
-                Button { openFile(file) } label: { label }
+                Button { app.router.push(.document(file)) } label: { label }
                     .frame(minHeight: Metrics.minimumTarget)
                     .accessibilityIdentifier("pending.openFile")
             } else {

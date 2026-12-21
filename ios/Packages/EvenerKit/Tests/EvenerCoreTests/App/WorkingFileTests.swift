@@ -46,8 +46,10 @@ struct WorkingFileTests {
         var model = ThreadModel(ref: "local:s", threadId: "s", lastFrameAt: .now)
         model.scratchDir = "/scratch"
         let file = try #require(WorkingFile(pendingFile: item, model: model))
+        try file.verify(Data("x".utf8))
         try file.verify(HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain"))
         try file.verify(HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain", revision: sha))
+        #expect(throws: WorkingFileError.contentMismatch) { try file.verify(Data("changed".utf8)) }
         #expect(throws: WorkingFileError.contentMismatch) {
             try file.verify(HubHTTPResponse(status: 200, body: Data("changed".utf8), mediaType: "text/plain"))
         }
@@ -189,6 +191,36 @@ struct WorkingFileTests {
         await #expect(throws: expected) { try await scope.export(file, to: destination) }
         #expect(!FileManager.default.fileExists(atPath: destination.path))
         #expect(try await scope.preview(file) == content)
+        await wire.close()
+    }
+
+    @Test func exportVerifiesTheDownloadedBytesAgainstItsExpectedSha() async throws {
+        let ref = "local:task"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.cwd = "/project"
+        let wire = try BoardHarness(results: [
+            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
+        ], http: PreviewOnlyHTTP(exportStatus: 200, exportBody: "preview"))
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        let scope = handle.scope
+        try await settled("the remote working directory is known") { scope.thread.model?.cwd == "/project" }
+        let model = try #require(scope.thread.model)
+        let item = InputItem(
+            type: "file", name: "note.txt", path: "/project/note.txt",
+            metadata: ["size": "7", "sha": "0000000000000000000000000000000000000000000000000000000000000000"])
+        let file = try #require(WorkingFile(pendingFile: item, model: model))
+        let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        await #expect(throws: WorkingFileError.contentMismatch) {
+            try await scope.export(file, to: destination)
+        }
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
         await wire.close()
     }
 }

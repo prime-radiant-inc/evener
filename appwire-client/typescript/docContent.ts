@@ -22,6 +22,7 @@ export * from "./documentReadDemand";
 export * from "./fileReferences";
 
 import { bindServedPath, type FileReference, parseFileReference, type ServedRoots } from "./fileReferences";
+import { toHex } from "./pairing";
 
 export interface DocFileContent {
   text: string;
@@ -172,14 +173,8 @@ export async function readDocFile(
   const modifiedAt = Number(res.headers.get("X-Doc-Modified-At") ?? Number.NaN);
   let integrity: DocFileIntegrity | undefined;
   if (options?.expectedSha !== undefined) {
-    if (revision !== undefined) {
-      integrity = revision === options.expectedSha ? "verified" : "mismatch";
-    } else if (!truncated) {
-      const actual = await sha256Hex(buf);
-      integrity = actual === undefined ? "unverified" : actual === options.expectedSha ? "verified" : "mismatch";
-    } else {
-      integrity = "unverified";
-    }
+    const actual = revision ?? (!truncated ? await sha256Hex(buf) : undefined);
+    integrity = compareSha(actual, options.expectedSha);
   }
   return {
     text,
@@ -197,8 +192,12 @@ export async function readDocFile(
 async function sha256Hex(buffer: ArrayBuffer): Promise<string | undefined> {
   const subtle = globalThis.crypto?.subtle;
   if (subtle === undefined) return undefined;
-  const digest = await subtle.digest("SHA-256", buffer);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return toHex(new Uint8Array(await subtle.digest("SHA-256", buffer)));
+}
+
+function compareSha(actual: string | undefined, expected: string): DocFileIntegrity {
+  if (actual === undefined) return "unverified";
+  return actual === expected ? "verified" : "mismatch";
 }
 
 // etagRevision reads the revision out of an ETag. The hub sends the whole

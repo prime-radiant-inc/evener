@@ -72,7 +72,6 @@ struct PersonBubble: View, Equatable {
 struct PendingBubble: View, Equatable {
     let pending: PendingRow
     let model: ThreadModel?
-    let openFile: (WorkingFile) -> Void
 
     nonisolated static func == (lhs: PendingBubble, rhs: PendingBubble) -> Bool {
         lhs.pending == rhs.pending && lhs.model == rhs.model
@@ -87,8 +86,7 @@ struct PendingBubble: View, Equatable {
                         .textStyle(.message)
                         .foregroundStyle(Theme.inkSecondary)
                 }
-                PendingAttachmentLabels(
-                    items: pending.attachmentItems, count: pending.attachmentCount, model: model, openFile: openFile)
+                PendingAttachmentLabels(items: pending.attachmentItems, count: pending.attachmentCount, model: model)
             }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)

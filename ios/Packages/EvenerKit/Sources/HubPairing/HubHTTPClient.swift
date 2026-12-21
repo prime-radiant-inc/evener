@@ -50,11 +50,8 @@ private func strongSHA256Revision(_ raw: String?) -> String? {
     guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
           trimmed.count == 66, trimmed.first == "\"", trimmed.last == "\"" else { return nil }
     let hex = String(trimmed.dropFirst().dropLast())
-    guard hex.count == 64 else { return nil }
-    let lowercaseHex = hex.unicodeScalars.allSatisfy { scalar in
-        (UInt32(48)...UInt32(57)).contains(scalar.value) || (UInt32(97)...UInt32(102)).contains(scalar.value)
-    }
-    return lowercaseHex ? hex : nil
+    guard Data(pairingHex: hex, maximumBytes: 32) != nil else { return nil }
+    return hex
 }
 
 public enum HubHTTPError: Error, Equatable, Sendable {

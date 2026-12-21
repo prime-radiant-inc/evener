@@ -670,6 +670,27 @@ test("an attached image with an expected hash verifies the file revision before 
   expect(view.result.current.imageGeneration).toBeDefined();
 });
 
+test("an attached image with an expected hash reuses its verification read when the image fails", async () => {
+  const sha = "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470";
+  answer = (_request, response) => {
+    response.setHeader("Content-Type", "text/plain");
+    response.setHeader("ETag", `"${sha}"`);
+    response.end("healthy bytes");
+  };
+  const reference = bindAttachedFilePath("/scratch/uploads/pic.png", "pic.png", { expectedSha: sha });
+  if (!reference) throw new Error("expected attached reference");
+  const view = renderRead(reference);
+
+  await waitFor(() => expect(images).toHaveLength(1));
+  await act(async () => fireEvent.error(images[0] as HTMLImageElement));
+  await readSettled(1);
+
+  expect(requests).toHaveLength(1);
+  expect(view.result.current.content?.integrity).toBe("verified");
+  expect(view.result.current.content?.text).toBe("healthy bytes");
+  expect(view.result.current.errorKind).toBeUndefined();
+});
+
 test("an attached image upload falls back to the raw file route when /doc/image fails to load", async () => {
   const reference = bindAttachedFilePath("/scratch/uploads/broken.png", "broken.png");
   if (!reference) throw new Error("expected attached reference");

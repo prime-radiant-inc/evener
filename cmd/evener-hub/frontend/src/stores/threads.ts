@@ -43,6 +43,7 @@ import {
   applyNotification,
   applyReadModel,
   applyReadResponse,
+  attachmentMarkerKey,
   buildDehydratedComposerInput,
   buildDehydratedInput,
   buildInput,
@@ -9183,19 +9184,14 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       ...attachment,
       kind: attachment.kind ?? "image",
     }));
-    const projectedFiles = new Map(
-      (display.files ?? []).flatMap((file) => (file.marker === undefined ? [] : [[file.marker, file] as const])),
-    );
-    const refs: InputAttachment[] = durable.map((attachment) => {
-      const projected = attachment.kind === "file" ? projectedFiles.get(attachment.marker) : undefined;
+    const projectedFiles = new Map<string, PendingMessageFile>();
+    for (const file of display.files ?? []) {
+      if (file.marker !== undefined) projectedFiles.set(attachmentMarkerKey("file", file.marker), file);
+    }
+    const refs: InputAttachment[] = dehydratedAttachmentRefs(durable, durable).map((ref) => {
+      const projected = ref.kind === "file" ? projectedFiles.get(attachmentMarkerKey(ref.kind, ref.marker)) : undefined;
       return {
-        marker: attachment.marker,
-        kind: attachment.kind,
-        mediaType: attachment.mediaType,
-        name: attachment.name,
-        size: attachment.size,
-        contentSha: attachment.contentSha,
-        attachmentRefId: attachment.presentationId,
+        ...ref,
         ...(projected?.path === undefined ? {} : { path: projected.path }),
         ...(projected?.sha === undefined ? {} : { sha: projected.sha }),
       };

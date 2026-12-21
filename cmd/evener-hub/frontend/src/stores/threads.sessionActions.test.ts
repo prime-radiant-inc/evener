@@ -8,6 +8,7 @@ import {
   type AnyNotification,
   ErrorTranscriptHistoryFailed,
   hydrateThread,
+  type InputItem,
   type NotesHumanSetResponse,
   RequestTimeoutError,
   type ThreadReadResponse,
@@ -2370,6 +2371,10 @@ describe("useThreadsStore.drainAsSteer", () => {
 });
 
 describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
+  function optimisticInput(record: { optimisticDisplay?: unknown } | undefined): InputItem[] {
+    return (record?.optimisticDisplay as { input?: InputItem[] } | undefined)?.input ?? [];
+  }
+
   test("promoteQueuedAsSteer sends turn/promoteQueuedAsSteer with {ref, index, expectedEntryId}", async () => {
     const fake = connectMutationClient();
     await ensureActiveMutationTarget(fake, "ref_a");
@@ -2519,20 +2524,7 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
 
     const [record] = await storage.listOutbox("ref_a");
     expect(record?.attachments).toEqual([]);
-    const input =
-      (
-        record?.optimisticDisplay as
-          | {
-              input?: {
-                type: string;
-                name?: string;
-                mediaType?: string;
-                path?: string;
-                metadata?: Record<string, string>;
-              }[];
-            }
-          | undefined
-      )?.input ?? [];
+    const input = optimisticInput(record);
     expect(input.find((item) => item.type === "file")).toEqual({
       type: "file",
       mediaType: "text/plain",
@@ -2578,20 +2570,7 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
 
     const [record] = await storage.listOutbox("ref_a");
-    const input =
-      (
-        record?.optimisticDisplay as
-          | {
-              input?: {
-                type: string;
-                name?: string;
-                mediaType?: string;
-                path?: string;
-                metadata?: Record<string, string>;
-              }[];
-            }
-          | undefined
-      )?.input ?? [];
+    const input = optimisticInput(record);
     expect(input.find((item) => item.type === "file")).toEqual({
       type: "file",
       mediaType: "text/plain",

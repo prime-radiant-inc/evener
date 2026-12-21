@@ -7,6 +7,7 @@ import {
   DOC_FILE_MAX_BYTES,
   type DocFileContent,
   type DocFileErrorKind,
+  type DocFileIntegrity,
   docDownloadURL,
   docImageReadURL,
   type FileReference,
@@ -60,6 +61,12 @@ const ERROR_COPY: Record<DocFileErrorKind, { title: string; hint: string }> = {
     hint: "This session's host runs an older Evener that can't send its files here yet.",
   },
   error: { title: "Couldn't load file", hint: "The hub returned an unexpected error." },
+};
+
+const INTEGRITY_NOTICE: Partial<Record<DocFileIntegrity, string>> = {
+  mismatch:
+    "This file does not match the staged attachment's content hash. Its bytes may have changed since it was attached.",
+  unverified: "This file could not be verified against the staged attachment's content hash.",
 };
 
 function downloadDocument(url: string, filename: string): void {
@@ -194,12 +201,8 @@ function BoundDocument({
 }: PaneProps<DocParams> & { reference: FileReference; reopen: number; visible: boolean }) {
   const read = useDocumentRead(params.session, reference, reopen, visible);
   const hasContent = read.content !== undefined || read.imageGeneration !== undefined;
-  const integrityNotice =
-    read.content?.integrity === "mismatch"
-      ? "This file does not match the staged attachment's content hash. Its bytes may have changed since it was attached."
-      : read.content?.integrity === "unverified"
-        ? "This file could not be verified against the staged attachment's content hash."
-        : undefined;
+  const integrity = read.content?.integrity;
+  const integrityNotice = integrity === undefined ? undefined : INTEGRITY_NOTICE[integrity];
   // Cross-host file reads provide a capped preview. The image route delivers
   // its complete bytes. Download always goes through the owning host, which
   // serves the whole file even when only a preview was read here.

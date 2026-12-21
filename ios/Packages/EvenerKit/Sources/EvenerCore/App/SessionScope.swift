@@ -220,8 +220,7 @@ public final class SessionScope {
     /// Writes the whole file to a destination owned by the document view.
     public func export(_ file: WorkingFile, to destination: URL) async throws {
         try verify(file)
-        let response = try await context.session.download(path: "/doc/file",
-            query: [("session", ref), ("path", file.path), ("format", "download"), ("name", file.name)], to: destination)
+        let response = try await context.session.download(file, to: destination)
         if response.status == 501 {
             let hub = context.session.hub.name
             if LaunchHost.isLocal(host) { throw WorkingFileError.exportNeedsHostUpdate(hub) }
