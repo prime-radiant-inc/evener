@@ -8,13 +8,16 @@ final class BoardTests: EvenerUITestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.card.local:"))
     }
 
-    /// The Board offers notifications once, at the top of Needs you, while
-    /// iOS has not asked; the offer asks, and a dismissal is kept.
+    /// The Board offers notifications once, above Needs you, while iOS has
+    /// not asked; the offer asks, and a dismissal is kept.
     func testTheNotificationOfferAsksOnceAndCanBeDismissed() {
         launch("-demo", "-notifications", "undetermined")
         let offer = waitFor("board.notificationOffer")
         let needsYou = waitFor("board.section.needsYou")
-        XCTAssertTrue(offer.frame.minY < first("board.card.local:", in: needsYou).frame.minY)
+        XCTAssertFalse(
+            needsYou.descendants(matching: .any).matching(identifier: "board.notificationOffer").firstMatch.exists,
+            "the offer is part of Needs you")
+        XCTAssertLessThanOrEqual(offer.frame.maxY, needsYou.frame.minY)
         shot("board-notification-offer")
         tap("board.notificationOffer.allow")
         waitUntilGone(offer)

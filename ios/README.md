@@ -611,7 +611,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.projectLaunch.<key>`, `board.project.archive`, `board.archive.bucket`, `board.archive.row.<ref>`, `board.archive.more` | Project launch and inline archive controls |
 | `board.card.<ref>`, `board.card.retry` | A failed session's Needs-you card and its Retry action; `board.deck.empty` is the line when nothing needs you |
 | `board.needsYou.question`, `.approval`, `.warning`, `.restartNeeded` | A Needs-you entry drawn as a row, holding its `board.row.<ref>` |
-| `board.notificationOffer`, `.allow`, `.dismiss` | The one-time offer to turn notifications on, at the top of Needs you |
+| `board.notificationOffer`, `.allow`, `.dismiss` | The one-time offer to turn notifications on, a card above Needs you |
 | `board.rowAction.archive`, `board.rowAction.markRead` | A row's swipe and context-menu actions |
 | `board.search.results`, `board.search.row.<ref>`, `board.search.note` | Search results |
 | `board.invitation`, `board.invitation.newSession`, `board.note` | An empty hub's invitation; the line when the first read cannot land |

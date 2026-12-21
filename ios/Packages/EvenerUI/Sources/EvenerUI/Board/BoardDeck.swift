@@ -27,12 +27,6 @@ struct BoardDeck: View {
             if !cards.isEmpty {
                 SectionHeader("Needs you", count: cards.count)
                     .padding(.bottom, 4)
-                if app.offersNotifications {
-                    NotificationOffer(app: app)
-                        .padding(.horizontal, Metrics.pageMargin)
-                        .padding(.bottom, 8)
-                        .transition(.opacity)
-                }
                 ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
                     let next = cards.indices.contains(index + 1) ? cards[index + 1] : nil
                     Group {
@@ -91,50 +85,70 @@ private extension BoardState {
 }
 
 /// The Board's one offer to turn notifications on, made the first time a
-/// session needs the person: what they would get, a button that shows the
-/// system's prompt, and a way to say no that is remembered.
-private struct NotificationOffer: View {
+/// session needs the person: a card with what they would get, a button that
+/// shows the system's prompt, and a way to say no that is remembered. It is
+/// about the app, not a session, so it sits above Needs you.
+struct BoardNotificationOffer: View {
     let app: AppModel
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: "bell.badge")
-                .foregroundStyle(Theme.inkSecondary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 8) {
+        // At the accessibility sizes a close glyph beside the sentence would
+        // take a column from it, so the way to say no is a button with words.
+        let roomy = dynamicTypeSize.isAccessibilitySize
+        let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
+        VStack(alignment: .leading, spacing: Space.s) {
+            HStack(alignment: .top, spacing: Space.m) {
                 Text("Get a notification when a session needs you or fails.",
                      comment: "The Board's offer to turn notifications on.")
                     .textStyle(.supporting)
                     .foregroundStyle(Theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                Button {
-                    app.acceptNotificationOffer()
-                } label: {
-                    Text("Turn on notifications", comment: "Button that asks iOS to allow Evener's notifications.")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !roomy {
+                    dismiss
+                        // The glyph's target reaches into the card's corner.
+                        .padding(.vertical, -12)
+                        .padding(.trailing, -12)
                 }
-                // A one-time offer stays quieter than the cards it sits above.
-                .buttonStyle(.quiet)
-                .accessibilityIdentifier("board.notificationOffer.allow")
             }
-            Spacer(minLength: 0)
             Button {
-                app.dismissNotificationOffer()
+                app.acceptNotificationOffer()
             } label: {
-                Label {
-                    Text("Not now", comment: "Dismisses the Board's offer to turn notifications on, for good.")
-                } icon: {
-                    Image(systemName: "xmark")
-                }
-                .labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(.rect)
+                Text("Turn on notifications", comment: "Button that asks iOS to allow Evener's notifications.")
+            }
+            // An offer nobody asked for stays quiet; a filled button answers
+            // something that is waiting.
+            .buttonStyle(.quiet)
+            .accessibilityIdentifier("board.notificationOffer.allow")
+            if roomy { dismiss }
+        }
+        .padding(Space.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.raised, in: shape)
+        .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("board.notificationOffer")
+    }
+
+    @ViewBuilder private var dismiss: some View {
+        let words = Text("Not now", comment: "Dismisses the Board's offer to turn notifications on, for good.")
+        if dynamicTypeSize.isAccessibilitySize {
+            Button { app.dismissNotificationOffer() } label: { words }
+                .buttonStyle(.quiet)
+                .accessibilityIdentifier("board.notificationOffer.dismiss")
+        } else {
+            Button { app.dismissNotificationOffer() } label: {
+                Label { words } icon: { Image(systemName: "xmark") }
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .foregroundStyle(Theme.inkSecondary)
             .accessibilityIdentifier("board.notificationOffer.dismiss")
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("board.notificationOffer")
     }
 }
 
