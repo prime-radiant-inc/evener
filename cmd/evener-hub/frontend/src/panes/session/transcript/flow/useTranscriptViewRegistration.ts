@@ -520,7 +520,7 @@ export function useTranscriptViewRegistration(
       captured,
       readView: currentOptions.readView,
       positioningRevision: currentOptions.readView?.positioningRevision,
-      restoreFocus: false,
+      restoreFocus: captured.focusedEntryId !== undefined,
       scrollRequested: false,
       anchorRestored: false,
       focusScrollRequested: false,

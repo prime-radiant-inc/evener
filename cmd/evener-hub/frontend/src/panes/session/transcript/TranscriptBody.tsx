@@ -421,15 +421,26 @@ export function TranscriptBody({
     () => (preparedHydrated ? preparedView.projection : projectThread(hydratedModel, config)),
     [preparedHydrated, preparedView, hydratedModel, config],
   );
+  // A mounted stream keeps its stream-slot React key until the recorded item
+  // that replaced it is bound; anchors and disclosure keys resolve forward to
+  // the immutable recorded key from then on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new session must start with a fresh settlement map even though the factory takes no arguments
+  const ownSettlement = useMemo(() => createStreamSettlementMap(), [sessionRef, model.ref]);
+  const settlement = preparedView?.settlement ?? ownSettlement;
+  const projectionEntries = useMemo(() => projection.turns.flatMap((turn) => turn.entries), [projection]);
+  const settlementMigrations = useMemo(
+    () => preparedView?.settlementMigrations ?? ownSettlement.reconcile(projectionEntries).migratedDisclosures,
+    [preparedView?.settlementMigrations, ownSettlement, projectionEntries],
+  );
   const preparedRowsMatch = preparedHydrated && preparedView.seenDividerTurnId === showSeenDividerTurnId;
   const rows = useMemo(() => {
-    if (!preparedHydrated) return transcriptRowsForProjection(projection, showSeenDividerTurnId);
+    if (!preparedHydrated) return transcriptRowsForProjection(projection, showSeenDividerTurnId, settlement);
     // Reuse the caller's rows whenever they were already derived for the same
     // seen-divider boundary and hydration revision; otherwise re-derive so the
     // rendered list carries the exact divider state the caller asked for.
     if (preparedRowsMatch) return preparedView.rows;
-    return transcriptRowsForProjection(preparedView.projection, showSeenDividerTurnId);
-  }, [preparedHydrated, preparedView, preparedRowsMatch, projection, showSeenDividerTurnId]);
+    return transcriptRowsForProjection(preparedView.projection, showSeenDividerTurnId, settlement);
+  }, [preparedHydrated, preparedView, preparedRowsMatch, projection, showSeenDividerTurnId, settlement]);
   // Source item ids from the projector plus the stable keys of the
   // disclosures the rendered rows actually own, so the Full-view baseline
   // reaches every disclosure on screen.
@@ -491,18 +502,6 @@ export function TranscriptBody({
   // past every transcript row, keyed by its own stable id so the list's
   // append-following and measurement treat it like any other row.
   const isTrailingRowIndex = (index: number) => trailingRow !== undefined && index === rows.length;
-
-  // A mounted stream keeps its stream-slot React key until the recorded item
-  // that replaced it is bound; anchors and disclosure keys resolve forward to
-  // the immutable recorded key from then on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new session must start with a fresh settlement map even though the factory takes no arguments
-  const ownSettlement = useMemo(() => createStreamSettlementMap(), [sessionRef, model.ref]);
-  const settlement = preparedView?.settlement ?? ownSettlement;
-  const projectionEntries = useMemo(() => projection.turns.flatMap((turn) => turn.entries), [projection]);
-  const settlementMigrations = useMemo(
-    () => preparedView?.settlementMigrations ?? ownSettlement.reconcile(projectionEntries).migratedDisclosures,
-    [preparedView?.settlementMigrations, ownSettlement, projectionEntries],
-  );
 
   const heightContext = useMemo(
     () => ({

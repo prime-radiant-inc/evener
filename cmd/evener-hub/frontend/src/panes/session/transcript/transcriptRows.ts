@@ -29,13 +29,17 @@ import {
 import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/systemGrouping";
 import { isCurrentThought } from "./messages/thoughtState";
 import { hasVisibleTurnMeta } from "./messages/turnMeta";
-import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
+import { type StreamSettlementMap, sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
 import { actionGroupFacts, foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import { asTurnError } from "./turnFailure";
 import "./tools";
 import { toolRendererFor } from "./toolRenderers";
 
 type QuietWakeEntry = Extract<ProjectedEntry, { kind: "item" | "critical" | "thinking" }>;
+interface QuietBlock {
+  readonly entries: readonly QuietWakeEntry[];
+  readonly quietCount: number;
+}
 /** Every projected entry that carries an item, the shapes a system run or a
  * tool run can absorb. A tool-repair notice is a `critical` entry, and the
  * group renderer folds it into the run like any other notice. */
@@ -168,6 +172,7 @@ function isQuietWakeSystemBoundary(item: ItemModel, turnStatus: string | undefin
 }
 
 function isQuietWakeBoundary(entry: ProjectedEntry, turnStatus: string | undefined): boolean {
+  if (isSuppressedEntry(entry)) return false;
   if (entry.kind === "intent") return true;
   if (entry.kind === "critical") return !isRoutineDaemonNotificationSteer(entry.item);
   if (entry.kind === "thinking") return entry.live || hasItemFailure(entry.item);
@@ -188,7 +193,7 @@ function isEmptyHiddenTurn(turn: ProjectedTurn): boolean {
   return turn.entries.length === 0 && !asTurnError(turn.source.error);
 }
 
-function quietWakeEntries(turn: ProjectedTurn): { entries: readonly QuietWakeEntry[]; quietCount: number } | undefined {
+function quietWakeEntries(turn: ProjectedTurn): QuietBlock | undefined {
   if (turn.entries.length === 0) return undefined;
   if (asTurnError(turn.source.error) || turn.source.status === "failed" || turn.source.status === "interrupted") {
     return undefined;
@@ -196,6 +201,7 @@ function quietWakeEntries(turn: ProjectedTurn): { entries: readonly QuietWakeEnt
   const entries: QuietWakeEntry[] = [];
   let quietCount = 0;
   for (const entry of turn.entries) {
+    if (isSuppressedEntry(entry)) continue;
     if (isQuietWakeBoundary(entry, turn.source.status)) return undefined;
     if (entry.kind === "item" && entry.item.type === "systemMessage" && isQuietYield(entry.item)) {
       quietCount += 1;
@@ -203,6 +209,52 @@ function quietWakeEntries(turn: ProjectedTurn): { entries: readonly QuietWakeEnt
     entries.push(entry as QuietWakeEntry);
   }
   return quietCount > 0 ? { entries, quietCount } : undefined;
+}
+
+/** Which quiet-wake turns actually coalesce into a quiet-yield group row. Only
+ * those turns lose planTurn's own content rows; a lone quiet wake renders its
+ * rows normally and keeps ordinary action-stretch adjacency. Mirrors the
+ * coalescing scan in transcriptRowsForProjection. */
+function coalescedQuietTurnIndexes(
+  turns: readonly ProjectedTurn[],
+  quietBlocks: readonly (QuietBlock | undefined)[],
+  boundaryIndex: number,
+): ReadonlySet<number> {
+  const coalesced = new Set<number>();
+  let cursor = 0;
+  while (cursor < turns.length) {
+    if (quietBlocks[cursor] === undefined) {
+      cursor += 1;
+      continue;
+    }
+    const blocks = [cursor];
+    let end = cursor + 1;
+    let lastQuietEnd = cursor + 1;
+    while (end < turns.length) {
+      const candidate = turns[end];
+      if (candidate === undefined) break;
+      if (quietBlocks[end] === undefined) {
+        if (!isEmptyHiddenTurn(candidate)) break;
+        end += 1;
+        continue;
+      }
+      const lastTurnIndex = blocks.at(-1) ?? cursor;
+      if (boundaryIndex > lastTurnIndex && boundaryIndex <= end) {
+        lastQuietEnd = end;
+        break;
+      }
+      blocks.push(end);
+      end += 1;
+      lastQuietEnd = end;
+    }
+    if (blocks.length > 1) {
+      for (const index of blocks) coalesced.add(index);
+      cursor = lastQuietEnd;
+    } else {
+      cursor = end;
+    }
+  }
+  return coalesced;
 }
 
 // ---- what renders at all ---------------------------------------------------
@@ -319,10 +371,10 @@ function isIgnoredStretchEntry(entry: ProjectedEntry, turnItems: readonly ItemMo
  * Records a contiguous intent run's segments. A run is one intentGroup row,
  * except where it must break: at a turn carrying a failure (the same split
  * TurnBlock already makes), at a turn that is not adjacent (a visible turn
- * between them breaks the run), at a quiet-wake turn (whose rows the
- * quiet-yield coalescer owns), and at the seen-divider boundary turn - a
- * group spanning the divider would leave the divider with no exact
- * chronological slot.
+ * between them breaks the run), where a coalesced quiet-wake turn would
+ * discard the group row, and at the seen-divider boundary turn - a group
+ * spanning the divider would leave the divider with no exact chronological
+ * slot.
  *
  * A run holds calls and the thoughts among them (matching iPhone's action
  * groups), but only a run with at least one call becomes a group: thoughts
@@ -333,11 +385,14 @@ function intentSegments(
   projection: TranscriptProjection,
   displayedTurns: readonly TurnModel[],
   boundaryIndex: number,
+  coalescedQuietTurns: ReadonlySet<number>,
 ): {
   segmentByEntry: ReadonlyMap<string, IntentSegment>;
+  segments: readonly IntentSegment[];
 } {
   const flat = projection.turns.flatMap((turn, turnIndex) => turn.entries.map((entry) => ({ entry, turnIndex, turn })));
   const segmentByEntry = new Map<string, IntentSegment>();
+  const segments: IntentSegment[] = [];
   const displayedFor = (item: (typeof flat)[number]) => displayedTurns[item.turnIndex] ?? displayedTurn(item.turn);
 
   const shouldSplit = (previous: number, current: number): boolean => {
@@ -349,11 +404,11 @@ function intentSegments(
     const currentTurn = projection.turns[current];
     if (previousTurn !== undefined && asTurnError(previousTurn.source.error)) return true;
     if (currentTurn !== undefined && asTurnError(currentTurn.source.error)) return true;
-    // A quiet-wake turn's content is coalesced into a quiet-yield group that
-    // discards planTurn's own rows. No action segment may start or continue
-    // across that boundary or its row would be dropped.
-    if (previousTurn !== undefined && quietWakeEntries(previousTurn) !== undefined) return true;
-    if (currentTurn !== undefined && quietWakeEntries(currentTurn) !== undefined) return true;
+    // A coalesced quiet-wake turn's rows are replaced by its quiet-yield
+    // group. A thought before its yield can still join a preceding action
+    // group whose row was emitted earlier, but a segment may not start in the
+    // discarded turn and continue into later content.
+    if (coalescedQuietTurns.has(previous)) return true;
     for (let mid = previous + 1; mid < current; mid += 1) {
       const middle = projection.turns[mid];
       if (middle === undefined || !isEmptyHiddenTurn(middle)) return true;
@@ -396,6 +451,7 @@ function intentSegments(
           lastTurnIndex: lastMember?.turnIndex ?? firstMember.turnIndex,
         };
         for (const item of run) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
+        segments.push(segment);
       }
     };
     for (let index = cursor; index < end; index += 1) {
@@ -408,15 +464,10 @@ function intentSegments(
     addSegment();
     cursor = end;
   }
-  return { segmentByEntry };
+  return { segmentByEntry, segments };
 }
 
 // ---- per-turn blocks -------------------------------------------------------
-
-interface QuietBlock {
-  readonly entries: readonly QuietWakeEntry[];
-  readonly quietCount: number;
-}
 
 interface TurnBlockPlan {
   readonly turnIndex: number;
@@ -432,10 +483,10 @@ function planTurn(
   turn: ProjectedTurn,
   turnIndex: number,
   displayed: TurnModel,
+  quiet: QuietBlock | undefined,
   segmentByEntry: ReadonlyMap<string, IntentSegment>,
+  segments: readonly IntentSegment[],
 ): TurnBlockPlan {
-  const quiet = quietWakeEntries(turn);
-
   const laidOut = foldTurnEntries(turn);
   const positions = toolCardPositions(laidOut);
   const content: TranscriptBodyRow[] = [];
@@ -512,9 +563,13 @@ function planTurn(
     last !== undefined && last.kind !== "run" && isActionStretchEntry(last)
       ? segmentByEntry.get(entryKey(turnIndex, last))
       : undefined;
+  const spansIgnoredTurn =
+    content.length === 0 &&
+    segments.some((segment) => segment.firstTurnIndex < turnIndex && turnIndex < segment.lastTurnIndex);
   // A turn whose entire content continues into a later turn's intent run keeps
   // no separator of its own: the run's last turn carries it once, at the end.
-  const separatorSuppressed = lastSegment !== undefined && lastSegment.lastTurnIndex !== turnIndex;
+  const separatorSuppressed =
+    spansIgnoredTurn || (lastSegment !== undefined && lastSegment.lastTurnIndex !== turnIndex);
   // A separator renders nothing while none of its metadata is enabled or the
   // turn carries none of it, so no footer row is reserved for it. A failure
   // still needs its footer for the end cap.
@@ -564,12 +619,22 @@ interface QuietGroupAccumulator {
   readonly skipped: TurnBlockPlan[];
 }
 
-function quietGroupRow(accumulator: QuietGroupAccumulator, trailing: boolean): TranscriptQuietYieldGroupRow {
+function quietGroupRow(
+  accumulator: QuietGroupAccumulator,
+  trailing: boolean,
+  segmentByEntry: ReadonlyMap<string, IntentSegment>,
+  settlement?: Pick<StreamSettlementMap, "reactKeyFor">,
+): TranscriptQuietYieldGroupRow {
   const blocks = accumulator.blocks;
   const firstBlock = blocks[0];
   if (firstBlock === undefined) throw new Error("quiet-yield group built with no turns");
-  const entries = blocks.flatMap((block) => block.quiet?.entries ?? []);
-  const turns = blocks.flatMap((block) => (block.quiet?.entries ?? []).map(() => block.turn));
+  const members = blocks.flatMap((block) =>
+    (block.quiet?.entries ?? []).flatMap((entry) =>
+      segmentByEntry.has(entryKey(block.turnIndex, entry)) ? [] : [{ entry, turn: block.turn }],
+    ),
+  );
+  const entries = members.map((member) => member.entry);
+  const turns = members.map((member) => member.turn);
   const quietCount = blocks.reduce((total, block) => total + (block.quiet?.quietCount ?? 0), 0);
   const firstEntry = entries[0];
   if (firstEntry === undefined) throw new Error("quiet-yield group built with no entries");
@@ -581,7 +646,7 @@ function quietGroupRow(accumulator: QuietGroupAccumulator, trailing: boolean): T
   ];
   return {
     kind: "quietYieldGroup",
-    id: quietYieldGroupId(stableEntryKey(firstEntry)),
+    id: quietYieldGroupId(settlement?.reactKeyFor(firstEntry) ?? stableEntryKey(firstEntry)),
     turn: firstBlock.displayed,
     entries,
     turns,
@@ -656,13 +721,24 @@ function seenDividerInsertionIndex(rows: readonly TranscriptBodyRow[], boundaryI
 export function transcriptRowsForProjection(
   projection: TranscriptProjection,
   showSeenDividerTurnId?: string,
+  settlement?: Pick<StreamSettlementMap, "reactKeyFor">,
 ): readonly TranscriptBodyRow[] {
   const boundaryIndex =
     showSeenDividerTurnId === undefined ? -1 : projection.turns.findIndex((turn) => turn.id === showSeenDividerTurnId);
   const displayedTurns = projection.turns.map(displayedTurn);
-  const { segmentByEntry } = intentSegments(projection, displayedTurns, boundaryIndex);
+  const quietBlocks = projection.turns.map(quietWakeEntries);
+  const coalescedQuietTurns = coalescedQuietTurnIndexes(projection.turns, quietBlocks, boundaryIndex);
+  const { segmentByEntry, segments } = intentSegments(projection, displayedTurns, boundaryIndex, coalescedQuietTurns);
   const blocks = projection.turns.map((turn, turnIndex) =>
-    planTurn(projection, turn, turnIndex, displayedTurns[turnIndex] ?? displayedTurn(turn), segmentByEntry),
+    planTurn(
+      projection,
+      turn,
+      turnIndex,
+      displayedTurns[turnIndex] ?? displayedTurn(turn),
+      quietBlocks[turnIndex],
+      segmentByEntry,
+      segments,
+    ),
   );
 
   const rows: TranscriptBodyRow[] = [];
@@ -739,7 +815,7 @@ export function transcriptRowsForProjection(
       continue;
     }
     if (trailingBeforeBoundary.length > 0) accumulator.skipped.push(...trailingBeforeBoundary);
-    const group = quietGroupRow(accumulator, lastQuietEnd === blocks.length);
+    const group = quietGroupRow(accumulator, lastQuietEnd === blocks.length, segmentByEntry, settlement);
     rows.push(group);
     cursor = lastQuietEnd;
   }

@@ -1849,6 +1849,11 @@ test("a live thought joining its first action group keeps the reader's place", a
     });
     const thoughtAnchor = () => port.querySelector<HTMLElement>('[data-view-anchor-id="thought_1"]');
     expect(thoughtAnchor()?.getBoundingClientRect().top).toBe(20);
+    const thoughtSummary = thoughtAnchor()?.querySelector<HTMLElement>("summary");
+    if (!thoughtSummary) throw new Error("the thought row rendered no focusable summary");
+    thoughtSummary.focus();
+    expect(document.activeElement).toBe(thoughtSummary);
+    captureTranscriptView("live-intent-regroup");
 
     geometry.rowHeights = [600, 0];
     geometry.entryBoxes = {
@@ -1861,6 +1866,7 @@ test("a live thought joining its first action group keeps the reader's place", a
     await act(async () => external.notify());
     await waitFor(() => expect(port.scrollTop).toBe(100));
     expect(thoughtAnchor()?.getBoundingClientRect().top).toBe(20);
+    await waitFor(() => expect(document.activeElement).toBe(thoughtAnchor()?.querySelector("summary")));
   } finally {
     mounted?.unmount();
     external.restore();

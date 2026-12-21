@@ -285,6 +285,7 @@ export interface ProjectedQuietYieldGroupProps {
   separatorTurn?: TurnModel;
   viewAnchorIndex?: number;
   showSeenDivider?: boolean;
+  settlement?: Pick<StreamSettlementMap, "reactKeyFor">;
   sessionRef?: string;
   renderContext?: TranscriptRenderContextValue;
   thread?: ThreadModel;
@@ -299,6 +300,7 @@ export function ProjectedQuietYieldGroup({
   separatorTurn,
   viewAnchorIndex,
   showSeenDivider = false,
+  settlement,
   sessionRef,
   renderContext,
   thread,
@@ -346,7 +348,10 @@ export function ProjectedQuietYieldGroup({
                   const turn = turns[idx]?.source;
                   const isTurnEnd = turn !== undefined && turns[idx + 1]?.id !== turns[idx]?.id;
                   return (
-                    <div key={memberKey} {...projectedEntryAnchor(entry, viewAnchorIndex)}>
+                    <div
+                      key={settlement?.reactKeyFor(entry) ?? memberKey}
+                      {...projectedEntryAnchor(entry, viewAnchorIndex)}
+                    >
                       <ProjectedItem
                         entry={entry}
                         turn={turn ?? syntheticEntryTurn(entry)}
@@ -535,6 +540,7 @@ export function TranscriptIntentGroupRowView({
 export function TranscriptQuietYieldGroupRowView({
   row,
   index,
+  settlement,
   sessionRef,
   renderContext,
   thread,
@@ -549,6 +555,7 @@ export function TranscriptQuietYieldGroupRowView({
       sourceTurnIds={row.sourceTurnIds}
       separatorTurn={row.separatorTurn}
       viewAnchorIndex={index}
+      settlement={settlement}
       sessionRef={sessionRef}
       renderContext={renderContext ?? providerContext}
       thread={thread}
