@@ -169,6 +169,22 @@ func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
 		{"C++! Rust", `"c++" AND "rust"`},
 		{"C++? Rust", `"c++" AND "rust"`},
 		{"C++.", `"c++"`},
+		{"3.5%", `"3.5%"`},
+		{"$1.99", `"$1.99"`},
+		{"C#8.0", `"c#8.0"`},
+		{"a!=b", `"a!=b"`},
+		{"C++17.5", `"c++17.5"`},
+		{"/work/repo.", `"/work/repo"`},
+		{"/work/repo.txt!", `"/work/repo.txt"`},
+		{"/work/repo/.", `"/work/repo/."`},
+		{"/work/repo/..", `"/work/repo/.."`},
+		{"/work/repo/..?", `"/work/repo/.."`},
+		{"./...", `"./..."`},
+		{"/work/repo/...!", `"/work/repo/..."`},
+		{"/work/repo/...", `"/work/repo/..."`},
+		{"run ./...!", `"run" AND "./..."`},
+		{"./...!", `"./..."`},
+		{"../...?", `"../..."`},
 	}
 	for _, tc := range cases {
 		if got := pastFTSQuery(tc.query); got != tc.want {
@@ -212,12 +228,43 @@ func TestSearchKeepsASlashTermLiteral(t *testing.T) {
 	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	results := idx.Search("work/repo", 10, 0)
-	if !containsEntryID(results, repo) {
-		t.Fatal("the literal path fragment did not find its session")
+	for _, query := range []string{"work/repo", "/work/repo."} {
+		results := idx.Search(query, 10, 0)
+		if !containsEntryID(results, repo) {
+			t.Fatalf("Search(%q) did not find its session", query)
+		}
+		if containsEntryID(results, monorepo) {
+			t.Fatalf("Search(%q) matched a longer path with the same words", query)
+		}
 	}
-	if containsEntryID(results, monorepo) {
-		t.Fatal("a path fragment matched a longer path with the same words")
+}
+
+// All three dots belong to the Go recursive package selector, so "./..." must
+// stay intact instead of trimming to "./.." and matching a parent directory.
+// A standalone selector also loses trailing sentence punctuation.
+func TestSearchPreservesRecursivePackageSelector(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "selector")
+	recursive := hubtest.SessionID(t)
+	parent := hubtest.SessionID(t)
+	writeMeta(t, project, schema.SessionMeta{
+		ID: recursive, OriginalPrompt: "go test ./...", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: parent, OriginalPrompt: "go test ./../pkg", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	for _, query := range []string{"go test ./...", "./...!"} {
+		results := idx.Search(query, 10, 0)
+		if !containsEntryID(results, recursive) {
+			t.Fatalf("Search(%q) did not find the recursive package session", query)
+		}
+		if containsEntryID(results, parent) {
+			t.Fatalf("Search(%q) matched a parent-directory command", query)
+		}
 	}
 }
 

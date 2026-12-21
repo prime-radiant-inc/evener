@@ -202,6 +202,73 @@ func TestSearchListSeparatedMixedTokenTerms(t *testing.T) {
 	}
 }
 
+// Internal punctuation stays part of the literal, so queries like a decimal
+// percentage still reach the mirror text the resident row no longer carries.
+func TestSearchDecimalLiteralBeyondThePrefix(t *testing.T) {
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), strings.Repeat("a long walk in the park ", 8)+"gain 3.5% over the baseline")
+	if results := idx.Search("3.5%", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("Search(\"3.5%\") did not find the prompt text the mirror holds")
+	}
+}
+
+// Trimming trailing punctuation can drop a mixed-token literal below the
+// trigram minimum. Match the normalized term in the full mirrored text as
+// well as the resident fields, once each in index order and conjunctively.
+func TestSearchRetainsOriginalLiteralMatchesAfterTrim(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0).UTC()
+	tailPeriod := hubtest.SessionID(t)
+	tailCode := hubtest.SessionID(t)
+	residentOnly := hubtest.SessionID(t)
+	both := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "trimmed-literal")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: tailPeriod, Name: "notes",
+		OriginalPrompt: strings.Repeat("a long walk in the park ", 10) + "write F#.",
+		UpdatedAt:      base.Add(3 * time.Minute),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: tailCode, Name: "notes two",
+		OriginalPrompt: strings.Repeat("a long walk in the park ", 10) + "use F# code",
+		UpdatedAt:      base.Add(2 * time.Minute),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: residentOnly, Name: "F# notes", UpdatedAt: base.Add(time.Minute),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: both, Name: "F#.", UpdatedAt: base,
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	results := idx.Search("F#.", 10, 0)
+	want := []string{tailPeriod, tailCode, residentOnly, both}
+	if len(results) != len(want) {
+		t.Fatalf("Search(%q) returned %d results, want %d", "F#.", len(results), len(want))
+	}
+	for i, wantID := range want {
+		if got := results[i].Row().ID; got != wantID {
+			t.Fatalf("Search(%q) result %d = %s, want %s", "F#.", i, got, wantID)
+		}
+	}
+	if got := idx.SearchAdmitted("F#.", 10, nil); len(got) != len(want) {
+		t.Fatalf("SearchAdmitted(%q) returned %d results, want %d", "F#.", len(got), len(want))
+	}
+	if got := idx.MatchIDs(want, "F#."); len(got) != len(want) || !got[tailPeriod] || !got[tailCode] || !got[residentOnly] || !got[both] {
+		t.Fatalf("MatchIDs(%q) = %v, want all four sessions", "F#.", got)
+	}
+	if got := idx.Search("F#. code", 10, 0); len(got) != 1 || got[0].Row().ID != tailCode {
+		t.Fatalf("Search(%q) returned %d results, want only %s", "F#. code", len(got), tailCode)
+	}
+	if got := idx.SearchAdmitted("F#. code", 10, nil); len(got) != 1 || got[0].Row().ID != tailCode {
+		t.Fatalf("SearchAdmitted(%q) returned %d results, want only %s", "F#. code", len(got), tailCode)
+	}
+	if got := idx.MatchIDs(want, "F#. code"); len(got) != 1 || !got[tailCode] {
+		t.Fatalf("MatchIDs(%q) = %v, want only %s", "F#. code", got, tailCode)
+	}
+}
+
 func TestFTSDeltaStatusRescanDoesNotReadIndividualPrompts(t *testing.T) {
 	root := t.TempDir()
 	project := hubtest.ProjectDir(t, root, "status")
