@@ -150,9 +150,8 @@ func NormalizeMutationInput(items []InputItem) (MutationInput, error) {
 }
 
 // validateMarkerMetadata checks the optional inline-marker metadata carried
-// by image and file items. A file item may also name its staged byte count
-// and content hash, and rejects every other key; any other item type ignores
-// them.
+// by image and file items. A file item may also name its staged byte count,
+// and rejects every other key; any other item type ignores them.
 func validateMarkerMetadata(metadata map[string]string, fileItem bool) error {
 	for key, value := range metadata {
 		switch {
@@ -165,28 +164,11 @@ func validateMarkerMetadata(metadata map[string]string, fileItem bool) error {
 			if size, err := strconv.ParseInt(value, 10, 64); err != nil || size < 0 {
 				return errors.New(`metadata "size" must be a non-negative base-10 integer`)
 			}
-		case key == "sha" && fileItem:
-			if !isSHA256Hex(value) {
-				return errors.New(`metadata "sha" must be a 64-character lowercase hex SHA-256`)
-			}
 		case fileItem:
 			return fmt.Errorf("metadata key %q is not permitted", key)
 		}
 	}
 	return nil
-}
-
-func isSHA256Hex(value string) bool {
-	if len(value) != 64 {
-		return false
-	}
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // ValidateFileInputSupport is the pure consumption gate for file input

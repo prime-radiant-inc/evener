@@ -37,28 +37,6 @@ func TestNormalizeMutationInputFileItem(t *testing.T) {
 	}
 }
 
-func TestNormalizeMutationInputProjectedFileItem(t *testing.T) {
-	sha := "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470"
-	// A daemon's file projection carries the staged attachment reference and
-	// content hash beside the marker and byte count. The display-only path is
-	// stripped before the wire; the content hash is accepted on resend.
-	projected := InputItem{
-		Type: "file", Name: "review.csv", MediaType: "text/csv", Data: []byte("a,b\n"),
-		Metadata: map[string]string{"marker": "2", "size": "4", "sha": sha},
-	}
-	normalized, err := NormalizeMutationInput([]InputItem{projected})
-	if err != nil {
-		t.Fatalf("NormalizeMutationInput: %v", err)
-	}
-	if len(normalized.Items) != 1 {
-		t.Fatalf("normalized items = %#v", normalized.Items)
-	}
-	file := normalized.Items[0]
-	if file.Metadata["marker"] != "2" || file.Metadata["size"] != "4" || file.Metadata["sha"] != sha {
-		t.Fatalf("normalized projected file metadata = %#v", file.Metadata)
-	}
-}
-
 func TestNormalizeMutationInputFileItemRejections(t *testing.T) {
 	for name, item := range map[string]InputItem{
 		"blank name":            {Type: "file", Name: "  "},
@@ -74,9 +52,6 @@ func TestNormalizeMutationInputFileItemRejections(t *testing.T) {
 		"fractional marker":     {Type: "file", Name: "a.txt", Metadata: map[string]string{"marker": "1.5"}},
 		"negative size":         {Type: "file", Name: "a.txt", Metadata: map[string]string{"size": "-1"}},
 		"non-numeric size":      {Type: "file", Name: "a.txt", Metadata: map[string]string{"size": "two"}},
-		"short sha":             {Type: "file", Name: "a.txt", Metadata: map[string]string{"sha": "abc123"}},
-		"uppercase sha":         {Type: "file", Name: "a.txt", Metadata: map[string]string{"sha": "492D5EA496056F1A6A6592241032FAB764C321596317930B4FA0E1E8BC3B7470"}},
-		"non-hex sha":           {Type: "file", Name: "a.txt", Metadata: map[string]string{"sha": "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b747g"}},
 		"oversize file payload": {Type: "file", Name: "big.bin", Data: make([]byte, MaxFileInputBytes+1)},
 	} {
 		t.Run(name, func(t *testing.T) {
