@@ -886,3 +886,21 @@ test("the phone's stricter code-span rule keeps worktree and scratch paths linke
     readTarget: shotPath,
   });
 });
+
+test("root-relative dotted filenames in code spans become file links", () => {
+  const owner = workspaceStore.getState().openPane("session", { ref: thread.ref });
+  const values = ["./README.md", "./main.go", "./vite.config.ts"];
+  render(message(values.map((value) => `- \`${value}\``).join("\n"), false, thread, owner));
+  const links = screen.getAllByRole("link");
+  expect(links.map((link) => link.textContent)).toEqual(values);
+  fireEvent.click(links[0]!);
+  assertDocument(thread.ref, "README.md", thread.cwd, owner);
+});
+
+test.each(["src/bob's.go", 'src/bob"s.go', "src/bob‘s.go", "src/bob’s.go", "src/bob“s.go", "src/bob”s.go"])(
+  "a code span with quote characters stays plain text (%s)",
+  (value) => {
+    render(message(`- \`${value}\``));
+    expect(screen.queryAllByRole("link")).toEqual([]);
+  },
+);

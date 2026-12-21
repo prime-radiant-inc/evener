@@ -41,6 +41,7 @@ export interface ServedRoots {
 }
 
 const WHITESPACE = /\s/u;
+const QUOTE = /["'“”‘’]/u;
 const SCHEME = /^[a-z][a-z\d+.-]*:/iu;
 const DOMAIN_SEGMENT = /^(?:[a-z\d-]+\.)+[a-z]{2,}$/iu;
 const VERSION_SEGMENT = /^v?\d+(?:\.\d+)+$/iu;
@@ -216,8 +217,9 @@ function hasCodeFilenameExtension(path: string): boolean {
 
 function hasAmbiguousLiteralPrefix(value: string): boolean {
   if (SCHEME.test(value) || value.includes("@")) return true;
-  if (!value.includes("/")) return false;
-  const firstSegment = value.replace(/^\.\//u, "").split("/")[0] ?? "";
+  const relative = value.replace(/^\.\//u, "");
+  if (!relative.includes("/")) return false;
+  const firstSegment = relative.split("/")[0] ?? "";
   return DOMAIN_SEGMENT.test(firstSegment) || VERSION_SEGMENT.test(firstSegment);
 }
 
@@ -232,7 +234,8 @@ function parseLiteral(
     surface.path === "" ||
     WHITESPACE.test(value) ||
     hasAmbiguousLiteralPrefix(surface.path) ||
-    AMBIGUOUS_BRACKET.test(surface.path)
+    AMBIGUOUS_BRACKET.test(surface.path) ||
+    (kind === "code" && QUOTE.test(surface.path))
   ) {
     return undefined;
   }
@@ -287,7 +290,7 @@ export function parseFileReference(
 }
 
 function isTokenBoundary(character: string): boolean {
-  return WHITESPACE.test(character) || /["'“”‘’]/u.test(character);
+  return WHITESPACE.test(character) || QUOTE.test(character);
 }
 
 interface ProseCandidate {

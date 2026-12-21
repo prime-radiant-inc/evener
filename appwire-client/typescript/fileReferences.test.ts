@@ -230,6 +230,32 @@ describe("parseFileReference", () => {
     });
   });
 
+  it.each([
+    ["./README.md", "README.md"],
+    ["./main.go", "main.go"],
+    ["./vite.config.ts", "vite.config.ts"],
+  ])("accepts root-relative dotted basename %s on prose and code surfaces", (value, expectedPath) => {
+    for (const kind of ["prose", "code"] as const) {
+      expect(parseFileReference(value, kind, cwd)).toEqual({
+        path: expectedPath,
+        cwd: "/work/a",
+        readTarget: `/work/a/${expectedPath}`,
+        provenance: "relative",
+      });
+    }
+  });
+
+  it.each([
+    ["apostrophe", "src/bob's.go"],
+    ["double quote", 'src/bob"s.go'],
+    ["left single curly quote", "src/bob‘s.go"],
+    ["right single curly quote", "src/bob’s.go"],
+    ["left double curly quote", "src/bob“s.go"],
+    ["right double curly quote", "src/bob”s.go"],
+  ])("rejects a code span containing a %s", (_name, value) => {
+    expect(parseFileReference(value, "code", cwd)).toBeUndefined();
+  });
+
   it("keeps dotted numeric prose suffixes linkable while code requires a letter extension", () => {
     expect(parseFileReference("logs/server.log.1", "prose", cwd)).toEqual({
       path: "logs/server.log.1",
@@ -305,6 +331,8 @@ describe("parseFileReference", () => {
     ["a@example.test/docs/plan.md", "prose"],
     ["example.test/docs/plan.md", "prose"],
     ["v1.2/docs/plan.md", "prose"],
+    ["./example.test/docs/a.md", "prose"],
+    ["./v1.2/docs/a.md", "prose"],
     ["../docs/plan.md", "prose"],
     ["/work/a-other/docs/plan.md", "prose"],
     ["README", "code"],
@@ -322,6 +350,8 @@ describe("parseFileReference", () => {
     ["src/", "code"],
     ["docs/archive.md/.", "code"],
     ["https://host/docs/plan.md", "code"],
+    ["./example.test/docs/a.md", "code"],
+    ["./v1.2/docs/a.md", "code"],
     ["README.md:12", "link"],
     ["https://host/docs/plan.md", "link"],
     ["HTTPS://host/docs/plan.md", "link"],
@@ -440,6 +470,8 @@ describe("findFileReferences", () => {
       "a@example.test/docs/plan.md",
       "example.test/docs/plan.md",
       "v1.2/docs/plan.md",
+      "./example.test/docs/a.md",
+      "./v1.2/docs/a.md",
       "docs/foo(bar)/plan.md",
       "//host/docs/plan.md",
       "[../docs/plan.md]",
@@ -507,6 +539,31 @@ describe("findFileReferences", () => {
           cwd: "/work/a",
           readTarget: "/work/a/src/good.ts",
           provenance: "absolute",
+        },
+      },
+    ]);
+  });
+
+  it("recognizes root-relative dotted basenames in prose", () => {
+    expect(findFileReferences("./README.md ./main.go ./vite.config.ts", cwd)).toEqual([
+      {
+        start: 0,
+        end: 11,
+        reference: { path: "README.md", cwd: "/work/a", readTarget: "/work/a/README.md", provenance: "relative" },
+      },
+      {
+        start: 12,
+        end: 21,
+        reference: { path: "main.go", cwd: "/work/a", readTarget: "/work/a/main.go", provenance: "relative" },
+      },
+      {
+        start: 22,
+        end: 38,
+        reference: {
+          path: "vite.config.ts",
+          cwd: "/work/a",
+          readTarget: "/work/a/vite.config.ts",
+          provenance: "relative",
         },
       },
     ]);
