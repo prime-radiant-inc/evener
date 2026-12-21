@@ -7,9 +7,13 @@ import SwiftUI
 /// (`UnifiedDiff(path:edits:)`) alike.
 public struct DiffView: View {
     private let diff: UnifiedDiff
+    private let showsPaths: Bool
 
-    public init(_ diff: UnifiedDiff) {
+    /// - Parameter showsPaths: Whether each file's header names its path.
+    ///   A page whose subject is already the one path leaves it out.
+    public init(_ diff: UnifiedDiff, showsPaths: Bool = true) {
         self.diff = diff
+        self.showsPaths = showsPaths
     }
 
     public var body: some View {
@@ -17,7 +21,7 @@ public struct DiffView: View {
         VStack(alignment: .leading, spacing: 10) {
             // A diff's files have no identity but their order in it.
             ForEach(files.indices, id: \.self) { index in
-                DiffFileView(files[index])
+                DiffFileView(files[index], showsPath: showsPaths)
             }
         }
     }
@@ -31,12 +35,15 @@ public struct DiffView: View {
 /// put while long lines scroll sideways.
 public struct DiffFileView: View {
     private let file: DiffFile
+    private let showsPath: Bool
 
     @State private var isExpanded = false
     @Environment(\.blocksShowEveryLine) private var showsEveryLine
 
-    public init(_ file: DiffFile) {
+    /// - Parameter showsPath: Whether the header names the file's path.
+    public init(_ file: DiffFile, showsPath: Bool = true) {
         self.file = file
+        self.showsPath = showsPath
     }
 
     public var body: some View {
@@ -53,7 +60,7 @@ public struct DiffFileView: View {
             lineCount: rows.count,
             isExpanded: $isExpanded
         ) {
-            DiffFileLabel(path: file.path, change: file.change, additions: file.additions, deletions: file.deletions)
+            DiffFileLabel(path: file.path, leadsWithCounts: !showsPath, change: file.change, additions: file.additions, deletions: file.deletions)
         } content: {
             DiffLines(rows: shown)
                 .readingCodeSize()
@@ -76,30 +83,49 @@ public struct DiffFileView: View {
 
 private struct DiffFileLabel: View {
     let path: String?
+    /// The caller left the path out, so the counts lead the header. A diff
+    /// that merely has no path keeps the header it has with one.
+    let leadsWithCounts: Bool
     let change: DiffFile.Change
     let additions: Int
     let deletions: Int
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if let path {
-                BlockLabel(text: path, ink: Theme.inkSecondary)
-                    .layoutPriority(-1)
+            if leadsWithCounts {
+                countsText
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkTertiary)
+                changeLabel
+                Spacer(minLength: 0)
+            } else {
+                if let path {
+                    BlockLabel(text: path, ink: Theme.inkSecondary)
+                        .layoutPriority(-1)
+                }
+                changeLabel
+                Spacer(minLength: 0)
+                countsText
+                    .font(.system(.caption, design: .monospaced, weight: .regular))
+                    .foregroundStyle(Theme.inkSecondary)
             }
-            changeWord?
-                .textStyle(.caption)
-                .foregroundStyle(Theme.inkTertiary)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-            Text(verbatim: counts)
-                .font(.system(.caption, design: .monospaced, weight: .regular))
-                .foregroundStyle(Theme.inkSecondary)
-                .lineLimit(1)
-                .accessibilityLabel(
-                    Text("\(additions) added, \(deletions) removed", comment: "VoiceOver: how many lines a diff adds and removes.")
-                )
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var changeLabel: some View {
+        changeWord?
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+            .lineLimit(1)
+    }
+
+    private var countsText: some View {
+        Text(verbatim: counts)
+            .lineLimit(1)
+            .accessibilityLabel(
+                Text("\(additions) added, \(deletions) removed", comment: "VoiceOver: how many lines a diff adds and removes.")
+            )
     }
 
     /// How many lines went in and came out. A side with nothing is left unsaid.

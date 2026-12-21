@@ -247,15 +247,24 @@ final class EvidenceTests: EvenerUITestCase {
     }
 
     func testARecordedToolShowsItsRequestAndReturnedFields() {
-        openEvidence("delegate", in: "working")
+        // The waiting session's first launch started an agent that still
+        // runs, so its state is on the head's facts line, above the request.
+        openEvidence("delegate", in: "waiting")
+        let state = waitFor(element("evidence.header").descendants(matching: .any)["evidence.state"].firstMatch)
         let input = waitFor("evidence.assignment")
         let child = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.go.agent.")).firstMatch
         waitFor(child)
-        let result = waitFor("evidence.output")
-        waitFor(result.descendants(matching: .any)["tool.field.status"].firstMatch)
+        // The ids the launch returned fold under one row after the agent.
+        let identifiers = waitFor("evidence.identifiers")
+        XCTAssertLessThan(state.frame.minY, input.frame.minY)
         XCTAssertLessThan(input.frame.minY, child.frame.minY)
-        XCTAssertLessThan(child.frame.minY, result.frame.minY)
-        XCTAssertEqual(result.scrollViews.count, 0)
+        XCTAssertLessThan(child.frame.minY, identifiers.frame.minY)
+        XCTAssertFalse(element("tool.field.delegate_id").exists)
+        identifiers.tap()
+        // One tap shows every id of the launch, with no second fold inside.
+        for key in ["delegate_id", "child_session_id", "transcript_ref"] { waitFor("tool.field." + key) }
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.identifiers").count, 1)
+        XCTAssertFalse(element("tool.identifiers").exists)
         shot("evidence-recorded-fields")
         tap("evidence.copy")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.copyItem").count, 2)

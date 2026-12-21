@@ -54,6 +54,45 @@ public struct CommandEvidence: Equatable, Sendable {
     public var styledOutput: AttributedString { ANSI.attributedString(output.text) }
 }
 
+extension ToolEvidence {
+    /// What the call acted on, in full: a path, a command, an address, a
+    /// skill's name.
+    public var subject: String? {
+        switch self {
+        case .edit(let path, _, _): path
+        case .patch(let files, _, _): files.count == 1 ? files.first : nil
+        case .written(let path, _): path
+        case .command(let command): command.command.isEmpty ? nil : command.command
+        case .file(let path, _, _): path
+        case .fetch(let url, _, _): url
+        // A search is about its pattern; a listing without one, its folder.
+        case .search(let search):
+            if let pattern = search.pattern, !pattern.isEmpty { pattern } else { search.place }
+        case .skill(let context): context.name
+        case .taskList, .questions, .watch, .housekeeping, .raw: nil
+        }
+    }
+}
+
+extension ToolEvidence {
+    /// `subject`, or what the call asked for when its result does not name
+    /// it: a skill's name for a companion document, an agent's name before
+    /// the launch returns a receipt. A launch's resolved `agent` names itself;
+    /// an agent known only by its id has no name, and an id is never a subject.
+    public func subject(requestedBy summary: ToolSummary, agent: InlineAgent?) -> String? {
+        if let subject { return subject }
+        switch summary {
+        case .useSkill(let name):
+            return name
+        case .delegate(_, let name):
+            if let agent, agent.name != agent.id { return agent.name }
+            return name
+        default:
+            return nil
+        }
+    }
+}
+
 /// A search step's parameters and results.
 public struct SearchEvidence: Equatable, Sendable {
     public enum Tool: Equatable, Sendable {
@@ -69,6 +108,21 @@ public struct SearchEvidence: Equatable, Sendable {
     /// The output's lines, the trailing empty line after a final newline
     /// left out.
     public var lines: [String]
+
+    /// The folder or file a file search looked in: the working folder, `.`,
+    /// when the call named none. A web search looks in no folder.
+    public var place: String? {
+        guard tool != .webSearch else { return nil }
+        return path?.nonEmpty ?? "."
+    }
+
+    /// The folder a search with a pattern looked in. The pattern is that
+    /// page's subject, so the folder is shown beside the results. A search
+    /// without a pattern has the folder as its subject instead.
+    public var placeBesidePattern: String? {
+        guard pattern?.isEmpty == false else { return nil }
+        return place
+    }
 }
 
 private func outputLines(_ output: String?) -> [String] {
