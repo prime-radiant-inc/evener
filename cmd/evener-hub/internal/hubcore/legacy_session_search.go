@@ -3,6 +3,7 @@ package hubcore
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 // Match only the two shipped FTS5 schemas and their baseline table. SQLite
@@ -76,5 +77,9 @@ func legacySearchSchema(ctx context.Context, tx *sql.Tx) (string, string, error)
 	if err != nil || fts == "" && state == "" {
 		return "", "", err
 	}
-	return normalizeFTSSchemaDDL(fts), normalizeFTSSchemaDDL(state), nil
+	spacing := strings.NewReplacer("( ", "(", " )", ")")
+	normalize := func(ddl string) string {
+		return spacing.Replace(strings.Join(strings.Fields(ddl), " "))
+	}
+	return normalize(fts), normalize(state), nil
 }

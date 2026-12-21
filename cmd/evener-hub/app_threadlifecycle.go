@@ -1798,6 +1798,18 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			}
 			project, projectErr := identifier.ResolveProject(homeDir)
 			if projectErr != nil {
+				// The project home can be deleted after a session moved to
+				// another checkout. The indexed state directory still names
+				// the session's project bucket; keep that identity when the
+				// saved runtime directory is usable.
+				if identifier.ExistingDirectory(homeDir) != nil && identifier.ExistingDirectory(req.WorkingDir) == nil {
+					if bucketID, ok := stateDirProjectID(pe.StateDir); ok {
+						project = identifier.Project{ID: bucketID}
+						projectErr = nil
+					}
+				}
+			}
+			if projectErr != nil {
 				return hubcore.ResumeRequest{}, fmt.Errorf("resolve resume project: %w", projectErr)
 			}
 			req.Project = project

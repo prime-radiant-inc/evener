@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appprojector"
 )
 
@@ -125,7 +126,10 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	}
 	var gitInfo *appwire.GitInfo
 	if envelope.GitBranch != "" || envelope.HomeGitOriginURL != "" {
-		gitInfo = &appwire.GitInfo{Branch: envelope.GitBranch, OriginURL: envelope.HomeGitOriginURL}
+		gitInfo = &appwire.GitInfo{
+			Branch:    envelope.GitBranch,
+			OriginURL: identifier.SanitizeGitRemote(envelope.HomeGitOriginURL),
+		}
 	}
 	var awaitingAnswerTurnID string
 	if envelope.AwaitingAnswer {

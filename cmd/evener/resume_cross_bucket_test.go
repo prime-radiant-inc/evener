@@ -252,6 +252,62 @@ func TestResumeAdoptsRecordedProjectDirOverRuntimeWorkingDir(t *testing.T) {
 	}
 }
 
+func TestResumeSameBucketUsesSavedRuntimeDirWithoutExplicitDir(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.ProjectDir = home.projectA
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectB}
+	})
+
+	t.Run("serve", func(t *testing.T) {
+		capture := &resumeCapture{}
+		err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectA, capture)
+		if !errors.Is(err, errCrossBucketStop) {
+			t.Fatalf("serve --resume = %v, want the restore fixture", err)
+		}
+		if capture.stateDir != home.bucketA {
+			t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+		}
+		if capture.workingDir != home.projectB {
+			t.Errorf("resumed working dir = %q, want saved runtime dir %q", capture.workingDir, home.projectB)
+		}
+		if capture.project.ID != home.projectAID {
+			t.Errorf("restored project = %q, want home project %q", capture.project.ID, home.projectAID)
+		}
+	})
+
+	t.Run("run", func(t *testing.T) {
+		capture := &resumeCapture{}
+		err := runCrossBucket(t, runConfig{resume: crossBucketSessionID}, home.projectA, capture)
+		if !errors.Is(err, errCrossBucketStop) {
+			t.Fatalf("run --resume = %v, want the restore fixture", err)
+		}
+		if capture.stateDir != home.bucketA {
+			t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+		}
+		if capture.workingDir != home.projectB {
+			t.Errorf("resumed working dir = %q, want saved runtime dir %q", capture.workingDir, home.projectB)
+		}
+		if capture.project.ID != home.projectAID {
+			t.Errorf("restored project = %q, want home project %q", capture.project.ID, home.projectAID)
+		}
+	})
+
+	t.Run("explicit dir wins", func(t *testing.T) {
+		capture := &resumeCapture{}
+		err := runServeCrossBucket(t, []string{"--dir", home.projectC, "--state-dir", home.bucketA, "--resume", crossBucketSessionID}, home.projectA, capture)
+		if !errors.Is(err, errCrossBucketStop) {
+			t.Fatalf("serve --resume --dir = %v, want the restore fixture", err)
+		}
+		if capture.workingDir != home.projectC {
+			t.Errorf("resumed working dir = %q, want explicit --dir %q", capture.workingDir, home.projectC)
+		}
+		if capture.stateDir != home.bucketA {
+			t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+		}
+	})
+}
+
 func TestResumeFallsBackToProjectHomeWhenRuntimeDirIsGone(t *testing.T) {
 	home := newCrossBucketHome(t)
 	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {

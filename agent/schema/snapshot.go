@@ -391,6 +391,23 @@ func (m SessionMeta) HomeGitOriginURL() string {
 	return ""
 }
 
+// HomeGitBranch returns the runtime checkout branch to pair with
+// HomeGitOriginURL. When the runtime checkout's origin names a different
+// repository from the project home, its branch belongs to that other
+// repository and is omitted instead of being shown against the home origin.
+func (m SessionMeta) HomeGitBranch() string {
+	branch := m.EnvInfo.GitBranch
+	if strings.TrimSpace(branch) == "" {
+		return ""
+	}
+	homeOrigin := identifier.NormalizeRepository(m.HomeGitOriginURL())
+	runtimeOrigin := identifier.NormalizeRepository(m.EnvInfo.GitOriginURL)
+	if homeOrigin != "" && runtimeOrigin != "" && homeOrigin != runtimeOrigin {
+		return ""
+	}
+	return branch
+}
+
 // RestoredScratchTreeRoot is the root session whose scratch tree this
 // session's scratch lives in: the tree its meta names for a delegate — kept
 // when the delegate is resumed on its own (`serve --resume <delegate>`) — or

@@ -2,7 +2,6 @@ package hubcore
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -216,54 +215,6 @@ func TestPastSearchUsesProjectHomeForResumedSession(t *testing.T) {
 				t.Fatalf("search for runtime dir matched %s, want home-only match", id)
 			}
 		})
-	}
-}
-
-func TestFTSRebuildsPreviousProjectHomeSchema(t *testing.T) {
-	root := t.TempDir()
-	projectsRoot := filepath.Join(root, "projects")
-	stateDir := hubtest.ProjectDir(t, projectsRoot, "alpha")
-	home := mkExistingDir(t, root, "homeonly")
-	runtimeDir := mkExistingDir(t, root, "runtimeonly")
-	id := hubtest.SessionID(t)
-	writeMeta(t, stateDir, schema.SessionMeta{
-		ID:             id,
-		OriginalPrompt: "resumed schema migration",
-		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
-		ProjectDir:     home,
-		EnvInfo:        schema.EnvironmentInfo{WorkingDir: runtimeDir},
-	})
-	dbPath := filepath.Join(root, "index.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("open old mirror: %v", err)
-	}
-	const oldDDL = `CREATE VIRTUAL TABLE past_sessions_fts USING fts5(
-id,
-name,
-original_prompt,
-working_dir,
-state_dir UNINDEXED,
-sort_rank UNINDEXED,
-tokenize='trigram remove_diacritics 1'
-)`
-	if _, err := db.Exec(oldDDL); err != nil {
-		_ = db.Close()
-		t.Fatalf("create old mirror: %v", err)
-	}
-	if _, err := db.Exec(`INSERT INTO past_sessions_fts(id, name, original_prompt, working_dir, state_dir, sort_rank) VALUES (?, '', '', '', '', 0)`, id); err != nil {
-		_ = db.Close()
-		t.Fatalf("seed old mirror: %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("close old mirror: %v", err)
-	}
-	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(projectsRoot, "*"), dbPath))
-	if _, err := idx.RebuildContext(context.Background()); err != nil {
-		t.Fatalf("Rebuild: %v", err)
-	}
-	if results := idx.Search("homeonly", 10, 0); !containsEntryID(results, id) {
-		t.Fatalf("search after old schema rebuild returned %+v, want %s", results, id)
 	}
 }
 

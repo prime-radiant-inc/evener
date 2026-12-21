@@ -144,6 +144,75 @@ func TestSessionMetaHomeGitOriginURL(t *testing.T) {
 	}
 }
 
+func TestSessionMetaHomeGitBranch(t *testing.T) {
+	cases := []struct {
+		name string
+		meta SessionMeta
+		want string
+	}{
+		{
+			name: "runtime branch from a different repository is omitted",
+			meta: SessionMeta{
+				ProjectDir:          "/original",
+				ProjectGitOriginURL: "git@github.com:owner/home.git",
+				EnvInfo: EnvironmentInfo{
+					WorkingDir:   "/runtime",
+					GitBranch:    "topic",
+					GitOriginURL: "git@github.com:owner/runtime.git",
+				},
+			},
+			want: "",
+		},
+		{
+			name: "branch from the same repository is preserved across checkouts",
+			meta: SessionMeta{
+				ProjectDir:          "/original",
+				ProjectGitOriginURL: "git@github.com:owner/home.git",
+				EnvInfo: EnvironmentInfo{
+					WorkingDir:   "/runtime",
+					GitBranch:    "topic",
+					GitOriginURL: "https://github.com/owner/home.git",
+				},
+			},
+			want: "topic",
+		},
+		{
+			name: "legacy meta without project dir keeps runtime branch",
+			meta: SessionMeta{
+				EnvInfo: EnvironmentInfo{
+					WorkingDir:   "/original",
+					GitBranch:    "main",
+					GitOriginURL: "git@github.com:owner/legacy.git",
+				},
+			},
+			want: "main",
+		},
+		{
+			name: "branch without a recorded repository is preserved",
+			meta: SessionMeta{
+				EnvInfo: EnvironmentInfo{WorkingDir: "/original", GitBranch: "main"},
+			},
+			want: "main",
+		},
+		{
+			name: "empty branch stays empty",
+			meta: SessionMeta{
+				ProjectDir:          "/original",
+				ProjectGitOriginURL: "git@github.com:owner/home.git",
+				EnvInfo:             EnvironmentInfo{WorkingDir: "/original", GitOriginURL: "git@github.com:owner/home.git"},
+			},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.meta.HomeGitBranch(); got != tc.want {
+				t.Errorf("HomeGitBranch() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSessionMetaResumeWorkingDir(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")

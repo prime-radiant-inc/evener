@@ -79,6 +79,22 @@ func resolveResumeBucketAndMeta(
 // the foreign bucket: the adopted session's own home decides the project.
 func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string, project identifier.Project) (string, identifier.Project, error) {
 	if !resolution.adopted {
+		if explicitDir == "" {
+			homeDir := strings.TrimSpace(resolution.meta.HomeDir())
+			if homeDir != "" && filepath.IsAbs(homeDir) {
+				if runtimeDir := resolution.meta.ResumeWorkingDir(); runtimeDir != homeDir && filepath.IsAbs(runtimeDir) &&
+					identifier.ExistingDirectory(runtimeDir) == nil {
+					if resolved, err := identifier.ResolveProject(homeDir); err == nil && resolved.ID == bucketProjectID(resolution.stateDir) {
+						return runtimeDir, resolved, nil
+					}
+					if identifier.ExistingDirectory(homeDir) != nil {
+						if id, ok := stateDirProjectID(resolution.stateDir); ok {
+							return runtimeDir, identifier.Project{ID: id}, nil
+						}
+					}
+				}
+			}
+		}
 		return wd, project, nil
 	}
 	homeDir := resolution.meta.HomeDir()
@@ -193,6 +209,14 @@ func recordedWorktreeGone(resolution resumeResolution) bool {
 // bucketProjectID names the project a bucket directory holds.
 func bucketProjectID(stateDir string) string {
 	return filepath.Base(filepath.Clean(stateDir))
+}
+
+func stateDirProjectID(stateDir string) (string, bool) {
+	id := bucketProjectID(stateDir)
+	if identifier.ValidateProjectID(id) != nil {
+		return "", false
+	}
+	return id, true
 }
 
 // worktreeCheckoutProject resolves the checkout a resumed session's persisted

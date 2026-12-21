@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/identifier"
 )
 
 func TestHubGitHeadFailSoft(t *testing.T) {
@@ -225,8 +226,8 @@ func TestSanitizeGitRemote(t *testing.T) {
 		{name: "unparseable scheme fails closed", in: "https://a b@github.com/o/r.git", want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := sanitizeGitRemote(tc.in); got != tc.want {
-				t.Fatalf("sanitizeGitRemote(%q)=%q, want %q", tc.in, got, tc.want)
+			if got := identifier.SanitizeGitRemote(tc.in); got != tc.want {
+				t.Fatalf("SanitizeGitRemote(%q)=%q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}

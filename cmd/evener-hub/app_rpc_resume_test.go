@@ -282,6 +282,54 @@ func TestResumeRequestForConfigKeepsRuntimeDirWithProjectHomeIdentity(t *testing
 	})
 }
 
+func TestResumeRequestForConfigFallsBackToStateBucketWhenProjectHomeIsGone(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "project-a")
+	runtimeDir := filepath.Join(root, "project-b")
+	for _, dir := range []string{home, runtimeDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessionID := "02wMz5Txv5aIxgf9yVdd0N"
+	stateDir := hubtest.ProjectDir(t, filepath.Join(root, "state", "projects"), "project-home")
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+		ID:         sessionID,
+		ProfileID:  "openai",
+		Model:      "gpt-4o",
+		ProjectDir: home,
+		EnvInfo:    schema.EnvironmentInfo{WorkingDir: runtimeDir},
+		CreatedAt:  time.Now().UTC(),
+		UpdatedAt:  time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(home); err != nil {
+		t.Fatal(err)
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(root, "state", "projects", "*"))
+	req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past}, sessionID)
+	if err != nil {
+		t.Fatalf("resumeRequestForConfig: %v", err)
+	}
+	if req.WorkingDir != runtimeDir {
+		t.Fatalf("resume dir = %q, want usable saved runtime dir %q", req.WorkingDir, runtimeDir)
+	}
+	if req.StateDir != stateDir {
+		t.Fatalf("resume state dir = %q, want indexed state dir %q", req.StateDir, stateDir)
+	}
+	if got, want := req.Project.ID, filepath.Base(stateDir); got != want {
+		t.Fatalf("resume project = %q, want state bucket project %q", got, want)
+	}
+
+	if err := os.RemoveAll(runtimeDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumeRequestForConfig(hubcore.WebConfig{Past: past}, sessionID); err == nil {
+		t.Fatal("resumeRequestForConfig succeeded with both project home and saved runtime dir gone")
+	}
+}
+
 func TestHubRPCThreadResumeSpawnsAndReadsDaemon(t *testing.T) {
 	// The stand-in answers the hub's resume read and, with no roster in this
 	// hub, the rendezvous directory's identity probe (thread/list and a bare

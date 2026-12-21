@@ -583,8 +583,59 @@ func TestThreadProjectionCarriesProjectHomeAndOrigin(t *testing.T) {
 	if thread.Path != filepath.Base(projectHome) {
 		t.Fatalf("thread Path = %q, want home label %q", thread.Path, filepath.Base(projectHome))
 	}
-	if thread.GitInfo == nil || thread.GitInfo.OriginURL != homeOrigin || thread.GitInfo.Branch != "main" {
-		t.Fatalf("thread GitInfo = %+v, want home origin %q and branch main", thread.GitInfo, homeOrigin)
+	if thread.GitInfo == nil || thread.GitInfo.OriginURL != homeOrigin || thread.GitInfo.Branch != "" {
+		t.Fatalf("thread GitInfo = %+v, want home origin %q and no branch from the different runtime repository", thread.GitInfo, homeOrigin)
+	}
+}
+
+func TestThreadProjectionSanitizesGitOriginCredentials(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "root")
+	const (
+		projectHome = "/projects/home-a"
+		wantOrigin  = "https://github.com/owner/repo.git"
+	)
+	publishEnvelope(srv, &stubThreadEnvelopeSource{meta: schema.SessionMeta{
+		ID:         "root",
+		ProjectDir: projectHome,
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:   projectHome,
+			GitBranch:    "main",
+			GitOriginURL: "https://user:supersecret@github.com/owner/repo.git?token=supersecret",
+		},
+	}})
+	thread := readThreadOverWire(t, srv, "local:root")
+	if thread.GitInfo == nil {
+		t.Fatal("thread/read omitted GitInfo")
+	}
+	if thread.GitInfo.OriginURL != wantOrigin {
+		t.Fatalf("thread GitInfo.OriginURL = %q, want sanitized %q", thread.GitInfo.OriginURL, wantOrigin)
+	}
+	if thread.GitInfo.Branch != "main" {
+		t.Fatalf("thread GitInfo.Branch = %q, want main for same-repository checkout", thread.GitInfo.Branch)
+	}
+}
+
+func TestThreadProjectionKeepsBranchForSameRepositoryCheckout(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "root")
+	const (
+		projectHome = "/projects/home-a"
+		homeOrigin  = "git@github.com:owner/home-a.git"
+	)
+	publishEnvelope(srv, &stubThreadEnvelopeSource{meta: schema.SessionMeta{
+		ID:                  "root",
+		ProjectDir:          projectHome,
+		ProjectGitOriginURL: homeOrigin,
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:   "/runtime/project-b",
+			GitBranch:    "topic",
+			GitOriginURL: "https://github.com/owner/home-a.git",
+		},
+	}})
+	thread := readThreadOverWire(t, srv, "local:root")
+	if thread.GitInfo == nil || thread.GitInfo.OriginURL != homeOrigin || thread.GitInfo.Branch != "topic" {
+		t.Fatalf("thread GitInfo = %+v, want home origin %q with branch topic from the same repository", thread.GitInfo, homeOrigin)
 	}
 }
 

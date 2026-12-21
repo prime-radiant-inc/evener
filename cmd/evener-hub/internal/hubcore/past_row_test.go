@@ -268,7 +268,7 @@ func readFTSContent(t *testing.T, dbPath string) string {
 		t.Fatalf("open %s: %v", dbPath, err)
 	}
 	defer func() { _ = db.Close() }()
-	rows, err := db.Query(`SELECT id, name, original_prompt, project_dir, state_dir, sort_rank FROM past_sessions_fts ORDER BY id`)
+	rows, err := db.Query(`SELECT id, name, original_prompt, working_dir, state_dir, sort_rank FROM past_sessions_fts ORDER BY id`)
 	if err != nil {
 		t.Fatalf("query FTS: %v", err)
 	}

@@ -170,10 +170,10 @@ func TestThreadListPreservesGenericSSHAccountForRepositoryIdentity(t *testing.T)
 	if alice != "alice@gitbox.example/~/repos/tool" {
 		t.Fatalf("alice origin normalized to %q", alice)
 	}
-	if bob := identifier.NormalizeRepository(sanitizeGitRemote("ssh://bob@gitbox.example/~/repos/tool.git")); bob == alice {
+	if bob := identifier.NormalizeRepository(identifier.SanitizeGitRemote("ssh://bob@gitbox.example/~/repos/tool.git")); bob == alice {
 		t.Fatalf("bob and alice shared repository identity %q", bob)
 	}
-	if same := identifier.NormalizeRepository(sanitizeGitRemote("alice@gitbox.example:repos/tool.git")); same != alice {
+	if same := identifier.NormalizeRepository(identifier.SanitizeGitRemote("alice@gitbox.example:repos/tool.git")); same != alice {
 		t.Fatalf("same account scp origin normalized to %q, want %q", same, alice)
 	}
 }
@@ -327,8 +327,8 @@ func TestThreadProjectionUsesProjectHomeForResumedSession(t *testing.T) {
 	if row.ProjectID != wantA.ID || row.ProjectPath != wantA.CanonicalPath {
 		t.Fatalf("thread project = (%q, %q), want (%q, %q)", row.ProjectID, row.ProjectPath, wantA.ID, wantA.CanonicalPath)
 	}
-	if row.GitInfo == nil || row.GitInfo.OriginURL != meta.ProjectGitOriginURL {
-		t.Fatalf("thread git origin = %+v, want home origin %q", row.GitInfo, meta.ProjectGitOriginURL)
+	if row.GitInfo == nil || row.GitInfo.OriginURL != meta.ProjectGitOriginURL || row.GitInfo.Branch != "" {
+		t.Fatalf("thread git origin = %+v, want home origin %q without the runtime repository's branch", row.GitInfo, meta.ProjectGitOriginURL)
 	}
 	treeMeta, _, ok := appThreadTreeEntries(row)
 	if !ok {
@@ -348,8 +348,8 @@ func TestThreadProjectionUsesProjectHomeForResumedSession(t *testing.T) {
 	if thread.ProjectID != wantA.ID || thread.ProjectPath != wantA.CanonicalPath {
 		t.Fatalf("read project = (%q, %q), want (%q, %q)", thread.ProjectID, thread.ProjectPath, wantA.ID, wantA.CanonicalPath)
 	}
-	if thread.GitInfo == nil || thread.GitInfo.OriginURL != meta.ProjectGitOriginURL {
-		t.Fatalf("read git origin = %+v, want home origin %q", thread.GitInfo, meta.ProjectGitOriginURL)
+	if thread.GitInfo == nil || thread.GitInfo.OriginURL != meta.ProjectGitOriginURL || thread.GitInfo.Branch != "" {
+		t.Fatalf("read git origin = %+v, want home origin %q without the runtime repository's branch", thread.GitInfo, meta.ProjectGitOriginURL)
 	}
 
 	live := appwire.Thread{
@@ -370,10 +370,55 @@ func TestThreadProjectionUsesProjectHomeForResumedSession(t *testing.T) {
 	if merged.ProjectDir != projectA {
 		t.Fatalf("merged live ProjectDir = %q, want project home %q", merged.ProjectDir, projectA)
 	}
-	if merged.GitInfo == nil || merged.GitInfo.OriginURL != meta.ProjectGitOriginURL {
-		t.Fatalf("merged live GitInfo = %+v, want home origin %q", merged.GitInfo, meta.ProjectGitOriginURL)
+	if merged.GitInfo == nil || merged.GitInfo.OriginURL != meta.ProjectGitOriginURL || merged.GitInfo.Branch != "" {
+		t.Fatalf("merged live GitInfo = %+v, want home origin %q without the runtime repository's branch", merged.GitInfo, meta.ProjectGitOriginURL)
 	}
 	if !appThreadMatches(merged, appwire.ThreadListParams{SearchTerm: projectA}) {
 		t.Fatalf("thread list search did not match project home %q in %+v", projectA, merged)
+	}
+}
+
+func TestThreadProjectionKeepsBranchForSameRepoResume(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
+	projectA := filepath.Join(t.TempDir(), "project-a")
+	projectB := filepath.Join(t.TempDir(), "project-b")
+	for _, dir := range []string{projectA, projectB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.ProjectDir = projectA
+	meta.ProjectGitOriginURL = "git@github.com:owner/home-a.git"
+	meta.EnvInfo.WorkingDir = projectB
+	meta.EnvInfo.GitBranch = "topic"
+	meta.EnvInfo.GitOriginURL = "https://github.com/owner/home-a.git"
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+
+	response, err := hubThreadList(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(response.Data) != 1 || response.Data[0].GitInfo == nil {
+		t.Fatalf("thread list = %+v, want one row with paired home GitInfo", response.Data)
+	}
+	if got, want := *response.Data[0].GitInfo, (appwire.GitInfo{Branch: "topic", OriginURL: meta.ProjectGitOriginURL}); got != want {
+		t.Fatalf("thread list GitInfo = %+v, want %+v for same-repository checkout", got, want)
+	}
+
+	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
+	if err != nil || !ok {
+		t.Fatalf("pastThreadForRead = (%t, %v), want detail", ok, err)
+	}
+	if thread.GitInfo == nil || thread.GitInfo.Branch != "topic" || thread.GitInfo.OriginURL != meta.ProjectGitOriginURL {
+		t.Fatalf("thread read GitInfo = %+v, want home origin %q with branch topic", thread.GitInfo, meta.ProjectGitOriginURL)
 	}
 }

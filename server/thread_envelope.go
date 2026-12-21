@@ -73,7 +73,8 @@ type threadEnvelope struct {
 	// HomeGitOriginURL is the git origin of ProjectDir when recorded or equal
 	// to the runtime checkout, so project repository identity follows home.
 	HomeGitOriginURL string
-	// GitBranch is the runtime checkout branch paired with HomeGitOriginURL.
+	// GitBranch is the runtime checkout branch when it belongs to the
+	// HomeGitOriginURL repository; empty when the runtime checkout is another.
 	GitBranch            string
 	cwdCarrierGeneration uint64
 	// Carrier generations are internal per-identity fences. A sampled checkpoint
@@ -548,7 +549,7 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 			next.WorkingDir = meta.EnvInfo.WorkingDir
 			next.ProjectDir = meta.HomeDir()
 			next.HomeGitOriginURL = meta.HomeGitOriginURL()
-			next.GitBranch = meta.EnvInfo.GitBranch
+			next.GitBranch = meta.HomeGitBranch()
 			next.Name = strings.TrimSpace(meta.Name)
 			next.Preview = strings.TrimSpace(schema.SessionDisplayName(meta))
 			if !meta.LastTurnEndedAt.IsZero() {
