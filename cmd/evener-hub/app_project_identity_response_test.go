@@ -376,6 +376,35 @@ func TestRestartRequiredThreadReadReturnsProjectIdentity(t *testing.T) {
 	assertThreadProject(t, response.Thread, want)
 }
 
+func TestRestartRequiredThreadReadMergesPastProjectHome(t *testing.T) {
+	cfg, sessionID, home, runtimeDir, want := seedLiveProjectHomeFixture(t)
+	const aliasID = "02wMz5Txv5AliasRestartReq"
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{
+		PID:        108,
+		Protocol:   appwire.ProtocolVersion,
+		SourceID:   appwire.LocalSourceID,
+		ThreadID:   aliasID,
+		SessionID:  aliasID,
+		WorkingDir: runtimeDir,
+	})
+	roster := hubcore.NewRoster(runDir, fakeProber{sessionID: aliasID, status: appwire.ThreadStatusRestartRequired})
+	roster.Refresh()
+	live := liveThreadAtRuntime(sessionID, runtimeDir)
+	live.Evener.Ref = appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: aliasID}.String()
+	live.Status.Type = appwire.ThreadStatusRestartRequired
+	sources := appsource.NewRegistry()
+	sources.Add(&scriptedAppSource{id: appwire.LocalSourceID, thread: live})
+	cfg.RunDir = runDir
+	cfg.Roster = roster
+
+	response, ok, err := unavailableThreadReadResponse(context.Background(), cfg, sources, appwire.ThreadReadParams{Ref: "local:" + aliasID})
+	if err != nil || !ok {
+		t.Fatalf("unavailableThreadReadResponse = (%t, %v), want the restart-required row", ok, err)
+	}
+	assertLiveThreadHome(t, response.Thread, home, runtimeDir, want)
+}
+
 // TestResumeRosterDoubleCheckReturnsProjectIdentity covers the resume path that
 // confirms a freshly spawned daemon through its read when discovery left the
 // entry unconfirmed (#4712).

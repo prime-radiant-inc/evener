@@ -10,7 +10,7 @@ import (
 // error (path does not exist).
 func TestExistingDirectory_StatError(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "does-not-exist")
-	err := existingDirectory(missing)
+	err := ExistingDirectory(missing)
 	if err == nil {
 		t.Fatal("expected error for non-existent path")
 	}

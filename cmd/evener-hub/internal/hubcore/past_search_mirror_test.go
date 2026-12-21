@@ -936,3 +936,29 @@ tokenize='trigram')`,
 		})
 	}
 }
+
+func TestFTSMirrorKeepsCurrentSchemaWithSpacingDifferences(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open mirror: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	const ddl = `CREATE VIRTUAL TABLE past_sessions_fts USING fts5(id, name, original_prompt, project_dir, state_dir UNINDEXED, sort_rank UNINDEXED, tokenize='trigram remove_diacritics 1')`
+	if _, err := db.Exec(ddl); err != nil { //nolint:noctx
+		t.Fatalf("create current mirror with spacing: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO past_sessions_fts(id, name, original_prompt, project_dir, state_dir, sort_rank) VALUES ('current', '', '', '', '', 0)`); err != nil { //nolint:noctx
+		t.Fatalf("seed current mirror: %v", err)
+	}
+	if err := dropStalePastSessionsFTS(db); err != nil {
+		t.Fatalf("dropStalePastSessionsFTS: %v", err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM past_sessions_fts`).Scan(&n); err != nil { //nolint:noctx
+		t.Fatalf("current schema was dropped: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("current schema rows = %d, want 1", n)
+	}
+}

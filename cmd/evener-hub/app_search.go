@@ -199,7 +199,7 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 		if pe, ok := cfg.Past.FindForRead(le.SessionID); ok {
 			row := pe.Row()
 			lastActivity = hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)
-			if home := strings.TrimSpace(hubcore.EffectiveWorkingDir(row.Meta())); home != "" {
+			if home := row.ProjectHomeDir(); home != "" {
 				projectDir = home
 			}
 			if archiveEntry.Project.ID == "" {
@@ -270,10 +270,7 @@ func compactSessionPromptTitle(prompt string) string {
 
 func pastSearchResult(e hubcore.PastEntry, decisions map[hubcore.ArchiveKey]bool, now time.Time) appwire.SearchResult {
 	row := e.Row()
-	projectDir := strings.TrimSpace(hubcore.EffectiveWorkingDir(row.Meta()))
-	if projectDir == "" {
-		projectDir = row.WorkingDir
-	}
+	projectDir := row.ProjectHomeDir()
 	return appwire.SearchResult{
 		ID:       row.ID,
 		Title:    searchPastTitle(e),

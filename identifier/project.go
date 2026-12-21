@@ -36,7 +36,7 @@ func (localResolver) EvalSymlinks(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := existingDirectory(resolved); err != nil {
+	if err := ExistingDirectory(resolved); err != nil {
 		return "", err
 	}
 	return resolved, nil
@@ -114,7 +114,8 @@ func isNilResolver(resolver Resolver) bool {
 	}
 }
 
-func existingDirectory(path string) error {
+// ExistingDirectory verifies that path names an existing directory.
+func ExistingDirectory(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err

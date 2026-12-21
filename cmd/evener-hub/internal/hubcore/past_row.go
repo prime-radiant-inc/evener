@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/envvars"
 )
 
 // PastRow is one indexed past session as a resident row: the fields every
@@ -147,7 +148,19 @@ func (r PastRow) Meta() schema.SessionMeta {
 // effectiveWorkingDir is the project home this row searches and labels under,
 // matching the navigation tree's grouping path.
 func (r PastRow) effectiveWorkingDir() string {
-	return EffectiveWorkingDir(r.Meta())
+	if r.ProjectDir != "" {
+		return r.ProjectDir
+	}
+	if r.WorktreePath != "" && r.WorktreeRestoreRoot != "" {
+		return r.WorktreeRestoreRoot
+	}
+	return r.WorkingDir
+}
+
+// ProjectHomeDir returns the trimmed project home this row groups and labels
+// under, falling back to its runtime working directory when no home is known.
+func (r PastRow) ProjectHomeDir() string {
+	return strings.TrimSpace(envvars.FirstNonEmpty(r.effectiveWorkingDir(), r.WorkingDir))
 }
 
 // Row returns the entry's resident row. It is the seam a reader that only

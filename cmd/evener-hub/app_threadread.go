@@ -231,9 +231,11 @@ func unavailableThreadReadResponseOwned(
 			matches = thread.Evener.Ref == params.Ref || localAppRef(thread.ID) == params.Ref
 		}
 		if matches && thread.Status.Type == appwire.ThreadStatusRestartRequired {
-			thread = annotateThreadProject(thread)
-			thread = applyHubCapabilities(cfg, thread)
-			return appwire.ThreadReadResponse{Thread: thread}, true, nil
+			finalized, err := finalizeThreadResponse(ctx, cfg, thread)
+			if err != nil {
+				return appwire.ThreadReadResponse{}, false, err
+			}
+			return appwire.ThreadReadResponse{Thread: finalized}, true, nil
 		}
 	}
 	return appwire.ThreadReadResponse{}, false, nil
@@ -1402,23 +1404,7 @@ func fillLiveWindowFromPast(live, past appwire.Thread, includePastTurns bool) ap
 	if live.UpdatedAt == 0 {
 		live.UpdatedAt = past.UpdatedAt
 	}
-	if live.Path == "" || live.Path == "." {
-		live.Path = past.Path
-	}
-	if live.CWD == "" {
-		live.CWD = past.CWD
-	}
-	if live.ProjectDir == "" {
-		live.ProjectDir = past.ProjectDir
-	}
-	if past.Path != "" && live.Path != past.Path &&
-		(live.Path == "" || live.Path == "." || live.Path == filepath.Base(live.CWD)) {
-		live.Path = past.Path
-	}
-	// A daemon can move to another worktree before its next metadata save.
-	if live.GitInfo == nil && live.CWD == past.CWD {
-		live.GitInfo = past.GitInfo
-	}
+	live = mergePastThreadLocation(live, past)
 	if live.Source == "" {
 		live.Source = past.Source
 	}
@@ -2142,11 +2128,9 @@ func pastRowInstanceID(ctx context.Context, cfg hubcore.WebConfig, row hubcore.P
 func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 	title, name := pastRowThreadTitle(row)
 	ref, parentRef, kind := pastRowThreadIdentity(row)
+	meta := row.Meta()
 	cwd := row.WorkingDir
-	projectDir := strings.TrimSpace(hubcore.EffectiveWorkingDir(row.Meta()))
-	if projectDir == "" {
-		projectDir = cwd
-	}
+	projectDir := row.ProjectHomeDir()
 	thread := appwire.Thread{
 		ID:            row.ID,
 		SessionID:     row.ID,
@@ -2169,7 +2153,7 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 			AcceptedInputTurns: row.AcceptedInputTurns,
 		},
 	}
-	if branch, origin := row.GitBranch, sanitizeGitRemote(row.Meta().HomeGitOriginURL()); branch != "" || origin != "" {
+	if branch, origin := row.GitBranch, sanitizeGitRemote(meta.HomeGitOriginURL()); branch != "" || origin != "" {
 		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
 	}
 	return thread

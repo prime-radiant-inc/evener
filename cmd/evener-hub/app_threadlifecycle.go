@@ -295,11 +295,11 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 		if s, err := sourceForThread(sources, rec.CreatedRef, rec.CreatedSessionID); err == nil {
 			readResp, readErr := s.ReadThread(ctx, appwire.ThreadReadParams{Ref: rec.CreatedRef})
 			if readErr == nil {
-				merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, readResp.Thread)
-				if mergeErr != nil {
-					return appwire.ThreadStartResponse{}, mergeErr
+				finalized, finalizeErr := finalizeThreadResponse(ctx, cfg, readResp.Thread)
+				if finalizeErr != nil {
+					return appwire.ThreadStartResponse{}, finalizeErr
 				}
-				thread = annotateThreadProject(applyHubCapabilities(cfg, merged))
+				thread = finalized
 				source = s
 			} else if live || !isDeadSessionError(readErr) {
 				return appwire.ThreadStartResponse{}, readErr
@@ -327,11 +327,11 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 				}
 				if readErr == nil {
 					if local, err := spawnedLocalDaemonSource(sources); err == nil {
-						merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, readResp.Thread)
-						if mergeErr != nil {
-							return appwire.ThreadStartResponse{}, mergeErr
+						finalized, finalizeErr := finalizeThreadResponse(ctx, cfg, readResp.Thread)
+						if finalizeErr != nil {
+							return appwire.ThreadStartResponse{}, finalizeErr
 						}
-						thread = annotateThreadProject(applyHubCapabilities(cfg, merged))
+						thread = finalized
 						source = local
 						entryCopy := e
 						liveEntry = &entryCopy
@@ -357,11 +357,11 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 			if !ok {
 				return appwire.ThreadStartResponse{}, appwire.Unavailable("spawned session is not available: " + rec.CreatedRef)
 			}
-			merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, pastResp.Thread)
-			if mergeErr != nil {
-				return appwire.ThreadStartResponse{}, mergeErr
+			finalized, finalizeErr := finalizeThreadResponse(ctx, cfg, pastResp.Thread)
+			if finalizeErr != nil {
+				return appwire.ThreadStartResponse{}, finalizeErr
 			}
-			return appwire.ThreadStartResponse{Thread: annotateThreadProject(applyHubCapabilities(cfg, merged))}, nil
+			return appwire.ThreadStartResponse{Thread: finalized}, nil
 		}
 		resumed, resumeErr := hubThreadAutoResume(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: rec.CreatedRef, Session: rec.CreatedSessionID})
 		if resumeErr != nil {
@@ -480,12 +480,11 @@ func finishLocalThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources 
 			Status:        appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
 			Evener:        appwire.EvenerThread{Ref: ref, InstanceID: localSpawnInstanceID(entry, appwire.Thread{})},
 		}
-		merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, thread)
-		if mergeErr != nil {
-			return appwire.ThreadStartResponse{}, mergeErr
+		finalized, finalizeErr := finalizeThreadResponse(ctx, cfg, thread)
+		if finalizeErr != nil {
+			return appwire.ThreadStartResponse{}, finalizeErr
 		}
-		thread = applyHubCapabilities(cfg, merged)
-		thread = annotateThreadProject(thread)
+		thread = finalized
 		return appwire.ThreadStartResponse{Thread: thread}, nil
 	}
 	startEpoch := sessionRecoveryState(cfg, ref, "").Epoch
@@ -519,12 +518,11 @@ func finishLocalThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources 
 	}
 	expectedInstanceID := localSpawnInstanceID(entry, threadResp.Thread)
 	*createdInstanceID = expectedInstanceID
-	merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, threadResp.Thread)
-	if mergeErr != nil {
-		return appwire.ThreadStartResponse{}, mergeErr
+	finalized, finalizeErr := finalizeThreadResponse(ctx, cfg, threadResp.Thread)
+	if finalizeErr != nil {
+		return appwire.ThreadStartResponse{}, finalizeErr
 	}
-	threadResp.Thread = applyHubCapabilities(cfg, merged)
-	threadResp.Thread = annotateThreadProject(threadResp.Thread)
+	threadResp.Thread = finalized
 	if len(params.Input) == 0 {
 		return appwire.ThreadStartResponse{Thread: threadResp.Thread}, nil
 	}
@@ -1436,12 +1434,11 @@ func confirmResumedThread(ctx context.Context, cfg hubcore.WebConfig, sources *a
 			if err != nil {
 				return appwire.ThreadResumeResponse{}, appwire.Unavailable(errors.Join(refreshErr, err).Error())
 			}
-			merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, read.Thread)
-			if mergeErr != nil {
-				return appwire.ThreadResumeResponse{}, mergeErr
+			finalized, finalizeErr := finalizeThreadResponse(ctx, cfg, read.Thread)
+			if finalizeErr != nil {
+				return appwire.ThreadResumeResponse{}, finalizeErr
 			}
-			read.Thread = annotateThreadProject(merged)
-			read.Thread = applyHubCapabilities(cfg, read.Thread)
+			read.Thread = finalized
 			completeSupersededRetirement(ctx, cfg, sources, sessionID, supersededOwner)
 			cfg.ResumeLocks.ClearReplacementFailure(sessionID)
 			return appwire.ThreadResumeResponse{Thread: read.Thread}, nil
@@ -1762,17 +1759,23 @@ func hubResumedThreadResponse(ctx context.Context, cfg hubcore.WebConfig, source
 	if err != nil {
 		return appwire.ThreadResumeResponse{}, err
 	}
-	merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, threadResp.Thread)
-	if mergeErr != nil {
-		return appwire.ThreadResumeResponse{}, mergeErr
+	finalized, finalizeErr := finalizeThreadResponse(ctx, cfg, threadResp.Thread)
+	if finalizeErr != nil {
+		return appwire.ThreadResumeResponse{}, finalizeErr
 	}
-	threadResp.Thread = annotateThreadProject(merged)
-	threadResp.Thread = applyHubCapabilities(cfg, threadResp.Thread)
+	threadResp.Thread = finalized
 	return appwire.ThreadResumeResponse{Thread: threadResp.Thread}, nil
 }
 
-func mergeThreadPastForResponse(ctx context.Context, cfg hubcore.WebConfig, thread appwire.Thread) (appwire.Thread, error) {
-	return mergePastMetadataForList(ctx, cfg, appwire.LocalSourceID, thread)
+// finalizeThreadResponse applies the saved-row merge, project annotation, and
+// hub capabilities in the one order every lifecycle and read response shares.
+func finalizeThreadResponse(ctx context.Context, cfg hubcore.WebConfig, thread appwire.Thread) (appwire.Thread, error) {
+	merged, err := mergePastMetadataForList(ctx, cfg, appwire.LocalSourceID, thread)
+	if err != nil {
+		return appwire.Thread{}, err
+	}
+	merged = annotateThreadProject(merged)
+	return applyHubCapabilities(cfg, merged), nil
 }
 
 func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeRequest, error) {
@@ -1813,10 +1816,7 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			// broken launch.toml must not block resume; the unset value
 			// then falls through to the hub floor and the daemon's own
 			// default.
-			launchDir := homeDir
-			if launchDir == "" {
-				launchDir = req.WorkingDir
-			}
+			launchDir := cmp.Or(homeDir, req.WorkingDir)
 			if resolved, resolveErr := hubResolveLaunch(hubLaunchConfigRoot(cfg), launchDir, launchconfig.Layer{}); resolveErr == nil {
 				req.Resolved.Effective.APILog = resolved.Effective.APILog
 			}

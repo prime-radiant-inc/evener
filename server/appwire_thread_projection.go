@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -117,13 +118,10 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 		threadPreview = status.SessionID
 	}
 	projectDir := envelope.ProjectDir
-	pathDir := projectDir
-	if pathDir == "" {
-		pathDir = workingDir
-	}
-	threadProjectDir := projectDir
-	if threadProjectDir == workingDir {
-		threadProjectDir = ""
+	pathDir := cmp.Or(projectDir, workingDir)
+	threadProjectDir := ""
+	if projectDir != workingDir {
+		threadProjectDir = projectDir
 	}
 	var gitInfo *appwire.GitInfo
 	if envelope.GitBranch != "" || envelope.HomeGitOriginURL != "" {

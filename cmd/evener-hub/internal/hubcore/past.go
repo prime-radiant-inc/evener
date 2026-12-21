@@ -1106,11 +1106,19 @@ func dropStalePastSessionsFTS(db *sql.DB) error {
 		return err
 	}
 	expected := strings.Replace(createPastSessionsFTS, "IF NOT EXISTS ", "", 1)
-	if strings.Join(strings.Fields(ddl), " ") == strings.Join(strings.Fields(expected), " ") {
+	if normalizeFTSSchemaDDL(ddl) == normalizeFTSSchemaDDL(expected) {
 		return nil
 	}
 	_, err = db.Exec(`DROP TABLE past_sessions_fts`) //nolint:noctx
 	return err
+}
+
+// normalizeFTSSchemaDDL canonicalizes SQLite's stored CREATE TABLE text so
+// formatting differences around whitespace and parentheses do not make a
+// current schema look stale.
+func normalizeFTSSchemaDDL(ddl string) string {
+	spacing := strings.NewReplacer("( ", "(", " )", ")")
+	return spacing.Replace(strings.Join(strings.Fields(ddl), " "))
 }
 
 const insertPastSessionsFTS = `INSERT INTO past_sessions_fts(id, name, original_prompt, project_dir, state_dir, sort_rank) VALUES (?, ?, ?, ?, ?, ?)`
@@ -1992,23 +2000,36 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 	// writer. Collection cannot stop at limit dirs because the cap applies
 	// after the existence filter — a deleted dir must not consume a slot.
 	i.mu.RLock()
-	seen := make(map[string]bool, len(i.all))
-	candidates := make([]string, 0, len(i.all))
+	rows := make([]recentProjectCandidate, 0, len(i.all))
 	for _, e := range i.all {
 		row := e.row
-		dir := strings.TrimSpace(row.WorkingDir)
 		if row.IsSubagent {
 			continue
 		}
-		if row.WorktreeManaged {
-			home := strings.TrimSpace(row.ProjectDir)
-			if home != "" && canonicalRecentDir(home) != canonicalRecentDir(strings.TrimSpace(row.WorktreePath)) {
-				dir = home
+		rows = append(rows, recentProjectCandidate{
+			managed:      row.WorktreeManaged,
+			workingDir:   strings.TrimSpace(row.WorkingDir),
+			projectDir:   strings.TrimSpace(row.ProjectDir),
+			worktreePath: strings.TrimSpace(row.WorktreePath),
+			restoreRoot:  strings.TrimSpace(row.WorktreeRestoreRoot),
+		})
+	}
+	i.mu.RUnlock()
+
+	seen := make(map[string]bool, len(rows))
+	candidates := make([]string, 0, len(rows))
+	for _, row := range rows {
+		dir := row.workingDir
+		switch {
+		case row.managed:
+			if row.projectDir != "" && (row.worktreePath == "" ||
+				resolveRecentProjectDir(row.projectDir) != resolveRecentProjectDir(row.worktreePath)) {
+				dir = row.projectDir
 			} else {
-				dir = strings.TrimSpace(row.WorktreeRestoreRoot)
+				dir = row.restoreRoot
 			}
-		} else if row.WorktreePath == "" && strings.TrimSpace(row.ProjectDir) != "" {
-			dir = strings.TrimSpace(row.ProjectDir)
+		case row.worktreePath == "" && row.projectDir != "":
+			dir = row.projectDir
 		}
 		if dir == "" || seen[dir] {
 			continue
@@ -2016,11 +2037,10 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 		seen[dir] = true
 		candidates = append(candidates, dir)
 	}
-	i.mu.RUnlock()
 
 	var out []string
 	for _, dir := range candidates {
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if _, err := statRecentProjectDir(dir); os.IsNotExist(err) {
 			continue
 		}
 		out = append(out, dir)
@@ -2031,15 +2051,18 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 	return out
 }
 
-func canonicalRecentDir(path string) string {
-	if path == "" {
-		return ""
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
-	}
-	return filepath.Clean(path)
+type recentProjectCandidate struct {
+	managed      bool
+	workingDir   string
+	projectDir   string
+	worktreePath string
+	restoreRoot  string
 }
+
+var (
+	resolveRecentProjectDir = identifier.ResolveClean
+	statRecentProjectDir    = os.Stat
+)
 
 // pastFindProbeAttempts bounds how many times Find re-probes when a Rebuild
 // swaps the index during its probe (see foldOne): after the bound it reports a

@@ -511,7 +511,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 			reportedProjects[meta.ID] = entry.Project
 		}
 		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil {
-			if homeDir := hubcore.EffectiveWorkingDir(meta); homeDir != "" {
+			if homeDir := entry.ProjectHomeDir(); homeDir != "" {
 				addNavigationProjectCandidate(carriedProjectCandidates, homeDir, entry.Project)
 			}
 		}

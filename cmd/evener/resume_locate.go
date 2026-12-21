@@ -86,9 +86,7 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 		if resolution.meta.WorktreePath != "" {
 			homeDir = resolution.meta.ResumeWorkingDir()
 		} else if strings.TrimSpace(resolution.meta.ProjectDir) != "" {
-			runtimeDir := resolution.meta.ResumeWorkingDir()
-			if runtimeDir != homeDir && runtimeDir != "" && filepath.IsAbs(homeDir) &&
-				filepath.IsAbs(runtimeDir) && existingDirectory(runtimeDir) {
+			if runtimeDir := resolution.meta.ResumeWorkingDir(); runtimeDir != homeDir && filepath.IsAbs(homeDir) {
 				_, resolved, err := adoptedHomeProject(resolution, homeDir)
 				if err != nil {
 					return "", identifier.Project{}, err
@@ -105,7 +103,7 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 				"resumed session %s records the relative working directory %q; pass --dir <path> to choose one",
 				resolution.meta.ID, homeDir)
 		}
-		if info, err := os.Stat(homeDir); err != nil || !info.IsDir() {
+		if identifier.ExistingDirectory(homeDir) != nil {
 			// The pre-worktree root is gone, but a worktree that still exists names
 			// the checkout the session belongs to; restore re-enters it and runs
 			// its own registration and lock checks from there. The worktree must
@@ -173,8 +171,8 @@ func adoptedHomeProject(resolution resumeResolution, homeDir string) (string, id
 // and nil error mean the record names no worktree that exists on disk.
 func verifiedWorktreeCheckout(resolution resumeResolution) (identifier.Project, error) {
 	path := strings.TrimSpace(resolution.meta.WorktreePath)
-	if path == "" || !filepath.IsAbs(path) || !existingDirectory(path) {
-		return identifier.Project{}, nil
+	if path == "" || !filepath.IsAbs(path) || identifier.ExistingDirectory(path) != nil {
+		return identifier.Project{}, nil //nolint:nilerr // a missing worktree is the empty fallback, not an error
 	}
 	checkout, ok := worktreeCheckoutProject(resolution.meta)
 	if !ok || checkout.ID != bucketProjectID(resolution.stateDir) {
@@ -189,17 +187,12 @@ func verifiedWorktreeCheckout(resolution resumeResolution) (identifier.Project, 
 // with its checkout, so both of the session's saved paths are gone.
 func recordedWorktreeGone(resolution resumeResolution) bool {
 	path := strings.TrimSpace(resolution.meta.WorktreePath)
-	return filepath.IsAbs(path) && !existingDirectory(path)
+	return filepath.IsAbs(path) && identifier.ExistingDirectory(path) != nil
 }
 
 // bucketProjectID names the project a bucket directory holds.
 func bucketProjectID(stateDir string) string {
 	return filepath.Base(filepath.Clean(stateDir))
-}
-
-func existingDirectory(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }
 
 // worktreeCheckoutProject resolves the checkout a resumed session's persisted

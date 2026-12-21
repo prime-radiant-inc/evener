@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -266,9 +267,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		// The launch picked the first session's ID into sessionCfg; the cleared
 		// session is a new session and picks its own.
 		clearCfg.SessionID = ""
-		if home := strings.TrimSpace(oldMeta.HomeDir()); home != "" {
-			clearCfg.ProjectDir = home
-		}
+		clearCfg.ProjectDir = cmp.Or(strings.TrimSpace(oldMeta.HomeDir()), clearCfg.ProjectDir)
 		clearCfg.ProjectGitOriginURL = oldMeta.HomeGitOriginURL()
 		clearCfg.SessionStartKind = plugin.SessionStartKindClear
 		if lane != "" {

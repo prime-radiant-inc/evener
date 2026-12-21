@@ -160,10 +160,7 @@ type LiveEntry struct {
 // entry under: its recorded project home, or its runtime working dir when none
 // was recorded.
 func (e LiveEntry) ProjectHomeDir() string {
-	if dir := strings.TrimSpace(e.ProjectDir); dir != "" {
-		return dir
-	}
-	return e.WorkingDir
+	return strings.TrimSpace(envvars.FirstNonEmpty(e.ProjectDir, e.WorkingDir))
 }
 
 // ProbeResult is the dynamic session state returned by a daemon liveness probe.

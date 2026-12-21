@@ -361,7 +361,7 @@ func (m SessionMeta) ResumeWorkingDir() string {
 		return m.HomeDir()
 	}
 	if runtimeDir := strings.TrimSpace(m.EnvInfo.WorkingDir); runtimeDir != "" && filepath.IsAbs(runtimeDir) {
-		if info, err := os.Stat(runtimeDir); err == nil && info.IsDir() {
+		if identifier.ExistingDirectory(runtimeDir) == nil {
 			return runtimeDir
 		}
 	}
@@ -379,11 +379,13 @@ func (m SessionMeta) HomeGitOriginURL() string {
 	if origin := strings.TrimSpace(m.ProjectGitOriginURL); origin != "" {
 		return origin
 	}
+	homeDir := strings.TrimSpace(m.HomeDir())
+	runtimeDir := strings.TrimSpace(m.EnvInfo.WorkingDir)
 	if m.ProjectDir == "" ||
-		strings.TrimSpace(m.HomeDir()) == strings.TrimSpace(m.EnvInfo.WorkingDir) ||
+		homeDir == runtimeDir ||
 		(m.WorktreePath != "" &&
-			strings.TrimSpace(m.HomeDir()) == strings.TrimSpace(m.WorktreeRestoreRoot) &&
-			strings.TrimSpace(m.EnvInfo.WorkingDir) == strings.TrimSpace(m.WorktreePath)) {
+			homeDir == strings.TrimSpace(m.WorktreeRestoreRoot) &&
+			runtimeDir == strings.TrimSpace(m.WorktreePath)) {
 		return m.EnvInfo.GitOriginURL
 	}
 	return ""

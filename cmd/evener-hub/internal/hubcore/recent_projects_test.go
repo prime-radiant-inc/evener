@@ -191,3 +191,75 @@ func TestPastIndex_RecentProjectDirs_ManagedLaneHomeEqualToLanePath(t *testing.T
 		t.Fatalf("RecentProjectDirs(15) = %v, want %v (lane path itself must never surface)", got, want)
 	}
 }
+
+func TestPastIndex_RecentProjectDirs_CanonicalizesManagedLaneComparison(t *testing.T) {
+	root := t.TempDir()
+	realLane := mkExistingDir(t, root, "real-lane")
+	laneAlias := filepath.Join(root, "lane-alias")
+	if err := os.Symlink(realLane, laneAlias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	restoree := mkExistingDir(t, root, "restoree")
+	home := mkExistingDir(t, root, "home")
+	homeAlias := filepath.Join(root, "home-alias")
+	if err := os.Symlink(home, homeAlias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	idx := closeOnCleanup(t, NewPastIndex(""))
+	now := time.Now().UTC()
+	idx.SeedForTest([]schema.SessionMeta{
+		{ID: "02wMz5Txv0AliasLane0001", UpdatedAt: now, ProjectDir: laneAlias, EnvInfo: schema.EnvironmentInfo{WorkingDir: realLane}, WorktreePath: realLane, WorktreeManaged: true, WorktreeRestoreRoot: restoree},
+		{ID: "02wMz5Txv1AliasHome0002", UpdatedAt: now.Add(-time.Minute), ProjectDir: homeAlias, EnvInfo: schema.EnvironmentInfo{WorkingDir: realLane}, WorktreePath: realLane, WorktreeManaged: true},
+	})
+	got := idx.RecentProjectDirs(15)
+	want := []string{restoree, homeAlias}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecentProjectDirs(15) = %v, want %v", got, want)
+	}
+}
+
+func TestPastIndex_RecentProjectDirs_RunsFilesystemWorkOutsideIndexLock(t *testing.T) {
+	root := t.TempDir()
+	lane := mkExistingDir(t, root, "lane")
+	home := mkExistingDir(t, root, "home")
+	other := mkExistingDir(t, root, "other")
+	idx := closeOnCleanup(t, NewPastIndex(""))
+	now := time.Now().UTC()
+	idx.SeedForTest([]schema.SessionMeta{
+		{ID: "02wMz5Txv0LockCheck001", UpdatedAt: now, ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: lane}, WorktreePath: lane, WorktreeManaged: true},
+		{ID: "02wMz5Txv1LockCheck002", UpdatedAt: now.Add(-time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: other}},
+	})
+
+	oldResolve, oldStat := resolveRecentProjectDir, statRecentProjectDir
+	t.Cleanup(func() {
+		resolveRecentProjectDir = oldResolve
+		statRecentProjectDir = oldStat
+	})
+	resolveCalls, statCalls := 0, 0
+	assertUnlocked := func(op string) {
+		if !idx.mu.TryLock() {
+			t.Errorf("%s called while RecentProjectDirs held the index lock", op)
+			return
+		}
+		idx.mu.Unlock()
+	}
+	resolveRecentProjectDir = func(path string) string {
+		assertUnlocked("resolveRecentProjectDir")
+		resolveCalls++
+		return oldResolve(path)
+	}
+	statRecentProjectDir = func(path string) (os.FileInfo, error) {
+		assertUnlocked("statRecentProjectDir")
+		statCalls++
+		return os.Stat(path)
+	}
+
+	got := idx.RecentProjectDirs(15)
+	want := []string{home, other}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecentProjectDirs(15) = %v, want %v", got, want)
+	}
+	if resolveCalls == 0 || statCalls == 0 {
+		t.Fatalf("expected filesystem work (resolve=%d stat=%d)", resolveCalls, statCalls)
+	}
+}

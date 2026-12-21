@@ -581,6 +581,25 @@ func remoteSourceAttached(cfg hubcore.WebConfig, remoteHosts map[string]struct{}
 	return ok
 }
 
+// mergePastThreadLocation carries the saved row's project home, display path,
+// and home Git info onto a live projection without replacing its runtime CWD.
+func mergePastThreadLocation(live, past appwire.Thread) appwire.Thread {
+	if live.CWD == "" {
+		live.CWD = past.CWD
+	}
+	if live.ProjectDir == "" {
+		live.ProjectDir = past.ProjectDir
+	}
+	if past.Path != "" && live.Path != past.Path &&
+		(live.Path == "" || live.Path == "." || live.Path == filepath.Base(live.CWD)) {
+		live.Path = past.Path
+	}
+	if live.GitInfo == nil && past.GitInfo != nil && live.CWD == past.CWD {
+		live.GitInfo = past.GitInfo
+	}
+	return live
+}
+
 // mergePastMetadataForList enriches live with its past-persisted metadata.
 // The fields merged are the resident row's, so a live row on an indexed
 // session costs no meta.json decode, even when a later filter drops it. The
@@ -657,22 +676,7 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	if past.UpdatedAt != 0 {
 		live.UpdatedAt = past.UpdatedAt
 	}
-	if live.Path == "" || live.Path == "." {
-		live.Path = past.Path
-	}
-	if live.CWD == "" {
-		live.CWD = past.CWD
-	}
-	if live.ProjectDir == "" {
-		live.ProjectDir = past.ProjectDir
-	}
-	if past.Path != "" && live.Path != past.Path &&
-		(live.Path == "" || live.Path == "." || live.Path == filepath.Base(live.CWD)) {
-		live.Path = past.Path
-	}
-	if live.GitInfo == nil && past.GitInfo != nil && live.CWD == past.CWD {
-		live.GitInfo = past.GitInfo
-	}
+	live = mergePastThreadLocation(live, past)
 	if live.Source == "" {
 		live.Source = past.Source
 	}

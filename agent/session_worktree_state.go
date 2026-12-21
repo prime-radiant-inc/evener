@@ -25,6 +25,19 @@ type WorktreeLane struct {
 	RestoreRoot string
 }
 
+// worktreeProjectHome returns the project home a session occupying a worktree
+// lane should record. An empty or lane-valued current home (a fresh session's
+// seed from env.WorkingDirectory, or legacy metadata naming the lane) becomes
+// projectHome; a distinct explicit home is preserved. Callers canonicalize
+// current and lane before taking s.mu.
+func worktreeProjectHome(current, canonicalCurrent, canonicalLane, projectHome string) string {
+	current = strings.TrimSpace(current)
+	if current != "" && canonicalCurrent != canonicalLane {
+		return current
+	}
+	return projectHome
+}
+
 // currentStateDir reads s.stateDir under s.mu.
 func (s *Session) currentStateDir() string {
 	s.mu.Lock()
@@ -725,9 +738,13 @@ func (s *Session) adoptWorktreeLane(env execenv.ExecutionEnvironment, lane Workt
 			restoreRoot = project.CanonicalPath
 		}
 	}
+	canonicalRestoreRoot := ""
+	if restoreRoot != "" {
+		canonicalRestoreRoot = canonicalOrClean(restoreRoot)
+	}
 	var restore *execenv.LocalExecutionEnvironment
 	if local, ok := env.(*execenv.LocalExecutionEnvironment); ok &&
-		restoreRoot != "" && canonicalOrClean(restoreRoot) != canonical {
+		restoreRoot != "" && canonicalRestoreRoot != canonical {
 		restore = local.WithWorkingDirectory(restoreRoot)
 		// A parked restore env the host cannot re-anchor would run unconfined
 		// if exit later swapped to it. Refuse the adoption before publishing
@@ -736,13 +753,17 @@ func (s *Session) adoptWorktreeLane(env execenv.ExecutionEnvironment, lane Workt
 			return err
 		}
 	}
+	explicitHome := strings.TrimSpace(s.cfg.ProjectDir)
+	canonicalExplicitHome := ""
+	if explicitHome != "" {
+		canonicalExplicitHome = canonicalOrClean(explicitHome)
+	}
 	s.mu.Lock()
 	s.worktreeCurrentPath = canonical
 	s.worktreeCurrentManaged = lane.Managed
 	s.worktreeRestoreEnv = restore
-	explicitHome := strings.TrimSpace(s.cfg.ProjectDir)
-	if restore != nil && (explicitHome == "" || canonicalOrClean(explicitHome) == canonical) {
-		s.projectDir = restore.WorkingDirectory()
+	if restore != nil {
+		s.projectDir = worktreeProjectHome(explicitHome, canonicalExplicitHome, canonical, restoreRoot)
 	}
 	s.mu.Unlock()
 	return nil

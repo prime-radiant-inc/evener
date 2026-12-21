@@ -227,6 +227,44 @@ func TestClearReplacementLaneAdoptionUsesRestoreRootWhenProjectDirIsLane(t *test
 	}
 }
 
+func TestFreshLaneLaunchRecordsCanonicalProjectHome(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	lanePath := sr.addManagedLane(t, "lane")
+	launched := sr.launchInside(t, lanePath)
+
+	meta := launched.s.Meta()
+	if meta.WorktreePath != lanePath {
+		t.Fatalf("fresh lane WorktreePath = %q, want %q", meta.WorktreePath, lanePath)
+	}
+	if meta.ProjectDir != sr.mainRoot {
+		t.Errorf("fresh lane ProjectDir = %q, want canonical project home %q", meta.ProjectDir, sr.mainRoot)
+	}
+	if got := meta.HomeDir(); got != sr.mainRoot {
+		t.Errorf("fresh lane HomeDir = %q, want canonical project home %q", got, sr.mainRoot)
+	}
+}
+
+func TestResumedLaneSessionNormalizesProjectHome(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	lanePath := sr.addManagedLane(t, "lane")
+	meta := schema.SessionMeta{
+		ID:              "01RESUMELANEHOME000001",
+		WorktreePath:    lanePath,
+		WorktreeManaged: true,
+		EnvInfo:         schema.EnvironmentInfo{WorkingDir: lanePath},
+	}
+	sess := sr.restoreSession(t, meta, sr.mainRoot)
+
+	if got := sess.Meta().ProjectDir; got != sr.mainRoot {
+		t.Errorf("resumed lane ProjectDir = %q, want canonical project home %q", got, sr.mainRoot)
+	}
+	if got := sess.Meta().HomeDir(); got != sr.mainRoot {
+		t.Errorf("resumed lane HomeDir = %q, want canonical project home %q", got, sr.mainRoot)
+	}
+}
+
 func TestResumedSessionKeepsHomeRepositoryIdentity(t *testing.T) {
 	t.Parallel()
 	repoA := t.TempDir()

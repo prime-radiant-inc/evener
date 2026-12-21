@@ -52,6 +52,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	}
 	restoreRoot := strings.TrimSpace(meta.WorktreeRestoreRoot)
 	target := filepath.Clean(path)
+	canonicalTarget := canonicalOrClean(target)
 
 	// Every environment the session leaves this function on is a clone of local,
 	// and a clone owns nothing of its original: the scratch local already
@@ -142,7 +143,6 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 			notice(fmt.Sprintf("previous managed worktree %s could not be resolved (%v)", target, rootErr))
 			return nil
 		}
-		canonicalTarget := canonicalOrClean(target)
 		canonicalProjectDir := canonicalOrClean(filepath.Join(worktreeRoot, project.ID))
 		if !isUnderManagedDir(canonicalTarget, canonicalProjectDir) {
 			notice(fmt.Sprintf("previous managed worktree %s is outside project lane %s", target, canonicalProjectDir))
@@ -221,6 +221,12 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	s.env = reentered
 	s.worktreeCurrentPath = target
 	s.worktreeCurrentManaged = meta.WorktreeManaged
+	currentProjectDir := strings.TrimSpace(s.projectDir)
+	canonicalProjectDir := ""
+	if currentProjectDir != "" {
+		canonicalProjectDir = canonicalOrClean(currentProjectDir)
+	}
+	s.projectDir = worktreeProjectHome(currentProjectDir, canonicalProjectDir, canonicalTarget, project.CanonicalPath)
 	if restoreRoot != "" {
 		// This parked environment is the third WithWorkingDirectory child built
 		// here, and exitWorktree swaps the session straight onto it without a
@@ -297,19 +303,21 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	}
 	s.mu.Lock()
 	already := s.worktreeCurrentPath != ""
+	currentProjectDir := strings.TrimSpace(s.projectDir)
 	s.mu.Unlock()
 	if already {
 		return
+	}
+	canonicalProjectDir := ""
+	if currentProjectDir != "" {
+		canonicalProjectDir = canonicalOrClean(currentProjectDir)
 	}
 
 	local, ok := s.currentEnv().(*execenv.LocalExecutionEnvironment)
 	if !ok {
 		return
 	}
-	activeRoot := local.WorkingDirectory()
-	if resolved, err := filepath.EvalSymlinks(activeRoot); err == nil {
-		activeRoot = resolved
-	}
+	activeRoot := canonicalOrClean(local.WorkingDirectory())
 	project, err := identifier.ResolveProjectWith(activeRoot, execenv.NewProjectResolver(local))
 	if err != nil {
 		// A resolution failure is a genuine silent give-up: the session cannot
@@ -382,5 +390,8 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	s.mu.Lock()
 	s.worktreeCurrentPath = activeRoot
 	s.worktreeCurrentManaged = true
+	if project.CanonicalPath != "" {
+		s.projectDir = worktreeProjectHome(currentProjectDir, canonicalProjectDir, activeRoot, project.CanonicalPath)
+	}
 	s.mu.Unlock()
 }
