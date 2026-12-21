@@ -609,7 +609,8 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.jump.needsYou`, `.working`, `.recent`, `.projects`, `board.jump.menu` | Section shortcuts, grouped into a menu when space is tight |
 | `board.section.projects`, `board.section.pin.<id>`, `board.project.<key>` | Projects, a pinned section, and a project's row |
 | `board.projectLaunch.<key>`, `board.project.archive`, `board.archive.bucket`, `board.archive.row.<ref>`, `board.archive.more` | Project launch and inline archive controls |
-| `board.card.<ref>`, `board.card.questionSummary`, `board.card.approvalSummary`, `board.card.retry` | A Needs-you card, its session summary or its Retry action; `board.deck.empty` is the line when there are none |
+| `board.card.<ref>`, `board.card.retry` | A failed session's Needs-you card and its Retry action; `board.deck.empty` is the line when nothing needs you |
+| `board.needsYou.question`, `.approval`, `.warning`, `.restartNeeded` | A Needs-you entry drawn as a row, holding its `board.row.<ref>` |
 | `board.notificationOffer`, `.allow`, `.dismiss` | The one-time offer to turn notifications on, at the top of Needs you |
 | `board.rowAction.archive`, `board.rowAction.markRead` | A row's swipe and context-menu actions |
 | `board.search.results`, `board.search.row.<ref>`, `board.search.note` | Search results |

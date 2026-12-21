@@ -6,7 +6,9 @@ import SwiftUI
 // on. Both are named NeedsYouCard.
 private typealias DeckCard = EvenerCore.NeedsYouCard
 
-/// The sessions waiting for the person. Questions and approvals open their conversation.
+/// The sessions waiting for the person, in the deck's order. A failure, which
+/// has Retry to press, is a card; every other one is a row. Each opens its
+/// conversation, an approval at its decision.
 struct BoardDeck: View {
     let hub: HubScope
     /// Whether to say so when nothing needs the person. The Board leaves the
@@ -20,28 +22,41 @@ struct BoardDeck: View {
 
     var body: some View {
         let cards = hub.deck.cards
-        LazyVStack(alignment: .leading, spacing: 12) {
+        let selected = app.router.selectedSession
+        LazyVStack(alignment: .leading, spacing: 0) {
             if !cards.isEmpty {
                 SectionHeader("Needs you", count: cards.count)
+                    .padding(.bottom, 4)
                 if app.offersNotifications {
                     NotificationOffer(app: app)
                         .padding(.horizontal, Metrics.pageMargin)
+                        .padding(.bottom, 8)
                         .transition(.opacity)
                 }
-                ForEach(cards) { card in
-                    BoardDeckCard(
-                        card: card,
-                        open: {
-                            if card.row.state == .approval { app.router.openApproval(card.ref) }
-                            else { app.router.open(card.ref) }
-                        },
-                        resolved: { resolvedHere += 1 }
-                    )
-                    .padding(.horizontal, Metrics.pageMargin)
-                    // The deck keeps its first few cards ready; one further
+                ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+                    let next = cards.indices.contains(index + 1) ? cards[index + 1] : nil
+                    Group {
+                        if card.hasActions {
+                            FailedCard(card: card, open: { open(card) }, resolved: { resolvedHere += 1 })
+                                .padding(.horizontal, Metrics.pageMargin)
+                                // Two cards keep 8 between them; a row keeps its own room.
+                                .padding(.top, index > 0 && cards[index - 1].hasActions ? 8 : 0)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityIdentifier("board.card.\(card.ref)")
+                                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                        } else {
+                            BoardSessionRow(
+                                hub: hub, row: card.row, isSelected: card.ref == selected,
+                                isLast: next.map(\.hasActions) ?? true, isNeedsYou: true,
+                                open: { open(card) })
+                                .accessibilityElement(children: .contain)
+                                .accessibilityIdentifier("board.needsYou.\(card.row.state.needsYouKind)")
+                                .transition(.opacity)
+                        }
+                    }
+                    // The deck keeps its first few failures ready; one further
                     // down is made ready when it comes into view.
                     .onAppear { hub.deck.prepare(card.ref) }
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
                 }
             } else if saysWhenEmpty {
                 Text("Nothing needs you.", comment: "The Board's one line when no session is waiting for the person.")
@@ -56,6 +71,22 @@ struct BoardDeck: View {
         .haptic(.cardResolved, trigger: resolvedHere)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("board.section.needsYou")
+    }
+
+    private func open(_ card: DeckCard) {
+        if card.row.state == .approval { app.router.openApproval(card.ref) }
+        else { app.router.open(card.ref) }
+    }
+}
+
+private extension BoardState {
+    /// The kind of wait a Needs-you row stands for, in its accessibility
+    /// identifier.
+    var needsYouKind: String {
+        switch self {
+        case .question, .awaitingAnswer: "question"
+        default: "\(self)"
+        }
     }
 }
 
@@ -104,38 +135,6 @@ private struct NotificationOffer: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("board.notificationOffer")
-    }
-}
-
-/// One card of the deck, drawn for what its session waits on.
-private struct BoardDeckCard: View {
-    let card: DeckCard
-    let open: () -> Void
-    let resolved: () -> Void
-
-    var body: some View {
-        Group {
-            switch card.row.state {
-            case .question, .awaitingAnswer, .approval:
-                CardSurface(row: card.row, open: open) {
-                    EmptyView()
-                } actions: {
-                    EmptyView()
-                }
-                .accessibilityIdentifier(card.row.state == .approval ? "board.card.approvalSummary" : "board.card.questionSummary")
-            case .failed:
-                FailedCard(card: card, open: open, resolved: resolved)
-            case .warning, .restartNeeded, .working, .waiting, .idle, .shutDown:
-                // Nothing to press: the card says why, and opens.
-                CardSurface(row: card.row, open: open) {
-                    CardReason(row: card.row)
-                } actions: {
-                    EmptyView()
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("board.card.\(card.ref)")
     }
 }
 

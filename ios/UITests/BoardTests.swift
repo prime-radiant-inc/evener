@@ -35,13 +35,38 @@ final class BoardTests: EvenerUITestCase {
         XCTAssertFalse(element("board.notificationOffer").exists)
     }
 
-    func testQuestionCardOpensItsConversation() {
+    func testQuestionRowOpensItsConversation() {
         launch("-demo", "busy")
-        let card = waitFor(card(holding: "board.card.questionSummary"))
-        XCTAssertFalse(card.links.firstMatch.exists)
-        XCTAssertFalse(card.descendants(matching: .any).matching(identifier: "board.card.option").firstMatch.exists)
-        waitFor(card.buttons.firstMatch).tap()
+        let question = waitFor("board.needsYou.question")
+        let row = waitFor(first("board.row.", in: question))
+        XCTAssertFalse(question.links.firstMatch.exists)
+        XCTAssertFalse(question.descendants(matching: .any).matching(identifier: "board.card.option").firstMatch.exists)
+        row.tap()
         waitFor("dock.question.option.0")
+    }
+
+    /// In Needs you a session waiting on the person is a row; only a failure,
+    /// which has Retry to press, is a card.
+    func testNeedsYouKeepsACardOnlyForAFailure() {
+        launch("-demo", "busy")
+        let needsYou = waitFor("board.section.needsYou")
+        let question = waitFor(first("board.row.", in: waitFor(first("board.needsYou.question", in: needsYou))))
+        let approval = waitFor(first("board.row.", in: waitFor(first("board.needsYou.approval", in: needsYou))))
+        waitFor(first("board.card.local:", in: needsYou))
+        shot("board-needs-you-rows")
+
+        for row in [question, approval] {
+            XCTAssertEqual(cards.containing(.any, identifier: row.identifier).count, 0, "\(row.identifier) is drawn as a card")
+        }
+        let deckCards = needsYou.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.card.local:"))
+        XCTAssertGreaterThan(deckCards.count, 0)
+        for index in 0..<deckCards.count {
+            let card = deckCards.element(boundBy: index)
+            XCTAssertTrue(
+                card.descendants(matching: .any).matching(identifier: "board.card.retry").firstMatch.exists,
+                "\(card.identifier) is a card with nothing to press")
+        }
     }
 
     func testARowsMenuArchivesIt() {
@@ -138,28 +163,34 @@ final class BoardTests: EvenerUITestCase {
     }
 
 
-    func testApprovalCardOpensTheSessionWithItsDecisionStillPending() {
+    func testApprovalRowOpensTheSessionWithItsDecisionStillPending() {
         // The person must be able to scroll the decision out of sight, so the
         // conversation has to be taller than the screen while its approval
         // card still fits on it. At the largest standard text size the
         // demo's approval conversation is both.
         launch("-demo", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.extraExtraExtraLarge.rawValue)
-        waitFor("board.section.needsYou")
-        let card = card(holding: "board.card.approvalSummary")
-        card.scrollIntoView(in: app)
-        waitFor(card)
-        let summary = card.descendants(matching: .any).matching(identifier: "board.card.approvalSummary").firstMatch
-        let sessionID = String(card.identifier.split(separator: ":").last ?? "")
+        let approval = first("board.needsYou.approval", in: waitFor("board.section.needsYou"))
+        approval.scrollIntoView(in: app)
+        let summary = first("board.row.", in: waitFor(approval))
+        let sessionID = String(waitFor(summary).identifier.split(separator: ":").last ?? "")
         XCTAssertFalse(sessionID.isEmpty)
         summary.scrollIntoView(in: app)
         XCTAssertFalse(element("board.card.allow").exists)
         XCTAssertFalse(element("board.card.deny").exists)
+        let rowLabel = summary.label
         shot("board-approval")
         summary.tap()
         let allow = element("transcript.approval.allow")
         let jump = element("transcript.jumpToApproval")
         waitUntil("the approval decision is in view") { allow.isHittable && !jump.exists }
         shot("board-approval-opened")
+        // The row says which session needs the person; what it wants
+        // approved is read here, where it is decided.
+        // The card sets break opportunities between a path's parts.
+        let target = waitFor("transcript.approval.target").label.replacingOccurrences(of: "\u{200B}", with: "")
+        let fileName = (target as NSString).lastPathComponent
+        XCTAssertFalse(fileName.isEmpty)
+        XCTAssertFalse(rowLabel.contains(fileName), "the Board's approval row names what it wants approved")
         // The conversation is only a little taller than the screen, and one
         // flick can coast short of taking the whole decision with it, so
         // scroll back as the person would until it has gone.

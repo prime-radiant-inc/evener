@@ -46,9 +46,11 @@ public final class NeedsYouCard: Identifiable {
         scope?.retry() ?? false
     }
 
-    // MARK: Driven by the deck
+    /// Whether the card has something to press: Retry, on a failed turn.
+    /// The Board draws only these as cards, and every other one as a row.
+    public var hasActions: Bool { row.state == .failed }
 
-    var hasActions: Bool { row.state == .failed }
+    // MARK: Driven by the deck
 
     func prepare(_ open: (String) -> SessionScopeHandle?) {
         guard handle == nil, let opened = open(ref) else { return }
