@@ -362,7 +362,7 @@ func (lv *treeLive) sessionNode(le LiveEntry, meta *schema.SessionMeta) TreeNode
 	if meta != nil {
 		node.Title = nodeTitle(*meta, nodeKind(*meta))
 		node.Project = lv.projectName(*meta)
-		node.Branch = meta.EnvInfo.GitBranch
+		node.Branch = meta.HomeGitBranch()
 		node.CreatedAt = OrderCreatedAt(meta.CreatedAt, meta.UpdatedAt)
 		node.UpdatedAt = OrderUpdatedAt(meta.UpdatedAt, meta.CreatedAt)
 		node.Age = AgeString(node.UpdatedAt)

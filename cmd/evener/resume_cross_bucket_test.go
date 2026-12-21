@@ -334,6 +334,73 @@ func TestResumeFallsBackToProjectHomeWhenRuntimeDirIsGone(t *testing.T) {
 	}
 }
 
+func TestResumeUsesLocatorBucketProjectWhenHomeIsGoneAndRuntimeSurvives(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.ProjectDir = home.projectA
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectB}
+	})
+	if err := os.RemoveAll(home.projectA); err != nil {
+		t.Fatalf("remove recorded project home: %v", err)
+	}
+
+	t.Run("serve", func(t *testing.T) {
+		capture := &resumeCapture{}
+		err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectC, capture)
+		if !errors.Is(err, errCrossBucketStop) {
+			t.Fatalf("serve --resume from sibling bucket = %v, want the restore fixture", err)
+		}
+		if capture.stateDir != home.bucketA {
+			t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+		}
+		if capture.workingDir != home.projectB {
+			t.Errorf("resumed working dir = %q, want saved runtime dir %q", capture.workingDir, home.projectB)
+		}
+		if capture.project.ID != home.projectAID {
+			t.Errorf("restored project = %q, want locator bucket project %q", capture.project.ID, home.projectAID)
+		}
+	})
+
+	t.Run("run", func(t *testing.T) {
+		capture := &resumeCapture{}
+		err := runCrossBucket(t, runConfig{resume: crossBucketSessionID}, home.projectC, capture)
+		if !errors.Is(err, errCrossBucketStop) {
+			t.Fatalf("run --resume from sibling bucket = %v, want the restore fixture", err)
+		}
+		if capture.stateDir != home.bucketA {
+			t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+		}
+		if capture.workingDir != home.projectB {
+			t.Errorf("resumed working dir = %q, want saved runtime dir %q", capture.workingDir, home.projectB)
+		}
+		if capture.project.ID != home.projectAID {
+			t.Errorf("restored project = %q, want locator bucket project %q", capture.project.ID, home.projectAID)
+		}
+	})
+}
+
+func TestResumeRefusesRecordedProjectHomeResolvingOutsideBucket(t *testing.T) {
+	home := newCrossBucketHome(t)
+	outside := filepath.Join(home.projectC, "moved-workspace")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("create outside directory: %v", err)
+	}
+	homeLink := filepath.Join(home.projectA, "session-home")
+	if err := os.Symlink(outside, homeLink); err != nil {
+		t.Fatalf("symlink recorded home outside the project: %v", err)
+	}
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.ProjectDir = homeLink
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectB}
+	})
+
+	err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectC, nil)
+	if err == nil {
+		t.Fatal("serve adopted a recorded project home that resolves outside its own bucket")
+	}
+	requireNames(t, err, "--dir")
+}
+
 func TestRunResumeKeepsOneShotLifetime(t *testing.T) {
 	home := newCrossBucketHome(t)
 	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {

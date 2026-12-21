@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // newSearchPastIndex builds a PastIndex for a test, in-memory or FTS-backed.
@@ -420,8 +421,9 @@ func TestHubSearchLabelsResumedSessionByProjectHome(t *testing.T) {
 				t.Fatalf("past result project = %q, want home label %q", got, want)
 			}
 
+			entry := rendezvous.Entry{PID: 1, WorkingDir: projectB}
 			roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
-				PID: 1, SessionID: id, WorkingDir: projectB, Status: appwire.ThreadStatusIdle,
+				Entry: entry, SessionID: id, Status: appwire.ThreadStatusIdle,
 			})
 			resp, err = hubSearch(context.Background(), hubcore.WebConfig{Past: past, Roster: roster}, appwire.SearchParams{Query: "resumed"}, now)
 			if err != nil {

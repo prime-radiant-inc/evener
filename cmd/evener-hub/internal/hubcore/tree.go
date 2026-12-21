@@ -1159,7 +1159,7 @@ func (b *treeBuilder) buildNode(m schema.SessionMeta, kind string, acc *projectA
 	node.ID = m.ID
 	node.Title = nodeTitle(m, kind)
 	node.Project = acc.name
-	node.Branch = m.EnvInfo.GitBranch
+	node.Branch = m.HomeGitBranch()
 	node.Kind = kind
 	node.CreatedAt = OrderCreatedAt(m.CreatedAt, m.UpdatedAt)
 	node.UpdatedAt = OrderUpdatedAt(m.UpdatedAt, m.CreatedAt)

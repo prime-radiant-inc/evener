@@ -103,6 +103,11 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 			homeDir = resolution.meta.ResumeWorkingDir()
 		} else if strings.TrimSpace(resolution.meta.ProjectDir) != "" {
 			if runtimeDir := resolution.meta.ResumeWorkingDir(); runtimeDir != homeDir && filepath.IsAbs(homeDir) {
+				if identifier.ExistingDirectory(homeDir) != nil && identifier.ExistingDirectory(runtimeDir) == nil {
+					if id, ok := stateDirProjectID(resolution.stateDir); ok {
+						return runtimeDir, identifier.Project{ID: id}, nil
+					}
+				}
 				_, resolved, err := adoptedHomeProject(resolution, homeDir)
 				if err != nil {
 					return "", identifier.Project{}, err

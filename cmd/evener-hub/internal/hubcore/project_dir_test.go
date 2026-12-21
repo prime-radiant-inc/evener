@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/rendezvous"
@@ -283,5 +284,92 @@ func TestBuildTreeRepositoryUsesProjectHomeOriginAfterResume(t *testing.T) {
 	}
 	if got := tree.Projects[0].Repository; got != "github.com/owner/repo-a" {
 		t.Fatalf("project repository = %q, want home repository", got)
+	}
+}
+
+func TestBuildTreeBranchPairsWithProjectHomeRepository(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	root := t.TempDir()
+	divergentHome := mkExistingDir(t, root, "divergent-home")
+	divergentRuntime := mkExistingDir(t, root, "divergent-runtime")
+	sameHome := mkExistingDir(t, root, "same-home")
+	sameRuntime := mkExistingDir(t, root, "same-runtime")
+	metas := []schema.SessionMeta{
+		{
+			ID:                  "divergent",
+			CreatedAt:           now,
+			UpdatedAt:           now,
+			ProjectDir:          divergentHome,
+			ProjectGitOriginURL: "git@github.com:owner/home-divergent.git",
+			EnvInfo: schema.EnvironmentInfo{
+				WorkingDir:   divergentRuntime,
+				GitBranch:    "runtime-branch",
+				GitOriginURL: "git@github.com:owner/runtime-divergent.git",
+			},
+		},
+		{
+			ID:                  "same",
+			CreatedAt:           now,
+			UpdatedAt:           now,
+			ProjectDir:          sameHome,
+			ProjectGitOriginURL: "git@github.com:owner/shared.git",
+			EnvInfo: schema.EnvironmentInfo{
+				WorkingDir:   sameRuntime,
+				GitBranch:    "feature/same-repo",
+				GitOriginURL: "git@github.com:owner/shared.git",
+			},
+		},
+	}
+	live := []LiveEntry{
+		{
+			Entry:      rendezvous.Entry{SessionID: "divergent", ThreadID: "divergent", WorkingDir: divergentRuntime},
+			SessionID:  "divergent",
+			ProjectDir: divergentHome,
+			Status:     appwire.ThreadStatusAwaiting,
+			PendingAsk: true,
+		},
+		{
+			Entry:      rendezvous.Entry{SessionID: "same", ThreadID: "same", WorkingDir: sameRuntime},
+			SessionID:  "same",
+			ProjectDir: sameHome,
+			Status:     appwire.ThreadStatusAwaiting,
+			PendingAsk: true,
+		},
+	}
+	tree := BuildTreeAt(metas, live, nil, now, ResolveProjectMap(metas, live))
+
+	check := func(path string, node TreeNode) {
+		t.Helper()
+		want := "feature/same-repo"
+		if node.ID == "divergent" {
+			want = ""
+		}
+		if node.Branch != want {
+			t.Errorf("%s %s branch = %q, want %q", path, node.ID, node.Branch, want)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{
+		{"divergent", filepath.Base(divergentHome)},
+		{"same", filepath.Base(sameHome)},
+	} {
+		project := projectByName(t, tree, tc.id)
+		node, ok := findNode(allSessions(project), tc.name)
+		if !ok {
+			t.Fatalf("%s missing from project %s", tc.name, tc.id)
+		}
+		check("project", node)
+		liveNode, ok := findNode(tree.Live, tc.name)
+		if !ok {
+			t.Fatalf("%s missing from flat Live navigation", tc.name)
+		}
+		check("live", liveNode)
+		needsNode, ok := findNode(tree.NeedsYou, tc.name)
+		if !ok {
+			t.Fatalf("%s missing from flat Needs-you navigation", tc.name)
+		}
+		check("needs-you", needsNode)
 	}
 }
