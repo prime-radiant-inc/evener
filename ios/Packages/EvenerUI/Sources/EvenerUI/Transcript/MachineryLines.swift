@@ -544,12 +544,13 @@ struct ThoughtLine: View, Equatable {
     var body: some View {
         let facts = ThoughtLineFacts(
             text: text, preview: preview, characterCount: characterCount, isOpen: isOpen)
+        let hasPreview = preview.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
                 RowSlot { line(facts) }
             }
             .buttonStyle(.plain)
-            .disabled(text.isEmpty)
+            .disabled(text.isEmpty && !hasPreview)
             .accessibilityElement(children: .combine)
             // Folded, the visible words are the thought's own, so VoiceOver
             // says that it is a thought.
@@ -590,7 +591,8 @@ struct ThoughtLine: View, Equatable {
             }
         } else {
             FoldLine.text(
-                MachineryWords.thought(tokens: facts.tokens, duration: duration), isOpen: isOpen, folds: !text.isEmpty)
+                MachineryWords.thought(tokens: facts.tokens, duration: duration), isOpen: isOpen,
+                folds: !text.isEmpty || hasPreview)
         }
     }
 

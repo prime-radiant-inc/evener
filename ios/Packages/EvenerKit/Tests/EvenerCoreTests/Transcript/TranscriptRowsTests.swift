@@ -111,6 +111,17 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(settled?.thought == "a much longer joined summary")
     }
 
+    @Test func anOutlinedThoughtsPreviewIsNotItsOpenedBodyText() {
+        let rows = timeline([makeItem("t", "reasoning") {
+            $0.bodyOmitted = true
+            $0.outlineMeta = .init(thoughtCharCount: 4_000, thoughtPreview: "So the budget goes in the dispatcher.")
+        }])
+        let thought = activity(rows.first)
+        #expect(thought?.thought == "")
+        #expect(thought?.item.outlineMeta?.thoughtPreview == "So the budget goes in the dispatcher.")
+        #expect(rows.first?.searchText(isOpen: true) == "")
+    }
+
     @Test func aThoughtsDurationFallsBackToWhatThisClientSaw() {
         let thought = activity(timeline([makeItem("t", "reasoning", text: "x") {
             $0.observedStartedAt = Date(timeIntervalSince1970: 10)

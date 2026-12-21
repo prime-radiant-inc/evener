@@ -79,9 +79,7 @@ final class ThreadHistoryWire {
             guard let position = outline.position, let body = bodies[position], !body.bodyOmitted,
                 body.version == outline.version, body.transcriptKey == outline.transcriptKey,
                 body.id == outline.id, body.turnId == outline.turnId else { return nil }
-            var full = body
-            if full.outlineMeta == nil { full.outlineMeta = outline.outlineMeta }
-            hydrated[index] = full
+            hydrated[index] = body
         }
         return hydrated
     }

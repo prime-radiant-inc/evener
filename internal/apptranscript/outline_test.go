@@ -125,6 +125,54 @@ func TestStripToOutlineInlineReasoningCarriesPreviewAndCount(t *testing.T) {
 	}
 }
 
+func TestLastMeaningfulThoughtLineMatchesWebPlainMarkdown(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"preserves identifiers", "Use ordinary_path_name here.", "Use ordinary_path_name here."},
+		{"strips list emphasis and code", "## plan\n- **ship** `it`", "ship it"},
+		{"strips emphasis", "__bold__ _em_", "bold em"},
+		{"reads image alt", "![diagram](https://x/image_(1).png)", "diagram"},
+		{"reads link label", "[docs](https://x/path_(1)/docs)", "docs"},
+		{"strips blockquote list and checkbox", "> > - [ ] **task**", "task"},
+		{"strips blockquote heading", "> ## heading", "heading"},
+		{"keeps code and identifiers under heading", "## heading `code` ordinary_path_name", "heading code ordinary_path_name"},
+		{"flattens markdown in image alt", "![**diagram**](https://x)", "diagram"},
+		{"takes the last nonblank line", "first line\nsecond line\n  \nthird line", "third line"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := lastMeaningfulThoughtLine(tc.text); got != tc.want {
+				t.Fatalf("lastMeaningfulThoughtLine(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLastMeaningfulThoughtLineClipsAt120WithEllipsis(t *testing.T) {
+	exact := strings.Repeat("a", outlineThoughtPreviewLimit)
+	if got := lastMeaningfulThoughtLine(exact); got != exact {
+		t.Fatalf("exact-length preview was clipped: %q", got)
+	}
+	long := strings.Repeat("a", outlineThoughtPreviewLimit) + " extra"
+	want := strings.Repeat("a", outlineThoughtPreviewLimit) + "…"
+	if got := lastMeaningfulThoughtLine(long); got != want {
+		t.Fatalf("clipped preview = %q, want %q", got, want)
+	}
+	withSpace := strings.Repeat("a", outlineThoughtPreviewLimit-1) + " extra"
+	want = strings.Repeat("a", outlineThoughtPreviewLimit-1) + "…"
+	if got := lastMeaningfulThoughtLine(withSpace); got != want {
+		t.Fatalf("clipped preview = %q, want trailing space trimmed before %q", got, want)
+	}
+	unicodeText := strings.Repeat("🙂", outlineThoughtPreviewLimit) + " more"
+	want = strings.Repeat("🙂", outlineThoughtPreviewLimit) + "…"
+	if got := lastMeaningfulThoughtLine(unicodeText); got != want {
+		t.Fatalf("clipped preview = %q, want %q", got, want)
+	}
+}
+
 func TestStripToOutlineSystemMessageScaffolds(t *testing.T) {
 	large := bigText("prompt ", 3<<10)
 	for _, kind := range []appwire.ThreadItemEventKind{

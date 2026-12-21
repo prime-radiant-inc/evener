@@ -306,8 +306,10 @@ private func isAskUser(_ item: ItemModel) -> Bool {
 }
 
 /// A thought's text as the reader sees it: the longer of the settled text and
-/// the joined summaries.
+/// the joined summaries. An omitted body has no text until it arrives; its
+/// folded line shows the hub's preview separately.
 func reasoningText(_ item: ItemModel) -> String {
+    guard item.bodyOmitted != true else { return "" }
     let joined = (item.reasoningSummaries ?? []).map { $0.joined() }.filter { !$0.trimmed.isEmpty }
         .joined(separator: "\n\n")
     if joined.utf16.count > item.text.utf16.count { return joined }
