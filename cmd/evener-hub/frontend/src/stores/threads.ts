@@ -9176,6 +9176,9 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // served from an attachment is staged beside the item, so the row resolves
     // its thumbnail again after a reload; without either, the row keeps its
     // counts but loses its thumbnails until the daemon publishes the turn.
+    // A daemon-supplied file instead keeps the attachment reference and
+    // content hash the projection named, so the promoted row can fetch its
+    // bytes on demand.
     const durable = (display.attachments ?? []).map((attachment) => ({
       ...attachment,
       kind: attachment.kind ?? "image",
@@ -9230,6 +9233,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           mediaType: file.mediaType ?? "application/octet-stream",
           name: file.name,
           ...(file.size === undefined ? {} : { size: file.size }),
+          ...(file.path === undefined ? {} : { path: file.path }),
+          ...(file.sha === undefined ? {} : { sha: file.sha }),
         });
         nextMarker += 1;
       }

@@ -1645,6 +1645,33 @@ test("a file-only pending row renders a file placeholder and carries its files",
   });
 });
 
+test("a daemon-supplied file pending input carries its attachment reference and content hash", () => {
+  const input: InputItem[] = [
+    {
+      type: "file",
+      name: "notes.txt",
+      mediaType: "text/plain",
+      path: "/scratch/uploads/notes.txt",
+      metadata: { marker: "1", size: "5", sha: "abc123" },
+    },
+  ];
+  const model = threadModel({ pendingMutations: [pending("m1", "turn/queue", "", { input })] });
+  const rows = project({ model });
+  expect(rows[0]).toMatchObject({
+    files: [
+      {
+        name: "notes.txt",
+        mediaType: "text/plain",
+        size: 5,
+        marker: 1,
+        path: "/scratch/uploads/notes.txt",
+        sha: "abc123",
+      },
+    ],
+    fileCount: 1,
+  });
+});
+
 test("a queue row carries the wire's FIFO-aligned file count", () => {
   const model = threadModel({
     queue: {

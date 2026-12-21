@@ -2495,6 +2495,53 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     expect(image && `data:${image.mediaType};base64,${image.data}`).toBe(preview);
   });
 
+  test("promoteQueuedAsSteer keeps a daemon-supplied file's attachment reference and content hash", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-file-identity" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      files: [
+        {
+          name: "notes.txt",
+          mediaType: "text/plain",
+          size: 5,
+          marker: 1,
+          path: "/scratch/uploads/notes.txt",
+          sha: "abc123",
+        },
+      ],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    expect(record?.attachments).toEqual([]);
+    const input =
+      (
+        record?.optimisticDisplay as
+          | {
+              input?: {
+                type: string;
+                name?: string;
+                mediaType?: string;
+                path?: string;
+                metadata?: Record<string, string>;
+              }[];
+            }
+          | undefined
+      )?.input ?? [];
+    expect(input.find((item) => item.type === "file")).toEqual({
+      type: "file",
+      mediaType: "text/plain",
+      name: "notes.txt",
+      path: "/scratch/uploads/notes.txt",
+      metadata: { marker: "1", size: "5", sha: "abc123" },
+    });
+  });
+
   test("promoteQueuedAsSteer keeps a served preview's attachment identity in the optimistic input", async () => {
     const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-served-preview" });
     setMutationStorageForTests(storage);

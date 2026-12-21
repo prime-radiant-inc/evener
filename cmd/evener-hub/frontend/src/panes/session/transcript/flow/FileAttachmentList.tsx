@@ -8,9 +8,10 @@
 // the inline image cap is forced to the file representation, because the image
 // route would hand the pane more bytes than it should decode inline.
 //
-// A provisional or pending row carries only the name and size it was composed
-// with and no path at all. Those render as an inert Chip marker: there is
-// nothing on disk to open yet, so an inert label is the honest affordance.
+// A provisional row, or a pending projection that names no staged path, carries
+// only the name and size it was composed with. Those render as an inert Chip
+// marker: there is nothing on disk to open yet, so an inert label is the
+// honest affordance.
 //
 // An inherited row (authorship.inherited) is one a fork copied from an
 // ancestor session, and the fork copies the row, not the upload: `path` still

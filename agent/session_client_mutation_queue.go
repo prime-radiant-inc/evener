@@ -71,7 +71,7 @@ func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueSta
 			continue
 		}
 		pending.Input = cloneClientMutationInput(pending.Input)
-		pendingFileInputSizes(pending.Input, snapshot.Journal[id].Files)
+		pendingFileInputMetadata(pending.Input, snapshot.Journal[id].Files)
 		pending.QueueEntryIDs = append([]string(nil), pending.QueueEntryIDs...)
 		pendingByID[id] = pending
 	}
@@ -91,7 +91,7 @@ func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueSta
 		}
 		record := snapshot.Journal[entry.ClientMutationID]
 		input := cloneClientMutationInput(entry.Input)
-		pendingFileInputSizes(input, record.Files)
+		pendingFileInputMetadata(input, record.Files)
 		pendingByID[entry.ClientMutationID] = appwire.PendingMutation{
 			Actor:            wireSessionActor(record.Actor),
 			ClientMutationID: entry.ClientMutationID,
@@ -1099,7 +1099,7 @@ func rewriteAttachedMarkersInText(text string, mentions []appwire.InputMention, 
 // clientMutationFileInputItems describes the given attachments as the
 // {type:"file"} items a stored pending input carries: name, media type, and
 // marker only, never bytes or a path. The projection states each attachment's
-// size from the durable record.
+// size, serving-host path, and content hash from the durable record.
 func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputItem {
 	if len(files) == 0 {
 		return nil
@@ -1115,12 +1115,14 @@ func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputIt
 	return items
 }
 
-// pendingFileInputSizes states each durable attachment's staged byte size on
+// pendingFileInputMetadata states each durable attachment's staged byte size,
+// serving-host path (its existing attachment reference), and content hash on
 // the pending {type:"file"} item that describes it. A client's own wire input
-// drops size as local outbox identity, so a projection echoing that input
-// would leave another client's pending chip with no size to state. Items and
-// attachments pair in the order they were staged.
-func pendingFileInputSizes(input []appwire.InputItem, files []schema.AttachedFile) {
+// drops size and local identity, so a projection echoing that input would
+// leave another client's pending chip without the identity needed to fetch
+// its bytes on demand. Items and attachments pair in the order they were
+// staged.
+func pendingFileInputMetadata(input []appwire.InputItem, files []schema.AttachedFile) {
 	next := 0
 	for i := range input {
 		if input[i].Type != "file" {
@@ -1129,10 +1131,17 @@ func pendingFileInputSizes(input []appwire.InputItem, files []schema.AttachedFil
 		if next == len(files) {
 			break
 		}
-		if input[i].Metadata == nil {
-			input[i].Metadata = make(map[string]string, 1)
+		file := files[next]
+		if file.Path != "" {
+			input[i].Path = file.Path
 		}
-		input[i].Metadata["size"] = strconv.FormatInt(files[next].Size, 10)
+		if input[i].Metadata == nil {
+			input[i].Metadata = make(map[string]string, 3)
+		}
+		input[i].Metadata["size"] = strconv.FormatInt(file.Size, 10)
+		if file.SHA != "" {
+			input[i].Metadata["sha"] = file.SHA
+		}
 		next++
 	}
 }
