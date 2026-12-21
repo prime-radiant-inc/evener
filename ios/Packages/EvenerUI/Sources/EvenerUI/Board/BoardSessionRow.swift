@@ -15,6 +15,11 @@ struct BoardSessionRow: View {
     var isNested = false
     /// The last row of its list draws no line under itself.
     var isLast = false
+    /// The row stands in Needs you, where it says which session waits on
+    /// the person and leaves what it waits on to the conversation.
+    var isNeedsYou = false
+    /// Opens the row's session; nil opens its conversation.
+    var open: (() -> Void)?
 
     @Environment(AppModel.self) private var app
 
@@ -22,9 +27,9 @@ struct BoardSessionRow: View {
         let board = hub.board
         let canArchive = board.canArchive(row)
         Button {
-            app.router.open(row.ref)
+            openSession()
         } label: {
-            BoardSessionRowLabel(row: row, isNested: isNested)
+            BoardSessionRowLabel(row: row, isNested: isNested, isNeedsYou: isNeedsYou)
                 .equatable()
         }
         .buttonStyle(BoardRowButtonStyle(isSelected: isSelected))
@@ -41,7 +46,7 @@ struct BoardSessionRow: View {
         .modifier(BoardArchiveSwipe(board: board, row: row, canArchive: canArchive))
         .contextMenu {
             Button {
-                app.router.open(row.ref)
+                openSession()
             } label: {
                 Label {
                     Text("Open", comment: "Context menu action that opens a session's conversation.")
@@ -56,6 +61,10 @@ struct BoardSessionRow: View {
             .accessibilityIdentifier("board.rowAction.info")
             if canArchive { BoardArchiveButton(board: board, row: row) }
         }
+    }
+
+    private func openSession() {
+        if let open { open() } else { app.router.open(row.ref) }
     }
 }
 
@@ -137,16 +146,18 @@ private struct BoardMarkReadButton: View {
 struct BoardSessionRowLabel: View, Equatable {
     let row: BoardRow
     let isNested: Bool
+    var isNeedsYou = false
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.comfortableSpacing) private var comfortableSpacing
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.row == rhs.row && lhs.isNested == rhs.isNested
+        lhs.row == rhs.row && lhs.isNested == rhs.isNested && lhs.isNeedsYou == rhs.isNeedsYou
     }
 
     var body: some View {
-        if let settledAt = row.settledAt, row.signal != .working {
+        // A Needs-you row's age is how long it has waited on the person.
+        if let settledAt = isNeedsYou ? row.updatedAt : row.settledAt, row.signal != .working {
             // An age is only true for a minute.
             TimelineView(.everyMinute) { timeline in
                 content(settledAt: settledAt, now: timeline.date)
@@ -176,7 +187,7 @@ struct BoardSessionRowLabel: View, Equatable {
                             .foregroundStyle(Theme.inkTertiary)
                     }
                 }
-                if let line = row.secondLine() {
+                if let line = isNeedsYou ? row.needsYouLine : row.secondLine() {
                     line
                         .textStyle(.supporting)
                         .foregroundStyle(lineInk)
@@ -187,7 +198,7 @@ struct BoardSessionRowLabel: View, Equatable {
                         .textStyle(.caption)
                         .foregroundStyle(Theme.inkSecondary)
                 }
-                if !isNested, !row.project.isEmpty {
+                if !isNested, !isNeedsYou, !row.project.isEmpty {
                     Label(row.project, systemImage: "folder")
                         .labelStyle(.titleAndIcon)
                         .textStyle(.caption)
@@ -201,7 +212,8 @@ struct BoardSessionRowLabel: View, Equatable {
         .frame(minHeight: Metrics.minimumTarget)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(row.spokenLabel(now: now, includeProject: !isNested))
+        .accessibilityLabel(
+            isNeedsYou ? row.needsYouSpokenLabel(now: now) : row.spokenLabel(now: now, includeProject: !isNested))
     }
 
     private var title: some View {

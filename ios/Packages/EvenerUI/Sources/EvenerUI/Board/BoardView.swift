@@ -232,6 +232,12 @@ private struct BoardContent: View {
                     waiting: bands.waiting.count,
                     recent: bands.idle.count, projects: projectCount,
                     hasMoreLiveSessions: board.live.remaining > 0, scroll: scroll)
+                // Offered the first time a session needs the person.
+                if !hub.deck.cards.isEmpty, app.offersNotifications {
+                    BoardNotificationOffer(app: app)
+                        .padding(.horizontal, Metrics.pageMargin)
+                        .padding(.bottom, Space.xl)
+                }
                 BoardDeck(hub: hub, saysWhenEmpty: hasLive)
                     .id(BoardDestination.needsYou)
                 if !hasLive {
