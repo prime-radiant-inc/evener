@@ -1676,9 +1676,9 @@ func pastSearchTokens(q string) []string {
 // hyphenated string the mirror already split. A term containing a slash names
 // a path fragment and stays whole apart from trailing sentence punctuation,
 // so "work/repo" cannot match "/work/monorepo". Punctuation-only text stays
-// one literal term with its spaces kept, apart from trailing sentence
-// punctuation: "{ }" describes an empty block, not two brace terms, and a
-// standalone punctuation run such as "..." stays whole.
+// one literal term with its spaces kept: "{ }" describes an empty block, not
+// two brace terms, and standalone punctuation such as "..." stays whole.
+// Trailing sentence punctuation trims only after a word or code-token ending.
 func pastSearchTerms(folded string) []string {
 	return pastSearchTermsSplit(folded, true)
 }
@@ -1709,10 +1709,9 @@ func pastSearchTermsSplit(folded string, trimTrailing bool) []string {
 			continue
 		}
 		for _, piece := range strings.FieldsFunc(term, isPastSearchListSeparator) {
-			// Trailing sentence-ending punctuation is stripped from each
-			// piece, so "C++. Rust" yields "C++"; dots inside decimals,
-			// percentages, prices, versions, and code tokens stay part of
-			// the literal.
+			// Trailing sentence punctuation is stripped from each piece when
+			// it follows a word or code-token ending, so "C++. Rust" yields
+			// "C++" while ".+?" and "src/file.?" stay literal.
 			if trimTrailing {
 				piece = trimPastSearchTrailingPunctuation(piece)
 			}
@@ -1735,20 +1734,22 @@ func pastSearchTermsSplit(folded string, trimTrailing bool) []string {
 }
 
 // trimPastSearchTrailingPunctuation strips trailing sentence punctuation from
-// a term while preserving a final "/.", "/..", or "/..." path component,
-// escaped punctuation ("\?"), lazy star quantifiers (".*?"), and shell
-// status variables ("$?", "$!").
+// a term only when the text before it ends in a word character or a recognized
+// code-token ending ("++", "#", "%"); otherwise the punctuation is part of the
+// literal. Punctuation separated from the literal by whitespace is standalone
+// sentence punctuation and is dropped with that whitespace.
 func trimPastSearchTrailingPunctuation(term string) string {
 	for len(term) > 0 {
-		if strings.HasSuffix(term, "/.") || strings.HasSuffix(term, "/..") || strings.HasSuffix(term, "/...") {
-			return term
-		}
 		switch term[len(term)-1] {
 		case '.', '!', '?':
-			if strings.HasSuffix(term, "*?") || strings.HasSuffix(term, "$?") || strings.HasSuffix(term, "$!") || trailingBackslashRunOdd(term[:len(term)-1]) {
+			base := term[:len(term)-1]
+			if trimmed := strings.TrimRightFunc(base, unicode.IsSpace); trimmed != base {
+				return trimmed
+			}
+			if !pastSearchTokenEnding(base) {
 				return term
 			}
-			term = term[:len(term)-1]
+			term = base
 		default:
 			return term
 		}
@@ -1756,12 +1757,12 @@ func trimPastSearchTrailingPunctuation(term string) string {
 	return term
 }
 
-func trailingBackslashRunOdd(s string) bool {
-	n := 0
-	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
-		n++
+func pastSearchTokenEnding(s string) bool {
+	if s == "" {
+		return false
 	}
-	return n%2 == 1
+	last, _ := utf8.DecodeLastRuneInString(s)
+	return IsIndexWordRune(last) || strings.HasSuffix(s, "++") || last == '#' || last == '%'
 }
 
 // isPastSearchListSeparator reports the punctuation that ends a search term

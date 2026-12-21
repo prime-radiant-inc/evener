@@ -178,16 +178,24 @@ func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
 		{"/work/repo.txt!", `"/work/repo.txt"`},
 		{"/work/repo/.", `"/work/repo/."`},
 		{"/work/repo/..", `"/work/repo/.."`},
-		{"/work/repo/..?", `"/work/repo/.."`},
+		{"/work/repo/..?", `"/work/repo/..?"`},
 		{"./...", `"./..."`},
-		{"/work/repo/...!", `"/work/repo/..."`},
+		{"/work/repo/...!", `"/work/repo/...!"`},
 		{"/work/repo/...", `"/work/repo/..."`},
-		{"run ./...!", `"run" AND "./..."`},
-		{"./...!", `"./..."`},
-		{"../...?", `"../..."`},
-		{"!==.", `"!=="`},
-		{"{ }.", `"{ }"`},
+		{"run ./...!", `"run" AND "./...!"`},
+		{"./...!", `"./...!"`},
+		{"../...?", `"../...?"`},
+		{"!==.", `"!==."`},
+		{"{ }.", `"{ }."`},
 		{"...", `"..."`},
+		{".+?", `".+?"`},
+		{"src/file.?", `"src/file.?"`},
+		{"C++?", `"c++"`},
+		{"foo.", `"foo"`},
+		{"foo!", `"foo"`},
+		{"foo?", `"foo"`},
+		{"3.5%.", `"3.5%"`},
+		{"{ } !", `"{ }"`},
 	}
 	for _, tc := range cases {
 		if got := pastFTSQuery(tc.query); got != tc.want {
@@ -244,14 +252,18 @@ func TestSearchKeepsASlashTermLiteral(t *testing.T) {
 
 // All three dots belong to the Go recursive package selector, so "./..." must
 // stay intact instead of trimming to "./.." and matching a parent directory.
-// A standalone selector also loses trailing sentence punctuation.
+// Trailing punctuation after the selector stays attached to that literal.
 func TestSearchPreservesRecursivePackageSelector(t *testing.T) {
 	root := t.TempDir()
 	project := hubtest.ProjectDir(t, root, "selector")
 	recursive := hubtest.SessionID(t)
+	punctuated := hubtest.SessionID(t)
 	parent := hubtest.SessionID(t)
 	writeMeta(t, project, schema.SessionMeta{
 		ID: recursive, OriginalPrompt: "go test ./...", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: punctuated, OriginalPrompt: "go test ./...!", UpdatedAt: time.Unix(1_700_000_050, 0).UTC(),
 	})
 	writeMeta(t, project, schema.SessionMeta{
 		ID: parent, OriginalPrompt: "go test ./../pkg", UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
@@ -260,7 +272,7 @@ func TestSearchPreservesRecursivePackageSelector(t *testing.T) {
 	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	for _, query := range []string{"go test ./...", "./...!"} {
+	for _, query := range []string{"go test ./...", "./..."} {
 		results := idx.Search(query, 10, 0)
 		if !containsEntryID(results, recursive) {
 			t.Fatalf("Search(%q) did not find the recursive package session", query)
@@ -268,6 +280,13 @@ func TestSearchPreservesRecursivePackageSelector(t *testing.T) {
 		if containsEntryID(results, parent) {
 			t.Fatalf("Search(%q) matched a parent-directory command", query)
 		}
+	}
+	results := idx.Search("./...!", 10, 0)
+	if !containsEntryID(results, punctuated) {
+		t.Fatal("Search(\"./...!\") did not find the punctuated selector literal")
+	}
+	if containsEntryID(results, recursive) || containsEntryID(results, parent) {
+		t.Fatal("Search(\"./...!\") broadened the punctuated selector literal")
 	}
 }
 
@@ -284,30 +303,38 @@ func TestSearchKeepsAPunctuationQueryContiguous(t *testing.T) {
 	}
 }
 
-// Trailing sentence punctuation is stripped from punctuation-only code and
-// brace literals while preserving internal spaces and standalone dot runs.
-func TestSearchTrimsTrailingPunctuationFromPunctuationQueries(t *testing.T) {
+// Sentence punctuation after punctuation-only literals stays attached, except
+// whitespace-separated punctuation is dropped without leaving a trailing space.
+func TestSearchKeepsAttachedPunctuationLiterals(t *testing.T) {
 	cases := []struct {
 		name   string
 		prompt string
 		query  string
+		want   bool
 	}{
-		{"code literal", "assert value !== expected", "!==."},
-		{"empty block", "Explain { } as an empty block", "{ }."},
-		{"standalone dots", "wait ... done", "..."},
+		{"code punctuation not broadened", "assert value !== expected", "!==.", false},
+		{"code punctuation literal", "assert value !==. expected", "!==.", true},
+		{"brace punctuation not broadened", "Explain { } as an empty block", "{ }.", false},
+		{"brace punctuation literal", "Explain { }. as an empty block", "{ }.", true},
+		{"standalone dots", "wait ... done", "...", true},
+		{"space-separated brace punctuation", "Explain an empty block { }", "{ } !", true},
+		{"lazy plus not broadened", "regex .+ greedy", ".+?", false},
+		{"lazy plus literal", "regex .+? lazy", ".+?", true},
+		{"glob question not broadened", "glob src/file here", "src/file.?", false},
+		{"glob question literal", "glob src/file.? here", "src/file.?", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			idx, id := searchContractIndex(t, hubtest.SessionID(t), tc.prompt)
-			if results := idx.Search(tc.query, 10, 0); !containsEntryID(results, id) {
-				t.Fatalf("Search(%q) did not find the literal without trailing punctuation", tc.query)
+			if got := containsEntryID(idx.Search(tc.query, 10, 0), id); got != tc.want {
+				t.Fatalf("Search(%q) found = %v, want %v", tc.query, got, tc.want)
 			}
 		})
 	}
 }
 
-// Escaped punctuation and regex lazy quantifiers keep their final question
-// mark, while sentence punctuation still trims from code and brace literals.
+// Trailing sentence punctuation trims only after a word, digit, or recognized
+// code-token ending; other code punctuation stays part of the literal.
 func TestPastSearchTermsPreserveCodePunctuation(t *testing.T) {
 	cases := []struct {
 		query string
@@ -315,12 +342,19 @@ func TestPastSearchTermsPreserveCodePunctuation(t *testing.T) {
 	}{
 		{`\?`, `\?`},
 		{`.*?`, `.*?`},
+		{`.+?`, `.+?`},
+		{`src/file.?`, `src/file.?`},
 		{`rc=$?`, `rc=$?`},
-		{`rc=$?.`, `rc=$?`},
+		{`rc=$?.`, `rc=$?.`},
 		{`$!`, `$!`},
-		{`!==.`, `!==`},
-		{`{ }.`, `{ }`},
+		{`!==.`, `!==.`},
+		{`{ }.`, `{ }.`},
 		{`C++?`, `c++`},
+		{`3.5%.`, `3.5%`},
+		{`C#.`, `c#`},
+		{`foo.`, `foo`},
+		{`foo!`, `foo`},
+		{`foo?`, `foo`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.query, func(t *testing.T) {
@@ -332,16 +366,21 @@ func TestPastSearchTermsPreserveCodePunctuation(t *testing.T) {
 	}
 }
 
-// Shell status variables keep their final punctuation while a sentence-ending
-// dot still trims.
+// Shell status variables keep their final punctuation as part of the literal,
+// including sentence punctuation that follows them.
 func TestSearchPreservesShellStatusPunctuation(t *testing.T) {
 	root := t.TempDir()
 	project := hubtest.ProjectDir(t, root, "shell-status")
 	literal := hubtest.SessionID(t)
+	plain := hubtest.SessionID(t)
 	status := hubtest.SessionID(t)
 	writeMeta(t, project, schema.SessionMeta{
-		ID: literal, OriginalPrompt: "run rc=$? and wait for $! now",
+		ID: literal, OriginalPrompt: "run rc=$?. and wait for $!. now",
 		UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: plain, OriginalPrompt: "run rc=$? and wait for $! now",
+		UpdatedAt: time.Unix(1_700_000_050, 0).UTC(),
 	})
 	writeMeta(t, project, schema.SessionMeta{
 		ID: status, OriginalPrompt: "run rc=$status and wait for $x now",
@@ -355,6 +394,9 @@ func TestSearchPreservesShellStatusPunctuation(t *testing.T) {
 		results := idx.Search(query, 10, 0)
 		if !containsEntryID(results, literal) {
 			t.Fatalf("Search(%q) did not find the shell variable literal", query)
+		}
+		if containsEntryID(results, plain) {
+			t.Fatalf("Search(%q) broadened the shell variable literal without sentence punctuation", query)
 		}
 		if containsEntryID(results, status) {
 			t.Fatalf("Search(%q) matched the degraded variable prefix", query)
