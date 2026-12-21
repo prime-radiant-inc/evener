@@ -800,16 +800,7 @@ extension TranscriptRow {
                 }
                 return fields.compactMap { $0 }.joined(separator: "\n")
             }
-            return fragments.map { fragment in
-                switch fragment {
-                case .text(let text):
-                    return text
-                case .notification(let notification):
-                    // Find reads the whole delivered output, not only the
-                    // line the row shows.
-                    return NotificationRowFacts(notification).searchText
-                }
-            }.joined(separator: "\n")
+            return fragments.map(\.searchText).joined(separator: "\n")
         case .failure(let failure):
             switch failure.kind {
             case .turn(let error):
@@ -823,6 +814,19 @@ extension TranscriptRow {
             return attachments.images.compactMap(\.image.name).joined(separator: "\n")
         case .run, .question, .time, .metrics:
             return ""
+        }
+    }
+}
+
+extension SteeringFragment {
+    /// Find reads the whole delivered output of a notification, not only the
+    /// line its row shows.
+    var searchText: String {
+        switch self {
+        case .text(let text):
+            return text
+        case .notification(let notification):
+            return NotificationRowFacts(notification).searchText
         }
     }
 }

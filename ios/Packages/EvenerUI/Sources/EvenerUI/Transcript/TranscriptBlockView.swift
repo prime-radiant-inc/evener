@@ -43,6 +43,8 @@ struct TranscriptBlockView: View, Equatable {
     let findWords: String
     var matchedProse: MarkdownRow?
     var matchedMessage: TranscriptMatch?
+    var noticeMatch: TranscriptMatch? = nil
+    var noticeIncludesContext = true
     let scope: SessionScope
     let shelf: TranscriptImageShelf
     let openImage: (AttachmentImage) -> Void
@@ -57,6 +59,7 @@ struct TranscriptBlockView: View, Equatable {
     nonisolated static func == (lhs: TranscriptBlockView, rhs: TranscriptBlockView) -> Bool {
         lhs.block == rhs.block && lhs.isFound == rhs.isFound && lhs.findWords == rhs.findWords
             && lhs.matchedProse == rhs.matchedProse && lhs.matchedMessage == rhs.matchedMessage
+            && lhs.noticeMatch == rhs.noticeMatch && lhs.noticeIncludesContext == rhs.noticeIncludesContext
             && lhs.scope === rhs.scope
     }
 
@@ -166,7 +169,8 @@ struct TranscriptBlockView: View, Equatable {
                 },
                 scope: scope,
                 openDelegate: openAgent,
-                openJob: { app.router.push(.jobLog(ownerRef: scope.ref, jobId: $0)) })
+                openJob: { app.router.push(.jobLog(ownerRef: scope.ref, jobId: $0)) },
+                findMatch: noticeMatch, findIncludesContext: noticeIncludesContext)
         case .failure(let failure):
             switch failure.kind {
             case .turn(let error):

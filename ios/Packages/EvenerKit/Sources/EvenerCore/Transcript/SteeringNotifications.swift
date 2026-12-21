@@ -140,6 +140,16 @@ public struct SteeringNotification: Hashable, Sendable {
     public var prose: String?
     /// A report's message (Markdown).
     public var message: String?
+    /// A watch send's decoded frame body. Kept apart from `prose`, which only
+    /// watch fires carry, so Find can search what the send delivered without
+    /// changing what its row shows.
+    var watchSendBody: String? = nil
+    /// Whether `excerpt` was an unwrapped communicate envelope (its message
+    /// and concerns are already separate facts, so its raw JSON is not search
+    /// output).
+    var excerptIsStructuredEnvelope = false
+    /// Find's bounded search text, computed once when the notification parses.
+    var searchableText: String? = nil
     /// A reported run's validated result; `.null` is a present null.
     public var structuredResult: JSONValue?
     public var structuredResultValid: Bool?
@@ -460,6 +470,7 @@ private func parseDelegateNotification(_ block: String) -> SteeringNotification?
     legacy.excerpt = excerpt
     legacy.message = communicate?.message.nonEmpty
     legacy.concerns = communicate?.concerns ?? []
+    legacy.excerptIsStructuredEnvelope = communicate != nil
     return legacy
 }
 
@@ -684,6 +695,7 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
         notification.watchNote = watchNote(prose)
         if !watchCompletion { notification.watchBody = watchBody(attrs, decodedBody: prose) }
     } else if source == .watchSend {
+        notification.watchSendBody = prose.nonEmpty
         if case .outputMatched(let job) = headline {
             notification.watchBody = .outputMatched(text: outputMatchText(attrs["trigger"] ?? ""), job: job)
         }
@@ -714,6 +726,7 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
     notification.exitCode = exitCode
     notification.transcriptRef = validTranscriptRef(attrs["transcript_ref"])
     notification.excerpt = excerpt
+    notification.excerptIsStructuredEnvelope = communicate != nil
     // A watch's body is its content; every other job's body only repeats the
     // head.
     notification.prose = source == .watch ? prose.nonEmpty : nil
@@ -777,15 +790,23 @@ public func parseSteeringNotifications(_ text: String) -> [SteeringFragment] {
         let parsed =
             block.hasPrefix("<delegate-notification") ? parseDelegateNotification(block) : parseJobNotification(block)
         if let parsed {
-            fragments.append(.notification(parsed))
+            fragments.append(.notification(withSearchableText(parsed)))
             sawNotification = true
         }
         cursor = match.range.location + match.range.length
     }
     appendText(NSRange(location: cursor, length: ns.length - cursor))
     if sawNotification { return fragments }
-    if let observer = parseObserverCallback(stripped) { return [.notification(observer)] }
+    if let observer = parseObserverCallback(stripped) { return [.notification(withSearchableText(observer))] }
     return stripped.isEmpty ? [] : [.text(stripped)]
+}
+
+/// Computes Find's search text once per parsed notification, so row bodies
+/// and Find's repeated passes reuse the bounded result.
+private func withSearchableText(_ notification: SteeringNotification) -> SteeringNotification {
+    var result = notification
+    result.searchableText = NotificationRowFacts(result).makeSearchText()
+    return result
 }
 
 /// A steer's fragments when its text carries notification markup, nil for

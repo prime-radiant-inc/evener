@@ -287,22 +287,47 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(!(hit.before + hit.matched + hit.after).contains("\n"))
     }
 
-    @Test func findReadsTheFullExcerptOfAWatchMatchAndShowsTheMatchingLine() async throws {
+    @Test func findReadsARealOutputMatchWatchFrameAndShowsTheMatchingLine() async throws {
         let match = "--- FAIL: TestRetryBudget/endpoint_07 (0.00s)"
         let frame = """
-            <job-notification job_id="job_7" event="watch" status="watch" reason="output_match: \(match)" output_bytes="0" watch_id="watch_1">
-            Job job_7 watch.
-            excerpt:
-            === RUN   TestRetryBudget
-            \(match)
-            ok
+            <job-notification job_id="job_7" event="watch" job_type="watch" description="" status="watch" reason="output_match: \(match)" intent="" output_bytes="0" watch_id="watch_1">
+            Job job_7 watch. Output is available through read_transcript(transcript_ref="job:job_7") if needed.
+            Note: Tell me if the race run fails
             </job-notification>
             """
         let steer = makeItem("steer", "steering", text: frame) { $0.steeringKind = "notification" }
         let blocks = await arrange([makeTurn([user("u"), steer])])
         let block = try #require(blocks.first { $0.rowKey == steer.id })
-        let hit = try #require(TranscriptMatch.occurrences(of: "=== RUN", in: block).first)
-        #expect(hit.before + hit.matched + hit.after == "=== RUN   TestRetryBudget")
+        let hit = try #require(TranscriptMatch.occurrences(of: match, in: block).first)
+        #expect(hit.before + hit.matched + hit.after == match)
+    }
+
+    @Test func findTellsEachNotificationRowOfAMultiNotificationSteerApart() async throws {
+        let first = """
+            <job-notification job_id="job_1" event="completed" job_type="shell" description="Build" status="completed" reason="" intent="" output_bytes="16" exit_code="0">
+            Job job_1 completed. Complete output below.
+            excerpt:
+            first-row-output
+            </job-notification>
+            """
+        let second = """
+            <job-notification job_id="job_2" event="watch" job_type="watch" description="" status="watch" reason="output_match: SECOND_ROW_NEEDLE" intent="" output_bytes="0" watch_id="watch_2">
+            Job job_2 watch. Output is available through read_transcript(transcript_ref="job:job_2") if needed.
+            </job-notification>
+            """
+        let steer = makeItem("steer", "steering", text: first + "\n" + second) { $0.steeringKind = "notification" }
+        let blocks = await arrange([makeTurn([user("u"), steer])])
+        let block = try #require(blocks.first { $0.rowKey == steer.id })
+        let firstHit = try #require(TranscriptMatch.occurrences(of: "first-row-output", in: block).first)
+        let secondHit = try #require(TranscriptMatch.occurrences(of: "SECOND_ROW_NEEDLE", in: block).first)
+        #expect(firstHit.id.block == block.id)
+        #expect(secondHit.id.block == block.id)
+        #expect(firstHit.sourceAnchor != secondHit.sourceAnchor)
+        #expect(secondHit.before + secondHit.matched + secondHit.after == "SECOND_ROW_NEEDLE")
+        let parts = try #require(secondHit.surroundingText(in: block.searchText))
+        #expect(
+            String(parts.before) + secondHit.before + secondHit.matched + secondHit.after + String(parts.after)
+                == block.searchText)
     }
 
     @Test func aReplyIsOneBlockForEachRowOfItsMarkdown() async {

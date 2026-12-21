@@ -269,6 +269,33 @@ struct TranscriptPresentationTests {
         #expect(presentation.startBlockID == match.anchor)
     }
 
+    @Test func findSelectsAndLandsOnTheMatchingRowOfAMultiNotificationSteer() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.transcriptRows)
+        harness.app.router.open("local:56cebc86a2563f2e8ba968")
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.intent)
+        try await settled("the transcript uses Intent") { presentation.arrangedVerbosity == .intent }
+        presentation.beginFind()
+
+        presentation.setFindQuery("xcrun simctl launch", near: nil)
+        let second = try #require(presentation.find?.selected)
+        let block = try #require(presentation.blocks.first { $0.id == second.id.block })
+        presentation.setFindQuery("Launch_Tidewater", near: nil)
+        let first = try #require(presentation.find?.results.first { $0.id.block == block.id })
+        // Two notifications in one steer hold different Find rows.
+        #expect(first.sourceAnchor != second.sourceAnchor)
+        #expect((second.before + second.matched + second.after).contains("xcrun simctl launch"))
+
+        presentation.setFindQuery("xcrun simctl launch", near: nil)
+        let selected = try #require(presentation.find?.selected)
+        presentation.selectMatch(selected.id)
+        presentation.settled(on: selected.sourceAnchor)
+        #expect(scope.transcript.readingBlock == block.id)
+        #expect(presentation.startBlockID == selected.anchor)
+    }
+
     @Test func findWaitsForAnOlderCursorBeforeOfferingToSearchEarlier() async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .long))

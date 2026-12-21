@@ -837,6 +837,11 @@ private struct TranscriptList: View {
                 .padding(.vertical, 6)
                 .id(match.anchor)
             if !after.isEmpty { fragment(after, style: splitStyle).id(match.afterAnchor) }
+        } else if match.noticeFragment != nil,
+                  case .row(let row, _) = block.content, case .notice(let notice) = row.content,
+                  notice.notifications != nil {
+            matchedNotificationBlock(
+                block, match: match, words: words, navigating: navigating, includesContext: !useExactAnchor)
         } else {
             // Find needs a distinct identity here or the lazy stack can reuse
             // the folded row from the ordinary list instead of showing the match.
@@ -867,6 +872,18 @@ private struct TranscriptList: View {
                     .id(match.anchor)
             }
         }
+    }
+
+    private func matchedNotificationBlock(
+        _ block: TranscriptBlock, match: TranscriptMatch, words: String, navigating: Bool, includesContext: Bool
+    ) -> some View {
+        var source = block
+        if navigating { source.timestamp = nil }
+        return TranscriptBlockView(
+            block: source, isFound: false, findWords: words, noticeMatch: match,
+            noticeIncludesContext: includesContext, scope: scope, shelf: shelf, openImage: openImage)
+            .equatable()
+            .id(match.sourceAnchor + "-block")
     }
 
     private func inlinePassage(_ block: TranscriptBlock, match: TranscriptMatch) -> TranscriptBlockView? {

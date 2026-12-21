@@ -23,6 +23,8 @@ struct NoticeView: View {
     let scope: SessionScope
     let openDelegate: (InlineAgent) -> Void
     let openJob: (String) -> Void
+    var findMatch: TranscriptMatch? = nil
+    var findIncludesContext = true
 
     var body: some View {
         if let fragments = notice.notifications, fragments.count > 1 {
@@ -51,18 +53,33 @@ struct NoticeView: View {
     private func notifications(_ fragments: [SteeringFragment]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(fragments.enumerated()), id: \.offset) { index, fragment in
-                switch fragment {
-                case .notification(let notification):
-                    NotificationRow(
-                        notification: notification, isOpen: openNotifications.contains(index),
-                        toggle: { toggleNotification(index) }, scope: scope,
-                        openDelegate: openDelegate, openJob: openJob)
-                case .text(let text):
-                    RowSlot {
-                        SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .row)
-                            .foregroundStyle(Theme.inkSecondary)
-                    }
+                if let findMatch, findMatch.noticeFragment == index {
+                    fragmentView(fragment, index: index)
+                        .id(findMatch.sourceAnchor)
+                    FindPassage(result: findMatch, includesContext: findIncludesContext)
+                        .accessibilityIdentifier("find.passage")
+                        .textStyle(.message)
+                        .padding(.vertical, 8)
+                        .id(findMatch.anchor)
+                } else {
+                    fragmentView(fragment, index: index)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fragmentView(_ fragment: SteeringFragment, index: Int) -> some View {
+        switch fragment {
+        case .notification(let notification):
+            NotificationRow(
+                notification: notification, isOpen: openNotifications.contains(index),
+                toggle: { toggleNotification(index) }, scope: scope,
+                openDelegate: openDelegate, openJob: openJob)
+        case .text(let text):
+            RowSlot {
+                SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .row)
+                    .foregroundStyle(Theme.inkSecondary)
             }
         }
     }

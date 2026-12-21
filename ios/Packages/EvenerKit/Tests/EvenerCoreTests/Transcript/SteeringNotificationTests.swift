@@ -381,12 +381,12 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
         #expect(matched?.watchBody == .outputMatched(text: "PASS & ok", job: "job_1"))
         #expect(matched?.watchNote == "check CI")
         let matchWithContext = watch(
-            #"job_id="job_1" event="watch" reason="output_match:     --- FAIL: TestRetryBudget (0.00s)  " watch_id="w_context""#,
-            "Job job_1 watch.\nNote: Verify retries.\nexcerpt:\n    --- FAIL: TestRetryBudget (0.00s)  ")
+            #"job_id="job_1" event="watch" job_type="watch" description="" status="watch" reason="output_match:     --- FAIL: TestRetryBudget (0.00s)  " intent="" output_bytes="0" watch_id="w_context""#,
+            "Job job_1 watch. Output is available through read_transcript(transcript_ref=\"job:job_1\") if needed.\nNote: Verify retries.")
         #expect(matchWithContext?.watchBody == .outputMatched(text: "    --- FAIL: TestRetryBudget (0.00s)  ", job: "job_1"))
         #expect(matchWithContext?.watchTrigger == .outputMatch("    --- FAIL: TestRetryBudget (0.00s)  "))
         #expect(matchWithContext?.watchNote == "Verify retries.")
-        #expect(matchWithContext?.excerpt == "    --- FAIL: TestRetryBudget (0.00s)  ")
+        #expect(matchWithContext?.excerpt == "")
         let missing = watch(#"job_id="self" event="watch" reason="output_match:""#)
         #expect(missing?.headline == .outputMatched(job: "self"))
         #expect(missing?.watchBody == .outputMatched(text: nil, job: "self"))

@@ -1,3 +1,4 @@
+import AppWireTypes
 import EvenerMarkdown
 import Foundation
 
@@ -26,8 +27,8 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// go, like the reminder about quiet jobs: it folds like any notice,
     /// its words beneath its line.
     public var isNotice: Bool
-    /// The delivered output Find searches beyond the line the row shows.
-    private let fullOutput: String?
+    private let notification: SteeringNotification
+    private let usesCachedSearch: Bool
 
     /// How much of a matched line before the match leads into it.
     static let matchLeadIn = 24
@@ -35,12 +36,17 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// This is the hub's largest job-output page (`jobOutputPageMaxBytes`,
     /// 64 KiB), so very large outputs keep Find bounded.
     static let searchOutputLimit = jobOutputPageMaxBytes
+    /// Most of Find's budget any displayed field (name, preview, concerns)
+    /// may take. This keeps those visible fields searchable without letting
+    /// one of them crowd the delivered output out of the same budget.
+    static let searchDisplayLimit = searchOutputLimit / 4
 
     /// `watchedJobName` is what the job a watch names runs, when the
     /// session's activity knows; it names the job in place of its id.
     public init(_ notification: SteeringNotification, watchedJobName: String? = nil) {
+        self.notification = notification
+        usesCachedSearch = watchedJobName == nil
         let excerpt = plainOutput(notification.excerpt)
-        fullOutput = Self.searchableOutput(notification, excerpt: excerpt)
         evidence = nil
         concerns = notification.concerns
         isNotice = false
@@ -101,51 +107,159 @@ public struct NotificationRowFacts: Equatable, Sendable {
 
     /// The words Find reads in the row: its name, its evidence, its concerns
     /// and the notification's whole delivered output, capped for very large
-    /// outputs.
+    /// outputs. Parsing computes and caches this once per notification.
     public var searchText: String {
-        var fields = [name]
+        if usesCachedSearch, let cached = notification.searchableText { return cached }
+        return makeSearchText()
+    }
+
+    /// Builds the search text without using the parse-time cache.
+    func makeSearchText() -> String {
         var shown: String?
         switch evidence {
         case .output(let text), .report(let text), .words(let text): shown = text
         case nil: break
         }
-        // The row's own line stays searchable even when its output is cut.
-        if let shown, !outputCovers(shown) { fields.append(shown) }
-        fields.append(fullOutput)
-        fields += concerns
-        let joined = fields.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-        return Self.capped(joined, toBytes: Self.searchOutputLimit)
+        let preview = shown.map { previewForSearch($0) }
+        let excerpt = plainOutput(notification.excerpt)
+        return Self.assemble(
+            name: name.map { Self.capped($0, toBytes: Self.searchDisplayLimit) },
+            preview: preview.map { Self.tailCapped($0, toBytes: Self.searchDisplayLimit) },
+            concerns: concerns.isEmpty ? nil : Self.capped(
+                concerns.joined(separator: "\n"), toBytes: Self.searchDisplayLimit),
+            output: Self.searchableOutput(notification, excerpt: excerpt))
     }
 
-    /// Whether the delivered output Find reads already contains the line the
-    /// row shows. A matched output line's preview leads with an ellipsis when
-    /// the match sits late in a long line.
-    private func outputCovers(_ shown: String) -> Bool {
-        guard let fullOutput else { return false }
-        if shown.hasPrefix(fullOutput) || shown.hasPrefix(fullOutput.trimmed) { return true }
-        if fullOutput.contains(shown) { return true }
-        return shown.hasPrefix("…") && fullOutput.contains(String(shown.dropFirst()))
+    private func previewForSearch(_ shown: String) -> String {
+        guard notification.source == .watch else { return shown }
+        return Self.removingWatchNoteSuffix(shown, note: notification.watchNote)
+    }
+
+    private static func assemble(name: String?, preview: String?, concerns: String?, output: String?) -> String {
+        var prefix: [String] = []
+        func add(_ text: String?) {
+            guard let text, !text.isEmpty else { return }
+            if prefix.contains(where: { $0.contains(text) }) { return }
+            prefix.removeAll { text.contains($0) }
+            prefix.append(text)
+        }
+        add(name)
+        add(preview)
+        add(concerns)
+        guard let output, !output.isEmpty else { return prefix.joined(separator: "\n") }
+
+        func remaining(for prefix: [String]) -> Int {
+            let used = prefix.reduce(0) { $0 + $1.utf8.count } + max(0, prefix.count - 1)
+            return max(0, searchOutputLimit - used - (prefix.isEmpty ? 0 : 1))
+        }
+        var full = capped(output, toBytes: remaining(for: prefix))
+        while true {
+            let kept = prefix.filter { !covered($0, by: full) }
+            if kept.count == prefix.count { break }
+            prefix = kept
+            full = capped(output, toBytes: remaining(for: prefix))
+        }
+        var parts = prefix
+        if !full.isEmpty { parts.append(full) }
+        return parts.joined(separator: "\n")
+    }
+
+    /// Whether the delivered output Find reads already holds the field. A
+    /// matched output line's preview leads with an ellipsis when the match
+    /// sits late in a long line.
+    private static func covered(_ field: String, by output: String) -> Bool {
+        if output.contains(field) { return true }
+        return field.hasPrefix("…") && output.contains(String(field.dropFirst()))
     }
 
     private static func searchableOutput(_ notification: SteeringNotification, excerpt: String?) -> String? {
-        var fields: [String?] = [notification.message, notification.prose, excerpt, notification.error]
+        var fields: [String?] = []
+        switch notification.source {
+        case .delegate, .job:
+            fields.append(notification.message)
+            fields.append(notification.prose)
+            if !notification.excerptIsStructuredEnvelope { fields.append(excerpt) }
+        case .watch:
+            fields.append(proseWithoutWatchNote(notification))
+            fields.append(excerpt)
+        case .watchSend:
+            fields.append(watchSendSearchBody(notification))
+            if notification.watchSendBody == nil { fields.append(notification.message) }
+            fields.append(excerpt)
+        case .observerCallback:
+            fields.append(notification.message)
+            fields.append(excerpt)
+        }
+        fields.append(notification.error)
         switch notification.watchBody {
         case .outputMatched(let text, _):
-            if let text = text.flatMap(plainOutput), excerpt?.contains(text) != true { fields.append(text) }
+            fields.append(text.flatMap(plainOutput))
         case .teardown(let reason), .reason(let reason):
             fields.append(reason.nonBlank)
-        case .prose, .eventTriggered, .progressTick, nil:
+        case .eventTriggered(let event, _):
+            fields.append(event.nonBlank)
+        case .progressTick:
+            fields.append(notification.reason?.nonBlank)
+        case .prose, nil:
             break
         }
+        if let reason = notification.structuredResultReason?.nonBlank { fields.append(reason) }
+        if let result = notification.structuredResult { fields.append(structuredResultText(result)) }
+        return joinedUnique(fields, limit: searchOutputLimit)
+    }
+
+    private static func joinedUnique(_ fields: [String?], limit: Int) -> String? {
         var seen = Set<String>()
         var unique: [String] = []
         for field in fields.compactMap({ $0 }) where !field.isEmpty {
-            let piece = capped(field, toBytes: searchOutputLimit)
+            let piece = capped(field, toBytes: limit)
             guard !piece.isEmpty, seen.insert(piece).inserted else { continue }
+            if unique.contains(where: { $0.contains(piece) }) { continue }
+            unique.removeAll { piece.contains($0) }
             unique.append(piece)
         }
         guard !unique.isEmpty else { return nil }
-        return capped(unique.joined(separator: "\n"), toBytes: searchOutputLimit)
+        return capped(unique.joined(separator: "\n"), toBytes: limit)
+    }
+
+    private static func structuredResultText(_ result: JSONValue) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(result) else { return nil }
+        return String(decoding: data, as: UTF8.self).nonBlank
+    }
+
+    private static func proseWithoutWatchNote(_ notification: SteeringNotification) -> String? {
+        guard let prose = notification.prose else { return nil }
+        return removingWatchNoteSuffix(prose, note: notification.watchNote).nonBlank
+    }
+
+    private static func removingWatchNoteSuffix(_ text: String, note: String?) -> String {
+        guard let note, let marker = text.range(of: "\nNote: "),
+              String(text[marker.upperBound...]).trimmed == note
+        else { return text }
+        return String(text[..<marker.lowerBound])
+    }
+
+    private static func watchSendSearchBody(_ notification: SteeringNotification) -> String? {
+        guard let body = notification.watchSendBody?.nonBlank else { return nil }
+        var lines = body.split(separator: "\n", omittingEmptySubsequences: false)
+        // The frame's top-level note already names the row.
+        removeField(in: &lines, prefix: "note: ", continuation: "  ")
+        // A message the row already shows is searched once through the row's
+        // preview, not again through its indented frame field.
+        if notification.message != nil {
+            removeField(in: &lines, prefix: "  message: ", continuation: "    ")
+            removeField(in: &lines, prefix: "  text: ", continuation: "    ")
+        }
+        return lines.joined(separator: "\n").nonBlank
+    }
+
+    private static func removeField(in lines: inout [Substring], prefix: String, continuation: String) {
+        guard let start = lines.firstIndex(where: { $0.hasPrefix(prefix) }) else { return }
+        var end = start + 1
+        while end < lines.count, lines[end].hasPrefix(continuation) { end += 1 }
+        lines.removeSubrange(start..<end)
     }
 
     /// `text` cut to at most `limit` UTF-8 bytes without splitting a character.
@@ -160,6 +274,22 @@ public struct NotificationRowFacts: Equatable, Sendable {
             end = next
         }
         return end == text.endIndex ? text : String(text[..<end])
+    }
+
+    /// `text`'s end cut to at most `limit` UTF-8 bytes without splitting a
+    /// character, for a preview whose tail holds the words that matter.
+    private static func tailCapped(_ text: String, toBytes limit: Int) -> String {
+        guard limit > 0, text.utf8.count > limit else { return limit > 0 ? text : "" }
+        var used = 0
+        var start = text.endIndex
+        while start > text.startIndex {
+            let previous = text.index(before: start)
+            let bytes = text[previous..<start].utf8.count
+            guard used + bytes <= limit else { break }
+            used += bytes
+            start = previous
+        }
+        return String(text[start...])
     }
 }
 
