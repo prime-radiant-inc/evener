@@ -607,7 +607,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `board.section.needsYou`, `.working`, `.recent` | A section of the Board, as a container |
 | `board.section.<name>.header` | A section's header |
 | `board.row.<ref>` | A session's row; `first("board.row.", in:)` finds one in a section |
-| `board.jump.needsYou`, `.working`, `.recent`, `.projects`, `board.jump.menu` | Section shortcuts, grouped into a menu when space is tight |
+| `board.jump.needsYou`, `.working`, `.recent`, `.projects`, `board.jump.menu` | Section shortcuts, grouped into a menu when space is tight or at the accessibility text sizes |
 | `board.section.projects`, `board.section.pin.<id>`, `board.project.<key>` | Projects, a pinned section, and a project's row |
 | `board.projectLaunch.<key>`, `board.project.archive`, `board.archive.bucket`, `board.archive.row.<ref>`, `board.archive.more` | Project launch and inline archive controls |
 | `board.card.<ref>`, `board.card.retry` | A failed session's Needs-you card and its Retry action; `board.deck.empty` is the line when nothing needs you |
