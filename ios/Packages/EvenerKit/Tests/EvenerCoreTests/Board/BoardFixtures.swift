@@ -272,18 +272,31 @@ enum HubConnectionErrorForTests: Error {
     case failed
 }
 
-/// Lets main-actor tasks run until `condition` holds. Fails the test rather
-/// than hang when it never does.
+/// Lets main-actor tasks run until `condition` holds. A condition that reads
+/// state no observation can see (a harness's call list) is polled: first
+/// by yielding, which is enough for work that stays on the main actor, then
+/// by sleeping a moment between looks so work on other threads can finish.
+/// Nothing here decides how long a wait may take; when its task is cancelled,
+/// which is how a test's time limit ends it, this records an issue at the
+/// caller's line and returns.
 @MainActor
 func until(
     _ condition: @MainActor () -> Bool,
     sourceLocation: SourceLocation = #_sourceLocation
 ) async {
-    for _ in 0..<2000 {
-        if condition() { return }
-        await Task.yield()
+    var yields = 0
+    while !condition() {
+        if Task.isCancelled {
+            Issue.record("condition never held before the wait was cancelled", sourceLocation: sourceLocation)
+            return
+        }
+        if yields < 200 {
+            yields += 1
+            await Task.yield()
+        } else {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
     }
-    Issue.record("condition never held", sourceLocation: sourceLocation)
 }
 
 /// Lets every main-actor task that is ready run.
