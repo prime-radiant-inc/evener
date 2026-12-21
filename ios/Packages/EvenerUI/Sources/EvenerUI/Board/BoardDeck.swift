@@ -25,7 +25,9 @@ struct BoardDeck: View {
         let selected = app.router.selectedSession
         LazyVStack(alignment: .leading, spacing: 0) {
             if !cards.isEmpty {
-                SectionHeader("Needs you", count: cards.count)
+                // The jump strip carries the count.
+                SectionHeader("Needs you")
+                    .accessibilityIdentifier("board.section.needsYou.header")
                     .padding(.bottom, 4)
                 ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
                     let next = cards.indices.contains(index + 1) ? cards[index + 1] : nil

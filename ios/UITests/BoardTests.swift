@@ -346,6 +346,19 @@ final class BoardTests: EvenerUITestCase {
         waitFor("transcript")
     }
 
+    /// The jump strip carries each section's count, so the section's own
+    /// header does not repeat it.
+    func testSectionCountsAreOnTheJumpStripAlone() {
+        launch("-demo", "steady-bands")
+        waitFor("board.section.needsYou")
+        for section in ["needsYou", "working", "waiting"] {
+            let count = waitFor("board.jump.\(section)").value as? String ?? ""
+            XCTAssertFalse(count.isEmpty, "the strip gives no count for \(section)")
+            let header = waitFor("board.section.\(section).header")
+            XCTAssertFalse(header.label.contains(count), "the \(section) header repeats the strip's count")
+        }
+    }
+
     func testWaitingShortcutOpensAWakableSession() {
         launch("-demo", "steady-bands")
         waitFor("board.section.needsYou")

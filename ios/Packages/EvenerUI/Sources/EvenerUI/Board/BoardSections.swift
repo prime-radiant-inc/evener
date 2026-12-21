@@ -39,6 +39,7 @@ struct BoardSection<Rows: View>: View {
     @ViewBuilder private var headed: some View {
         HStack(spacing: 0) {
             SectionHeader(title, count: count)
+                .accessibilityIdentifier("board.section.\(name).header")
             if let headerMenu { headerMenu.padding(.trailing, Metrics.pageMargin) }
         }
         .padding(.bottom, 4)
@@ -74,9 +75,9 @@ struct BoardBandSection: View {
 
     var body: some View {
         if !rows.isEmpty {
+            // The jump strip carries the count.
             BoardSection(
                 name: destination.rawValue, title: destination.title,
-                count: hub.board.live.remaining > 0 ? nil : rows.count,
                 isLong: false, order: rows.map(\.id)
             ) {
                 BoardRowList(hub: hub, rows: rows)
