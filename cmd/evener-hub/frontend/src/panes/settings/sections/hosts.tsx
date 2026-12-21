@@ -40,7 +40,7 @@ import {
   teardownRetryRefusalAction,
   useHostOpsStore,
 } from "../../../stores/hostOps";
-import { currentHostRegistration, hostsStore, sameHostRegistration, useHostsStore } from "../../../stores/hosts";
+import { hostsStore, useHostsStore } from "../../../stores/hosts";
 import { fnv1a32 } from "../../../stores/shardedMap";
 import surfaceStyles from "../../../styles/surface.module.css";
 import {
@@ -58,7 +58,6 @@ import {
   Loader,
   PropertyList,
   type PropertyListRow,
-  SegmentedControl,
   Sheet,
   Textarea,
   useFocusRehome,
@@ -69,7 +68,6 @@ import { requireClass } from "../../../widgets/internal/requireClass";
 import { ProvisionDialog } from "./hostProvision";
 import styles from "./hosts.module.css";
 import { SectionGate } from "./sectionGate";
-import { Code } from "./settingsField";
 import { useConnectedEffect } from "./useConnectedEffect";
 import { useSettingsPoll } from "./useSettingsPoll";
 
@@ -98,7 +96,6 @@ export interface HostsSectionProps {
 }
 
 type HostDialogState = { mode: "add" } | { mode: "edit"; row: HostRow } | null;
-type HostView = "manage" | "update";
 const HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`;
 
 function stateChip(row: HostRow, connecting: boolean) {
@@ -119,19 +116,16 @@ function shownAttachDiagnostic(row: HostRow, connecting: boolean): NormalizedHos
   return normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic);
 }
 
-function rowDetail(row: HostRow, connecting: boolean, view: HostView): string | null {
+function rowDetail(row: HostRow, connecting: boolean): string | null {
   const parts: string[] = [];
+  if (row.address) parts.push(row.address);
   // Version/OS/arch are the last-known facts the wire contract keeps on
   // offline rows, so they render detached too — the state chip carries the
   // live/offline state, and dropping them here would hide facts the moment
   // a host goes offline.
-  if (view === "update" && row.hubVersion) parts.push(`${row.attached ? "Running" : "Last seen"} ${row.hubVersion}`);
-  if (row.address) parts.push(row.address);
-  if (view === "manage") {
-    if (row.hubVersion) parts.push(`hub ${row.hubVersion}`);
-    if (row.os || row.arch) parts.push([row.os, row.arch].filter(Boolean).join("/"));
-    if (row.origin) parts.push(row.origin);
-  }
+  if (row.hubVersion) parts.push(`hub ${row.hubVersion}`);
+  if (row.os || row.arch) parts.push([row.os, row.arch].filter(Boolean).join("/"));
+  if (row.origin) parts.push(row.origin);
   const attachDiagnostic = shownAttachDiagnostic(row, connecting);
   if (attachDiagnostic !== null) parts.push(attachDiagnostic.summary);
   return parts.length > 0 ? parts.join(" · ") : null;
@@ -143,15 +137,10 @@ type HostOperationView = ReturnType<typeof hostOperationView>;
 // failure's normalized summary, or a stopped read's notice - so the reason is
 // on the list rather than only in the sheet; the raw technical detail never
 // appears here, only behind the sheet's Technical details.
-function rowMeta(
-  row: HostRow,
-  connecting: boolean,
-  operationView: HostOperationView | null,
-  view: HostView,
-): string | undefined {
+function rowMeta(row: HostRow, connecting: boolean, operationView: HostOperationView | null): string | undefined {
   const parts = [
     operationView?.unavailable ?? operationView?.diagnostic?.summary ?? operationView?.line ?? null,
-    rowDetail(row, connecting, view),
+    rowDetail(row, connecting),
   ];
   const meta = parts.filter((part): part is string => part !== null).join(" · ");
   return meta === "" ? undefined : meta;
@@ -159,14 +148,6 @@ function rowMeta(
 
 function remnantOpen(row: HostRow): boolean {
   return (row.openRemnantId ?? "") !== "";
-}
-
-function canReviewUpdate(row: HostRow): boolean {
-  if (row.removed || row.midAttach || remnantOpen(row)) return false;
-  const operation = hostOpsStore.getState().operations[row.name];
-  return (
-    !operation || !operationShownOnHost(operation, row) || (!operationNeedsRead(operation) && !operation.readRefusal)
-  );
 }
 
 // hostTrouble: what the list announces about one host without its sheet open -
@@ -201,13 +182,10 @@ function hostTrouble(
  * entry's other fields; Connect drives the same evener/host/attach the spawn
  * picker uses, with a retry affordance on failure; Remove confirms over
  * evener/host/remove. Every host lives in the machine-managed hub.toml and is
- * editable and removable here; the file's banner tells the operator that the
- * hub rewrites it in place and that comments and formatting are not
- * preserved.
+ * editable and removable here.
  */
 export function HostsSection(_props: HostsSectionProps) {
   const load = useHostsStore((s) => s.load);
-  const [view, setView] = useState<HostView>("manage");
   // The tracked operations, keyed by host name: each row renders its own
   // operation's progress/terminal state (S15).
   const operations = useHostOpsStore((s) => s.operations);
@@ -238,7 +216,6 @@ export function HostsSection(_props: HostsSectionProps) {
   // repair target: the sheet renders the LIVE row, so a poll's change reaches
   // it, and a row that disappears closes it.
   const [selectedName, setSelectedName] = useState<string | null>(null);
-  const [checking, setChecking] = useState<HostRow | null>(null);
   // Last Connect RPC refusal per host, kept so HostSheet still renders a
   // concise summary and collapsed Technical details when a retryable SSH
   // failure (such as an untrusted host key) settles without recording an
@@ -248,27 +225,6 @@ export function HostsSection(_props: HostsSectionProps) {
   >({});
 
   useConnectedEffect(() => hostsStore.getState().fetch(), []);
-
-  // A plan replaces the previous review, even when another client started it.
-  // Read only the selected host and only act on the same live registration.
-  useEffect(() => {
-    if (!checking) return;
-    let cancelled = false;
-    void hostOpsStore
-      .getState()
-      .loadLatestOperation(checking)
-      .then((loaded) => {
-        if (cancelled) return;
-        setChecking(null);
-        const row = currentHostRegistration(checking.name);
-        if (!row || row.generation !== checking.generation || !sameHostRegistration(row, checking)) return;
-        if (loaded && canReviewUpdate(row)) setDeployTarget(row);
-        else setSelectedName(row.name);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [checking]);
 
   // Re-read while the section is mounted: host rows change out-of-band — an
   // external attach completes unobserved, the SSH supervisor's background
@@ -511,34 +467,11 @@ export function HostsSection(_props: HostsSectionProps) {
 
   return (
     <div className={CLASS.root}>
-      <SegmentedControl<HostView>
-        label="Host view"
-        hideLabel
-        value={view}
-        onChange={(next) => {
-          setChecking(null);
-          setView(next);
-        }}
-        options={[
-          { value: "manage", label: "Manage" },
-          { value: "update", label: "Update hubs" },
-        ]}
-        fullWidth
-      />
-      {view === "manage" || load.hosts.length === 0 ? (
-        <div className={CLASS.buttonRow}>
-          <Button size="sm" onClick={() => setDialog({ mode: "add" })}>
-            Add host
-          </Button>
-          <span className={CLASS.help}>
-            Saving changes rewrites <Code>hub.toml</Code> without comments or formatting.
-          </span>
-        </div>
-      ) : (
-        <p className={CLASS.help}>
-          Choose a host to review its update. A new review replaces the previous plan for that host. Deploy to confirm.
-        </p>
-      )}
+      <div className={CLASS.buttonRow}>
+        <Button size="sm" onClick={() => setDialog({ mode: "add" })}>
+          Add host
+        </Button>
+      </div>
       {/* The list's own polite live region: a host's trouble is announced
           whether or not its sheet is open. Visually hidden - each row shows
           the same state in its chips and meta line. */}
@@ -557,30 +490,22 @@ export function HostsSection(_props: HostsSectionProps) {
         <EmptyState title="No hosts yet" hint="Add a host to attach this controller to a remote hub." />
       ) : (
         <ul className={CLASS.list}>
-          {listOperationViews.map(({ row, operation, operationView }) => {
-            const checkingRow = checking?.name === row.name;
-            return (
-              <li key={row.name} data-operation={operation?.state}>
-                <ListRow
-                  label={row.name}
-                  chips={
-                    <>
-                      {stateChip(row, isConnecting(row))}
-                      {operationView !== null && <Chip tone={operationView.tone}>{operationView.label}</Chip>}
-                      {remnantOpen(row) && <Chip tone="attention">teardown pending</Chip>}
-                    </>
-                  }
-                  aria-busy={checkingRow}
-                  meta={checkingRow ? "Checking operation…" : rowMeta(row, isConnecting(row), operationView, view)}
-                  onSelect={() => {
-                    const review = view === "update" && !connecting.has(row.name) && canReviewUpdate(row);
-                    setChecking(review ? row : null);
-                    if (!review) setSelectedName(row.name);
-                  }}
-                />
-              </li>
-            );
-          })}
+          {listOperationViews.map(({ row, operation, operationView }) => (
+            <li key={row.name} data-operation={operation?.state}>
+              <ListRow
+                label={row.name}
+                chips={
+                  <>
+                    {stateChip(row, isConnecting(row))}
+                    {operationView !== null && <Chip tone={operationView.tone}>{operationView.label}</Chip>}
+                    {remnantOpen(row) && <Chip tone="attention">teardown pending</Chip>}
+                  </>
+                }
+                meta={rowMeta(row, isConnecting(row), operationView)}
+                onSelect={() => setSelectedName(row.name)}
+              />
+            </li>
+          ))}
         </ul>
       )}
       {selectedRow !== undefined && (

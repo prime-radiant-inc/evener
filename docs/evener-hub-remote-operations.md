@@ -87,12 +87,13 @@ A managed host needs SSH connectivity, the required tools, and repository/config
 
 ### Update selected remote hubs
 
-1. On the web, open **Settings → Hosts → Update hubs**. On iPhone, open
-   **Settings → Manage hub → Manage hosts and updates → Update hubs**.
-2. Choose one host. The list shows connection and reported build information
-   without requesting plans. If an operation is running, follow it in the host
-   details. Otherwise, opening a review requests a plan and supersedes any
-   previous plan for that host.
+1. On the web, open **Settings → Hosts**, choose a host, and use **Deploy**
+   in its details. On iPhone, open **Settings → Manage hub → Manage hosts and
+   updates → Update hubs**.
+2. The list shows connection and reported build information without requesting
+   plans. If an operation is running, follow it in the host details. Otherwise,
+   on the web **Deploy** requests a plan, and on iPhone choosing a host
+   requests its plan. A new plan supersedes any previous plan for that host.
 3. Check the target build and whether deployment restarts the remote hub.
    Confirm **Deploy** for that host or cancel without deploying.
 4. Follow the operation in host details. On iPhone, you can also return to the

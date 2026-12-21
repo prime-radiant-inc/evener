@@ -678,7 +678,7 @@ test("a live row offers Deploy and Restart; a tombstone row renders both disable
   expect(fake.calls.some((c) => c.method === "evener/host/plan" || c.method === "evener/host/restart")).toBe(false);
 });
 
-test("update mode plans only the selected host and deploys only the confirmed review", async () => {
+test("the host sheet's Deploy plans only the selected host and deploys only the confirmed review", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   const hosts = [
@@ -697,107 +697,55 @@ test("update mode plans only the selected host and deploys only the confirmed re
   const deploys = () => fake.calls.filter((c) => c.method === "evener/host/deploy").map((c) => c.params);
   render(<HostsSection sectionId="hosts" />);
 
-  await user.click(await screen.findByRole("radio", { name: "Update hubs" }));
+  // The first load renders the rows; nothing plans until a Deploy is opened.
+  await screen.findByText("alpha");
   expect(plans()).toEqual([]);
   for (const host of hosts) expect(listRowFor(host.name).textContent).toContain(host.hubVersion);
-  await user.click(within(listRowFor("alpha")).getByRole("button"));
-  const first = await screen.findByRole("dialog");
-  expect(await within(first).findByText("alpha")).toBeTruthy();
+
+  const alphaSheet = await openHost("alpha");
+  await user.click(within(alphaSheet).getByRole("button", { name: "Deploy" }));
+  const first = await screen.findByRole("dialog", { name: "Deploy alpha" });
   expect(plans()).toEqual([{ name: "alpha" }]);
   await user.click(within(first).getByRole("button", { name: "Cancel" }));
   expect(hostOpsStore.getState().plans.alpha).toBeUndefined();
-  expect(screen.queryByRole("dialog")).toBeNull();
+  await closeSheet("alpha");
 
-  await user.click(within(listRowFor("beta")).getByRole("button"));
-  const second = await screen.findByRole("dialog");
-  expect(await within(second).findByText("beta")).toBeTruthy();
+  const betaSheet = await openHost("beta");
+  await user.click(within(betaSheet).getByRole("button", { name: "Deploy" }));
+  const second = await screen.findByRole("dialog", { name: "Deploy beta" });
   expect(plans()).toEqual([{ name: "alpha" }, { name: "beta" }]);
   expect(deploys()).toEqual([]);
   await user.click(within(second).getByRole("button", { name: "Deploy" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy beta" })).toBeNull());
   expect(deploys()).toEqual([{ name: "beta", token: "review-beta", operationId: expect.any(String) }]);
   expect(listRowFor("alpha").getAttribute("data-operation")).toBeNull();
   await waitFor(() => expect(listRowFor("beta").getAttribute("data-operation")).toBe("running"));
-  const progress = await openHost("beta");
-  expect(operationState(progress)).toBe("running");
+  // The open sheet tracks the started operation the same way a reopened one does.
+  await waitFor(() => expect(operationState(betaSheet)).toBe("running"));
   await closeSheet("beta");
-  await user.click(screen.getByRole("radio", { name: "Manage" }));
   await openHost("alpha");
   expect(plans()).toHaveLength(2);
   expect(deploys()).toHaveLength(1);
 });
 
-test("update mode shows a deployment started elsewhere without requesting another plan", async () => {
+test("a deployment started elsewhere shows in the host sheet without requesting another plan", async () => {
   const fake = connectReadyFakeClient();
   const active = operationRecord();
   fake.on("evener/host/list", () => ({ hosts: [row({ name: "alpha" }), row({ name: active.host })] }));
   fake.on("evener/host/operations", () => ({ operations: [active] }));
-  fake.on("evener/host/plan", () => {
-    throw new WireError("busy", -32013, { evenerErrorInfo: "host-busy-operation", operationId: active.id });
-  });
   render(<HostsSection sectionId="hosts" />);
-  await userEvent.click(await screen.findByRole("radio", { name: "Update hubs" }));
-  expect(fake.calls.some((c) => c.method === "evener/host/operations")).toBe(false);
-  await userEvent.click(within(listRowFor(active.host)).getByRole("button"));
-  const sheet = await screen.findByRole("dialog");
+  const sheet = await openHost(active.host);
+  // The sheet's own hydration read surfaces the running deployment; nothing on
+  // the list plans or deploys.
+  await waitFor(() => expect(operationState(sheet)).toBe(active.state));
   expect(fake.calls.some((c) => c.method === "evener/host/plan" || c.method === "evener/host/deploy")).toBe(false);
-  expect(operationState(sheet)).toBe(active.state);
-  expect(fake.calls.filter((c) => c.method === "evener/host/operations").map((c) => c.params)).toEqual([
-    { name: active.host, latest: true, limit: 200 },
-  ]);
-});
-
-test.each(["leave update mode", "replace the host"])(
-  "%s during the operation read cancels the review",
-  async (change) => {
-    const fake = connectReadyFakeClient();
-    let host = row({ name: "beta" });
-    fake.on("evener/host/list", () => ({ hosts: [host] }));
-    const reads = gateSettlements(fake, "evener/host/operations");
-    render(<HostsSection sectionId="hosts" />);
-    await userEvent.click(await screen.findByRole("radio", { name: "Update hubs" }));
-    await userEvent.click(within(listRowFor("beta")).getByRole("button"));
-    expect(reads).toHaveLength(1);
-    if (change === "leave update mode") {
-      await userEvent.click(screen.getByRole("radio", { name: "Manage" }));
-    } else {
-      host = row({ name: "beta", generation: 2, incarnationId: "inc-2" });
-      await act(async () => hostsStore.getState().refresh());
-    }
-    await act(async () => reads[0]!.resolve({ operations: [] }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(fake.calls.some((c) => c.method === "evener/host/plan")).toBe(false);
-  },
-);
-
-test("update mode keeps host details available when operation status cannot be checked", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({ hosts: [row({ name: "beta" })] }));
-  fake.on("evener/host/operations", () => {
-    throw new Error("offline");
-  });
-  render(<HostsSection sectionId="hosts" />);
-  await userEvent.click(await screen.findByRole("radio", { name: "Update hubs" }));
-  await userEvent.click(within(listRowFor("beta")).getByRole("button"));
-  const sheet = await screen.findByRole("dialog");
-  expect(fake.calls.some((c) => c.method === "evener/host/plan")).toBe(false);
-  expect(within(sheet).getByRole("button", { name: "Deploy" })).toHaveProperty("disabled", false);
-});
-
-test("update mode opens host details instead of planning while removed or awaiting teardown", async () => {
-  const fake = connectReadyFakeClient();
-  fake.on("evener/host/list", () => ({
-    hosts: [row({ name: "retired", removed: true }), row({ name: "repair", openRemnantId: "remnant" })],
-  }));
-  render(<HostsSection sectionId="hosts" />);
-  await userEvent.click(await screen.findByRole("radio", { name: "Update hubs" }));
-  const retired = await openHost("retired");
-  expect(within(retired).getByRole("button", { name: "Deploy" })).toHaveProperty("disabled", true);
-  await closeSheet("retired");
-  const repair = await openHost("repair");
-  await userEvent.click(within(repair).getByRole("button", { name: "Teardown retry" }));
-  expect(screen.getAllByRole("dialog", { hidden: true }).length).toBeGreaterThan(1);
-  expect(fake.calls.some((c) => c.method === "evener/host/plan" || c.method === "evener/host/deploy")).toBe(false);
+  // Exactly one hydration listing read; a second would mean the hydration
+  // dedupe broke. The poll's detail reads carry an `id` and are a separate shape.
+  const hydrationReads = fake.calls.filter(
+    (c) => c.method === "evener/host/operations" && (c.params as { id?: string }).id === undefined,
+  );
+  expect(hydrationReads).toHaveLength(1);
+  expect(hydrationReads[0]!.params).toEqual({ name: active.host, latest: true, limit: 200 });
 });
 
 test("Deploy opens the plan confirmation and renders the controller-minted plan", async () => {
