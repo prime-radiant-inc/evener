@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -835,6 +836,33 @@ func TestOutlineLeavesSmallCommandsOnDemand(t *testing.T) {
 	tool := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool { return item.ToolName == "shell" })
 	if tool.Item.Output != "ok" || tool.Item.BodyOmitted {
 		t.Fatalf("inline command Output = %q, BodyOmitted = %v", tool.Item.Output, tool.Item.BodyOmitted)
+	}
+}
+
+func TestOutlineInlineReasoningCarriesPreviewAndCount(t *testing.T) {
+	thought := "first thought\nsecond **meaningful** line"
+	lines := []fixtureLine{
+		entryLine(at(user("think"), 1)),
+		entryLine(at(assistant(thinking(thought)), 2)),
+	}
+	path := writeOutlineFixture(t, outlineHeader(), lines)
+	x := openIndex(t, path, DirFor(path))
+	window, err := x.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool { return item.Type == "reasoning" })
+	if item.Item.BodyOmitted || item.Item.Text != thought {
+		t.Fatalf("inline reasoning Text = %q, BodyOmitted = %v", item.Item.Text, item.Item.BodyOmitted)
+	}
+	if item.Item.OutlineMeta == nil {
+		t.Fatal("OutlineMeta = nil, want thought preview and count")
+	}
+	if item.Item.OutlineMeta.ThoughtCharCount != utf8.RuneCountInString(thought) {
+		t.Fatalf("ThoughtCharCount = %d, want %d", item.Item.OutlineMeta.ThoughtCharCount, utf8.RuneCountInString(thought))
+	}
+	if item.Item.OutlineMeta.ThoughtPreview != "second meaningful line" {
+		t.Fatalf("ThoughtPreview = %q", item.Item.OutlineMeta.ThoughtPreview)
 	}
 }
 

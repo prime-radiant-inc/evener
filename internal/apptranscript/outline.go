@@ -8,7 +8,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
@@ -491,14 +498,14 @@ func outlineBackgroundReceipt(output string) string {
 }
 
 func stripReasoningToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	meta := ExtractOutlineMeta(item)
+	if meta != nil {
+		item.OutlineMeta = meta
+	}
 	if len(item.Text) <= outlineReasoningInlineLimit {
 		return item
 	}
 	original := item.Text
-	item.OutlineMeta = &appwire.ThreadItemOutlineMeta{
-		ThoughtCharCount: utf8.RuneCountInString(original),
-		ThoughtPreview:   lastMeaningfulThoughtLine(original),
-	}
 	item.Text = ""
 	item.BodyOmitted = true
 	item.BodyBytes = len(original)
@@ -1770,24 +1777,54 @@ func firstSubstantiveLine(text string) string {
 }
 
 // lastMeaningfulThoughtLine mirrors lastMeaningfulThoughtLine in the client's
-// reasoning formatter: the last non-empty paragraph line, in plain markdown.
+// reasoning formatter: the last non-empty paragraph line, in plain markdown,
+// clipped at outlineThoughtPreviewLimit code points with an ellipsis.
 func lastMeaningfulThoughtLine(text string) string {
 	lines := strings.Split(text, "\n")
 	for _, raw := range slices.Backward(lines) {
-		line := markdownPlain(strings.TrimSpace(raw))
+		line := markdownPlain(raw)
 		if line == "" {
 			continue
 		}
-		return clipRunes(line, outlineThoughtPreviewLimit)
+		return clipThoughtPreview(line, outlineThoughtPreviewLimit)
 	}
 	return ""
 }
 
+var thoughtMarkdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
+
 func markdownPlain(line string) string {
-	line = strings.TrimSpace(line)
-	line = strings.TrimLeft(line, "#> ")
-	line = strings.NewReplacer("**", "", "__", "", "`", "", "*", "", "_", "").Replace(line)
-	return strings.TrimSpace(line)
+	line = strings.TrimRight(line, "\r\n")
+	if strings.TrimSpace(line) == "" {
+		return ""
+	}
+	source := []byte(line)
+	doc := thoughtMarkdown.Parser().Parse(text.NewReader(source))
+	var out strings.Builder
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch node := node.(type) {
+		case *ast.Text:
+			value := node.Value(source)
+			if !node.IsRaw() {
+				value = util.UnescapePunctuations(value)
+			}
+			out.Write(value)
+			if node.SoftLineBreak() || node.HardLineBreak() {
+				out.WriteByte(' ')
+			}
+		case *ast.AutoLink:
+			out.Write(node.Label(source))
+		case *ast.CodeBlock:
+			out.Write(node.Lines().Value(source))
+		case *ast.FencedCodeBlock:
+			out.Write(node.Lines().Value(source))
+		}
+		return ast.WalkContinue, nil
+	})
+	return strings.Join(strings.Fields(out.String()), " ")
 }
 
 func firstLine(text string) string {
@@ -1860,18 +1897,16 @@ func truncateUTF8(text string, limit int) string {
 	return text[:cut]
 }
 
-func clipRunes(text string, limit int) string {
+func clipThoughtPreview(text string, limit int) string {
 	if utf8.RuneCountInString(text) <= limit {
 		return text
 	}
-	count := 0
-	for index := range text {
-		if count == limit {
-			return text[:index]
-		}
-		count++
+	end := 0
+	for count := 0; count < limit && end < len(text); count++ {
+		_, size := utf8.DecodeRuneInString(text[end:])
+		end += size
 	}
-	return text
+	return strings.TrimRightFunc(text[:end], unicode.IsSpace) + "…"
 }
 
 func clipBytes(text string, limit int) string {

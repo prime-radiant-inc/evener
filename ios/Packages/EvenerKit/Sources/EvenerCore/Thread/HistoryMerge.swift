@@ -166,8 +166,10 @@ func mergeTranscriptItemVersioned(
     incoming: ItemModel,
     incomingVersion: UInt
 ) -> ItemModel {
-    if held?.bodyOmitted == true, heldVersion == incomingVersion, incoming.bodyOmitted != true {
-        return incoming
+    if let held, held.bodyOmitted == true, heldVersion == incomingVersion, incoming.bodyOmitted != true {
+        var hydrated = incoming
+        if hydrated.outlineMeta == nil { hydrated.outlineMeta = held.outlineMeta }
+        return hydrated
     }
     if let held, !supersedes(held: heldVersion, incoming: incomingVersion) {
         if heldVersion == incomingVersion, fillsAskEvidence(held: held, incoming: incoming) {

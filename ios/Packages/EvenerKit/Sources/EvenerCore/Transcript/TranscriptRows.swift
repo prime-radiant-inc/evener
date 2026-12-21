@@ -257,8 +257,9 @@ public struct Failure: Hashable, Sendable {
         case warning(WarningFacts)
         /// A thought the transcript does not show because its turn failed or
         /// it failed; its text opens behind a fold. `failed` tells a failed
-        /// thought from one cut short by its turn.
-        case thought(text: String, failed: Bool)
+        /// thought from one cut short by its turn. `preview` and
+        /// `characterCount` are its outline metadata while its body is omitted.
+        case thought(text: String, failed: Bool, preview: String?, characterCount: Int?)
     }
 
     public var kind: Kind
@@ -306,8 +307,10 @@ private func isAskUser(_ item: ItemModel) -> Bool {
 }
 
 /// A thought's text as the reader sees it: the longer of the settled text and
-/// the joined summaries.
+/// the joined summaries. An omitted body has no text until it arrives; its
+/// folded line shows the hub's preview separately.
 func reasoningText(_ item: ItemModel) -> String {
+    guard item.bodyOmitted != true else { return "" }
     let joined = (item.reasoningSummaries ?? []).map { $0.joined() }.filter { !$0.trimmed.isEmpty }
         .joined(separator: "\n\n")
     if joined.utf16.count > item.text.utf16.count { return joined }
@@ -513,7 +516,10 @@ private func entryRow(
                     item,
                     .failure(
                         Failure(
-                            kind: .thought(text: reasoningText(item), failed: hasFailureStatus(item)),
+                            kind: .thought(
+                                text: reasoningText(item), failed: hasFailureStatus(item),
+                                preview: item.outlineMeta?.thoughtPreview,
+                                characterCount: item.outlineMeta?.thoughtCharCount),
                             displayKey: entry.displayKey)))
             }
             return identified(

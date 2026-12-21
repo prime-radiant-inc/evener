@@ -12,12 +12,6 @@ import Testing
         #expect(thoughtOpening("\n\n  \n- first item\n- second") == "first item")
     }
 
-    @Test func anOpenThoughtsLineLeavesItsWordsToItsBody() {
-        let source = "Weighing the retry budget.\n\nMore."
-        #expect(thoughtOpening(source, isOpen: false) == "Weighing the retry budget.")
-        #expect(thoughtOpening(source, isOpen: true) == nil)
-    }
-
     @Test func aThoughtWithNoTextHasNoOpeningWords() {
         #expect(thoughtOpening("") == nil)
         #expect(thoughtOpening(" \n\n ") == nil)
@@ -44,23 +38,42 @@ import Testing
         #expect(approximateTokenCount("") == 0)
     }
 
-    @Test func aThoughtWithItsWholeBodyShowsItsOpeningAndItsSize() {
+    @Test func aThoughtWithTheHubsPreviewShowsItAndUsesItsCharacterCount() {
         let text = "Weighing the retry budget.\n\n" + String(repeating: "more ", count: 400)
-        let facts = ThoughtLineFacts(text: text, recordedLength: nil, isOpen: false)
-        #expect(facts.opening == thoughtOpening(text))
+        let facts = ThoughtLineFacts(
+            text: text, preview: "So the budget goes in the dispatcher.", characterCount: 4_000, isOpen: false)
+        #expect(facts.preview == "So the budget goes in the dispatcher.")
+        #expect(facts.tokens == approximateTokenCount(String(repeating: "a", count: 4_000)))
+        #expect(facts.tokens > approximateTokenCount(text))
+    }
+
+    @Test func anOutlinedThoughtShowsTheHubsPreviewAndIsSizedByItsRecordedLength() {
+        // An outlined thought's text is only its preview until its body arrives.
+        let preview = "So the budget goes in the dispatcher."
+        let facts = ThoughtLineFacts(text: preview, preview: preview, characterCount: 4_000, isOpen: false)
+        #expect(facts.preview == preview)
+        #expect(facts.tokens == approximateTokenCount(String(repeating: "a", count: 4_000)))
+        #expect(facts.tokens > approximateTokenCount(preview))
+    }
+
+    @Test func aThoughtWithoutHubMetadataFallsBackToItsOwnWordsAndLength() {
+        let text = "Weighing the retry budget.\n\n" + String(repeating: "more ", count: 400)
+        let facts = ThoughtLineFacts(text: text, preview: "", characterCount: 0, isOpen: false)
+        #expect(facts.preview == thoughtOpening(text))
         #expect(facts.tokens == approximateTokenCount(text))
     }
 
-    @Test func anOutlinedThoughtHasNoOpeningWordsAndIsSizedByItsRecordedLength() {
-        // An outlined thought's text is only its last line until its body arrives.
-        let lastLine = "So the budget goes in the dispatcher."
-        let facts = ThoughtLineFacts(text: lastLine, recordedLength: 4_000, isOpen: false)
-        #expect(facts.opening == nil)
+    @Test func anOpenThoughtsFactsLeaveItsWordsToItsBody() {
+        let facts = ThoughtLineFacts(
+            text: "Weighing.", preview: "So the budget goes in the dispatcher.", characterCount: 4_000, isOpen: true)
+        #expect(facts.preview == nil)
         #expect(facts.tokens == approximateTokenCount(String(repeating: "a", count: 4_000)))
-        #expect(facts.tokens > approximateTokenCount(lastLine))
     }
 
-    @Test func anOpenThoughtsFactsLeaveItsWordsToItsBody() {
-        #expect(ThoughtLineFacts(text: "Weighing.", recordedLength: nil, isOpen: true).opening == nil)
+    @Test func anOpenThoughtWithOnlyItsPreviewKeepsThePreviewVisible() {
+        let preview = "So the budget goes in the dispatcher."
+        let facts = ThoughtLineFacts(text: "", preview: preview, characterCount: 4_000, isOpen: true)
+        #expect(facts.preview == preview)
+        #expect(facts.tokens == approximateTokenCount(String(repeating: "a", count: 4_000)))
     }
 }
