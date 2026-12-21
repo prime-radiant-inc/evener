@@ -2001,7 +2001,8 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 			continue
 		}
 		if row.WorktreeManaged {
-			if home := strings.TrimSpace(row.ProjectDir); home != "" {
+			home := strings.TrimSpace(row.ProjectDir)
+			if home != "" && canonicalRecentDir(home) != canonicalRecentDir(strings.TrimSpace(row.WorktreePath)) {
 				dir = home
 			} else {
 				dir = strings.TrimSpace(row.WorktreeRestoreRoot)
@@ -2028,6 +2029,16 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 		}
 	}
 	return out
+}
+
+func canonicalRecentDir(path string) string {
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
 }
 
 // pastFindProbeAttempts bounds how many times Find re-probes when a Rebuild

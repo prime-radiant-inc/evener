@@ -133,6 +133,7 @@ func (p *AppEventProjector) Project(event events.SessionEvent) []AppNotification
 					Source:        "local",
 					ModelProvider: data.Model,
 					CWD:           data.WorkingDir,
+					ProjectDir:    data.ProjectDir,
 					Status:        appwire.ThreadStatus{Type: status},
 					Evener: appwire.EvenerThread{
 						Ref:                   p.ref,

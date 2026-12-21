@@ -37,6 +37,22 @@ func TestFreshSessionRecordsProjectDir(t *testing.T) {
 	}
 }
 
+func TestSessionStartCarriesProjectDir(t *testing.T) {
+	t.Parallel()
+	projectHome := t.TempDir()
+	runtimeDir := t.TempDir()
+	cfg := minimalTestSessionConfig(t)
+	cfg.ProjectDir = projectHome
+	sess := newSession(t, withDir(runtimeDir), withStateDir(t.TempDir()), withConfig(cfg))
+	start := queuedSessionStart(t, sess)
+	if start.ProjectDir != projectHome {
+		t.Errorf("SessionStart ProjectDir = %q, want project home %q", start.ProjectDir, projectHome)
+	}
+	if start.WorkingDir != runtimeDir {
+		t.Errorf("SessionStart WorkingDir = %q, want runtime dir %q", start.WorkingDir, runtimeDir)
+	}
+}
+
 func TestFreshSessionKeepsProvidedProjectDir(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -194,6 +210,20 @@ func TestClearReplacementLaneAdoptionKeepsExplicitProjectHome(t *testing.T) {
 	}
 	if got := sess.Meta().ProjectGitOriginURL; got != cfg.ProjectGitOriginURL {
 		t.Errorf("clear replacement ProjectGitOriginURL = %q, want %q", got, cfg.ProjectGitOriginURL)
+	}
+}
+
+func TestClearReplacementLaneAdoptionUsesRestoreRootWhenProjectDirIsLane(t *testing.T) {
+	t.Parallel()
+	lanePath := t.TempDir()
+	restoreRoot := t.TempDir()
+	cfg := minimalTestSessionConfig(t)
+	cfg.ProjectDir = lanePath
+	cfg.AdoptWorktreeLane = &WorktreeLane{Path: lanePath, Managed: true, RestoreRoot: restoreRoot}
+	sess := newSession(t, withDir(lanePath), withStateDir(t.TempDir()), withConfig(cfg))
+
+	if got := sess.Meta().ProjectDir; got != restoreRoot {
+		t.Errorf("clear replacement ProjectDir = %q, want restore root %q", got, restoreRoot)
 	}
 }
 

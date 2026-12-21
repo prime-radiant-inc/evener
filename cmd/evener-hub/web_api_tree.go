@@ -510,8 +510,10 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		if entry.Project.ID != "" {
 			reportedProjects[meta.ID] = entry.Project
 		}
-		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil && entry.WorkingDir != "" {
-			addNavigationProjectCandidate(carriedProjectCandidates, entry.WorkingDir, entry.Project)
+		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil {
+			if homeDir := hubcore.EffectiveWorkingDir(meta); homeDir != "" {
+				addNavigationProjectCandidate(carriedProjectCandidates, homeDir, entry.Project)
+			}
 		}
 		// An offline source keeps its last-known rows visible in metas, but
 		// they are not live. apiTreeSources below carries each source's Online
@@ -587,7 +589,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 	resolvedLive := live
 	live = slices.Clone(live)
 	for i := range live {
-		if project, ok := projects[live[i].WorkingDir]; ok {
+		if project, ok := projects[live[i].ProjectHomeDir()]; ok {
 			live[i].Project = project
 		}
 	}
@@ -1162,6 +1164,7 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 			StartedAt:  hubcore.OrderCreatedAt(createdAt, updatedAt),
 		},
 		SessionID:        refText,
+		ProjectDir:       thread.ProjectDir,
 		RosterInstanceID: envvars.FirstNonEmpty(thread.Evener.InstanceID, thread.SessionID),
 		Project:          project,
 		Capabilities:     appwire.ThreadCapabilities{AskFence: thread.Evener.Capabilities.AskFence},
@@ -1506,7 +1509,8 @@ func favoriteProjectAuthorities(snapshot navigationSnapshot) []hubcore.FavoriteP
 		idsByDir[dir] = append(idsByDir[dir], meta.ID)
 	}
 	for _, entry := range snapshot.live {
-		idsByDir[entry.WorkingDir] = append(idsByDir[entry.WorkingDir], entry.SessionID)
+		homeDir := entry.ProjectHomeDir()
+		idsByDir[homeDir] = append(idsByDir[homeDir], entry.SessionID)
 	}
 	for path, projects := range projectIdentities {
 		owners := make(map[string]favoriteProjectOwnerEvidence)

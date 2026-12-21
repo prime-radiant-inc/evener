@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -217,6 +218,68 @@ func TestResumeRequestForConfigUsesRestoreRootWhenWorktreeActive(t *testing.T) {
 	if req.WorkingDir != restoreRoot {
 		t.Fatalf("resume dir=%q, want restore root %q (not the worktree path)", req.WorkingDir, restoreRoot)
 	}
+}
+
+func TestResumeRequestForConfigKeepsRuntimeDirWithProjectHomeIdentity(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "project-a")
+	runtimeDir := filepath.Join(root, "project-b")
+	for _, dir := range []string{home, runtimeDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantProject, err := identifier.ResolveProject(home)
+	if err != nil {
+		t.Fatalf("ResolveProject(home): %v", err)
+	}
+	sessionID := "02wMz5Txv5aIxgf9yVdd0N"
+	stateDir := hubtest.ProjectDir(t, filepath.Join(root, "state", "projects"), "project-home")
+	saveResumeMeta := func(runtime string) {
+		t.Helper()
+		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+			ID:         sessionID,
+			ProfileID:  "openai",
+			Model:      "gpt-4o",
+			ProjectDir: home,
+			EnvInfo:    schema.EnvironmentInfo{WorkingDir: runtime},
+			CreatedAt:  time.Now().UTC(),
+			UpdatedAt:  time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("saved runtime dir", func(t *testing.T) {
+		saveResumeMeta(runtimeDir)
+		past := newRebuiltPastIndex(t, filepath.Join(root, "state", "projects", "*"))
+		req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past}, sessionID)
+		if err != nil {
+			t.Fatalf("resumeRequestForConfig: %v", err)
+		}
+		if req.WorkingDir != runtimeDir {
+			t.Fatalf("resume dir = %q, want saved runtime dir %q", req.WorkingDir, runtimeDir)
+		}
+		if req.Project.ID != wantProject.ID {
+			t.Fatalf("resume project = %q, want project home %q", req.Project.ID, wantProject.ID)
+		}
+	})
+
+	t.Run("missing runtime dir falls back to home", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "gone")
+		saveResumeMeta(missing)
+		past := newRebuiltPastIndex(t, filepath.Join(root, "state", "projects", "*"))
+		req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past}, sessionID)
+		if err != nil {
+			t.Fatalf("resumeRequestForConfig: %v", err)
+		}
+		if req.WorkingDir != home {
+			t.Fatalf("resume dir = %q, want project home fallback %q", req.WorkingDir, home)
+		}
+		if req.Project.ID != wantProject.ID {
+			t.Fatalf("resume project = %q, want project home %q", req.Project.ID, wantProject.ID)
+		}
+	})
 }
 
 func TestHubRPCThreadResumeSpawnsAndReadsDaemon(t *testing.T) {

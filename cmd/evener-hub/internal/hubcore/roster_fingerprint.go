@@ -38,6 +38,7 @@ import (
 // marks.
 var rosterShownFields = []string{
 	"probedName",
+	"ProjectDir",
 	"Status", "ActiveTurnID", "ActiveTurnStartedAt", "ProbeState", "Crashed", "PendingAsk", "AwaitingAnswer", "PendingEscalation",
 	"PendingEscalations.EscalationID",
 	"PendingQuestion", "PendingAskState", "Failure",

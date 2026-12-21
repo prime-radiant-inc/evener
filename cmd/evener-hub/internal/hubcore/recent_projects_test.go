@@ -172,3 +172,22 @@ func TestPastIndex_RecentProjectDirs_ExcludesSessionMachinery(t *testing.T) {
 		t.Fatalf("RecentProjectDirs(15) = %v, want %v (machinery dirs %q, %q must be dropped; the rooted lane must surface its restore root %q)", got, want, lane, delegateLane, restoree)
 	}
 }
+
+func TestPastIndex_RecentProjectDirs_ManagedLaneHomeEqualToLanePath(t *testing.T) {
+	root := t.TempDir()
+	lane := mkExistingDir(t, root, "lane")
+	restoree := mkExistingDir(t, root, "restoree")
+	home := mkExistingDir(t, root, "home")
+	idx := closeOnCleanup(t, NewPastIndex(""))
+	now := time.Now().UTC()
+	idx.SeedForTest([]schema.SessionMeta{
+		{ID: "02wMz5Txv0RootedLaneWt", UpdatedAt: now, ProjectDir: lane, EnvInfo: schema.EnvironmentInfo{WorkingDir: lane}, WorktreePath: lane, WorktreeManaged: true},
+		{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: now.Add(-time.Minute), ProjectDir: lane, EnvInfo: schema.EnvironmentInfo{WorkingDir: lane}, WorktreePath: lane, WorktreeManaged: true, WorktreeRestoreRoot: restoree},
+		{ID: "02wMz5Txv47YP64RR3B9YJ", UpdatedAt: now.Add(-2 * time.Minute), ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: lane}, WorktreePath: lane, WorktreeManaged: true},
+	})
+	got := idx.RecentProjectDirs(15)
+	want := []string{restoree, home}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecentProjectDirs(15) = %v, want %v (lane path itself must never surface)", got, want)
+	}
+}

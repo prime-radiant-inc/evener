@@ -15,10 +15,13 @@ func TestProjectSessionStartWorkingDirectory(t *testing.T) {
 	for _, restored := range []bool{false, true} {
 		p := NewAppEventProjector("child", "local:child")
 		out := p.Project(events.SessionEvent{Kind: events.EventSessionStart, SessionID: "child",
-			Data: events.SessionStartData{WorkingDir: "/installed/child", Restored: restored}})
+			Data: events.SessionStartData{WorkingDir: "/installed/child", ProjectDir: "/project/home", Restored: restored}})
 		started := out[0].Params.(appwire.ThreadStartedParams)
 		if started.Thread.ID != "child" || started.Thread.CWD != "/installed/child" {
 			t.Fatalf("restored=%v start = %+v", restored, started)
+		}
+		if started.Thread.ProjectDir != "/project/home" {
+			t.Fatalf("restored=%v ProjectDir = %q, want /project/home", restored, started.Thread.ProjectDir)
 		}
 	}
 }

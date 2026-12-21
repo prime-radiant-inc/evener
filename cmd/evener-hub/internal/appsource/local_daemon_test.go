@@ -385,6 +385,45 @@ func fuzzScenarioLocalDaemonSourceListsOnlyAppWireRendezvousThreads(t *testing.T
 	}
 }
 
+func TestLocalDaemonSourceThreadCarriesProjectHome(t *testing.T) {
+	const (
+		projectHome = "/projects/home-a"
+		runtimeDir  = "/runtime/project-b"
+	)
+	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+		return []LocalDaemonEntry{{
+			Entry: rendezvous.Entry{
+				Protocol:   appwire.ProtocolVersion,
+				Endpoint:   "ws://127.0.0.1:1/rpc",
+				SourceID:   "local",
+				ThreadID:   "th_1",
+				SessionID:  "sess_1",
+				WorkingDir: runtimeDir,
+			},
+			SessionID:  "sess_1",
+			ProjectDir: projectHome,
+		}}
+	}, nil)
+
+	resp, err := source.ListThreads(context.Background(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("ListThreads: %v", err)
+	}
+	if len(resp.Data) != 1 {
+		t.Fatalf("threads=%+v, want one", resp.Data)
+	}
+	thread := resp.Data[0]
+	if thread.CWD != runtimeDir {
+		t.Errorf("thread CWD = %q, want runtime dir %q", thread.CWD, runtimeDir)
+	}
+	if thread.ProjectDir != projectHome {
+		t.Errorf("thread ProjectDir = %q, want project home %q", thread.ProjectDir, projectHome)
+	}
+	if thread.Path != "home-a" {
+		t.Errorf("thread Path = %q, want project home label home-a", thread.Path)
+	}
+}
+
 func fuzzScenarioLocalDaemonSourceThreadTimestampsUseStartedAtAndZeroForMissing(t *testing.T) {
 	startedAt := time.Date(2026, 5, 11, 12, 0, 0, 0, time.UTC)
 	source := NewLocalDaemonSource("local", func() []rendezvous.Entry {

@@ -47,10 +47,11 @@ func ProjectMapInputsFor(metas []schema.SessionMeta, live []LiveEntry) ProjectMa
 		inputs.Dirs = append(inputs.Dirs, path)
 	}
 	for _, entry := range live {
-		if entry.WorkingDir == "" {
+		homeDir := entry.ProjectHomeDir()
+		if homeDir == "" {
 			continue
 		}
-		inputs.Live = append(inputs.Live, ProjectMapLive{WorkingDir: entry.WorkingDir, Project: entry.Project})
+		inputs.Live = append(inputs.Live, ProjectMapLive{WorkingDir: homeDir, Project: entry.Project})
 	}
 	return inputs
 }

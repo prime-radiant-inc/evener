@@ -295,7 +295,11 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 		if s, err := sourceForThread(sources, rec.CreatedRef, rec.CreatedSessionID); err == nil {
 			readResp, readErr := s.ReadThread(ctx, appwire.ThreadReadParams{Ref: rec.CreatedRef})
 			if readErr == nil {
-				thread = annotateThreadProject(applyHubCapabilities(cfg, readResp.Thread))
+				merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, readResp.Thread)
+				if mergeErr != nil {
+					return appwire.ThreadStartResponse{}, mergeErr
+				}
+				thread = annotateThreadProject(applyHubCapabilities(cfg, merged))
 				source = s
 			} else if live || !isDeadSessionError(readErr) {
 				return appwire.ThreadStartResponse{}, readErr
@@ -323,7 +327,11 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 				}
 				if readErr == nil {
 					if local, err := spawnedLocalDaemonSource(sources); err == nil {
-						thread = annotateThreadProject(applyHubCapabilities(cfg, readResp.Thread))
+						merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, readResp.Thread)
+						if mergeErr != nil {
+							return appwire.ThreadStartResponse{}, mergeErr
+						}
+						thread = annotateThreadProject(applyHubCapabilities(cfg, merged))
 						source = local
 						entryCopy := e
 						liveEntry = &entryCopy
@@ -349,7 +357,11 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 			if !ok {
 				return appwire.ThreadStartResponse{}, appwire.Unavailable("spawned session is not available: " + rec.CreatedRef)
 			}
-			return appwire.ThreadStartResponse{Thread: annotateThreadProject(applyHubCapabilities(cfg, pastResp.Thread))}, nil
+			merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, pastResp.Thread)
+			if mergeErr != nil {
+				return appwire.ThreadStartResponse{}, mergeErr
+			}
+			return appwire.ThreadStartResponse{Thread: annotateThreadProject(applyHubCapabilities(cfg, merged))}, nil
 		}
 		resumed, resumeErr := hubThreadAutoResume(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: rec.CreatedRef, Session: rec.CreatedSessionID})
 		if resumeErr != nil {
@@ -468,7 +480,11 @@ func finishLocalThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources 
 			Status:        appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
 			Evener:        appwire.EvenerThread{Ref: ref, InstanceID: localSpawnInstanceID(entry, appwire.Thread{})},
 		}
-		thread = applyHubCapabilities(cfg, thread)
+		merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, thread)
+		if mergeErr != nil {
+			return appwire.ThreadStartResponse{}, mergeErr
+		}
+		thread = applyHubCapabilities(cfg, merged)
 		thread = annotateThreadProject(thread)
 		return appwire.ThreadStartResponse{Thread: thread}, nil
 	}
@@ -503,7 +519,11 @@ func finishLocalThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources 
 	}
 	expectedInstanceID := localSpawnInstanceID(entry, threadResp.Thread)
 	*createdInstanceID = expectedInstanceID
-	threadResp.Thread = applyHubCapabilities(cfg, threadResp.Thread)
+	merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, threadResp.Thread)
+	if mergeErr != nil {
+		return appwire.ThreadStartResponse{}, mergeErr
+	}
+	threadResp.Thread = applyHubCapabilities(cfg, merged)
 	threadResp.Thread = annotateThreadProject(threadResp.Thread)
 	if len(params.Input) == 0 {
 		return appwire.ThreadStartResponse{Thread: threadResp.Thread}, nil
@@ -1416,7 +1436,11 @@ func confirmResumedThread(ctx context.Context, cfg hubcore.WebConfig, sources *a
 			if err != nil {
 				return appwire.ThreadResumeResponse{}, appwire.Unavailable(errors.Join(refreshErr, err).Error())
 			}
-			read.Thread = annotateThreadProject(read.Thread)
+			merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, read.Thread)
+			if mergeErr != nil {
+				return appwire.ThreadResumeResponse{}, mergeErr
+			}
+			read.Thread = annotateThreadProject(merged)
 			read.Thread = applyHubCapabilities(cfg, read.Thread)
 			completeSupersededRetirement(ctx, cfg, sources, sessionID, supersededOwner)
 			cfg.ResumeLocks.ClearReplacementFailure(sessionID)
@@ -1738,28 +1762,38 @@ func hubResumedThreadResponse(ctx context.Context, cfg hubcore.WebConfig, source
 	if err != nil {
 		return appwire.ThreadResumeResponse{}, err
 	}
-	threadResp.Thread = annotateThreadProject(threadResp.Thread)
+	merged, mergeErr := mergeThreadPastForResponse(ctx, cfg, threadResp.Thread)
+	if mergeErr != nil {
+		return appwire.ThreadResumeResponse{}, mergeErr
+	}
+	threadResp.Thread = annotateThreadProject(merged)
 	threadResp.Thread = applyHubCapabilities(cfg, threadResp.Thread)
 	return appwire.ThreadResumeResponse{Thread: threadResp.Thread}, nil
+}
+
+func mergeThreadPastForResponse(ctx context.Context, cfg hubcore.WebConfig, thread appwire.Thread) (appwire.Thread, error) {
+	return mergePastMetadataForList(ctx, cfg, appwire.LocalSourceID, thread)
 }
 
 func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeRequest, error) {
 	req := hubcore.ResumeRequest{SessionID: id, AgentsDocPath: hubAgentsDocPath(cfg)}
 	if cfg.Past != nil {
 		if pe, ok := cfg.Past.Find(id); ok {
-			// Restore root, not the live working dir: a session actively
-			// inside a worktree must resume at its pre-worktree home so
-			// Task 18's resume re-entry (not this `--dir`) takes it back
-			// into the worktree, honoring the lock/validation rules there
-			// (native worktree tools spec §7 "Hub consumers").
+			// Resume in the saved runtime directory, falling back to the
+			// project home when it is gone. An active worktree resumes at its
+			// restore root so Task 18's resume re-entry (not this `--dir`)
+			// takes it back into the worktree, honoring the lock/validation
+			// rules there (native worktree tools spec §7 "Hub consumers").
 			row := pe.Row()
-			req.WorkingDir = hubcore.EffectiveWorkingDir(row.Meta())
+			meta := row.Meta()
+			homeDir := strings.TrimSpace(meta.HomeDir())
+			req.WorkingDir = meta.ResumeWorkingDir()
 			req.StateDir = pe.StateDir
 			provider := strings.TrimSpace(row.ProfileID)
 			if provider == "" {
 				return hubcore.ResumeRequest{}, fmt.Errorf("session %s has no provider profile: cannot resume", id)
 			}
-			project, projectErr := identifier.ResolveProject(req.WorkingDir)
+			project, projectErr := identifier.ResolveProject(homeDir)
 			if projectErr != nil {
 				return hubcore.ResumeRequest{}, fmt.Errorf("resolve resume project: %w", projectErr)
 			}
@@ -1779,7 +1813,11 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			// broken launch.toml must not block resume; the unset value
 			// then falls through to the hub floor and the daemon's own
 			// default.
-			if resolved, resolveErr := hubResolveLaunch(hubLaunchConfigRoot(cfg), req.WorkingDir, launchconfig.Layer{}); resolveErr == nil {
+			launchDir := homeDir
+			if launchDir == "" {
+				launchDir = req.WorkingDir
+			}
+			if resolved, resolveErr := hubResolveLaunch(hubLaunchConfigRoot(cfg), launchDir, launchconfig.Layer{}); resolveErr == nil {
 				req.Resolved.Effective.APILog = resolved.Effective.APILog
 			}
 		}

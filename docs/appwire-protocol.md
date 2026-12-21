@@ -5633,6 +5633,7 @@ Underlying Go kind: `string` (no struct fields).
 | `sessionId` | string |  |  |
 | `projectId` | string | yes |  |
 | `projectPath` | string | yes |  |
+| `projectDir` | string | yes |  |
 | `forkedFromId` | string | yes |  |
 | `preview` | string |  |  |
 | `ephemeral` | bool |  |  |

@@ -162,6 +162,7 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 	// environment before this seed. Do not use the cached launch directory.
 	s.mu.Lock()
 	start.WorkingDir = s.envInfo.WorkingDir
+	start.ProjectDir = s.projectDir
 	s.mu.Unlock()
 	store := s.getOrCreateTaskStore()
 	_ = store.MutateAndPublish(func(epoch, revision uint64) error {

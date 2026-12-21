@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -551,6 +552,39 @@ func TestThreadCWDSeedsFromSessionMetaAndCheckpoint(t *testing.T) {
 	srv.RefreshThreadEnvelope()
 	if got := readThreadOverWire(t, srv, "local:restored").CWD; got != "/second/restored-worktree" {
 		t.Fatalf("replacement cwd = %q, want replacement SessionMeta cwd", got)
+	}
+}
+
+func TestThreadProjectionCarriesProjectHomeAndOrigin(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "root")
+	const (
+		projectHome = "/projects/home-a"
+		runtimeDir  = "/runtime/project-b"
+		homeOrigin  = "git@github.com:owner/home-a.git"
+	)
+	publishEnvelope(srv, &stubThreadEnvelopeSource{meta: schema.SessionMeta{
+		ID:                  "root",
+		ProjectDir:          projectHome,
+		ProjectGitOriginURL: homeOrigin,
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:   runtimeDir,
+			GitBranch:    "main",
+			GitOriginURL: "git@github.com:owner/runtime-b.git",
+		},
+	}})
+	thread := readThreadOverWire(t, srv, "local:root")
+	if thread.CWD != runtimeDir {
+		t.Fatalf("thread CWD = %q, want runtime dir %q", thread.CWD, runtimeDir)
+	}
+	if thread.ProjectDir != projectHome {
+		t.Fatalf("thread ProjectDir = %q, want project home %q", thread.ProjectDir, projectHome)
+	}
+	if thread.Path != filepath.Base(projectHome) {
+		t.Fatalf("thread Path = %q, want home label %q", thread.Path, filepath.Base(projectHome))
+	}
+	if thread.GitInfo == nil || thread.GitInfo.OriginURL != homeOrigin || thread.GitInfo.Branch != "main" {
+		t.Fatalf("thread GitInfo = %+v, want home origin %q and branch main", thread.GitInfo, homeOrigin)
 	}
 }
 

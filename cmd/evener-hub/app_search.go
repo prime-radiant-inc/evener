@@ -188,7 +188,7 @@ func searchScopeAdmits(scope string, archived, live bool) bool {
 func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool, now time.Time) appwire.SearchResult {
 	// A live session with no meta yet has no last activity to age.
 	lastActivity := now
-	projectDir := le.WorkingDir
+	projectDir := le.ProjectHomeDir()
 	// The roster never carries Project (only the Board's tree-building path
 	// resolves one, onto its own local copy search never sees), so
 	// LiveSessionArchived would always see it empty and skip the project

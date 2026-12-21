@@ -360,6 +360,10 @@ public struct WireThread: Codable, Hashable, Sendable {
     /// presentation-only.
     public var projectId: String
     public var projectPath: String
+    /// ProjectDir is the original project home for a session whose runtime CWD
+    /// was changed (for example by --dir). CWD keeps naming the runtime working
+    /// directory; ProjectDir is the path project identity and labels derive from.
+    public var projectDir: String
     public var forkedFromId: String
     public var preview: String
     public var ephemeral: Bool
@@ -384,6 +388,7 @@ public struct WireThread: Codable, Hashable, Sendable {
         sessionId: String = "",
         projectId: String = "",
         projectPath: String = "",
+        projectDir: String = "",
         forkedFromId: String = "",
         preview: String = "",
         ephemeral: Bool = false,
@@ -407,6 +412,7 @@ public struct WireThread: Codable, Hashable, Sendable {
         self.sessionId = sessionId
         self.projectId = projectId
         self.projectPath = projectPath
+        self.projectDir = projectDir
         self.forkedFromId = forkedFromId
         self.preview = preview
         self.ephemeral = ephemeral
@@ -432,6 +438,7 @@ public struct WireThread: Codable, Hashable, Sendable {
         case sessionId
         case projectId
         case projectPath
+        case projectDir
         case forkedFromId
         case preview
         case ephemeral
@@ -462,6 +469,7 @@ public struct WireThread: Codable, Hashable, Sendable {
         self.sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
         self.projectId = try container.decodeIfPresent(String.self, forKey: .projectId) ?? ""
         self.projectPath = try container.decodeIfPresent(String.self, forKey: .projectPath) ?? ""
+        self.projectDir = try container.decodeIfPresent(String.self, forKey: .projectDir) ?? ""
         self.forkedFromId = try container.decodeIfPresent(String.self, forKey: .forkedFromId) ?? ""
         self.preview = try container.decodeIfPresent(String.self, forKey: .preview) ?? ""
         self.ephemeral = try container.decodeIfPresent(Bool.self, forKey: .ephemeral) ?? false
@@ -491,6 +499,9 @@ public struct WireThread: Codable, Hashable, Sendable {
         }
         if !self.projectPath.isEmpty {
             try container.encode(self.projectPath, forKey: .projectPath)
+        }
+        if !self.projectDir.isEmpty {
+            try container.encode(self.projectDir, forKey: .projectDir)
         }
         if !self.forkedFromId.isEmpty {
             try container.encode(self.forkedFromId, forKey: .forkedFromId)

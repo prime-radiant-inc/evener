@@ -740,7 +740,8 @@ func (s *Session) adoptWorktreeLane(env execenv.ExecutionEnvironment, lane Workt
 	s.worktreeCurrentPath = canonical
 	s.worktreeCurrentManaged = lane.Managed
 	s.worktreeRestoreEnv = restore
-	if restore != nil && strings.TrimSpace(s.cfg.ProjectDir) == "" {
+	explicitHome := strings.TrimSpace(s.cfg.ProjectDir)
+	if restore != nil && (explicitHome == "" || canonicalOrClean(explicitHome) == canonical) {
 		s.projectDir = restore.WorkingDirectory()
 	}
 	s.mu.Unlock()

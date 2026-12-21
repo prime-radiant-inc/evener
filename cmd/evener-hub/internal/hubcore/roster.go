@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,7 +25,10 @@ import (
 // rendezvous-file metadata with dynamic state resolved via AppWire.
 type LiveEntry struct {
 	rendezvous.Entry
-	SessionID  string
+	SessionID string
+	// ProjectDir is the live session's original project home when its probe
+	// carried one; it takes precedence over WorkingDir for grouping and labels.
+	ProjectDir string
 	probedName string
 	// RosterInstanceID preserves a remote session's identity when SessionID
 	// is its stable, source-qualified tree key. Local entries use SessionID.
@@ -152,9 +156,20 @@ type LiveEntry struct {
 	CurrentModel string
 }
 
+// ProjectHomeDir is the directory navigation and favorites group this live
+// entry under: its recorded project home, or its runtime working dir when none
+// was recorded.
+func (e LiveEntry) ProjectHomeDir() string {
+	if dir := strings.TrimSpace(e.ProjectDir); dir != "" {
+		return dir
+	}
+	return e.WorkingDir
+}
+
 // ProbeResult is the dynamic session state returned by a daemon liveness probe.
 type ProbeResult struct {
 	SessionID           string
+	ProjectDir          string
 	Name                string
 	Status              string
 	ActiveTurnID        string

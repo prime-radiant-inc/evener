@@ -1402,11 +1402,18 @@ func fillLiveWindowFromPast(live, past appwire.Thread, includePastTurns bool) ap
 	if live.UpdatedAt == 0 {
 		live.UpdatedAt = past.UpdatedAt
 	}
-	if live.Path == "" {
+	if live.Path == "" || live.Path == "." {
 		live.Path = past.Path
 	}
 	if live.CWD == "" {
 		live.CWD = past.CWD
+	}
+	if live.ProjectDir == "" {
+		live.ProjectDir = past.ProjectDir
+	}
+	if past.Path != "" && live.Path != past.Path &&
+		(live.Path == "" || live.Path == "." || live.Path == filepath.Base(live.CWD)) {
+		live.Path = past.Path
 	}
 	// A daemon can move to another worktree before its next metadata save.
 	if live.GitInfo == nil && live.CWD == past.CWD {

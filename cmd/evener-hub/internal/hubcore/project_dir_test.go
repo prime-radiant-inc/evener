@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/rendezvous"
 )
 
 func TestBuildTreeGroupsResumedSessionByProjectDirNotRuntimeDir(t *testing.T) {
@@ -72,6 +73,89 @@ func TestBuildTreeGroupsResumedSessionByProjectDirNotRuntimeDir(t *testing.T) {
 	sessionsB := allSessions(gotB)
 	if len(sessionsB) != 1 || sessionsB[0].ID != "ordinary-b" {
 		t.Errorf("project B sessions = %+v, want only the ordinary session", sessionsB)
+	}
+}
+
+func TestBuildTreeUnindexedLiveEntryGroupsByProjectDirNotRuntimeDir(t *testing.T) {
+	now := time.Now().UTC()
+	root := t.TempDir()
+	projectA := mkExistingDir(t, root, "project-a")
+	projectB := mkExistingDir(t, root, "project-b")
+	wantA, err := identifier.ResolveProject(projectA)
+	if err != nil {
+		t.Fatalf("ResolveProject(projectA): %v", err)
+	}
+	live := []LiveEntry{{
+		Entry:      rendezvous.Entry{SessionID: "live-resumed", ThreadID: "live-resumed", WorkingDir: projectB, StartedAt: now},
+		SessionID:  "live-resumed",
+		ProjectDir: projectA,
+		Status:     "idle",
+	}}
+	decisions := map[ArchiveKey]bool{
+		{Kind: "project", ID: mustProjectID(t, projectB)}: true,
+	}
+	tree := BuildTreeAt(nil, live, decisions, now, ResolveProjectMap(nil, live))
+	if len(tree.Projects) != 1 || tree.Projects[0].Key != wantA.ID {
+		t.Fatalf("live project grouping = %+v, want only project home %q", projectNames(tree.Projects), wantA.ID)
+	}
+	sessions := allSessions(tree.Projects[0])
+	if len(sessions) != 1 || sessions[0].ID != "live-resumed" {
+		t.Fatalf("project home sessions = %+v, want unindexed live session", sessions)
+	}
+}
+
+func mustProjectID(t *testing.T, dir string) string {
+	t.Helper()
+	project, err := identifier.ResolveProject(dir)
+	if err != nil {
+		t.Fatalf("ResolveProject(%s): %v", dir, err)
+	}
+	return project.ID
+}
+
+func TestBuildTreeReplacementLiveMetaCarriesHomeOrigin(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	root := t.TempDir()
+	projectA := mkExistingDir(t, root, "project-a")
+	projectB := mkExistingDir(t, root, "project-b")
+	const origin = "git@github.com:owner/home-a.git"
+	metas := []schema.SessionMeta{{
+		ID:                  "retired-thread",
+		CreatedAt:           now,
+		UpdatedAt:           now,
+		ProjectDir:          projectA,
+		ProjectGitOriginURL: origin,
+		EnvInfo:             schema.EnvironmentInfo{WorkingDir: projectB},
+	}}
+	live := []LiveEntry{{
+		Entry: rendezvous.Entry{
+			SourceID:     "local",
+			SessionID:    "replacement-session",
+			ThreadID:     "replacement-session",
+			WorkspaceRef: "local:retired-thread",
+			WorkingDir:   projectB,
+		},
+		SessionID: "replacement-session",
+		Status:    "idle",
+	}}
+	effective, _ := treeMetasWithLive(metas, live, now, ResolveProjectMap(metas, live))
+	var replacement *schema.SessionMeta
+	for i := range effective {
+		if effective[i].ID == "replacement-session" {
+			replacement = &effective[i]
+		}
+	}
+	if replacement == nil {
+		t.Fatalf("replacement live session missing from effective metas: %+v", effective)
+	}
+	if replacement.ProjectDir != projectA {
+		t.Errorf("replacement ProjectDir = %q, want %q", replacement.ProjectDir, projectA)
+	}
+	if replacement.ProjectGitOriginURL != origin {
+		t.Errorf("replacement ProjectGitOriginURL = %q, want %q", replacement.ProjectGitOriginURL, origin)
+	}
+	if got := replacement.HomeGitOriginURL(); got != origin {
+		t.Errorf("replacement HomeGitOriginURL() = %q, want %q", got, origin)
 	}
 }
 

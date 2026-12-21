@@ -367,6 +367,12 @@ func TestThreadProjectionUsesProjectHomeForResumedSession(t *testing.T) {
 	if got, want := merged.Path, filepath.Base(projectA); got != want {
 		t.Fatalf("merged live Path = %q, want home label %q", got, want)
 	}
+	if merged.ProjectDir != projectA {
+		t.Fatalf("merged live ProjectDir = %q, want project home %q", merged.ProjectDir, projectA)
+	}
+	if merged.GitInfo == nil || merged.GitInfo.OriginURL != meta.ProjectGitOriginURL {
+		t.Fatalf("merged live GitInfo = %+v, want home origin %q", merged.GitInfo, meta.ProjectGitOriginURL)
+	}
 	if !appThreadMatches(merged, appwire.ThreadListParams{SearchTerm: projectA}) {
 		t.Fatalf("thread list search did not match project home %q in %+v", projectA, merged)
 	}

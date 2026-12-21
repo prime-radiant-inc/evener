@@ -349,6 +349,25 @@ func (m SessionMeta) HomeDir() string {
 	return m.EnvInfo.WorkingDir
 }
 
+// ResumeWorkingDir returns the runtime directory a resume should launch in.
+// An active worktree resumes at its restore root so worktree re-entry can
+// apply its lock and validation rules; otherwise the saved runtime working
+// directory is kept while it exists, falling back to the project home.
+func (m SessionMeta) ResumeWorkingDir() string {
+	if m.WorktreePath != "" {
+		if root := strings.TrimSpace(m.WorktreeRestoreRoot); root != "" {
+			return root
+		}
+		return m.HomeDir()
+	}
+	if runtimeDir := strings.TrimSpace(m.EnvInfo.WorkingDir); runtimeDir != "" && filepath.IsAbs(runtimeDir) {
+		if info, err := os.Stat(runtimeDir); err == nil && info.IsDir() {
+			return runtimeDir
+		}
+	}
+	return m.HomeDir()
+}
+
 // HomeGitOriginURL is the git origin URL of the session's project home. A
 // recorded value wins so a resume with --dir keeps the original project's
 // repository identity. Legacy metas without ProjectDir fall back to

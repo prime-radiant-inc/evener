@@ -808,11 +808,12 @@ func treeMetasWithLive(metas []schema.SessionMeta, live []LiveEntry, now time.Ti
 	// they acquire metadata or a project identity, except for a replacement
 	// whose retired metadata can provide the same temporary project anchor.
 	for _, le := range live {
-		if le.SessionID == "" || le.WorkingDir == "" {
+		homeDir := le.ProjectHomeDir()
+		if le.SessionID == "" || homeDir == "" {
 			continue
 		}
 		_, replacement := replacementSources[le.SessionID]
-		if _, resolved := resolvedProjects[le.WorkingDir]; !resolved && !replacement {
+		if _, resolved := resolvedProjects[homeDir]; !resolved && !replacement {
 			continue
 		}
 		if _, exists := sessionIsIndexed[le.SessionID]; exists {
@@ -823,11 +824,12 @@ func treeMetasWithLive(metas []schema.SessionMeta, live []LiveEntry, now time.Ti
 			startedAt = now
 		}
 		meta := schema.SessionMeta{
-			ID:        le.SessionID,
-			Name:      le.probedName,
-			CreatedAt: startedAt,
-			UpdatedAt: startedAt,
-			EnvInfo:   schema.EnvironmentInfo{WorkingDir: le.WorkingDir},
+			ID:         le.SessionID,
+			Name:       le.probedName,
+			CreatedAt:  startedAt,
+			UpdatedAt:  startedAt,
+			ProjectDir: le.ProjectDir,
+			EnvInfo:    schema.EnvironmentInfo{WorkingDir: le.WorkingDir},
 		}
 		if source, ok := replacementSources[le.SessionID]; ok {
 			// The replacement is a new thread instance. Carry only the
@@ -840,6 +842,7 @@ func treeMetasWithLive(metas []schema.SessionMeta, live []LiveEntry, now time.Ti
 			meta.WorktreeManaged = source.WorktreeManaged
 			meta.WorktreeRestoreRoot = source.WorktreeRestoreRoot
 			meta.ProjectDir = source.ProjectDir
+			meta.ProjectGitOriginURL = source.ProjectGitOriginURL
 			if le.WorkingDir != "" {
 				meta.EnvInfo.WorkingDir = le.WorkingDir
 			}
@@ -1051,7 +1054,7 @@ func (b *treeBuilder) nodeProjectKey(node TreeNode) string {
 		return projectKeyForPath(EffectiveWorkingDir(*m), b.resolvedProjects)
 	}
 	if entry, ok := b.lv.liveMap[node.ID]; ok {
-		return projectKeyForPath(entry.WorkingDir, b.resolvedProjects)
+		return projectKeyForPath(entry.ProjectHomeDir(), b.resolvedProjects)
 	}
 	return "no-project"
 }

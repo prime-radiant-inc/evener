@@ -5736,6 +5736,12 @@ export interface Thread {
    */
   projectId?: string;
   projectPath?: string;
+  /**
+   * ProjectDir is the original project home for a session whose runtime CWD
+   * was changed (for example by --dir). CWD keeps naming the runtime working
+   * directory; ProjectDir is the path project identity and labels derive from.
+   */
+  projectDir?: string;
   forkedFromId?: string;
   preview: string;
   ephemeral: boolean;

@@ -377,6 +377,7 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 	runningJobs, completedJobs := splitNonAgentJobs(root.Evener.Diagnostics)
 	return ProbeResult{
 		SessionID:           statusThreadID(root),
+		ProjectDir:          root.ProjectDir,
 		Name:                root.Name,
 		Status:              root.Status.Type,
 		ActiveTurnID:        root.Evener.ActiveTurnID,
@@ -416,6 +417,7 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 // copy, so the row never aliases the probe's slices or pointers. (#2638)
 func LiveEntryThreadFacts(in LiveEntry, r ProbeResult) LiveEntry {
 	in.probedName = r.Name
+	in.ProjectDir = r.ProjectDir
 	in.Status = r.Status
 	in.PendingAsk = r.PendingAsk
 	in.AwaitingAnswer = r.AwaitingAnswer

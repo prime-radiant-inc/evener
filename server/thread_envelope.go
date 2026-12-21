@@ -66,7 +66,15 @@ type threadEnvelope struct {
 	// environment carrier and SessionMeta checkpoints share this field; the
 	// generation prevents an older in-flight checkpoint from replacing a newer
 	// carrier commit.
-	WorkingDir           string
+	WorkingDir string
+	// ProjectDir is the session's recorded project home, distinct from the
+	// runtime WorkingDir when a resume used --dir.
+	ProjectDir string
+	// HomeGitOriginURL is the git origin of ProjectDir when recorded or equal
+	// to the runtime checkout, so project repository identity follows home.
+	HomeGitOriginURL string
+	// GitBranch is the runtime checkout branch paired with HomeGitOriginURL.
+	GitBranch            string
 	cwdCarrierGeneration uint64
 	// Carrier generations are internal per-identity fences. A sampled checkpoint
 	// captures them before leaving s.mu and cannot overwrite a newer direct patch.
@@ -538,6 +546,9 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		meta := src.SessionMeta()
 		if facets&facetMeta != 0 {
 			next.WorkingDir = meta.EnvInfo.WorkingDir
+			next.ProjectDir = meta.HomeDir()
+			next.HomeGitOriginURL = meta.HomeGitOriginURL()
+			next.GitBranch = meta.EnvInfo.GitBranch
 			next.Name = strings.TrimSpace(meta.Name)
 			next.Preview = strings.TrimSpace(schema.SessionDisplayName(meta))
 			if !meta.LastTurnEndedAt.IsZero() {
@@ -690,6 +701,9 @@ func (e *threadEnvelope) assign(facets envelopeFacet, next threadEnvelope, cwdSt
 		if !cwdStale {
 			e.WorkingDir = next.WorkingDir
 		}
+		e.ProjectDir = next.ProjectDir
+		e.HomeGitOriginURL = next.HomeGitOriginURL
+		e.GitBranch = next.GitBranch
 		e.Name = next.Name
 		e.Preview = next.Preview
 		e.LastTurnEndedAt = next.LastTurnEndedAt

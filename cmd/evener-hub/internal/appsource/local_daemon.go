@@ -54,7 +54,9 @@ type legacyRelayRead struct {
 type LocalDaemonEntry struct {
 	Entry     rendezvous.Entry
 	SessionID string
-	Status    string
+	// ProjectDir is the session's original project home when its probe carried one.
+	ProjectDir string
+	Status     string
 	// ActiveTurnID and ActiveTurnStartedAt are volatile facts from the latest
 	// successful local probe. Retained, crashed, remote, and alias rows leave
 	// them empty.
@@ -2091,7 +2093,8 @@ func (s *LocalDaemonSource) threadFromEntryAt(item LocalDaemonEntry, builtAt tim
 		CreatedAt:     startedAt,
 		UpdatedAt:     startedAt,
 		CWD:           entry.WorkingDir,
-		Path:          filepath.Base(entry.WorkingDir),
+		ProjectDir:    item.ProjectDir,
+		Path:          filepath.Base(firstLocalNonEmpty(item.ProjectDir, entry.WorkingDir)),
 		Source:        s.sourceID,
 		Evener: appwire.EvenerThread{
 			Ref:                 ref,

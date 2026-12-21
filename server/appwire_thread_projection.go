@@ -116,6 +116,19 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 	if threadPreview == "" {
 		threadPreview = status.SessionID
 	}
+	projectDir := envelope.ProjectDir
+	pathDir := projectDir
+	if pathDir == "" {
+		pathDir = workingDir
+	}
+	threadProjectDir := projectDir
+	if threadProjectDir == workingDir {
+		threadProjectDir = ""
+	}
+	var gitInfo *appwire.GitInfo
+	if envelope.GitBranch != "" || envelope.HomeGitOriginURL != "" {
+		gitInfo = &appwire.GitInfo{Branch: envelope.GitBranch, OriginURL: envelope.HomeGitOriginURL}
+	}
 	var awaitingAnswerTurnID string
 	if envelope.AwaitingAnswer {
 		awaitingAnswerTurnID = envelope.AwaitingAnswerTurnID
@@ -128,7 +141,9 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 		ModelProvider: status.Model,
 		Status:        appwire.ThreadStatus{Type: statusType},
 		CWD:           workingDir,
-		Path:          filepath.Base(workingDir),
+		Path:          filepath.Base(pathDir),
+		ProjectDir:    threadProjectDir,
+		GitInfo:       gitInfo,
 		Source:        sourceID,
 		Evener: appwire.EvenerThread{
 			Harness:                s.acpHarness,

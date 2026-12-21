@@ -72,17 +72,30 @@ func resolveResumeBucketAndMeta(
 
 // adoptResumedWorkingDir finalizes the working directory and project identity
 // for a session resolved from a sibling bucket. Without --dir the session
-// continues in its own home directory (HomeDir, matching the hub's
-// EffectiveWorkingDir), so a worktree session returns to its pre-worktree root
-// and an unrelated caller cwd never runs its tools. An explicit --dir stays the
-// working directory, but its project identity is never stamped onto the
-// foreign bucket: the adopted session's own home decides the project.
+// continues in its saved runtime working directory when that exists, falling
+// back to its project home; an active worktree resumes at its restore root so
+// worktree re-entry keeps its lock and validation rules. An explicit --dir
+// stays the working directory, but its project identity is never stamped onto
+// the foreign bucket: the adopted session's own home decides the project.
 func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string, project identifier.Project) (string, identifier.Project, error) {
 	if !resolution.adopted {
 		return wd, project, nil
 	}
 	homeDir := resolution.meta.HomeDir()
 	if explicitDir == "" {
+		if resolution.meta.WorktreePath != "" {
+			homeDir = resolution.meta.ResumeWorkingDir()
+		} else if strings.TrimSpace(resolution.meta.ProjectDir) != "" {
+			runtimeDir := resolution.meta.ResumeWorkingDir()
+			if runtimeDir != homeDir && runtimeDir != "" && filepath.IsAbs(homeDir) &&
+				filepath.IsAbs(runtimeDir) && existingDirectory(runtimeDir) {
+				_, resolved, err := adoptedHomeProject(resolution, homeDir)
+				if err != nil {
+					return "", identifier.Project{}, err
+				}
+				return runtimeDir, resolved, nil
+			}
+		}
 		if homeDir == "" {
 			return "", identifier.Project{}, fmt.Errorf(
 				"resumed session %s records no working directory; pass --dir <path> to choose one", resolution.meta.ID)

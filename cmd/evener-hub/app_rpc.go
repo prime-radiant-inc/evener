@@ -175,6 +175,7 @@ func localDaemonEntriesFromRoster(live []hubcore.LiveEntry) []appsource.LocalDae
 		entry := appsource.LocalDaemonEntry{
 			Entry:               item.Entry,
 			SessionID:           item.SessionID,
+			ProjectDir:          item.ProjectDir,
 			Status:              item.Status,
 			ActiveTurnID:        item.ActiveTurnID,
 			ActiveTurnStartedAt: item.ActiveTurnStartedAt,

@@ -2,6 +2,8 @@ package schema
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -137,6 +139,66 @@ func TestSessionMetaHomeGitOriginURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.meta.HomeGitOriginURL(); got != tc.want {
 				t.Errorf("HomeGitOriginURL() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSessionMetaResumeWorkingDir(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	runtimeDir := filepath.Join(root, "runtime")
+	worktree := filepath.Join(root, "worktree")
+	restoreRoot := filepath.Join(root, "restore")
+	for _, dir := range []string{home, runtimeDir, worktree, restoreRoot} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name string
+		meta SessionMeta
+		want string
+	}{
+		{
+			name: "saved runtime directory wins outside worktree",
+			meta: SessionMeta{ProjectDir: home, EnvInfo: EnvironmentInfo{WorkingDir: runtimeDir}},
+			want: runtimeDir,
+		},
+		{
+			name: "missing runtime directory falls back to project home",
+			meta: SessionMeta{ProjectDir: home, EnvInfo: EnvironmentInfo{WorkingDir: filepath.Join(root, "gone")}},
+			want: home,
+		},
+		{
+			name: "active worktree resumes at restore root",
+			meta: SessionMeta{
+				ProjectDir:          home,
+				WorktreePath:        worktree,
+				WorktreeRestoreRoot: restoreRoot,
+				EnvInfo:             EnvironmentInfo{WorkingDir: worktree},
+			},
+			want: restoreRoot,
+		},
+		{
+			name: "active worktree without restore root falls back to home",
+			meta: SessionMeta{
+				ProjectDir:   home,
+				WorktreePath: worktree,
+				EnvInfo:      EnvironmentInfo{WorkingDir: worktree},
+			},
+			want: home,
+		},
+		{
+			name: "legacy session resumes at persisted working directory",
+			meta: SessionMeta{EnvInfo: EnvironmentInfo{WorkingDir: runtimeDir}},
+			want: runtimeDir,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.meta.ResumeWorkingDir(); got != tc.want {
+				t.Errorf("ResumeWorkingDir() = %q, want %q", got, tc.want)
 			}
 		})
 	}

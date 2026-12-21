@@ -24,6 +24,7 @@ type ExecutionFrontier struct {
 // SessionStartData is the payload for an EventSessionStart event.
 type SessionStartData struct {
 	WorkingDir        string `json:"working_dir,omitempty"`
+	ProjectDir        string `json:"project_dir,omitempty"`
 	Profile           string `json:"profile"`
 	Model             string `json:"model"`
 	Restored          bool   `json:"restored,omitempty"`
