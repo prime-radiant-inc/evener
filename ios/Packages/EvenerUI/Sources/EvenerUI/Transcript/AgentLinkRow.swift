@@ -3,11 +3,13 @@ import SwiftUI
 
 /// A call that started an agent or sent one a message: one row that goes to
 /// the agent, with the call's glyph in the mark column and, for a message,
-/// what was said under its words.
+/// what was said under its words. Its menu goes to the call's own page, which
+/// holds what the row leaves out.
 struct AgentLinkRow: View {
     let link: AgentLink
     let symbol: String
     let open: (InlineAgent) -> Void
+    let openEvidence: () -> Void
 
     var body: some View {
         DestinationRow(
@@ -20,6 +22,15 @@ struct AgentLinkRow: View {
                 NotificationEvidence(evidence: .report(message), complete: false)
             }
         }
+        .contextMenu { fullDetails }
+        .accessibilityActions { fullDetails }
+    }
+
+    private var fullDetails: some View {
+        Button(action: openEvidence) {
+            Label { FullDetailsRow.title } icon: { Image(systemName: "info.circle") }
+        }
+        .accessibilityIdentifier("transcript.menu.details")
     }
 
     private var event: Text {

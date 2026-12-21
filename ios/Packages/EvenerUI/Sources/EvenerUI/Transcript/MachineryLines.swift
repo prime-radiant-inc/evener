@@ -155,9 +155,15 @@ struct StepLine: View, Equatable {
 
 /// The last row of an opened call's block: the way to all of the call. It
 /// carries what the glance above it leaves out and how the call ended.
-private struct FullDetailsRow: View {
+struct FullDetailsRow: View {
     let details: InlineToolDetails
     let open: () -> Void
+
+    /// What the way to all of a call is called, here and in the menu of a
+    /// call whose row goes to its agent.
+    static var title: Text {
+        Text("Full details", comment: "Goes to everything a tool call recorded: the row at the end of an opened call, and the menu item on a call's row that opens an agent.")
+    }
 
     var body: some View {
         Button(action: open) {
@@ -190,7 +196,7 @@ private struct FullDetailsRow: View {
     }
 
     private var label: some View {
-        Text("Full details", comment: "The row at the end of an opened tool call that goes to everything the call recorded.")
+        Self.title
             .textStyle(.row)
             .foregroundStyle(Theme.inkSecondary)
             .fixedSize()

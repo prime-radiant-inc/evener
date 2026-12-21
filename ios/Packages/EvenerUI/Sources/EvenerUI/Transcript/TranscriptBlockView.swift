@@ -231,19 +231,19 @@ struct TranscriptBlockView: View, Equatable {
     @ViewBuilder
     private func stepLine(_ step: TranscriptRow, isOpen: Bool) -> some View {
         if case .activity(let activity) = step.content {
+            let openEvidence = { app.router.push(.evidence(ref: scope.ref, rowKey: step.key)) }
             Group {
                 // Starting an agent and messaging one go to the agent in one
                 // tap; every other call opens in place. While Find holds such
                 // a call it is a step again, so what matched shows.
                 if !step.heldByFind, let link = scope.agentLink(for: step) {
-                    AgentLinkRow(link: link, symbol: activity.symbol, open: openAgent)
+                    AgentLinkRow(link: link, symbol: activity.symbol, open: openAgent, openEvidence: openEvidence)
                 } else {
                     StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen,
                              toggle: { toggleDisclosure(isOpen: isOpen) },
                              file: isOpen ? workingFile(in: step) : nil, openFile: { app.router.push(.document($0)) },
-                             openAgent: openAgent, shelf: shelf, openImage: openImage) {
-                        app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
-                    }
+                             openAgent: openAgent, shelf: shelf, openImage: openImage,
+                             openEvidence: openEvidence)
                     .equatable()
                     .environment(\.previewGrowth, PreviewGrowth(presentation: scope.presentation, blockID: block.id))
                 }

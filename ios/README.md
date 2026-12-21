@@ -397,7 +397,8 @@ previews show the recorded condition and note.
 Starting an agent and sending one a message are each one row that names the
 agent, or says only "an agent" when it was given no name. Tap it to open the
 agent's conversation. A message's row shows up to three lines of what was
-said. Until Evener knows which agent a call reached,
+said. Touch and hold the row for **Full details**: the prompt or the whole
+message, and what the call returned. Until Evener knows which agent a call reached,
 and when the call failed, the row opens in place like any other step. It also
 does while Find matches its words. Expand a whiteboard update to read the
 saved note, with **Now** and **Next** on separate lines.
@@ -623,6 +624,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript` | The transcript, as a container |
 | `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
+| `transcript.menu.details` | The menu item on the row of a call that started or messaged an agent; opens the call's evidence page |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.quietNote`, `.warning`, `.error`, `.failure`, `.failedTurn`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block; `.failure` is the card of the failed turn Retry can act on, `.failedTurn` the row of an older one |
 | `transcript.row.notice.failedHook` | A notice that a hook failed, a counted failure of its stretch |
 | `transcript.mark.failed`, `transcript.mark.needsYou` | The status mark in the column of an error, a failed hook or an older failed turn, and of a warning |
