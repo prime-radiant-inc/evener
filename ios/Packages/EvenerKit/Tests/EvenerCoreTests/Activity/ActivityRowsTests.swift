@@ -262,6 +262,16 @@ struct ActivityRowsTests {
         #expect(shellJobTitle(job) == "job-7")
     }
 
+    @Test func aJobLogsHeadNamesTheCommandOrElseTheJobId() {
+        var job = activityJob("job-7")
+        job.command = "  make test \n"
+        #expect(jobLogSubject(job: job, jobId: "job-7") == JobLogSubject(text: "make test", isCommand: true))
+        job.command = " "
+        #expect(jobLogSubject(job: job, jobId: "job-7") == JobLogSubject(text: "job-7", isCommand: false))
+        // The job's metadata can be outside the jobs loaded; its log still loads.
+        #expect(jobLogSubject(job: nil, jobId: "job-9") == JobLogSubject(text: "job-9", isCommand: false))
+    }
+
     // MARK: Flat list
 
     @Test func delegateTriagePromotesFailedBranchesThroughFinishedAncestors() throws {

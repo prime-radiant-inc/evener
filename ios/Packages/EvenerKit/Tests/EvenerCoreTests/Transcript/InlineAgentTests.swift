@@ -31,6 +31,61 @@ import Testing
         #expect(router.selectedSession == scope.ref)
     }
 
+    @Test func aLaunchsOwnRunOrFailureOutranksItsAgentsState() {
+        let agentStates: [ActivityRowState?] = [.running, .failed, .done, nil]
+        for agent in agentStates {
+            #expect(launchedAgentPageState(call: .running, agent: agent, agentStopped: false) == .callRunning)
+            #expect(launchedAgentPageState(call: .failed, agent: agent, agentStopped: false) == .callFailed)
+        }
+    }
+
+    @Test func aCleanLaunchTakesItsAgentsState() {
+        #expect(launchedAgentPageState(call: .completed, agent: .running, agentStopped: false) == .agentRunning)
+        #expect(launchedAgentPageState(call: .completed, agent: .failed, agentStopped: false) == .agentFailed)
+        #expect(launchedAgentPageState(call: .completed, agent: .done, agentStopped: false) == .agentFinished)
+        #expect(launchedAgentPageState(call: .completed, agent: nil, agentStopped: false) == .agentUnknown)
+    }
+
+    @Test func aLaunchsOwnRunOrFailureOutranksItsAgentBeingStopped() {
+        #expect(launchedAgentPageState(call: .running, agent: .done, agentStopped: true) == .callRunning)
+        #expect(launchedAgentPageState(call: .failed, agent: .done, agentStopped: true) == .callFailed)
+        #expect(launchedAgentPageState(call: .completed, agent: .done, agentStopped: true) == .agentStopped)
+    }
+
+    @Test func aLaunchedAgentIsStoppedWhenItsRosterEntryEndedInAStop() {
+        // As recorded for a user's stop (agent/testdata/subagentwire/outcomes.json).
+        var stopped = activityDelegate("dlg_stopped", childRef: "work:stopped")
+        stopped.outcome = DelegateOutcome.cancelled.rawValue
+        stopped.status = "idle"
+        let finished = activityDelegate("dlg_done", childRef: "work:done")
+        let roster = [stopped, finished]
+        #expect(InlineAgent(target: .transcript("work:stopped"), name: "stopped").endedInStop(in: roster))
+        #expect(InlineAgent(target: .delegateID("dlg_stopped"), name: "stopped").endedInStop(in: roster))
+        #expect(!InlineAgent(target: .transcript("work:done"), name: "done").endedInStop(in: roster))
+        #expect(!InlineAgent(target: .transcript("work:gone"), name: "gone").endedInStop(in: roster))
+        // A stopped entry that is still winding down is running, not stopped.
+        var winding = activityDelegate("dlg_wind", childRef: "work:wind", terminal: false)
+        winding.outcome = DelegateOutcome.stopped.rawValue
+        #expect(!InlineAgent(target: .transcript("work:wind"), name: "wind").endedInStop(in: [winding]))
+    }
+
+    @Test func aLaunchedAgentTakesItsStateFromTheRosterEntryItNames() {
+        let running = activityDelegate("dlg_survey", childRef: "work:survey", terminal: false)
+        var failed = activityDelegate("dlg_review", childRef: "work:review")
+        failed.outcome = DelegateOutcome.failed.rawValue
+        let done = activityDelegate("dlg_done", childRef: "work:done")
+        let roster = [running, failed, done]
+        #expect(InlineAgent(target: .transcript("work:survey"), name: "retry-survey").state(in: roster) == .running)
+        #expect(InlineAgent(target: .delegateID("dlg_review"), name: "dlg_review").state(in: roster) == .failed)
+        #expect(InlineAgent(target: .transcript("work:done"), name: "done").state(in: roster) == .done)
+        #expect(InlineAgent(target: .transcript("work:gone"), name: "gone").state(in: roster) == nil)
+        #expect(InlineAgent(target: .delegateID("dlg_survey"), name: "retry-survey").state(in: []) == nil)
+        // One id under two child sessions names neither.
+        let twin = activityDelegate("dlg_review", childRef: "work:review-again", terminal: false)
+        #expect(InlineAgent(target: .delegateID("dlg_review"), name: "dlg_review").state(in: roster + [twin]) == nil)
+        #expect(InlineAgent(target: .transcript("work:review-again"), name: "review").state(in: roster + [twin]) == .running)
+    }
+
     @Test func anOutlinedLaunchAndSendOpenTheSameChildBeforeBodyHydration() {
         let resolver = InlineAgentResolver(ref: "work:parent", model: nil)
         for tool in ["delegate", "delegate_send"] {

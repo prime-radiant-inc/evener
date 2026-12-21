@@ -137,4 +137,17 @@ import Testing
         #expect(file.largestLineNumber == 101)
         #expect(UnifiedDiff(path: "a", edits: [DiffEdit(old: "x", new: "y")]).files[0].largestLineNumber == nil)
     }
+
+    @Test func aHeaderPathIsLeftOutOnlyWhereThePageSubjectIsThatPath() {
+        let edit = UnifiedDiff(parsing: "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch\n").files[0]
+        #expect(edit.isNamed(by: "a.txt"))
+        #expect(!edit.isNamed(by: nil))
+        #expect(!edit.isNamed(by: "b.txt"))
+
+        // The subject of a move is the path it started at; the file's path is where it went.
+        let move = UnifiedDiff(parsing: "*** Begin Patch\n*** Update File: a.txt\n*** Move to: c.txt\n@@\n-one\n+two\n*** End Patch\n").files[0]
+        #expect(move.path == "c.txt")
+        #expect(!move.isNamed(by: "a.txt"))
+        #expect(move.isNamed(by: "c.txt"))
+    }
 }

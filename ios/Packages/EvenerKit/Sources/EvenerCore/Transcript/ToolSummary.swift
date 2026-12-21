@@ -160,8 +160,9 @@ public enum ToolSummary: Hashable, Sendable {
     case jobWatch(operation: String, watchId: String?)
     /// Any other job_* tool, with the operation its arguments name.
     case job(toolName: String, operation: String?)
-    /// A delegate call reads as the model's own intent for it.
-    case delegate(intent: String?)
+    /// A delegate call reads as the model's own intent for it. `name` is the
+    /// one its arguments gave the agent.
+    case delegate(intent: String?, name: String?)
     case message(to: String?)
     case mcp(MCPToolName)
     case housekeeping(HousekeepingAction, target: String?)
@@ -254,7 +255,7 @@ extension ToolSummary {
                 self = .jobWatch(operation: args.string("operation") ?? "", watchId: nil)
             }
         case "delegate":
-            self = .delegate(intent: item.description?.trimmed.nonEmpty)
+            self = .delegate(intent: item.description?.trimmed.nonEmpty, name: args.string("name")?.trimmed.nonEmpty)
         case "delegate_send":
             self = .message(to: item.raw?["name"]?.stringValue?.nonEmpty ?? args.string("to")?.nonEmpty)
         default:
