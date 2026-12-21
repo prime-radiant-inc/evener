@@ -125,8 +125,10 @@ function closedIntentGroupAnchorFor(
   return { ...anchor, "data-view-anchor-members": entries.map((entry) => stableEntryKey(entry)).join(",") };
 }
 
-function syntheticEntryTurn(entry: ProjectedEntry): TurnModel {
-  return { id: entry.turnId, status: "completed", items: [entry.item] };
+function alignedTurn<T>(turns: readonly T[], index: number, group: string): T {
+  const turn = turns[index];
+  if (turn === undefined) throw new Error(`${group} entry ${index} has no turn`);
+  return turn;
 }
 
 /** Whether an intent group starts expanded with nothing recorded. ProjectedIntentGroup
@@ -196,7 +198,7 @@ export function ProjectedIntentGroup({
               {open &&
                 entries.map((entry, index) => {
                   const memberKey = stableEntryKey(entry);
-                  const entryTurn = turns[index] ?? syntheticEntryTurn(entry);
+                  const entryTurn = alignedTurn(turns, index, "intent group");
                   return (
                     <div
                       key={settlement?.reactKeyFor(entry) ?? memberKey}
@@ -345,8 +347,9 @@ export function ProjectedQuietYieldGroup({
                   // settlement migration use: a nested thought's disclosure is
                   // keyed by the display key it is handed.
                   const memberKey = stableEntryKey(entry);
-                  const turn = turns[idx]?.source;
-                  const isTurnEnd = turn !== undefined && turns[idx + 1]?.id !== turns[idx]?.id;
+                  const currentTurn = alignedTurn(turns, idx, "quiet-yield group");
+                  const turn = currentTurn.source;
+                  const isTurnEnd = turns[idx + 1]?.id !== currentTurn.id;
                   return (
                     <div
                       key={settlement?.reactKeyFor(entry) ?? memberKey}
@@ -354,7 +357,7 @@ export function ProjectedQuietYieldGroup({
                     >
                       <ProjectedItem
                         entry={entry}
-                        turn={turn ?? syntheticEntryTurn(entry)}
+                        turn={turn}
                         live={false}
                         sessionRef={sessionRef}
                         displayKey={memberKey}

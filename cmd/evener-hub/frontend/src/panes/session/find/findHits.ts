@@ -349,9 +349,11 @@ function* searchEntries(rows: readonly TranscriptBodyRow[]): Generator<SearchEnt
     switch (row.kind) {
       case "intentGroup":
         for (const [idx, entry] of row.entries.entries()) {
+          const turn = row.turns[idx];
+          if (turn === undefined) throw new Error(`intent group entry ${idx} has no turn`);
           yield {
             entry,
-            turn: row.turns?.[idx] ?? row.turn,
+            turn,
             rowIndex,
             groupId: row.id,
             ignoreGroupBaseline: false,
@@ -361,9 +363,11 @@ function* searchEntries(rows: readonly TranscriptBodyRow[]): Generator<SearchEnt
         break;
       case "quietYieldGroup":
         for (const [idx, entry] of row.entries.entries()) {
+          const projectedTurn = row.turns[idx];
+          if (projectedTurn === undefined) throw new Error(`quiet-yield group entry ${idx} has no turn`);
           yield {
             entry,
-            turn: row.turns[idx]?.source,
+            turn: projectedTurn.source,
             rowIndex,
             groupId: row.id,
             ignoreGroupBaseline: true,
