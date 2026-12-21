@@ -81,7 +81,7 @@ struct TranscriptBlockView: View, Equatable {
         }
         .background {
             if isFound {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
                     .fill(Theme.wash)
                     .padding(.horizontal, -8)
                     .padding(.vertical, -4)

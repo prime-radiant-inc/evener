@@ -210,12 +210,15 @@ struct FindPassage: View {
     }
 
     private var passage: some View {
+        Text(passageText).foregroundStyle(Theme.ink)
+    }
+
+    var passageText: AttributedString {
         var text = AttributedString(includesContext ? result.before : "")
         var found = AttributedString(result.matched)
-        found.inlinePresentationIntent = .stronglyEmphasized
-        found.backgroundColor = Theme.accentInk.opacity(0.20)
+        found.swiftUI.backgroundColor = Theme.selection
         text.append(found)
         if includesContext { text.append(AttributedString(result.after)) }
-        return Text(text).foregroundStyle(Theme.ink)
+        return text
     }
 }

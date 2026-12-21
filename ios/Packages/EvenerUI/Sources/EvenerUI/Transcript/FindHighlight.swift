@@ -34,16 +34,27 @@ extension AttributedString {
     }
 }
 
+extension AttributedString {
+    /// The runs the kit tagged as a match, set on the selection ground.
+    func paintingSearchMatches() -> AttributedString {
+        var painted = self
+        for (isMatch, range) in runs[SearchMatchAttribute.self] where isMatch == true {
+            painted[range].swiftUI.backgroundColor = Theme.selection
+        }
+        return painted
+    }
+}
+
 extension MarkdownRow {
-    /// An inline selection keeps the actual Markdown runs, including links.
+    /// The current match, on the accent fill. It keeps the actual Markdown runs, including links.
     func marking(_ match: TranscriptMatch) -> MarkdownRow? {
         var row = self
         switch content {
         case .paragraph(let text):
-            guard let marked = text.marking(match) else { return nil }
+            guard let marked = text.marking(match, ground: Theme.accent, ink: Theme.onAccent) else { return nil }
             row.content = .paragraph(marked)
         case .heading(let level, let text):
-            guard let marked = text.marking(match) else { return nil }
+            guard let marked = text.marking(match, ground: Theme.accent, ink: Theme.onAccent) else { return nil }
             row.content = .heading(level: level, marked)
         default:
             return nil

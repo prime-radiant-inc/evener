@@ -297,6 +297,13 @@ public final class BoardSearch {
     }
 }
 
+/// Tags the run of a result's preview that matched the query. The kit holds
+/// no colours: the view that draws the preview decides how a match looks.
+public enum SearchMatchAttribute: AttributedStringKey {
+    public typealias Value = Bool
+    public static let name = "searchMatch"
+}
+
 /// One row of grouped search results.
 public struct SearchResultRow: Hashable, Sendable {
     /// The session's own match row, or an anchor made from a subagent's
@@ -344,7 +351,7 @@ public struct SearchResultRow: Hashable, Sendable {
         var preview = AttributedString(snippet)
         for term in terms {
             if let range = preview.range(of: term, options: .caseInsensitive) {
-                preview[range].inlinePresentationIntent = .stronglyEmphasized
+                preview[range][SearchMatchAttribute.self] = true
             }
         }
         return preview

@@ -184,7 +184,7 @@ private struct BoardSearchRow: View {
                                 .foregroundStyle(Theme.inkSecondary)
                         }
                         if let preview = found.hitPreview {
-                            Text(preview)
+                            Text(preview.paintingSearchMatches())
                                 .textStyle(.supporting)
                                 .foregroundStyle(Theme.inkSecondary)
                                 .lineLimit(2)

@@ -672,10 +672,7 @@ the same change.
 |---|---|
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
-| The current match's block at `block` radius, 12 | `TranscriptBlockView` draws it at corner 10 |
-| The current match's words on the accent fill in `onAccent` ink | Inside a reply, `MarkdownRow.marking(_:)` (`FindHighlight.swift`) sets the current match on `Theme.selection` in `Theme.ink`, the same as every other match |
-| A match in Find's results on the selection ground, ink unchanged; bold is not a match mark | `FindPassage` sets the match bold on `Theme.accentInk` at 20% |
-| A match in Board search on the selection ground, ink unchanged; bold is not a match mark | `SearchResultRow.hitPreview` (EvenerCore, `BoardSearch.swift`) sets the match bold with no ground |
+| The current match's words on the accent fill wherever the transcript draws it | Only a reply's paragraph or heading drawn inline does (`MarkdownRow.marking(_:)`). Where the transcript draws the current match as `FindPassage` (a list item or other block, a long paragraph while Find lands on it) it is on the selection ground, like a result |
 | The Board's section headers show no count; the jump strip carries them (board 16) | `BoardDeck.swift` and `BoardSections.swift` pass a count to `SectionHeader` |
 | A block is 12 inside at the sides | `BlockSurface` is 14 (`BlockMetrics.inset`) |
 | `aside` is italic on a one-line label | `aside` and `rowAside` are regular |
@@ -721,7 +718,6 @@ constant that is not a `Radius` step):
 | `EvenerUI/Shell/CommandPalette.swift` | 12 | block |
 | `EvenerUI/Transcript/MessageBubbles.swift` (`BubbleMetrics.corner`) | 20 | bubble |
 | `EvenerUI/Transcript/RowSlot.swift` (`BlockUnderRow`) | 12 | block |
-| `EvenerUI/Transcript/TranscriptBlockView.swift` (the current match) | 10 | block, 12 |
 | `EvenerUI/Transcript/TranscriptImages.swift` | 12 | block |
 | `EvenerUI/Transcript/TranscriptMeasure.swift` | 14 | block, 12 |
 

@@ -24,6 +24,24 @@ struct BoardSearchTests {
         #expect(palette.sessionResults().isEmpty)
     }
 
+    @Test func aHitPreviewTagsTheMatchedRunAndLeavesItsWeightAlone() async throws {
+        let (_, hub) = try await AppHarness.exploring(.idle)
+        let search = hub.board.search
+        let query = "sliding ten-minute window"
+        search.setQuery(query)
+        try await settled("the root transcript search answered") { search.results?.sessionKind == "root" }
+        let rootRef = DemoHub.ref(of: .working)
+        let result = try #require(search.sessionResults().first { $0.result.ref == rootRef })
+        let preview = try #require(result.hitPreview)
+
+        let tagged = preview.runs.filter { $0[SearchMatchAttribute.self] == true }
+        #expect(!tagged.isEmpty)
+        let taggedText = tagged.map { String(preview[$0.range].characters) }.joined()
+        #expect(!taggedText.isEmpty)
+        #expect(taggedText.count < String(preview.characters).count)
+        #expect(preview.runs.allSatisfy { $0.inlinePresentationIntent == nil })
+    }
+
     @Test func opensTheIndexedMessageAndRequiresOptInForChildTranscriptHits() async throws {
         let (harness, hub) = try await AppHarness.exploring(.idle)
         let search = hub.board.search
