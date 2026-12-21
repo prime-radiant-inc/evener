@@ -297,6 +297,25 @@ test("buildDehydratedInput omits data and writes the client identity into metada
   for (const item of input) expect("data" in item).toBe(false);
 });
 
+test("buildDehydratedInput carries projected path and sha only on file attachments", () => {
+  const sha = "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470";
+  const input = buildDehydratedInput("", [
+    { marker: 1, kind: "image", mediaType: "image/png", name: "shot.png", path: "/scratch/shot.png", sha },
+    { marker: 2, kind: "file", mediaType: "text/csv", name: "data.csv", path: "/scratch/data.csv", sha },
+  ]);
+
+  expect(input).toEqual([
+    { type: "image", mediaType: "image/png", name: "shot.png", metadata: { marker: "1" } },
+    {
+      type: "file",
+      mediaType: "text/csv",
+      name: "data.csv",
+      path: "/scratch/data.csv",
+      metadata: { marker: "2", sha },
+    },
+  ]);
+});
+
 test("buildDehydratedComposerInput translates markers and still omits bytes", () => {
   const input = buildDehydratedComposerInput("[file 1]", [
     { marker: 1, kind: "file", mediaType: "text/csv", data: "AQID", name: "old.csv", size: 3 },
@@ -322,6 +341,15 @@ test("stripClientAttachmentMetadata removes client-only keys, preserves marker, 
       metadata: { marker: "1", attachmentRefId: "r", contentSha: "c", size: "3" },
     },
     { type: "file", mediaType: "text/csv", data: "", name: "x", metadata: { marker: "2" } },
+    {
+      type: "file",
+      mediaType: "text/plain",
+      data: "",
+      name: "z",
+      path: "/scratch/uploads/z",
+      metadata: { marker: "3", sha: "deadbeef" },
+    },
+    { type: "file", name: "w", path: "/scratch/uploads/w" },
     { type: "file", name: "y" },
     { type: "image", metadata: { attachmentRefId: "r2" } },
   ];
@@ -330,6 +358,8 @@ test("stripClientAttachmentMetadata removes client-only keys, preserves marker, 
     { type: "text", text: "hi" },
     { type: "image", mediaType: "image/png", data: "AQID", metadata: { marker: "1" } },
     { type: "file", mediaType: "text/csv", data: "", name: "x", metadata: { marker: "2" } },
+    { type: "file", mediaType: "text/plain", data: "", name: "z", metadata: { marker: "3" } },
+    { type: "file", name: "w" },
     { type: "file", name: "y" },
     { type: "image" },
   ]);

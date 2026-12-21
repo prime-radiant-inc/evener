@@ -33,6 +33,7 @@ import DocPane from "./DocPane";
 import docpaneStyles from "./docpane.module.css";
 import { type DocPaneParams, type DocParams, openDocBeside } from "./openDoc";
 import "./index";
+import "../../testing/cloneableBlob";
 import { ALL_CAPABILITIES } from "../../threadTestUtils";
 
 const remoteRef = "remote:034MXwo6BpPH0QQCgdICSf";
@@ -1169,4 +1170,107 @@ test("an attached upload downloads its staged bytes under its display name", asy
   expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/state/scratch/uploads/report-cfb8a6b9.csv", "report.csv");
   const url = new URL(anchors[0]?.getAttribute("href") ?? "", "http://fixture");
   expect(url.searchParams.get("name")).toBe("report.csv");
+});
+
+test("an attached upload whose read differs from its projected hash surfaces the mismatch", async () => {
+  const actualSha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+  respond("changed", 200, { ETag: `"${actualSha}"` });
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindAttachedFilePath("/state/scratch/uploads/report.csv", "report.csv", {
+    expectedSha: "0".repeat(64),
+  });
+  if (!reference) throw new Error("expected an attached reference");
+  openDocBeside({ session: ref, sourcePaneId, reference });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected real document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+
+  const notice = await screen.findByTestId("doc-integrity-notice");
+  expect(notice.textContent).toContain("content hash");
+});
+
+test("a verified attachment download without crypto.subtle saves the exact bytes after matching its hash", async () => {
+  vi.stubGlobal("crypto", {});
+  const sha = "7b13421e5997dd03f43e4cfbbb79dd42eddbe73112928f65cac1f64eca1f96f4";
+  const body = "downloaded bytes";
+  answer = (request, response) => {
+    const url = new URL(request.url ?? "", "http://fixture");
+    response.setHeader("Content-Type", "text/plain");
+    if (url.searchParams.get("format") === "download") {
+      response.end(body);
+      return;
+    }
+    response.setHeader("ETag", `"${sha}"`);
+    response.end(body);
+  };
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindAttachedFilePath("/state/scratch/uploads/report.csv", "report.csv", { expectedSha: sha });
+  if (!reference) throw new Error("expected an attached reference");
+  openDocBeside({ session: ref, sourcePaneId, reference });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected real document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  const button = await screen.findByRole("button", { name: "Download" });
+  let saved: Blob | undefined;
+  const create = vi.spyOn(URL, "createObjectURL").mockImplementation((value) => {
+    saved = value as Blob;
+    return "blob:verified-download";
+  });
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(button);
+
+  await waitFor(() => expect(anchors).toHaveLength(1));
+  expect(anchors[0]?.getAttribute("href")).toBe("blob:verified-download");
+  expect(anchors[0]?.getAttribute("download")).toBe("report.csv");
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(saved).toBeDefined();
+  expect(await saved?.text()).toBe(body);
+  expect(revoke).toHaveBeenCalledWith("blob:verified-download");
+  expect(requests.filter((url) => url.searchParams.get("format") === "download")).toHaveLength(1);
+});
+
+test("a verified attachment download without crypto.subtle rejects a mismatched body without saving", async () => {
+  vi.stubGlobal("crypto", {});
+  const sha = "7b13421e5997dd03f43e4cfbbb79dd42eddbe73112928f65cac1f64eca1f96f4";
+  answer = (request, response) => {
+    const url = new URL(request.url ?? "", "http://fixture");
+    response.setHeader("Content-Type", "text/plain");
+    if (url.searchParams.get("format") === "download") {
+      response.end("changed bytes");
+      return;
+    }
+    response.setHeader("ETag", `"${sha}"`);
+    response.end("downloaded bytes");
+  };
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindAttachedFilePath("/state/scratch/uploads/report.csv", "report.csv", { expectedSha: sha });
+  if (!reference) throw new Error("expected an attached reference");
+  openDocBeside({ session: ref, sourcePaneId, reference });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected real document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  const button = await screen.findByRole("button", { name: "Download" });
+  const create = vi.spyOn(URL, "createObjectURL");
+  const anchors = captureDownloadAnchors();
+
+  fireEvent.click(button);
+
+  const notice = await screen.findByTestId("doc-download-error");
+  expect(notice.textContent).toContain("content hash");
+  expect(anchors).toHaveLength(0);
+  expect(create).not.toHaveBeenCalled();
 });

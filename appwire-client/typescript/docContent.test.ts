@@ -6,6 +6,7 @@ import {
   type DocFetch,
   DocFileError,
   type DocPort,
+  docBytesIntegrity,
   docDownloadURL,
   docFileRawURL,
   docImageReadURL,
@@ -251,6 +252,44 @@ describe("readDocFile", () => {
     expect("modifiedAt" in revisionOnly).toBe(false);
   });
 
+  test("an expected sha verifies against the whole-file ETag revision", async () => {
+    const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    const port = respondWith(
+      new Response("x", { headers: { "Content-Type": "text/plain; charset=utf-8", ETag: `"${sha}"` } }),
+    );
+    expect((await readDocFile("s1", "x.txt", port, { expectedSha: sha })).integrity).toBe("verified");
+  });
+
+  test("a differing expected sha surfaces a mismatch", async () => {
+    const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    const port = respondWith(
+      new Response("changed", {
+        headers: { "Content-Type": "text/plain; charset=utf-8", ETag: `"${"0".repeat(64)}"` },
+      }),
+    );
+    expect((await readDocFile("s1", "x.txt", port, { expectedSha: sha })).integrity).toBe("mismatch");
+  });
+
+  test("without a revision, a complete read is verified against its bytes", async () => {
+    const sha = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+    const port = respondWith(new Response("x", { headers: headers("text/plain; charset=utf-8") }));
+    expect((await readDocFile("s1", "x.txt", port, { expectedSha: sha })).integrity).toBe("verified");
+  });
+
+  test("a truncated read without a revision cannot verify the expected sha", async () => {
+    const sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    const port = respondWith(
+      new Response("x", {
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "X-Doc-Truncated": "true",
+          "X-Doc-Total-Size": "999",
+        },
+      }),
+    );
+    expect((await readDocFile("s1", "x.txt", port, { expectedSha: sha })).integrity).toBe("unverified");
+  });
+
   test("a malformed ETag or modification time is no information", async () => {
     const port = respondWith(
       new Response("x", {
@@ -371,4 +410,21 @@ describe("cwdRelative", () => {
     expect(cwdRelative("../secret.ts", "/home/proj")).toBeUndefined();
     expect(cwdRelative("src/../../secret.ts", "/home/proj")).toBeUndefined();
   });
+});
+
+test("docBytesIntegrity hashes complete bytes when crypto.subtle is unavailable", async () => {
+  const bytes = new TextEncoder().encode("downloaded bytes").buffer;
+  const expected = "7b13421e5997dd03f43e4cfbbb79dd42eddbe73112928f65cac1f64eca1f96f4";
+  const original = globalThis.crypto;
+  try {
+    vi.stubGlobal("crypto", undefined);
+    expect(await docBytesIntegrity(bytes, expected)).toBe("verified");
+    expect(await docBytesIntegrity(bytes, "0".repeat(64))).toBe("mismatch");
+    const repeated = new TextEncoder().encode("a".repeat(1000)).buffer;
+    expect(await docBytesIntegrity(repeated, "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3")).toBe(
+      "verified",
+    );
+  } finally {
+    vi.stubGlobal("crypto", original);
+  }
 });

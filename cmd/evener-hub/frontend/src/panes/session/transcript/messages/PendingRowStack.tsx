@@ -240,14 +240,16 @@ function pendingItem(id: string, text: string, images?: ItemImage[], files?: rea
 }
 
 // The bubble's file chips: the pending projection's file record carries no
-// bytes and may predate the size it now records, so the display type's
-// required size floors at zero rather than dropping the chip.
+// bytes and may predate the size, path, or hash it now records, so the display
+// type's required size floors at zero rather than dropping the chip.
 function itemFilesOf(files: readonly PendingMessageFile[] | undefined): ItemFile[] {
   return (files ?? []).map((file) => ({
     name: file.name,
     size: file.size ?? 0,
     ...(file.mediaType !== undefined ? { mediaType: file.mediaType } : {}),
     ...(file.marker !== undefined ? { marker: file.marker } : {}),
+    ...(file.path !== undefined ? { path: file.path } : {}),
+    ...(file.sha !== undefined ? { sha: file.sha } : {}),
   }));
 }
 

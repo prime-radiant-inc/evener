@@ -74,7 +74,9 @@ export function useDocumentRead(
       };
       const readRawFile = async (): Promise<RawRead> => {
         try {
-          const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port);
+          const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port, {
+            expectedSha: captured.reference.expectedSha,
+          });
           publish({ content });
           return { outcome: "success", content };
         } catch (error) {
@@ -87,6 +89,11 @@ export function useDocumentRead(
       // through the raw file route: the pane shows its binary notice and
       // whole-file download rather than handing the image tag excess bytes.
       if (isImagePath(captured.reference.path) && captured.reference.forceFile !== true) {
+        let prefetched: RawRead | undefined;
+        if (captured.reference.expectedSha !== undefined) {
+          prefetched = await readRawFile();
+          if (prefetched.outcome !== "success") return prefetched.outcome;
+        }
         return new Promise((resolve) => {
           const image = new Image();
           let settled = false;
@@ -103,7 +110,9 @@ export function useDocumentRead(
             if (loaded) {
               // A retired probe's load says nothing about what the pane shows.
               if (canPublish()) shownImage.current = captured.identity;
-              publish({ imageGeneration: attempt.generation });
+              // A verified attachment prefetched its raw read for integrity;
+              // keep that content so a mismatch stays visible above the image.
+              publish({ imageGeneration: attempt.generation }, captured.reference.expectedSha !== undefined);
               resolve("success");
               return;
             }
@@ -123,7 +132,8 @@ export function useDocumentRead(
               // keeps them too until the producer finishes the image, while the pane
               // shows that file; a total size past the image route's own ceiling
               // proves the probe can never load, so that fallback is final.
-              void readRawFile().then(({ outcome, content }) => {
+              const fallback = prefetched ?? readRawFile();
+              void Promise.resolve(fallback).then(({ outcome, content }) => {
                 if (captured.reference.root === "attached") return resolve(outcome);
                 if (outcome !== "success") return resolve(outcome === "terminal" ? "transient" : outcome);
                 resolve(

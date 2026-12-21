@@ -72,6 +72,7 @@
     "ws": "^8.18.0"
   },
   "dependencies": {
+    "@noble/hashes": "1.8.2",
     "anser": "2.3.5",
     "tweetnacl": "1.0.3"
   }

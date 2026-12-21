@@ -55,6 +55,7 @@ struct WaitingMessages: View {
                     if entry.id != entries.first?.id { Hairline().padding(.leading, 16) }
                     WaitingRow(
                         entry: entry, problem: problems[entry.id], disabled: busy != nil,
+                        model: scope.thread.model,
                         perform: { perform($0, on: entry) })
                 }
                 if moreQueued > 0 {
@@ -265,6 +266,7 @@ private struct WaitingRow: View {
     let entry: WaitingEntry
     let problem: WaitingProblem?
     let disabled: Bool
+    let model: ThreadModel?
     let perform: (WaitingEntry.Action) -> Void
 
     @Environment(\.canRevealDraft) private var canRevealDraft
@@ -298,7 +300,7 @@ private struct WaitingRow: View {
         VStack(alignment: .leading, spacing: 3) {
             if case .row(let row) = entry.source, row.attachmentCount > 0 {
                 if !entry.text.isEmpty { messageText.textStyle(.message).lineLimit(typeSize.isAccessibilitySize ? 4 : 2) }
-                PendingAttachmentLabels(items: row.attachmentItems, count: row.attachmentCount)
+                PendingAttachmentLabels(items: row.attachmentItems, count: row.attachmentCount, model: model)
             } else {
                 messageText
                     .textStyle(.message)

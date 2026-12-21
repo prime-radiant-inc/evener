@@ -74,6 +74,12 @@ export interface PendingMessageFile {
   mediaType?: string;
   size?: number;
   marker?: number;
+  // The daemon projection's attachment reference (the staged upload's path
+  // on the serving host) and content hash. A row staged on another client
+  // names them so the client can fetch the bytes on demand, as a served image
+  // preview names its own attachment identity.
+  path?: string;
+  sha?: string;
 }
 
 export interface PendingMessage<A extends MutationAttachmentRef = MutationAttachmentRef> {
@@ -253,11 +259,15 @@ function pendingMessageFile<A extends MutationAttachmentRef>(
   const size = metadataNumber(item.metadata?.size) ?? attachment?.size;
   const marker = metadataNumber(item.metadata?.marker) ?? attachment?.marker;
   const name = item.name?.trim() || attachment?.name?.trim() || "file";
+  const path = item.path?.trim();
+  const sha = item.metadata?.sha?.trim();
   return {
     name,
     ...(mediaType !== undefined ? { mediaType } : {}),
     ...(size !== undefined ? { size } : {}),
     ...(marker !== undefined ? { marker } : {}),
+    ...(path !== undefined && path !== "" ? { path } : {}),
+    ...(sha !== undefined && sha !== "" ? { sha } : {}),
   };
 }
 

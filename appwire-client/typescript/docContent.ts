@@ -21,6 +21,7 @@
 export * from "./documentReadDemand";
 export * from "./fileReferences";
 
+import { sha256 } from "@noble/hashes/sha2.js";
 import { bindServedPath, type FileReference, parseFileReference, type ServedRoots } from "./fileReferences";
 
 export interface DocFileContent {
@@ -40,7 +41,13 @@ export interface DocFileContent {
   revision?: string;
   // When the file was last modified, in Unix milliseconds (X-Doc-Modified-At).
   modifiedAt?: number;
+  // When the caller named an expected content hash, how the read compared to
+  // it: verified against the whole-file ETag revision or complete bytes,
+  // mismatched, or unverified when neither was available.
+  integrity?: DocFileIntegrity;
 }
+
+export type DocFileIntegrity = "verified" | "mismatch" | "unverified";
 
 // The server reads at most this many bytes into a doc pane and never streams
 // more (docFileMaxBytes in cmd/evener-hub/doc_serve.go:21, enforced by the fixed
@@ -142,7 +149,12 @@ export function docFileRawURL(origin: string, session: string, path: string): st
 // headers (writeDocFileRaw), present only when the file exceeded the cap - so a
 // file of exactly the cap reads as complete, no longer a false positive from
 // the old body>=cap inference (floor cross-cutting #9).
-export async function readDocFile(session: string, path: string, port: DocPort): Promise<DocFileContent> {
+export async function readDocFile(
+  session: string,
+  path: string,
+  port: DocPort,
+  options?: { expectedSha?: string },
+): Promise<DocFileContent> {
   const res = await port.fetch(docFileRawURL(port.origin, session, path));
   if (!res.ok) {
     throw new DocFileError(errorKindForStatus(res.status), res.status);
@@ -159,6 +171,11 @@ export async function readDocFile(session: string, path: string, port: DocPort):
   const text = binary ? "" : new TextDecoder().decode(buf);
   const revision = etagRevision(res.headers.get("ETag"));
   const modifiedAt = Number(res.headers.get("X-Doc-Modified-At") ?? Number.NaN);
+  let integrity: DocFileIntegrity | undefined;
+  if (options?.expectedSha !== undefined) {
+    const actual = revision ?? (!truncated ? await sha256Hex(buf) : undefined);
+    integrity = compareSha(actual, options.expectedSha);
+  }
   return {
     text,
     binary,
@@ -168,7 +185,32 @@ export async function readDocFile(session: string, path: string, port: DocPort):
     totalBytes,
     ...(revision === undefined ? {} : { revision }),
     ...(Number.isSafeInteger(modifiedAt) && modifiedAt > 0 ? { modifiedAt } : {}),
+    ...(integrity === undefined ? {} : { integrity }),
   };
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle !== undefined) {
+    return toHex(new Uint8Array(await subtle.digest("SHA-256", buffer)));
+  }
+  // Plain-HTTP LAN/tailnet hubs are not a secure context, so the browser
+  // exposes no crypto.subtle; hash with the pinned pure-JS implementation.
+  return toHex(sha256(new Uint8Array(buffer)));
+}
+
+function compareSha(actual: string | undefined, expected: string): DocFileIntegrity {
+  if (actual === undefined) return "unverified";
+  return actual === expected ? "verified" : "mismatch";
+}
+
+/** How complete downloaded bytes compare against an attachment's SHA-256. */
+export async function docBytesIntegrity(bytes: ArrayBuffer, expectedSha: string): Promise<DocFileIntegrity> {
+  return compareSha(await sha256Hex(bytes), expectedSha);
 }
 
 // etagRevision reads the revision out of an ETag. The hub sends the whole

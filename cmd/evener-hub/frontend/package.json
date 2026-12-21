@@ -23,6 +23,7 @@
     "@fontsource-variable/schibsted-grotesk": "^5.3.0",
     "@fontsource-variable/source-serif-4": "^5.3.0",
     "@glass-sdk/liquid-glass": "0.0.3-beta.5",
+    "@noble/hashes": "1.8.2",
     "@tanstack/react-virtual": "^3.14.7",
     "anser": "^2.3.5",
     "dockview": "^7.0.2",

@@ -24,6 +24,9 @@ export interface FileReference {
   /** The reference names a file tile rather than a rendered image, even when
    * its media type could be displayed inline. */
   readonly forceFile?: boolean;
+  /** The staged attachment's content hash, for an attached upload whose read
+   * is verified against the bytes or whole-file revision it names. */
+  readonly expectedSha?: string;
 }
 
 export interface FileReferenceSpan {
@@ -171,7 +174,7 @@ export function bindServedPath(path: string, cwd: string, served?: ServedRoots):
 export function bindAttachedFilePath(
   path: string,
   name?: string,
-  options?: { forceFile?: boolean },
+  options?: { forceFile?: boolean; expectedSha?: string },
 ): FileReference | undefined {
   const normalized = normalizedPath(path);
   if (!normalized?.absolute) return undefined;
@@ -184,6 +187,7 @@ export function bindAttachedFilePath(
     provenance: "absolute",
     root: "attached",
     ...(options?.forceFile === true ? { forceFile: true } : {}),
+    ...(options?.expectedSha === undefined || options.expectedSha === "" ? {} : { expectedSha: options.expectedSha }),
   };
 }
 

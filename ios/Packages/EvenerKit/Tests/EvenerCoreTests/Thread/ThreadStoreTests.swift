@@ -793,6 +793,38 @@ struct ThreadStoreTests {
         handle.release()
     }
 
+    @Test func aRecordedFilePromotionReplacesItsDaemonProjectedPendingRow() async throws {
+        let file = InputItem(type: "file", name: "trace.txt", metadata: ["size": "5"])
+        let promotion = PendingMutation(
+            clientMutationId: "promote", method: "turn/promoteQueuedAsSteer", input: [file], queueEntryIds: ["q"])
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read([], requestGeneration: request?.requestGeneration ?? 0)
+            answer.thread.evener.pendingMutations = [promotion]
+            return answer
+        }
+        let handle = await opened()
+        defer { handle.release() }
+        let transcript = SessionTranscript(
+            thread: handle.store, pendingInputs: { [] }, hubReach: { .connected },
+            persistence: InMemoryPersistence(), readingKey: "promotion-place")
+        transcript.project()
+        #expect(transcript.pending.shown.map(\.id) == ["pending:promote"])
+
+        var recorded = K.item("t1", 0)
+        recorded.clientMutationId = "promote"
+        wire.respond(to: historyRead) { call in
+            let request = try? call.decoded(ThreadReadParams.self)
+            var answer = K.read(
+                [K.turn("t1", 1, [recorded])], requestGeneration: request?.requestGeneration ?? 0)
+            answer.thread.evener.pendingMutations = [promotion]
+            return answer
+        }
+        _ = try await handle.store.reread()
+        transcript.project()
+        #expect(transcript.pending.shown.isEmpty)
+    }
+
     // MARK: Older pages
 
     @Test func aNoticePassageRestoresToTheSameSourceAfterPrependingOlderNotices() async throws {

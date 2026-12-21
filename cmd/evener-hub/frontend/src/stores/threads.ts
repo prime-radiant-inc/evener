@@ -43,6 +43,7 @@ import {
   applyNotification,
   applyReadModel,
   applyReadResponse,
+  attachmentMarkerKey,
   buildDehydratedComposerInput,
   buildDehydratedInput,
   buildInput,
@@ -9176,19 +9177,25 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
     // served from an attachment is staged beside the item, so the row resolves
     // its thumbnail again after a reload; without either, the row keeps its
     // counts but loses its thumbnails until the daemon publishes the turn.
+    // A daemon-supplied file instead keeps the attachment reference and
+    // content hash the projection named, so the promoted row can fetch its
+    // bytes on demand.
     const durable = (display.attachments ?? []).map((attachment) => ({
       ...attachment,
       kind: attachment.kind ?? "image",
     }));
-    const refs: InputAttachment[] = durable.map((attachment) => ({
-      marker: attachment.marker,
-      kind: attachment.kind,
-      mediaType: attachment.mediaType,
-      name: attachment.name,
-      size: attachment.size,
-      contentSha: attachment.contentSha,
-      attachmentRefId: attachment.presentationId,
-    }));
+    const projectedFiles = new Map<string, PendingMessageFile>();
+    for (const file of display.files ?? []) {
+      if (file.marker !== undefined) projectedFiles.set(attachmentMarkerKey("file", file.marker), file);
+    }
+    const refs: InputAttachment[] = dehydratedAttachmentRefs(durable, durable).map((ref) => {
+      const projected = ref.kind === "file" ? projectedFiles.get(attachmentMarkerKey(ref.kind, ref.marker)) : undefined;
+      return {
+        ...ref,
+        ...(projected?.path === undefined ? {} : { path: projected.path }),
+        ...(projected?.sha === undefined ? {} : { sha: projected.sha }),
+      };
+    });
     let nextMarker = refs.length + 1;
     const previewRefs: InputAttachment[] = [];
     if (!durable.some((attachment) => (attachment.kind ?? "image") === "image")) {
@@ -9230,6 +9237,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           mediaType: file.mediaType ?? "application/octet-stream",
           name: file.name,
           ...(file.size === undefined ? {} : { size: file.size }),
+          ...(file.path === undefined ? {} : { path: file.path }),
+          ...(file.sha === undefined ? {} : { sha: file.sha }),
         });
         nextMarker += 1;
       }

@@ -287,6 +287,81 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(promoted.first?.images(sessionRoute: nil).first?.image == queued.images(sessionRoute: nil).first?.image)
     }
 
+    @Test func anotherClientsProjectedFileKeepsItsPathAndHashForOpening() throws {
+        let sha = "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470"
+        let file = InputItem(
+            type: "file", name: "trace.txt", path: "/scratch/uploads/trace.txt",
+            metadata: ["size": "5", "sha": sha])
+        let queue = QueueState(depth: 1, ids: ["q"], fileCounts: [1])
+        let input = PendingMutation(
+            clientMutationId: "m", method: "turn/queue", input: [file], queueEntryIds: ["q"])
+        let row = try #require(
+            PendingRows(queue: queue, statusType: "active", pending: [], projected: [input]).shown.first)
+        let pending = try #require(row.attachmentItems.first)
+        #expect(pending.path == "/scratch/uploads/trace.txt")
+        #expect(pending.metadata["sha"] == sha)
+        var model = ThreadModel(ref: "local:s", threadId: "s", lastFrameAt: .now)
+        model.scratchDir = "/scratch"
+        let working = try #require(WorkingFile(pendingFile: pending, model: model))
+        #expect(working.path == "/scratch/uploads/trace.txt")
+        #expect(working.name == "trace.txt")
+        #expect(working.expectedSha == sha)
+    }
+
+    @Test func daemonProjectedFilePromotionKeepsItsFileOpenableAfterTheQueueEntryLeaves() throws {
+        let sha = "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470"
+        let file = InputItem(
+            type: "file", name: "trace.txt", path: "/scratch/uploads/trace.txt",
+            metadata: ["size": "5", "sha": sha])
+        let promotion = PendingMutation(
+            clientMutationId: "promote-web", method: "turn/promoteQueuedAsSteer",
+            input: [InputItem(type: "text", text: "steer this"), file], queueEntryIds: ["q"])
+        let rows = PendingRows(
+            queue: QueueState(depth: 0), statusType: "active", pending: [], projected: [promotion])
+        let row = try #require(rows.shown.first)
+        #expect(rows.shown.map(\.id) == ["pending:promote-web"])
+        #expect(row.state == .sending)
+        #expect(row.text == "steer this")
+        #expect(row.attachmentCount == 1)
+        #expect(row.origin == .pending(clientMutationId: "promote-web"))
+        let pending = try #require(row.attachmentItems.first)
+        #expect(pending.path == "/scratch/uploads/trace.txt")
+        #expect(pending.metadata["sha"] == sha)
+        var model = ThreadModel(ref: "local:s", threadId: "s", lastFrameAt: .now)
+        model.scratchDir = "/scratch"
+        let working = try #require(WorkingFile(pendingFile: pending, model: model))
+        #expect(working.path == "/scratch/uploads/trace.txt")
+        #expect(working.expectedSha == sha)
+    }
+
+    @Test func daemonProjectedFilePromotionDeduplicatesALocalPendingSubmission() {
+        let file = InputItem(type: "file", name: "trace.txt", metadata: ["size": "5"])
+        let promotion = PendingMutation(
+            clientMutationId: "promote", method: "turn/promoteQueuedAsSteer", input: [file], queueEntryIds: ["q"])
+        var local = PendingInput(
+            id: "promote", text: "steer this", attachmentCount: 1, delivery: .sending, kind: .promote)
+        local.attachmentItems = [file]
+        let rows = PendingRows(
+            queue: QueueState(depth: 0), statusType: "active", pending: [local], projected: [promotion])
+        #expect(rows.shown.map(\.id) == ["pending:promote"])
+        #expect(rows.shown.first?.attachmentItems == [file])
+    }
+
+    @Test func daemonProjectedFilePromotionDeduplicatesALocalPromotionOfTheSameQueueEntry() {
+        let file = InputItem(type: "file", name: "trace.txt", metadata: ["size": "5"])
+        let promotion = PendingMutation(
+            clientMutationId: "web-promote", method: "turn/promoteQueuedAsSteer", input: [file],
+            queueEntryIds: ["q"])
+        var local = PendingInput(
+            id: "phone-promote", text: "steer this", attachmentCount: 1, delivery: .sending, kind: .promote)
+        local.promotedEntryId = "q"
+        local.attachmentItems = [file]
+        let rows = PendingRows(
+            queue: QueueState(depth: 0), statusType: "active", pending: [local], projected: [promotion])
+        #expect(rows.shown.map(\.id) == ["pending:phone-promote"])
+        #expect(rows.shown.first?.attachmentItems == [file])
+    }
+
     @Test func theQueueShowsInOrderThenOwnInputNotInIt() {
         let queue = QueueState(depth: 2, ids: ["q1", "q2"], clientMutationIds: ["m1", ""], texts: ["first", ""], imageCounts: [1, 0])
         var preview = queue

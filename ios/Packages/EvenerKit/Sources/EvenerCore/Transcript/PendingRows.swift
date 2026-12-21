@@ -51,15 +51,34 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
 }
 
 extension InputItem {
-    /// A pending file is a label until the hub records its staged path. A photo can carry a preview.
+    /// A pending file keeps the hub's projected staged path and content hash
+    /// so the app can open its bytes on demand. A photo can carry a preview.
     var pendingAttachment: InputItem? {
         if type == InputItemTypeValue.image { return self }
         guard type == InputItemTypeValue.file else { return nil }
         var file = self
         if file.metadata["size"] == nil, !data.isEmpty { file.metadata["size"] = String(data.count) }
         file.data = Data()
-        file.path = ""
         return file
+    }
+}
+
+extension PendingMutation {
+    /// A daemon-projected promotion with files keeps its pending row after the
+    /// queue entry leaves the queue, so the phone can still open its files.
+    var projectedFilePromotion: PendingInput? {
+        guard method == "turn/promoteQueuedAsSteer", !clientMutationId.isEmpty else { return nil }
+        let attachments = input.compactMap(\.pendingAttachment)
+        guard attachments.contains(where: { $0.type == InputItemTypeValue.file }) else { return nil }
+        var promotion = PendingInput(
+            id: clientMutationId,
+            text: input.filter { $0.type == InputItemTypeValue.text }.map(\.text).joined(separator: "\n"),
+            attachmentCount: attachments.count,
+            delivery: .sending,
+            kind: .promote
+        )
+        promotion.attachmentItems = attachments
+        return promotion
     }
 }
 
@@ -116,14 +135,22 @@ public struct PendingRows: Hashable, Sendable {
     public var shown: [PendingRow]
     public var moreQueued: Int
 
-    /// The session's queue in order, then this client's inputs the queue
-    /// does not already show. `statusType` is the thread status's type,
-    /// which decides whether the queue is held.
+    /// The session's queue in order, then this client's inputs and daemon
+    /// projected file promotions the queue does not already show. `statusType`
+    /// is the thread status's type, which decides whether the queue is held.
     public init(queue: QueueState?, statusType: String, pending: [PendingInput], projected: [PendingMutation] = []) {
         var rows: [PendingRow] = []
         var queuedInputs = Set<String>()
+        let localIds = Set(pending.map(\.id))
+        let locallyPromotedEntries = Set(pending.compactMap(\.promotedEntryId))
+        let projectedPromotions = projected.compactMap { mutation -> PendingInput? in
+            guard !localIds.contains(mutation.clientMutationId),
+                !mutation.queueEntryIds.contains(where: locallyPromotedEntries.contains) else { return nil }
+            return mutation.projectedFilePromotion
+        }
+        let inputs = pending + projectedPromotions
         let content = QueuedMessageInputs(projected, local: pending)
-        let promoted = Set(pending.compactMap(\.promotedEntryId))
+        let promoted = Set(inputs.compactMap(\.promotedEntryId))
         let depth = queue?.depth ?? 0
         let held = (statusType == "idle" || statusType == "systemError") && depth > 0
         for index in 0..<max(depth, 0) {
@@ -144,7 +171,7 @@ public struct PendingRows: Hashable, Sendable {
                     clientMutationId: mutationId
                 ))
         }
-        for input in pending where !queuedInputs.contains(input.id) {
+        for input in inputs where !queuedInputs.contains(input.id) {
             let state: PendingRow.State =
                 switch input.delivery {
                 case .sending: .sending

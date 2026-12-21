@@ -1,4 +1,5 @@
 import AppWireTypes
+import CryptoKit
 import Foundation
 import HubPairing
 
@@ -9,6 +10,7 @@ public struct WorkingFile: Hashable, Sendable {
     public let path: String
     public let name: String
     public let previewAsImage: Bool
+    public let expectedSha: String?
 
     public init?(path: String, model: ThreadModel) {
         guard let normalized = Self.normalize(path), !model.imageSessionId.isEmpty else { return nil }
@@ -31,19 +33,35 @@ public struct WorkingFile: Hashable, Sendable {
     }
 
     public init?(attachment: AttachedFile, inherited: Bool, model: ThreadModel) {
-        guard !inherited, !model.imageSessionId.isEmpty, let target = Self.normalize(attachment.path),
-              target.hasPrefix("/") else { return nil }
-        let name = (attachment.name as NSString).lastPathComponent
-        self.init(target: target, name: name.isEmpty ? (target as NSString).lastPathComponent : name,
-                  model: model, image: attachment.size <= 8 * 1024 * 1024)
+        guard !inherited else { return nil }
+        self.init(stagedPath: attachment.path, name: attachment.name, size: attachment.size,
+                  expectedSha: attachment.sha.trimmed.nonEmpty, model: model)
     }
 
-    private init(target: String, name: String, model: ThreadModel, image: Bool) {
+    public init?(pendingFile item: InputItem, model: ThreadModel) {
+        guard item.type == InputItemTypeValue.file else { return nil }
+        self.init(stagedPath: item.path, name: item.name, size: item.metadata["size"].flatMap(Int.init) ?? 0,
+                  expectedSha: item.metadata["sha"].flatMap { $0.trimmed.nonEmpty }, model: model)
+    }
+
+    private init?(
+        stagedPath path: String, name: String, size: Int, expectedSha: String?, model: ThreadModel
+    ) {
+        guard !model.imageSessionId.isEmpty, let target = Self.normalize(path), target.hasPrefix("/") else {
+            return nil
+        }
+        let component = (name as NSString).lastPathComponent
+        self.init(target: target, name: component.isEmpty ? (target as NSString).lastPathComponent : component,
+                  model: model, image: size <= AttachmentLimits.maxImageBytes, expectedSha: expectedSha)
+    }
+
+    private init(target: String, name: String, model: ThreadModel, image: Bool, expectedSha: String? = nil) {
         self.ref = model.ref
         self.sessionID = model.imageSessionId
         self.path = target
         self.name = [".", "..", "", "/"].contains(name) ? (target as NSString).lastPathComponent : name
         previewAsImage = image && ["png", "jpg", "jpeg", "webp", "gif"].contains((name as NSString).pathExtension.lowercased())
+        self.expectedSha = expectedSha
     }
 
     static func normalize(_ path: String) -> String? {
@@ -52,6 +70,30 @@ public struct WorkingFile: Hashable, Sendable {
         let segments = path.split(separator: "/")
         guard !segments.contains(".."), segments.last != "." else { return nil }
         return (path.hasPrefix("/") ? "/" : "") + segments.filter { $0 != "." }.joined(separator: "/")
+    }
+
+    func verify(_ data: Data) throws {
+        guard let expectedSha else { return }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard digest == expectedSha else { throw WorkingFileError.contentMismatch }
+    }
+
+    @discardableResult
+    func verify(_ response: HubHTTPResponse) throws -> WorkingFileIntegrity {
+        guard let expectedSha else { return .verified }
+        if let revision = response.revision {
+            guard revision == expectedSha else { throw WorkingFileError.contentMismatch }
+            return .verified
+        }
+        guard !response.truncated else { return .unverified }
+        try verify(response.body)
+        return .verified
+    }
+
+    func verifyDownloadedFile(at destination: URL) throws {
+        guard expectedSha != nil else { return }
+        guard let data = try? Data(contentsOf: destination) else { throw WorkingFileError.contentUnverified }
+        try verify(data)
     }
 
     public init?(url: URL, model: ThreadModel) {
@@ -176,22 +218,58 @@ public enum WorkingFileContent: Equatable, Sendable {
     }
 }
 
+public enum WorkingFileIntegrity: Equatable, Sendable {
+    case verified
+    case unverified
+}
+
+public struct WorkingFilePreview: Equatable, Sendable {
+    public let content: WorkingFileContent
+    public let integrity: WorkingFileIntegrity
+
+    public init(content: WorkingFileContent, integrity: WorkingFileIntegrity) {
+        self.content = content
+        self.integrity = integrity
+    }
+}
+
 public enum WorkingFileError: Error, Equatable, Sendable {
     case sessionChanged
     case refused(Int)
     case exportNeedsHostUpdate(String)
     case exportUpdateTargetUnknown(hub: String, host: String)
+    case contentMismatch
+    case contentUnverified
 }
 
 extension HubSession {
-    func preview(_ file: WorkingFile) async throws -> WorkingFileContent {
+    func download(_ file: WorkingFile, to destination: URL) async throws -> HubHTTPResponse {
+        let response = try await download(
+            path: "/doc/file",
+            query: [("session", file.ref), ("path", file.path), ("format", "download"), ("name", file.name)],
+            to: destination)
+        guard response.status == 200 else { return response }
+        do {
+            try file.verifyDownloadedFile(at: destination)
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        return response
+    }
+
+    func preview(_ file: WorkingFile) async throws -> WorkingFilePreview {
         let query = [("session", file.ref), ("path", file.path)]
         if file.previewAsImage {
-            let image = try await get(path: "/doc/image", query: query, responseLimit: 8 * 1024 * 1024)
-            if image.status == 200 { return .image(image.body) }
+            let image = try await get(path: "/doc/image", query: query, responseLimit: AttachmentLimits.maxImageBytes)
+            if image.status == 200 {
+                let integrity = try file.verify(image)
+                return WorkingFilePreview(content: .image(image.body), integrity: integrity)
+            }
         }
         let raw = try await get(path: "/doc/file", query: query + [("format", "raw")], responseLimit: 512 * 1024)
         guard raw.status == 200 else { throw WorkingFileError.refused(raw.status) }
-        return WorkingFileContent(raw: raw)
+        let integrity = try file.verify(raw)
+        return WorkingFilePreview(content: WorkingFileContent(raw: raw), integrity: integrity)
     }
 }

@@ -71,9 +71,10 @@ struct PersonBubble: View, Equatable {
 /// filled, and says where it stands, so nobody takes it for delivered.
 struct PendingBubble: View, Equatable {
     let pending: PendingRow
+    let model: ThreadModel?
 
     nonisolated static func == (lhs: PendingBubble, rhs: PendingBubble) -> Bool {
-        lhs.pending == rhs.pending
+        lhs.pending == rhs.pending && lhs.model == rhs.model
     }
 
     var body: some View {
@@ -85,7 +86,7 @@ struct PendingBubble: View, Equatable {
                         .textStyle(.message)
                         .foregroundStyle(Theme.inkSecondary)
                 }
-                PendingAttachmentLabels(items: pending.attachmentItems, count: pending.attachmentCount)
+                PendingAttachmentLabels(items: pending.attachmentItems, count: pending.attachmentCount, model: model)
             }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)

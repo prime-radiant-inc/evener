@@ -3675,8 +3675,9 @@ func TestClientMutationReceiptsSkipsInFlightAndRejected(t *testing.T) {
 
 // TestClientMutationDrainKeepsFileItemsInPendingInput pins that draining queued
 // file attachments into steering keeps a {type:"file"} placeholder for each
-// attachment in the pending input, drained entries first, with neither bytes nor
-// a path. Without it the reconnect projection loses the attachment items.
+// attachment in the pending input, drained entries first, naming its staged
+// upload path and content hash without inline bytes. Without it the reconnect
+// projection loses the attachment items.
 func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 	t.Parallel()
 	s := newTestSessionForEnvctx(t)
@@ -3713,23 +3714,33 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 			fileItems = append(fileItems, item)
 		}
 	}
-	want := []struct{ name, marker, size string }{
-		{"drain.csv", "2", strconv.Itoa(len("drained bytes"))},
-		{"extra.csv", "3", strconv.Itoa(len("extra bytes"))},
+	want := []struct {
+		name, marker string
+		data         []byte
+	}{
+		{"drain.csv", "2", []byte("drained bytes")},
+		{"extra.csv", "3", []byte("extra bytes")},
 	}
 	if len(fileItems) != len(want) {
 		t.Fatalf("pending file items = %+v, want %d (drained first, then the drain's own)", fileItems, len(want))
 	}
+	drainedFiles := s.clientMutations.snapshot().Journal["cm-file-drain-input"].Files
 	for i, w := range want {
 		item := fileItems[i]
 		if item.Name != w.name || item.MediaType != "text/csv" || item.Metadata["marker"] != w.marker {
 			t.Errorf("file item %d = %+v, want %s with marker %s", i, item, w.name, w.marker)
 		}
-		if item.Metadata["size"] != w.size {
-			t.Errorf("file item %d size = %q, want %q (%+v)", i, item.Metadata["size"], w.size, item)
+		if got, want := item.Metadata["size"], strconv.Itoa(len(w.data)); got != want {
+			t.Errorf("file item %d size = %q, want %q (%+v)", i, got, want, item)
 		}
-		if len(item.Data) != 0 || item.Path != "" {
-			t.Errorf("file item %d carries bytes or a path: %+v", i, item)
+		if got, want := item.Metadata["sha"], sha256Hex(w.data); got != want {
+			t.Errorf("file item %d sha = %q, want %q (%+v)", i, got, want, item)
+		}
+		if i < len(drainedFiles) && item.Path != drainedFiles[i].Path {
+			t.Errorf("file item %d path = %q, want %q (%+v)", i, item.Path, drainedFiles[i].Path, item)
+		}
+		if len(item.Data) != 0 {
+			t.Errorf("file item %d carries inline bytes: %+v", i, item)
 		}
 	}
 
@@ -3927,6 +3938,58 @@ func TestClientMutationQueuedFileProjectionCarriesStagedSize(t *testing.T) {
 	if got, want := item.Metadata["size"], strconv.Itoa(len(data)); got != want {
 		t.Fatalf("pending file item size = %q, want %q (%+v)", got, want, item)
 	}
+}
+
+// TestClientMutationFileProjectionCarriesAttachmentReferenceAndHash pins the
+// queued and promoted projections a second client reads: each projected
+// {type:"file"} item carries the staged upload's path and content hash beside
+// its marker and size, so that client can fetch the bytes on demand.
+func TestClientMutationFileProjectionCarriesAttachmentReferenceAndHash(t *testing.T) {
+	t.Parallel()
+	s := newTestSessionForEnvctx(t)
+	defer s.Close()
+	serveSessionWithMutationStore(t, s)
+
+	data := []byte("a,b\n1,2\n")
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "cm-file-identity",
+		Input:            fileInputMutation("review (attached file 2: review.csv)", "review.csv", data, "2"),
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	wantPath := s.clientMutations.snapshot().Journal["cm-file-identity"].Files[0].Path
+	if wantPath == "" {
+		t.Fatal("staged file has no materialized path")
+	}
+	assertProjected := func(t *testing.T, item appwire.InputItem) {
+		t.Helper()
+		if item.Path != wantPath {
+			t.Errorf("projected file path = %q, want %q (%+v)", item.Path, wantPath, item)
+		}
+		if got, want := item.Metadata["sha"], sha256Hex(data); got != want {
+			t.Errorf("projected file sha = %q, want %q (%+v)", got, want, item)
+		}
+		if got, want := item.Metadata["size"], strconv.Itoa(len(data)); got != want {
+			t.Errorf("projected file size = %q, want %q (%+v)", got, want, item)
+		}
+		if len(item.Data) != 0 {
+			t.Errorf("projected file carries inline bytes: %+v", item)
+		}
+	}
+
+	queued := projectedPendingFiles(t, s, "cm-file-identity", "review.csv")["review.csv"]
+	assertProjected(t, queued)
+
+	entryID := s.clientMutations.snapshot().InputQueue[0].ID
+	if _, err := s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
+		ClientMutationID: "cm-file-identity-promoted",
+		Index:            0,
+		ExpectedEntryID:  entryID,
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationPromoteQueuedAsSteer: %v", err)
+	}
+	promoted := projectedPendingFiles(t, s, "cm-file-identity-promoted", "review.csv")["review.csv"]
+	assertProjected(t, promoted)
 }
 
 // TestClientMutationClaimedFileProjectionCarriesStagedSize covers the

@@ -136,8 +136,9 @@ public final class SessionTranscript {
     public var pending: PendingRows {
         let model = thread.model
         let inputs = pendingInputs().filter { !recorded.contains($0.id) }
+        let projected = (model?.pendingMutations ?? []).filter { !recorded.contains($0.clientMutationId) }
         return PendingRows(queue: model?.queue, statusType: model?.status.type ?? "", pending: inputs,
-                           projected: model?.pendingMutations ?? [])
+                           projected: projected)
     }
 
     // MARK: Where the person was reading

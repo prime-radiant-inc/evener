@@ -72,6 +72,20 @@ test("clicking a staged file opens its attached target and keeps image sizing be
   expect(documentPaneState(document)?.reference?.forceFile).toBeUndefined();
 });
 
+test("clicking a pending file with a projected hash threads it into the document reference", async () => {
+  const user = userEvent.setup();
+  const sha = "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470";
+  const file: ItemFile = { name: "notes.txt", size: 5, path: "/scratch/uploads/notes.txt", sha };
+  renderFiles([file]);
+
+  await user.click(screen.getByTestId("file-attachment-button"));
+
+  const document = documentForPath(file.path as string);
+  if (!document) throw new Error("clicking the file did not open a document");
+  expect(document.params).toMatchObject({ expectedSha: sha });
+  expect(documentPaneState(document)?.reference).toMatchObject({ expectedSha: sha });
+});
+
 test("a staged image over the inline limit opens as a file so the pane reads its bytes", async () => {
   const user = userEvent.setup();
   const file: ItemFile = {

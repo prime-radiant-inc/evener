@@ -8,6 +8,7 @@ struct WorkingFileView: View {
     let file: WorkingFile
 
     @State private var content: WorkingFileContent?
+    @State private var integrity: WorkingFileIntegrity = .verified
     @State private var failure: WorkingFileError?
     @State private var markdown = MarkdownContent()
     @State private var raw = false
@@ -33,6 +34,8 @@ struct WorkingFileView: View {
                     case .refused(403): Text("This session does not have access to that path.")
                     case .refused(404): Text("The file is no longer at this path.")
                     case .refused(501): Text("Update Evener on the session’s host to read its files here.")
+                    case .contentMismatch: Text("This file no longer matches the staged attachment.")
+                    case .contentUnverified: Text("This file could not be verified against the staged attachment.")
                     default: Text("The hub couldn’t read this file.")
                     }
                 } actions: {
@@ -44,6 +47,12 @@ struct WorkingFileView: View {
                         Text(verbatim: file.shownPath(workingDirectory: scope.thread.model?.cwd))
                             .textStyle(.code).foregroundStyle(Theme.inkSecondary)
                             .textSelection(.enabled)
+                        if integrity == .unverified {
+                            Text("Preview unverified. Save or share the complete file to verify it against the staged attachment.")
+                                .textStyle(.caption)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .accessibilityIdentifier("file.unverified")
+                        }
                         switch content {
                         case .text(let text, let truncated):
                             if truncated { Text("Showing the first 512 KB. Save the file for the complete contents.").textStyle(.caption) }
@@ -153,6 +162,10 @@ struct WorkingFileView: View {
                 Text("Update Evener on \(host) to save or share this file.")
             case .exportUpdateTargetUnknown(let hub, let host):
                 Text("Saving and sharing require file downloads on both the paired hub (\(hub)) and the session’s host (\(host)). Check for updates on both.")
+            case .contentMismatch:
+                Text("This file does not match the staged attachment's content hash.")
+            case .contentUnverified:
+                Text("This file could not be verified against the staged attachment.")
             default: EmptyView()
             }
         }
@@ -167,11 +180,12 @@ struct WorkingFileView: View {
     private func load() async {
         do {
             let next = try await scope.preview(file)
-            if case .text(let source, _) = next, isMarkdown {
+            if case .text(let source, _) = next.content, isMarkdown {
                 await markdown.update(source, isStreaming: false).value
             }
             guard !Task.isCancelled else { return }
-            content = next
+            content = next.content
+            integrity = next.integrity
             failure = nil
         } catch {
             guard !Task.isCancelled else { return }

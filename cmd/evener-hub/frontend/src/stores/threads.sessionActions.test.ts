@@ -8,6 +8,7 @@ import {
   type AnyNotification,
   ErrorTranscriptHistoryFailed,
   hydrateThread,
+  type InputItem,
   type NotesHumanSetResponse,
   RequestTimeoutError,
   type ThreadReadResponse,
@@ -2370,6 +2371,10 @@ describe("useThreadsStore.drainAsSteer", () => {
 });
 
 describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
+  function optimisticInput(record: { optimisticDisplay?: unknown } | undefined): InputItem[] {
+    return (record?.optimisticDisplay as { input?: InputItem[] } | undefined)?.input ?? [];
+  }
+
   test("promoteQueuedAsSteer sends turn/promoteQueuedAsSteer with {ref, index, expectedEntryId}", async () => {
     const fake = connectMutationClient();
     await ensureActiveMutationTarget(fake, "ref_a");
@@ -2493,6 +2498,92 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
         ?.input ?? [];
     const image = input.find((item) => item.type === "image");
     expect(image && `data:${image.mediaType};base64,${image.data}`).toBe(preview);
+  });
+
+  test("promoteQueuedAsSteer keeps a daemon-supplied file's attachment reference and content hash", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-file-identity" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      files: [
+        {
+          name: "notes.txt",
+          mediaType: "text/plain",
+          size: 5,
+          marker: 1,
+          path: "/scratch/uploads/notes.txt",
+          sha: "abc123",
+        },
+      ],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    expect(record?.attachments).toEqual([]);
+    const input = optimisticInput(record);
+    expect(input.find((item) => item.type === "file")).toEqual({
+      type: "file",
+      mediaType: "text/plain",
+      name: "notes.txt",
+      path: "/scratch/uploads/notes.txt",
+      metadata: { marker: "1", size: "5", sha: "abc123" },
+    });
+  });
+
+  test("promoteQueuedAsSteer keeps a durable file's projected path and content hash", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-durable-file-identity" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+    const fileBlob = new Blob([new Uint8Array([4, 5, 6])], { type: "text/plain" });
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      files: [
+        {
+          name: "notes.txt",
+          mediaType: "text/plain",
+          size: 3,
+          marker: 1,
+          path: "/scratch/uploads/notes.txt",
+          sha: "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470",
+        },
+      ],
+      attachments: [
+        {
+          presentationId: "file-1",
+          marker: 1,
+          kind: "file",
+          name: "notes.txt",
+          mediaType: "text/plain",
+          size: 3,
+          contentSha: "sha-file",
+          blob: fileBlob,
+        },
+      ],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    const input = optimisticInput(record);
+    expect(input.find((item) => item.type === "file")).toEqual({
+      type: "file",
+      mediaType: "text/plain",
+      name: "notes.txt",
+      path: "/scratch/uploads/notes.txt",
+      metadata: {
+        marker: "1",
+        attachmentRefId: "file-1",
+        contentSha: "sha-file",
+        size: "3",
+        sha: "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470",
+      },
+    });
   });
 
   test("promoteQueuedAsSteer keeps a served preview's attachment identity in the optimistic input", async () => {

@@ -859,6 +859,18 @@ describe("attached-root references", () => {
     });
   });
 
+  it("carries the projected content hash for verification when one is known", () => {
+    const sha = "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470";
+    expect(bindAttachedFilePath(upload, "big.png", { expectedSha: sha })).toEqual({
+      path: "big.png",
+      cwd: "",
+      readTarget: upload,
+      provenance: "absolute",
+      root: "attached",
+      expectedSha: sha,
+    });
+  });
+
   it("refuses a relative path, a traversal, and a name with no basename", () => {
     for (const value of ["big.png", "uploads/../big.png", "..", "", "/tmp/x/", "//tmp/x.png"]) {
       expect(bindAttachedFilePath(value, "big.png")).toBeUndefined();

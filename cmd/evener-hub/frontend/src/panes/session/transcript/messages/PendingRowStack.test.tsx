@@ -15,6 +15,7 @@ import { resetConnectionStoreForTests } from "../../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { connectFakeClient } from "../../../../testing/connectionTestUtils";
+import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import type { PendingTurnEntry } from "../../composer/queue/pendingReconcile";
 import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "../../composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "../../composer/queue/testing/flushPendingTurnsProjection";
@@ -1203,6 +1204,29 @@ test("a foreign queued file whose projection names no size claims no size", asyn
   const chip = screen.getByTestId("file-attachment-chip");
   expect(chip.textContent).toContain("notes.pdf");
   expect(chip.textContent).not.toContain(formatBytes(0));
+});
+
+test("a foreign queued file whose projection names a staged path opens it on demand", async () => {
+  const fake = connectFakeClient();
+  fake.on("thread/read", () =>
+    foreignQueuedFileRead("q_path_file", "cm_path_file", {
+      type: "file",
+      name: "notes.pdf",
+      mediaType: "application/pdf",
+      path: "/scratch/uploads/notes.pdf",
+      metadata: { marker: "1", size: "2048", sha: "abc123" },
+    }),
+  );
+  await threadsStore.getState().ensureThread("ref_a");
+  const thread = threadsStore.getState().threads.get("ref_a");
+  render(
+    <TranscriptRenderProvider sessionRef="ref_a" sourcePaneId="pane_a" thread={thread}>
+      <PendingRowStack ref="ref_a" />
+    </TranscriptRenderProvider>,
+  );
+  const control = screen.getByTestId("file-attachment-button");
+  expect(control.textContent).toContain("notes.pdf");
+  expect(screen.queryByTestId("file-attachment-chip")).toBeNull();
 });
 
 // A promotion's optimistic input is the promoted row's display composition,
