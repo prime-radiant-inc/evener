@@ -194,6 +194,12 @@ function BoundDocument({
 }: PaneProps<DocParams> & { reference: FileReference; reopen: number; visible: boolean }) {
   const read = useDocumentRead(params.session, reference, reopen, visible);
   const hasContent = read.content !== undefined || read.imageGeneration !== undefined;
+  const integrityNotice =
+    read.content?.integrity === "mismatch"
+      ? "This file does not match the staged attachment's content hash. Its bytes may have changed since it was attached."
+      : read.content?.integrity === "unverified"
+        ? "This file could not be verified against the staged attachment's content hash."
+        : undefined;
   // Cross-host file reads provide a capped preview. The image route delivers
   // its complete bytes. Download always goes through the owning host, which
   // serves the whole file even when only a preview was read here.
@@ -262,6 +268,11 @@ function BoundDocument({
         </Button>
       }
     >
+      {hasContent && integrityNotice !== undefined && (
+        <InlineNotice tone="danger" live="alert" data-testid="doc-integrity-notice">
+          {integrityNotice}
+        </InlineNotice>
+      )}
       {hasContent && read.notice && <InlineNotice>{read.notice}</InlineNotice>}
       {body}
     </PaneScaffold>
@@ -318,7 +329,10 @@ function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
     reference =
       params.attachedTarget === undefined
         ? undefined
-        : bindAttachedFilePath(params.attachedTarget, params.path, { forceFile: params.forceFile });
+        : bindAttachedFilePath(params.attachedTarget, params.path, {
+            forceFile: params.forceFile,
+            expectedSha: params.expectedSha,
+          });
   } else if (cwd) reference = bindFilePath(params.path, cwd);
   useLayoutEffect(() => {
     if (!pane || !reference || retained?.reference === reference) return;

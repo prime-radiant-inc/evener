@@ -33,6 +33,8 @@ struct WorkingFileView: View {
                     case .refused(403): Text("This session does not have access to that path.")
                     case .refused(404): Text("The file is no longer at this path.")
                     case .refused(501): Text("Update Evener on the session’s host to read its files here.")
+                    case .contentMismatch: Text("This file no longer matches the staged attachment.")
+                    case .contentUnverified: Text("This file could not be verified against the staged attachment.")
                     default: Text("The hub couldn’t read this file.")
                     }
                 } actions: {

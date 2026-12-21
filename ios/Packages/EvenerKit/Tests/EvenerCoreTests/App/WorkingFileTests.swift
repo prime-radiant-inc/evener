@@ -39,6 +39,24 @@ struct WorkingFileTests {
         #expect(WorkingFileContent(raw: response) == .binary(size: 300_000))
     }
 
+    @Test func aProjectedFileVerifiesTheFetchedBytesAndRevisionAgainstItsHash() throws {
+        let sha = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        let item = InputItem(
+            type: "file", name: "x.txt", path: "/scratch/uploads/x.txt", metadata: ["size": "1", "sha": sha])
+        var model = ThreadModel(ref: "local:s", threadId: "s", lastFrameAt: .now)
+        model.scratchDir = "/scratch"
+        let file = try #require(WorkingFile(pendingFile: item, model: model))
+        try file.verify(HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain"))
+        try file.verify(HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain", revision: sha))
+        #expect(throws: WorkingFileError.contentMismatch) {
+            try file.verify(HubHTTPResponse(status: 200, body: Data("changed".utf8), mediaType: "text/plain"))
+        }
+        #expect(throws: WorkingFileError.contentUnverified) {
+            try file.verify(
+                HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain", truncated: true))
+        }
+    }
+
     @Test func pathsBindToTheSessionAndItsAdvertisedRoots() throws {
         var model = ThreadModel(ref: "remote-box:worker", threadId: "worker", lastFrameAt: .now)
         model.cwd = "/project"

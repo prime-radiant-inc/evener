@@ -1,4 +1,5 @@
 import AppWireTypes
+import CryptoKit
 import Foundation
 import HubPairing
 
@@ -9,6 +10,7 @@ public struct WorkingFile: Hashable, Sendable {
     public let path: String
     public let name: String
     public let previewAsImage: Bool
+    public let expectedSha: String?
 
     public init?(path: String, model: ThreadModel) {
         guard let normalized = Self.normalize(path), !model.imageSessionId.isEmpty else { return nil }
@@ -35,15 +37,28 @@ public struct WorkingFile: Hashable, Sendable {
               target.hasPrefix("/") else { return nil }
         let name = (attachment.name as NSString).lastPathComponent
         self.init(target: target, name: name.isEmpty ? (target as NSString).lastPathComponent : name,
-                  model: model, image: attachment.size <= 8 * 1024 * 1024)
+                  model: model, image: attachment.size <= 8 * 1024 * 1024,
+                  expectedSha: attachment.sha.isEmpty ? nil : attachment.sha)
     }
 
-    private init(target: String, name: String, model: ThreadModel, image: Bool) {
+    public init?(pendingFile item: InputItem, model: ThreadModel) {
+        guard item.type == InputItemTypeValue.file, !model.imageSessionId.isEmpty,
+              let target = Self.normalize(item.path), target.hasPrefix("/") else { return nil }
+        let name = (item.name as NSString).lastPathComponent
+        let size = item.metadata["size"].flatMap(Int.init) ?? 0
+        let sha = item.metadata["sha"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(target: target, name: name.isEmpty ? (target as NSString).lastPathComponent : name,
+                  model: model, image: size <= 8 * 1024 * 1024,
+                  expectedSha: sha?.isEmpty == false ? sha : nil)
+    }
+
+    private init(target: String, name: String, model: ThreadModel, image: Bool, expectedSha: String? = nil) {
         self.ref = model.ref
         self.sessionID = model.imageSessionId
         self.path = target
         self.name = [".", "..", "", "/"].contains(name) ? (target as NSString).lastPathComponent : name
         previewAsImage = image && ["png", "jpg", "jpeg", "webp", "gif"].contains((name as NSString).pathExtension.lowercased())
+        self.expectedSha = expectedSha
     }
 
     static func normalize(_ path: String) -> String? {
@@ -52,6 +67,17 @@ public struct WorkingFile: Hashable, Sendable {
         let segments = path.split(separator: "/")
         guard !segments.contains(".."), segments.last != "." else { return nil }
         return (path.hasPrefix("/") ? "/" : "") + segments.filter { $0 != "." }.joined(separator: "/")
+    }
+
+    func verify(_ response: HubHTTPResponse) throws {
+        guard let expectedSha else { return }
+        if let revision = response.revision {
+            guard revision == expectedSha else { throw WorkingFileError.contentMismatch }
+            return
+        }
+        guard !response.truncated else { throw WorkingFileError.contentUnverified }
+        let digest = SHA256.hash(data: response.body).map { String(format: "%02x", $0) }.joined()
+        guard digest == expectedSha else { throw WorkingFileError.contentMismatch }
     }
 
     public init?(url: URL, model: ThreadModel) {
@@ -164,6 +190,8 @@ public enum WorkingFileError: Error, Equatable, Sendable {
     case refused(Int)
     case exportNeedsHostUpdate(String)
     case exportUpdateTargetUnknown(hub: String, host: String)
+    case contentMismatch
+    case contentUnverified
 }
 
 extension HubSession {
@@ -171,10 +199,14 @@ extension HubSession {
         let query = [("session", file.ref), ("path", file.path)]
         if file.previewAsImage {
             let image = try await get(path: "/doc/image", query: query, responseLimit: 8 * 1024 * 1024)
-            if image.status == 200 { return .image(image.body) }
+            if image.status == 200 {
+                try file.verify(image)
+                return .image(image.body)
+            }
         }
         let raw = try await get(path: "/doc/file", query: query + [("format", "raw")], responseLimit: 512 * 1024)
         guard raw.status == 200 else { throw WorkingFileError.refused(raw.status) }
+        try file.verify(raw)
         return WorkingFileContent(raw: raw)
     }
 }

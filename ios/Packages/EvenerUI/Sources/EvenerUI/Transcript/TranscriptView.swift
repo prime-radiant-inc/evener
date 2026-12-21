@@ -100,7 +100,10 @@ private struct TranscriptWaiting: View {
             let pending = scope.transcript.pending.shown
             if !pending.isEmpty {
                 VStack(spacing: 12) {
-                    ForEach(pending) { PendingBubble(pending: $0) }
+                    ForEach(pending) {
+                        PendingBubble(
+                            pending: $0, model: scope.thread.model, openFile: { app.router.push(.document($0)) })
+                    }
                 }
                 .padding(Metrics.pageMargin)
                 .frame(maxHeight: .infinity, alignment: .bottom)

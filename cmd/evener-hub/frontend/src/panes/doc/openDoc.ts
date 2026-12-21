@@ -44,6 +44,8 @@ export interface DocParams {
   /** The upload is shown as a file even when its name could render inline
    * (an image over the inline byte cap). */
   forceFile?: boolean;
+  /** The staged upload's projected content hash, verified when the pane reads. */
+  expectedSha?: string;
   kind: "file" | "image";
 }
 
@@ -98,7 +100,8 @@ function isRequestedDocument(pane: OpenPaneRecord, params: DocPaneParams): boole
     (candidate.artifactTarget ?? undefined) === (params.artifactTarget ?? undefined) &&
     (candidate.scratchTarget ?? undefined) === (params.scratchTarget ?? undefined) &&
     (candidate.attachedTarget ?? undefined) === (params.attachedTarget ?? undefined) &&
-    (candidate.forceFile ?? undefined) === (params.forceFile ?? undefined)
+    (candidate.forceFile ?? undefined) === (params.forceFile ?? undefined) &&
+    (candidate.expectedSha ?? undefined) === (params.expectedSha ?? undefined)
   );
 }
 
@@ -111,6 +114,7 @@ export function openDocBeside(request: DocumentOpenRequest): void {
     // directory it never had (`bindFilePath` refuses an empty cwd).
     reference = bindAttachedFilePath(request.reference.readTarget, request.reference.path, {
       forceFile: request.reference.forceFile,
+      expectedSha: request.reference.expectedSha,
     });
   } else {
     const path = request.reference.provenance === "absolute" ? request.reference.readTarget : request.reference.path;
@@ -132,6 +136,7 @@ export function openDocBeside(request: DocumentOpenRequest): void {
     ...(root === "scratch" ? { root, scratchTarget: reference.readTarget } : {}),
     ...(root === "attached" ? { root, attachedTarget: reference.readTarget } : {}),
     ...(root === "attached" && reference.forceFile === true ? { forceFile: true } : {}),
+    ...(root === "attached" && reference.expectedSha !== undefined ? { expectedSha: reference.expectedSha } : {}),
     kind: reference.forceFile === true ? "file" : isImagePath(reference.path) ? "image" : "file",
   };
   openBesideInPlace(params, request.sourcePaneId, reference);

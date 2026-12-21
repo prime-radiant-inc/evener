@@ -1098,8 +1098,8 @@ func rewriteAttachedMarkersInText(text string, mentions []appwire.InputMention, 
 
 // clientMutationFileInputItems describes the given attachments as the
 // {type:"file"} items a stored pending input carries: name, media type, and
-// marker only, never bytes or a path. The projection states each attachment's
-// size, serving-host path, and content hash from the durable record.
+// marker only, never bytes. The projection states each attachment's size,
+// serving-host path, and content hash from the durable record.
 func clientMutationFileInputItems(files []schema.AttachedFile) []appwire.InputItem {
 	if len(files) == 0 {
 		return nil

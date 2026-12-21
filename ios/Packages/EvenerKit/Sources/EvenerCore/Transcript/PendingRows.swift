@@ -51,14 +51,14 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
 }
 
 extension InputItem {
-    /// A pending file is a label until the hub records its staged path. A photo can carry a preview.
+    /// A pending file keeps the hub's projected staged path and content hash
+    /// so the app can open its bytes on demand. A photo can carry a preview.
     var pendingAttachment: InputItem? {
         if type == InputItemTypeValue.image { return self }
         guard type == InputItemTypeValue.file else { return nil }
         var file = self
         if file.metadata["size"] == nil, !data.isEmpty { file.metadata["size"] = String(data.count) }
         file.data = Data()
-        file.path = ""
         return file
     }
 }

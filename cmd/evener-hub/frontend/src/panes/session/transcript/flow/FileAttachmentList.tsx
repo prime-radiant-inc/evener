@@ -67,7 +67,10 @@ export function FileAttachmentList({ files, sessionRef, inherited }: FileAttachm
 
   function open(file: ItemFile) {
     if (session === undefined || sourcePaneId === undefined || file.path === undefined) return;
-    const reference = bindAttachedFilePath(file.path, file.name, { forceFile: file.size > MAX_IMAGE_BYTES });
+    const reference = bindAttachedFilePath(file.path, file.name, {
+      forceFile: file.size > MAX_IMAGE_BYTES,
+      ...(file.sha === undefined ? {} : { expectedSha: file.sha }),
+    });
     if (reference === undefined) return;
     openDocBeside({ session, reference, sourcePaneId });
   }

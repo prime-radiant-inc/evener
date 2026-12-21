@@ -74,7 +74,9 @@ export function useDocumentRead(
       };
       const readRawFile = async (): Promise<RawRead> => {
         try {
-          const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port);
+          const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port, {
+            expectedSha: captured.reference.expectedSha,
+          });
           publish({ content });
           return { outcome: "success", content };
         } catch (error) {
@@ -87,6 +89,10 @@ export function useDocumentRead(
       // through the raw file route: the pane shows its binary notice and
       // whole-file download rather than handing the image tag excess bytes.
       if (isImagePath(captured.reference.path) && captured.reference.forceFile !== true) {
+        if (captured.reference.expectedSha !== undefined) {
+          const verified = await readRawFile();
+          if (verified.outcome !== "success") return verified.outcome;
+        }
         return new Promise((resolve) => {
           const image = new Image();
           let settled = false;
@@ -103,7 +109,9 @@ export function useDocumentRead(
             if (loaded) {
               // A retired probe's load says nothing about what the pane shows.
               if (canPublish()) shownImage.current = captured.identity;
-              publish({ imageGeneration: attempt.generation });
+              // A verified attachment prefetched its raw read for integrity;
+              // keep that content so a mismatch stays visible above the image.
+              publish({ imageGeneration: attempt.generation }, captured.reference.expectedSha !== undefined);
               resolve("success");
               return;
             }

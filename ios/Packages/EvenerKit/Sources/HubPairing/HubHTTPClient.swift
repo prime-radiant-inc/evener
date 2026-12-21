@@ -30,14 +30,31 @@ public struct HubHTTPResponse: Sendable, Equatable {
     public var truncated: Bool
     /// The hub's size of the whole document when it served a capped preview.
     public var documentSize: Int64?
+    /// The whole-file sha256 a strong ETag names, when the route sent one.
+    public var revision: String?
 
-    public init(status: Int, body: Data, mediaType: String? = nil, truncated: Bool = false, documentSize: Int64? = nil) {
+    public init(
+        status: Int, body: Data, mediaType: String? = nil, truncated: Bool = false, documentSize: Int64? = nil,
+        revision: String? = nil
+    ) {
         self.status = status
         self.body = body
         self.mediaType = mediaType
         self.truncated = truncated
         self.documentSize = documentSize
+        self.revision = revision
     }
+}
+
+private func strongSHA256Revision(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+          trimmed.count == 66, trimmed.first == "\"", trimmed.last == "\"" else { return nil }
+    let hex = String(trimmed.dropFirst().dropLast())
+    guard hex.count == 64 else { return nil }
+    let lowercaseHex = hex.unicodeScalars.allSatisfy { scalar in
+        (UInt32(48)...UInt32(57)).contains(scalar.value) || (UInt32(97)...UInt32(102)).contains(scalar.value)
+    }
+    return lowercaseHex ? hex : nil
 }
 
 public enum HubHTTPError: Error, Equatable, Sendable {
@@ -152,7 +169,8 @@ public final class URLSessionHubHTTPClient: HubHTTPClient {
         }
         return HubHTTPResponse(status: http.statusCode, body: body, mediaType: http.mimeType,
                                truncated: http.value(forHTTPHeaderField: "X-Doc-Truncated") == "true",
-                               documentSize: http.value(forHTTPHeaderField: "X-Doc-Total-Size").flatMap(Int64.init))
+                               documentSize: http.value(forHTTPHeaderField: "X-Doc-Total-Size").flatMap(Int64.init),
+                               revision: strongSHA256Revision(http.value(forHTTPHeaderField: "ETag")))
     }
 
     /// Whole files go directly to disk. A refused response leaves the destination untouched.

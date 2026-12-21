@@ -1170,3 +1170,24 @@ test("an attached upload downloads its staged bytes under its display name", asy
   const url = new URL(anchors[0]?.getAttribute("href") ?? "", "http://fixture");
   expect(url.searchParams.get("name")).toBe("report.csv");
 });
+
+test("an attached upload whose read differs from its projected hash surfaces the mismatch", async () => {
+  const actualSha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+  respond("changed", 200, { ETag: `"${actualSha}"` });
+  const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
+  const reference = bindAttachedFilePath("/state/scratch/uploads/report.csv", "report.csv", {
+    expectedSha: "0".repeat(64),
+  });
+  if (!reference) throw new Error("expected an attached reference");
+  openDocBeside({ session: ref, sourcePaneId, reference });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected real document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+
+  const notice = await screen.findByTestId("doc-integrity-notice");
+  expect(notice.textContent).toContain("content hash");
+});

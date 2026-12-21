@@ -107,7 +107,8 @@ export interface InputAttachment {
   attachmentRefId?: string;
   // The daemon projection's attachment reference (the materialized upload
   // path on the serving host) and content hash. They let a row staged on
-  // another client fetch its bytes on demand; wire hydration strips both.
+  // another client fetch its bytes on demand; wire hydration strips both from
+  // file items.
   path?: string;
   sha?: string;
 }
@@ -211,7 +212,7 @@ function attachmentMetadata(attachment: InputAttachment, dehydrated: boolean): R
   if (!dehydrated) return metadata;
   if (attachment.attachmentRefId !== undefined) metadata.attachmentRefId = attachment.attachmentRefId;
   if (attachment.contentSha !== undefined) metadata.contentSha = attachment.contentSha;
-  if (attachment.sha !== undefined) metadata.sha = attachment.sha;
+  if ((attachment.kind ?? "image") === "file" && attachment.sha !== undefined) metadata.sha = attachment.sha;
   if (attachment.size !== undefined) metadata.size = String(attachment.size);
   return metadata;
 }
@@ -220,7 +221,7 @@ function buildAttachmentItem(attachment: InputAttachment, dehydrated: boolean): 
   const kind = attachment.kind ?? "image";
   const item: InputItem = { type: kind, mediaType: attachment.mediaType };
   if (!dehydrated && attachment.data !== undefined) item.data = attachment.data;
-  if (dehydrated && attachment.path !== undefined) item.path = attachment.path;
+  if (dehydrated && kind === "file" && attachment.path !== undefined) item.path = attachment.path;
   if (kind === "file") {
     const name = attachment.name?.trim();
     item.name = name ? name : "file";
@@ -234,7 +235,8 @@ function buildAttachmentItem(attachment: InputAttachment, dehydrated: boolean): 
 /**
  * The payload persisted to a dehydrated outbox: the same items as buildInput
  * with attachment bytes omitted and the client-only identity
- * (`attachmentRefId`, `contentSha`, `size`) carried in metadata.
+ * (`attachmentRefId`, `contentSha`, `size`) carried in metadata. A file also
+ * carries its projected staged path and content hash for on-demand reads.
  */
 export function buildDehydratedInput(
   text: string,

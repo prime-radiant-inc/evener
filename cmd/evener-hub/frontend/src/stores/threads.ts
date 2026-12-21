@@ -9183,15 +9183,23 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       ...attachment,
       kind: attachment.kind ?? "image",
     }));
-    const refs: InputAttachment[] = durable.map((attachment) => ({
-      marker: attachment.marker,
-      kind: attachment.kind,
-      mediaType: attachment.mediaType,
-      name: attachment.name,
-      size: attachment.size,
-      contentSha: attachment.contentSha,
-      attachmentRefId: attachment.presentationId,
-    }));
+    const projectedFiles = new Map(
+      (display.files ?? []).flatMap((file) => (file.marker === undefined ? [] : [[file.marker, file] as const])),
+    );
+    const refs: InputAttachment[] = durable.map((attachment) => {
+      const projected = attachment.kind === "file" ? projectedFiles.get(attachment.marker) : undefined;
+      return {
+        marker: attachment.marker,
+        kind: attachment.kind,
+        mediaType: attachment.mediaType,
+        name: attachment.name,
+        size: attachment.size,
+        contentSha: attachment.contentSha,
+        attachmentRefId: attachment.presentationId,
+        ...(projected?.path === undefined ? {} : { path: projected.path }),
+        ...(projected?.sha === undefined ? {} : { sha: projected.sha }),
+      };
+    });
     let nextMarker = refs.length + 1;
     const previewRefs: InputAttachment[] = [];
     if (!durable.some((attachment) => (attachment.kind ?? "image") === "image")) {

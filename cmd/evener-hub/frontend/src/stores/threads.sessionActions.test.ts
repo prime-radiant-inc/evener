@@ -2542,6 +2542,71 @@ describe("useThreadsStore.promoteQueuedAsSteer / cancelQueued", () => {
     });
   });
 
+  test("promoteQueuedAsSteer keeps a durable file's projected path and content hash", async () => {
+    const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-durable-file-identity" });
+    setMutationStorageForTests(storage);
+    const fake = connectMutationClient();
+    await ensureActiveMutationTarget(fake, "ref_a");
+    fake.on("turn/promoteQueuedAsSteer", () => new Promise<never>(() => undefined));
+    const fileBlob = new Blob([new Uint8Array([4, 5, 6])], { type: "text/plain" });
+
+    await threadsStore.getState().promoteQueuedAsSteer("ref_a", 1, "entry_2", {
+      text: "",
+      files: [
+        {
+          name: "notes.txt",
+          mediaType: "text/plain",
+          size: 3,
+          marker: 1,
+          path: "/scratch/uploads/notes.txt",
+          sha: "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470",
+        },
+      ],
+      attachments: [
+        {
+          presentationId: "file-1",
+          marker: 1,
+          kind: "file",
+          name: "notes.txt",
+          mediaType: "text/plain",
+          size: 3,
+          contentSha: "sha-file",
+          blob: fileBlob,
+        },
+      ],
+    });
+    await flushIndexedDBUntil(async () => (await storage.listOutbox("ref_a")).length > 0);
+
+    const [record] = await storage.listOutbox("ref_a");
+    const input =
+      (
+        record?.optimisticDisplay as
+          | {
+              input?: {
+                type: string;
+                name?: string;
+                mediaType?: string;
+                path?: string;
+                metadata?: Record<string, string>;
+              }[];
+            }
+          | undefined
+      )?.input ?? [];
+    expect(input.find((item) => item.type === "file")).toEqual({
+      type: "file",
+      mediaType: "text/plain",
+      name: "notes.txt",
+      path: "/scratch/uploads/notes.txt",
+      metadata: {
+        marker: "1",
+        attachmentRefId: "file-1",
+        contentSha: "sha-file",
+        size: "3",
+        sha: "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470",
+      },
+    });
+  });
+
   test("promoteQueuedAsSteer keeps a served preview's attachment identity in the optimistic input", async () => {
     const storage = new MutationOutboxIndexedDB({ createMutationId: () => "promote-served-preview" });
     setMutationStorageForTests(storage);
