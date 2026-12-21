@@ -91,7 +91,10 @@ struct HubSessionTests {
         let session = try makeSession(hub)
         await session.start()
         #expect(await firstGeneration(of: session) == 1)
-        let generations = session.generations()
+        // Read before the connection drops: the stream keeps only the newest
+        // generation, so an unread 1 would be replaced by 2.
+        var iterator = session.generations().makeAsyncIterator()
+        #expect(await iterator.next() == 1)
 
         try await hub.nextConnection().dropFromHub()
         await eventually {
@@ -102,8 +105,6 @@ struct HubSessionTests {
         #expect(session.initializeResult != nil)
 
         await session.resume()
-        var iterator = generations.makeAsyncIterator()
-        #expect(await iterator.next() == 1)
         #expect(await iterator.next() == 2)
         #expect(session.generation == 2)
         #expect(hub.dialCount == 2)
