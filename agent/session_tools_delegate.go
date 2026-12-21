@@ -38,6 +38,7 @@ func registerDelegateTool(reg *tool.Registry, s *Session) error {
 	if err := reg.Register(tool.RegisteredTool{
 		Definition:    s.delegateToolDefinition(),
 		NormalizeArgs: normalizeDelegateArgs,
+		PreValidate:   delegateSandboxPrevalidator(reg),
 		Limit:         schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = env
@@ -55,6 +56,18 @@ func registerDelegateTool(reg *tool.Registry, s *Session) error {
 			return delegateSendTool(ctx, s, args, jobToolResultMaxChars(reg, "delegate_send"))
 		},
 	})
+}
+
+// delegateSandboxPrevalidator rejects explicit sandbox controls that the live
+// session delegate schema no longer advertises, so inline and nested delegate
+// calls get the same actionable capability error as prepared outer calls.
+func delegateSandboxPrevalidator(reg *tool.Registry) func(args map[string]any) error {
+	return func(args map[string]any) error {
+		if t := reg.Get("delegate"); t != nil {
+			return rejectUnavailableDelegateSandboxControls("delegate", t.Definition.Parameters, args)
+		}
+		return nil
+	}
 }
 
 func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {

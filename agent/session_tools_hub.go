@@ -378,12 +378,16 @@ func (s *Session) composeHubDelegateTool() {
 	// prunes its own properties, but repair still drops an empty-enum value
 	// there as an unknown key, so the refusal must skip it on both variants.
 	declared, _ := tool.WithIntentParameter(base.Definition).Parameters["properties"].(map[string]any)
+	basePreValidate := registered.PreValidate
 	registered.PreValidate = func(args map[string]any) error {
 		hub, hubCall := args["hub"]
 		// A null hub marks a call the caller did not configure as hub
 		// creation: repair drops it and the owned-delegate arguments stay
 		// legitimate, so the refusal must not classify the call as a hub one.
 		if !hubCall || hub == nil {
+			if basePreValidate != nil {
+				return basePreValidate(args)
+			}
 			return nil
 		}
 		var extras []string

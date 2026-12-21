@@ -224,14 +224,14 @@ Choose the simplest topology that matches the problem:
 ### Topology A: Parallel read-only audit fan-out + root synthesis
 Best for auditing 3+ independent subsystems or testing competing root-cause hypotheses without polluting root context.
 - Role selection (matters for tree-wide token cost):
-  - **`agent_type: "explorer"`** (Hybrid mode: direct read/search/shell tools upfront with zero code-mode launch preload, plus deferred `run_code` on demand for large sweeps or >100 KiB artifacts): default for read-only audits, boundary/symbol lookups, and workspace scouts.
-  - **Strict shell-less read-only sandbox:** pass `tools: ["read_file", "grep", "glob", "list_dir", "run_code"]` on `agents.run` to enforce the OS `read-only` sandbox floor with no shell access.
+  - **`agent_type: "explorer"`** (Hybrid mode: direct read/search/shell tools upfront with zero code-mode launch preload, plus deferred `run_code` on demand): low-effort scout for boundary/symbol lookups and workspace scouting; not the analytical requirement auditor.
+  - **Analytical read-only audit:** use `agent_type: "subagent"` with `delegation_allowance: 0` and a write-free `tools` list (e.g. `["read_file", "grep", "glob", "shell", "run_code"]`, or shell-less `["read_file", "grep", "glob", "run_code"]`); this activates the read-only floor when available.
 - Contract: pass a strict `schema` so every lane returns uniform JSON in `res.data`, and keep the child brief scoped to exact target paths.
 - Resilience: wrap in `Promise.allSettled` so completed lanes are preserved if one lane times out or fails.
 
 ### Topology B: Mixed read-only audits + parallel worktree writers
 Best when auditing several packages while implementing fixes in 2+ independent packages concurrently.
-- **Read-only lanes:** use `agent_type: "explorer"` (direct tools upfront, deferred `run_code` on demand; add `tools: ["read_file", "grep", "glob", "list_dir", "run_code"]` when strict shell-less read-only confinement is required).
+- **Read-only lanes:** use `agent_type: "subagent"` with `delegation_allowance: 0` and a write-free `tools` list for analytical audits; use `agent_type: "explorer"` for low-effort scouting/lookups.
 - **Hard requirement for writers:** in a git repo, every concurrent writer subagent (`agent_type: "subagent"`) MUST set `isolation: "worktree"`, even when packages live in disjoint directories. Concurrent writers in the same checkout collide on the git index, shared build artifacts, and `go test ./...`.
 - Each writer commits inside its isolated worktree and returns `{ worktree, branch_or_commit, test_exit, summary }`.
 - In the next step (after `Promise.allSettled` resolves), the root cell inspects each writer's diff/commit and merges or cherry-picks verified commits cleanly.
@@ -263,10 +263,12 @@ const leakSchema = {
 };
 
 const settled = await Promise.allSettled([
-  // 3 focused read-only auditors (direct explorer avoids code-mode preload overhead per child)
+  // 3 focused analytical read-only auditors
   ...["pkg/cache", "pkg/pool", "pkg/watch"].map((pkg) =>
     agents.run({
-      agent_type: "explorer",
+      agent_type: "subagent",
+      delegation_allowance: 0,
+      tools: ["read_file", "grep", "glob", "shell", "run_code"],
       prompt: `Inspect ${pkg} for resource leaks (unclosed files, unstopped tickers, leaked goroutines or contexts). Stay within ${pkg} and return exact file, line, resource, and mechanism.`,
       schema: leakSchema,
       intent: `Audit ${pkg} for resource leaks`,
@@ -313,4 +315,4 @@ Best for iterative optimization or test-fix loops with a fast deterministic orac
 | Shadowing built-in globals (`const [a, tools] = ...`) | Keep all top-level variable names distinct from `tools`, `artifacts`, `llm`, `agents`, and `workspace`. |
 | Running `>100K`-iteration brute force in QuickJS | Write a small C or Python script with `tools.write_file` and run it via `tools.shell`. |
 | Spawning concurrent writers without `isolation: "worktree"` | Always pass `isolation: "worktree"` for 2+ concurrent writer subagents in a git repo. |
-| Spawning `"default"` or `"subagent"` for read-only audits | Use `agent_type: "explorer"` (Hybrid mode: zero per-child code-mode preload, direct tools upfront, plus deferred `run_code` on demand). |
+| Using `"explorer"` for analytical requirement audits | Use `agent_type: "subagent"` with `delegation_allowance: 0` and a write-free `tools` list; reserve `"explorer"` for low-effort scouting/lookups. |

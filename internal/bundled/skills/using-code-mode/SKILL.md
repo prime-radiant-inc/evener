@@ -38,7 +38,7 @@ When direct tools (`read_file`, `apply_patch`/`edit_file`, `shell`/`exec_command
 | Prior result includes `[workspace] varName:...` with data you need | **Cross-Turn Reuse Cell:** compute on `varName` directly in JS without re-reading the file or re-running the probe. |
 | CPU-heavy loops (>100K iterations), crypto/search, binary files, or native libs (`gcc`, `python3`, `sqlite3`, `z3`) | **Native Compute Cell:** write a focused C or Python script with `tools.write_file`, compile/run it with `tools.shell`, and inspect output in the same cell (QuickJS is un-JITted). |
 | Truncated tool output (`r.artifactRef`) or >30 KB unstructured log/corpus needing semantic classification | **RLM Map-Reduce Cell:** inspect `r.artifactRef` with `artifacts.search(ref, pat, { limit, contextLines })` or `artifacts.lines(ref, { startLine, count })`. Parse structured logs (`JSON`, `CSV`, `key=value`) directly in JS first and return that reduction; escalate to `llm.map(..., { model: "fast", schema, concurrency: 6, on_error: "collect" })` in a follow-up cell ONLY for unstructured prose/code that remains >30 KB after JS filtering. |
-| 2+ independent packages/subtasks needing separate tool loops or concurrent edits | **Parallel Subagent Fan-Out Cell:** fan out in `Promise.allSettled([...])`: use `agent_type: "subagent"` with `sandbox: "read-only"` and `delegation_allowance: 0` for read-only analytical audits (the `explorer` role is a low-effort scout that does not analyze); pass a read-only `tools` list when strict shell-less confinement is needed; use `agent_type: "subagent"` with mandatory `isolation: "worktree"` for every concurrent writer in a git repo. |
+| 2+ independent packages/subtasks needing separate tool loops or concurrent edits | **Parallel Subagent Fan-Out Cell:** fan out in `Promise.allSettled([...])`: use `agent_type: "subagent"` with a write-free `tools` list (e.g. `["read_file", "grep", "glob", "shell", "run_code"]`, or shell-less `["read_file", "grep", "glob", "run_code"]`) and `delegation_allowance: 0` for read-only analytical audits (the `explorer` role is a low-effort scout that does not analyze; see `writing-code-workflows` for the audit recipe); use `agent_type: "subagent"` with mandatory `isolation: "worktree"` for every concurrent writer in a git repo. |
 
 ## Core tool and runtime contracts (exact keys and return shapes)
 
@@ -63,7 +63,7 @@ When direct tools (`read_file`, `apply_patch`/`edit_file`, `shell`/`exec_command
   - `artifacts.search(ref, pattern, { offsetBytes?, limit?, ignoreCase?, contextLines? })` -> `{ matches, truncated }`
   - `artifacts.list({ limit? })` / `artifacts.last(tool?)` -> retained outer-call lookups.
 - `llm.query(prompt, { model?, reasoning_effort?, schema?, system?, max_tokens?, repair?, intent?, phase? })` -> validated object (with `schema`) or string; `llm.map(items, fn, { model?, schema?, concurrency?, on_error?, ... })` -> array (`{ ok, value | error }` when `on_error: "collect"`).
-- `agents.run({ prompt, agent_type?, model?, reasoning_effort?, delegation_allowance?, isolation?, tools?, sandbox?, schema?, timeout_ms?, intent?, phase? })` -> `{ delegate_id, status, text, data?, structured_valid?, artifacts_dir?, transcript_ref?, worktree?, usage, warnings? }`; `const h = await agents.spawn(opts)` -> `{ id, transcript_ref, wait(), stop() }` (await `h.wait()` in the same cell; unawaited spawns are torn down at cell exit); `agents.send(delegate_id, message, { timeout_ms?, intent?, phase? })` resumes a settled child.
+- `agents.run({ prompt, agent_type?, model?, reasoning_effort?, delegation_allowance?, isolation?, tools?, sandbox? (host-dependent; omit when absent), schema?, timeout_ms?, intent?, phase? })` -> `{ delegate_id, status, text, data?, structured_valid?, artifacts_dir?, transcript_ref?, worktree?, usage, warnings? }`; `const h = await agents.spawn(opts)` -> `{ id, transcript_ref, wait(), stop() }` (await `h.wait()` in the same cell; unawaited spawns are torn down at cell exit); `agents.send(delegate_id, message, { timeout_ms?, intent?, phase? })` resumes a settled child.
 
 ## Walkthrough: persistent workspace + surgical edit + separate verification
 
@@ -118,7 +118,7 @@ return { batches: batches.length, partial: found.truncated || failedBatches > 0,
 // Parallel task decomposition: read-only analytical subagent audits + mandatory worktree-isolated subagent writers
 phase("decompose");
 const settled = await Promise.allSettled([
-  agents.run({ agent_type: "subagent", sandbox: "read-only", delegation_allowance: 0, prompt: "Audit pkg A for leaks", schema: auditSchema, intent: "Audit pkg A" }),
+  agents.run({ agent_type: "subagent", tools: ["read_file", "grep", "glob", "shell", "run_code"], delegation_allowance: 0, prompt: "Audit pkg A for leaks", schema: auditSchema, intent: "Audit pkg A" }),
   agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Fix and test pkg B", intent: "Fix pkg B" }),
   agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Fix and test pkg C", intent: "Fix pkg C" }),
 ]);
