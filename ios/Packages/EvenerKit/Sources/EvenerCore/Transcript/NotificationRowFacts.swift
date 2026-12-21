@@ -112,29 +112,37 @@ public struct NotificationRowFacts: Equatable, Sendable {
 
     static func searchText(for notification: SteeringNotification) -> String {
         if let cached = notification.searchableText { return cached }
-        return NotificationRowFacts(notification).makeSearchText()
+        return NotificationRowFacts(notification).makeSearchText(
+            report: notification.message, payload: notification.structuredResult)
     }
 
-    /// Builds the search text without using the parse-time cache.
-    func makeSearchText() -> String {
+    /// Builds the search text. `report` is the decoded report as delivered and
+    /// `payload` an intact JSON envelope or structured result; Find reads their
+    /// decoded text, not the wire JSON the parser may have shown or unwrapped
+    /// for the row. `details` are other decoded fields the row drops, such as
+    /// observer prose or a watch-send frame.
+    func makeSearchText(
+        report: String? = nil, payload: JSONValue? = nil, details: [String?] = []
+    ) -> String {
         var shown: String?
         switch evidence {
         case .output(let text), .report(let text), .words(let text): shown = text
         case nil: break
         }
-        let preview = shown.map { previewForSearch($0) }
+        var preview = shown
+        // A recognized envelope's raw excerpt is transport JSON, not a line
+        // to search beside its decoded payload.
+        if payload != nil, notification.message?.nonBlank == nil, notification.error?.nonBlank == nil {
+            preview = nil
+        }
         let excerpt = Self.plainExcerpt(of: notification)
         return Self.assemble(
             name: name.map { Self.capped($0, toBytes: Self.searchDisplayLimit) },
             preview: preview.map { Self.tailCapped($0, toBytes: Self.searchDisplayLimit) },
             concerns: concerns.isEmpty ? nil : Self.capped(
                 concerns.joined(separator: "\n"), toBytes: Self.searchDisplayLimit),
-            output: Self.searchableOutput(notification, excerpt: excerpt))
-    }
-
-    private func previewForSearch(_ shown: String) -> String {
-        guard notification.source == .watch else { return shown }
-        return Self.removingWatchNoteSuffix(shown, note: notification.watchNote)
+            output: Self.searchableOutput(
+                notification, excerpt: excerpt, report: report, payload: payload, details: details))
     }
 
     private static func assemble(name: String?, preview: String?, concerns: String?, output: String?) -> String {
@@ -175,26 +183,27 @@ public struct NotificationRowFacts: Equatable, Sendable {
         return field.hasPrefix("…") && output.contains(String(field.dropFirst()))
     }
 
-    private static func searchableOutput(_ notification: SteeringNotification, excerpt: String?) -> String? {
-        var fields: [String?] = []
-        switch notification.source {
-        case .delegate, .job:
-            fields.append(notification.message)
-            fields.append(notification.prose)
-            if notification.source == .delegate { fields.append(notification.reason?.nonBlank) }
-            if !notification.excerptIsStructuredEnvelope { fields.append(excerpt) }
-        case .watch:
-            fields.append(proseWithoutWatchNote(notification))
+    /// The delivered content Find reads: the decoded report and any fields the
+    /// row drops, then the intact payload (or plain excerpt), then facts the
+    /// row shows. `joinedUnique` removes repeated fields and bounds the total.
+    private static func searchableOutput(
+        _ notification: SteeringNotification,
+        excerpt: String?,
+        report: String?,
+        payload: JSONValue?,
+        details: [String?]
+    ) -> String? {
+        var fields: [String?] = [report?.nonBlank]
+        fields.append(contentsOf: details)
+        fields.append(notification.prose)
+        if let payload {
+            fields.append(decodedSearchText(payload, omittingMessageMatching: report))
+        } else {
             fields.append(excerpt)
-        case .watchSend:
-            fields.append(watchSendSearchBody(notification))
-            fields.append(notification.message)
-            fields.append(excerpt)
-        case .observerCallback:
-            fields.append(notification.message)
-            if !notification.excerptIsStructuredEnvelope { fields.append(excerpt) }
         }
-        fields.append(notification.error)
+        fields.append(notification.error.flatMap(plainOutput))
+        if notification.source == .delegate { fields.append(notification.reason?.nonBlank) }
+        fields.append(notification.structuredResultReason?.nonBlank)
         switch notification.watchBody {
         case .outputMatched(let text, _):
             fields.append(text.flatMap(plainOutput))
@@ -207,26 +216,36 @@ public struct NotificationRowFacts: Equatable, Sendable {
         case .prose, nil:
             break
         }
-        if let reason = notification.structuredResultReason?.nonBlank { fields.append(reason) }
-        if let result = structuredResultText(for: notification) { fields.append(result) }
         return joinedUnique(fields, limit: searchOutputLimit)
     }
 
-    /// An envelope's structured result repeats the report in its message; Find
-    /// reads that message once as the report's own lines and keeps the distinct
-    /// fields around it.
-    private static func structuredResultText(for notification: SteeringNotification) -> String? {
-        guard let result = notification.deliveredStructuredResult ?? notification.structuredResult else { return nil }
-        if case .object(var members) = result,
-            let message = members["message"]?.stringValue,
-            let report = notification.message?.trimmed,
-            message.trimmed == report
-        {
-            members.removeValue(forKey: "message")
-            guard !members.isEmpty else { return nil }
-            return JSONValue.object(members).displayText.nonBlank
+    /// A JSON payload as Find reads it: strings keep their quotes, line breaks
+    /// and whitespace, while keys and non-string values stay searchable within
+    /// the byte cap. A copy of the decoded report under a `message` key is left
+    /// out so the report reads once.
+    private static func decodedSearchText(
+        _ value: JSONValue, omittingMessageMatching report: String?
+    ) -> String? {
+        switch value {
+        case .null: return "null"
+        case .bool(let flag): return flag ? "true" : "false"
+        case .int(let number): return String(number)
+        case .double(let number): return String(number)
+        case .string(let text): return text.nonBlank
+        case .array(let elements):
+            return elements.compactMap { decodedSearchText($0, omittingMessageMatching: report) }
+                .joined(separator: "\n").nonBlank
+        case .object(let members):
+            var lines: [String] = []
+            for (key, member) in members.sorted(by: { $0.key < $1.key }) {
+                if key == "message", let report, member.stringValue?.trimmed == report.trimmed { continue }
+                lines.append(key)
+                if let text = decodedSearchText(member, omittingMessageMatching: report) {
+                    lines.append(text)
+                }
+            }
+            return lines.joined(separator: "\n").nonBlank
         }
-        return result.displayText.nonBlank
     }
 
     private static func joinedUnique(_ fields: [String?], limit: Int) -> String? {
@@ -250,39 +269,6 @@ public struct NotificationRowFacts: Equatable, Sendable {
     private static func plainExcerpt(of notification: SteeringNotification) -> String? {
         if let cached = notification.plainExcerpt { return cached.nonBlank }
         return plainOutput(notification.excerpt)
-    }
-
-    private static func proseWithoutWatchNote(_ notification: SteeringNotification) -> String? {
-        guard let prose = notification.prose else { return nil }
-        return removingWatchNoteSuffix(prose, note: notification.watchNote).nonBlank
-    }
-
-    private static func removingWatchNoteSuffix(_ text: String, note: String?) -> String {
-        guard let note, let marker = text.range(of: "\nNote: "),
-              String(text[marker.upperBound...]).trimmed == note
-        else { return text }
-        return String(text[..<marker.lowerBound])
-    }
-
-    private static func watchSendSearchBody(_ notification: SteeringNotification) -> String? {
-        guard let body = notification.watchSendBody?.nonBlank else { return nil }
-        var lines = body.split(separator: "\n", omittingEmptySubsequences: false)
-        // The frame's top-level note already names the row.
-        removeField(in: &lines, prefix: "note: ", continuation: "  ")
-        // A message the row already shows is searched once through the row's
-        // preview, not again through its indented frame field.
-        if notification.message != nil {
-            removeField(in: &lines, prefix: "  message: ", continuation: "    ")
-            removeField(in: &lines, prefix: "  text: ", continuation: "    ")
-        }
-        return lines.joined(separator: "\n").nonBlank
-    }
-
-    private static func removeField(in lines: inout [Substring], prefix: String, continuation: String) {
-        guard let start = lines.firstIndex(where: { $0.hasPrefix(prefix) }) else { return }
-        var end = start + 1
-        while end < lines.count, lines[end].hasPrefix(continuation) { end += 1 }
-        lines.removeSubrange(start..<end)
     }
 
     /// `text` cut to at most `limit` UTF-8 bytes without splitting a character.

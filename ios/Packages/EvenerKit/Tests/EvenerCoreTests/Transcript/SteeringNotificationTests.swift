@@ -324,8 +324,8 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
     @Test func onlyRecognizedEnvelopesAreUnwrappedAsTransportJSON() throws {
         let legacy = try #require(one(
             #"<delegate-notification delegate_id="dlg_1" name="audit">{"service":"NEEDLE_SERVICE"}</delegate-notification>"#))
-        #expect(!legacy.excerptIsStructuredEnvelope)
         #expect(legacy.message == nil)
+        #expect(NotificationRowFacts(legacy).searchText.contains("NEEDLE_SERVICE"))
 
         let job = try #require(one("""
             <job-notification job_id="job_1" event="completed" job_type="delegate" status="completed">
@@ -334,14 +334,17 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
             {"service":"NEEDLE_SERVICE"}
             </job-notification>
             """))
-        #expect(!job.excerptIsStructuredEnvelope)
         #expect(job.message == nil)
+        #expect(NotificationRowFacts(job).searchText.contains("NEEDLE_SERVICE"))
 
         let recognized = try #require(one(
             #"<delegate-notification delegate_id="dlg_1" name="audit">{"message":"Reviewed.","data":{"verdict":"ship"}}</delegate-notification>"#))
-        #expect(recognized.excerptIsStructuredEnvelope)
         #expect(recognized.message == "Reviewed.")
-        #expect(recognized.structuredResult == ["verdict": "ship"])
+        let text = NotificationRowFacts(recognized).searchText
+        #expect(text.contains("verdict"))
+        #expect(text.contains("ship"))
+        #expect(text.components(separatedBy: "Reviewed.").count == 2)
+        #expect(!text.contains("\"message\""))
     }
 
     @Test func aLegacyAttributeFrameKeepsItsStatusAndReasonCode() {

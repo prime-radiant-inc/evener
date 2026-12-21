@@ -270,6 +270,40 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(facts.evidence == nil)
     }
 
+    @Test func findReadsWatchSendAssistantToolTextAcrossATerminalStyleChange() throws {
+        let outputPhrase = "BUILD_OUTPUT_NEEDLE_7f3a"
+        let errorPhrase = "TOOL_ERROR_NEEDLE_9c1b"
+        let frame = """
+            <job-notification job_id="job_tool" event="watch_send" delivery_id="wd_tool" trigger="event: assistant.tool">
+            Watch frame
+            watch_id: watch_tool
+            delivery_id: wd_tool
+            job_id: job_tool
+            trigger: event: assistant.tool
+            note: Watch the build
+            provenance: external
+            event:
+              kind: assistant.tool
+              tool_name: bash
+              call_id: call-1
+              status: error
+              arguments_json: {"command":"go test ./..."}
+              output: BUILD_\u{1b}[31mOUTPUT_\u{1b}[0mNEEDLE_7f3a
+              output_truncated: false
+              error: TOOL_\u{1b}[1mERROR_\u{1b}[0mNEEDLE_9c1b
+              error_truncated: false
+            </job-notification>
+            """
+        let parsed = try notification(frame)
+        let facts = NotificationRowFacts(parsed)
+        #expect(facts.searchText.contains(outputPhrase))
+        #expect(facts.searchText.contains(errorPhrase))
+        #expect(facts.searchText.contains("bash"))
+        #expect(facts.searchText.contains("go test ./..."))
+        #expect(parsed.rawText.contains("\u{1b}[31m"))
+        #expect(facts.evidence == nil)
+    }
+
     @Test func aWatchSendCommunicateMessageIsSearchedOnceThroughItsPreview() throws {
         let frame = """
             <job-notification job_id="job_7" event="watch_send" delivery_id="wd_1" trigger="event: communicate">
@@ -413,6 +447,30 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(NotificationRowFacts(try notification(refused)).searchText.contains("schema mismatch"))
     }
 
+    @Test func findReadsAQuotedPhraseFromAStructuredResultsSummary() throws {
+        let phrase = #"expected "ready""#
+        let summaries: [JSONValue] = [
+            .string(phrase),
+            .object(["note": .string(phrase)]),
+            .array([.string(phrase)]),
+        ]
+        for summary in summaries {
+            let packet = JSONValue.object([
+                "kind": .string("reported"),
+                "message": .string("Checked the deploy."),
+                "structured_result": .object(["summary": summary]),
+                "structured_result_valid": .bool(true),
+            ])
+            let body = try String(decoding: JSONEncoder().encode(packet), as: UTF8.self)
+            let frame = """
+                <delegate-notification delegate_id="dlg_1" name="audit">\(body)</delegate-notification>
+                """
+            let text = NotificationRowFacts(try notification(frame)).searchText
+            #expect(text.contains(phrase))
+            #expect(!text.contains(#"expected \"ready\""#))
+        }
+    }
+
     @Test func findReadsADelegateStructuredResultThatFailedValidation() throws {
         let needle = "REJECTED_STRUCTURED_NEEDLE_5b1d"
         let refused = """
@@ -544,6 +602,32 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(!text.contains("\"message\""))
     }
 
+    @Test func legacyDelegateEnvelopeArtifactsAndDecisionStaySearchable() throws {
+        let report = "Reviewed the patch."
+        let artifact = "/tmp/artifacts/LEGACY_ARTIFACT_PATH_6a2f.txt"
+        let decision = "LEGACY_DECISION_NEEDLE_3b7c"
+        let envelope = """
+            {
+              "message": "\(report)",
+              "data": {"verdict": "ship"},
+              "artifacts": ["\(artifact)"],
+              "decision": "\(decision)"
+            }
+            """
+        let frame = """
+            <delegate-notification delegate_id="dlg_1" name="audit" status="completed">\(envelope)</delegate-notification>
+            """
+        let parsed = try notification(frame)
+        #expect(parsed.message == report)
+        let text = NotificationRowFacts(parsed).searchText
+        #expect(text.contains(artifact))
+        #expect(text.contains(decision))
+        #expect(text.contains("ship"))
+        #expect(occurrences(of: report, in: text) == 1)
+        #expect(!text.contains("\"message\""))
+        #expect(!text.contains("\"artifacts\""))
+    }
+
     @Test func aLargeReportWithASmallStructuredResultKeepsTheResultSearchable() throws {
         let cap = jobOutputPageMaxBytes
         let preview = NotificationRowFacts.searchDisplayLimit
@@ -642,6 +726,8 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(dataOnlyFacts.searchText.contains("ship"))
         #expect(dataOnlyFacts.searchText.contains("findings"))
         #expect(dataOnlyFacts.searchText.contains("one"))
+        #expect(!dataOnlyFacts.searchText.contains("\"verdict\""))
+        #expect(!dataOnlyFacts.searchText.contains("\"data\""))
     }
 
     @Test func arbitraryJSONOutputStaysSearchableForLegacyAndJobDelegates() throws {
@@ -699,6 +785,21 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
             output: {"service":"OBSERVER_RAW_NEEDLE_4b7d"}
             """
         #expect(NotificationRowFacts(try notification(plain)).searchText.contains("OBSERVER_RAW_NEEDLE_4b7d"))
+    }
+
+    @Test func observerCallbackKeepsItsLeadingMessageSearchable() throws {
+        let leading = "OBSERVER_LEADING_NOTE_2d4e"
+        let frame = """
+            Observer callback:
+            message: \(leading)
+            output: {"message":"The reply.","data":{"status":"completed","verdict":"OBSERVER_PAYLOAD_VERDICT_7c1a"}}
+            """
+        let parsed = try notification(frame)
+        let facts = NotificationRowFacts(parsed)
+        #expect(facts.evidence == .report("The reply."))
+        #expect(facts.searchText.contains(leading))
+        #expect(facts.searchText.contains("OBSERVER_PAYLOAD_VERDICT_7c1a"))
+        #expect(occurrences(of: "The reply.", in: facts.searchText) == 1)
     }
 
     @Test func aWatchSendMessageAtTheDaemonLimitKeepsItsHeadAndTailSearchable() throws {
