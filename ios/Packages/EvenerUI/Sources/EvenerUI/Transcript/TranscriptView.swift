@@ -963,6 +963,7 @@ struct NotificationFindRows: View {
                 .id(match.sourceAnchor)
             FindPassage(result: match, includesContext: includesContext)
                 .accessibilityIdentifier("find.passage")
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(TranscriptTime(timestamp: navigating ? block.timestamp : nil))
                 .textStyle(.message)
                 .padding(.vertical, 8)

@@ -15,6 +15,26 @@ struct NotificationFindPassageTests {
         image.cgImage?.dataProvider?.data as Data?
     }
 
+    private func rightmostChangedColumn(_ first: UIImage, _ second: UIImage) -> Int? {
+        guard let a = first.cgImage, let b = second.cgImage,
+            let ad = a.dataProvider?.data as Data?, let bd = b.dataProvider?.data as Data?,
+            a.width == b.width, a.height == b.height, a.bytesPerRow == b.bytesPerRow,
+            a.bitsPerPixel == b.bitsPerPixel
+        else { return nil }
+        let stride = a.bitsPerPixel / 8
+        var rightmost: Int?
+        for y in 0..<a.height {
+            for x in 0..<a.width {
+                let offset = y * a.bytesPerRow + x * stride
+                guard offset + stride <= ad.count, offset + stride <= bd.count else { continue }
+                if ad[offset..<(offset + stride)] != bd[offset..<(offset + stride)] {
+                    rightmost = max(rightmost ?? 0, x)
+                }
+            }
+        }
+        return rightmost
+    }
+
     @Test func aNotificationFindPassageRendersItsTimestamp() throws {
         let frame = """
             <job-notification job_id="job_render" event="completed" job_type="shell" description="Render check" status="completed" reason="exit_zero" intent="Find render" output_bytes="24" exit_code="0">
@@ -63,6 +83,55 @@ struct NotificationFindPassageTests {
         let withoutTime = try #require(rendered(nil))
         let withTime = try #require(rendered(Date(timeIntervalSince1970: 1_700_000_000)))
         #expect(withTime != withoutTime)
+    }
+
+    @Test func aShortNotificationFindPassageAlignsItsClockToTheTranscriptColumn() throws {
+        let needle = "SHORT"
+        let frame = """
+            <job-notification job_id="job_1" event="completed" job_type="shell" description="" status="completed" reason="" intent="" output_bytes="5" exit_code="0">
+            Job job_1 completed. Complete output below.
+            excerpt:
+            \(needle)
+            </job-notification>
+            """
+        var item = ItemModel(id: "short", turnId: "turn", type: "steering", text: frame)
+        item.steeringKind = "notification"
+        let rows = TranscriptRows.timeline(turns: [TurnModel(id: "turn", status: "completed", items: [item])])
+        let blocks = TranscriptBlock.arrange(rows: rows, reply: { _ in nil })
+        let block = try #require(blocks.first { block in
+            guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return false }
+            return notice.notifications != nil
+        })
+        let match = try #require(TranscriptMatch.occurrences(of: needle, in: block).first)
+
+        let app = AppModel(dependencies: AppDependencies(
+            credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
+            persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
+            client: ClientInfo(name: "evener-ios-tests", version: "1")))
+        app.exploreDemo(.idle)
+        defer { app.leaveDemo() }
+        let session = try #require(app.hub).open(DemoHub.ref(of: .working))
+        defer { session.release() }
+
+        func rendered(_ timestamp: Date?) throws -> UIImage {
+            var source = block
+            source.timestamp = timestamp
+            let view = NotificationFindRows(
+                block: source, match: match, words: "", navigating: true, includesContext: true,
+                scope: session.scope, shelf: TranscriptImageShelf(), openImage: { _ in })
+                .environment(app)
+                .environment(\.transcriptTimeReveal, 88)
+                .frame(width: 360)
+                .background(Color.white)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            return try #require(renderer.uiImage)
+        }
+
+        let withoutTime = try rendered(nil)
+        let withTime = try rendered(Date(timeIntervalSince1970: 1_700_000_000))
+        let column = try #require(rightmostChangedColumn(withTime, withoutTime))
+        #expect(column > 300)
     }
 
     @Test func notificationFindCentersItsPassageNearEitherEndOfATallBatch() throws {

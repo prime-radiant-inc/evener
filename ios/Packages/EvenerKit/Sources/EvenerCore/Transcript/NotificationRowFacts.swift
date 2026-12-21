@@ -216,7 +216,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// Find reads that message once as the report's own lines and keeps the
     /// distinct fields around it.
     private static func structuredResultText(for notification: SteeringNotification) -> String? {
-        guard let result = notification.structuredResult ?? notification.refusedStructuredResult else { return nil }
+        guard let result = notification.deliveredStructuredResult ?? notification.structuredResult else { return nil }
         if case .object(var members) = result,
             let message = members["message"]?.stringValue,
             let report = notification.message?.trimmed,
