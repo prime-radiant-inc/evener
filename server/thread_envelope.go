@@ -35,11 +35,11 @@ import (
 // their samples and leave the older value installed. That loss is bounded, not
 // permanent: the next event touching the facet corrects it and TURN_ENDED
 // re-samples everything. The exception is the queue/pending facet: its sample
-// carries the ConversationProvenance revision it was read at, which fences out
-// an older sample so a retired pending mutation cannot be restored after the
-// turn settled. A live subscriber never sees it either, because the
-// notification stream carries the truth. The exposure is a cold thread/read
-// landing inside the window.
+// carries the mutation-store revision it was read at from the same committed
+// snapshot, which fences out an older sample so a retired pending mutation
+// cannot be restored after the turn settled. A live subscriber never sees it
+// either, because the notification stream carries the truth. The exposure is a
+// cold thread/read landing inside the window.
 //
 // Slices and pointers stored here are owned by the envelope once written.
 // refreshFacets always stores a freshly sampled value and never mutates one in
@@ -54,12 +54,12 @@ type threadEnvelope struct {
 	Queue                  appwire.QueueState
 	PendingMutations       []appwire.PendingMutation
 	// queueSampleVersioned records whether the installed queue/pending sample
-	// carries the ConversationProvenance revision it was read at. Older samples
-	// are dropped so a delayed refresh cannot restore a retired pending mutation.
-	queueSampleVersioned  bool
-	queueSampleInstanceID string
-	queueSampleRevision   uint64
-	Tasks                 *appwire.TaskAggregate
+	// carries the mutation-store revision it was read at from one snapshot.
+	// Older samples are dropped so a delayed refresh cannot restore a retired
+	// pending mutation.
+	queueSampleVersioned bool
+	queueSampleRevision  uint64
+	Tasks                *appwire.TaskAggregate
 	// TaskStoreOwnerSessionID is projection routing state. It never enters
 	// EvenerThread or any other public AppWire shape.
 	TaskStoreOwnerSessionID string
@@ -193,6 +193,13 @@ type ThreadEnvelopeSource interface {
 	ReasoningInfo() (effort string, levels []string, supportsReasoning bool, defaultEffort string)
 	VisionModel() string
 	SessionMeta() schema.SessionMeta
+}
+
+// clientMutationProjectionSnapshotSource is the ordered queue/pending sampler:
+// it returns the projection and the mutation-store revision it was read at
+// from one committed snapshot. Sources without it keep last-writer-wins.
+type clientMutationProjectionSnapshotSource interface {
+	ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64)
 }
 
 // envelopeFacet names one independently sampled group of envelope fields. A
@@ -375,16 +382,21 @@ func (s *Server) SetThreadEnvelopeSource(src ThreadEnvelopeSource) {
 	s.appEnvelope.PendingAsk = nil
 	s.appEnvelope.AwaitingAnswer = false
 	s.appEnvelope.AwaitingAnswerTurnID = ""
+	s.appEnvelope.queueSampleVersioned = false
+	s.appEnvelope.queueSampleRevision = 0
 	s.mu.Unlock()
 }
 
 // SetClientMutationProjectionFunc installs a queue/pending-input sampler for an
 // owner with no native session, such as an ACP worker. The envelope samples it
-// when no full ThreadEnvelopeSource is installed.
-func (s *Server) SetClientMutationProjectionFunc(fn func() (appwire.QueueState, []appwire.PendingMutation)) {
+// when no full ThreadEnvelopeSource is installed; the revision is read from the
+// same mutation-store snapshot as the projection.
+func (s *Server) SetClientMutationProjectionFunc(fn func() (appwire.QueueState, []appwire.PendingMutation, uint64)) {
 	s.mu.Lock()
 	s.clientMutationProjection = fn
 	s.appEnvelopeSourceGeneration++
+	s.appEnvelope.queueSampleVersioned = false
+	s.appEnvelope.queueSampleRevision = 0
 	s.mu.Unlock()
 }
 
@@ -394,6 +406,8 @@ func (s *Server) SetClientConversationProvenanceFunc(fn func() *appwire.Conversa
 	s.mu.Lock()
 	s.clientConversationProvenance = fn
 	s.appEnvelopeSourceGeneration++
+	s.appEnvelope.queueSampleVersioned = false
+	s.appEnvelope.queueSampleRevision = 0
 	s.mu.Unlock()
 }
 
@@ -489,15 +503,17 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		}
 	}
 	if facets&facetQueue != 0 {
-		if src != nil {
-			next.Queue, next.PendingMutations = src.ClientMutationProjection()
-		} else if projectionFn != nil {
-			next.Queue, next.PendingMutations = projectionFn()
-		}
-		if provenance := next.ConversationProvenance; provenance != nil {
+		switch {
+		case src != nil:
+			if snapshot, ok := src.(clientMutationProjectionSnapshotSource); ok {
+				next.Queue, next.PendingMutations, next.queueSampleRevision = snapshot.ClientMutationProjectionSnapshot()
+				next.queueSampleVersioned = true
+			} else {
+				next.Queue, next.PendingMutations = src.ClientMutationProjection()
+			}
+		case projectionFn != nil:
+			next.Queue, next.PendingMutations, next.queueSampleRevision = projectionFn()
 			next.queueSampleVersioned = true
-			next.queueSampleInstanceID = provenance.InstanceID
-			next.queueSampleRevision = provenance.Revision
 		}
 	}
 	if facets&facetTasks != 0 {
@@ -617,7 +633,7 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		s.appEnvelope.assign(assignFacets, next, cwdStale, notesStale, urlsStale)
 	}
 	s.mu.Unlock()
-	s.commitConversationProvenance(threadID, sourceID, ref, next.ConversationProvenance)
+	s.commitConversationProvenance(threadID, sourceID, ref, sourceGeneration, next.ConversationProvenance)
 }
 
 // assign copies exactly the named facets out of next. notesStale and urlsStale
@@ -646,15 +662,12 @@ func (e *threadEnvelope) assign(facets envelopeFacet, next threadEnvelope, cwdSt
 		e.Detailed = next.Detailed
 	}
 	if facets&facetQueue != 0 {
-		// The provenance revision orders concurrent queue/pending samples.
-		// Sources without provenance keep last-writer-wins.
-		if !e.queueSampleVersioned || !next.queueSampleVersioned ||
-			e.queueSampleInstanceID != next.queueSampleInstanceID ||
-			next.queueSampleRevision >= e.queueSampleRevision {
+		// The mutation-store revision orders concurrent queue/pending samples.
+		// Unversioned sources keep last-writer-wins.
+		if !e.queueSampleVersioned || !next.queueSampleVersioned || next.queueSampleRevision >= e.queueSampleRevision {
 			e.Queue = next.Queue
 			e.PendingMutations = next.PendingMutations
 			e.queueSampleVersioned = next.queueSampleVersioned
-			e.queueSampleInstanceID = next.queueSampleInstanceID
 			e.queueSampleRevision = next.queueSampleRevision
 		}
 	}

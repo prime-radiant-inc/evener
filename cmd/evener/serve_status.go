@@ -176,7 +176,12 @@ func (l liveThreadEnvelopeSource) DetailedStatus() server.DetailedStatus {
 }
 
 func (l liveThreadEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
-	return l.session().ClientMutationProjection()
+	queue, pending, _ := l.session().ClientMutationProjectionSnapshot()
+	return queue, pending
+}
+
+func (l liveThreadEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	return l.session().ClientMutationProjectionSnapshot()
 }
 
 func (l liveThreadEnvelopeSource) ConversationProvenance() *appwire.ConversationProvenanceState {

@@ -115,6 +115,10 @@ func (s *scheduleDaemonEnvelopeSource) ClientMutationProjection() (appwire.Queue
 	return s.current().ClientMutationProjection()
 }
 
+func (s *scheduleDaemonEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	return s.current().ClientMutationProjectionSnapshot()
+}
+
 func (s *scheduleDaemonEnvelopeSource) ConversationProvenance() *appwire.ConversationProvenanceState {
 	return s.current().ConversationProvenance()
 }

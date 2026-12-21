@@ -100,12 +100,12 @@ func (w *acpWorker) conversationProvenance() *appwire.ConversationProvenanceStat
 // input journal has not opened. It runs during event commits and stays
 // lock-free with respect to the worker mutex because queue events are emitted
 // while callers hold that mutex.
-func (w *acpWorker) queueProjection() (appwire.QueueState, []appwire.PendingMutation) {
+func (w *acpWorker) queueProjection() (appwire.QueueState, []appwire.PendingMutation, uint64) {
 	input := w.inputProjection.Load()
 	if input == nil {
-		return appwire.QueueState{}, nil
+		return appwire.QueueState{}, nil, 0
 	}
-	return input.QueueProjection()
+	return input.QueueProjectionSnapshot()
 }
 
 func acpPersistenceError(err error) bool {

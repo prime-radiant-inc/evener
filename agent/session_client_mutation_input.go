@@ -635,8 +635,16 @@ func (s *HeadlessClientMutationStore) ConversationProvenance() *appwire.Conversa
 // QueueProjection returns the reconstructible queue and pending-input view
 // drawn from the headless store's committed snapshot.
 func (s *HeadlessClientMutationStore) QueueProjection() (appwire.QueueState, []appwire.PendingMutation) {
+	queue, pending, _ := s.QueueProjectionSnapshot()
+	return queue, pending
+}
+
+// QueueProjectionSnapshot returns the queue and pending-input view together
+// with the mutation-store revision it was read at, from one committed snapshot.
+func (s *HeadlessClientMutationStore) QueueProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
 	snapshot := s.store.snapshot()
-	return clientMutationProjection(snapshot)
+	queue, pending := clientMutationProjection(snapshot)
+	return queue, pending, snapshot.ConversationRevision
 }
 
 // MutationStatus reports the durable state of the named mutations, omitting

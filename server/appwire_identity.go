@@ -189,6 +189,7 @@ func (s *Server) ReplaceAppIdentity(prepared PreparedAppIdentity, activate func(
 		// being forgotten. The caller re-seeds with RefreshThreadEnvelope once
 		// the replacement session is the live one.
 		s.appEnvelope = threadEnvelope{}
+		s.appEnvelopeSourceGeneration++
 		s.appActivity.restart()
 		s.status.SessionID = prepared.threadID
 		s.mu.Unlock()
