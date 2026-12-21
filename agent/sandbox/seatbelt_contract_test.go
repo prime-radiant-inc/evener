@@ -56,7 +56,11 @@ func TestSeatbeltContractParity(t *testing.T) {
 				t.Errorf("case %v/net=%v: masked path %q is not authoritatively denied", rp.Mode, rp.Network, m)
 			}
 		}
-		// Every protected git surface is authoritatively write-denied.
+		// Every protected git surface is authoritatively write-denied. These
+		// fixtures never produce worktree-shaped surfaces — every enforced case
+		// materializes a main checkout with no linked worktrees — so the scoped
+		// WORKTREE_CONFIG_ coverage is pinned by
+		// TestSeatbeltWorktreeConfigDenyScales against the real generator.
 		for _, pp := range rp.Git.ProtectedPaths {
 			if !protectedDenied[pp] {
 				t.Errorf("case %v/net=%v: protected surface %q is not write-denied", rp.Mode, rp.Network, pp)
