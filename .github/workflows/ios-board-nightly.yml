@@ -3,6 +3,7 @@ name: Nightly iPhone Board tests
 on:
   schedule:
     - cron: "23 10 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read

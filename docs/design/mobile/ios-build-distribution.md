@@ -19,7 +19,8 @@ qualification. The [iOS development guide](../../../ios/README.md) covers
 device builds and simulator setup.
 
 The [nightly Board workflow](../../../.github/workflows/ios-board-nightly.yml)
-runs the full `BoardTests` class on a fresh iPhone Duo at 10:23 UTC. Pushes,
+runs the full `BoardTests` class on a fresh iPhone Duo at 10:23 UTC, and can
+be run by hand from the Actions tab or with `gh workflow run`. Pushes,
 pull requests and merge queue builds keep the share and open-and-send smoke
 tests. To run the Board suite locally, use
 `ios/scripts/ui-test.sh --simulator "Evener Native Duo" --only BoardTests`.
