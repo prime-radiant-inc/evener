@@ -127,6 +127,13 @@ public struct DiffFile: Sendable, Equatable {
     /// The file's path after the change, or before it for a deleted file.
     /// Nil when the diff does not say.
     public var path: String?
+
+    /// Whether `subject`, a line the page shows above this file, already
+    /// names its path. A renamed file's path is where it went, so a subject
+    /// that is where it started does not.
+    public func isNamed(by subject: String?) -> Bool {
+        subject != nil && subject == path
+    }
     public var change: Change
     public var rows: [Row]
 

@@ -61,7 +61,6 @@ struct MonospacedLines: View {
     /// Whether the copy control sits over the lines' top corner, so the
     /// end of a long line must be able to scroll out from under it.
     var clearsCopyControl = false
-    var inset = true
 
     @ScaledMetric(relativeTo: .footnote) private var caretRoom: CGFloat = 10
     @Environment(\.wrapsToolContent) private var wraps
@@ -86,7 +85,6 @@ struct MonospacedLines: View {
     }
 
     private var padding: EdgeInsets {
-        guard inset else { return EdgeInsets() }
         let trailing = clearsCopyControl ? Metrics.minimumTarget : BlockMetrics.inset + caretRoom
         return EdgeInsets(top: 0, leading: BlockMetrics.inset, bottom: BlockMetrics.inset, trailing: trailing)
     }
