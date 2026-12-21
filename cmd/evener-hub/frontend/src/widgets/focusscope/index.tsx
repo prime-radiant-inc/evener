@@ -68,6 +68,7 @@ export function LayerFocusScope({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const restoreTargetRef = useRef<Element | null>(null);
+  const restoreEnclosingLayerRef = useRef<HTMLElement | null>(null);
   const ownerDocumentRef = useRef<Document | null>(null);
   const preCommitRestoreRef = useRef<{ doc: Document; target: Element | null } | null>(null);
   const activeRef = useRef(false);
@@ -79,9 +80,11 @@ export function LayerFocusScope({
     childFocusedOnMountRef.current = null;
   }
 
-  // Mount (or un-release): capture the restore target, then move focus in.
-  // Unmount (or release): restore, if the target is still focusable and still
-  // in the document.
+  // Mount (or un-release): capture the restore target and the layer holding
+  // it, then move focus in.
+  // Unmount (or release): restore to the target if it is still focusable and
+  // still in the document, else fall back into the enclosing layer that held
+  // it.
   // Skipped entirely for autoFocus={false} scopes (combobox popovers), whose
   // anchoring input must keep focus for continued typing.
   // biome-ignore lint/correctness/useExhaustiveDependencies: restoreWithoutScroll is read at the CLOSE, by design - putting a ref's .current in the dependency list would re-run this effect whenever the value changed, and re-running it re-captures the restore target and moves focus a second time. The close that sets it is the only thing that should decide it.
@@ -104,6 +107,10 @@ export function LayerFocusScope({
     // activeElement inside the scope; keep the pre-commit opener so closing
     // never tries to restore to an unmounted or inert child.
     restoreTargetRef.current = scope?.contains(liveActive) ? preTarget : liveActive;
+    // The opener may be inside another portaled layer, so capture that layer
+    // now while the opener is still attached: if the opener unmounts before
+    // this scope releases, focus falls back into the layer that held it.
+    restoreEnclosingLayerRef.current = restoreTargetRef.current?.closest<HTMLElement>("[data-focus-layer]") ?? null;
     if (scope) {
       if (scope.contains(liveActive) && liveActive !== scope) {
         childFocusedOnMountRef.current = liveActive;
@@ -131,16 +138,28 @@ export function LayerFocusScope({
       // Its document as it is now: an adopted node belongs to the window it was
       // moved into, not to the one this scope mounted in.
       const home = focusable?.ownerDocument ?? doc;
+      // A layout-driven close hands focus back without scrolling: the
+      // control it goes to can be exactly the one layout has just pushed out
+      // of sight. Focusing the trigger with preventScroll upstream is not
+      // enough on its own - a pointer click that opened the menu never
+      // focused the trigger, so the recorded target is some OTHER control,
+      // and this restore is the path that would scroll to it.
+      const withoutScroll = restoreWithoutScroll?.current === true;
       if (focusable !== null && home.contains(focusable) && typeof focusable.focus === "function") {
-        // A layout-driven close hands focus back without scrolling: the
-        // control it goes to can be exactly the one layout has just pushed out
-        // of sight. Focusing the trigger with preventScroll upstream is not
-        // enough on its own - a pointer click that opened the menu never
-        // focused the trigger, so the recorded target is some OTHER control,
-        // and this restore is the path that would scroll to it.
-        const withoutScroll = restoreWithoutScroll?.current === true;
         focusable.focus(withoutScroll ? { preventScroll: true } : undefined);
+        return;
       }
+      // The opener is gone (a surface re-moded or unmounted it in the same
+      // commit). Fall back into the layer that held the opener so the keyboard
+      // stays in the open modal instead of dropping to <body> when this layer
+      // finishes leaving.
+      const enclosing = restoreEnclosingLayerRef.current;
+      if (enclosing === null) return;
+      const enclosingDocument = enclosing.ownerDocument;
+      if (!enclosingDocument.contains(enclosing) || enclosing.closest("[inert]") !== null) return;
+      if (enclosing.contains(enclosingDocument.activeElement)) return;
+      const fallback = tabbable(enclosing)[0] ?? enclosing;
+      fallback.focus(withoutScroll ? { preventScroll: true } : undefined);
     };
   }, [autoFocus, released]);
 

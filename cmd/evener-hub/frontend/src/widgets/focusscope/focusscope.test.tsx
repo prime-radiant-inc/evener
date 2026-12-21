@@ -375,3 +375,38 @@ test("a released scope no longer traps Tab", async () => {
   await user.tab();
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "after" }));
 });
+
+function EnclosingLayerFlow({
+  openerPresent,
+  confirmMounted,
+  released,
+}: {
+  openerPresent: boolean;
+  confirmMounted: boolean;
+  released: boolean;
+}) {
+  return (
+    <>
+      <LayerFocusScope trap released={false}>
+        <button type="button">sheet first</button>
+        {openerPresent && <button type="button">sheet opener</button>}
+      </LayerFocusScope>
+      {confirmMounted && (
+        <LayerFocusScope trap released={released}>
+          <button type="button">confirm close</button>
+        </LayerFocusScope>
+      )}
+    </>
+  );
+}
+
+test("releasing restores into the opener's enclosing layer when the opener is gone", () => {
+  const { rerender } = render(<EnclosingLayerFlow openerPresent confirmMounted={false} released={false} />);
+  act(() => screen.getByRole("button", { name: "sheet opener" }).focus());
+
+  rerender(<EnclosingLayerFlow openerPresent confirmMounted released={false} />);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "confirm close" }));
+
+  rerender(<EnclosingLayerFlow openerPresent={false} confirmMounted released />);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "sheet first" }));
+});
