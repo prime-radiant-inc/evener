@@ -312,7 +312,7 @@ import Testing
             $0.toolName = "delegate"
             $0.description = "  Fix the race  "
         }
-        #expect(ToolSummary(step) == .delegate(intent: "Fix the race"))
+        #expect(ToolSummary(step) == .delegate(intent: "Fix the race", name: nil))
     }
 
     @Test func aCallThatNamesNothingHasNoTarget() {

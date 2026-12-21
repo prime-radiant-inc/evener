@@ -58,6 +58,8 @@ struct EvidenceActions {
         case .search(let search):
             let results = search.lines.joined(separator: "\n")
             add(LocalizedStringResource("Copy pattern", comment: "Menu item: copies what a search looked for."), search.pattern)
+            // The head shows this folder in a line that cannot be selected.
+            add(Self.copyPath, search.placeBesidePattern)
             add(LocalizedStringResource("Copy results", comment: "Menu item: copies what a search found."), results)
             share = results.isEmpty ? nil : results
         case .fetch(let url, _, let text):

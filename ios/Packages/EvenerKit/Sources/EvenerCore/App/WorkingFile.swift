@@ -71,6 +71,23 @@ public struct WorkingFile: Hashable, Sendable {
         self.init(path: decoded, model: model)
     }
 
+    /// The path as the session reads it: from `workingDirectory` when the
+    /// file is inside it, else in full. A working directory of `/` shortens
+    /// nothing, since every path starts there.
+    public func shownPath(workingDirectory: String?) -> String {
+        Self.pathFromWorkingDirectory(path, workingDirectory: workingDirectory)
+    }
+
+    /// `path` as the session reads it: from `workingDirectory` when the path
+    /// is inside it, else unchanged. A working directory that is empty, `/`,
+    /// relative or not a clean absolute path shortens nothing.
+    public static func pathFromWorkingDirectory(_ path: String, workingDirectory: String?) -> String {
+        guard let directory = workingDirectory.flatMap({ normalize($0.replacing(/\/+$/, with: "")) }),
+              directory.hasPrefix("/"), path.hasPrefix(directory + "/"),
+              path.count > directory.count + 1 else { return path }
+        return String(path.dropFirst(directory.count + 1))
+    }
+
     /// Inline code can name a bare filename, whose extension must start with a
     /// letter (or be `7z`), so a model name like `vendor/model-4.1-flash` or
     /// `z-ai/glm-4.6v` is not a file. Ordinary prose must name a

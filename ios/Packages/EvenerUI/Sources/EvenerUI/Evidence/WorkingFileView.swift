@@ -41,7 +41,8 @@ struct WorkingFileView: View {
             } else if let content {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text(verbatim: file.path).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                        Text(verbatim: file.shownPath(workingDirectory: scope.thread.model?.cwd))
+                            .textStyle(.code).foregroundStyle(Theme.inkSecondary)
                             .textSelection(.enabled)
                         switch content {
                         case .text(let text, let truncated):

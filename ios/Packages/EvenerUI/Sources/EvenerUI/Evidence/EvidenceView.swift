@@ -2,7 +2,6 @@ import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import EvenerMarkdown
-import HighlightSwift
 import SwiftUI
 
 /// What one tool call did, shown so the person can check it: the diff, the
@@ -91,6 +90,9 @@ private struct EvidencePage: View, Equatable {
     let activity: Activity
     let cwd: String?
 
+    /// The session's agent roster, read while the page of a launch is up.
+    @State private var roster: ActivityObservation?
+
     nonisolated static func == (lhs: EvidencePage, rhs: EvidencePage) -> Bool {
         lhs.scope === rhs.scope && lhs.activity == rhs.activity && lhs.cwd == rhs.cwd
     }
@@ -101,17 +103,30 @@ private struct EvidencePage: View, Equatable {
         let jobs = scope.recordedJobList(for: activity.item)
         let actions = EvidenceActions(evidence, item: activity.item)
         let files: [DiffFile] = if case .patch(_, let diff, _) = evidence { diff.files } else { [] }
+        let agents = scope.inlineAgents(for: activity.item)
+        let launched = isLaunch ? agents.first : nil
+        let rosterRows = scope.delegates.delegates.rows
+        let agentState = launched?.state(in: rosterRows)
+        let agentStopped = launched?.endedInStop(in: rosterRows) ?? false
         let content = EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files,
-                                   jobs: jobs, agents: scope.inlineAgents(for: activity.item))
+                                   jobs: jobs, agents: agents, agentState: agentState)
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    EvidenceHeader(activity: activity, evidence: evidence, summary: summary)
-                    if !content.showsAssignmentRequest { content.agentRows }
-                    if let error = specializedError(for: evidence) {
-                        error
+                // The head and its rows are one short piece; the evidence
+                // under them comes on screen a piece at a time.
+                VStack(alignment: .leading, spacing: Space.s) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        EvidenceHeader(activity: activity, evidence: evidence, summary: summary,
+                                       agent: launched, agentState: agentState, agentStopped: agentStopped)
+                        EvidenceDestinations(scope: scope, activity: activity, evidence: evidence)
                     }
-                    content
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        if !content.showsAssignmentRequest { content.agentRows }
+                        if let error = specializedError(for: evidence) {
+                            error
+                        }
+                        content
+                    }
                 }
                 .padding(.horizontal, Metrics.pageMargin)
                 .padding(.top, 8)
@@ -131,10 +146,20 @@ private struct EvidencePage: View, Equatable {
         .blocksShowEveryLine()
         .environment(\.wrapsToolContent, true)
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
-        .navigationTitle(summary.evidenceTitle)
+        .navigationTitle(summary.evidencePageTitle)
         .toolbarTitleDisplayMode(.inline)
         .accessibilityIdentifier("evidence")
+        .onAppear {
+            if isLaunch, roster == nil { roster = scope.delegates.observe(.delegates) }
+        }
+        .onDisappear {
+            roster?.release()
+            roster = nil
+        }
     }
+
+    /// Whether the call started an agent, whose state the page shows.
+    private var isLaunch: Bool { activity.toolName == "delegate" }
 
     /// Generic evidence places the error after the recorded arguments.
     private func specializedError(for evidence: ToolEvidence) -> EvidenceError? {
@@ -176,104 +201,142 @@ private struct PatchFileMenu: View {
 
 // MARK: Header
 
-/// The exact input, followed by the agent's context and the call's outcome.
+/// The call's head: what it acted on, the agent's intent, and its outcome.
 private struct EvidenceHeader: View {
     let activity: Activity
     let evidence: ToolEvidence
     let summary: ToolSummary
+    /// The agent a launch started, when the call started one.
+    let agent: InlineAgent?
+    /// That agent's state as the session's roster lists it.
+    let agentState: ActivityRowState?
+    /// Whether that agent's run ended in a stop.
+    let agentStopped: Bool
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let subject = evidence.subject {
-                if case .command = evidence {
-                    CodeText(subject)
-                        .highlightLanguage(.bash)
-                        .textStyle(.code)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .contextMenu {
-                            CopyMenuItem(evidence.subjectCopyLabel, text: subject)
-                        }
-                        .accessibilityIdentifier("evidence.subject")
-                } else {
-                    Text(verbatim: subject)
-                        .textStyle(.code)
-                        .foregroundStyle(Theme.ink)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .contextMenu {
-                            CopyMenuItem(evidence.subjectCopyLabel, text: subject)
-                        }
-                        .accessibilityIdentifier("evidence.subject")
-                }
-            }
-            if let intent = activity.intent?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !intent.isEmpty, intent != evidence.subject {
-                Text(verbatim: intent)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("evidence.intent")
-            }
-            if let state {
-                EvidenceState(signal: state.signal, word: state.word)
-            }
-            if let facts {
-                Text(verbatim: facts)
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkTertiary)
-                    .accessibilityIdentifier("evidence.facts")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("evidence.header")
+        let subject = self.subject
+        EvidenceHead(
+            subject: subject?.text, subjectCopyLabel: subject?.copyLabel,
+            intent: intent(besides: subject?.text), state: state, facts: facts,
+            // A search's pattern and where it looked are its subject and
+            // facts, so its facts line holds its parameters.
+            factsLineIdentifier: isSearch ? "evidence.parameters" : nil)
     }
 
-    /// A call that ran cleanly carries no state word.
-    private var state: (signal: Signal, word: Text)? {
-        if activity.state == .running {
-            return (.working, Text("Running", comment: "Evidence state: the tool call has not finished."))
+    private var isSearch: Bool {
+        if case .search = evidence { return true }
+        return false
+    }
+
+    /// What the call acted on. A tool the app has no page of its own for is
+    /// named by its raw name here, never in the title.
+    private var subject: (text: String, copyLabel: LocalizedStringResource?)? {
+        if let subject = evidence.subject(requestedBy: summary, agent: agent) {
+            switch summary {
+            case .useSkill, .delegate: return (subject, Self.copyName)
+            default: return (subject, evidence.subjectCopyLabel)
+            }
+        }
+        switch summary {
+        case .job, .other, .mcp:
+            guard let toolName = activity.toolName else { return nil }
+            return (toolName, nil)
+        default:
+            return nil
+        }
+    }
+
+    private static let copyName = LocalizedStringResource("Copy name", comment: "Menu item: copies the name of the skill or agent a call started.")
+
+    private func intent(besides subject: String?) -> String? {
+        guard let intent = activity.intent?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !intent.isEmpty, intent != subject else { return nil }
+        return intent
+    }
+
+    /// The call's own state comes first; once a launch has run cleanly, its
+    /// state is its agent's. A call whose agent the roster does not list
+    /// carries no state word.
+    private var state: EvidenceStateWords? {
+        let pageState = launchedAgentPageState(call: activity.state, agent: agentState, agentStopped: agentStopped)
+        if pageState == .callRunning {
+            return EvidenceStateWords(signal: .working, word: Text("Running", comment: "Evidence state: the tool call has not finished."))
         }
         if case .command(let command) = evidence {
             if command.output.stoppedOnTimeout {
-                return (.failed, Text("Timed out", comment: "Evidence state: the command ran out of time."))
+                return EvidenceStateWords(signal: .failed, word: Text("Timed out", comment: "Evidence state: the command ran out of time."))
             }
             if let code = command.exitCode, code != 0 {
-                return (.failed, Text("Exited with status \(code)", comment: "Evidence state: the command failed. The variable is its exit status."))
+                return EvidenceStateWords(signal: .failed, word: Text("Exited with status \(code)", comment: "Evidence state: the command failed. The variable is its exit status."))
             }
         }
-        if activity.state == .failed, activity.item.error?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
-            return (.failed, Text("Failed", comment: "Evidence state: the tool call failed."))
+        switch pageState {
+        case .callRunning:
+            return nil
+        case .callFailed:
+            return EvidenceStateWords(signal: .failed, word: Text("Failed", comment: "Evidence state: the tool call failed."))
+        case .agentRunning:
+            return EvidenceStateWords(signal: .working, word: Text("Running", comment: "Evidence state: the agent the call started is working."))
+        case .agentFailed:
+            return EvidenceStateWords(signal: .failed, word: Text("Failed", comment: "Evidence state: the agent the call started failed."))
+        case .agentStopped:
+            // A stop is neither working nor failing, so it carries no mark.
+            return EvidenceStateWords(word: StateWords.agentStopped)
+        case .agentFinished:
+            return EvidenceStateWords(word: StateWords.agentFinished)
+        case .agentUnknown:
+            return nil
         }
-        return nil
     }
 
     /// The facts beside the call, joined: how many lines a read returned,
-    /// how many matches a search found, a page's size, how long it took.
-    private var facts: String? {
-        var facts: [String] = []
+    /// how many matches a search found and where it looked, a page's size,
+    /// how long it took.
+    private var facts: Text? {
+        var facts: [Text] = []
+        var lead: String?
         switch summary {
         case .readFile(_, let lines?):
-            facts.append(String(localized: "Lines \(lines.first)–\(lines.last)", comment: "Evidence fact: the line range a file read returned."))
+            lead = String(localized: "Lines \(lines.first)–\(lines.last)", comment: "Evidence fact: the line range a file read returned.")
         case .grep(_, _, _, let hits?), .glob(_, let hits?):
-            facts.append(Self.inflected(AttributedString(localized: "^[\(hits) match](inflect: true)", comment: "Evidence fact: how many lines a search found.")))
+            lead = Self.inflected(AttributedString(localized: "^[\(hits) match](inflect: true)", comment: "Evidence fact: how many lines a search found."))
         case .listDir(_, _, let entries?):
-            facts.append(Self.inflected(AttributedString(localized: "^[\(entries) entry](inflect: true)", comment: "Evidence fact: how many entries a folder listing returned.")))
+            lead = Self.inflected(AttributedString(localized: "^[\(entries) entry](inflect: true)", comment: "Evidence fact: how many entries a folder listing returned."))
         case .webSearch(_, let results?):
-            facts.append(Self.inflected(AttributedString(localized: "^[\(results) result](inflect: true)", comment: "Evidence fact: how many results a web search returned.")))
+            lead = Self.inflected(AttributedString(localized: "^[\(results) result](inflect: true)", comment: "Evidence fact: how many results a web search returned."))
         case .webFetch(_, let bytes?):
-            facts.append(byteCount(bytes))
+            lead = byteCount(bytes)
         default:
+            break
+        }
+        switch (lead, searchPlace.map { Text(verbatim: $0).monospaced() }) {
+        case (let lead?, let place?):
+            facts.append(Text("\(lead) in \(place)", comment: "Evidence fact: what a search found, then the path it looked in."))
+        case (let lead?, nil):
+            facts.append(Text(verbatim: lead))
+        case (nil, let place?):
+            facts.append(Text("In \(place)", comment: "Evidence fact: the path a search looked in."))
+        case (nil, nil):
             break
         }
         if case .command(let command) = evidence, activity.state != .running,
            let code = command.exitCode, code == 0 || command.output.stoppedOnTimeout {
-            facts.append(String(localized: "Exit \(code)", comment: "Evidence fact: a shell command's exit code."))
+            facts.append(Text("Exit \(code)", comment: "Evidence fact: a shell command's exit code."))
         }
         if let duration = activity.duration, duration >= 0 {
-            facts.append(elapsed(duration))
+            facts.append(Text(verbatim: elapsed(duration)))
         }
-        return facts.isEmpty ? nil : facts.joined(separator: " · ")
+        guard let first = facts.first else { return nil }
+        return facts.dropFirst().reduce(first) { line, fact in
+            Text("\(line) · \(fact)", comment: "Evidence: two facts about a call, side by side.")
+        }
+    }
+
+    /// Where a search with a pattern looked. A search without one has the
+    /// place as its subject instead.
+    private var searchPlace: String? {
+        guard case .search(let search) = evidence else { return nil }
+        return search.placeBesidePattern
     }
 
     /// A count's words with the noun agreeing with it: 1 match, 2 matches.
@@ -282,42 +345,8 @@ private struct EvidenceHeader: View {
     }
 }
 
-/// A call's state: its mark and its word, in the signal's ink.
-struct EvidenceState: View {
-    let signal: Signal
-    let word: Text
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            FirstLineMark(signal: signal)
-            word
-                .textStyle(.state)
-                .foregroundStyle(signal.ink)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("evidence.state")
-    }
-}
-
-/// A status mark centred on the first line of words in `TextStyle.state`
-/// beside it, so it stays with that line when the words wrap at large text
-/// sizes. Set it in an `HStack` aligned on `.firstTextBaseline`.
-private struct FirstLineMark: View {
-    let signal: Signal
-
-    var body: some View {
-        // The hidden letter gives the stack one line's height and its
-        // baseline; the mark, which has no baseline, is centred on it.
-        ZStack(alignment: .leading) {
-            Text(verbatim: "X")
-                .textStyle(.state)
-                .hidden()
-            StatusMark(signal)
-        }
-    }
-}
-
-/// The error a failed call returned, set apart so it cannot be missed.
+/// The error a failed call returned. The facts line above says that it
+/// failed, with the diamond; the label here is a group's like any other.
 struct EvidenceError: View {
     let text: String
     let parts: [ToolPayload.Part]
@@ -325,11 +354,8 @@ struct EvidenceError: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Error", comment: "Heading over the error a tool call returned.")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Signal.failed.ink)
-                .accessibilityAddTraits(.isHeader)
-            ToolResultContent(parts: parts, scope: scope)
+            GroupLabel("Error")
+            ToolResultContent(parts: parts, literalSurface: .inset, scope: scope)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contextMenu {
@@ -341,25 +367,13 @@ struct EvidenceError: View {
 }
 
 extension ToolEvidence {
-    /// What the call acted on, in full: a path, a command, an address.
-    var subject: String? {
-        switch self {
-        case .edit(let path, _, _): path
-        case .patch(let files, _, _): files.count == 1 ? files.first : nil
-        case .written(let path, _): path
-        case .command(let command): command.command.isEmpty ? nil : command.command
-        case .file(let path, _, _): path
-        case .fetch(let url, _, _): url
-        // A search's parameters are listed with its results.
-        case .search, .skill, .taskList, .questions, .watch, .housekeeping, .raw: nil
-        }
-    }
-
     /// The label of the action that copies the subject.
     var subjectCopyLabel: LocalizedStringResource {
         switch self {
         case .command: LocalizedStringResource("Copy command", comment: "Menu item: copies the command a tool call ran.")
         case .fetch: LocalizedStringResource("Copy address", comment: "Menu item: copies the address a tool call fetched.")
+        case .search(let search) where search.pattern?.isEmpty == false:
+            LocalizedStringResource("Copy pattern", comment: "Menu item: copies what a search looked for.")
         default: LocalizedStringResource("Copy path", comment: "Menu item: copies the path of the file a tool call acted on.")
         }
     }

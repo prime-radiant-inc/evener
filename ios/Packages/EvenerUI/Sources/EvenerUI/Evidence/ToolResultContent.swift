@@ -113,6 +113,9 @@ struct ToolResultContent: View {
     let parts: [ToolPayload.Part]
     var compact = false
     var rendersTerminalOutput = false
+    /// How a literal result sits in the page. The conversation's opened step
+    /// keeps it plain; an evidence page sets it in an inset block.
+    var literalSurface: BlockSurfaceStyle = .plain
     let scope: SessionScope
     private var showMore = ShowMoreSteps()
 
@@ -139,7 +142,7 @@ struct ToolResultContent: View {
                             : Text(verbatim: window)
                         output.textStyle(.code).lineLimit(3)
                     } else {
-                        CodeBlockView(code: text, surface: .plain)
+                        CodeBlockView(code: text, surface: literalSurface)
                     }
                 case .message(let role, let text):
                     VStack(alignment: .leading, spacing: 3) {
@@ -169,6 +172,23 @@ struct ToolResultContent: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.wrapsToolContent, true)
+    }
+}
+
+/// One labelled field of an object.
+struct ToolField: View {
+    let key: String
+    let value: JSONValue
+    var compact = false
+    var depth = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: ToolValueContent.label(key)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+            ToolValueContent(value: value, compact: compact, depth: depth + 1, field: key).previewPlace(key)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tool.field." + key)
     }
 }
 
@@ -205,6 +225,7 @@ struct ToolValueContent: View {
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
                         }.tint(Theme.inkSecondary)
+                            .accessibilityIdentifier("tool.identifiers")
                     }
                 }
             }
@@ -248,15 +269,10 @@ struct ToolValueContent: View {
     private func visible(_ count: Int) -> Int { window.visible(count) }
 
     private static let titleKeys = ["title", "name", "subject", "summary", "description", "task", "command"]
-    private static let identityKeys: Set<String> = ["id", "job_id", "delegate_id", "work_id", "session_id", "watch_id", "transcript_ref"]
+    static let identityKeys = LaunchReceiptFields.recordIdentityKeys
 
     private func property(_ key: String, _ child: JSONValue) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: Self.label(key)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-            ToolValueContent(value: child, compact: compact, depth: depth + 1, field: key).previewPlace(key)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("tool.field." + key)
+        ToolField(key: key, value: child, compact: compact, depth: depth)
     }
 
     /// Put what the record describes before its bookkeeping fields. Unknown
