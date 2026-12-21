@@ -269,6 +269,16 @@ func run(ctx context.Context, cfg runConfig) error {
 			}
 			meta = &resolution.meta
 			stateDir = resolution.stateDir
+			// An implicit --resume-last that lands on a record this process
+			// cannot own — a delegate, or a foreign harness's thread —
+			// resolves to the newest root a native resume can own before
+			// adopting its working directory, so a delegate's retained
+			// worktree cannot become the root's runtime directory.
+			if cfg.resume == "" && cfg.resumeWith == "" && cfg.resumeLast {
+				if root, ok := latestNativeResumableRootMeta(stateDir); ok {
+					resolution.meta = root
+				}
+			}
 			cfg.workDir, project, err = adoptResumedWorkingDir(resolution, explicitWorkDir, cfg.workDir, project)
 			if err != nil {
 				reclaimScratch(callerWorkDir)
@@ -280,15 +290,6 @@ func run(ctx context.Context, cfg runConfig) error {
 	mcpOAuthStoreRoot, storeRootErr := resolveSessionMCPOAuthStoreRoot(stateDir, stateDirOverride)
 	if storeRootErr != nil {
 		return fmt.Errorf("resolve MCP OAuth store root: %w", storeRootErr)
-	}
-	// An implicit --resume-last that lands on a record this process cannot
-	// own — a delegate, or a foreign harness's thread — resolves to the newest
-	// root a native resume can own, so a recently-touched delegate or ACP
-	// thread does not make it useless; an explicit id is still refused below.
-	if meta != nil && cfg.resume == "" && cfg.resumeWith == "" && cfg.resumeLast {
-		if root, ok := latestNativeResumableRootMeta(stateDir); ok {
-			meta = &root
-		}
 	}
 	// Refuse a bare delegate resume before anything is loaded or reserved
 	// (#4442); refuseBareDelegateResume carries the rationale. --resume-with

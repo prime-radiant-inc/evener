@@ -177,6 +177,47 @@ func TestSessionMetaHomeGitBranch(t *testing.T) {
 			want: "topic",
 		},
 		{
+			name: "runtime branch from a local repository with no origin is omitted",
+			meta: SessionMeta{
+				ProjectDir:          "/original",
+				ProjectGitOriginURL: "git@github.com:owner/home.git",
+				EnvInfo: EnvironmentInfo{
+					WorkingDir: "/runtime",
+					GitBranch:  "topic",
+				},
+			},
+			want: "",
+		},
+		{
+			name: "runtime branch without any origin is omitted outside home",
+			meta: SessionMeta{
+				ProjectDir: "/original",
+				EnvInfo: EnvironmentInfo{
+					WorkingDir: "/runtime",
+					GitBranch:  "topic",
+				},
+			},
+			want: "",
+		},
+		{
+			name: "branch in the home checkout is preserved without origins",
+			meta: SessionMeta{
+				ProjectDir: "/original",
+				EnvInfo:    EnvironmentInfo{WorkingDir: "/original", GitBranch: "main"},
+			},
+			want: "main",
+		},
+		{
+			name: "branch in a linked worktree of home is preserved without origins",
+			meta: SessionMeta{
+				ProjectDir:          "/original",
+				WorktreePath:        "/worktree",
+				WorktreeRestoreRoot: "/original",
+				EnvInfo:             EnvironmentInfo{WorkingDir: "/worktree", GitBranch: "lane"},
+			},
+			want: "lane",
+		},
+		{
 			name: "legacy meta without project dir keeps runtime branch",
 			meta: SessionMeta{
 				EnvInfo: EnvironmentInfo{

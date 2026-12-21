@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -178,6 +179,112 @@ func TestResumeRequestForConfigCarriesLaunchAPILog(t *testing.T) {
 			}
 			if got := req.Resolved.Effective.Model; got != "openai/gpt-4o" {
 				t.Fatalf("Model = %q, want openai/gpt-4o (api_log carry must not clobber it)", got)
+			}
+		})
+	}
+}
+
+func TestResumeRequestForConfigUsesRuntimeLaunchAPILogWhenHomeIsGone(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		launchTOML          string
+		wantNil             bool
+		wantAfterHubDefault bool
+	}{
+		{
+			name:                "runtime layer false wins over hub logging",
+			launchTOML:          "api_log = false\n",
+			wantAfterHubDefault: false,
+		},
+		{
+			name:                "unset runtime layers use hub default",
+			wantNil:             true,
+			wantAfterHubDefault: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "project-a")
+			runtimeDir := filepath.Join(root, "runtime-repo")
+			for _, dir := range []string{home, runtimeDir} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			launchRoot := filepath.Join(root, "launchroot")
+			if tc.launchTOML != "" {
+				evenerDir := filepath.Join(runtimeDir, ".evener")
+				if err := os.MkdirAll(evenerDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(evenerDir, "launch.toml"), []byte(tc.launchTOML), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				probe, err := launchconfig.Resolve(launchRoot, runtimeDir, launchconfig.Layer{})
+				if err != nil {
+					t.Fatalf("probe runtime launch config: %v", err)
+				}
+				if probe.Repo == nil || probe.Repo.Hash == "" {
+					t.Fatalf("runtime repo layer hash missing: %+v", probe.Repo)
+				}
+				paths, err := launchconfig.PathsFor(launchRoot, runtimeDir)
+				if err != nil {
+					t.Fatalf("runtime launch paths: %v", err)
+				}
+				if err := launchconfig.SaveMeta(paths.Meta, launchconfig.Meta{
+					Schema: 1,
+					CWD:    runtimeDir,
+					Trust: launchconfig.MetaTrust{
+						Decision: "trusted",
+						Hashes:   []string{probe.Repo.Hash},
+					},
+				}); err != nil {
+					t.Fatalf("save runtime launch trust: %v", err)
+				}
+			}
+
+			stateDir := hubtest.ProjectDir(t, filepath.Join(root, "state", "projects"), "project-home")
+			sessionID := hubtest.SessionID(t)
+			if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+				ID:         sessionID,
+				ProfileID:  "openai",
+				Model:      "gpt-4o",
+				ProjectDir: home,
+				EnvInfo:    schema.EnvironmentInfo{WorkingDir: runtimeDir},
+				CreatedAt:  time.Now().UTC(),
+				UpdatedAt:  time.Now().UTC(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(home); err != nil {
+				t.Fatal(err)
+			}
+			past := newRebuiltPastIndex(t, filepath.Join(root, "state", "projects", "*"))
+			req, err := resumeRequestForConfig(hubcore.WebConfig{
+				Past:             past,
+				LaunchConfigRoot: launchRoot,
+				APILogDefault:    true,
+			}, sessionID)
+			if err != nil {
+				t.Fatalf("resumeRequestForConfig: %v", err)
+			}
+			if req.WorkingDir != runtimeDir {
+				t.Fatalf("resume dir = %q, want runtime dir %q", req.WorkingDir, runtimeDir)
+			}
+			if req.Project.ID != filepath.Base(stateDir) {
+				t.Fatalf("resume project = %q, want state bucket project %q", req.Project.ID, filepath.Base(stateDir))
+			}
+			if tc.wantNil {
+				if req.Resolved.Effective.APILog != nil {
+					t.Fatalf("APILog = %v, want nil before hub floor", *req.Resolved.Effective.APILog)
+				}
+			} else if got := req.Resolved.Effective.APILog; got == nil || *got {
+				t.Fatalf("APILog = %v, want explicit false from runtime launch layer", got)
+			}
+			resolved := req.Resolved
+			applyHubAPILogDefault(&resolved, true)
+			if got := resolved.Effective.APILog; got == nil || *got != tc.wantAfterHubDefault {
+				t.Fatalf("APILog after hub default = %v, want %v", got, tc.wantAfterHubDefault)
 			}
 		})
 	}

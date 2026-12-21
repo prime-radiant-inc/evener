@@ -516,16 +516,17 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			reclaimScratch(callerWd)
 			return metaErr
 		}
-		resumedMeta, sd = resolution.meta, resolution.stateDir
+		sd = resolution.stateDir
+		if *lf.resume == "" && *lf.resumeLast && resolution.meta.IsSubagent {
+			if root, ok := latestResumableRootMeta(sd); ok {
+				resolution.meta = root
+			}
+		}
+		resumedMeta = resolution.meta
 		wd, project, err = adoptResumedWorkingDir(resolution, explicitWorkDir, wd, project)
 		if err != nil {
 			reclaimScratch(callerWd)
 			return err
-		}
-		if *lf.resume == "" && *lf.resumeLast && resumedMeta.IsSubagent {
-			if root, ok := latestResumableRootMeta(sd); ok {
-				resumedMeta = root
-			}
 		}
 		if err := refuseBareDelegateResume(resumedMeta, sd); err != nil {
 			reclaimScratch(callerWd)

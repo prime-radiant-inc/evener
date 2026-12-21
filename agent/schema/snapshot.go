@@ -379,33 +379,43 @@ func (m SessionMeta) HomeGitOriginURL() string {
 	if origin := strings.TrimSpace(m.ProjectGitOriginURL); origin != "" {
 		return origin
 	}
-	homeDir := strings.TrimSpace(m.HomeDir())
-	runtimeDir := strings.TrimSpace(m.EnvInfo.WorkingDir)
-	if m.ProjectDir == "" ||
-		homeDir == runtimeDir ||
-		(m.WorktreePath != "" &&
-			homeDir == strings.TrimSpace(m.WorktreeRestoreRoot) &&
-			runtimeDir == strings.TrimSpace(m.WorktreePath)) {
+	if m.ProjectDir == "" || m.runtimeDirMatchesHome() {
 		return m.EnvInfo.GitOriginURL
 	}
 	return ""
 }
 
+// runtimeDirMatchesHome reports whether the saved runtime checkout is the
+// session's home checkout itself or the worktree rooted at that home.
+func (m SessionMeta) runtimeDirMatchesHome() bool {
+	homeDir := strings.TrimSpace(m.HomeDir())
+	runtimeDir := strings.TrimSpace(m.EnvInfo.WorkingDir)
+	return homeDir == runtimeDir ||
+		(m.WorktreePath != "" &&
+			homeDir == strings.TrimSpace(m.WorktreeRestoreRoot) &&
+			runtimeDir == strings.TrimSpace(m.WorktreePath))
+}
+
 // HomeGitBranch returns the runtime checkout branch to pair with
-// HomeGitOriginURL. When the runtime checkout's origin names a different
-// repository from the project home, its branch belongs to that other
-// repository and is omitted instead of being shown against the home origin.
+// HomeGitOriginURL. The branch is published only when the saved paths show
+// the runtime directory is the home checkout (or its worktree), or matching
+// normalized origins show both directories are the same repository. A
+// different checkout (for example a separate local repository with no origin)
+// cannot attribute its branch to the home repository, so it is omitted.
 func (m SessionMeta) HomeGitBranch() string {
 	branch := m.EnvInfo.GitBranch
 	if strings.TrimSpace(branch) == "" {
 		return ""
 	}
+	if m.runtimeDirMatchesHome() {
+		return branch
+	}
 	homeOrigin := identifier.NormalizeRepository(m.HomeGitOriginURL())
 	runtimeOrigin := identifier.NormalizeRepository(m.EnvInfo.GitOriginURL)
-	if homeOrigin != "" && runtimeOrigin != "" && homeOrigin != runtimeOrigin {
-		return ""
+	if homeOrigin != "" && homeOrigin == runtimeOrigin {
+		return branch
 	}
-	return branch
+	return ""
 }
 
 // RestoredScratchTreeRoot is the root session whose scratch tree this

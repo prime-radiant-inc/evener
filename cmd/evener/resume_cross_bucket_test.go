@@ -355,6 +355,83 @@ func TestResumeSameBucketKeepsSavedSubdirectoryRuntimeDir(t *testing.T) {
 	}
 }
 
+func TestResumeLastIgnoresNewestDelegateWorktreeForWorkingDir(t *testing.T) {
+	home := newCrossBucketHome(t)
+	initResumeRepo(t, home.projectA)
+	worktree := filepath.Join(t.TempDir(), "delegate-lane")
+	cmd := exec.Command("git", "worktree", "add", "-q", "-b", "delegate-lane", worktree)
+	cmd.Dir = home.projectA
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add %s: %v\n%s", worktree, err, out)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, "unmerged.txt"), []byte("retained\n"), 0o644); err != nil {
+		t.Fatalf("write retained worktree change: %v", err)
+	}
+
+	rootID := identifier.MustNewSessionID()
+	delegateID := identifier.MustNewSessionID()
+	seed := func(id string, mutate func(*schema.SessionMeta)) {
+		t.Helper()
+		seedResumableSession(t, home.bucketA, id, id)
+		meta, err := schema.LoadSessionMeta(home.bucketA, id)
+		if err != nil {
+			t.Fatalf("load seeded meta %s: %v", id, err)
+		}
+		mutate(&meta)
+		if err := schema.SaveSessionMeta(home.bucketA, meta); err != nil {
+			t.Fatalf("save seeded meta %s: %v", id, err)
+		}
+	}
+	seed(rootID, func(m *schema.SessionMeta) {
+		m.ProjectDir = home.projectA
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+		m.CreatedAt = time.Unix(100, 0).UTC()
+		m.UpdatedAt = time.Unix(100, 0).UTC()
+	})
+	seed(delegateID, func(m *schema.SessionMeta) {
+		m.ProjectDir = worktree
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: worktree}
+		m.IsSubagent = true
+		m.ParentSessionID = rootID
+		m.CreatedAt = time.Unix(200, 0).UTC()
+		m.UpdatedAt = time.Unix(200, 0).UTC()
+	})
+
+	for _, tc := range []struct {
+		name string
+		run  func(*resumeCapture) error
+	}{
+		{
+			name: "serve",
+			run: func(capture *resumeCapture) error {
+				return runServeCrossBucket(t, []string{"--resume-last"}, home.projectA, capture)
+			},
+		},
+		{
+			name: "run",
+			run: func(capture *resumeCapture) error {
+				return runCrossBucket(t, runConfig{resumeLast: true}, home.projectA, capture)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &resumeCapture{}
+			if err := tc.run(capture); !errors.Is(err, errCrossBucketStop) {
+				t.Fatalf("resume-last = %v, want the restore fixture", err)
+			}
+			if capture.stateDir != home.bucketA {
+				t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+			}
+			if capture.sessionID != rootID {
+				t.Errorf("resumed session = %q, want resumable root %q", capture.sessionID, rootID)
+			}
+			if capture.workingDir != home.projectA {
+				t.Errorf("resumed working dir = %q, want root checkout %q", capture.workingDir, home.projectA)
+			}
+		})
+	}
+}
+
 func TestResumeFallsBackToProjectHomeWhenRuntimeDirIsGone(t *testing.T) {
 	home := newCrossBucketHome(t)
 	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {

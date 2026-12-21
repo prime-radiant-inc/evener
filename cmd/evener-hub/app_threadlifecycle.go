@@ -1828,7 +1828,9 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			// broken launch.toml must not block resume; the unset value
 			// then falls through to the hub floor and the daemon's own
 			// default.
-			launchDir := cmp.Or(homeDir, req.WorkingDir)
+			// Resolve from the selected runtime directory: the original home may
+			// be gone, and Resolve fails on a missing cwd before reading layers.
+			launchDir := req.WorkingDir
 			if resolved, resolveErr := hubResolveLaunch(hubLaunchConfigRoot(cfg), launchDir, launchconfig.Layer{}); resolveErr == nil {
 				req.Resolved.Effective.APILog = resolved.Effective.APILog
 			}
