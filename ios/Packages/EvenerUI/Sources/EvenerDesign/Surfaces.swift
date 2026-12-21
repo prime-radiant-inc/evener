@@ -88,6 +88,10 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
     private let actions: Actions
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// With the actions beside the details: the actions' size, and the
+    /// height of the details' line they sit on.
+    @State private var besideActions: CGSize = .zero
+    @State private var detailsLineHeight: CGFloat = 0
 
     /// - Parameters:
     ///   - signal: `.needsYou` for a question or an approval, `.failed` for a
@@ -129,17 +133,28 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
         let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
         Group {
             if actionsBesideContent, !isStacked {
-                VStack(alignment: .leading, spacing: 8) {
-                    opening { heading }
-                    HStack(alignment: .center, spacing: 12) {
-                        opening { details }
-                        actions
+                // The heading and the details are one button that opens the
+                // session. The actions lie over the details' line, outside
+                // that button, kept clear of its words and centred on its
+                // height.
+                opening {
+                    VStack(alignment: .leading, spacing: Space.s) {
+                        heading
+                        details
+                            .padding(.trailing, besideActions.width + Space.m)
+                            .frame(minHeight: besideActions.height)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailsLineHeight = $0 }
                     }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    actions
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { besideActions = $0 }
+                        .frame(minHeight: detailsLineHeight)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     opening {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: Space.s) {
                             heading
                             details
                         }

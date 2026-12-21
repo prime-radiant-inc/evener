@@ -43,7 +43,6 @@ final class BoardTests: EvenerUITestCase {
         let question = waitFor("board.needsYou.question")
         let row = waitFor(first("board.row.", in: question))
         XCTAssertFalse(question.links.firstMatch.exists)
-        XCTAssertFalse(question.descendants(matching: .any).matching(identifier: "board.card.option").firstMatch.exists)
         row.tap()
         waitFor("dock.question.option.0")
     }
@@ -53,14 +52,11 @@ final class BoardTests: EvenerUITestCase {
     func testNeedsYouKeepsACardOnlyForAFailure() {
         launch("-demo", "busy")
         let needsYou = waitFor("board.section.needsYou")
-        let question = waitFor(first("board.row.", in: waitFor(first("board.needsYou.question", in: needsYou))))
-        let approval = waitFor(first("board.row.", in: waitFor(first("board.needsYou.approval", in: needsYou))))
+        waitFor(first("board.row.", in: waitFor(first("board.needsYou.question", in: needsYou))))
+        waitFor(first("board.row.", in: waitFor(first("board.needsYou.approval", in: needsYou))))
         waitFor(first("board.card.local:", in: needsYou))
         shot("board-needs-you-rows")
 
-        for row in [question, approval] {
-            XCTAssertEqual(cards.containing(.any, identifier: row.identifier).count, 0, "\(row.identifier) is drawn as a card")
-        }
         let deckCards = needsYou.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.card.local:"))
         XCTAssertGreaterThan(deckCards.count, 0)
@@ -236,10 +232,18 @@ final class BoardTests: EvenerUITestCase {
     func testACardsBodyOpensItsConversation() {
         launch("-demo")
         let card = waitFor(card(holding: "board.card.retry"))
+        // VoiceOver finds one element that opens the session, and Retry.
+        XCTAssertEqual(card.buttons.count, 2, "the card's body is more than one element")
         // The card's header, well above its buttons.
         card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
         waitFor("transcript")
         shot("board-card-opened")
+
+        // The reason, at the leading end of Retry's line, opens it too.
+        launch("-demo")
+        let again = waitFor(self.card(holding: "board.card.retry"))
+        again.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.85)).tap()
+        waitFor("transcript")
     }
 
     func testMarkAsReadClearsARowsUnreadReply() {

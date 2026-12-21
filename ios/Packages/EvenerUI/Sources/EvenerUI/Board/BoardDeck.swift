@@ -28,15 +28,16 @@ struct BoardDeck: View {
                 // The jump strip carries the count.
                 SectionHeader("Needs you")
                     .accessibilityIdentifier("board.section.needsYou.header")
-                    .padding(.bottom, 4)
+                    .padding(.bottom, Space.xs)
                 ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
                     let next = cards.indices.contains(index + 1) ? cards[index + 1] : nil
                     Group {
                         if card.hasActions {
                             FailedCard(card: card, open: { open(card) }, resolved: { resolvedHere += 1 })
                                 .padding(.horizontal, Metrics.pageMargin)
-                                // Two cards keep 8 between them; a row keeps its own room.
-                                .padding(.top, index > 0 && cards[index - 1].hasActions ? 8 : 0)
+                                // Two cards keep 8 between them. Failures rank
+                                // first in the deck, so a row never comes before a card.
+                                .padding(.top, index > 0 && cards[index - 1].hasActions ? Space.s : 0)
                                 .accessibilityElement(children: .contain)
                                 .accessibilityIdentifier("board.card.\(card.ref)")
                                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
@@ -109,10 +110,9 @@ struct BoardNotificationOffer: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !roomy {
-                    dismiss
-                        // The glyph's target reaches into the card's corner.
-                        .padding(.vertical, -12)
-                        .padding(.trailing, -12)
+                    dismiss(roomy: false)
+                        .padding(.vertical, -Self.closeTargetReach)
+                        .padding(.trailing, -Self.closeTargetReach)
                 }
             }
             Button {
@@ -124,7 +124,7 @@ struct BoardNotificationOffer: View {
             // something that is waiting.
             .buttonStyle(.quiet)
             .accessibilityIdentifier("board.notificationOffer.allow")
-            if roomy { dismiss }
+            if roomy { dismiss(roomy: true) }
         }
         .padding(Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,9 +134,15 @@ struct BoardNotificationOffer: View {
         .accessibilityIdentifier("board.notificationOffer")
     }
 
-    @ViewBuilder private var dismiss: some View {
+    /// How far the close glyph's 44 pt target reaches past the sentence's
+    /// line and the card's inside edge, so the glyph itself sits in the
+    /// card's corner.
+    private static let closeTargetReach: CGFloat = 12
+
+    /// The way to say no: a button with words when `roomy`, else a glyph.
+    @ViewBuilder private func dismiss(roomy: Bool) -> some View {
         let words = Text("Not now", comment: "Dismisses the Board's offer to turn notifications on, for good.")
-        if dynamicTypeSize.isAccessibilitySize {
+        if roomy {
             Button { app.dismissNotificationOffer() } label: { words }
                 .buttonStyle(.quiet)
                 .accessibilityIdentifier("board.notificationOffer.dismiss")
@@ -154,19 +160,21 @@ struct BoardNotificationOffer: View {
     }
 }
 
-/// The design system's card, filled from a Board row: its signal, state
-/// word, name, and how long it has waited.
-private struct CardSurface<Content: View, Actions: View>: View {
-    let row: BoardRow
+// MARK: A failed turn
+
+/// What failed, with Retry, which asks the agent to continue: the design
+/// system's card, filled from the Board row.
+private struct FailedCard: View {
+    let card: DeckCard
     let open: () -> Void
-    @ViewBuilder let content: Content
-    @ViewBuilder let actions: Actions
+    let resolved: () -> Void
 
     var body: some View {
+        let row = card.row
         // An age is only true for a minute.
         TimelineView(.everyMinute) { timeline in
             EvenerDesign.NeedsYouCard(
-                row.state.signal ?? .needsYou,
+                .failed,
                 state: row.state.word ?? Text(verbatim: ""),
                 session: row.titleText,
                 project: row.project.isEmpty ? nil : Text(verbatim: row.project),
@@ -177,46 +185,19 @@ private struct CardSurface<Content: View, Actions: View>: View {
                 open: open,
                 actionsBesideContent: true
             ) {
-                content
+                row.needsYouReason
+                    .textStyle(.supporting)
+                    .foregroundStyle(Theme.inkSecondary)
             } actions: {
-                actions
+                Button {
+                    if card.retry() { resolved() }
+                } label: {
+                    Text("Retry", comment: "Button on a failed session's card that asks its agent to continue.")
+                }
+                .buttonStyle(.ink)
+                .disabled(!card.isAnswerable)
+                .accessibilityIdentifier("board.card.retry")
             }
-        }
-    }
-}
-
-/// Why a session needs the person, as the Board row says it.
-private struct CardReason: View {
-    let row: BoardRow
-
-    var body: some View {
-        row.needsYouReason
-            .textStyle(.supporting)
-            .foregroundStyle(Theme.inkSecondary)
-    }
-}
-
-
-// MARK: A failed turn
-
-/// What failed, with Retry, which asks the agent to continue.
-private struct FailedCard: View {
-    let card: DeckCard
-    let open: () -> Void
-    let resolved: () -> Void
-
-    var body: some View {
-        CardSurface(row: card.row, open: open) {
-            CardReason(row: card.row)
-        } actions: {
-            Button {
-                if card.retry() { resolved() }
-            } label: {
-                Text("Retry", comment: "Button on a failed session's card that asks its agent to continue.")
-            }
-            .buttonStyle(.ink)
-            .disabled(!card.isAnswerable)
-            .accessibilityIdentifier("board.card.retry")
         }
     }
 }

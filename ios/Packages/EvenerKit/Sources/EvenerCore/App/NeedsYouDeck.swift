@@ -2,9 +2,10 @@ import AppWireTypes
 import Foundation
 import Observation
 
-/// One session that needs the person, as a card.
+/// One session that needs the person, as an entry of the deck. The Board
+/// draws a failed one as a card with Retry, and every other one as a row.
 ///
-/// The card shows at once from the Board row's facts. A failed card can retry
+/// The entry shows at once from the Board row's facts. A failed one can retry
 /// from the session's own scope once it has read the thread. Questions and
 /// approvals open the conversation, where the person can respond in context.
 @MainActor
@@ -66,9 +67,9 @@ public final class NeedsYouCard: Identifiable {
     }
 }
 
-/// The sessions that need the person, across the hub, as a deck of cards in
-/// the Board's order: failed first, then questions and approvals, then
-/// warnings.
+/// The sessions that need the person, across the hub, as a deck of entries
+/// in the Board's order: failed first, then questions and approvals, then
+/// warnings. The Board draws a failed entry as a card and the rest as rows.
 ///
 /// The first few failed cards keep their session scopes open so Retry can
 /// work as soon as their threads load. A recovered failed card leaves the deck
@@ -86,7 +87,8 @@ public final class NeedsYouDeck {
 
     init() {}
 
-    /// The cards to show, top first.
+    /// The entries to show, top first: failures, drawn as cards, then the
+    /// rows.
     public var cards: [NeedsYouCard] {
         all.filter { !$0.resolved }
     }

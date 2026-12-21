@@ -676,6 +676,7 @@ the same change.
 | The current match's words on the accent fill in `onAccent` ink | Inside a reply, `MarkdownRow.marking(_:)` (`FindHighlight.swift`) sets the current match on `Theme.selection` in `Theme.ink`, the same as every other match |
 | A match in Find's results on the selection ground, ink unchanged; bold is not a match mark | `FindPassage` sets the match bold on `Theme.accentInk` at 20% |
 | A match in Board search on the selection ground, ink unchanged; bold is not a match mark | `SearchResultRow.hitPreview` (EvenerCore, `BoardSearch.swift`) sets the match bold with no ground |
+| A section header shows no count; the jump strip carries them (board 16, which draws no pinned section) | A pinned section's header shows its count (`BoardPinnedSections` in `BoardSections.swift`), because the strip has no place for pinned sections |
 | A block is 12 inside at the sides | `BlockSurface` is 14 (`BlockMetrics.inset`) |
 | `aside` is italic on a one-line label | `aside` and `rowAside` are regular |
 | `state` on a 20 pt line, `caption` on 18; the list row's title on 22 and supporting line on 20; a group label on 18 (`.lab` in `shared.css`) | `state`, `caption`, `rowTitle`, `supporting` and `groupLabel` set no leading |
@@ -877,6 +878,9 @@ The builders and the designer made these calls; most are on no board.
 - At accessibility sizes a count line's parts wrap whole, and a part that
   starts a line has no dot.
 - "A hook failed" inside a stretch carries the red diamond and red words.
+- When only one section of the Board has anything in it, the jump strip is
+  hidden and no count shows: there is nothing to jump between, and the rows
+  are there to count.
 
 ## Changing the design
 

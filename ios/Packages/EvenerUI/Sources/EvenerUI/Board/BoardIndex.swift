@@ -29,6 +29,11 @@ struct BoardIndex: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Between one section's count and label and the next's (board 16).
+    private static let columnGap: CGFloat = 22
+    /// Between the amber dot and the Needs you count (board 16).
+    private static let dotToCount: CGFloat = 6
+
     var body: some View {
         let sections: [(destination: BoardDestination, count: Int)] = [
             (.needsYou, needsYou), (.working, working), (.waiting, waiting), (.recent, recent),
@@ -36,13 +41,13 @@ struct BoardIndex: View {
         ].filter { $0.1 > 0 }
         if sections.count > 1 {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 22) {
+                HStack(spacing: Self.columnGap) {
                     ForEach(sections, id: \.destination) { section in
                         Button {
                             jump(to: section.destination)
                         } label: {
                             VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 6) {
+                                HStack(spacing: Self.dotToCount) {
                                     if section.destination == .needsYou {
                                         // The label beside it already says Needs you.
                                         StatusMark(.needsYou)
