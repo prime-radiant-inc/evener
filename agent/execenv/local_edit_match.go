@@ -411,7 +411,7 @@ func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool)
 		return 0, false
 	}
 	best, bestScore := 0, -1.0
-	// Keep an exact first-line anchor across the next two window starts.
+	// Keep an exact first-line anchor across overlapping window starts.
 	anchorAge := 2
 	advanceAnchor := func() { anchorAge = min(anchorAge+1, 2) }
 	evaluate := func(start int, window []string) {
@@ -440,7 +440,7 @@ func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool)
 				}
 			}
 		}
-		if first < 0.5 && (!eligible || anchorAge < 2) {
+		if first < 0.5 && (!eligible || (first == 0 && anchorAge < limit-1)) {
 			advanceAnchor()
 			return
 		}
@@ -502,6 +502,7 @@ func nearestFileRegion(content, oldString string) (region, detail string) {
 	bytesUsed := 0
 	lineNo := 0
 	clipped := false
+	suppressDetail := false
 	byteOffset := 0
 	eachLine(content, func(line string) bool {
 		lineEnd := byteOffset + len(line)
@@ -524,18 +525,21 @@ func nearestFileRegion(content, oldString string) (region, detail string) {
 		lineTerminated := lineEnd < len(content)
 		eofSegment := line == "" && !lineTerminated && lineEnd > 0 && content[lineEnd-1] == '\n'
 		offset := lineNo - (start - 1)
-		if detail == "" && offset < len(oldLines) {
+		if detail == "" && !suppressDetail && offset < len(oldLines) {
 			// A requested block can begin at a suffix of the selected line.
 			firstLineSuffix := offset == 0 && (len(oldLines) > 1 || wantNewline) && oldLines[0] != "" && strings.HasSuffix(line, oldLines[0])
 			if !firstLineSuffix {
 				usedFold := false
 				if offset == 0 && oldLines[0] != "" && line != "" {
-					if startCol, ok := foldedSubstringColumn(line, oldLines[0]); ok {
+					startCol, found, ambiguous := foldedSubstringColumn(line, oldLines[0])
+					if ambiguous {
+						suppressDetail = true
+					} else if found {
 						detail = firstDifferenceDetailFrom(lineNo+1, oldLines[0], line, startCol-1, false)
 						usedFold = true
 					}
 				}
-				if !usedFold {
+				if !usedFold && !suppressDetail {
 					if eofSegment && oldLines[offset] != "" {
 						detail = firstDifferenceDetail(lineNo+1, oldLines[offset], "", true)
 					} else {
@@ -543,7 +547,7 @@ func nearestFileRegion(content, oldString string) (region, detail string) {
 					}
 				}
 			}
-			if detail == "" && (offset < len(oldLines)-1 || wantNewline) && !lineTerminated {
+			if !suppressDetail && detail == "" && (offset < len(oldLines)-1 || wantNewline) && !lineTerminated {
 				detail = fmt.Sprintf("first difference at L%d, column %d: wanted %+q, got EOF",
 					lineNo+1, utf8.RuneCountInString(line)+1, '\n')
 			}
@@ -556,7 +560,10 @@ func nearestFileRegion(content, oldString string) (region, detail string) {
 	if len(window) == displayLimit && len(oldLines) > displayLimit {
 		clipped = true
 	}
-	region = fmt.Sprintf("L%d:\n%s", start, strings.Join(window, "\n"))
+	region = fmt.Sprintf("L%d:", start)
+	if len(window) > 0 {
+		region += "\n" + strings.Join(window, "\n")
+	}
 	if clipped {
 		region += "\nnearest region clipped; inspect the target in the file instead of copying it"
 	}
@@ -590,10 +597,10 @@ func firstDifferenceDetailFrom(lineNo int, want, got string, start int, eof bool
 	}
 	column := start + n + 1
 	if eof {
-		if len(wantRunes) > 0 {
+		if len(wantRunes) > n {
 			return fmt.Sprintf("first difference at L%d, column %d: wanted %+q, got EOF", lineNo, column, wantRunes[n])
 		}
-		return fmt.Sprintf("first difference at L%d, column 1: wanted an empty line, got EOF", lineNo)
+		return ""
 	}
 	if len(wantRunes) > n {
 		return fmt.Sprintf("first difference at L%d, column %d: wanted %+q, got end of line", lineNo, column, wantRunes[n])
@@ -641,24 +648,33 @@ func foldLineWithColumns(s string) (string, []int) {
 	return b.String(), cols
 }
 
-func foldedSubstringColumn(line, want string) (int, bool) {
+func foldedSubstringColumn(line, want string) (int, bool, bool) {
 	fWant := foldEditLine(want)
 	if fWant == "" {
-		return 0, false
+		return 0, false, false
 	}
 	fLine, cols := foldLineWithColumns(line)
-	if strings.Count(fLine, fWant) != 1 {
-		return 0, false
+	count := strings.Count(fLine, fWant)
+	if count == 0 {
+		return 0, false, false
+	}
+	if count > 1 {
+		return 0, false, true
 	}
 	idx := strings.Index(fLine, fWant)
 	runes := utf8.RuneCountInString(fLine[:idx])
-	if runes == 0 && leadingWhitespace(line) == leadingWhitespace(want) {
-		return 1, true
+	wantHasLeading := leadingWhitespace(want) != ""
+	if runes == 0 {
+		if wantHasLeading || leadingWhitespace(line) == leadingWhitespace(want) {
+			return 1, true, false
+		}
+	} else if wantHasLeading {
+		return 0, false, true
 	}
 	if runes >= len(cols) {
-		return 0, false
+		return 0, false, false
 	}
-	return cols[runes], true
+	return cols[runes], true, false
 }
 
 func leadingWhitespace(s string) string {

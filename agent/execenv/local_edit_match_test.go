@@ -688,6 +688,19 @@ func TestNearestEditLineUsesAlignedContext(t *testing.T) {
 			wantLine: 2,
 		},
 		{
+			name:     "partial first-line similarity is not suppressed by earlier anchor",
+			content:  "owner: old\nfiller\nowner: new\nship Friday\ndeploy Saturday\n",
+			old:      []string{"owner: old", "ship Friday", "deploy Saturday"},
+			wantLine: 3,
+		},
+		{
+			name:     "limit two allows non-overlapping candidate below anchor",
+			content:  "setting = old\nfiller\n# other\nmode = safe\n",
+			old:      []string{"setting = old", "mode = safe"},
+			wantLine: 1,
+			wantTied: true,
+		},
+		{
 			name:     "partial first-line score does not veto exact later line",
 			content:  "timeout = 3\nattempts = 5\nmode = production\n",
 			old:      []string{"retries = 3", "mode = production"},

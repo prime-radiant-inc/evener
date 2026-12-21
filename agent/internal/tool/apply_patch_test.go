@@ -722,7 +722,7 @@ func TestPatchMissWithChangedFirstLine(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		path := filepath.Join(dir, "config.txt")
-		orig := "unrelated start\n// scope marker\nother line\nowner: new\nship Friday\ntail line\n"
+		orig := "owner: new\nship Friday\n// scope marker\nother line\nowner: new\nship Friday\ntail line\n"
 		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -732,8 +732,8 @@ func TestPatchMissWithChangedFirstLine(t *testing.T) {
 		if !ok {
 			t.Fatalf("err = %v, want *PatchMismatchError", err)
 		}
-		if mm.HunkLine != 0 || mm.Line != 4 || mm.Got != "owner: new" {
-			t.Fatalf("mismatch = {HunkLine:%d Line:%d Got:%q}, want {0 4 %q}", mm.HunkLine, mm.Line, mm.Got, "owner: new")
+		if mm.HunkLine != 0 || mm.Line != 5 || mm.Got != "owner: new" {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d Got:%q}, want {0 5 %q}", mm.HunkLine, mm.Line, mm.Got, "owner: new")
 		}
 		msg := mm.Error()
 		if !strings.Contains(msg, "nearest candidate") || !strings.Contains(msg, "rebuild the patch from the snippet above") {
@@ -809,6 +809,22 @@ func TestPatchMissWithChangedFirstLine(t *testing.T) {
 			t.Fatalf("long-span error must not suggest rebuilding from a partial span:\n%s", msg)
 		}
 	})
+}
+
+func TestFormatLineSnippetBoundedStopsWhenOmissionMarkerCannotFit(t *testing.T) {
+	t.Parallel()
+	target := strings.Repeat("x", 60)
+	lines := []string{"before", target, strings.Repeat("y", 300), "after"}
+	snippet, _, omitted := formatLineSnippetBounded(lines, 2, 2, 100)
+	if !strings.Contains(snippet, target) {
+		t.Fatalf("snippet dropped the target line: %q", snippet)
+	}
+	if !slices.Contains(omitted, 3) {
+		t.Fatalf("omitted = %v, want oversized line 3 reported", omitted)
+	}
+	if strings.Contains(snippet, "after") {
+		t.Fatalf("snippet skipped line 3 and continued to line 4: %q", snippet)
+	}
 }
 
 func TestPatchMissBoundsCandidateContext(t *testing.T) {

@@ -627,7 +627,7 @@ func formatLineSnippetBounded(lines []string, line, radius, maxBytes int) (strin
 		omitted = append(omitted, i)
 		text = omittedRow(i)
 		if used+len(text) > maxBytes {
-			continue
+			break
 		}
 		priority.WriteString(text)
 		used += len(text)
