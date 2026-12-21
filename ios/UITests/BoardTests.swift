@@ -8,13 +8,16 @@ final class BoardTests: EvenerUITestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.card.local:"))
     }
 
-    /// The Board offers notifications once, at the top of Needs you, while
-    /// iOS has not asked; the offer asks, and a dismissal is kept.
+    /// The Board offers notifications once, above Needs you, while iOS has
+    /// not asked; the offer asks, and a dismissal is kept.
     func testTheNotificationOfferAsksOnceAndCanBeDismissed() {
         launch("-demo", "-notifications", "undetermined")
         let offer = waitFor("board.notificationOffer")
         let needsYou = waitFor("board.section.needsYou")
-        XCTAssertTrue(offer.frame.minY < first("board.card.local:", in: needsYou).frame.minY)
+        XCTAssertFalse(
+            needsYou.descendants(matching: .any).matching(identifier: "board.notificationOffer").firstMatch.exists,
+            "the offer is part of Needs you")
+        XCTAssertLessThanOrEqual(offer.frame.maxY, needsYou.frame.minY)
         shot("board-notification-offer")
         tap("board.notificationOffer.allow")
         waitUntilGone(offer)
@@ -35,13 +38,34 @@ final class BoardTests: EvenerUITestCase {
         XCTAssertFalse(element("board.notificationOffer").exists)
     }
 
-    func testQuestionCardOpensItsConversation() {
+    func testQuestionRowOpensItsConversation() {
         launch("-demo", "busy")
-        let card = waitFor(card(holding: "board.card.questionSummary"))
-        XCTAssertFalse(card.links.firstMatch.exists)
-        XCTAssertFalse(card.descendants(matching: .any).matching(identifier: "board.card.option").firstMatch.exists)
-        waitFor(card.buttons.firstMatch).tap()
+        let question = waitFor("board.needsYou.question")
+        let row = waitFor(first("board.row.", in: question))
+        XCTAssertFalse(question.links.firstMatch.exists)
+        row.tap()
         waitFor("dock.question.option.0")
+    }
+
+    /// In Needs you a session waiting on the person is a row; only a failure,
+    /// which has Retry to press, is a card.
+    func testNeedsYouKeepsACardOnlyForAFailure() {
+        launch("-demo", "busy")
+        let needsYou = waitFor("board.section.needsYou")
+        waitFor(first("board.row.", in: waitFor(first("board.needsYou.question", in: needsYou))))
+        waitFor(first("board.row.", in: waitFor(first("board.needsYou.approval", in: needsYou))))
+        waitFor(first("board.card.local:", in: needsYou))
+        shot("board-needs-you-rows")
+
+        let deckCards = needsYou.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "board.card.local:"))
+        XCTAssertGreaterThan(deckCards.count, 0)
+        for index in 0..<deckCards.count {
+            let card = deckCards.element(boundBy: index)
+            XCTAssertTrue(
+                card.descendants(matching: .any).matching(identifier: "board.card.retry").firstMatch.exists,
+                "\(card.identifier) is a card with nothing to press")
+        }
     }
 
     func testARowsMenuArchivesIt() {
@@ -138,28 +162,34 @@ final class BoardTests: EvenerUITestCase {
     }
 
 
-    func testApprovalCardOpensTheSessionWithItsDecisionStillPending() {
+    func testApprovalRowOpensTheSessionWithItsDecisionStillPending() {
         // The person must be able to scroll the decision out of sight, so the
         // conversation has to be taller than the screen while its approval
         // card still fits on it. At the largest standard text size the
         // demo's approval conversation is both.
         launch("-demo", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.extraExtraExtraLarge.rawValue)
-        waitFor("board.section.needsYou")
-        let card = card(holding: "board.card.approvalSummary")
-        card.scrollIntoView(in: app)
-        waitFor(card)
-        let summary = card.descendants(matching: .any).matching(identifier: "board.card.approvalSummary").firstMatch
-        let sessionID = String(card.identifier.split(separator: ":").last ?? "")
+        let approval = first("board.needsYou.approval", in: waitFor("board.section.needsYou"))
+        approval.scrollIntoView(in: app)
+        let summary = first("board.row.", in: waitFor(approval))
+        let sessionID = String(waitFor(summary).identifier.split(separator: ":").last ?? "")
         XCTAssertFalse(sessionID.isEmpty)
         summary.scrollIntoView(in: app)
         XCTAssertFalse(element("board.card.allow").exists)
         XCTAssertFalse(element("board.card.deny").exists)
+        let rowLabel = summary.label
         shot("board-approval")
         summary.tap()
         let allow = element("transcript.approval.allow")
         let jump = element("transcript.jumpToApproval")
         waitUntil("the approval decision is in view") { allow.isHittable && !jump.exists }
         shot("board-approval-opened")
+        // The row says which session needs the person; what it wants
+        // approved is read here, where it is decided.
+        // The card sets break opportunities between a path's parts.
+        let target = waitFor("transcript.approval.target").label.replacingOccurrences(of: "\u{200B}", with: "")
+        let fileName = (target as NSString).lastPathComponent
+        XCTAssertFalse(fileName.isEmpty)
+        XCTAssertFalse(rowLabel.contains(fileName), "the Board's approval row names what it wants approved")
         // The conversation is only a little taller than the screen, and one
         // flick can coast short of taking the whole decision with it, so
         // scroll back as the person would until it has gone.
@@ -202,10 +232,18 @@ final class BoardTests: EvenerUITestCase {
     func testACardsBodyOpensItsConversation() {
         launch("-demo")
         let card = waitFor(card(holding: "board.card.retry"))
+        // VoiceOver finds one element that opens the session, and Retry.
+        XCTAssertEqual(card.buttons.count, 2, "the card's body is more than one element")
         // The card's header, well above its buttons.
         card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
         waitFor("transcript")
         shot("board-card-opened")
+
+        // The reason, at the leading end of Retry's line, opens it too.
+        launch("-demo")
+        let again = waitFor(self.card(holding: "board.card.retry"))
+        again.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.85)).tap()
+        waitFor("transcript")
     }
 
     func testMarkAsReadClearsARowsUnreadReply() {
@@ -310,6 +348,19 @@ final class BoardTests: EvenerUITestCase {
         wait(for: row, toBe: "isHittable == true")
         row.tap()
         waitFor("transcript")
+    }
+
+    /// The jump strip carries each section's count, so the section's own
+    /// header does not repeat it.
+    func testSectionCountsAreOnTheJumpStripAlone() {
+        launch("-demo", "steady-bands")
+        waitFor("board.section.needsYou")
+        for section in ["needsYou", "working", "waiting"] {
+            let count = waitFor("board.jump.\(section)").value as? String ?? ""
+            XCTAssertFalse(count.isEmpty, "the strip gives no count for \(section)")
+            let header = waitFor("board.section.\(section).header")
+            XCTAssertFalse(header.label.contains(count), "the \(section) header repeats the strip's count")
+        }
     }
 
     func testWaitingShortcutOpensAWakableSession() {

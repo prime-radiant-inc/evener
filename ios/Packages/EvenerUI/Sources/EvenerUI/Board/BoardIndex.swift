@@ -29,6 +29,11 @@ struct BoardIndex: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Between one section's count and label and the next's (board 16).
+    private static let columnGap: CGFloat = 22
+    /// Between the amber dot and the Needs you count (board 16).
+    private static let dotToCount: CGFloat = 6
+
     var body: some View {
         let sections: [(destination: BoardDestination, count: Int)] = [
             (.needsYou, needsYou), (.working, working), (.waiting, waiting), (.recent, recent),
@@ -36,21 +41,28 @@ struct BoardIndex: View {
         ].filter { $0.1 > 0 }
         if sections.count > 1 {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
+                HStack(spacing: Self.columnGap) {
                     ForEach(sections, id: \.destination) { section in
                         Button {
                             jump(to: section.destination)
                         } label: {
                             VStack(alignment: .leading, spacing: 1) {
-                                count(section.count, in: section.destination)
-                                    .textStyle(.sectionTitle)
-                                    .monospacedDigit()
+                                HStack(spacing: Self.dotToCount) {
+                                    if section.destination == .needsYou {
+                                        // The label beside it already says Needs you.
+                                        StatusMark(.needsYou)
+                                            .accessibilityHidden(true)
+                                    }
+                                    count(section.count, in: section.destination)
+                                        .textStyle(.rowTitle)
+                                        .monospacedDigit()
+                                }
                                 Text(section.destination.title)
                                     .textStyle(.caption)
                                     .foregroundStyle(Theme.inkSecondary)
                             }
                             .fixedSize()
-                            .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                            .frame(minHeight: Metrics.minimumTarget, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -72,12 +84,17 @@ struct BoardIndex: View {
                         .accessibilityIdentifier("board.jump.\(section.destination.rawValue)")
                     }
                 } label: {
-                    Label("Jump to section", systemImage: "list.bullet")
+                    Label {
+                        Text("Sections", comment: "The menu of the Board's sections, which jumps to the one picked.")
+                    } icon: {
+                        Image(systemName: "list.bullet")
+                    }
                         .textStyle(.supporting)
                         .frame(minHeight: Metrics.minimumTarget)
                 }
                 .accessibilityIdentifier("board.jump.menu")
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(Theme.ink)
             .padding(.vertical, 4)
             .overlay(alignment: .top) { Hairline() }

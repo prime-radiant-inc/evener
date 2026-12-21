@@ -61,13 +61,15 @@ struct FailedCardSample: View {
             .failed,
             state: Text(verbatim: "Failed"),
             session: Text(verbatim: "Bisect the flaky drain test"),
-            age: Text(verbatim: "14m")
+            project: Text(verbatim: "evener"),
+            age: Text(verbatim: "14m"),
+            actionsBesideContent: true
         ) {
             Text(verbatim: "The provider was overloaded three times in a row, and the turn gave up.")
                 .textStyle(.supporting)
                 .foregroundStyle(Theme.inkSecondary)
         } actions: {
-            Button {} label: { Text(verbatim: "Retry").frame(maxWidth: .infinity) }
+            Button {} label: { Text(verbatim: "Retry") }
                 .buttonStyle(.ink)
         }
     }

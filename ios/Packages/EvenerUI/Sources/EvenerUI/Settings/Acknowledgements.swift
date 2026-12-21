@@ -19,14 +19,6 @@ struct ThirdPartyCode: Identifiable {
 
     static let all: [ThirdPartyCode] = [
         ThirdPartyCode(
-            name: "HighlightSwift", version: "1.2.0", source: "github.com/appstefan/HighlightSwift",
-            license: LocalizedStringResource("MIT License"),
-            documents: [LicenseDocument(file: "LICENSE.md", text: LicenseTexts.highlightSwift)]),
-        ThirdPartyCode(
-            name: "highlight.js", version: "11.12.0", source: "github.com/highlightjs/highlight.js",
-            license: LocalizedStringResource("BSD 3-Clause License"),
-            documents: [LicenseDocument(file: "LICENSE.md", text: LicenseTexts.highlightJS)]),
-        ThirdPartyCode(
             name: "swift-markdown", version: "0.9.0", source: "github.com/swiftlang/swift-markdown",
             license: LocalizedStringResource("Apache License 2.0", comment: "The kind of license a library ships under."),
             documents: [

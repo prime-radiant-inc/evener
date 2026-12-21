@@ -415,3 +415,139 @@ import Testing
         #expect(String(evidence.styledOutput.characters) == "bold")
     }
 }
+
+/// The subject of a page about a job, a watch or a message: a name a person
+/// knows the thing by, never an id.
+@Suite struct CallSubjectTests {
+    let wire: ToolWire
+
+    init() throws {
+        wire = try ToolWire.load()
+    }
+
+    private func subject(_ item: ItemModel, agent: InlineAgent? = nil, jobs: [JobActivityJob] = [],
+                         delegates: [SessionDelegate] = [], watches: [SessionWatch] = []) -> CallSubject? {
+        CallSubject(summary: ToolSummary(item), evidence: ToolEvidence(item), agent: agent,
+                    session: SessionSubjects(jobs: jobs, delegates: delegates, watches: watches))
+    }
+
+    private func watchCall(_ operation: String, raw: JSONValue) -> ItemModel {
+        makeItem("watch", "commandExecution") {
+            $0.toolName = "job_watch"
+            $0.argumentsJSON = #"{"operation":"\#(operation)","watch_id":"watch_1"}"#
+            $0.raw = raw
+        }
+    }
+
+    private func sessionWatch(id: String, receiver: String, source: String, note: String = "") -> SessionWatch {
+        SessionWatch(ownerRef: receiver, sourceRef: receiver, receiverRef: receiver, state: .ended,
+                     watch: EvenerWatchInfo(id: id, source: source, target: "self", note: note))
+    }
+
+    private let vet = JobActivityJob(jobId: "job_fixture_1", description: "Vet the dispatcher", command: "  go vet ./...\n")
+    private let survey = SessionDelegate(name: "retry-survey", delegateId: "dlg_survey", childRef: "work:survey")
+
+    @Test func aJobCheckedOrStoppedIsAboutItsCommand() throws {
+        for callID in ["call_job_status", "call_job_stop"] {
+            #expect(subject(try wire.step(callID), jobs: [vet]) == .command("go vet ./..."), "\(callID)")
+        }
+    }
+
+    @Test func anAgentsJobIsAboutTheAgent() throws {
+        let status = try wire.step("call_job_status")
+        let agent = InlineAgent(target: .transcript("work:survey"), name: "retry-survey")
+        #expect(subject(status, agent: agent, jobs: [vet]) == .agent("retry-survey"))
+        let byRoster = makeItem("status", "commandExecution") {
+            $0.toolName = "job_status"
+            $0.argumentsJSON = #"{"job_id":"dlg_survey"}"#
+        }
+        #expect(subject(byRoster, delegates: [survey]) == .agent("retry-survey"))
+    }
+
+    @Test func aJobTheSessionDoesNotNameHasNoSubject() throws {
+        // The call names the job only by its id, and an id is never a subject.
+        #expect(subject(try wire.step("call_job_status")) == nil)
+        let idOnly = InlineAgent(target: .delegateID("dlg_1"), name: "dlg_1")
+        #expect(subject(try wire.step("call_job_stop"), agent: idOnly) == nil)
+        let commandless = JobActivityJob(jobId: "job_fixture_1", description: "Vet the dispatcher")
+        #expect(subject(try wire.step("call_job_status"), jobs: [commandless]) == nil)
+        let unnamed = SessionDelegate(delegateId: "dlg_survey", childRef: "work:survey")
+        let byRoster = makeItem("status", "commandExecution") {
+            $0.toolName = "job_status"
+            $0.argumentsJSON = #"{"job_id":"dlg_survey"}"#
+        }
+        #expect(subject(byRoster, delegates: [unnamed]) == nil)
+        // A delegate id under two child sessions names neither agent.
+        let twin = SessionDelegate(name: "retry-survey-2", delegateId: "dlg_survey", childRef: "work:survey-2")
+        #expect(subject(byRoster, delegates: [survey, twin]) == nil)
+    }
+
+    @Test func anInspectedWatchIsAboutItsNote() throws {
+        #expect(subject(try wire.step("call_watch_inspect"), jobs: [vet]) == .note("Check the deploy finished."))
+    }
+
+    @Test func aWatchWithoutANoteIsAboutWhatItWatches() {
+        func inspected(_ source: String) -> CallSubject? {
+            subject(watchCall("inspect", raw: ["watch_id": "watch_1", "source": .string(source), "watching": true]),
+                    jobs: [vet], delegates: [survey])
+        }
+        #expect(inspected("job_fixture_1") == .command("go vet ./..."))
+        #expect(inspected("dlg_survey") == .agent("retry-survey"))
+        #expect(inspected("self") == .thisSession)
+        #expect(inspected("parent") == .parentSession)
+        // A watch the app knows only by ids has no subject.
+        #expect(inspected("job_unlisted") == nil)
+    }
+
+    @Test func aClearedWatchIsNamedByTheOneSessionWatchWithItsId() throws {
+        let clear = try wire.step("call_watch_clear")
+        let found = sessionWatch(id: "watch_fixture_1", receiver: "local:a", source: "job_fixture_1",
+                                 note: "Tell me if vet fails")
+        #expect(subject(clear, jobs: [vet], watches: [found]) == .note("Tell me if vet fails"))
+        let noteless = sessionWatch(id: "watch_fixture_1", receiver: "local:a", source: "job_fixture_1")
+        #expect(subject(clear, jobs: [vet], watches: [noteless]) == .command("go vet ./..."))
+        // Two watches with that id: the app cannot tell which, so it names
+        // what the clear's result says was watched.
+        let other = sessionWatch(id: "watch_fixture_1", receiver: "local:b", source: "job_fixture_1",
+                                 note: "Another receiver's watch")
+        #expect(subject(clear, jobs: [vet], watches: [found, other]) == .thisSession)
+        // A watch the session no longer lists is named by what it watched.
+        #expect(subject(clear, jobs: [vet]) == .thisSession)
+    }
+
+    @Test func aClearOfAWatchKnownOnlyByIdsHasNoSubject() {
+        let clear = watchCall("clear", raw: ["watch_id": "watch_1", "source": "job_unlisted", "watching": false,
+                                             "replaced_existing": false, "fired": false])
+        #expect(subject(clear) == nil)
+    }
+
+    @Test func aMessageIsAboutItsRecipient() {
+        let send = makeItem("send", "commandExecution") {
+            $0.toolName = "delegate_send"
+            $0.argumentsJSON = #"{"to":"dlg_load","content":"Check every endpoint."}"#
+        }
+        let recipient = InlineAgent(target: .transcript("work:load"), name: "backoff-load-test")
+        #expect(subject(send, agent: recipient) == .agent("backoff-load-test"))
+        // A recipient known only by its id is no subject.
+        let idOnly = InlineAgent(target: .delegateID("dlg_load"), name: "dlg_load")
+        #expect(subject(send, agent: idOnly) == nil)
+        #expect(subject(send) == nil)
+    }
+
+    @Test func aMessageSentWithTheRetiredToolIsAPlainJobCall() {
+        // job_send_message reads as a job tool, so the page is "Used a tool"
+        // and names the tool rather than its recipient.
+        let send = makeItem("send", "commandExecution") {
+            $0.toolName = "job_send_message"
+            $0.argumentsJSON = #"{"to":"dlg_load","content":"Check every endpoint."}"#
+        }
+        #expect(ToolSummary(send) == .job(toolName: "job_send_message", operation: nil))
+        let recipient = InlineAgent(target: .transcript("work:load"), name: "backoff-load-test")
+        #expect(subject(send, agent: recipient) == nil)
+    }
+
+    @Test func otherCallsAreNotNamedHere() throws {
+        #expect(subject(try wire.step("call_shell_failed"), jobs: [vet]) == nil)
+        #expect(subject(try wire.step("call_watch_list"), jobs: [vet]) == nil)
+    }
+}

@@ -117,6 +117,30 @@ extension BoardRow {
         }
     }
 
+    /// The line under a Needs-you row's title: the state word in its
+    /// signal's ink, then the project. The question's words and what an
+    /// approval is for stay off it: they are read where they are answered.
+    var needsYouLine: Text? {
+        let place = project.isEmpty ? nil : Text(verbatim: project)
+        guard let word = state.word else { return place }
+        let marked = word.fontWeight(.semibold).foregroundStyle(state.signal?.ink ?? Theme.inkSecondary)
+        guard let place else { return marked }
+        return Text(
+            "\(marked) · \(place)",
+            comment: "A Needs-you row's second line: the session's state word, then its project.")
+    }
+
+    /// A Needs-you row for VoiceOver: the name, the state, the project, and
+    /// how long it has waited. Like the row, it leaves out what is asked.
+    func needsYouSpokenLabel(now: Date) -> Text {
+        var parts: [Text] = [titleText]
+        if summary.manager { parts.append(Text("Manager")) }
+        if let word = state.word { parts.append(word) }
+        if !project.isEmpty { parts.append(Text(verbatim: project)) }
+        if let updatedAt { parts.append(BoardWords.age(of: updatedAt, now: now, spoken: true)) }
+        return Self.spokenSentence(parts)
+    }
+
     /// The opening of the agent's last message. It is Markdown, so its
     /// inline marks (code, emphasis, links) are set rather than shown as
     /// backticks and asterisks; text that does not parse shows as written.
@@ -157,6 +181,11 @@ extension BoardRow {
             if let settledAt { parts.append(BoardWords.age(of: settledAt, now: now, spoken: true)) }
         }
         if includeProject, !project.isEmpty { parts.append(Text(verbatim: project)) }
-        return parts.dropFirst().reduce(parts[0]) { sentence, part in Text("\(sentence), \(part)") }
+        return Self.spokenSentence(parts)
+    }
+
+    /// Parts read one after another, a comma between each.
+    private static func spokenSentence(_ parts: [Text]) -> Text {
+        parts.dropFirst().reduce(parts[0]) { sentence, part in Text("\(sentence), \(part)") }
     }
 }
