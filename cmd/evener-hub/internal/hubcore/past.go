@@ -1663,11 +1663,12 @@ func pastSearchTerms(folded string) []string {
 }
 
 // isPastSearchListSeparator reports the punctuation that ends a search term
-// even when operator punctuation precedes it: "C++, Rust" asks for C++ and
-// Rust. The tokenizer already treats every one as a word boundary; splitting
-// the field here keeps the literal branch from swallowing the boundary.
+// even when operator punctuation precedes it: "C++, Rust" and "C++. Rust"
+// ask for C++ and Rust. The tokenizer already treats every one as a word
+// boundary; splitting the field here keeps the literal branch from swallowing
+// the boundary.
 func isPastSearchListSeparator(r rune) bool {
-	return r == ',' || r == ';' || r == ':'
+	return r == ',' || r == ';' || r == ':' || r == '.' || r == '!' || r == '?'
 }
 
 // pastSearchKeepsLiteral reports whether term stays one literal: letter runs

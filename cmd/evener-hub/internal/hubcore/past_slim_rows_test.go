@@ -191,7 +191,7 @@ func TestSearchListSeparatedMixedTokenTerms(t *testing.T) {
 	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust", "C++: Rust"} {
+	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust", "C++: Rust", "C++. Rust", "C++! Rust", "C++? Rust"} {
 		results := idx.Search(query, 10, 0)
 		if !containsEntryID(results, found) {
 			t.Fatalf("Search(%q) did not find the session through its C++ and Rust text", query)
