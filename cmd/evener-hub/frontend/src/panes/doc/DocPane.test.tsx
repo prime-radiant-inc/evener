@@ -1,4 +1,3 @@
-import { webcrypto } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -1194,8 +1193,8 @@ test("an attached upload whose read differs from its projected hash surfaces the
   expect(notice.textContent).toContain("content hash");
 });
 
-test("a verified attachment download saves the exact bytes after matching its hash", async () => {
-  vi.stubGlobal("crypto", webcrypto);
+test("a verified attachment download without crypto.subtle saves the exact bytes after matching its hash", async () => {
+  vi.stubGlobal("crypto", {});
   const sha = "7b13421e5997dd03f43e4cfbbb79dd42eddbe73112928f65cac1f64eca1f96f4";
   const body = "downloaded bytes";
   answer = (request, response) => {
@@ -1240,8 +1239,8 @@ test("a verified attachment download saves the exact bytes after matching its ha
   expect(requests.filter((url) => url.searchParams.get("format") === "download")).toHaveLength(1);
 });
 
-test("a verified attachment download rejects a mismatched body without saving", async () => {
-  vi.stubGlobal("crypto", webcrypto);
+test("a verified attachment download without crypto.subtle rejects a mismatched body without saving", async () => {
+  vi.stubGlobal("crypto", {});
   const sha = "7b13421e5997dd03f43e4cfbbb79dd42eddbe73112928f65cac1f64eca1f96f4";
   answer = (request, response) => {
     const url = new URL(request.url ?? "", "http://fixture");

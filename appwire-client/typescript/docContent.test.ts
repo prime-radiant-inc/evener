@@ -6,6 +6,7 @@ import {
   type DocFetch,
   DocFileError,
   type DocPort,
+  docBytesIntegrity,
   docDownloadURL,
   docFileRawURL,
   docImageReadURL,
@@ -409,4 +410,21 @@ describe("cwdRelative", () => {
     expect(cwdRelative("../secret.ts", "/home/proj")).toBeUndefined();
     expect(cwdRelative("src/../../secret.ts", "/home/proj")).toBeUndefined();
   });
+});
+
+test("docBytesIntegrity hashes complete bytes when crypto.subtle is unavailable", async () => {
+  const bytes = new TextEncoder().encode("downloaded bytes").buffer;
+  const expected = "7b13421e5997dd03f43e4cfbbb79dd42eddbe73112928f65cac1f64eca1f96f4";
+  const original = globalThis.crypto;
+  try {
+    vi.stubGlobal("crypto", undefined);
+    expect(await docBytesIntegrity(bytes, expected)).toBe("verified");
+    expect(await docBytesIntegrity(bytes, "0".repeat(64))).toBe("mismatch");
+    const repeated = new TextEncoder().encode("a".repeat(1000)).buffer;
+    expect(await docBytesIntegrity(repeated, "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3")).toBe(
+      "verified",
+    );
+  } finally {
+    vi.stubGlobal("crypto", original);
+  }
 });
