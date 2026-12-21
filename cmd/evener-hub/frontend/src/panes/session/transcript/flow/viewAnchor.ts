@@ -338,10 +338,18 @@ export function captureElementView(
   return captured;
 }
 
-export function captureTranscriptFocus(el: HTMLElement, captured: CapturedTranscriptView): CapturedTranscriptView {
+export function captureTranscriptFocus(
+  el: HTMLElement,
+  captured: CapturedTranscriptView,
+  followingBottomIntent = false,
+): CapturedTranscriptView {
   const focusMetadata = focusMetadataFor(el);
   // Pending geometry preserves the reading point, but focus can move in the rendered view.
-  const next = { ...captured, focusedEntryId: focusMetadata?.anchorId };
+  const next = {
+    ...captured,
+    ...(followingBottomIntent ? { followingBottom: true } : {}),
+    focusedEntryId: focusMetadata?.anchorId,
+  };
   const anchorMetadata = capturedAnchorMetadata.get(captured);
   if (anchorMetadata) capturedAnchorMetadata.set(next, anchorMetadata);
   if (focusMetadata) capturedFocusMetadata.set(next, focusMetadata);
@@ -458,9 +466,10 @@ export function focusCapturedEntry(
   candidates: readonly ViewAnchorPosition[],
   listRef: RefObject<VirtualListHandle | null> | undefined,
   pending: PendingTranscriptViewRestore,
+  settlement?: AnchorSettlement,
 ): FocusRestoreResult {
   if (captured.focusedEntryId === undefined) return "not-focused";
-  const metadata =
+  const rawMetadata =
     capturedFocusMetadata.get(captured) ??
     ({
       anchorId: captured.focusedEntryId,
@@ -468,6 +477,17 @@ export function focusCapturedEntry(
       descendantPath: [],
       element: el.ownerDocument.activeElement instanceof HTMLElement ? el.ownerDocument.activeElement : el,
     } satisfies CapturedFocusMetadata);
+  const resolvedAnchorId = settlement?.resolveAnchorId(rawMetadata.anchorId) ?? rawMetadata.anchorId;
+  const resolvedSourceItemId =
+    rawMetadata.sourceItemId === undefined
+      ? undefined
+      : (settlement?.resolveAnchorId(rawMetadata.sourceItemId) ?? rawMetadata.sourceItemId);
+  const metadata: CapturedFocusMetadata = {
+    ...rawMetadata,
+    anchorId: resolvedAnchorId,
+    sourceIdentity: sourceIdentity(resolvedAnchorId),
+    ...(resolvedSourceItemId === undefined ? {} : { sourceItemId: resolvedSourceItemId }),
+  };
   const focused = Array.from(el.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).find((candidate) =>
     focusNodeMatches(candidate, metadata),
   );

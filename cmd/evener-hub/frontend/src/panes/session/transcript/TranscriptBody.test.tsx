@@ -3610,7 +3610,7 @@ describe("quiet-yield group disclosures", () => {
     expect(details.open).toBe(true);
   });
 
-  test("a settled streamed thought at the head of a quiet-yield group keeps its row, expansion, and focus", async () => {
+  test("a quiet-yield group born when a stream retires keys its row and members by recorded entries", async () => {
     const streamId = "stream:r1/0:reasoning";
     const summary = [["thinking quietly"]];
     const quietTurn = (id: string, items: ItemModel[]): TurnModel => ({ id, status: "completed", items });
@@ -3638,10 +3638,8 @@ describe("quiet-yield group disclosures", () => {
               roundId: "r1",
               reasoningSummaries: summary,
             },
-            quietItem("qy_1", "turn_q1"),
           ],
         },
-        quietTurn("turn_q2", [quietItem("qy_2", "turn_q2")]),
       ],
     } as ThreadModel;
     const settled = {
@@ -3668,38 +3666,14 @@ describe("quiet-yield group disclosures", () => {
     );
 
     const { rerender } = await act(async () => render(body(live)));
-    const group = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
-    expect(group.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe(
-      `quiet-yield-group:${streamId}`,
-    );
-    const groupSummary = group.querySelector(":scope > summary");
-    if (groupSummary === null) throw new Error("quiet group summary did not render");
-    await act(async () => {
-      fireEvent.click(groupSummary);
-    });
-    expect(group.open).toBe(true);
-    const thought = screen.getByTestId("think-block");
-    const details = thought.querySelector("details");
-    const thoughtSummary = details?.querySelector<HTMLElement>(":scope > summary");
-    if (details === null || details === undefined || thoughtSummary === null || thoughtSummary === undefined)
-      throw new Error("quiet thought disclosure did not render");
-    if (!details.open) await act(async () => fireEvent.click(thoughtSummary));
-    expect(details.open).toBe(true);
-    thoughtSummary.focus();
-    expect(document.activeElement).toBe(thoughtSummary);
-
     await act(async () => {
       rerender(body(settled));
     });
     const grown = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
-    expect(grown).toBe(group);
     expect(grown.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe(
-      `quiet-yield-group:${streamId}`,
+      "quiet-yield-group:recorded_reason",
     );
-    expect(grown.open).toBe(true);
-    expect(screen.getByTestId("think-block")).toBe(thought);
-    expect(thought.querySelector("details")?.open).toBe(true);
-    await waitFor(() => expect(document.activeElement).toBe(thoughtSummary));
+    expect(grown.closest("[data-view-anchor-id]")?.getAttribute("data-view-anchor-id")).toBe("recorded_reason");
   });
 });
 

@@ -287,7 +287,6 @@ export interface ProjectedQuietYieldGroupProps {
   separatorTurn?: TurnModel;
   viewAnchorIndex?: number;
   showSeenDivider?: boolean;
-  settlement?: Pick<StreamSettlementMap, "reactKeyFor">;
   sessionRef?: string;
   renderContext?: TranscriptRenderContextValue;
   thread?: ThreadModel;
@@ -302,7 +301,6 @@ export function ProjectedQuietYieldGroup({
   separatorTurn,
   viewAnchorIndex,
   showSeenDivider = false,
-  settlement,
   sessionRef,
   renderContext,
   thread,
@@ -344,17 +342,13 @@ export function ProjectedQuietYieldGroup({
               {open &&
                 entries.map((entry, idx) => {
                   // The same identity the row, its anchor, Find's `opens`, and
-                  // settlement migration use: a nested thought's disclosure is
-                  // keyed by the display key it is handed.
+                  // nested disclosure use: key the wrapper by the stable entry key.
                   const memberKey = stableEntryKey(entry);
                   const currentTurn = alignedTurn(turns, idx, "quiet-yield group");
                   const turn = currentTurn.source;
                   const isTurnEnd = turns[idx + 1]?.id !== currentTurn.id;
                   return (
-                    <div
-                      key={settlement?.reactKeyFor(entry) ?? memberKey}
-                      {...projectedEntryAnchor(entry, viewAnchorIndex)}
-                    >
+                    <div key={memberKey} {...projectedEntryAnchor(entry, viewAnchorIndex)}>
                       <ProjectedItem
                         entry={entry}
                         turn={turn}
@@ -543,7 +537,6 @@ export function TranscriptIntentGroupRowView({
 export function TranscriptQuietYieldGroupRowView({
   row,
   index,
-  settlement,
   sessionRef,
   renderContext,
   thread,
@@ -558,7 +551,6 @@ export function TranscriptQuietYieldGroupRowView({
       sourceTurnIds={row.sourceTurnIds}
       separatorTurn={row.separatorTurn}
       viewAnchorIndex={index}
-      settlement={settlement}
       sessionRef={sessionRef}
       renderContext={renderContext ?? providerContext}
       thread={thread}

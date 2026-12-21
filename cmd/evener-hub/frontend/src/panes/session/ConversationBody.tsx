@@ -519,8 +519,8 @@ function LiveConversationBody({
   const seenBoundary = useSeenDivider(ref, model, tail);
   const dividerTurnId = seenBoundary.dividerTurnId ?? undefined;
   const renderRows = useMemo(
-    () => (projection ? transcriptRowsForProjection(projection, dividerTurnId, settlement) : []),
-    [projection, dividerTurnId, settlement],
+    () => (projection ? transcriptRowsForProjection(projection, dividerTurnId) : []),
+    [projection, dividerTurnId],
   );
   const anchorEntries = useMemo(() => transcriptAnchorEntriesForRows(renderRows), [renderRows]);
   const sourceTurnRowIndexes = useMemo(() => transcriptSourceTurnRowIndexesForRows(renderRows), [renderRows]);

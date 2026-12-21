@@ -29,7 +29,7 @@ import {
 import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/systemGrouping";
 import { isCurrentThought } from "./messages/thoughtState";
 import { hasVisibleTurnMeta } from "./messages/turnMeta";
-import { type StreamSettlementMap, sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
+import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
 import { actionGroupFacts, foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import { asTurnError } from "./turnFailure";
 import "./tools";
@@ -672,7 +672,6 @@ function quietGroupRow(
   skipped: readonly TurnBlockPlan[],
   trailing: boolean,
   segmentByEntry: ReadonlyMap<string, IntentSegment>,
-  settlement?: Pick<StreamSettlementMap, "reactKeyFor">,
 ): TranscriptQuietYieldGroupRow {
   const firstBlock = blocks[0];
   if (firstBlock === undefined) throw new Error("quiet-yield group built with no turns");
@@ -693,7 +692,7 @@ function quietGroupRow(
   const sourceTurnIndexes = [...blocks.map((block) => block.turnIndex), ...skipped.map((block) => block.turnIndex)];
   return {
     kind: "quietYieldGroup",
-    id: quietYieldGroupId(settlement?.reactKeyFor(firstEntry) ?? stableEntryKey(firstEntry)),
+    id: quietYieldGroupId(stableEntryKey(firstEntry)),
     turn: firstBlock.displayed,
     entries,
     turns,
@@ -768,7 +767,6 @@ function seenDividerInsertionIndex(rows: readonly TranscriptBodyRow[], boundaryI
 export function transcriptRowsForProjection(
   projection: TranscriptProjection,
   showSeenDividerTurnId?: string,
-  settlement?: Pick<StreamSettlementMap, "reactKeyFor">,
 ): readonly TranscriptBodyRow[] {
   const boundaryIndex =
     showSeenDividerTurnId === undefined ? -1 : projection.turns.findIndex((turn) => turn.id === showSeenDividerTurnId);
@@ -819,7 +817,7 @@ export function transcriptRowsForProjection(
           const block = blocks[index];
           return block === undefined ? [] : [block];
         });
-        rows.push(quietGroupRow(groupBlocks, skippedBlocks, plan.trailing, segmentByEntry, settlement));
+        rows.push(quietGroupRow(groupBlocks, skippedBlocks, plan.trailing, segmentByEntry));
         break;
       }
     }

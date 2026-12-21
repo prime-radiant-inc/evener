@@ -1874,6 +1874,103 @@ test("a live thought joining its first action group keeps the reader's place", a
   }
 });
 
+test.each([
+  {
+    name: "open group keeps focus on the moved thought summary",
+    config: makeTranscriptDisplayConfig({ kind: "preset", level: "intent" }),
+    folded: false,
+  },
+  {
+    name: "folded group moves focus to its summary",
+    config: makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: true,
+      toolCalls: false,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: false,
+    }),
+    folded: true,
+  },
+])("a live thought joining its first action group while following the live end: $name", async ({ config, folded }) => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes?: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [500, 0],
+    entryBoxes: { '[data-view-anchor-id="thought_1"]': { top: 60, height: 200 } },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const thought = {
+    id: "thought_1",
+    turnId: "t1",
+    type: "reasoning",
+    text: "",
+    status: "completed",
+    reasoningSummaries: [["looking around"]],
+  } as ItemModel;
+  const call = toolItem("call_1", "read_file");
+  const live = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items: [thought] }],
+  } as unknown as ThreadModel;
+  const withCall = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items: [thought, call] }],
+  } as unknown as ThreadModel;
+  const body = (model: ThreadModel) => (
+    <TranscriptBody
+      model={model}
+      config={config}
+      surface="readOnly"
+      disclosureScope="live-intent-regroup-bottom"
+      viewId="live-intent-regroup-bottom"
+      listRef={listRef}
+      followingBottom={() => true}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(live));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = Number.MAX_SAFE_INTEGER;
+      fireEvent.scroll(port);
+    });
+    const thoughtAnchor = () => port.querySelector<HTMLElement>('[data-view-anchor-id="thought_1"]');
+    const thoughtSummary = thoughtAnchor()?.querySelector<HTMLElement>("summary");
+    if (!thoughtSummary) throw new Error("the thought row rendered no focusable summary");
+    thoughtSummary.focus();
+    expect(document.activeElement).toBe(thoughtSummary);
+
+    geometry.rowHeights = [600, 0];
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="thought_1"]': { top: 120, height: 200 },
+      '[data-view-anchor-id="intent:call_1"]': { top: 340, height: 120 },
+    };
+    mounted.rerender(body(withCall));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await waitFor(() => expect(port.scrollTop + port.clientHeight).toBeGreaterThanOrEqual(port.scrollHeight - 1.5));
+    const expectedFocus = folded
+      ? screen.getByTestId("intent-group").querySelector<HTMLElement>(":scope > summary")
+      : port.querySelector<HTMLElement>('[data-view-anchor-id="thought_1"] summary');
+    await waitFor(() => expect(document.activeElement).toBe(expectedFocus));
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
 test("a live turn's coalesced run keeps a following reader on the live end", async () => {
   const geometry: {
     width: number;

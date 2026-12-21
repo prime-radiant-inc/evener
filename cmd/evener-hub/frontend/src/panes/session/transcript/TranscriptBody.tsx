@@ -434,13 +434,13 @@ export function TranscriptBody({
   );
   const preparedRowsMatch = preparedHydrated && preparedView.seenDividerTurnId === showSeenDividerTurnId;
   const rows = useMemo(() => {
-    if (!preparedHydrated) return transcriptRowsForProjection(projection, showSeenDividerTurnId, settlement);
+    if (!preparedHydrated) return transcriptRowsForProjection(projection, showSeenDividerTurnId);
     // Reuse the caller's rows whenever they were already derived for the same
     // seen-divider boundary and hydration revision; otherwise re-derive so the
     // rendered list carries the exact divider state the caller asked for.
     if (preparedRowsMatch) return preparedView.rows;
-    return transcriptRowsForProjection(preparedView.projection, showSeenDividerTurnId, settlement);
-  }, [preparedHydrated, preparedView, preparedRowsMatch, projection, showSeenDividerTurnId, settlement]);
+    return transcriptRowsForProjection(preparedView.projection, showSeenDividerTurnId);
+  }, [preparedHydrated, preparedView, preparedRowsMatch, projection, showSeenDividerTurnId]);
   // Source item ids from the projector plus the stable keys of the
   // disclosures the rendered rows actually own, so the Full-view baseline
   // reaches every disclosure on screen.
