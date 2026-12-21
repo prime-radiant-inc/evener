@@ -30,13 +30,16 @@ import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/syst
 import { isCurrentThought } from "./messages/thoughtState";
 import { hasVisibleTurnMeta } from "./messages/turnMeta";
 import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
-import { foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import { actionGroupFacts, foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import { asTurnError } from "./turnFailure";
 import "./tools";
 import { toolRendererFor } from "./toolRenderers";
 
-type IntentEntry = Extract<ProjectedEntry, { kind: "intent" }>;
 type QuietWakeEntry = Extract<ProjectedEntry, { kind: "item" | "critical" | "thinking" }>;
+interface QuietBlock {
+  readonly entries: readonly QuietWakeEntry[];
+  readonly quietCount: number;
+}
 /** Every projected entry that carries an item, the shapes a system run or a
  * tool run can absorb. A tool-repair notice is a `critical` entry, and the
  * group renderer folds it into the run like any other notice. */
@@ -79,7 +82,10 @@ export interface TranscriptIntentGroupRow {
   readonly kind: "intentGroup";
   readonly id: string;
   readonly turn: TurnModel;
-  readonly entries: readonly IntentEntry[];
+  /** The stretch's calls and thoughts, in reading order. */
+  readonly entries: readonly ProjectedEntry[];
+  /** Each entry's displayed turn, parallel to `entries`. */
+  readonly turns: readonly TurnModel[];
   readonly sourceTurnIndex: number;
   readonly sourceTurnIndexes: readonly number[];
   readonly sourceTurnIds: readonly string[];
@@ -186,7 +192,7 @@ function isEmptyHiddenTurn(turn: ProjectedTurn): boolean {
   return turn.entries.length === 0 && !asTurnError(turn.source.error);
 }
 
-function quietWakeEntries(turn: ProjectedTurn): { entries: readonly QuietWakeEntry[]; quietCount: number } | undefined {
+function quietWakeEntries(turn: ProjectedTurn): QuietBlock | undefined {
   if (turn.entries.length === 0) return undefined;
   if (asTurnError(turn.source.error) || turn.source.status === "failed" || turn.source.status === "interrupted") {
     return undefined;
@@ -194,6 +200,7 @@ function quietWakeEntries(turn: ProjectedTurn): { entries: readonly QuietWakeEnt
   const entries: QuietWakeEntry[] = [];
   let quietCount = 0;
   for (const entry of turn.entries) {
+    if (isSuppressedEntry(entry)) continue;
     if (isQuietWakeBoundary(entry, turn.source.status)) return undefined;
     if (entry.kind === "item" && entry.item.type === "systemMessage" && isQuietYield(entry.item)) {
       quietCount += 1;
@@ -203,12 +210,96 @@ function quietWakeEntries(turn: ProjectedTurn): { entries: readonly QuietWakeEnt
   return quietCount > 0 ? { entries, quietCount } : undefined;
 }
 
+type QuietAssemblyPlan =
+  | { readonly kind: "turn"; readonly turnIndex: number }
+  | {
+      readonly kind: "loneQuiet";
+      readonly turnIndex: number;
+      readonly skippedBefore: readonly number[];
+      readonly skippedAfter: readonly number[];
+    }
+  | {
+      readonly kind: "quietGroup";
+      readonly turnIndexes: readonly number[];
+      readonly skipped: readonly number[];
+      readonly trailing: boolean;
+    };
+
+/** Plans quiet-wake coalescing once for both action-segment planning and row
+ * assembly. Only turns that actually coalesce into a quiet-yield group lose
+ * planTurn's content rows; a lone quiet wake renders its own rows normally. */
+function planQuietCoalescing(
+  turns: readonly ProjectedTurn[],
+  quietBlocks: readonly (QuietBlock | undefined)[],
+  boundaryIndex: number,
+): { readonly plans: readonly QuietAssemblyPlan[]; readonly coalescedTurns: ReadonlySet<number> } {
+  const plans: QuietAssemblyPlan[] = [];
+  const coalescedTurns = new Set<number>();
+  // Empty hidden turns before the boundary wait for the next quiet group.
+  let carrySkipped: number[] = [];
+  let cursor = 0;
+  while (cursor < turns.length) {
+    const quiet = quietBlocks[cursor];
+    if (quiet === undefined) {
+      plans.push({ kind: "turn", turnIndex: cursor });
+      cursor += 1;
+      continue;
+    }
+    const blocks = [cursor];
+    const skipped = [...carrySkipped];
+    carrySkipped = [];
+    let end = cursor + 1;
+    let lastQuietEnd = cursor + 1;
+    let pendingSkipped: number[] = [];
+    let trailingBeforeBoundary: number[] = [];
+    while (end < turns.length) {
+      const candidate = turns[end];
+      if (candidate === undefined) break;
+      if (quietBlocks[end] === undefined) {
+        if (!isEmptyHiddenTurn(candidate)) break;
+        pendingSkipped.push(end);
+        end += 1;
+        continue;
+      }
+      const lastTurnIndex = blocks.at(-1) ?? cursor;
+      if (boundaryIndex > lastTurnIndex && boundaryIndex <= end) {
+        trailingBeforeBoundary = pendingSkipped.filter((index) => index < boundaryIndex);
+        carrySkipped = pendingSkipped.filter((index) => index >= boundaryIndex);
+        lastQuietEnd = end;
+        break;
+      }
+      skipped.push(...pendingSkipped);
+      pendingSkipped = [];
+      blocks.push(end);
+      end += 1;
+      lastQuietEnd = end;
+    }
+    if (blocks.length === 1) {
+      plans.push({
+        kind: "loneQuiet",
+        turnIndex: cursor,
+        skippedBefore: skipped,
+        skippedAfter: pendingSkipped,
+      });
+      carrySkipped = [];
+      cursor = end;
+      continue;
+    }
+    if (trailingBeforeBoundary.length > 0) skipped.push(...trailingBeforeBoundary);
+    for (const index of blocks) coalescedTurns.add(index);
+    plans.push({ kind: "quietGroup", turnIndexes: blocks, skipped, trailing: lastQuietEnd === turns.length });
+    cursor = lastQuietEnd;
+  }
+  return { plans, coalescedTurns };
+}
+
 // ---- what renders at all ---------------------------------------------------
 
-/** A tool call whose descriptor renders nothing (task_list `view`, a malformed
- * non-mutation) neither joins a tool card nor splits one. */
+/** A tool call (as a plain item or an intent entry) whose descriptor renders
+ * nothing (task_list `view`, a malformed non-mutation) neither joins a tool
+ * card nor splits one. */
 function isSuppressedEntry(entry: ProjectedEntry): boolean {
-  if (entry.kind !== "item" || entry.item.type !== "commandExecution") return false;
+  if (entry.kind !== "intent" && (entry.kind !== "item" || entry.item.type !== "commandExecution")) return false;
   return toolRendererFor(entry.item.toolName ?? "").suppress?.(entry.item) === true;
 }
 
@@ -242,9 +333,9 @@ type ToolCardMembership = "row" | "suppressed" | "other";
 
 function toolCardMembership(entry: ProjectedEntry | ToolRun): ToolCardMembership {
   if (entry.kind === "run") return "row";
-  if (entry.kind === "intent") return "other";
+  if (entry.kind === "intent") return isSuppressedEntry(entry) ? "suppressed" : "other";
   if (entry.item.type !== "commandExecution" || htmlDisplayID(entry.item)) return "other";
-  return toolRendererFor(entry.item.toolName ?? "").suppress?.(entry.item) ? "suppressed" : "row";
+  return isSuppressedEntry(entry) ? "suppressed" : "row";
 }
 
 /** Each laid-out entry's position in its tool card, or undefined for a row that
@@ -287,7 +378,8 @@ function entryKey(turnIndex: number, entry: ProjectedEntry): string {
 
 interface IntentSegment {
   readonly id: string;
-  readonly entries: readonly IntentEntry[];
+  readonly entries: readonly ProjectedEntry[];
+  readonly turns: readonly TurnModel[];
   readonly sourceTurnIndexes: readonly number[];
   readonly sourceTurnIds: readonly string[];
   readonly firstTurnIndex: number;
@@ -295,22 +387,49 @@ interface IntentSegment {
   readonly lastTurnIndex: number;
 }
 
+/** A thought joins an action stretch like a call, but is never counted as an
+ * action. */
+function isActionStretchThought(entry: ProjectedEntry): boolean {
+  return entry.kind !== "intent" && entry.item.type === "reasoning";
+}
+
+function isActionStretchEntry(entry: ProjectedEntry): boolean {
+  return entry.kind === "intent" || isActionStretchThought(entry);
+}
+
+/** A stretch member that renders nothing: an empty settled thought, or a call
+ * its descriptor suppresses (task_list `view`, a malformed non-mutation). */
+function isIgnoredStretchEntry(entry: ProjectedEntry, turnItems: readonly ItemModel[]): boolean {
+  return isSuppressedEntry(entry) || (isActionStretchThought(entry) && isZeroRenderEntry(entry, turnItems));
+}
+
 /**
  * Records a contiguous intent run's segments. A run is one intentGroup row,
  * except where it must break: at a turn carrying a failure (the same split
  * TurnBlock already makes), at a turn that is not adjacent (a visible turn
- * between them breaks the run), and at the seen-divider boundary turn - a
- * group spanning the divider would leave the divider with no exact
- * chronological slot.
+ * between them breaks the run), where a coalesced quiet-wake turn would
+ * discard the group row, and at the seen-divider boundary turn - a group
+ * spanning the divider would leave the divider with no exact chronological
+ * slot.
+ *
+ * A run holds calls and the thoughts among them (matching iPhone's action
+ * groups), but only a run with at least one call becomes a group: thoughts
+ * with no call in their stretch stay rows of their own, and a thought that
+ * renders nothing or a suppressed call neither joins nor breaks a stretch.
  */
 function intentSegments(
   projection: TranscriptProjection,
+  displayedTurns: readonly TurnModel[],
   boundaryIndex: number,
+  coalescedQuietTurns: ReadonlySet<number>,
 ): {
   segmentByEntry: ReadonlyMap<string, IntentSegment>;
+  spannedTurnIndexes: ReadonlySet<number>;
 } {
-  const flat = projection.turns.flatMap((turn, turnIndex) => turn.entries.map((entry) => ({ entry, turnIndex })));
+  const flat = projection.turns.flatMap((turn, turnIndex) => turn.entries.map((entry) => ({ entry, turnIndex, turn })));
   const segmentByEntry = new Map<string, IntentSegment>();
+  const spannedTurnIndexes = new Set<number>();
+  const displayedFor = (item: (typeof flat)[number]) => displayedTurns[item.turnIndex] ?? displayedTurn(item.turn);
 
   const shouldSplit = (previous: number, current: number): boolean => {
     if (current <= previous) return false;
@@ -321,6 +440,11 @@ function intentSegments(
     const currentTurn = projection.turns[current];
     if (previousTurn !== undefined && asTurnError(previousTurn.source.error)) return true;
     if (currentTurn !== undefined && asTurnError(currentTurn.source.error)) return true;
+    // A coalesced quiet-wake turn's rows are replaced by its quiet-yield
+    // group. A thought before its yield can still join a preceding action
+    // group whose row was emitted earlier, but a segment may not start in the
+    // discarded turn and continue into later content.
+    if (coalescedQuietTurns.has(previous)) return true;
     for (let mid = previous + 1; mid < current; mid += 1) {
       const middle = projection.turns[mid];
       if (middle === undefined || !isEmptyHiddenTurn(middle)) return true;
@@ -331,50 +455,74 @@ function intentSegments(
   let cursor = 0;
   while (cursor < flat.length) {
     const first = flat[cursor];
-    if (first?.entry.kind !== "intent") {
+    if (first === undefined || !isActionStretchEntry(first.entry)) {
       cursor += 1;
       continue;
     }
     let end = cursor + 1;
-    while (end < flat.length && flat[end]?.entry.kind === "intent") end += 1;
-
-    let segmentStart = cursor;
-    for (let index = cursor + 1; index <= end; index += 1) {
-      const previous = flat[index - 1];
-      const current = flat[index];
-      const splits =
-        current !== undefined && previous !== undefined && shouldSplit(previous.turnIndex, current.turnIndex);
-      if (!splits && index < end) continue;
-      const run = flat.slice(segmentStart, index);
-      const entries = run.map((item) => item.entry).filter((entry): entry is IntentEntry => entry.kind === "intent");
-      const firstRun = run[0];
-      const sourceTurnIndexes = [...new Set(run.map((item) => item.turnIndex))];
-      const lastRun = run.at(-1);
-      if (firstRun !== undefined && entries.length > 0 && sourceTurnIndexes.length > 0) {
-        const segment: IntentSegment = {
-          id: intentGroupId(entries[0]?.id),
-          entries,
-          sourceTurnIndexes,
-          sourceTurnIds: sourceTurnIndexes.map((turnIndex) => projection.turns[turnIndex]?.id ?? ""),
-          firstTurnIndex: firstRun.turnIndex,
-          firstEntryId: firstRun.entry.id,
-          lastTurnIndex: lastRun?.turnIndex ?? firstRun.turnIndex,
-        };
-        for (const item of run) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
-      }
-      segmentStart = index;
+    while (end < flat.length) {
+      const next = flat[end];
+      if (next === undefined || !isActionStretchEntry(next.entry)) break;
+      end += 1;
     }
+
+    let members: (typeof flat)[number][] = [];
+    let hasIntent = false;
+    const addSegment = () => {
+      const run = members;
+      const runHasIntent = hasIntent;
+      members = [];
+      hasIntent = false;
+      if (!runHasIntent || run.length === 0) return;
+      const firstMember = run[0];
+      if (firstMember === undefined) return;
+      const entries: ProjectedEntry[] = [];
+      const turns: TurnModel[] = [];
+      const sourceTurnIndexes: number[] = [];
+      let previousTurnIndex = -1;
+      for (const item of run) {
+        entries.push(item.entry);
+        turns.push(displayedFor(item));
+        if (item.turnIndex !== previousTurnIndex) {
+          sourceTurnIndexes.push(item.turnIndex);
+          previousTurnIndex = item.turnIndex;
+        }
+      }
+      const { firstAction } = actionGroupFacts(entries);
+      if (firstAction === undefined) return;
+      const lastMember = run.at(-1);
+      const segment: IntentSegment = {
+        id: intentGroupId(firstAction.id),
+        entries,
+        turns,
+        sourceTurnIndexes,
+        sourceTurnIds: sourceTurnIndexes.map((turnIndex) => projection.turns[turnIndex]?.id ?? ""),
+        firstTurnIndex: firstMember.turnIndex,
+        firstEntryId: firstMember.entry.id,
+        lastTurnIndex: lastMember?.turnIndex ?? firstMember.turnIndex,
+      };
+      for (let span = segment.firstTurnIndex + 1; span < segment.lastTurnIndex; span += 1) {
+        spannedTurnIndexes.add(span);
+      }
+      for (const item of run) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
+    };
+    for (let index = cursor; index < end; index += 1) {
+      const current = flat[index];
+      if (current === undefined) continue;
+      const previous = flat[index - 1];
+      if (index > cursor && previous !== undefined && shouldSplit(previous.turnIndex, current.turnIndex)) addSegment();
+      if (!isIgnoredStretchEntry(current.entry, displayedFor(current).items)) {
+        if (current.entry.kind === "intent") hasIntent = true;
+        members.push(current);
+      }
+    }
+    addSegment();
     cursor = end;
   }
-  return { segmentByEntry };
+  return { segmentByEntry, spannedTurnIndexes };
 }
 
 // ---- per-turn blocks -------------------------------------------------------
-
-interface QuietBlock {
-  readonly entries: readonly QuietWakeEntry[];
-  readonly quietCount: number;
-}
 
 interface TurnBlockPlan {
   readonly turnIndex: number;
@@ -389,11 +537,11 @@ function planTurn(
   projection: TranscriptProjection,
   turn: ProjectedTurn,
   turnIndex: number,
+  displayed: TurnModel,
+  quiet: QuietBlock | undefined,
   segmentByEntry: ReadonlyMap<string, IntentSegment>,
+  spannedTurnIndexes: ReadonlySet<number>,
 ): TurnBlockPlan {
-  const displayed = displayedTurn(turn);
-  const quiet = quietWakeEntries(turn);
-
   const laidOut = foldTurnEntries(turn);
   const positions = toolCardPositions(laidOut);
   const content: TranscriptBodyRow[] = [];
@@ -417,20 +565,23 @@ function planTurn(
       });
       continue;
     }
-    if (laid.kind === "intent") {
-      const segment = segmentByEntry.get(entryKey(turnIndex, laid));
-      if (segment === undefined || segment.firstTurnIndex !== turnIndex || segment.firstEntryId !== laid.id) continue;
-      content.push({
-        kind: "intentGroup",
-        id: segment.id,
-        turn: displayed,
-        entries: segment.entries,
-        sourceTurnIndex: turnIndex,
-        sourceTurnIndexes: segment.sourceTurnIndexes,
-        sourceTurnIds: segment.sourceTurnIds,
-      });
+    const segment = isActionStretchEntry(laid) ? segmentByEntry.get(entryKey(turnIndex, laid)) : undefined;
+    if (segment !== undefined) {
+      if (segment.firstTurnIndex === turnIndex && segment.firstEntryId === laid.id) {
+        content.push({
+          kind: "intentGroup",
+          id: segment.id,
+          turn: displayed,
+          entries: segment.entries,
+          turns: segment.turns,
+          sourceTurnIndex: turnIndex,
+          sourceTurnIndexes: segment.sourceTurnIndexes,
+          sourceTurnIds: segment.sourceTurnIds,
+        });
+      }
       continue;
     }
+    if (laid.kind === "intent") continue;
     if (isSuppressedEntry(laid) || isZeroRenderEntry(laid, displayed.items)) continue;
     if (laid.item.type === "systemMessage") {
       // SystemNoticeItem groups over the turn it is handed, and TurnBlock hands
@@ -455,11 +606,23 @@ function planTurn(
   }
 
   const failure = asTurnError(turn.source.error);
-  const last = laidOut.at(-1);
-  const lastSegment = last?.kind === "intent" ? segmentByEntry.get(entryKey(turnIndex, last)) : undefined;
+  let last: ProjectedEntry | ToolRun | undefined;
+  for (let index = laidOut.length - 1; index >= 0; index -= 1) {
+    const candidate = laidOut[index];
+    if (candidate === undefined) continue;
+    if (candidate.kind !== "run" && isIgnoredStretchEntry(candidate, displayed.items)) continue;
+    last = candidate;
+    break;
+  }
+  const lastSegment =
+    last !== undefined && last.kind !== "run" && isActionStretchEntry(last)
+      ? segmentByEntry.get(entryKey(turnIndex, last))
+      : undefined;
+  const spansIgnoredTurn = content.length === 0 && spannedTurnIndexes.has(turnIndex);
   // A turn whose entire content continues into a later turn's intent run keeps
   // no separator of its own: the run's last turn carries it once, at the end.
-  const separatorSuppressed = lastSegment !== undefined && lastSegment.lastTurnIndex !== turnIndex;
+  const separatorSuppressed =
+    spansIgnoredTurn || (lastSegment !== undefined && lastSegment.lastTurnIndex !== turnIndex);
   // A separator renders nothing while none of its metadata is enabled or the
   // turn carries none of it, so no footer row is reserved for it. A failure
   // still needs its footer for the end cap.
@@ -504,26 +667,29 @@ function systemGroupRow(
 
 // ---- quiet-yield coalescing ------------------------------------------------
 
-interface QuietGroupAccumulator {
-  readonly blocks: TurnBlockPlan[];
-  readonly skipped: TurnBlockPlan[];
-}
-
-function quietGroupRow(accumulator: QuietGroupAccumulator, trailing: boolean): TranscriptQuietYieldGroupRow {
-  const blocks = accumulator.blocks;
+function quietGroupRow(
+  blocks: readonly TurnBlockPlan[],
+  skipped: readonly TurnBlockPlan[],
+  trailing: boolean,
+  segmentByEntry: ReadonlyMap<string, IntentSegment>,
+): TranscriptQuietYieldGroupRow {
   const firstBlock = blocks[0];
   if (firstBlock === undefined) throw new Error("quiet-yield group built with no turns");
-  const entries = blocks.flatMap((block) => block.quiet?.entries ?? []);
-  const turns = blocks.flatMap((block) => (block.quiet?.entries ?? []).map(() => block.turn));
+  const entries: QuietWakeEntry[] = [];
+  const turns: ProjectedTurn[] = [];
+  for (const block of blocks) {
+    for (const entry of block.quiet?.entries ?? []) {
+      if (isActionStretchThought(entry) && segmentByEntry.has(entryKey(block.turnIndex, entry))) continue;
+      entries.push(entry);
+      turns.push(block.turn);
+    }
+  }
   const quietCount = blocks.reduce((total, block) => total + (block.quiet?.quietCount ?? 0), 0);
   const firstEntry = entries[0];
   if (firstEntry === undefined) throw new Error("quiet-yield group built with no entries");
   const lastTurn = blocks.at(-1)?.turn.source;
-  const sourceTurnIds = [...blocks.map((block) => block.turn.id), ...accumulator.skipped.map((block) => block.turn.id)];
-  const sourceTurnIndexes = [
-    ...blocks.map((block) => block.turnIndex),
-    ...accumulator.skipped.map((block) => block.turnIndex),
-  ];
+  const sourceTurnIds = [...blocks.map((block) => block.turn.id), ...skipped.map((block) => block.turn.id)];
+  const sourceTurnIndexes = [...blocks.map((block) => block.turnIndex), ...skipped.map((block) => block.turnIndex)];
   return {
     kind: "quietYieldGroup",
     id: quietYieldGroupId(stableEntryKey(firstEntry)),
@@ -604,86 +770,57 @@ export function transcriptRowsForProjection(
 ): readonly TranscriptBodyRow[] {
   const boundaryIndex =
     showSeenDividerTurnId === undefined ? -1 : projection.turns.findIndex((turn) => turn.id === showSeenDividerTurnId);
-  const { segmentByEntry } = intentSegments(projection, boundaryIndex);
-  const blocks = projection.turns.map((turn, turnIndex) => planTurn(projection, turn, turnIndex, segmentByEntry));
+  const displayedTurns = projection.turns.map(displayedTurn);
+  const quietBlocks = projection.turns.map(quietWakeEntries);
+  const { plans: quietPlans, coalescedTurns } = planQuietCoalescing(projection.turns, quietBlocks, boundaryIndex);
+  const { segmentByEntry, spannedTurnIndexes } = intentSegments(
+    projection,
+    displayedTurns,
+    boundaryIndex,
+    coalescedTurns,
+  );
+  const blocks = projection.turns.map((turn, turnIndex) =>
+    planTurn(
+      projection,
+      turn,
+      turnIndex,
+      displayedTurns[turnIndex] ?? displayedTurn(turn),
+      quietBlocks[turnIndex],
+      segmentByEntry,
+      spannedTurnIndexes,
+    ),
+  );
 
   const rows: TranscriptBodyRow[] = [];
-  // Empty hidden turns scanned while looking for a later quiet turn; they join
-  // the next group once it starts.
-  let carrySkipped: TurnBlockPlan[] = [];
-  let cursor = 0;
-  while (cursor < blocks.length) {
-    const block = blocks[cursor];
-    if (block === undefined) {
-      cursor += 1;
-      continue;
-    }
-    if (block.quiet === undefined) {
-      rows.push(...block.content);
-      if (block.footer !== undefined) rows.push(block.footer);
-      cursor += 1;
-      continue;
-    }
-
-    const accumulator: QuietGroupAccumulator = { blocks: [block], skipped: carrySkipped };
-    carrySkipped = [];
-    let end = cursor + 1;
-    // Empty turns scanned after the last coalesced turn are NOT consumed by the
-    // group unless another quiet turn follows them; resuming here leaves a
-    // trailing non-bridging empty turn to emit its own footer.
-    let lastQuietEnd = cursor + 1;
-    let pendingSkipped: TurnBlockPlan[] = [];
-    let trailingBeforeBoundary: TurnBlockPlan[] = [];
-    while (end < blocks.length) {
-      const candidate = blocks[end];
-      if (candidate === undefined) break;
-      if (candidate.quiet === undefined) {
-        if (!isEmptyHiddenTurn(candidate.turn)) break;
-        pendingSkipped.push(candidate);
-        end += 1;
-        continue;
-      }
-      const lastTurnIndex = accumulator.blocks.at(-1)?.turnIndex ?? cursor;
-      const crossesBoundary = boundaryIndex > lastTurnIndex && boundaryIndex <= candidate.turnIndex;
-      if (crossesBoundary) {
-        // Empty turns before the boundary stay with the earlier group if one
-        // forms; a lone wake emits every skipped turn after itself in order.
-        trailingBeforeBoundary = pendingSkipped.filter((skipped) => skipped.turnIndex < boundaryIndex);
-        carrySkipped = pendingSkipped.filter((skipped) => skipped.turnIndex >= boundaryIndex);
-        lastQuietEnd = end;
+  const pushTurnBlock = (turnIndex: number) => {
+    const block = blocks[turnIndex];
+    if (block === undefined) return;
+    rows.push(...block.content);
+    if (block.footer !== undefined) rows.push(block.footer);
+  };
+  for (const plan of quietPlans) {
+    switch (plan.kind) {
+      case "turn":
+        pushTurnBlock(plan.turnIndex);
+        break;
+      case "loneQuiet":
+        for (const index of plan.skippedBefore) pushTurnBlock(index);
+        pushTurnBlock(plan.turnIndex);
+        for (const index of plan.skippedAfter) pushTurnBlock(index);
+        break;
+      case "quietGroup": {
+        const groupBlocks = plan.turnIndexes.flatMap((index) => {
+          const block = blocks[index];
+          return block === undefined ? [] : [block];
+        });
+        const skippedBlocks = plan.skipped.flatMap((index) => {
+          const block = blocks[index];
+          return block === undefined ? [] : [block];
+        });
+        rows.push(quietGroupRow(groupBlocks, skippedBlocks, plan.trailing, segmentByEntry));
         break;
       }
-      accumulator.skipped.push(...pendingSkipped);
-      pendingSkipped = [];
-      accumulator.blocks.push(candidate);
-      end += 1;
-      lastQuietEnd = end;
     }
-    if (accumulator.blocks.length === 1) {
-      // A lone quiet wake renders as its own items and footer, exactly as the
-      // turn always has; only two or more adjacent wakes coalesce.
-      for (const skipped of accumulator.skipped) {
-        rows.push(...skipped.content);
-        if (skipped.footer !== undefined) rows.push(skipped.footer);
-      }
-      rows.push(...block.content);
-      if (block.footer !== undefined) rows.push(block.footer);
-      // The scan consumed the empty turns around this one; emit them in order
-      // rather than leaving them for a group that will not form.
-      for (const skipped of pendingSkipped) {
-        rows.push(...skipped.content);
-        if (skipped.footer !== undefined) rows.push(skipped.footer);
-      }
-      // Everything the scan consumed has been emitted, so nothing carries
-      // into the next block.
-      carrySkipped = [];
-      cursor = end;
-      continue;
-    }
-    if (trailingBeforeBoundary.length > 0) accumulator.skipped.push(...trailingBeforeBoundary);
-    const group = quietGroupRow(accumulator, lastQuietEnd === blocks.length);
-    rows.push(group);
-    cursor = lastQuietEnd;
   }
 
   if (boundaryIndex >= 0) {

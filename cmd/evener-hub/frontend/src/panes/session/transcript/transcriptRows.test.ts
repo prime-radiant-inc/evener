@@ -185,6 +185,269 @@ describe("transcriptRowsForProjection item rows", () => {
   });
 });
 
+describe("transcriptRowsForProjection action groups", () => {
+  const thought = (id: string, overrides: Partial<ItemModel> = {}) =>
+    item(id, "reasoning", { reasoningSummaries: [["a thought"]], ...overrides });
+
+  test("lists adjacent thoughts inside one action group, uncounted and in order", () => {
+    const model = threadWith([
+      turn("turn_1", [
+        thought("first-thought"),
+        readCall("call_1", "turn_1"),
+        thought("middle-thought"),
+        readCall("call_2", "turn_1"),
+        thought("last-thought"),
+      ]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected a coalesced action group");
+    // The group is keyed by its first call, not a thought that preceded it.
+    expect(group.id).toBe("intent-group:intent:call_1");
+    expect(group.entries.map((entry) => entry.kind)).toEqual(["thinking", "intent", "thinking", "intent", "thinking"]);
+    expect(group.entries.map((entry) => entry.item.id)).toEqual([
+      "first-thought",
+      "call_1",
+      "middle-thought",
+      "call_2",
+      "last-thought",
+    ]);
+  });
+
+  test("leaves a thought with no action in its stretch as its own row", () => {
+    const model = threadWith([
+      turn("turn_1", [thought("only-thought")]),
+      turn("turn_2", [item("reply", "agentMessage", { text: "done" }), thought("after-reply")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
+    expect(rows.map((row) => (row.kind === "item" ? row.item.id : null))).toEqual([
+      "only-thought",
+      "reply",
+      "after-reply",
+    ]);
+  });
+
+  test("a reply ends the stretch so a following thought joins only the next action group", () => {
+    const model = threadWith([
+      turn("turn_1", [
+        readCall("call_1", "turn_1"),
+        item("reply", "agentMessage", { text: "between" }),
+        thought("later-thought"),
+        readCall("call_2", "turn_1"),
+      ]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "item", "intentGroup"]);
+    const second = rows[2];
+    if (second?.kind !== "intentGroup") throw new Error("expected a second action group");
+    expect(second.id).toBe("intent-group:intent:call_2");
+    expect(second.entries.map((entry) => entry.item.id)).toEqual(["later-thought", "call_2"]);
+  });
+
+  test("keeps a failed thought inside the action group as a redacted critical row", () => {
+    const failedThought = thought("failed-thought", { status: "failed", error: "cut short" });
+    const model = threadWith([turn("turn_1", [readCall("call_1", "turn_1"), failedThought])]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected a coalesced action group");
+    expect(group.entries.map((entry) => entry.kind)).toEqual(["intent", "critical"]);
+    const failed = group.entries[1];
+    if (failed?.kind !== "critical") throw new Error("expected a critical thought entry");
+    expect(failed.redacted).toBe(true);
+  });
+
+  test("an empty settled thought neither joins nor breaks the action stretch", () => {
+    const emptyThought = item("empty-thought", "reasoning", { reasoningSummaries: [] });
+    const model = threadWith([
+      turn("turn_1", [readCall("call_1", "turn_1"), emptyThought, readCall("call_2", "turn_1")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected a coalesced action group");
+    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1", "call_2"]);
+  });
+
+  test("a trailing empty thought does not hide a cross-turn group's separator ownership", () => {
+    const emptyThought = item("empty-thought", "reasoning", { reasoningSummaries: [] });
+    const model = threadWith([
+      turn("turn_1", [readCall("call_1", "turn_1"), emptyThought], { durationMs: 1000 }),
+      turn("turn_2", [readCall("call_2", "turn_2")], { durationMs: 1000 }),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent", { roundTimings: true })));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "turnFooter"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected a coalesced action group");
+    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1", "call_2"]);
+    const footer = rows[1];
+    if (footer?.kind !== "turnFooter") throw new Error("expected the final turn's footer");
+    expect(footer.id).toBe("turn-footer:turn_2");
+    expect(footer.showTurnSeparator).toBe(true);
+  });
+
+  test("a suppressed call does not form a ghost action group or swallow an adjacent thought", () => {
+    const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
+    const view = item("task_view", "commandExecution", {
+      toolName: "task_list",
+      argumentsJSON: JSON.stringify({ action: "view" }),
+    });
+    const rows = transcriptRowsForProjection(
+      projectThread(threadWith([turn("turn_1", [thought, view])]), preset("intent")),
+    );
+
+    expect(rows.map((row) => row.kind)).toEqual(["item"]);
+    const row = rows[0];
+    if (row?.kind !== "item") throw new Error("expected the thought as a standalone row");
+    expect(row.item.id).toBe("thought");
+  });
+
+  test("a suppressed call stays out of an action group named by the next action", () => {
+    const view = item("task_view", "commandExecution", {
+      toolName: "task_list",
+      argumentsJSON: JSON.stringify({ action: "view" }),
+    });
+    const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
+    const call = readCall("call_1", "turn_1");
+    const rows = transcriptRowsForProjection(
+      projectThread(threadWith([turn("turn_1", [view, thought, call])]), preset("intent")),
+    );
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected an action group");
+    expect(group.id).toBe("intent-group:intent:call_1");
+    expect(group.entries.map((entry) => entry.item.id)).toEqual(["thought", "call_1"]);
+  });
+
+  test("a thought in a coalesced quiet wake does not strand an action group starting there", () => {
+    const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
+    const model = threadWith([
+      turn("turn_1", [quiet("quiet_1")]),
+      turn("turn_2", [quiet("quiet_2"), thought]),
+      turn("turn_3", [readCall("call_1", "turn_3")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["quietYieldGroup", "intentGroup"]);
+    const group = rows[1];
+    if (group?.kind !== "intentGroup") throw new Error("expected the call's action group");
+    expect(group.id).toBe("intent-group:intent:call_1");
+    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1"]);
+  });
+
+  test.each([
+    [
+      "a suppressed call",
+      item("ignored", "commandExecution", {
+        toolName: "task_list",
+        argumentsJSON: JSON.stringify({ action: "view" }),
+      }),
+    ],
+    ["an empty settled thought", item("ignored", "reasoning", { reasoningSummaries: [] })],
+  ])("an intermediate turn holding only %s does not emit an extra separator", (_name, ignored) => {
+    const model = threadWith([
+      turn("turn_0", [readCall("call_1", "turn_0")], { durationMs: 1000 }),
+      turn("turn_1", [ignored], { durationMs: 1000 }),
+      turn("turn_2", [readCall("call_2", "turn_2")], { durationMs: 1000 }),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent", { roundTimings: true })));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "turnFooter"]);
+    const footer = rows[1];
+    if (footer?.kind !== "turnFooter") throw new Error("expected the final turn's footer");
+    expect(footer.id).toBe("turn-footer:turn_2");
+    expect(footer.showTurnSeparator).toBe(true);
+  });
+
+  test("a coalesced quiet wake keeps a preceding thought in the action group and out of the quiet group", () => {
+    const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
+    const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const model = threadWith([
+      turn("turn_0", [readCall("call_1", "turn_0")]),
+      turn("turn_1", [thought, quiet("quiet_1")]),
+      turn("turn_2", [quiet("quiet_2")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "quietYieldGroup"]);
+    const group = rows[0];
+    const quietGroup = rows[1];
+    if (group?.kind !== "intentGroup" || quietGroup?.kind !== "quietYieldGroup") {
+      throw new Error("expected an action group followed by a quiet group");
+    }
+    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1", "thought"]);
+    expect(quietGroup.entries.map((entry) => entry.item.id)).toEqual(["quiet_1", "quiet_2"]);
+  });
+
+  test("a lone quiet wake keeps a thought before its yield in the preceding action group", () => {
+    const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
+    const quiet = item("quiet_1", "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const model = threadWith([
+      turn("turn_0", [readCall("call_1", "turn_0")]),
+      turn("turn_1", [thought, quiet]),
+      turn("turn_2", [readCall("call_2", "turn_2")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    const groups = rows.filter((row) => row.kind === "intentGroup");
+    expect(groups.map((group) => group.entries.map((entry) => entry.item.id))).toEqual([
+      ["call_1", "thought"],
+      ["call_2"],
+    ]);
+  });
+
+  test("a lone quiet wake keeps a thought after its yield in the following action group", () => {
+    const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
+    const quiet = item("quiet_1", "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const model = threadWith([
+      turn("turn_0", [readCall("call_1", "turn_0")]),
+      turn("turn_1", [quiet, thought]),
+      turn("turn_2", [readCall("call_2", "turn_2")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    const groups = rows.filter((row) => row.kind === "intentGroup");
+    expect(groups.map((group) => group.entries.map((entry) => entry.item.id))).toEqual([
+      ["call_1"],
+      ["thought", "call_2"],
+    ]);
+  });
+
+  test.each(["intent", "tools"] as const)(
+    "suppressed actions do not break quiet-wake coalescing at %s preset",
+    (level) => {
+      const quiet = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+      const view = item("task_view", "commandExecution", {
+        toolName: "task_list",
+        argumentsJSON: JSON.stringify({ action: "view" }),
+      });
+      const model = threadWith([
+        turn("turn_1", [quiet("quiet_1")]),
+        turn("turn_2", [view, quiet("quiet_2")]),
+        turn("turn_3", [quiet("quiet_3")]),
+      ]);
+      const rows = transcriptRowsForProjection(projectThread(model, preset(level)));
+
+      expect(rows.map((row) => row.kind)).toEqual(["quietYieldGroup"]);
+      const group = rows[0];
+      if (group?.kind !== "quietYieldGroup") throw new Error("expected a coalesced quiet-yield group");
+      expect(group.sourceTurnIds).toEqual(["turn_1", "turn_2", "turn_3"]);
+      expect(group.quietCount).toBe(3);
+      expect(group.entries.map((entry) => entry.item.id)).toEqual(["quiet_1", "quiet_2", "quiet_3"]);
+    },
+  );
+});
+
 describe("transcriptRowsForProjection system groups", () => {
   test("groups three consecutive joinable system messages under the leader's stable key", () => {
     const notice = (id: string, transcriptKey: string) =>

@@ -20,6 +20,7 @@ The compact live label already uses `Loader`'s `--font-size-ui` treatment and ra
 - Hide live, settled, and redacted reasoning rows at Chat on web and native.
 - Keep genuine turn-failure presentation independent of reasoning visibility.
 - Keep live and settled thinking disclosable at Intent and above.
+- List thoughts inside an action group at Intent, matching the iPhone app.
 - Align compact thinking summaries with intent-row UI typography, rail seating, chevron geometry, and deliberate vertical padding.
 - Preserve the quieter italic Markdown body when a compact row is expanded.
 - Leave Full's richer live and settled reasoning presentation unchanged.
@@ -27,7 +28,6 @@ The compact live label already uses `Loader`'s `--font-size-ui` treatment and ra
 
 ## Non-goals and anti-goals
 
-- Do not fold thinking into tool-action groups.
 - Do not add a widget, widget prop, detail level, or persisted preference.
 - Do not change provider reasoning capture, replay, or history retention.
 - Do not create a new visual vocabulary or add decorative motion.
@@ -39,7 +39,7 @@ The compact live label already uses `Loader`'s `--font-size-ui` treatment and ra
 
 Apply Chat visibility in the shared projector and native's Chat-specific filter. Remove the web's now-unreachable plain Chat placeholder. Reuse the existing Loader, Disclosure, ToolIcon, rail, and type/spacing tokens for compact rows.
 
-This directly implements the Intent boundary and removes the known non-opening path. It also keeps web and native behavior aligned without introducing new preference state.
+At Intent, consecutive calls and the thoughts among them share the existing action group, as the iPhone app already does. The group's summary still counts only calls; thoughts sit among them uncounted. This directly implements the Intent boundary, removes the known non-opening path, and keeps web and native behavior aligned without introducing new preference state.
 
 ### Make Chat's placeholder disclosable
 
@@ -49,9 +49,9 @@ This would fix the click symptom but contradict the approved rule that thinking 
 
 This would make live and settled rows more similar to each other, but gives compact levels too much visual weight and does not align them with intent rows. Rejected.
 
-### Fold thinking into the action-group disclosure
+### Keep thinking outside the action group
 
-This would change grouping and hide current activity behind another click. It is larger than the reported problem requires. Rejected.
+The first draft of this spec kept thoughts outside action groups. The iPhone app lists a turn's thoughts inside its action group, and Jesse ruled on 2026-12-20 that the web match it. Rejected.
 
 ## Design details
 
@@ -61,6 +61,10 @@ This would change grouping and hide current activity behind another click. It is
 
 Native Chat intentionally projects through Intent so subagent rows survive. Its `justTheConversation` filter therefore drops every reasoning-family activity and thought-specific failure row, not only settled thoughts. Other failure rows remain.
 
+### Action groups
+
+At Intent (and a Custom configuration that shows action groups and thinking rows), adjacent calls and thoughts form one action group, mirroring the iPhone app. The group is keyed by its first call, and its summary counts only calls; thoughts sit among them in reading order, uncounted. A stretch becomes a group only when it holds at least one call, so a thought with no call stays a standalone row. Anything that ends an existing intent run (a reply, message, notice, interaction, non-ordinary call, failure turn, non-adjacent turn, or seen divider) ends a stretch. A failed or broken-turn thought stays inside the group as a redacted critical row. Collapsing the group folds its thoughts with its calls. Find opens a closed group together with the thought that holds the match.
+
 ### Compact presentation
 
 Live compact rows keep the existing pulsing rail Loader and its disclosure. Settled compact rows gain the thought glyph in the same rail column. Both labels use the sans UI size and compact title/UI line height already used by neighboring intent chrome. The summary remains quiet chrome; the reasoning body remains italic, quieter Markdown at reading size.
@@ -69,7 +73,7 @@ Audit the combined block, summary, body, and expanded-content spacing at desktop
 
 ### Verification
 
-Red-first tests cover Chat's live, settled, failed, and terminal-fallback reasoning cases, plus native's Intent-projected Chat filter. Existing web tests already prove that compact live and settled summaries open and close; retain those tests and add structural/type/spacing assertions for the settled row.
+Red-first tests cover Chat's live, settled, failed, and terminal-fallback reasoning cases, plus native's Intent-projected Chat filter. Action-group tests cover thoughts before, between, and after calls, uncounted summaries, collapsed groups hiding thoughts, failed thoughts, thought-only rows, group identity from the first call, and Find opening both folds. Existing web tests already prove that compact live and settled summaries open and close; retain those tests and add structural/type/spacing assertions for the settled row.
 
 Run focused shared, web, and native tests, then typecheck and Biome. Inspect actual browser renderings in both themes at desktop and phone widths, collapsed and expanded. Measure computed label type and row padding and check the chevron remains visible and clickable. Run the browser layout guards that cover the touched rail geometry.
 

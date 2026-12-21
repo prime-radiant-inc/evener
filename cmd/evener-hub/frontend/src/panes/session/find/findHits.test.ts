@@ -465,17 +465,57 @@ test("an action is searched by its rationale and the hit opens its collapsed gro
   ]);
   // A cross-turn action group names its own row id.
   const entries: IntentEntry[] = [intentEntry("c1", "list the repo"), intentEntry("c2", "grep for the needle")];
+  const turn = { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel;
   const group: TranscriptBodyRow = {
     kind: "intentGroup",
     id: "intent-group:intent:c1",
-    turn: { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel,
+    turn,
     entries,
+    turns: entries.map(() => turn),
     sourceTurnIndex: 0,
     sourceTurnIndexes: [0],
     sourceTurnIds: ["t"],
   };
   expect(findHits([group], "needle", { config: COLLAPSED_INTENT }).map((hit) => hit.opens)).toEqual([
     ["intent-group:intent:c1"],
+  ]);
+});
+
+test("a thought inside an action group is found on the group's row and opens both folds", () => {
+  const rows = [
+    ...turnRows("t", [
+      intentEntry("c1", "list the repo"),
+      reasoningEntry("r1", [["the needle sits in the thought"]]),
+      intentEntry("c2", "grep for the needle"),
+    ]),
+  ];
+  expect(findHits(rows, "needle sits", { config: COLLAPSED_INTENT })).toEqual([
+    {
+      key: "r1",
+      itemId: "r1",
+      itemType: "reasoning",
+      rowIndex: 0,
+      opens: ["intent-group:intent:c1", "r1"],
+    },
+  ]);
+});
+
+test("a live thought inside an action group is searched as the turn's tail", () => {
+  const rows = [
+    ...turnRows(
+      "t",
+      [intentEntry("c1", "list the repo"), reasoningEntry("r1", [["check **the assumptions"]], "thinking", true)],
+      "inProgress",
+    ),
+  ];
+  expect(findHits(rows, "check the assumptions", { config: COLLAPSED_INTENT })).toEqual([
+    {
+      key: "r1",
+      itemId: "r1",
+      itemType: "reasoning",
+      rowIndex: 0,
+      opens: ["intent-group:intent:c1", "r1"],
+    },
   ]);
 });
 
@@ -1293,11 +1333,13 @@ test("an ordinary intent row is searchable from its outline, while a delegate br
     { ...shell, item: { ...shell.item, bodyOmitted: true } },
     { ...delegate, item: { ...delegate.item, bodyOmitted: true } },
   ] as IntentEntry[];
+  const turn = { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel;
   const group: TranscriptBodyRow = {
     kind: "intentGroup",
     id: "intent-group:intent:c1",
-    turn: { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel,
+    turn,
     entries,
+    turns: entries.map(() => turn),
     sourceTurnIndex: 0,
     sourceTurnIndexes: [0],
     sourceTurnIds: ["t"],

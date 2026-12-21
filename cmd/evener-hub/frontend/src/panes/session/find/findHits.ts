@@ -286,8 +286,9 @@ function toolCallOpens(
 
 /** The text an entry shows that Find searches, as written: empty where the view
  * shows none of it. Find and the palette read every entry through this one
- * rule, so neither can offer text the other would not land on. `turn` is
- * absent for a row that only groups action entries, which carry no thought. */
+ * rule, so neither can offer text the other would not land on. `turn` is the
+ * entry's own turn where the row knows it: a thought inside a group needs the
+ * turn's tail to decide whether its Markdown is still live. */
 function shownTexts(
   entry: ProjectedEntry,
   turn: TurnModel | undefined,
@@ -347,10 +348,12 @@ function* searchEntries(rows: readonly TranscriptBodyRow[]): Generator<SearchEnt
   for (const [rowIndex, row] of rows.entries()) {
     switch (row.kind) {
       case "intentGroup":
-        for (const entry of row.entries) {
+        for (const [idx, entry] of row.entries.entries()) {
+          const turn = row.turns[idx];
+          if (turn === undefined) throw new Error(`intent group entry ${idx} has no turn`);
           yield {
             entry,
-            turn: undefined,
+            turn,
             rowIndex,
             groupId: row.id,
             ignoreGroupBaseline: false,
@@ -360,9 +363,11 @@ function* searchEntries(rows: readonly TranscriptBodyRow[]): Generator<SearchEnt
         break;
       case "quietYieldGroup":
         for (const [idx, entry] of row.entries.entries()) {
+          const projectedTurn = row.turns[idx];
+          if (projectedTurn === undefined) throw new Error(`quiet-yield group entry ${idx} has no turn`);
           yield {
             entry,
-            turn: row.turns[idx]?.source,
+            turn: projectedTurn.source,
             rowIndex,
             groupId: row.id,
             ignoreGroupBaseline: true,

@@ -3460,7 +3460,7 @@ describe("stream settlement", () => {
     );
     const thought = screen.getByTestId("think-block");
     const details = thought.querySelector("details");
-    const thoughtSummary = details?.querySelector(":scope > summary");
+    const thoughtSummary = details?.querySelector<HTMLElement>(":scope > summary");
     if (details === null || details === undefined || thoughtSummary === null || thoughtSummary === undefined)
       throw new Error("thought disclosure did not render");
     expect(details.open).toBe(false);
@@ -3478,6 +3478,82 @@ describe("stream settlement", () => {
     expect(grown).toBe(thought);
     const grownDetails = grown.querySelector("details");
     expect(grownDetails?.open).toBe(true);
+  });
+
+  test("a settled streamed thought inside an action group keeps its DOM node and expansion", async () => {
+    const streamId = "stream:r1/0:reasoning";
+    const summary = [["thinking about the needle"]];
+    const call = {
+      id: "call_reason",
+      turnId: "turn_reason",
+      type: "commandExecution",
+      toolName: "read_file",
+      description: "Read the file",
+      status: "completed",
+    };
+    const live = {
+      ...fixture,
+      turns: [
+        {
+          id: "turn_reason",
+          status: "inProgress",
+          items: [
+            call,
+            {
+              id: streamId,
+              turnId: "turn_reason",
+              type: "reasoning",
+              text: "",
+              status: "inProgress",
+              roundId: "r1",
+              reasoningSummaries: summary,
+            },
+          ],
+        },
+      ],
+    } as ThreadModel;
+    const settled = {
+      ...fixture,
+      turns: [
+        {
+          id: "turn_reason",
+          status: "completed",
+          items: [
+            call,
+            {
+              id: "recorded_reason",
+              turnId: "turn_reason",
+              type: "reasoning",
+              text: "thinking about the needle",
+              status: "completed",
+              roundId: "r1",
+              reasoningSummaries: summary,
+            },
+          ],
+        },
+      ],
+    } as ThreadModel;
+    const config = preset("intent");
+    const body = (model: ThreadModel) => (
+      <TranscriptBody model={model} config={config} surface="live" disclosureScope="settle:group-thought" />
+    );
+
+    const { rerender } = await act(async () => render(body(live)));
+    expect(screen.getByTestId("intent-group")).toBeTruthy();
+    const thought = screen.getByTestId("think-block");
+    const details = thought.querySelector("details");
+    const thoughtSummary = details?.querySelector(":scope > summary");
+    if (details === null || details === undefined || thoughtSummary === null || thoughtSummary === undefined)
+      throw new Error("thought disclosure did not render");
+    if (!details.open) await act(async () => fireEvent.click(thoughtSummary));
+    expect(details.open).toBe(true);
+
+    await act(async () => {
+      rerender(body(settled));
+    });
+    const grown = screen.getByTestId("think-block");
+    expect(grown).toBe(thought);
+    expect(grown.querySelector("details")?.open).toBe(true);
   });
 });
 
@@ -3532,6 +3608,72 @@ describe("quiet-yield group disclosures", () => {
       setDisclosureOpen(appwireClient.scopedDisclosureId("quiet-thought:scope", "reason_stable"), true);
     });
     expect(details.open).toBe(true);
+  });
+
+  test("a quiet-yield group born when a stream retires keys its row and members by recorded entries", async () => {
+    const streamId = "stream:r1/0:reasoning";
+    const summary = [["thinking quietly"]];
+    const quietTurn = (id: string, items: ItemModel[]): TurnModel => ({ id, status: "completed", items });
+    const quietItem = (id: string, turnId: string): ItemModel => ({
+      id,
+      turnId,
+      type: "systemMessage",
+      text: "quiet-sentinel",
+      eventKind: "quiet_yield",
+      status: "completed",
+    });
+    const live = {
+      ...fixture,
+      turns: [
+        {
+          id: "turn_q1",
+          status: "inProgress",
+          items: [
+            {
+              id: streamId,
+              turnId: "turn_q1",
+              type: "reasoning",
+              text: "",
+              status: "inProgress",
+              roundId: "r1",
+              reasoningSummaries: summary,
+            },
+          ],
+        },
+      ],
+    } as ThreadModel;
+    const settled = {
+      ...fixture,
+      turns: [
+        quietTurn("turn_q1", [
+          {
+            id: "recorded_reason",
+            turnId: "turn_q1",
+            type: "reasoning",
+            text: "thinking quietly",
+            status: "completed",
+            roundId: "r1",
+            reasoningSummaries: summary,
+          },
+          quietItem("qy_1", "turn_q1"),
+        ]),
+        quietTurn("turn_q2", [quietItem("qy_2", "turn_q2")]),
+      ],
+    } as ThreadModel;
+    const config = preset("tools");
+    const body = (model: ThreadModel) => (
+      <TranscriptBody model={model} config={config} surface="live" disclosureScope="settle:quiet-group" />
+    );
+
+    const { rerender } = await act(async () => render(body(live)));
+    await act(async () => {
+      rerender(body(settled));
+    });
+    const grown = screen.getByTestId("quiet-yield-group") as HTMLDetailsElement;
+    expect(grown.closest('[data-testid="transcript-row"]')?.getAttribute("data-row-id")).toBe(
+      "quiet-yield-group:recorded_reason",
+    );
+    expect(grown.closest("[data-view-anchor-id]")?.getAttribute("data-view-anchor-id")).toBe("recorded_reason");
   });
 });
 

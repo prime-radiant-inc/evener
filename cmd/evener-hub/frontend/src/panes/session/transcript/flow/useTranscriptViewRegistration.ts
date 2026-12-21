@@ -130,22 +130,44 @@ export function useTranscriptViewRegistration(
   if (options.anchorEntries !== previousAnchorEntriesRef.current) {
     const previousEntries = previousAnchorEntriesRef.current;
     previousAnchorEntriesRef.current = options.anchorEntries;
-    const held = pendingRef.current?.captured ?? latestCaptureRef.current;
-    const heldId = held?.anchorId;
-    if (held && heldId !== undefined && !held.followingBottom && previousEntries !== undefined) {
-      const heldIds = new Set([heldId, options.settlement?.resolveAnchorId(heldId)]);
+    let held = pendingRef.current?.captured ?? latestCaptureRef.current;
+    const el = options.listRef?.current?.getScrollElement();
+    if (el) {
+      const followingBottom = options.followingBottom?.() === true;
+      if (held !== undefined) {
+        // Keyboard focus moves without a scroll capture; read the active
+        // transcript target before this commit replaces its row.
+        held = captureTranscriptFocus(el, held, followingBottom);
+        if (pendingRef.current === null) latestCaptureRef.current = held;
+      } else {
+        const refreshed = captureTranscriptFocus(
+          el,
+          { anchorOffset: 0, normalizedOffset: 0, followingBottom },
+          followingBottom,
+        );
+        if (refreshed.focusedEntryId !== undefined) held = refreshed;
+      }
+    }
+    const rowRegrouped = (id: string): boolean => {
+      if (previousEntries === undefined) return false;
+      const heldIds = new Set([id, options.settlement?.resolveAnchorId(id)]);
       const wasStandalone = previousEntries.some((entry) => heldIds.has(entry.id) && entry.members === undefined);
       const movedIntoRun = options.anchorEntries?.some((entry) => entry.members?.some((member) => heldIds.has(member)));
       const heldBefore = previousEntries.find((entry) => heldIds.has(entry.id));
       const heldAfter = options.anchorEntries?.find((entry) => heldIds.has(entry.id));
       const regroupedRow =
-        heldBefore?.rowKey !== undefined && heldAfter?.rowKey !== undefined && heldBefore.rowKey !== heldAfter.rowKey;
+        heldBefore !== undefined && heldAfter !== undefined && heldBefore.rowKey !== heldAfter.rowKey;
       // A collapsed system-notice group's own anchor keeps its leader's key, and
       // a prepend that adds an earlier notice into the group makes that key a
       // member alias of the new leader's row instead of a row id of its own. The
       // held id then names no row at all, while the group still stands for it.
       const swallowedAsMember = heldBefore?.rowKey !== undefined && heldAfter === undefined && movedIntoRun === true;
-      if ((wasStandalone && movedIntoRun) || regroupedRow || swallowedAsMember) regroupCaptureRef.current = held;
+      return (wasStandalone && movedIntoRun) || regroupedRow || swallowedAsMember;
+    };
+    if (held !== undefined) {
+      const anchorRegrouped = held.anchorId !== undefined && !held.followingBottom && rowRegrouped(held.anchorId);
+      const focusedRegrouped = held.focusedEntryId !== undefined && rowRegrouped(held.focusedEntryId);
+      if (anchorRegrouped || focusedRegrouped) regroupCaptureRef.current = held;
     }
   }
 
@@ -192,7 +214,14 @@ export function useTranscriptViewRegistration(
       if (!committed.isCurrent() || !isAtBottom(measure(el))) return;
       if (!confirmScrollOffset()) return;
       if (pending.restoreFocus && currentOptions.canRestoreFocus?.() !== false) {
-        const focusResult = focusCapturedEntry(el, pending.captured, candidates, currentOptions.listRef, pending);
+        const focusResult = focusCapturedEntry(
+          el,
+          pending.captured,
+          candidates,
+          currentOptions.listRef,
+          pending,
+          currentOptions.settlement,
+        );
         if (focusResult === "waiting") return;
         if (focusResult === "missing") currentOptions.focusFallback?.();
       }
@@ -320,7 +349,14 @@ export function useTranscriptViewRegistration(
     }
 
     if (pending.restoreFocus && currentOptions.canRestoreFocus?.() !== false) {
-      const focusResult = focusCapturedEntry(el, pending.captured, candidates, currentOptions.listRef, pending);
+      const focusResult = focusCapturedEntry(
+        el,
+        pending.captured,
+        candidates,
+        currentOptions.listRef,
+        pending,
+        currentOptions.settlement,
+      );
       if (focusResult === "waiting") return;
       if (focusResult === "missing") currentOptions.focusFallback?.();
     }
@@ -513,14 +549,14 @@ export function useTranscriptViewRegistration(
     regroupCaptureRef.current = undefined;
     const currentOptions = optionsRef.current;
     if (!currentOptions.enabled || currentOptions.readView?.alive === false) return;
-    if (currentOptions.followingBottom?.() === true) return;
+    if (currentOptions.followingBottom?.() === true && captured.focusedEntryId === undefined) return;
     if (!captureIsCurrent(captured, currentOptions.readView)) return;
     heldForOpeningRef.current = false;
     pendingRef.current = {
       captured,
       readView: currentOptions.readView,
       positioningRevision: currentOptions.readView?.positioningRevision,
-      restoreFocus: false,
+      restoreFocus: captured.focusedEntryId !== undefined,
       scrollRequested: false,
       anchorRestored: false,
       focusScrollRequested: false,
