@@ -21,6 +21,14 @@ final class AgentNavigationTests: EvenerUITestCase {
         XCTAssertEqual(readIdentity(), fromReport)
     }
 
+    func testAnAgentsInlineTitleIsTheNameItsHeadingShows() {
+        launch("-demo", "idle", "-session", "working")
+        visibleTranscriptAction("transcript.go.agent", searchEarlier: true).tap()
+        let name = waitFor("conversation.agentIdentity").label
+        tap("conversation.find")
+        waitFor(inlineTitle(reading: name))
+    }
+
     private func readIdentity() -> [String] {
         let title = waitFor("conversation.agentIdentity")
         title.tap()

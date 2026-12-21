@@ -18,16 +18,18 @@ private struct ConversationTitle: ViewModifier {
     @State private var hidden = false
 
     func body(content: Content) -> some View {
+        let showsHeading = showsHeading(readingBack: hidden, finding: scope.presentation.find != nil)
         content
             .environment(\.conversationHeadingHidden, $hidden)
-            .navigationTitle(Text(verbatim: scope.title))
-            .toolbar(removing: .title)
+            // The bar's inline title stands in for the heading, and only then.
+            .navigationTitle(name)
+            .toolbar(removing: showsHeading ? .title : nil)
             // The heading is one of the system's bars, so the transcript fades
             // out under it.
             .scrollEdgeEffectStyle(.soft, for: .top)
             .safeAreaBar(edge: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if !hidden {
+                    if showsHeading {
                         heading
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
@@ -64,20 +66,31 @@ private struct ConversationTitle: ViewModifier {
             }
     }
 
+    /// Whether anything is known yet that the conversation could be called by.
+    private var isNamed: Bool {
+        !ownName.isEmpty || scope.boardRow != nil || scope.thread.model != nil
+    }
+
+    /// An agent goes by its alias, a session by its title.
+    private var ownName: String { scope.delegateIdentity?.alias ?? scope.title }
+
+    /// What both the heading and the inline title call the conversation.
+    private var name: Text {
+        if !ownName.isEmpty { return Text(verbatim: ownName) }
+        guard isNamed else { return Text(verbatim: "") }
+        return scope.boardRow?.titleText ?? Text("Untitled session")
+    }
+
     @ViewBuilder private var heading: some View {
         let identity = scope.delegateIdentity
-        let name = identity?.alias ?? scope.title
-        if !name.isEmpty || scope.boardRow != nil || scope.thread.model != nil {
-            let titleText = name.isEmpty
-                ? scope.boardRow?.titleText ?? Text("Untitled session")
-                : Text(verbatim: name)
+        if isNamed {
             VStack(alignment: .leading, spacing: 3) {
                 if let identity {
                     Button {
                         showingIdentity = true
                     } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            title(titleText)
+                            title(name)
                             Image(systemName: "chevron.down")
                                 .font(.caption2)
                                 .accessibilityHidden(true)
@@ -95,7 +108,7 @@ private struct ConversationTitle: ViewModifier {
                         .lineLimit(1)
                         .accessibilityIdentifier("conversation.parent")
                 } else {
-                    title(titleText)
+                    title(name)
                         .accessibilityIdentifier("conversation.title")
                 }
                 metadata(project: identity == nil ? project : nil)
@@ -148,6 +161,12 @@ private struct ConversationTitle: ViewModifier {
             .lineLimit(2)
             .accessibilityAddTraits(.isHeader)
     }
+}
+
+/// The large heading shows at the live end with Find closed. The bar's inline
+/// title shows exactly when it does not.
+func showsHeading(readingBack: Bool, finding: Bool) -> Bool {
+    !readingBack && !finding
 }
 
 extension EnvironmentValues {

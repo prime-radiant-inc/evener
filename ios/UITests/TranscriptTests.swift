@@ -3003,6 +3003,30 @@ final class TranscriptTests: EvenerUITestCase {
         shot("heading-ends-page-up")
     }
 
+    /// The large heading and the bar's inline title take turns: the heading at
+    /// the live end with Find closed, the title otherwise.
+    func testTheHeadingFoldsToTheInlineTitleForFindAndReadingBack() {
+        openLongConversation()
+        let heading = waitFor("conversation.heading")
+        let inlineTitle = inlineTitle(reading: waitFor("conversation.title").label)
+        XCTAssertFalse(inlineTitle.exists, "the bar names the conversation above its heading")
+
+        tap("conversation.find")
+        waitFor("find.field")
+        waitFor(inlineTitle)
+        waitUntilGone(heading)
+        shot("heading-folded-find")
+
+        tap("find.done")
+        waitFor(heading)
+        waitUntilGone(inlineTitle)
+
+        drag(element("transcript"), by: 260)
+        waitFor(inlineTitle)
+        waitUntilGone(heading)
+        shot("heading-folded-reading")
+    }
+
     /// Drags the transcript `dy` points vertically, slowly enough that the
     /// list is following the finger rather than coasting.
     private func drag(_ transcript: XCUIElement, by dy: CGFloat) {
