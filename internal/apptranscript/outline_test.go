@@ -104,6 +104,27 @@ func TestStripToOutlineReasoning(t *testing.T) {
 	}
 }
 
+func TestStripToOutlineInlineReasoningCarriesPreviewAndCount(t *testing.T) {
+	text := "first thought\nsecond **meaningful** line\n"
+	item := appwire.ThreadItem{Type: "reasoning", ID: "r", Text: text}
+	got := StripToOutline(item)
+	if got.BodyOmitted {
+		t.Fatal("BodyOmitted = true, want false for an inline thought")
+	}
+	if got.Text != text {
+		t.Fatalf("Text = %q, want %q", got.Text, text)
+	}
+	if got.OutlineMeta == nil {
+		t.Fatal("OutlineMeta = nil")
+	}
+	if got.OutlineMeta.ThoughtCharCount != utf8.RuneCountInString(text) {
+		t.Fatalf("ThoughtCharCount = %d, want %d", got.OutlineMeta.ThoughtCharCount, utf8.RuneCountInString(text))
+	}
+	if got.OutlineMeta.ThoughtPreview != "second meaningful line" {
+		t.Fatalf("ThoughtPreview = %q", got.OutlineMeta.ThoughtPreview)
+	}
+}
+
 func TestStripToOutlineSystemMessageScaffolds(t *testing.T) {
 	large := bigText("prompt ", 3<<10)
 	for _, kind := range []appwire.ThreadItemEventKind{

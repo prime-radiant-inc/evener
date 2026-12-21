@@ -149,7 +149,8 @@ struct TranscriptBlockView: View, Equatable {
             if activity.family == .reasoning {
                 ThoughtLine(
                     text: activity.thought ?? "",
-                    recordedLength: activity.item.bodyOmitted == true ? activity.item.outlineMeta?.thoughtCharCount : nil,
+                    preview: activity.item.outlineMeta?.thoughtPreview,
+                    characterCount: activity.item.outlineMeta?.thoughtCharCount,
                     duration: activity.duration, isOpen: isOpen, toggle: toggle)
                     .equatable()
             } else {
@@ -177,7 +178,8 @@ struct TranscriptBlockView: View, Equatable {
                     signal: .needsYou, title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint,
                     isOpen: isOpen, toggle: toggle)
             case .thought(let text, _):
-                ThoughtLine(text: text, recordedLength: nil, duration: nil, isOpen: isOpen, toggle: toggle)
+                ThoughtLine(
+                    text: text, preview: nil, characterCount: nil, duration: nil, isOpen: isOpen, toggle: toggle)
                     .equatable()
             }
         case .attachments(let attachments):

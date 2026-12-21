@@ -923,8 +923,7 @@ struct ThreadStoreTests {
         #expect(isOpen() == false)
     }
 
-    @Test func aFoldedOutlinedThoughtOnScreenAsksForItsBody() async throws {
-        // Its folded line shows its opening words, which only its body has.
+    @Test func aFoldedOutlinedThoughtWithTheHubsPreviewDoesNotAskForItsBody() async throws {
         wire.offersHistoryOutlines = true
         var thought = K.item("t", 5) { $0.type = "reasoning" }
         thought.bodyOmitted = true
@@ -941,7 +940,54 @@ struct ThreadStoreTests {
             guard case .row(let row, let open) = $0.content, case .activity(let activity) = row.content else { return false }
             return activity.family == .reasoning && !open
         })
+        #expect(presentation.visibleDemand(for: [block.id]).isEmpty)
+        presentation.toggle(block.id)
         #expect(presentation.visibleDemand(for: [block.id]).map(\.position) == [try #require(thought.position)])
+    }
+
+    @Test func aFoldedOutlinedThoughtWithoutTheHubsPreviewAsksForItsBody() async throws {
+        // Without the hub's preview its folded line shows opening words, which
+        // only its body has.
+        wire.offersHistoryOutlines = true
+        var thought = K.item("t", 5) { $0.type = "reasoning" }
+        thought.bodyOmitted = true
+        thought.outlineMeta = .init(thoughtCharCount: 4_000)
+        serve([K.turn("t", 9, [thought])])
+        let handle = await opened()
+        defer { handle.release() }
+        let reader = SessionTranscript(thread: handle.store, pendingInputs: { [] }, hubReach: { .connected }, persistence: InMemoryPersistence(), readingKey: "place")
+        reader.project(verbosity: .activity)
+        let presentation = TranscriptPresentation(transcript: reader, thread: handle.store)
+        defer { presentation.close() }
+        await eventually { presentation.isReady }
+        let block = try #require(presentation.blocks.first {
+            guard case .row(let row, let open) = $0.content, case .activity(let activity) = row.content else { return false }
+            return activity.family == .reasoning && !open
+        })
+        #expect(presentation.visibleDemand(for: [block.id]).map(\.position) == [try #require(thought.position)])
+    }
+
+    @Test func hydratingAnOutlinedThoughtKeepsTheHubsPreviewAndCount() async throws {
+        wire.offersHistoryOutlines = true
+        let body = K.item("t", 5) { $0.type = "reasoning"; $0.text = "The whole thought, now hydrated." }
+        var outline = body
+        outline.bodyOmitted = true
+        outline.text = ""
+        outline.outlineMeta = .init(thoughtCharCount: 4_000, thoughtPreview: "So the budget goes in the dispatcher.")
+        let fetch = WireMethod<ThreadHistoryItemsFetchParams, ThreadHistoryItemsFetchResponse>.evenerThreadHistoryItemsFetch
+        wire.respond(to: fetch) { _ in
+            ThreadHistoryItemsFetchResponse(
+                items: [body], snapshot: .init(incarnation: "inc_a", length: 100), bootGeneration: "1")
+        }
+        serve([K.turn("t", 9, [outline])])
+        let handle = await opened()
+        defer { handle.release() }
+        try await handle.store.hydrateBodies(at: [try #require(outline.position)])
+        let hydrated = try #require(handle.store.model?.turns.first?.items.first)
+        #expect(hydrated.text == body.text)
+        #expect(hydrated.bodyOmitted != true)
+        #expect(hydrated.outlineMeta?.thoughtPreview == "So the budget goes in the dispatcher.")
+        #expect(hydrated.outlineMeta?.thoughtCharCount == 4_000)
     }
 
     @Test(arguments: [(TranscriptVerbosity.tools, nil as String?), (.tools, ""), (.tools, "harbor.yaml"),

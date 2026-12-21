@@ -764,7 +764,7 @@ public final class ThreadStore {
             let omitted = Dictionary(items.compactMap { item in item.position.map { ($0, item) } }, uniquingKeysWith: { _, last in last })
             let batch: [ThreadItem] = ordered.compactMap { omitted[$0] }.prefix(32).map { item in
                 ThreadItem(type: item.type, id: item.id, transcriptKey: item.transcriptKey ?? "", position: item.position,
-                           turnId: item.turnId, bodyOmitted: true, version: item.version ?? 0)
+                           turnId: item.turnId, bodyOmitted: true, outlineMeta: item.outlineMeta, version: item.version ?? 0)
             }
             guard !batch.isEmpty else { return }
             let epoch = connectionEpoch

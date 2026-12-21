@@ -491,14 +491,15 @@ func outlineBackgroundReceipt(output string) string {
 }
 
 func stripReasoningToOutline(item appwire.ThreadItem) appwire.ThreadItem {
+	meta := ExtractOutlineMeta(item)
 	if len(item.Text) <= outlineReasoningInlineLimit {
+		if meta != nil {
+			item.OutlineMeta = meta
+		}
 		return item
 	}
 	original := item.Text
-	item.OutlineMeta = &appwire.ThreadItemOutlineMeta{
-		ThoughtCharCount: utf8.RuneCountInString(original),
-		ThoughtPreview:   lastMeaningfulThoughtLine(original),
-	}
+	item.OutlineMeta = meta
 	item.Text = ""
 	item.BodyOmitted = true
 	item.BodyBytes = len(original)
