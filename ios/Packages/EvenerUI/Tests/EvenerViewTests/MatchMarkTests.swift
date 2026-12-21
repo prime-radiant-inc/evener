@@ -76,4 +76,19 @@ struct MatchMarkTests {
         #expect(painted.runs.filter { $0.swiftUI.foregroundColor != nil }.count == 1)
         #expect(painted.runs.allSatisfy { $0.inlinePresentationIntent == nil })
     }
+
+    @Test func inASentMessageEveryMatchIsReversedAndTheCurrentOneIsNotOnTheAccentFill() throws {
+        let source = "ledger first, ledger second"
+        let matches = TranscriptMatch.occurrences(of: "ledger", in: source, block: "message")
+        try #require(matches.count == 2)
+        let rendered = MarkdownLinks.inline(source, tracksSource: true)
+        let text = SessionMarkdownText.marked(rendered, source: source, findMatch: matches[0], findWords: "ledger")
+
+        for match in matches {
+            let range = try #require(match.inlineRange(in: text, markdownSource: source))
+            #expect(text[range].runs.allSatisfy { $0.swiftUI.backgroundColor == Theme.onFill })
+            #expect(text[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.accentFill })
+        }
+        #expect(text.runs.allSatisfy { $0.swiftUI.backgroundColor != Theme.accent })
+    }
 }

@@ -338,7 +338,14 @@ public struct SearchResultRow: Hashable, Sendable {
             let decoded = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
             return flattened(decoded.map { String($0.characters) } ?? text)
         }
-        let fenced = hit.snippet.map { $0.match ? "\(open)\($0.text)\(close)" : $0.text }.joined()
+        // The fences go round the part's words, with its edge whitespace outside.
+        func fence(_ part: SearchSnippetPart) -> String {
+            guard part.match, let first = part.text.firstIndex(where: { !$0.isWhitespace }),
+                let last = part.text.lastIndex(where: { !$0.isWhitespace })
+            else { return part.text }
+            return "\(part.text[..<first])\(open)\(part.text[first...last])\(close)\(part.text[part.text.index(after: last)...])"
+        }
+        let fenced = hit.snippet.map(fence).joined()
         func unfenced(_ characters: [Character]) -> (text: [Character], matches: [Range<Int>]) {
             var text: [Character] = []
             var matches: [Range<Int>] = []

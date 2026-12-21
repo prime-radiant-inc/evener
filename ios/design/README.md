@@ -672,7 +672,7 @@ the same change.
 |---|---|
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
-| The current match is marked where it stands, on the accent fill in its block on wash | A reply's paragraph or heading of up to 480 characters and a sent message mark it in place. Any other block (list item, block quote, table, code block, a call's row, a notification, a longer paragraph) keeps its own words and shows the current match as a `FindPassage` beneath it, on the accent fill in a wash block |
+| The current match is marked where it stands, on the accent fill in its block on wash | Only a reply's paragraph or heading, and a sent message with its marks reversed, and only up to 480 characters. Anything else shows the match as a `FindPassage` on the accent fill in a wash block. While Find is not stepping, the passage sits beneath the block, which stays as it was with the other matches marked. While Find steps through plain text (a paragraph without links or styling, code, a message without files) the block's text becomes plain-text fragments with the passage between them. A notification always shows `NotificationFindRows`. A sent message over 480 characters gets a passage on the accent fill, not reversed marks |
 | The Board's section headers show no count; the jump strip carries them (board 16) | `BoardDeck.swift` and `BoardSections.swift` pass a count to `SectionHeader` |
 | A block is 12 inside at the sides | `BlockSurface` is 14 (`BlockMetrics.inset`) |
 | `aside` is italic on a one-line label | `aside` and `rowAside` are regular |

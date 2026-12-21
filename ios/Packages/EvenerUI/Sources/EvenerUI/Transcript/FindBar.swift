@@ -206,25 +206,36 @@ struct FindPassage: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Agent · \(ToolValueContent.label(field))")
                     .textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-                passage
+                passage(identifier: "")
             }
             .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(identifier)
         } else {
-            passage
+            passage(identifier: identifier)
         }
     }
 
-    private var passage: some View {
+    /// The conversation's current passage is what a test finds; a result is found by its row.
+    private var identifier: String { isCurrent ? "find.passage" : "" }
+
+    /// The wash reaches past the words by padding that the negative padding
+    /// takes back, and it stands outside the passage's accessibility element,
+    /// so the element's frame is the words' frame.
+    private func passage(identifier: String) -> some View {
         Text(passageText).foregroundStyle(Theme.ink)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(identifier)
+            .padding(.horizontal, isCurrent ? 8 : 0)
+            .padding(.vertical, isCurrent ? 4 : 0)
             .background {
                 if isCurrent {
                     RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
                         .fill(Theme.wash)
-                        .padding(.horizontal, -8)
-                        .padding(.vertical, -4)
                         .accessibilityHidden(true)
                 }
             }
+            .padding(.horizontal, isCurrent ? -8 : 0)
+            .padding(.vertical, isCurrent ? -4 : 0)
     }
 
     var passageText: AttributedString {

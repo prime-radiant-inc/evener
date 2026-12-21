@@ -811,7 +811,6 @@ private struct TranscriptList: View {
         inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
     ) -> some View {
         let passage = FindPassage(result: match, includesContext: !useExactAnchor, isCurrent: true, words: words)
-            .accessibilityIdentifier("find.passage")
             .frame(maxWidth: .infinity, alignment: .leading)
         let time = TranscriptTime(timestamp: navigating ? block.timestamp : nil)
         if let inline, !useExactAnchor {
@@ -965,7 +964,6 @@ struct NotificationFindRows: View {
             notificationPiece(index..<(index + 1), timestamp: index > 0 ? nil : firstTime)
                 .id(match.sourceAnchor)
             FindPassage(result: match, includesContext: includesContext, isCurrent: true, words: words)
-                .accessibilityIdentifier("find.passage")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(TranscriptTime(timestamp: navigating ? block.timestamp : nil))
                 .textStyle(.message)

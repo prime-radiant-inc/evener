@@ -66,6 +66,76 @@ struct BoardSearchTests {
         #expect(taggedOffsets(preview) == [start..<(start + 3)])
     }
 
+    private func taggedTexts(_ preview: AttributedString) -> [String] {
+        preview.runs.compactMap { run in
+            run[SearchMatchAttribute.self] == true ? String(preview[run.range].characters) : nil
+        }
+    }
+
+    @Test func aMatchedPartTagsItsWordAndNotTheSpacesAroundIt() throws {
+        let word = "ledger"
+        let spaced = try preview(of: [
+            SearchSnippetPart(text: "a", match: false),
+            SearchSnippetPart(text: " \(word) ", match: true),
+            SearchSnippetPart(text: "b", match: false),
+        ])
+        #expect(taggedTexts(spaced) == [word])
+
+        let doubled = try preview(of: [
+            SearchSnippetPart(text: "a ", match: false),
+            SearchSnippetPart(text: " b", match: true),
+        ])
+        #expect(!String(doubled.characters).contains("  "))
+        #expect(taggedTexts(doubled) == ["b"])
+    }
+
+    @Test func aPreviewCutBeforeItsFirstMatchTagsExactlyTheMatchedWord() throws {
+        let word = "needle"
+        let preview = try preview(of: [
+            SearchSnippetPart(text: String(repeating: "lead ", count: 12), match: false),
+            SearchSnippetPart(text: word, match: true),
+            SearchSnippetPart(text: " tail", match: false),
+        ])
+        #expect(String(preview.characters).hasPrefix("…"))
+        #expect(taggedTexts(preview) == [word])
+    }
+
+    @Test func aMatchCrossingTheEndOfThePreviewIsTaggedUpToTheCutOnly() throws {
+        let first = "first"
+        let filler = String(repeating: "a", count: 100)
+        let crossing = String(repeating: "z", count: 40)
+        let preview = try preview(of: [
+            SearchSnippetPart(text: first, match: true),
+            SearchSnippetPart(text: " " + filler + " ", match: false),
+            SearchSnippetPart(text: crossing, match: true),
+        ])
+        let tagged = taggedTexts(preview)
+        #expect(tagged.first == first)
+        #expect(tagged.count == 2)
+        #expect(tagged.last.map { !$0.isEmpty && $0.count < crossing.count && crossing.hasPrefix($0) } == true)
+        let ranges = taggedOffsets(preview)
+        #expect(String(preview.characters).hasSuffix("…"))
+        #expect(ranges.last?.upperBound == String(preview.characters).count - 1)
+    }
+
+    @Test func aPreviewFromARealSearchTagsOnlyTheQueryWords() async throws {
+        let (_, hub) = try await AppHarness.exploring(.idle)
+        let search = hub.board.search
+        let query = "sliding ten-minute window"
+        search.setQuery(query)
+        try await settled("the root transcript search answered") { search.results?.sessionKind == "root" }
+        let rootRef = DemoHub.ref(of: .working)
+        let result = try #require(search.sessionResults().first { $0.result.ref == rootRef })
+        let preview = try #require(result.hitPreview)
+
+        let words = Set(query.lowercased().split(separator: " ").map(String.init))
+        let tagged = taggedTexts(preview)
+        #expect(!tagged.isEmpty)
+        for text in tagged {
+            for piece in text.lowercased().split(separator: " ") { #expect(words.contains(String(piece))) }
+        }
+    }
+
     @Test func opensTheIndexedMessageAndRequiresOptInForChildTranscriptHits() async throws {
         let (harness, hub) = try await AppHarness.exploring(.idle)
         let search = hub.board.search
