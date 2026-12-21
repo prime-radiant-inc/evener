@@ -138,12 +138,19 @@ public struct NotificationRowFacts: Equatable, Sendable {
     }
 
     private static func assemble(name: String?, preview: String?, concerns: String?, output: String?) -> String {
-        var prefix: [String] = []
-        appendDistinct(name, to: &prefix)
-        appendDistinct(preview, to: &prefix)
-        appendDistinct(concerns, to: &prefix)
-        guard let output, !output.isEmpty else { return prefix.joined(separator: "\n") }
+        var fields: [String] = []
+        appendDistinct(name, to: &fields)
+        appendDistinct(preview, to: &fields)
+        appendDistinct(concerns, to: &fields)
+        guard let output, !output.isEmpty else { return fields.joined(separator: "\n") }
 
+        let complete = fields.filter { !covered($0, by: output) } + [output]
+        let used = complete.reduce(0) { $0 + $1.utf8.count } + max(0, complete.count - 1)
+        if used <= searchOutputLimit {
+            return complete.joined(separator: "\n")
+        }
+
+        var prefix = fields
         func remaining(for prefix: [String]) -> Int {
             let used = prefix.reduce(0) { $0 + $1.utf8.count } + max(0, prefix.count - 1)
             return max(0, searchOutputLimit - used - (prefix.isEmpty ? 0 : 1))
@@ -201,7 +208,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
             break
         }
         if let reason = notification.structuredResultReason?.nonBlank { fields.append(reason) }
-        if let result = notification.structuredResult { fields.append(structuredResultText(result)) }
+        if let result = notification.structuredResult { fields.append(result.displayText.nonBlank) }
         return joinedUnique(fields, limit: searchOutputLimit)
     }
 
@@ -221,13 +228,6 @@ public struct NotificationRowFacts: Equatable, Sendable {
         if values.contains(where: { $0.contains(text) }) { return }
         values.removeAll { text.contains($0) }
         values.append(text)
-    }
-
-    private static func structuredResultText(_ result: JSONValue) -> String? {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? encoder.encode(result) else { return nil }
-        return String(decoding: data, as: UTF8.self).nonBlank
     }
 
     private static func plainExcerpt(of notification: SteeringNotification) -> String? {

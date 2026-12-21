@@ -413,6 +413,31 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(NotificationRowFacts(try notification(refused)).searchText.contains("schema mismatch"))
     }
 
+    @Test func aLargeReportWithASmallStructuredResultKeepsTheResultSearchable() throws {
+        let cap = jobOutputPageMaxBytes
+        let preview = NotificationRowFacts.searchDisplayLimit
+        let marker = "REPORT_PREVIEW_MARKER_92c1"
+        let tail = "REPORT_TAIL_DISTINCT_2e7a"
+        let report = String(repeating: "r", count: 50 * 1024 - preview) + marker
+            + String(repeating: "r", count: preview - marker.count - tail.count) + tail
+        let needle = "STRUCTURED_ONLY_NEEDLE_8f4c"
+        let frame = """
+            <delegate-notification delegate_id="dlg_1" name="audit" kind="report" authority="subagent output">{"kind":"reported","message":"\(report)","structured_result":{"verdict":"\(needle)"},"structured_result_valid":true}</delegate-notification>
+            """
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.searchText.utf8.count <= cap)
+        #expect(facts.searchText.contains(needle))
+        #expect(occurrences(of: needle, in: facts.searchText) == 1)
+    }
+
+    @Test func aStringStructuredResultSearchesItsRawLines() throws {
+        let frame = #"""
+            <delegate-notification delegate_id="dlg_1" name="audit">{"kind":"reported","message":"Reported.","structured_result":"first line\nsecond line","structured_result_valid":true}</delegate-notification>
+            """#
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.searchText.contains("first line\nsecond line"))
+    }
+
     @Test func legacyDelegateEnvelopesSearchUnwrappedWordsOnceWithoutTransportJSON() throws {
         func expectUnwrapped(_ facts: NotificationRowFacts) {
             let text = facts.searchText
@@ -545,12 +570,11 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(NotificationRowFacts(try notification(plain)).searchText.contains("OBSERVER_RAW_NEEDLE_4b7d"))
     }
 
-    @Test func aWatchSendMessageLongerThanThePreviewCapKeepsItsHeadSearchable() throws {
+    @Test func aWatchSendMessageAtTheDaemonLimitKeepsItsHeadAndTailSearchable() throws {
         let cap = jobOutputPageMaxBytes
         let head = "WATCH_SEND_MESSAGE_HEAD_NEEDLE_1a2b"
         let tail = "WATCH_SEND_MESSAGE_TAIL_NEEDLE_3c4d"
-        let message = head + "\n" + String(repeating: "x", count: cap / 3) + "\n" + tail
-        let indented = message.replacingOccurrences(of: "\n", with: "\n    ")
+        let message = head + String(repeating: "x", count: 1_000 - head.count - tail.count) + tail
         let frame = """
             <job-notification job_id="job_long" event="watch_send" delivery_id="wd_long" trigger="event: communicate">
             Watch frame
@@ -562,7 +586,7 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
             provenance: external
             event:
               kind: communicate
-              message: \(indented)
+              message: \(message)
               end_turn: false
               truncated: false
             </job-notification>
@@ -579,13 +603,12 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         let cap = jobOutputPageMaxBytes
         let early = "early-preview-needle-1a2b"
         let late = "late-preview-needle-3c4d"
-        let line = early + String(repeating: "x", count: cap) + late
+        let preview = NotificationRowFacts.searchDisplayLimit
+        let marker = "PREVIEW_TAIL_START_9d1e"
+        let tail = marker + String(repeating: "p", count: preview - marker.count - late.count) + late
+        let line = early + String(repeating: "x", count: cap) + tail
         let frame = """
-            <job-notification job_id="job_cap_line" event="completed" job_type="shell" description="Cap line" status="completed" reason="" intent="" output_bytes="\(line.utf8.count)" exit_code="0">
-            Job job_cap_line completed. Complete output below.
-            excerpt:
-            \(line)
-            </job-notification>
+            <delegate-notification delegate_id="dlg_cap_line" name="cap-line" kind="report" authority="subagent output">{"kind":"reported","message":"\(line)"}</delegate-notification>
             """
         let facts = NotificationRowFacts(try notification(frame))
         #expect(facts.searchText.utf8.count <= cap)
@@ -596,15 +619,13 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
     @Test func aPreviewAtTheCapBoundaryKeepsWholeMultibyteCharacters() throws {
         let cap = jobOutputPageMaxBytes
         let start = "start-boundary-needle-5e6f"
-        let tail = "tail-boundary-needle-7a8b"
-        let filler = (cap - start.utf8.count - tail.utf8.count) / 3 + 1
-        let line = start + String(repeating: "界", count: filler) + tail
+        var tail = "tail-boundary-needle-7a8b"
+        let preview = NotificationRowFacts.searchDisplayLimit
+        while (preview - tail.utf8.count) % 3 == 0 { tail += "!" }
+        let filler = (preview - tail.utf8.count + 2) / 3
+        let line = start + String(repeating: "a", count: cap) + String(repeating: "界", count: filler) + tail
         let frame = """
-            <job-notification job_id="job_cap_utf8" event="completed" job_type="shell" description="Cap UTF-8" status="completed" reason="" intent="" output_bytes="\(line.utf8.count)" exit_code="0">
-            Job job_cap_utf8 completed. Complete output below.
-            excerpt:
-            \(line)
-            </job-notification>
+            <delegate-notification delegate_id="dlg_cap_utf8" name="cap-utf8" kind="report" authority="subagent output">{"kind":"reported","message":"\(line)"}</delegate-notification>
             """
         let facts = NotificationRowFacts(try notification(frame))
         #expect(line.utf8.count > cap)
@@ -639,15 +660,15 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         let late = "late-output-needle-9c1b"
         let preview = "final preview line"
         let filler = String(repeating: "x", count: cap)
+        let result = try String(
+            decoding: JSONEncoder().encode(JSONValue.object([
+                "early": .string(early),
+                "filler": .string(filler),
+                "late": .string(late),
+            ])),
+            as: UTF8.self)
         let frame = """
-            <job-notification job_id="job_cap" event="completed" job_type="shell" description="Cap check" status="completed" reason="" intent="" output_bytes="\(filler.utf8.count)" exit_code="0">
-            Job job_cap completed. Complete output below.
-            excerpt:
-            \(early)
-            \(filler)
-            \(late)
-            \(preview)
-            </job-notification>
+            <delegate-notification delegate_id="dlg_cap" name="cap-check" kind="report" authority="subagent output">{"kind":"reported","message":"\(preview)","structured_result":\(result),"structured_result_valid":true}</delegate-notification>
             """
         let facts = NotificationRowFacts(try notification(frame))
         #expect(facts.searchText.utf8.count <= cap)

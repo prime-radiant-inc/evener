@@ -833,7 +833,7 @@ extension SteeringFragment {
 
 extension JSONValue {
     /// Decoded strings retain the line breaks the evidence page displays.
-    fileprivate var displayText: String {
+    var displayText: String {
         if case .string(let value) = self { return value }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

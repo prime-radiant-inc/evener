@@ -63,4 +63,109 @@ struct NotificationFindPassageTests {
         let withTime = try #require(rendered(Date(timeIntervalSince1970: 1_700_000_000)))
         #expect(withTime != withoutTime)
     }
+
+    @Test func notificationFindCentersItsPassageNearEitherEndOfATallBatch() throws {
+        let count = 30
+        let firstNeedle = "BATCH_FIRST_NEEDLE_3b7c"
+        let lastNeedle = "BATCH_LAST_NEEDLE_8d2e"
+        let frame = (0..<count).map { index in
+            let needle = index == 0 ? firstNeedle : index == count - 1 ? lastNeedle : "batch row \(index)"
+            return """
+                <job-notification job_id="job_\(index)" event="completed" job_type="shell" description="Batch \(index)" status="completed" reason="" intent="" output_bytes="0" exit_code="0">
+                Job job_\(index) completed. Complete output below.
+                excerpt:
+                \(needle)
+                </job-notification>
+                """
+        }.joined(separator: "\n")
+
+        var item = ItemModel(id: "batch", turnId: "turn", type: "steering", text: frame)
+        item.steeringKind = "notification"
+        let rows = TranscriptRows.timeline(turns: [TurnModel(id: "turn", status: "completed", items: [item])])
+        let blocks = TranscriptBlock.arrange(rows: rows, reply: { _ in nil })
+        let block = try #require(blocks.first { block in
+            guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return false }
+            return (notice.notifications?.count ?? 0) > 1
+        })
+        let firstMatch = try #require(TranscriptMatch.occurrences(of: firstNeedle, in: block).first)
+        let lastMatch = try #require(TranscriptMatch.occurrences(of: lastNeedle, in: block).first)
+        #expect(firstMatch.noticeFragment == 0)
+        #expect(lastMatch.noticeFragment == count - 1)
+
+        let app = AppModel(dependencies: AppDependencies(
+            credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
+            persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
+            client: ClientInfo(name: "evener-ios-tests", version: "1")))
+        app.exploreDemo(.idle)
+        defer { app.leaveDemo() }
+        let session = try #require(app.hub).open(DemoHub.ref(of: .working))
+        defer { session.release() }
+
+        func position(for match: TranscriptMatch) throws -> (offset: CGFloat, maximum: CGFloat) {
+            let view = NotificationFindScrollHarness(
+                app: app, scope: session.scope, block: block, match: match)
+            let controller = UIHostingController(rootView: view)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 400))
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                controller.view.removeFromSuperview()
+            }
+            controller.view.frame = window.bounds
+            for _ in 0..<20 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                controller.view.layoutIfNeeded()
+            }
+            let scroll = try #require(findScrollView(in: controller.view))
+            let maximum = max(0, scroll.contentSize.height - scroll.bounds.height)
+            #expect(maximum > scroll.bounds.height)
+            return (scroll.contentOffset.y, maximum)
+        }
+
+        let first = try position(for: firstMatch)
+        #expect(first.offset < first.maximum * 0.25)
+        let last = try position(for: lastMatch)
+        #expect(last.offset > last.maximum * 0.75)
+    }
+}
+
+@MainActor
+private struct NotificationFindScrollHarness: View {
+    let app: AppModel
+    let scope: SessionScope
+    let block: TranscriptBlock
+    let match: TranscriptMatch
+    @State private var position: ScrollPosition
+
+    init(app: AppModel, scope: SessionScope, block: TranscriptBlock, match: TranscriptMatch) {
+        self.app = app
+        self.scope = scope
+        self.block = block
+        self.match = match
+        _position = State(initialValue: ScrollPosition(id: match.anchor, anchor: .center))
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                NotificationFindRows(
+                    block: block, match: match, words: "", navigating: true, includesContext: true,
+                    scope: scope, shelf: TranscriptImageShelf(), openImage: { _ in })
+            }
+            .scrollTargetLayout()
+        }
+        .scrollPosition($position)
+        .environment(app)
+        .frame(width: 360, height: 400)
+    }
+}
+
+@MainActor
+private func findScrollView(in view: UIView) -> UIScrollView? {
+    if let scroll = view as? UIScrollView { return scroll }
+    for child in view.subviews {
+        if let scroll = findScrollView(in: child) { return scroll }
+    }
+    return nil
 }

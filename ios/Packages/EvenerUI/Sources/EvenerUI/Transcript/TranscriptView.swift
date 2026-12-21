@@ -840,8 +840,9 @@ private struct TranscriptList: View {
         } else if match.noticeFragment != nil,
                   case .row(let row, _) = block.content, case .notice(let notice) = row.content,
                   notice.notifications != nil {
-            matchedNotificationBlock(
-                block, match: match, words: words, navigating: navigating, includesContext: !useExactAnchor)
+            NotificationFindRows(
+                block: block, match: match, words: words, navigating: navigating,
+                includesContext: !useExactAnchor, scope: scope, shelf: shelf, openImage: openImage)
         } else {
             // Find needs a distinct identity here or the lazy stack can reuse
             // the folded row from the ordinary list instead of showing the match.
@@ -872,20 +873,6 @@ private struct TranscriptList: View {
                     .id(match.anchor)
             }
         }
-    }
-
-    private func matchedNotificationBlock(
-        _ block: TranscriptBlock, match: TranscriptMatch, words: String, navigating: Bool, includesContext: Bool
-    ) -> some View {
-        var source = block
-        let timestamp = block.timestamp
-        if navigating { source.timestamp = nil }
-        return TranscriptBlockView(
-            block: source, isFound: false, findWords: words, noticeMatch: match,
-            noticeIncludesContext: includesContext, noticeTimestamp: navigating ? timestamp : nil,
-            scope: scope, shelf: shelf, openImage: openImage)
-            .equatable()
-            .id(match.anchor)
     }
 
     private func inlinePassage(_ block: TranscriptBlock, match: TranscriptMatch) -> TranscriptBlockView? {
@@ -947,6 +934,53 @@ private struct TranscriptList: View {
             case .message: content.textStyle(.message)
             }
         }
+    }
+}
+
+/// The notification fragment Find is on and its passage, split around the
+/// match so the passage itself is a direct scroll target in the transcript's
+/// lazy stack. Each piece keeps its fragment's fold control and order; a tall
+/// batch would otherwise center its middle and leave the match off screen.
+struct NotificationFindRows: View {
+    let block: TranscriptBlock
+    let match: TranscriptMatch
+    let words: String
+    let navigating: Bool
+    let includesContext: Bool
+    let scope: SessionScope
+    let shelf: TranscriptImageShelf
+    let openImage: (AttachmentImage) -> Void
+
+    @ViewBuilder var body: some View {
+        if case .row(let row, _) = block.content, case .notice(let notice) = row.content,
+           let fragments = notice.notifications, let index = match.noticeFragment {
+            let firstTime = navigating ? nil : block.timestamp
+            if index > 0 {
+                notificationPiece(0..<index, timestamp: firstTime)
+                    .id(block.id)
+            }
+            notificationPiece(index..<(index + 1), timestamp: index > 0 ? nil : firstTime)
+                .id(match.sourceAnchor)
+            FindPassage(result: match, includesContext: includesContext)
+                .accessibilityIdentifier("find.passage")
+                .modifier(TranscriptTime(timestamp: navigating ? block.timestamp : nil))
+                .textStyle(.message)
+                .padding(.vertical, 8)
+                .id(match.anchor)
+            if index + 1 < fragments.count {
+                notificationPiece((index + 1)..<fragments.count, timestamp: nil)
+                    .id(match.afterAnchor)
+            }
+        }
+    }
+
+    private func notificationPiece(_ range: Range<Int>, timestamp: Date?) -> some View {
+        var source = block
+        source.timestamp = timestamp
+        return TranscriptBlockView(
+            block: source, isFound: false, findWords: words, noticeFragmentRange: range,
+            scope: scope, shelf: shelf, openImage: openImage)
+            .equatable()
     }
 }
 

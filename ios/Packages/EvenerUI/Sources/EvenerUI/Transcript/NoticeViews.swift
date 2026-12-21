@@ -26,12 +26,15 @@ struct NoticeView: View {
     var findMatch: TranscriptMatch? = nil
     var findIncludesContext = true
     var findTimestamp: Date? = nil
+    var visibleFragmentRange: Range<Int>? = nil
 
     var body: some View {
-        if let fragments = notice.notifications, fragments.count > 1 {
+        if let fragments = notice.notifications, visibleFragmentRange == nil, fragments.count > 1 {
             notifications(fragments)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("transcript.notifications")
+        } else if let fragments = notice.notifications, let visibleFragmentRange {
+            notifications(fragments, indexes: Array(visibleFragmentRange))
         } else if let fragments = notice.notifications {
             // A container over a single row takes the row's own identifier,
             // so a steer of one fragment has none.
@@ -51,9 +54,10 @@ struct NoticeView: View {
 
     /// A steer's fragments: each notification a row of its own, and the text
     /// between them.
-    private func notifications(_ fragments: [SteeringFragment]) -> some View {
+    private func notifications(_ fragments: [SteeringFragment], indexes: [Int]? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(fragments.enumerated()), id: \.offset) { index, fragment in
+            ForEach(indexes ?? Array(fragments.indices), id: \.self) { index in
+                let fragment = fragments[index]
                 if let findMatch, findMatch.noticeFragment == index {
                     fragmentView(fragment, index: index)
                         .id(findMatch.sourceAnchor)

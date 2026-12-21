@@ -46,6 +46,7 @@ struct TranscriptBlockView: View, Equatable {
     var noticeMatch: TranscriptMatch? = nil
     var noticeIncludesContext = true
     var noticeTimestamp: Date? = nil
+    var noticeFragmentRange: Range<Int>? = nil
     let scope: SessionScope
     let shelf: TranscriptImageShelf
     let openImage: (AttachmentImage) -> Void
@@ -61,7 +62,7 @@ struct TranscriptBlockView: View, Equatable {
         lhs.block == rhs.block && lhs.isFound == rhs.isFound && lhs.findWords == rhs.findWords
             && lhs.matchedProse == rhs.matchedProse && lhs.matchedMessage == rhs.matchedMessage
             && lhs.noticeMatch == rhs.noticeMatch && lhs.noticeIncludesContext == rhs.noticeIncludesContext
-            && lhs.noticeTimestamp == rhs.noticeTimestamp
+            && lhs.noticeTimestamp == rhs.noticeTimestamp && lhs.noticeFragmentRange == rhs.noticeFragmentRange
             && lhs.scope === rhs.scope
     }
 
@@ -173,7 +174,7 @@ struct TranscriptBlockView: View, Equatable {
                 openDelegate: openAgent,
                 openJob: { app.router.push(.jobLog(ownerRef: scope.ref, jobId: $0)) },
                 findMatch: noticeMatch, findIncludesContext: noticeIncludesContext,
-                findTimestamp: noticeTimestamp)
+                findTimestamp: noticeTimestamp, visibleFragmentRange: noticeFragmentRange)
         case .failure(let failure):
             switch failure.kind {
             case .turn(let error):
@@ -288,6 +289,7 @@ struct TranscriptBlockView: View, Equatable {
     /// is already part of that gap. So does a turn's first block from the
     /// turn before, even beside a reply, measured from words to words.
     private var topSpace: CGFloat {
+        if let noticeFragmentRange, noticeFragmentRange.lowerBound > 0 { return 0 }
         let scale = unit * (comfortableSpacing ? 1 : 0.65)
         // A turn's numbers are a marker close under the turn's last line,
         // or under the slot of a row that ends it, which already holds that
