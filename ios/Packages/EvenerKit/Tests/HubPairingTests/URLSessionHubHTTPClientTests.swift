@@ -2,6 +2,8 @@ import Foundation
 import Testing
 @testable import HubPairing
 
+private let docPreviewRevision = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
 /// Answers by host, so each test picks its scenario through the URL and the
 /// stub needs no shared state:
 /// - echo.test: 200 with JSON describing the request it received.
@@ -9,6 +11,7 @@ import Testing
 /// - chunks.test: 200 with 100 chunks of 1 KiB.
 /// - redirect.test: 302 to echo.test.
 /// - cookie.test: 200 that sets a cookie.
+/// - doc.test: 200 with the strong ETag and truncation headers /doc/file sends for a capped preview.
 final class StubHubProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -53,6 +56,17 @@ final class StubHubProtocol: URLProtocol {
             respond(302, headers: ["Location": target.absoluteString], chunks: [])
         case "cookie.test":
             respond(200, headers: ["Set-Cookie": "evener_hub_auth=leak; Path=/"], chunks: [Data("{}".utf8)])
+        case "doc.test":
+            respond(
+                200,
+                headers: [
+                    "Content-Type": "text/plain; charset=utf-8",
+                    "ETag": "\"\(docPreviewRevision)\"",
+                    "X-Doc-Truncated": "true",
+                    "X-Doc-Total-Size": "1048576",
+                ],
+                chunks: [Data(repeating: 0x61, count: 1024)]
+            )
         default:
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
         }
@@ -121,6 +135,15 @@ final class StubHubProtocol: URLProtocol {
         let echo = try await client.send(HubHTTPRequest(method: .get, url: URL(string: "http://echo.test/")!), responseLimit: 4096)
         let headers = try #require((try JSONSerialization.jsonObject(with: echo.body) as? [String: Any])?["headers"] as? [String: String])
         #expect(!headers.keys.contains { $0.lowercased() == "cookie" })
+    }
+
+    @Test func preservesADocPreviewsStrongETagAlongsideItsTruncationHeaders() async throws {
+        let url = URL(string: "http://doc.test/doc/file?session=s&path=notes.txt&format=raw")!
+        let response = try await client.send(HubHTTPRequest(method: .get, url: url), responseLimit: 4096)
+        #expect(response.status == 200)
+        #expect(response.truncated)
+        #expect(response.documentSize == 1_048_576)
+        #expect(response.revision == docPreviewRevision)
     }
 
     @Test func reportsATransportFailure() async {

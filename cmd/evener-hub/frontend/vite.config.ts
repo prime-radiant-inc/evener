@@ -165,6 +165,8 @@ export default defineConfig({
       tweetnacl: path.join(__dirname, "node_modules", "tweetnacl"),
       // The package's ANSI parser; the package has no install of its own in the web job.
       anser: path.join(__dirname, "node_modules", "anser"),
+      // The package's pure-JS SHA-256 fallback for plain-HTTP hubs.
+      "@noble/hashes/sha2.js": path.join(__dirname, "node_modules", "@noble", "hashes", "esm", "sha2.js"),
     },
   },
   server: {

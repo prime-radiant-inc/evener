@@ -67,6 +67,7 @@ export default defineConfig({
 			anser: fileURLToPath(new URL("./node_modules/anser/lib/index.js", import.meta.url)),
 			tinykeys: fileURLToPath(new URL("./node_modules/tinykeys/dist/tinykeys.mjs", import.meta.url)),
 			tweetnacl: fileURLToPath(new URL("./node_modules/tweetnacl", import.meta.url)),
+			"@noble/hashes/sha2.js": fileURLToPath(new URL("./node_modules/@noble/hashes/esm/sha2.js", import.meta.url)),
 		},
 	},
 });
