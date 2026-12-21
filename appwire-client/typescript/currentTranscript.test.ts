@@ -217,6 +217,19 @@ describe("current transcript checkpoints", () => {
     expect(threadModelFromCurrentState(restoredOld!).awaitingAnswer).toBe(false);
   });
 
+  it("preserves the original project directory across a checkpoint restore", () => {
+    const ref = "local:worker";
+    const read = currentRead(ref);
+    const original = hydrateThread({ ...read, thread: { ...read.thread, projectDir: "/home/project" } }, ref, 1);
+    expect(original.projectDir).toBe("/home/project");
+
+    const encoded = currentTranscriptState(original);
+    expect(encoded?.fields.projectDir).toBe("/home/project");
+    const decoded = decodeCurrentTranscriptState(JSON.parse(JSON.stringify(encoded)));
+    expect(decoded?.fields.projectDir).toBe("/home/project");
+    expect(threadModelFromCurrentState(decoded!).projectDir).toBe("/home/project");
+  });
+
   it("preserves typed Manager speaker across hydrate and current-state restore", () => {
     const ref = "local:worker";
     const original = hydrateThread(

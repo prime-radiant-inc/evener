@@ -101,6 +101,7 @@ const CURRENT_TRANSCRIPT_FIELD_KEYS = [
   "cwd",
   "gitBranch",
   "projectPath",
+  "projectDir",
   "createdAt",
   "updatedAt",
 ] as const satisfies readonly (keyof CurrentTranscriptFields)[];

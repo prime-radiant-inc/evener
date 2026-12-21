@@ -83,6 +83,7 @@ export type CurrentTranscriptFields = Pick<
   | "cwd"
   | "gitBranch"
   | "projectPath"
+  | "projectDir"
   | "createdAt"
   | "updatedAt"
 >;
@@ -926,6 +927,7 @@ export function validCurrentFields(value: unknown): value is CurrentTranscriptFi
     "lastTurnEndedAt",
     "gitBranch",
     "projectPath",
+    "projectDir",
     "createdAt",
     "updatedAt",
   ]) {

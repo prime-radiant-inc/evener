@@ -128,9 +128,13 @@ export function useLocalSessionGit(
     !model.resumeRequired &&
     model.status.type !== "restartRequired" &&
     !SHUT_DOWN_STATUSES.has(model.status.type);
+  // A resumable session may run in a checkout unrelated to its original home.
+  // Without a recorded home origin there is no evidence that checkout belongs
+  // to the project, so probing it would display the runtime repo and branch.
+  const divergentOriginlessHome = Boolean(model?.projectDir && model.projectDir !== model.cwd && !model.gitOriginUrl);
   return useGitLocation(
     client,
     model?.cwd ?? "",
-    ref.startsWith("local:") && (live || !branch || !model?.gitOriginUrl),
+    ref.startsWith("local:") && !divergentOriginlessHome && (live || !branch || !model?.gitOriginUrl),
   );
 }

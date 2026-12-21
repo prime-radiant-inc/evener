@@ -756,8 +756,10 @@ export interface ThreadModel {
   reasoningEffortLevels: string[];
   supportsReasoning: boolean;
   // Location facts from the wire Thread snapshot: cwd is always present;
-  // gitBranch/projectPath only when known. Consumed by the session chrome's
-  // location cluster and doc-pane cwd-relativization. Snapshot-only - a
+  // gitBranch/projectPath/projectDir only when known; projectDir is the original
+  // project home when the runtime cwd was changed (for example by --dir).
+  // Consumed by the session chrome's location cluster and doc-pane
+  // cwd-relativization. Snapshot-only - a
   // reconnect re-hydrates them; nothing pushes them live.
   cwd: string;
   // The session's retained artifacts directory on the hub that serves it
@@ -776,6 +778,7 @@ export interface ThreadModel {
   // Display-only input to remote parsing; keep raw origins out of checkpoints.
   gitOriginUrl?: string;
   projectPath?: string;
+  projectDir?: string;
   // When the session began and when its state was last written, as ISO
   // strings (the model's timestamp convention) converted from the wire's
   // top-level Thread.createdAt/updatedAt, which are Unix SECONDS - a

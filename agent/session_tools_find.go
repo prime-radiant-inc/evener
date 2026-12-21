@@ -1830,23 +1830,34 @@ func (r *projectNameResolver) recordedProject(m schema.SessionMeta, bucketDir st
 	return r.projectRecord(m, bucketDir)
 }
 
-// recordPaths lists the paths a session record carries, strongest first. A record
-// is not one path: a session that entered a worktree keeps the root it entered
-// from, the lane it entered, and the directory it runs in, and any of them can be
-// the one that still says which project it belongs to. The restore root leads
-// because it is the preferred display source, and the working directory trails
-// because it is the loosest claim — but a field that establishes nothing is
-// skipped rather than allowed to mask the ones after it.
+// recordPaths lists the paths a session record carries, strongest first. When a
+// record names its original project home, that home owns its identity and the
+// runtime working directory is left out: a resumed session may run in an
+// unrelated checkout, and a deleted home must not fall through to it. A worktree
+// lane still belongs to the home when it was entered from that home. Legacy
+// records without ProjectDir keep the restore root, lane, and working directory
+// order, since any of them can be the one that says which project the row used.
 func recordPaths(m schema.SessionMeta) []string {
 	var paths []string
-	for _, candidate := range []string{m.ProjectDir, m.WorktreeRestoreRoot, m.WorktreePath, m.EnvInfo.WorkingDir} {
+	add := func(candidate string) {
 		candidate = strings.TrimSpace(candidate)
-		if candidate == "" {
-			continue
-		}
-		if !slices.Contains(paths, candidate) {
+		if candidate != "" && !slices.Contains(paths, candidate) {
 			paths = append(paths, candidate)
 		}
+	}
+	if projectDir := strings.TrimSpace(m.ProjectDir); projectDir != "" {
+		add(projectDir)
+		if strings.TrimSpace(m.WorktreePath) != "" {
+			restoreRoot := strings.TrimSpace(m.WorktreeRestoreRoot)
+			if restoreRoot == "" || restoreRoot == projectDir {
+				add(restoreRoot)
+				add(m.WorktreePath)
+			}
+		}
+		return paths
+	}
+	for _, candidate := range []string{m.WorktreeRestoreRoot, m.WorktreePath, m.EnvInfo.WorkingDir} {
+		add(candidate)
 	}
 	return paths
 }

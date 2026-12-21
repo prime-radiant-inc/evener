@@ -685,6 +685,7 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
     gitBranch: thread.gitInfo?.branch,
     gitOriginUrl: thread.gitInfo?.originUrl,
     projectPath: thread.projectPath,
+    projectDir: thread.projectDir || undefined,
     createdAt: epochSecondsToISO(thread.createdAt),
     updatedAt: epochSecondsToISO(thread.updatedAt),
   };
@@ -695,5 +696,6 @@ export function threadFields(resp: ThreadReadResponse, ref: string, now: number)
   // without a root keeps the shape it had before this field existed.
   if (fields.artifactsDir === undefined) delete fields.artifactsDir;
   if (fields.scratchDir === undefined) delete fields.scratchDir;
+  if (fields.projectDir === undefined) delete fields.projectDir;
   return fields;
 }
