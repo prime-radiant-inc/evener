@@ -472,16 +472,21 @@ matchLoop:
 			}
 		}
 		if len(fuzzySpans) == 0 {
-			var near string
+			var near, detail string
 			if nearestCount < 3 {
-				near = nearestFileRegion(lfText, pe.oldLF)
+				near, detail = nearestFileRegion(lfText, pe.oldLF)
 				if near != "" {
 					nearestCount++
 				}
 			}
 			if near != "" {
-				editErrs = append(editErrs, fmt.Errorf("%sold_string not found in %s (exact and whitespace-normalized matching found no match)\nnearest text in the file (copy it exactly — your old_string may be a partial line or omit a line):\n%s",
-					editPrefix(i), path, near))
+				msg := fmt.Sprintf("%sold_string not found in %s (exact and whitespace-normalized matching found no match)",
+					editPrefix(i), path)
+				if detail != "" {
+					msg += "\n" + detail
+				}
+				msg += "\nnearest text in the file (check the target and preserve intervening edits):\n" + near
+				editErrs = append(editErrs, errors.New(msg))
 			} else {
 				editErrs = append(editErrs, fmt.Errorf("%sold_string not found in %s (exact and whitespace-normalized matching found no match)",
 					editPrefix(i), path))

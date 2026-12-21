@@ -333,19 +333,27 @@ func (o updateFileOp) update(state patchFileState) (patchFileState, error) {
 				continue
 			}
 			hunkLine, diagLine := firstDifferingLine(origLines, oldLines, pos)
+			candidate, candidateTied := false, false
 			if hunkLine == 0 {
-				diagLine = mismatchLineForMissingSequence(origLines, oldLines[0], searchStart)
+				if n, tied := execenv.NearestEditLine(slices.Values(origLines[searchStart:]), oldLines); n != 0 {
+					diagLine = searchStart + n
+					candidate, candidateTied = true, tied
+				} else {
+					diagLine = mismatchLineForMissingSequence(origLines, oldLines[0], searchStart)
+				}
 			}
 			return patchFileState{}, &PatchMismatchError{
-				kind:      "expected lines not found",
-				Path:      o.path,
-				HunkLine:  hunkLine,
-				Want:      oldLines[hunkLine],
-				Line:      diagLine,
-				Got:       lineAt(origLines, diagLine-1),
-				GotEOF:    hunkLine > 0 && diagLine == 0,
-				lines:     origLines,
-				hunkLines: h,
+				kind:          "expected lines not found",
+				Path:          o.path,
+				HunkLine:      hunkLine,
+				Want:          oldLines[hunkLine],
+				Line:          diagLine,
+				Got:           lineAt(origLines, diagLine-1),
+				GotEOF:        hunkLine > 0 && diagLine == 0,
+				lines:         origLines,
+				hunkLines:     h,
+				candidate:     candidate,
+				candidateTied: candidateTied,
 			}
 		}
 		out = append(out, origLines[pos:k]...)
@@ -471,9 +479,11 @@ type PatchMismatchError struct {
 	// FileState records whether the file changed since the session's last read or write.
 	FileState PatchFileState
 
-	kind      string
-	lines     []string
-	hunkLines []string
+	kind          string
+	lines         []string
+	hunkLines     []string
+	candidate     bool
+	candidateTied bool
 }
 
 func (d *PatchMismatchError) Error() string {
@@ -487,15 +497,16 @@ func (d *PatchMismatchError) Error() string {
 	if d.GotEOF {
 		fmt.Fprintf(&b, "\ngot:    end of file after %d lines", len(d.lines))
 	} else if d.Got != "" || d.Line > 0 {
-		fmt.Fprintf(&b, "\ngot:    %q", d.Got)
+		got := fmt.Sprintf("%q", d.Got)
+		if d.candidate && len(got) > maxPatchSnippetBytes {
+			got = "(" + omittedRowText + ")"
+		}
+		fmt.Fprintf(&b, "\ngot:    %s", got)
 	}
 
 	contextLine := d.Line
 	if d.GotEOF {
 		contextLine = len(d.lines)
-	}
-	if contextLine > 0 {
-		fmt.Fprintf(&b, "\n\nFile context around line %d:\n%s", contextLine, formatLineSnippet(d.lines, contextLine, 2))
 	}
 
 	if matches := candidateLineIndexes(d.lines, d.Want, d.Line, 3); len(matches) > 0 {
@@ -522,22 +533,67 @@ func (d *PatchMismatchError) Error() string {
 		}
 	}
 
-	if d.kind == "expected lines not found" {
-		switch d.FileState {
-		case PatchFileStateUnchanged:
-			fmt.Fprintf(&b, "\n\nthe file has not changed since your last read or write; inspect the mismatch and snippet above, then rebuild the patch")
-		case PatchFileStateChanged:
-			fmt.Fprintf(&b, "\n\nthe file has changed since your last read or write; re-read the target region with read_file, then rebuild the patch")
+	candidateContextEnd := 0
+	var candidateOmitted []int
+	if contextLine > 0 {
+		snippet, shownEnd, omitted := formatLineSnippetBounded(d.lines, contextLine, 2, maxPatchSnippetBytes)
+		candidateContextEnd = shownEnd
+		candidateOmitted = omitted
+		switch {
+		case d.candidate && d.candidateTied:
+			fmt.Fprintf(&b, "\n\nFile context around one of several candidates at line %d:\n%s", contextLine, snippet)
+		case d.candidate:
+			fmt.Fprintf(&b, "\n\nFile context around nearest candidate at line %d:\n%s", contextLine, snippet)
 		default:
-			fmt.Fprintf(&b, "\n\nre-read the target region with read_file, then rebuild the patch")
+			fmt.Fprintf(&b, "\n\nFile context around line %d:\n%s", contextLine, snippet)
+		}
+	}
+
+	if d.kind == "expected lines not found" {
+		targetEnd := d.Line + len(oldLines) - 1
+		targetOmitted := d.Line > 0 && targetEnd >= d.Line &&
+			slices.ContainsFunc(candidateOmitted, func(n int) bool { return n >= d.Line && n <= targetEnd })
+		if d.candidate && !d.candidateTied && len(oldLines) > 0 && len(oldLines) <= 3 &&
+			d.Line > 0 && candidateContextEnd >= targetEnd &&
+			!targetOmitted {
+			b.WriteString("\n\n")
+			switch d.FileState {
+			case PatchFileStateUnchanged:
+				b.WriteString("the file has not changed since your last read or write; ")
+			case PatchFileStateChanged:
+				b.WriteString("the file has changed since your last read or write; ")
+			}
+			b.WriteString("if the nearest candidate is the target, rebuild the patch from the snippet above")
+		} else {
+			switch d.FileState {
+			case PatchFileStateUnchanged:
+				if targetOmitted {
+					fmt.Fprintf(&b, "\n\nthe file has not changed since your last read or write; re-read the target region with read_file, then rebuild the patch")
+				} else {
+					fmt.Fprintf(&b, "\n\nthe file has not changed since your last read or write; inspect the mismatch and snippet above, then rebuild the patch")
+				}
+			case PatchFileStateChanged:
+				fmt.Fprintf(&b, "\n\nthe file has changed since your last read or write; re-read the target region with read_file, then rebuild the patch")
+			default:
+				fmt.Fprintf(&b, "\n\nre-read the target region with read_file, then rebuild the patch")
+			}
 		}
 	}
 	return b.String()
 }
 
+const maxPatchSnippetBytes = 2048
+
 func formatLineSnippet(lines []string, line, radius int) string {
+	snippet, _, _ := formatLineSnippetBounded(lines, line, radius, maxPatchSnippetBytes)
+	return snippet
+}
+
+const omittedRowText = "line omitted (exceeds context limit)"
+
+func formatLineSnippetBounded(lines []string, line, radius, maxBytes int) (string, int, []int) {
 	if len(lines) == 0 {
-		return "(file is empty)\n"
+		return "(file is empty)\n", 0, nil
 	}
 	if line < 1 {
 		line = 1
@@ -548,15 +604,58 @@ func formatLineSnippet(lines []string, line, radius int) string {
 	start := max(1, line-radius)
 	end := min(len(lines), line+radius)
 	width := len(strconv.Itoa(end))
-	var b strings.Builder
-	for i := start; i <= end; i++ {
+	row := func(i int) string {
 		marker := " "
 		if i == line {
 			marker = ">"
 		}
-		fmt.Fprintf(&b, "%s %*d | %s\n", marker, width, i, lines[i-1])
+		return fmt.Sprintf("%s %*d | %s\n", marker, width, i, lines[i-1])
 	}
-	return b.String()
+	omittedRow := func(i int) string {
+		marker := " "
+		if i == line {
+			marker = ">"
+		}
+		return fmt.Sprintf("%s %*d | %s\n", marker, width, i, omittedRowText)
+	}
+	used := 0
+	var priority strings.Builder
+	var omitted []int
+	shownEnd := line - 1
+	for i := line; i <= end; i++ {
+		text := row(i)
+		if used+len(text) <= maxBytes {
+			priority.WriteString(text)
+			used += len(text)
+			shownEnd = i
+			continue
+		}
+		omitted = append(omitted, i)
+		text = omittedRow(i)
+		if used+len(text) > maxBytes {
+			break
+		}
+		priority.WriteString(text)
+		used += len(text)
+		shownEnd = i
+	}
+	var before []string
+	if shownEnd == end {
+		for i := line - 1; i >= start; i-- {
+			text := row(i)
+			if used+len(text) > maxBytes {
+				break
+			}
+			before = append(before, text)
+			used += len(text)
+		}
+	}
+	var b strings.Builder
+	for _, text := range slices.Backward(before) {
+		b.WriteString(text)
+	}
+	b.WriteString(priority.String())
+	return b.String(), shownEnd, omitted
 }
 
 func candidateLineIndexes(lines []string, want string, failedLine int, limit int) []int {
@@ -957,16 +1056,8 @@ func normalizeWS(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-var unicodePunctReplacer = strings.NewReplacer(
-	"\u2018", "'", "\u2019", "'", // left/right single quote
-	"\u201C", "\"", "\u201D", "\"", // left/right double quote
-	"\u2013", "-", "\u2014", "-", // en-dash, em-dash
-	"\u2026", "...", // ellipsis
-	"\u00A0", " ", // non-breaking space
-)
-
 func normalizeUnicode(s string) string {
-	return unicodePunctReplacer.Replace(s)
+	return execenv.NormalizeEditPunctuation(s)
 }
 
 // fuzzyLineMatch returns true if a and b match after whitespace normalization

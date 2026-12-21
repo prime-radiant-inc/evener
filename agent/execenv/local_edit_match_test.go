@@ -554,8 +554,177 @@ func TestNearestFileRegion_IncludesOneBasedLineNumber(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := nearestFileRegion(tc.content, tc.old); got != tc.want {
+			if got, _ := nearestFileRegion(tc.content, tc.old); got != tc.want {
 				t.Fatalf("nearestFileRegion(%q, %q) = %q, want %q", tc.content, tc.old, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNearestEditLineUsesAlignedContext(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		content  string
+		old      []string
+		wantLine int
+		wantTied bool
+	}{
+		{
+			name:     "later line rescues changed header",
+			content:  "intro\nheader changed\nship Friday\n",
+			old:      []string{"header old", "ship Friday"},
+			wantLine: 2,
+		},
+		{
+			name:     "later line rescues blank header",
+			content:  "intro\n\nship Friday\n",
+			old:      []string{"", "ship Friday"},
+			wantLine: 2,
+		},
+		{
+			name:     "identical headings follow their stronger context",
+			content:  "heading\nother\ntail\nheading\nship Friday\nmore\n",
+			old:      []string{"heading", "ship Friday"},
+			wantLine: 4,
+		},
+		{
+			name:     "tied blocks keep earliest and flag tie",
+			content:  "head\nship Friday\nhead\nship Friday\n",
+			old:      []string{"head", "ship Friday"},
+			wantLine: 1,
+			wantTied: true,
+		},
+		{
+			name:     "better score resets tie",
+			content:  "head weak\nother\nhead weak\nfiller\nhead\nship Friday\n",
+			old:      []string{"head", "ship Friday"},
+			wantLine: 5,
+		},
+		{
+			name:     "later brace alone does not rescue",
+			content:  "unrelated\n}\n",
+			old:      []string{"head", "}"},
+			wantLine: 0,
+		},
+		{
+			name:     "all blank request has no candidate",
+			content:  "a\n\n",
+			old:      []string{"", ""},
+			wantLine: 0,
+		},
+		{
+			name:     "empty file has no candidate",
+			content:  "",
+			old:      []string{"ship Friday"},
+			wantLine: 0,
+		},
+		{
+			name:     "short EOF window uses available lines",
+			content:  "header changed\nship Friday",
+			old:      []string{"header old", "ship Friday", "later"},
+			wantLine: 1,
+		},
+		{
+			name:     "blank middle line kept in place",
+			content:  "intro\nhead\n\nship Friday\n",
+			old:      []string{"head", "", "ship Friday"},
+			wantLine: 2,
+		},
+		{
+			name:     "punctuation folding locates line",
+			content:  "intro\nhead\ndon’t\n",
+			old:      []string{"head", "don't"},
+			wantLine: 2,
+		},
+		{
+			name:     "exact normalized context outranks substring template",
+			content:  "[service]\nretries = 5\nmode = production\n# [service] example\nretries =\nmode =\n",
+			old:      []string{"[service]", "retries = 3", "mode = production"},
+			wantLine: 1,
+		},
+		{
+			name:     "substring lines still locate partial-line edit",
+			content:  "intro\n# [service] example\nretries =\nmode =\n",
+			old:      []string{"[service]", "retries = 3", "mode = production"},
+			wantLine: 2,
+		},
+		{
+			name:     "equal substring candidates still tie",
+			content:  "# [service] example\nretries =\nmode =\nseparator\n# [service] example\nretries =\nmode =\n",
+			old:      []string{"[service]", "retries = 3", "mode = production"},
+			wantLine: 1,
+			wantTied: true,
+		},
+		{
+			name:     "rounding-only score difference keeps earliest tie",
+			content:  "owner = a\nfeature off\ncache ready\nowner = b\nfeature on\ncache stale\n",
+			old:      []string{"owner = old", "feature on", "cache ready"},
+			wantLine: 1,
+			wantTied: true,
+		},
+		{
+			name:     "later-line fallback survives when first-line anchor is gone",
+			content:  "unrelated\n# inserted comment\nmode = safe\nowner = team\n",
+			old:      []string{"setting = old", "mode = safe", "owner = team"},
+			wantLine: 2,
+		},
+		{
+			name:     "later-line fallback survives two-line comment when anchor is gone",
+			content:  "# inserted one\n# inserted two\nprepare()\ncommit()\n",
+			old:      []string{"func target() {", "prepare()", "commit()"},
+			wantLine: 2,
+		},
+		{
+			name:     "partial first-line similarity is not suppressed by earlier anchor",
+			content:  "owner: old\nfiller\nowner: new\nship Friday\ndeploy Saturday\n",
+			old:      []string{"owner: old", "ship Friday", "deploy Saturday"},
+			wantLine: 3,
+		},
+		{
+			name:     "limit two allows non-overlapping candidate below anchor",
+			content:  "setting = old\nfiller\n# other\nmode = safe\n",
+			old:      []string{"setting = old", "mode = safe"},
+			wantLine: 1,
+			wantTied: true,
+		},
+		{
+			name:     "partial first-line score does not veto exact later line",
+			content:  "timeout = 3\nattempts = 5\nmode = production\n",
+			old:      []string{"retries = 3", "mode = production"},
+			wantLine: 2,
+		},
+		{
+			name:     "similar subsection heading competes despite exact preceding heading",
+			content:  "## Deployment\n### Deployment (production)\nrun migrations\nrestart workers\n",
+			old:      []string{"## Deployment", "run migrations", "restart workers"},
+			wantLine: 2,
+		},
+		{
+			name:     "repeated exact heading is distinguished by later context",
+			content:  "[production]\nretries = 1\nmode = dry\n[production]\nretries = 3\nmode = active\n",
+			old:      []string{"[production]", "retries = 3", "mode = active"},
+			wantLine: 4,
+		},
+		{
+			name:     "missing heading still rescues matching trailing lines",
+			content:  "[staging]\nretries = 3\nmode = active\n",
+			old:      []string{"[production]", "retries = 3", "mode = active"},
+			wantLine: 1,
+		},
+		{
+			name:     "distant exact first line does not hijack stronger trailing block",
+			content:  "[production]\nunrelated marker\nanother marker\n[staging]\nretries = 3\nmode = active\n",
+			old:      []string{"[production]", "retries = 3", "mode = active"},
+			wantLine: 4,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			line, tied := NearestEditLine(strings.SplitSeq(tc.content, "\n"), tc.old)
+			if line != tc.wantLine || tied != tc.wantTied {
+				t.Fatalf("NearestEditLine = (%d, %v), want (%d, %v)", line, tied, tc.wantLine, tc.wantTied)
 			}
 		})
 	}

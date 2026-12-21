@@ -91,10 +91,153 @@ func TestNearestFileRegionWindowBoundaries(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := nearestFileRegion(tc.content, tc.old); got != tc.want {
+			if got, _ := nearestFileRegion(tc.content, tc.old); got != tc.want {
 				t.Fatalf("nearestFileRegion(%q, %q) = %q, want %q", tc.content, tc.old, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestNearestRegionLimitsAndAmbiguity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nine line request clips after eight complete lines", func(t *testing.T) {
+		t.Parallel()
+		lines := []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine"}
+		content := strings.Join(lines, "\n") + "\n"
+		oldLines := slices.Clone(lines)
+		oldLines[len(oldLines)-1] = "nint"
+		region, detail := nearestFileRegion(content, strings.Join(oldLines, "\n"))
+		wantPrefix := "L1:\n" + strings.Join(lines[:8], "\n")
+		if !strings.HasPrefix(region, wantPrefix) {
+			t.Fatalf("region = %q, want prefix %q", region, wantPrefix)
+		}
+		if strings.Contains(region, "\nnine") {
+			t.Fatalf("region included the ninth line: %q", region)
+		}
+		if !strings.Contains(region, "clipped") || !strings.Contains(region, "inspect the target") {
+			t.Fatalf("region missing explicit clipping advice: %q", region)
+		}
+		if detail != "" {
+			t.Fatalf("detail = %q, want empty for equal displayed lines", detail)
+		}
+	})
+
+	t.Run("multibyte line over byte cap stops before partial line", func(t *testing.T) {
+		t.Parallel()
+		long := strings.Repeat("é", 1024) + "’"
+		oldLong := strings.Repeat("é", 1024) + "'"
+		region, detail := nearestFileRegion("keep\n"+long+"\n", "keep\n"+oldLong)
+		if !strings.HasPrefix(region, "L1:\nkeep\n") {
+			t.Fatalf("region = %q, want complete first line at L1", region)
+		}
+		if strings.Contains(region, "é") {
+			t.Fatalf("region included any part of the oversized multibyte line: %q", region)
+		}
+		if !strings.Contains(region, "clipped") || !strings.Contains(region, "inspect the target") {
+			t.Fatalf("region missing explicit clipping advice: %q", region)
+		}
+		if detail != "" {
+			t.Fatalf("detail = %q, want empty when the difference would be clipped", detail)
+		}
+	})
+
+	t.Run("oversized first line keeps location", func(t *testing.T) {
+		t.Parallel()
+		long := strings.Repeat("é", 1024) + "’"
+		oldLong := strings.Repeat("é", 1024) + "'"
+		region, detail := nearestFileRegion("intro\n"+long+"\n", oldLong)
+		if !strings.HasPrefix(region, "L2:\n") {
+			t.Fatalf("region = %q, want location L2 for oversized first line", region)
+		}
+		if strings.Contains(region, "é") {
+			t.Fatalf("region included part of the oversized first line: %q", region)
+		}
+		if !strings.Contains(region, "clipped") || !strings.Contains(region, "inspect the target") {
+			t.Fatalf("region missing explicit clipping advice: %q", region)
+		}
+		if detail != "" {
+			t.Fatalf("detail = %q, want empty for clipped oversized line", detail)
+		}
+	})
+
+	t.Run("duplicate candidates keep earliest and mark tie", func(t *testing.T) {
+		t.Parallel()
+		content := "alpha block\nship Friday\nseparator\nalpha block\nship Friday\n"
+		region, detail := nearestFileRegion(content, "alpha block\nship Friday")
+		wantPrefix := "L1:\nalpha block\nship Friday\n"
+		if !strings.HasPrefix(region, wantPrefix) {
+			t.Fatalf("region = %q, want earliest candidate %q", region, wantPrefix)
+		}
+		if !strings.Contains(region, "tied") || !strings.Contains(region, "inspect the target") {
+			t.Fatalf("region missing explicit tie advice: %q", region)
+		}
+		if detail != "" {
+			t.Fatalf("detail = %q, want empty for equal displayed lines", detail)
+		}
+	})
+}
+
+func TestNearestRegionFoldedWhitespaceAndAmbiguity(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		content    string
+		old        string
+		wantRegion string
+		wantDetail string
+	}{
+		{
+			name:       "mismatched leading whitespace aligns at column one",
+			content:    "\treturn \"don’t\"",
+			old:        "  return \"don't\"",
+			wantRegion: "L1:\n\treturn \"don’t\"",
+			wantDetail: "first difference at L1, column 1: wanted ' ', got '\\t'",
+		},
+		{
+			name:       "different leading whitespace widths align at column one",
+			content:    "    return \"don’t\"",
+			old:        "  return \"don't\"",
+			wantRegion: "L1:\n    return \"don’t\"",
+			wantDetail: "first difference at L1, column 3: wanted 'r', got ' '",
+		},
+		{
+			name:       "indented want starting mid-line is ambiguous",
+			content:    "prefix  don’t",
+			old:        "  don't",
+			wantRegion: "L1:\nprefix  don’t",
+		},
+		{
+			name:       "repeated folded substring is ambiguous",
+			content:    "say \"don’t\" or \"don’t\"",
+			old:        "don't",
+			wantRegion: "L1:\nsay \"don’t\" or \"don’t\"",
+		},
+		{
+			name:       "ambiguous folded first line suppresses later-line detail",
+			content:    "prefix  don’t\nship Monday",
+			old:        "  don't\nship Friday",
+			wantRegion: "L1:\nprefix  don’t\nship Monday",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			region, detail := nearestFileRegion(tc.content, tc.old)
+			if region != tc.wantRegion {
+				t.Fatalf("region = %q, want %q", region, tc.wantRegion)
+			}
+			if detail != tc.wantDetail {
+				t.Fatalf("detail = %q, want %q", detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
+func TestFirstDifferenceDetailAtEOFWithoutRemainingWantedRunes(t *testing.T) {
+	t.Parallel()
+	if got := firstDifferenceDetailFrom(1, "same", "same", 0, true); got != "" {
+		t.Fatalf("detail = %q, want empty when both values ended", got)
 	}
 }
 
@@ -152,7 +295,7 @@ func TestNearestFileRegionBoundsAllocationOnALineHeavyFile(t *testing.T) {
 	content := strings.Repeat("\n", 32<<20)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	nearestFileRegion(content, "absent thing")
+	_, _ = nearestFileRegion(content, "absent thing")
 	runtime.ReadMemStats(&after)
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
 		t.Fatalf("nearest-region over a %d-byte line-heavy buffer allocated %d bytes, want a streamed scan", len(content), allocated)
