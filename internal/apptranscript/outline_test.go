@@ -104,6 +104,92 @@ func TestStripToOutlineReasoning(t *testing.T) {
 	}
 }
 
+func TestStripToOutlineInlineReasoningCarriesPreviewAndCount(t *testing.T) {
+	text := "first thought\nsecond **meaningful** line\n"
+	item := appwire.ThreadItem{Type: "reasoning", ID: "r", Text: text}
+	got := StripToOutline(item)
+	if got.BodyOmitted {
+		t.Fatal("BodyOmitted = true, want false for an inline thought")
+	}
+	if got.Text != text {
+		t.Fatalf("Text = %q, want %q", got.Text, text)
+	}
+	if got.OutlineMeta == nil {
+		t.Fatal("OutlineMeta = nil")
+	}
+	if got.OutlineMeta.ThoughtCharCount != utf8.RuneCountInString(text) {
+		t.Fatalf("ThoughtCharCount = %d, want %d", got.OutlineMeta.ThoughtCharCount, utf8.RuneCountInString(text))
+	}
+	if got.OutlineMeta.ThoughtPreview != "second meaningful line" {
+		t.Fatalf("ThoughtPreview = %q", got.OutlineMeta.ThoughtPreview)
+	}
+}
+
+func TestLastMeaningfulThoughtLineMatchesWebPlainMarkdown(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"preserves identifiers", "Use ordinary_path_name here.", "Use ordinary_path_name here."},
+		{"strips list emphasis and code", "## plan\n- **ship** `it`", "ship it"},
+		{"strips emphasis", "__bold__ _em_", "bold em"},
+		{"reads image alt", "![diagram](https://x/image_(1).png)", "diagram"},
+		{"reads link label", "[docs](https://x/path_(1)/docs)", "docs"},
+		{"strips blockquote list and checkbox", "> > - [ ] **task**", "task"},
+		{"strips blockquote heading", "> ## heading", "heading"},
+		{"keeps code and identifiers under heading", "## heading `code` ordinary_path_name", "heading code ordinary_path_name"},
+		{"keeps code underscores and stars", "`ordinary_path_name *`", "ordinary_path_name *"},
+		{"flattens markdown in image alt", "![**diagram**](https://x)", "diagram"},
+		{"skips a closing fence", "intro\n```", "intro"},
+		{"skips a language fence", "intro\n```go", "intro"},
+		{"skips a tilde fence", "intro\n~~~", "intro"},
+		{"skips a thematic break", "intro\n---", "intro"},
+		{"skips a star thematic break", "intro\n***", "intro"},
+		{"skips an underscore thematic break", "intro\n___", "intro"},
+		{"skips a spaced thematic break", "intro\n- - -", "intro"},
+		{"strips triple emphasis", "***Ship the fix***", "Ship the fix"},
+		{"flattens nested emphasis", "**bold *italic***", "bold italic"},
+		{"preserves escaped emphasis delimiter", `*a\*b*`, "a*b"},
+		{"preserves unmatched emphasis markers", "a **** b", "a **** b"},
+		{"strips triple underscore emphasis", "___lead___", "lead"},
+		{"keeps indented code content", "    - item", "- item"},
+		{"removes autolink brackets", "<https://x>", "https://x"},
+		{"removes closing heading hashes", "## Plan ##", "Plan"},
+		{"keeps heading list text", "# - item", "- item"},
+		{"takes the last nonblank line", "first line\nsecond line\n  \nthird line", "third line"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := lastMeaningfulThoughtLine(tc.text); got != tc.want {
+				t.Fatalf("lastMeaningfulThoughtLine(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLastMeaningfulThoughtLineClipsAt120WithEllipsis(t *testing.T) {
+	exact := strings.Repeat("a", outlineThoughtPreviewLimit)
+	if got := lastMeaningfulThoughtLine(exact); got != exact {
+		t.Fatalf("exact-length preview was clipped: %q", got)
+	}
+	long := strings.Repeat("a", outlineThoughtPreviewLimit) + " extra"
+	want := strings.Repeat("a", outlineThoughtPreviewLimit) + "…"
+	if got := lastMeaningfulThoughtLine(long); got != want {
+		t.Fatalf("clipped preview = %q, want %q", got, want)
+	}
+	withSpace := strings.Repeat("a", outlineThoughtPreviewLimit-1) + " extra"
+	want = strings.Repeat("a", outlineThoughtPreviewLimit-1) + "…"
+	if got := lastMeaningfulThoughtLine(withSpace); got != want {
+		t.Fatalf("clipped preview = %q, want trailing space trimmed before %q", got, want)
+	}
+	unicodeText := strings.Repeat("🙂", outlineThoughtPreviewLimit) + " more"
+	want = strings.Repeat("🙂", outlineThoughtPreviewLimit) + "…"
+	if got := lastMeaningfulThoughtLine(unicodeText); got != want {
+		t.Fatalf("clipped preview = %q, want %q", got, want)
+	}
+}
+
 func TestStripToOutlineSystemMessageScaffolds(t *testing.T) {
 	large := bigText("prompt ", 3<<10)
 	for _, kind := range []appwire.ThreadItemEventKind{

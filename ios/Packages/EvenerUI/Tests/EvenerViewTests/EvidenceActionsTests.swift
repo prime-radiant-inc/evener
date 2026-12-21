@@ -37,4 +37,17 @@ struct EvidenceActionsTests {
         let failed = EvidenceActions(evidence, item: item)
         #expect(!failed.copies.map(\.text).contains(receipt))
     }
+
+    @Test func aPatternedSearchOffersItsFolderToCopy() {
+        func copies(tool: String, arguments: String) -> [String] {
+            var item = ItemModel(id: "search", turnId: "turn", type: "commandExecution")
+            item.toolName = tool
+            item.argumentsJSON = arguments
+            item.output = "a.go:1:TODO\n"
+            return EvidenceActions(ToolEvidence(item), item: item).copies.map(\.text)
+        }
+        #expect(copies(tool: "grep", arguments: #"{"pattern":"TODO","path":"agent"}"#) == ["TODO", "agent", "a.go:1:TODO"])
+        // With no pattern the folder is the page's subject, copied from there.
+        #expect(copies(tool: "list_dir", arguments: #"{"path":"agent"}"#) == ["a.go:1:TODO"])
+    }
 }

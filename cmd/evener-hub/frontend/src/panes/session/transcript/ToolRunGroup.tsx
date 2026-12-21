@@ -27,7 +27,7 @@ import { ToolCallItem } from "./ToolCallItem";
 import { toolRendererFor } from "./toolRenderers";
 import { runLabel, type ToolRun } from "./toolRuns";
 import styles from "./toolrungroup.module.css";
-import { threadFingerprintForItem } from "./types";
+import { threadFingerprintForEntry } from "./types";
 
 const CLASS = {
   summary: requireClass(styles.summary, "toolrungroup.module.css", "summary"),
@@ -97,11 +97,7 @@ function ToolRunBody({ run, turn, sessionRef, renderContext, thread, memberAncho
             sessionRef={sessionRef}
             renderContext={renderContext}
             thread={thread}
-            threadFingerprint={threadFingerprintForItem(
-              entry.item,
-              thread,
-              toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
-            )}
+            threadFingerprint={threadFingerprintForEntry(entry, thread)}
           />
         </div>
       ))}

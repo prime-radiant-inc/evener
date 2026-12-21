@@ -40,6 +40,39 @@ import Testing
         #expect(diff.lines.filter { $0.kind == .added }.count == 2)
     }
 
+    @Test func aFileSearchLooksInTheWorkingFolderWhenItNamesNoFolder() throws {
+        guard case .search(let glob) = try evidence("call_glob") else {
+            Issue.record("not a search")
+            return
+        }
+        #expect(glob.place == ".")
+        guard case .search(let grep) = try evidence("call_grep_capped") else {
+            Issue.record("not a search")
+            return
+        }
+        #expect(grep.place == "agent/tree.go")
+        let blank = SearchEvidence(tool: .listDir, pattern: nil, path: "", globFilter: nil, lines: [])
+        #expect(blank.place == ".")
+    }
+
+    @Test func aWebSearchLooksInNoFolder() {
+        let web = SearchEvidence(tool: .webSearch, pattern: "swift", path: "src", globFilter: nil, lines: [])
+        #expect(web.place == nil)
+    }
+
+    @Test func aSearchWithAPatternShowsItsFolderBesideThePattern() throws {
+        guard case .search(let grep) = try evidence("call_grep_capped") else {
+            Issue.record("not a search")
+            return
+        }
+        #expect(grep.placeBesidePattern == grep.place)
+        // Without a pattern the folder is the page's subject, not a second line.
+        let bare = SearchEvidence(tool: .listDir, pattern: nil, path: "agent", globFilter: nil, lines: [])
+        #expect(bare.placeBesidePattern == nil)
+        let web = SearchEvidence(tool: .webSearch, pattern: "swift", path: "src", globFilter: nil, lines: [])
+        #expect(web.placeBesidePattern == nil)
+    }
+
     @Test func aWriteShowsItsContent() throws {
         #expect(try evidence("call_write_file") == .written(path: "agent/tree_order.go", content: "package agent\n"))
     }
@@ -109,6 +142,58 @@ import Testing
         }
         #expect(context.name == "systematic-debugging")
         #expect(!context.instructions.isEmpty)
+    }
+
+    @Test func aPageIsAboutWhatItsCallActedOn() throws {
+        #expect(try evidence("call_use_skill").subject == "systematic-debugging")
+        #expect(try evidence("call_edit_file").subject == "agent/tree.go")
+        // A patch of several files has no one subject.
+        #expect(try evidence("call_apply_patch").subject == nil)
+        // A search is about its pattern, in the working folder it named or `.`.
+        #expect(try evidence("call_glob").subject == "agent/**/*_test.go")
+        #expect(try evidence("call_list_dir").subject == "agent")
+        let bare = ToolEvidence.search(SearchEvidence(tool: .listDir, pattern: nil, path: nil, globFilter: nil, lines: []))
+        #expect(bare.subject == ".")
+        let web = ToolEvidence.search(SearchEvidence(tool: .webSearch, pattern: nil, path: "src", globFilter: nil, lines: []))
+        #expect(web.subject == nil)
+    }
+
+    @Test func aSkillCompanionDocumentIsStillAboutTheSkillItWasAskedFor() throws {
+        let item = makeItem("doc", "commandExecution") {
+            $0.toolName = "use_skill"
+            $0.argumentsJSON = #"{"skill_name":"systematic-debugging","doc":"notes.md"}"#
+            $0.output = #"<skill-doc>{"path":"notes.md"}</skill-doc>"#
+        }
+        let evidence = ToolEvidence(item)
+        #expect(evidence.subject == nil)
+        #expect(evidence.subject(requestedBy: ToolSummary(item), agent: nil) == "systematic-debugging")
+        // The canonical name wins when the skill itself was loaded.
+        let loaded = try self.evidence("call_use_skill")
+        let requested = ToolSummary.useSkill(name: "alias")
+        #expect(loaded.subject(requestedBy: requested, agent: nil) == loaded.subject)
+    }
+
+    @Test func aNamedLaunchBeforeItsReceiptIsAboutTheNameItWasGiven() {
+        func launch(_ arguments: String) -> (ToolEvidence, ToolSummary) {
+            // As recorded in progress (agent/testdata/subagentwire/calls.json).
+            let item = makeItem("launch", "commandExecution") {
+                $0.toolName = "delegate"
+                $0.argumentsJSON = arguments
+            }
+            return (ToolEvidence(item), ToolSummary(item))
+        }
+        let (named, namedSummary) = launch(#"{"intent":"Fix race","name":" settle-race ","prompt":"p"}"#)
+        #expect(named.subject(requestedBy: namedSummary, agent: nil) == "settle-race")
+        let (blank, blankSummary) = launch(#"{"intent":"Fix race","name":"  ","prompt":"p"}"#)
+        #expect(blank.subject(requestedBy: blankSummary, agent: nil) == nil)
+        let (missing, missingSummary) = launch(#"{"prompt":"p"}"#)
+        #expect(missing.subject(requestedBy: missingSummary, agent: nil) == nil)
+        // A resolved agent's name wins; an agent known only by its id is no subject.
+        let resolved = InlineAgent(target: .transcript("work:survey"), name: "survey")
+        #expect(named.subject(requestedBy: namedSummary, agent: resolved) == "survey")
+        let idOnly = InlineAgent(target: .delegateID("dlg_1"), name: "dlg_1")
+        #expect(named.subject(requestedBy: namedSummary, agent: idOnly) == "settle-race")
+        #expect(missing.subject(requestedBy: missingSummary, agent: idOnly) == nil)
     }
 
     @Test func taskListsShowWhatChangedAndTheList() throws {

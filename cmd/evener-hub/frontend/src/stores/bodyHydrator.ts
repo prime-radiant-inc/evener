@@ -35,6 +35,7 @@ import {
   toolFamily,
   wireItemToModel,
 } from "@evener/appwire-client";
+import { lastMeaningfulThoughtLine, plainThoughtLine } from "../panes/session/transcript/messages/reasoningFormat";
 import type { EntryWriteAdmission } from "./entryWriteAdmission";
 import { positionKey, type TranscriptCachePort } from "./transcriptCachePort";
 
@@ -142,31 +143,13 @@ function truncateUTF8(text: string, limit: number): string {
   return out;
 }
 
-function markdownPlain(line: string): string {
-  return line
-    .trim()
-    .replace(/^[#> ]+/, "")
-    .replace(/\*\*|__|`|\*|_/g, "")
-    .trim();
-}
-
 function firstSubstantiveLine(text: string): string {
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) continue;
-    const plain = markdownPlain(line);
+    const plain = plainThoughtLine(line);
     if (plain === "") continue;
     return truncateUTF8(plain, FIRST_LINE_LIMIT);
-  }
-  return "";
-}
-
-function lastMeaningfulThoughtLine(text: string): string {
-  const lines = text.split("\n");
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const plain = markdownPlain(lines[index] ?? "");
-    if (plain === "") continue;
-    return Array.from(plain).slice(0, THOUGHT_PREVIEW_LIMIT).join("");
   }
   return "";
 }
@@ -276,7 +259,10 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
     case "agentMessage":
     case "userMessage": {
       if (textBytes > MESSAGE_INLINE_LIMIT) {
-        if (item.type === "agentMessage") {
+        if (
+          item.type === "agentMessage" &&
+          (meta.firstSubstantiveLine === undefined || meta.firstSubstantiveLine === "")
+        ) {
           meta.firstSubstantiveLine = firstSubstantiveLine(item.text);
           metaChanged = true;
         }
@@ -391,9 +377,14 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
     }
     case "reasoning": {
       if (textBytes > REASONING_INLINE_LIMIT) {
-        meta.thoughtCharCount = Array.from(item.text).length;
-        meta.thoughtPreview = lastMeaningfulThoughtLine(item.text);
-        metaChanged = true;
+        if (meta.thoughtCharCount === undefined || meta.thoughtCharCount === 0) {
+          meta.thoughtCharCount = Array.from(item.text).length;
+          metaChanged = true;
+        }
+        if (meta.thoughtPreview === undefined || meta.thoughtPreview === "") {
+          meta.thoughtPreview = lastMeaningfulThoughtLine([item.text], THOUGHT_PREVIEW_LIMIT);
+          metaChanged = true;
+        }
         outline.text = "";
         // wireItemToModel also seeds reasoningSummaries from text; leaving it
         // would keep the full thought in the outline.

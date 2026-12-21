@@ -1,10 +1,8 @@
 import Foundation
 
 /// The opening words of a thought, as its folded line shows them: its first
-/// paragraph with its Markdown read away. Nil when it has no words, or when
-/// it is open, since its body then shows them.
-public func thoughtOpening(_ source: String, isOpen: Bool = false) -> String? {
-    guard !isOpen else { return nil }
+/// paragraph with its Markdown read away. Nil when it has no words.
+public func thoughtOpening(_ source: String) -> String? {
     return thoughtText(source).split(whereSeparator: \.isNewline)
         .lazy.map { $0.trimmingCharacters(in: .whitespaces) }
         .first { !$0.isEmpty }
@@ -12,10 +10,11 @@ public func thoughtOpening(_ source: String, isOpen: Bool = false) -> String? {
 
 /// About how many tokens `text` is.
 ///
-/// The wire carries no count for a thought, so this is an estimate from the
-/// text's length, at about four characters a token. It is rounded to one
-/// significant figure, and never shows under ten, so it never reads as an
-/// exact count; empty text is none.
+/// The hub sends a thought's character count even when its body is omitted;
+/// this turns that count, or the text's own length, into an estimate at about
+/// four characters a token. It is rounded to one significant figure, and
+/// never shows under ten, so it never reads as an exact count; empty text is
+/// none.
 public func approximateTokenCount(_ text: String) -> Int {
     approximateTokenCount(characters: text.count)
 }
@@ -29,21 +28,24 @@ func approximateTokenCount(characters: Int) -> Int {
     return Int((estimate / magnitude).rounded() * magnitude)
 }
 
-/// What a thought's line shows: its opening words, when it is folded and
-/// they are known, and its estimated size.
+/// What a thought's line shows: the hub's preview when it is folded or its
+/// body is still missing, else the text's opening words, and its estimated
+/// size.
 public struct ThoughtLineFacts: Equatable, Sendable {
-    public let opening: String?
+    public let preview: String?
     public let tokens: Int
 
-    /// `recordedLength` is the thought's length in characters while only
-    /// an outline of it is here: its text is then just its last line, so
-    /// it has no opening words to show and is sized by that length.
-    public init(text: String, recordedLength: Int?, isOpen: Bool) {
-        if let recordedLength {
-            opening = nil
-            tokens = approximateTokenCount(characters: recordedLength)
+    /// `preview` and `characterCount` are the hub's outline metadata for the
+    /// thought: its last meaningful line and its full length in characters.
+    /// While only an outline is here, they let its folded line show its
+    /// preview and size without its body. Without them the line falls back to
+    /// the text it has.
+    public init(text: String, preview: String?, characterCount: Int?, isOpen: Bool) {
+        let hubPreview = preview.flatMap { $0.nonBlank }
+        self.preview = isOpen && text.nonBlank != nil ? nil : (hubPreview ?? thoughtOpening(text))
+        if let characterCount, characterCount > 0 {
+            tokens = approximateTokenCount(characters: characterCount)
         } else {
-            opening = thoughtOpening(text, isOpen: isOpen)
             tokens = approximateTokenCount(text)
         }
     }

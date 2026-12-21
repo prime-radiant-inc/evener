@@ -172,3 +172,5 @@
 (deny file-write* (literal (param "PROTECTED_3_ALIAS")) (subpath (param "PROTECTED_3_ALIAS")))
 (deny file-write* (literal (param "PROTECTED_4")) (subpath (param "PROTECTED_4")))
 (deny file-write* (literal (param "PROTECTED_4_ALIAS")) (subpath (param "PROTECTED_4_ALIAS")))
+(deny file-write* (require-all (subpath (param "WORKTREE_CONFIG_0")) (regex #"^(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)/[^/]+/(config|config\.worktree)(/.*)?$")))
+(deny file-write* (require-all (subpath (param "WORKTREE_CONFIG_0_ALIAS")) (regex #"^(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)(/[^/]+)/[^/]+/(config|config\.worktree)(/.*)?$")))

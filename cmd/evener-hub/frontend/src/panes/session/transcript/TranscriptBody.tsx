@@ -421,6 +421,17 @@ export function TranscriptBody({
     () => (preparedHydrated ? preparedView.projection : projectThread(hydratedModel, config)),
     [preparedHydrated, preparedView, hydratedModel, config],
   );
+  // A mounted stream keeps its stream-slot React key until the recorded item
+  // that replaced it is bound; anchors and disclosure keys resolve forward to
+  // the immutable recorded key from then on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new session must start with a fresh settlement map even though the factory takes no arguments
+  const ownSettlement = useMemo(() => createStreamSettlementMap(), [sessionRef, model.ref]);
+  const settlement = preparedView?.settlement ?? ownSettlement;
+  const projectionEntries = useMemo(() => projection.turns.flatMap((turn) => turn.entries), [projection]);
+  const settlementMigrations = useMemo(
+    () => preparedView?.settlementMigrations ?? ownSettlement.reconcile(projectionEntries).migratedDisclosures,
+    [preparedView?.settlementMigrations, ownSettlement, projectionEntries],
+  );
   const preparedRowsMatch = preparedHydrated && preparedView.seenDividerTurnId === showSeenDividerTurnId;
   const rows = useMemo(() => {
     if (!preparedHydrated) return transcriptRowsForProjection(projection, showSeenDividerTurnId);
@@ -491,18 +502,6 @@ export function TranscriptBody({
   // past every transcript row, keyed by its own stable id so the list's
   // append-following and measurement treat it like any other row.
   const isTrailingRowIndex = (index: number) => trailingRow !== undefined && index === rows.length;
-
-  // A mounted stream keeps its stream-slot React key until the recorded item
-  // that replaced it is bound; anchors and disclosure keys resolve forward to
-  // the immutable recorded key from then on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new session must start with a fresh settlement map even though the factory takes no arguments
-  const ownSettlement = useMemo(() => createStreamSettlementMap(), [sessionRef, model.ref]);
-  const settlement = preparedView?.settlement ?? ownSettlement;
-  const projectionEntries = useMemo(() => projection.turns.flatMap((turn) => turn.entries), [projection]);
-  const settlementMigrations = useMemo(
-    () => preparedView?.settlementMigrations ?? ownSettlement.reconcile(projectionEntries).migratedDisclosures,
-    [preparedView?.settlementMigrations, ownSettlement, projectionEntries],
-  );
 
   const heightContext = useMemo(
     () => ({
@@ -753,6 +752,7 @@ export function TranscriptBody({
   const renderRow = (row: TranscriptBodyRow, index: number) => {
     const viewProps = {
       index,
+      settlement,
       sessionRef,
       renderContext: itemRenderContext,
       thread: hydratedModel,

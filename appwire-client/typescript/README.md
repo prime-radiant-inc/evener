@@ -163,7 +163,10 @@ decides which session or document port has authority.
 Structured callers use `bindFilePath` for raw filesystem text, including
 spaces. Prose and inline-code parsing is literal too: supported numeric
 line/column suffixes are removed, but percent sequences, hashes, and question
-marks remain filename data. Markdown link destinations are URI references:
+marks remain filename data. Inline code binds only when its last component has
+an extension starting with an ASCII letter (or `7z`), matching the phone's
+`WorkingFile.linkingPaths`; prose still requires a slash and any extension.
+Markdown link destinations are URI references:
 schemes, protocol-relative values, and query- or fragment-only values are
 rejected; raw query/fragment metadata and a raw numeric location suffix are
 removed before the pathname is decoded exactly once. Every surface rejects

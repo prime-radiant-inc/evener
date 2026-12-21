@@ -111,6 +111,39 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(settled?.thought == "a much longer joined summary")
     }
 
+    @Test func anOutlinedThoughtsPreviewIsNotItsOpenedBodyText() {
+        let rows = timeline([makeItem("t", "reasoning") {
+            $0.bodyOmitted = true
+            $0.outlineMeta = .init(thoughtCharCount: 4_000, thoughtPreview: "So the budget goes in the dispatcher.")
+        }])
+        let thought = activity(rows.first)
+        #expect(thought?.thought == "")
+        #expect(thought?.item.outlineMeta?.thoughtPreview == "So the budget goes in the dispatcher.")
+        #expect(rows.first?.searchText(isOpen: true) == "")
+    }
+
+    @Test(arguments: [("failed", "completed", true), ("inProgress", "interrupted", false)])
+    func aRedactedOutlinedThoughtKeepsItsPreviewAndCount(
+        itemStatus: String, turnStatus: String, failed: Bool
+    ) {
+        let rows = timeline(
+            [makeItem("t", "reasoning", status: itemStatus) {
+                $0.bodyOmitted = true
+                $0.outlineMeta = .init(
+                    thoughtCharCount: 4_000, thoughtPreview: "So the budget goes in the dispatcher.")
+            }],
+            status: turnStatus)
+        guard case .failure(let failure) = rows.first?.content,
+              case .thought(let text, let reportedFailed, let preview, let characterCount) = failure.kind else {
+            Issue.record("expected a failed thought row")
+            return
+        }
+        #expect(text == "")
+        #expect(reportedFailed == failed)
+        #expect(preview == "So the budget goes in the dispatcher.")
+        #expect(characterCount == 4_000)
+    }
+
     @Test func aThoughtsDurationFallsBackToWhatThisClientSaw() {
         let thought = activity(timeline([makeItem("t", "reasoning", text: "x") {
             $0.observedStartedAt = Date(timeIntervalSince1970: 10)
@@ -128,9 +161,13 @@ private func kindName(_ row: TranscriptRow) -> String {
 
     @Test func aRedactedThoughtIsAFailureRowCarryingItsTextBehindAFold() {
         let rows = timeline([makeItem("t", "reasoning", text: "cut short", status: "inProgress")], status: "interrupted")
-        #expect(rows.first?.content == .failure(Failure(kind: .thought(text: "cut short", failed: false))))
+        #expect(
+            rows.first?.content
+                == .failure(Failure(kind: .thought(text: "cut short", failed: false, preview: nil, characterCount: nil))))
         let failed = timeline([makeItem("t", "reasoning", text: "broke", status: "failed")])
-        #expect(failed.first?.content == .failure(Failure(kind: .thought(text: "broke", failed: true))))
+        #expect(
+            failed.first?.content
+                == .failure(Failure(kind: .thought(text: "broke", failed: true, preview: nil, characterCount: nil))))
     }
 
     @Test func aToolCallIsAToolActivityWithItsSummaryAndState() {
@@ -605,7 +642,7 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(session.count == 2)
         let delegate = activity(session.first)
         #expect(delegate?.toolName == "delegate")
-        #expect(delegate?.summary == .delegate(intent: "Fix race in tree settle"))
+        #expect(delegate?.summary == .delegate(intent: "Fix race in tree settle", name: "settle-race"))
         guard case .run(let run) = session.last?.content else {
             Issue.record("the other calls are not one run")
             return

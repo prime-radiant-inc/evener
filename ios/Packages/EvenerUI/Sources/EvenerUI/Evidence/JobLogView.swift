@@ -21,7 +21,7 @@ struct JobLogView: View {
         let output = scope.jobOutput(ownerRef: ownerRef, jobId: jobId)
         let job = job
         JobLog(job: job, jobId: jobId, output: output)
-            .navigationTitle(Text(verbatim: job.map(shellJobTitle) ?? jobId))
+            .navigationTitle(Text("Job log", comment: "Title of a background job's log; its command and intent head the page."))
             .toolbarTitleDisplayMode(.inline)
             .toolbar { JobLogToolbar(job: job, output: output) }
             .background(Theme.paper, ignoresSafeAreaEdges: .all)
@@ -67,14 +67,23 @@ private struct JobLog: View {
     var body: some View {
         let window = output.window
         ScrollView {
+            let isEmpty = log.earlier.isEmpty && log.lines.isEmpty
             LazyVStack(alignment: .leading, spacing: 0) {
-                JobLogHeader(job: job)
-                    .padding(.bottom, 16)
+                JobLogHeader(job: job, jobId: jobId)
+                    .padding(.bottom, Space.s)
+                if !isEmpty {
+                    GroupLabel("Output")
+                        .padding(.horizontal, Metrics.pageMargin)
+                        .padding(.bottom, Space.s)
+                    LogBlockEdge(edge: .top)
+                }
                 if let window {
                     if window.hasOlder {
                         EarlierOutputLoader(output: output)
+                            .logMargins()
                     } else if window.pruned {
                         LogCaption(Text("Earlier output is no longer kept", comment: "Job log: the hub discarded the start of this job's output."))
+                            .logMargins(inBlock: !isEmpty)
                     }
                 }
                 ForEach(log.earlier) { line in
@@ -82,11 +91,13 @@ private struct JobLog: View {
                 }
                 if log.gapBytes > 0 {
                     LogCaption(Text("\(byteCount(log.gapBytes)) not loaded", comment: "Job log: output between two loaded stretches that was skipped. The variable is its size."))
+                        .logMargins()
                 }
                 ForEach(log.lines) { line in
                     JobLogLineView(line: line).equatable()
                 }
-                LogStatus(output: output, job: job, isEmpty: log.earlier.isEmpty && log.lines.isEmpty)
+                if !isEmpty { LogBlockEdge(edge: .bottom) }
+                LogStatus(output: output, job: job, isEmpty: isEmpty)
             }
             .padding(.vertical, 12)
             .scrollTargetLayout()
@@ -164,34 +175,38 @@ private struct JobLogLineView: View, Equatable {
             .textStyle(.code)
             .foregroundStyle(Theme.ink)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, Metrics.pageMargin)
+            .logMargins()
             .accessibilityIdentifier("jobLog.line")
     }
 }
 
-/// The command, and what state the job is in.
+/// The job's head, as a command's: its command, the intent it was started
+/// with, and its state. The state's words are measured again each minute.
 private struct JobLogHeader: View {
     let job: JobActivityJob?
+    let jobId: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
+            let subject = jobLogSubject(job: job, jobId: jobId)
+            let copyLabel = subject.isCommand
+                ? LocalizedStringResource("Copy command", comment: "Menu item: copies a job's command.")
+                : LocalizedStringResource("Copy job id", comment: "Menu item: copies the id of a job whose command is not known.")
             if let job {
-                JobState(job: job)
-                let command = job.command.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !command.isEmpty {
-                    Text(verbatim: command)
-                        .textStyle(.code)
-                        .foregroundStyle(Theme.ink)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .contextMenu {
-                            CopyMenuItem(LocalizedStringResource("Copy command", comment: "Menu item: copies a job's command."), text: command)
-                        }
-                        .accessibilityIdentifier("jobLog.command")
+                let intent = job.description.trimmingCharacters(in: .whitespacesAndNewlines)
+                let reason = job.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                EvidenceHead(
+                    subject: subject.text, subjectCopyLabel: copyLabel,
+                    intent: intent.isEmpty || intent == subject.text ? nil : intent,
+                    state: JobState(job: job).words,
+                    identifier: nil, subjectIdentifier: "jobLog.command")
+                if shellJobState(job) != .running, !reason.isEmpty {
+                    Text(verbatim: reason)
+                        .textStyle(.supporting)
+                        .foregroundStyle(Theme.inkSecondary)
                 }
+            } else {
+                EvidenceHead(subject: subject.text, subjectCopyLabel: copyLabel, identifier: nil, subjectIdentifier: "jobLog.command")
             }
         }
         .padding(.horizontal, Metrics.pageMargin)
@@ -201,32 +216,16 @@ private struct JobLogHeader: View {
     }
 }
 
-/// A job's state in words: running and for how long, or how it ended.
-private struct JobState: View {
+/// A job's state in words: running and for how long, or how it ended. One
+/// that ended as it should carries no mark.
+private struct JobState {
     let job: JobActivityJob
 
-    var body: some View {
-        let state = shellJobState(job)
-        VStack(alignment: .leading, spacing: 4) {
-            switch state {
-            case .running:
-                TimelineView(.everyMinute) { context in
-                    EvidenceState(signal: .working, word: running(at: context.date))
-                }
-            case .failed:
-                EvidenceState(signal: .failed, word: failed)
-            case .done:
-                done
-                    .textStyle(.supporting)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .accessibilityIdentifier("evidence.state")
-            }
-            let reason = job.reason.trimmingCharacters(in: .whitespacesAndNewlines)
-            if state != .running, !reason.isEmpty {
-                Text(verbatim: reason)
-                    .textStyle(.supporting)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
+    var words: EvidenceStateWords {
+        switch shellJobState(job) {
+        case .running: EvidenceStateWords(signal: .working, everyMinute: running(at:))
+        case .failed: EvidenceStateWords(signal: .failed, word: failed)
+        case .done: EvidenceStateWords(word: done)
         }
     }
 
@@ -301,6 +300,7 @@ private struct LogStatus: View {
             }
         }
         .padding(.top, 12)
+        .logMargins(inBlock: false)
     }
 }
 
@@ -315,10 +315,52 @@ private struct LogCaption: View {
         text
             .textStyle(.caption)
             .foregroundStyle(Theme.inkTertiary)
-            .padding(.horizontal, Metrics.pageMargin)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("jobLog.caption")
+    }
+}
+
+extension View {
+    /// Sets a stretch of the log between the page's margins: inside the
+    /// block its output sits in, or on the page under the block.
+    fileprivate func logMargins(inBlock: Bool = true) -> some View {
+        modifier(LogMargins(inBlock: inBlock))
+    }
+}
+
+private struct LogMargins: ViewModifier {
+    let inBlock: Bool
+
+    func body(content: Content) -> some View {
+        if inBlock {
+            content
+                .padding(.horizontal, Space.m)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.inset)
+                .padding(.horizontal, Metrics.pageMargin)
+        } else {
+            content.padding(.horizontal, Metrics.pageMargin)
+        }
+    }
+}
+
+/// The rounded top or bottom of the block the log's output sits in. The
+/// lines between are each a strip of the block, so the log stays lazy.
+private struct LogBlockEdge: View {
+    let edge: VerticalEdge
+
+    var body: some View {
+        let corners: RectangleCornerRadii = switch edge {
+        case .top: RectangleCornerRadii(topLeading: Radius.block, topTrailing: Radius.block)
+        case .bottom: RectangleCornerRadii(bottomLeading: Radius.block, bottomTrailing: Radius.block)
+        }
+        UnevenRoundedRectangle(cornerRadii: corners, style: .continuous)
+            .fill(Theme.inset)
+            // As tall as its corner, so the corner is drawn whole.
+            .frame(height: Radius.block)
+            .padding(.horizontal, Metrics.pageMargin)
+            .accessibilityHidden(true)
     }
 }
 

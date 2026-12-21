@@ -51,11 +51,7 @@ struct StepWords: Equatable {
     /// Keep the parent directories that distinguish similarly named files.
     static func workspacePath(_ path: String?, cwd: String?) -> String? {
         guard let path, !path.isEmpty else { return nil }
-        if let cwd, !cwd.isEmpty {
-            let prefix = cwd.hasSuffix("/") ? cwd : cwd + "/"
-            if path.hasPrefix(prefix), path.count > prefix.count { return String(path.dropFirst(prefix.count)) }
-        }
-        return path
+        return WorkingFile.pathFromWorkingDirectory(path, workingDirectory: cwd)
     }
 
     private static func target(_ summary: ToolSummary, cwd: String?) -> String? {
@@ -162,32 +158,32 @@ enum MachineryWords {
         }
     }
 
-    /// A folded thought by its own opening words, in the agent's voice as a
+    /// A folded thought by the hub's preview words, in the agent's voice as a
     /// step's intent is, then about how long it is and how long it took in
     /// the app's: "Weighing the retry budget… · ~300 tokens · 12s".
-    static func thought(opening: String, tokens: Int, duration: TimeInterval?, readingScale: CGFloat) -> Text {
-        let words = Text(verbatim: opening).font(TextStyle.aside.font.scaled(by: readingScale)).italic()
+    static func thought(preview: String, tokens: Int, duration: TimeInterval?, readingScale: CGFloat) -> Text {
+        let words = Text(verbatim: preview).font(TextStyle.aside.font.scaled(by: readingScale)).italic()
         let size = Self.tokens(tokens)
         guard let duration, duration >= 1 else {
             return Text(
                 "\(words) · \(size)",
-                comment: "A folded thought: its opening words, then about how many tokens it is, like ~300 tokens.")
+                comment: "A folded thought: its preview words, then about how many tokens it is, like ~300 tokens.")
         }
         return Text(
             "\(words) · \(size) · \(Self.duration(duration))",
-            comment: "A folded thought: its opening words, about how many tokens it is, then how long it took, like 12s.")
+            comment: "A folded thought: its preview words, about how many tokens it is, then how long it took, like 12s.")
     }
 
     /// What VoiceOver says of a folded thought, whose visible words do not
     /// say that it is one.
-    static func thoughtLabel(opening: String, tokens: Int, duration: TimeInterval?) -> Text {
+    static func thoughtLabel(preview: String, tokens: Int, duration: TimeInterval?) -> Text {
         let size = Self.tokens(tokens)
         guard let duration, duration >= 1 else {
-            return Text("Thought: \(opening). \(size)", comment: "VoiceOver label of a folded thought: its opening words, then about how many tokens it is.")
+            return Text("Thought: \(preview). \(size)", comment: "VoiceOver label of a folded thought: its preview words, then about how many tokens it is.")
         }
         return Text(
-            "Thought: \(opening). \(size), \(Self.duration(duration))",
-            comment: "VoiceOver label of a folded thought: its opening words, about how many tokens it is, then how long it took.")
+            "Thought: \(preview). \(size), \(Self.duration(duration))",
+            comment: "VoiceOver label of a folded thought: its preview words, about how many tokens it is, then how long it took.")
     }
 
     /// An estimated token count, marked as one: "~300 tokens", "~2K tokens".

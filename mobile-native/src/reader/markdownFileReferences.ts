@@ -368,7 +368,7 @@ function collectInline(
 			}
 		} else if (token.type === "codespan") {
 			// Ask the shared boundary recognizer about the entire block, substituting
-			// a filename-bearing suffix so extensionless/basename code is eligible.
+			// a filename-bearing suffix so basename code is eligible.
 			// This checks boundaries only, the actual path is parsed as literal code.
 			const code = parseFileReference(token.text, "code", "/");
 			if (!code) continue;

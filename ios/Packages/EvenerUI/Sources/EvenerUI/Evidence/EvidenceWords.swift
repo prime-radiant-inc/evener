@@ -64,6 +64,26 @@ extension ToolSummary {
     }
 }
 
+extension ToolSummary {
+    /// An evidence page's title: always a short past-tense phrase. A tool's
+    /// own name is a machine's word, so the page's subject line carries it
+    /// and the title says only that a tool was used.
+    var evidencePageTitle: Text {
+        switch self {
+        case .shell:
+            Text("Ran a command", comment: "Evidence page title: the agent ran a shell command.")
+        case .job, .mcp, .other:
+            Text("Used a tool", comment: "Evidence page title: the agent called a tool, whose own name is on the page.")
+        case .delegate:
+            Text("Started an agent", comment: "Evidence page title: the agent handed work to another agent.")
+        case .message:
+            Text("Sent a message", comment: "Evidence page title: the agent sent a message to another agent.")
+        default:
+            evidenceTitle
+        }
+    }
+}
+
 /// A file's language as a code block labels it: its extension.
 func codeLanguage(of path: String?) -> String? {
     guard let path else { return nil }

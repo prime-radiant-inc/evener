@@ -274,7 +274,7 @@ private struct AgentRow: View {
             let error = delegate.error.trimmingCharacters(in: .whitespacesAndNewlines)
             return error.isEmpty ? Text("Failed", comment: "A delegate's run failed.") : Text(verbatim: error)
         case .done:
-            return row.stopped ? Text("Stopped", comment: "A delegate's run was stopped.") : nil
+            return row.stopped ? StateWords.agentStopped : nil
         case .running:
             if stopping {
                 return Text("Stopping", comment: "A delegate is stopping.")

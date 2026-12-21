@@ -95,7 +95,7 @@ function parseOffsetMinutes(zone: string): number | undefined {
   return sign * (hours * 60 + minutes);
 }
 
-function plainThoughtLine(line: string): string {
+export function plainThoughtLine(line: string): string {
   return markdownLexer.lexer(line).map(plainTextFromToken).join(" ").replace(/\s+/g, " ").trim();
 }
 

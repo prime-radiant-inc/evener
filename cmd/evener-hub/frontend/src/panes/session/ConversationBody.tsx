@@ -501,17 +501,6 @@ function LiveConversationBody({
     () => (hydratedModel ? projector.project(hydratedModel, displayConfig) : undefined),
     [projector, hydratedModel, displayConfig],
   );
-  // The seen divider is its own row (transcriptRows.ts), so the boundary has
-  // to be known before the row list is built - and the same boundary the body
-  // is handed, or the list it scrolls to would not contain the marker.
-  const seenBoundary = useSeenDivider(ref, model, tail);
-  const dividerTurnId = seenBoundary.dividerTurnId ?? undefined;
-  const renderRows = useMemo(
-    () => (projection ? transcriptRowsForProjection(projection, dividerTurnId) : []),
-    [projection, dividerTurnId],
-  );
-  const anchorEntries = useMemo(() => transcriptAnchorEntriesForRows(renderRows), [renderRows]);
-  const sourceTurnRowIndexes = useMemo(() => transcriptSourceTurnRowIndexesForRows(renderRows), [renderRows]);
   // A capture made while a reply was streaming names the stream slot; the
   // recorded reply it became is what the restored rows carry.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new session must start with a fresh settlement map even though the factory takes no arguments
@@ -524,6 +513,17 @@ function LiveConversationBody({
     () => settlement.reconcile(projectionEntries).migratedDisclosures,
     [settlement, projectionEntries],
   );
+  // The seen divider is its own row (transcriptRows.ts), so the boundary has
+  // to be known before the row list is built - and the same boundary the body
+  // is handed, or the list it scrolls to would not contain the marker.
+  const seenBoundary = useSeenDivider(ref, model, tail);
+  const dividerTurnId = seenBoundary.dividerTurnId ?? undefined;
+  const renderRows = useMemo(
+    () => (projection ? transcriptRowsForProjection(projection, dividerTurnId) : []),
+    [projection, dividerTurnId],
+  );
+  const anchorEntries = useMemo(() => transcriptAnchorEntriesForRows(renderRows), [renderRows]);
+  const sourceTurnRowIndexes = useMemo(() => transcriptSourceTurnRowIndexesForRows(renderRows), [renderRows]);
   const preparedView = useMemo(
     () =>
       projection

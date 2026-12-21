@@ -548,6 +548,14 @@ describe("normalizeItemToOutline", () => {
     expect(item.text).toBe(text);
   });
 
+  test("keeps the hub's first substantive line on an oversized agent message", () => {
+    const text = `${"# Heading\n\n"}${"word ".repeat(4000)}`;
+    const item = bodyOf(wireItem(1, text, { outlineMeta: { firstSubstantiveLine: "Hub's opening line." } }));
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.outlineMeta?.firstSubstantiveLine).toBe("Hub's opening line.");
+  });
+
   test("keeps a complete inline command bodyOmitted false", () => {
     const item = bodyOf(
       wireItem(1, "", {
@@ -743,6 +751,31 @@ describe("normalizeItemToOutline", () => {
     expect(outline.bodyOmitted).toBe(true);
     expect(outline.outlineMeta?.thoughtCharCount).toBe(Array.from(text).length);
     expect(outline.outlineMeta?.thoughtPreview).toBe("line");
+  });
+
+  test("keeps hub thought metadata when a live reasoning outline is normalized", () => {
+    const text = `Use ordinary_path_name here.\n${"x".repeat(600)}`;
+    const item = bodyOf(
+      wireItem(1, text, {
+        type: "reasoning",
+        outlineMeta: { thoughtCharCount: 4_000, thoughtPreview: "The hub's preview" },
+      }),
+    );
+    const outline = normalizeItemToOutline(item);
+    expect(outline.outlineMeta?.thoughtCharCount).toBe(4_000);
+    expect(outline.outlineMeta?.thoughtPreview).toBe("The hub's preview");
+  });
+
+  test("live reasoning fallback preview keeps identifiers and clips with an ellipsis", () => {
+    const text = `${"filler\n".repeat(80)}Use ordinary_path_name here. ${"x".repeat(150)}`;
+    const outline = normalizeItemToOutline(bodyOf(wireItem(1, text, { type: "reasoning" })));
+    expect(outline.outlineMeta?.thoughtPreview).toBe(`Use ordinary_path_name here. ${"x".repeat(91)}…`);
+  });
+
+  test("oversized agent message first substantive line keeps identifiers in plain Markdown", () => {
+    const text = `- **Use** ordinary_path_name here. \`code\`\n${"word ".repeat(4000)}`;
+    const outline = normalizeItemToOutline(bodyOf(wireItem(1, text)));
+    expect(outline.outlineMeta?.firstSubstantiveLine).toBe("Use ordinary_path_name here. code");
   });
 
   test("keeps an oversized memory-context raw decodable with an empty content", () => {

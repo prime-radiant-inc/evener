@@ -476,14 +476,20 @@ func gitProbeScript() string {
 // toolProbeScript measures which probed tools are on PATH and go's resolved
 // cache paths. `go env` stderr is discarded because a sandboxed go writes the
 // telemetry denial there (the preamble states that fact separately).
+//
+// The `go env` calls pin GOTOOLCHAIN=local: the probe measures cache paths,
+// which do not depend on the toolchain version, while an unpinned launcher
+// resolves the workspace's pinned toolchain against the session's private
+// (empty) cache overlay and attempts a download on every startup — measured at
+// ~0.7s per call on a toolchain-pinned workspace.
 func toolProbeScript() string {
 	var b strings.Builder
 	for _, tool := range probedPathTools {
 		fmt.Fprintf(&b, "command -v %s >/dev/null 2>&1 && echo %s=yes || echo %s=no\n", tool, tool, tool)
 	}
 	fmt.Fprintf(&b, "if command -v go >/dev/null 2>&1; then "+
-		"echo gocache=$(go env GOCACHE 2>/dev/null); "+
-		"echo gomodcache=$(go env %s 2>/dev/null); fi\n", envvars.GoModCache.Name)
+		"echo gocache=$(GOTOOLCHAIN=local go env GOCACHE 2>/dev/null); "+
+		"echo gomodcache=$(GOTOOLCHAIN=local go env %s 2>/dev/null); fi\n", envvars.GoModCache.Name)
 	return b.String()
 }
 

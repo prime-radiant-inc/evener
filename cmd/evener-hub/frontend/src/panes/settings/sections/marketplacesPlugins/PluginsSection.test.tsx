@@ -948,20 +948,40 @@ test("an install re-modes the open sheet in place and moves the row to the flat 
     plugins: [],
     browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }] }),
   });
-  fake.on("evener/plugin/install", () => ({ plugins: [INSTALLED_LINTER] }));
+  let resolveInstall: (value: { plugins: PluginEntry[] }) => void = () => {};
+  fake.on(
+    "evener/plugin/install",
+    () =>
+      new Promise((resolve) => {
+        resolveInstall = resolve;
+      }),
+  );
   renderSection();
   await user.click(foldSummary("acme-plugins"));
   await user.click(within(groupOf("acme-plugins")).getByRole("button", { name: /linter/ }));
   await user.click(screen.getByRole("button", { name: "Install" }));
   const confirm = screen.getByRole("dialog", { name: "Install plugin" });
   await user.click(within(confirm).getByRole("button", { name: "Install" }));
+  // The write gate disables both action buttons while the install is in
+  // flight. Put focus on the confirmation's still-enabled Close control before
+  // resolving so only the confirm's release fallback returns focus to the
+  // sheet; an earlier rehome or browser blur cannot satisfy the assertion.
+  const confirmClose = within(confirm).getByRole("button", { name: "Close" });
+  act(() => confirmClose.focus());
+  expect(document.activeElement).toBe(confirmClose);
+  await act(async () => {
+    resolveInstall({ plugins: [INSTALLED_LINTER] });
+  });
   // The install landed: the open sheet re-modes to the installed editor in
   // place (its switches appear), the confirm closes, and the plugin leaves
-  // the fold for the flat installed list under its group header. Where the
-  // keyboard lands through the confirm's exit is issue #8452.
+  // the fold for the flat installed list under its group header.
   const sheetDialog = await screen.findByRole("dialog", { name: "linter" });
   await waitFor(() => expect(within(sheetDialog).getByRole("switch", { name: "Enabled by default" })).toBeTruthy());
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Install plugin" })).toBeNull());
+  // Issue #8452: the footer Install opener unmounted in the same commit as
+  // the confirm release, so focus falls back into the still-open sheet
+  // instead of dropping to <body> when the confirm finishes exiting.
+  expect(sheetDialog.contains(document.activeElement)).toBe(true);
   expect(groupOf("acme-plugins").querySelector('[data-kind="plugin-row"][data-mode="installed"]')).toBeTruthy();
 });
 

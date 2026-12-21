@@ -533,7 +533,8 @@ test("an intent-less read_file shows the Read summary, never 'Action summary una
 test("a folded action group keeps its anchor without preparing the tools until opened", () => {
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
   const actions = Array.from({ length: 48 }, (_, i) => toolItem(`call${i}`, "read_file"));
-  const entries = turn(actions, { status: "completed" }, config).entries.filter((entry) => entry.kind === "intent");
+  const projected = turn(actions, { status: "completed" }, config);
+  const entries = projected.entries.filter((entry) => entry.kind === "intent");
   let lookups = 0;
   for (const action of actions) {
     Object.defineProperty(action, "toolName", {
@@ -543,7 +544,11 @@ test("a folded action group keeps its anchor without preparing the tools until o
       },
     });
   }
-  const group = () => withConfig(config, <ProjectedIntentGroup entries={entries} viewAnchorIndex={1} />);
+  const group = () =>
+    withConfig(
+      config,
+      <ProjectedIntentGroup entries={entries} turns={entries.map(() => projected.source)} viewAnchorIndex={1} />,
+    );
   const { container, rerender } = render(group());
   rerender(group());
   const anchor = container.querySelector("[data-view-anchor-members]");
@@ -604,6 +609,106 @@ test("Intent renders an open action group without a tool row (catches closed Int
   // ToolCallItem renders eagerly inside the open intent group. Its body
   // (private output) is still collapsed.
   expect(screen.getByTestId("tool-call-item")).toBeTruthy();
+});
+
+test("Intent lists thoughts inside its action group and folds them with the group", () => {
+  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "intent" });
+  const first = item({
+    id: "intent-first",
+    type: "commandExecution",
+    toolName: "read_file",
+    description: "Read the first file",
+    status: "completed",
+  });
+  const thought = item({
+    id: "intent-thought",
+    type: "reasoning",
+    status: "completed",
+    reasoningSummaries: [["the thought between calls"]],
+  });
+  const second = item({
+    id: "intent-second",
+    type: "commandExecution",
+    toolName: "read_file",
+    description: "Read the second file",
+    status: "completed",
+  });
+  const { container } = render(
+    withConfig(config, <TurnBlock turn={turn([first, thought, second], { status: "completed" }, config)} />),
+  );
+
+  const group = screen.getByTestId("intent-group");
+  expect(group.hasAttribute("open")).toBe(true);
+  expect(group.querySelector(":scope > summary")?.textContent).toBe("2 actions");
+  const anchors = Array.from(container.querySelectorAll("[data-view-anchor-id]")).map((element) =>
+    element.getAttribute("data-view-anchor-id"),
+  );
+  expect(anchors).toEqual(["intent:intent-first", "intent-thought", "intent:intent-second"]);
+  expect(group.contains(screen.getByTestId("think-block"))).toBe(true);
+  expect(screen.getByTestId("think-block").getAttribute("data-live")).toBe("false");
+  expect(screen.getAllByTestId("tool-call-item")).toHaveLength(2);
+
+  const summary = group.querySelector(":scope > summary");
+  if (summary === null) throw new Error("Intent action group summary did not render");
+  fireEvent.click(summary);
+  expect(group.hasAttribute("open")).toBe(false);
+  expect(screen.queryByTestId("think-block")).toBeNull();
+  expect(screen.queryAllByTestId("tool-call-item")).toHaveLength(0);
+});
+
+test("a thought before the first call does not name the Intent action group", () => {
+  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "intent" });
+  const thought = item({
+    id: "leading-thought",
+    type: "reasoning",
+    status: "completed",
+    reasoningSummaries: [["the thought before the call"]],
+  });
+  const action = item({
+    id: "leading-call",
+    type: "commandExecution",
+    toolName: "read_file",
+    description: "Read the file",
+    status: "completed",
+  });
+  const { container } = render(
+    withConfig(config, <TurnBlock turn={turn([thought, action], { status: "completed" }, config)} />),
+  );
+
+  expect(container.querySelector('[data-transcript-row-id="intent-group:intent:leading-call"]')).not.toBeNull();
+  expect(container.querySelector('[data-transcript-row-id="intent-group:leading-thought"]')).toBeNull();
+  const anchors = Array.from(container.querySelectorAll("[data-view-anchor-id]")).map((element) =>
+    element.getAttribute("data-view-anchor-id"),
+  );
+  expect(anchors).toEqual(["leading-thought", "intent:leading-call"]);
+});
+
+test("a suppressed call does not create a ghost action group or hide an adjacent thought", () => {
+  const config = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: true,
+    toolCalls: false,
+    reasoning: false,
+    expandByDefault: false,
+    thinkingOpenByDefault: false,
+  });
+  const thought = item({
+    id: "ghost-thought",
+    type: "reasoning",
+    status: "completed",
+    reasoningSummaries: [["the visible thought"]],
+  });
+  const view = item({
+    id: "ghost-view",
+    type: "commandExecution",
+    toolName: "task_list",
+    argumentsJSON: JSON.stringify({ action: "view" }),
+    status: "completed",
+  });
+  render(withConfig(config, <TurnBlock turn={turn([thought, view], { status: "completed" }, config)} />));
+
+  expect(screen.queryByTestId("intent-group")).toBeNull();
+  expect(screen.getByTestId("think-block")).toBeTruthy();
 });
 
 test("named Intent opens only its action group while generic interaction and system disclosures stay closed", () => {
@@ -1225,7 +1330,10 @@ test("a completed intent group closes after its trailing tool calls", () => {
   };
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }, { roundTimings: true });
   render(
-    withConfig(config, <ProjectedIntentGroup rowId="intent-group-row" entries={[entry]} separatorTurn={source} />),
+    withConfig(
+      config,
+      <ProjectedIntentGroup rowId="intent-group-row" entries={[entry]} turns={[source]} separatorTurn={source} />,
+    ),
   );
   const group = document.querySelector('[data-transcript-row-id="intent-group-row"]');
   expect(group?.contains(screen.getByTestId("turn-separator"))).toBe(true);
