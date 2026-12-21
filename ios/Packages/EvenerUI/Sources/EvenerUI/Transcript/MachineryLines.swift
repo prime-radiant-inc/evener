@@ -559,7 +559,17 @@ struct ThoughtLine: View, Equatable {
             } ?? MachineryWords.thought(tokens: facts.tokens, duration: duration))
             .accessibilityValue(foldedValue(isOpen))
             if isOpen {
-                OpenedThought(content: content)
+                if text.isEmpty && hasPreview {
+                    ProgressView()
+                        .controlSize(.small)
+                        .underRow()
+                        .accessibilityLabel(
+                            Text(
+                                "Loading thought",
+                                comment: "VoiceOver label of the progress mark shown while a thought loads."))
+                } else {
+                    OpenedThought(content: content)
+                }
             }
         }
         .accessibilityElement(children: .contain)

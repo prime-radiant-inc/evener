@@ -177,9 +177,10 @@ struct TranscriptBlockView: View, Equatable {
                 AlertRow(
                     signal: .needsYou, title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint,
                     isOpen: isOpen, toggle: toggle)
-            case .thought(let text, _):
+            case .thought(let text, _, let preview, let characterCount):
                 ThoughtLine(
-                    text: text, preview: nil, characterCount: nil, duration: nil, isOpen: isOpen, toggle: toggle)
+                    text: text, preview: preview, characterCount: characterCount, duration: nil, isOpen: isOpen,
+                    toggle: toggle)
                     .equatable()
             }
         case .attachments(let attachments):

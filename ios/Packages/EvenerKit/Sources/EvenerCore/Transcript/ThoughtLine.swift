@@ -28,8 +28,9 @@ func approximateTokenCount(characters: Int) -> Int {
     return Int((estimate / magnitude).rounded() * magnitude)
 }
 
-/// What a thought's line shows: the hub's preview when it is folded, else
-/// the text's opening words, and its estimated size.
+/// What a thought's line shows: the hub's preview when it is folded or its
+/// body is still missing, else the text's opening words, and its estimated
+/// size.
 public struct ThoughtLineFacts: Equatable, Sendable {
     public let preview: String?
     public let tokens: Int
@@ -41,7 +42,7 @@ public struct ThoughtLineFacts: Equatable, Sendable {
     /// the text it has.
     public init(text: String, preview: String?, characterCount: Int?, isOpen: Bool) {
         let hubPreview = preview.flatMap { $0.nonBlank }
-        self.preview = isOpen ? nil : (hubPreview ?? thoughtOpening(text))
+        self.preview = isOpen && text.nonBlank != nil ? nil : (hubPreview ?? thoughtOpening(text))
         if let characterCount, characterCount > 0 {
             tokens = approximateTokenCount(characters: characterCount)
         } else {

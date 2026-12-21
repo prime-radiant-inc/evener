@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -412,6 +413,59 @@ func TestV24ProjectionSidecarRebuildsShellBackgroundReceipt(t *testing.T) {
 	if outlined.Output != want || !outlined.BodyOmitted || outlined.BodyBytes != len(output) {
 		t.Fatalf("rebuilt shell outline Output = %q, BodyOmitted = %v, BodyBytes = %d; want %q/%v/%d",
 			outlined.Output, outlined.BodyOmitted, outlined.BodyBytes, want, true, len(output))
+	}
+}
+
+func TestV25ProjectionSidecarRebuildsReasoningThoughtPreview(t *testing.T) {
+	lastLine := "Use ordinary_path_name here. " + strings.Repeat("x", 150)
+	want := "Use ordinary_path_name here. " + strings.Repeat("x", 91) + "…"
+	thought := strings.Repeat("earlier line\n", 50) + lastLine
+	fx := fixture{
+		name:   "v24-thought-preview",
+		header: transcript.Header{SessionID: "v24-thought-preview", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"},
+		lines: []fixtureLine{
+			entryLine(at(assistant(thinking(thought)), 1)),
+		},
+	}
+	path := writeFixture(t, fx)
+	dir := t.TempDir()
+	x := openIndex(t, path, dir)
+	var stored appwire.ThreadItem
+	for _, item := range storedOutlineItems(t, x) {
+		if item.Type == "reasoning" {
+			stored = item
+			break
+		}
+	}
+	if stored.Type == "" {
+		t.Fatal("reasoning row has no stored outline")
+	}
+	if stored.OutlineMeta == nil || stored.OutlineMeta.ThoughtPreview != want ||
+		stored.OutlineMeta.ThoughtCharCount != utf8.RuneCountInString(thought) {
+		t.Fatalf("stored reasoning preview = %+v, want preview %q and count %d",
+			stored.OutlineMeta, want, utf8.RuneCountInString(thought))
+	}
+	if err := x.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rewriteMetaField(t, dir, "projection",
+		strconv.Quote("transcript-read-model-v24:"+schemaID+":format"+strconv.Itoa(formatVersion)))
+
+	reopened := openIndex(t, path, dir)
+	if reopened.rebuilds != 1 {
+		t.Fatalf("builds = %d, want the v24 sidecar rebuilt, not served", reopened.rebuilds)
+	}
+	window, err := reopened.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outlined := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool {
+		return item.Type == "reasoning"
+	}).Item
+	if outlined.OutlineMeta == nil || outlined.OutlineMeta.ThoughtPreview != want ||
+		outlined.OutlineMeta.ThoughtCharCount != utf8.RuneCountInString(thought) {
+		t.Fatalf("rebuilt reasoning preview = %+v, want preview %q and count %d",
+			outlined.OutlineMeta, want, utf8.RuneCountInString(thought))
 	}
 }
 

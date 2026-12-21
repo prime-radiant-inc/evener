@@ -257,8 +257,9 @@ public struct Failure: Hashable, Sendable {
         case warning(WarningFacts)
         /// A thought the transcript does not show because its turn failed or
         /// it failed; its text opens behind a fold. `failed` tells a failed
-        /// thought from one cut short by its turn.
-        case thought(text: String, failed: Bool)
+        /// thought from one cut short by its turn. `preview` and
+        /// `characterCount` are its outline metadata while its body is omitted.
+        case thought(text: String, failed: Bool, preview: String?, characterCount: Int?)
     }
 
     public var kind: Kind
@@ -515,7 +516,10 @@ private func entryRow(
                     item,
                     .failure(
                         Failure(
-                            kind: .thought(text: reasoningText(item), failed: hasFailureStatus(item)),
+                            kind: .thought(
+                                text: reasoningText(item), failed: hasFailureStatus(item),
+                                preview: item.outlineMeta?.thoughtPreview,
+                                characterCount: item.outlineMeta?.thoughtCharCount),
                             displayKey: entry.displayKey)))
             }
             return identified(

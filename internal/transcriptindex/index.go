@@ -54,7 +54,10 @@ const (
 	// A shell row's stored outline now keeps its bounded background job
 	// receipt so collapsed rows can resolve the job; a v23 outline would keep
 	// cleared output and lose the receipt and job id.
-	projectionID = "transcript-read-model-v24"
+	// A reasoning row's stored thought preview now reads Markdown as the web
+	// formatter does and clips with an ellipsis, so a v24 outline would keep
+	// the old plain preview.
+	projectionID = "transcript-read-model-v25"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).

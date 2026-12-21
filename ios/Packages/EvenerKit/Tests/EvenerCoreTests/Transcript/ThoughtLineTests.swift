@@ -69,4 +69,11 @@ import Testing
         #expect(facts.preview == nil)
         #expect(facts.tokens == approximateTokenCount(String(repeating: "a", count: 4_000)))
     }
+
+    @Test func anOpenThoughtWithOnlyItsPreviewKeepsThePreviewVisible() {
+        let preview = "So the budget goes in the dispatcher."
+        let facts = ThoughtLineFacts(text: "", preview: preview, characterCount: 4_000, isOpen: true)
+        #expect(facts.preview == preview)
+        #expect(facts.tokens == approximateTokenCount(String(repeating: "a", count: 4_000)))
+    }
 }

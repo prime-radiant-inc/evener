@@ -816,7 +816,7 @@ extension TranscriptRow {
                 return [error.title, error.message, error.hint].joined(separator: "\n")
             case .warning(let warning):
                 return [warning.title, warning.message, warning.hint].compactMap { $0 }.joined(separator: "\n")
-            case .thought(let text, _):
+            case .thought(let text, _, _, _):
                 return isOpen ? thoughtText(text) : ""
             }
         case .attachments(let attachments):

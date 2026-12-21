@@ -11,6 +11,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
+
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
 	"primeradiant.com/evener/agent/transcript"
@@ -1776,7 +1781,7 @@ func firstSubstantiveLine(text string) string {
 func lastMeaningfulThoughtLine(text string) string {
 	lines := strings.Split(text, "\n")
 	for _, raw := range slices.Backward(lines) {
-		line := markdownPlain(strings.TrimSpace(raw))
+		line := markdownPlain(raw)
 		if line == "" {
 			continue
 		}
@@ -1785,233 +1790,54 @@ func lastMeaningfulThoughtLine(text string) string {
 	return ""
 }
 
+var thoughtMarkdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
+
 func markdownPlain(line string) string {
-	line = stripMarkdownBlockPrefixes(strings.TrimSpace(line))
-	return strings.Join(strings.Fields(plainMarkdownInline([]rune(line))), " ")
-}
-
-func stripMarkdownBlockPrefixes(line string) string {
-	for {
-		line = strings.TrimSpace(line)
-		if prefix := markdownHeadingPrefix(line); prefix > 0 {
-			line = line[prefix:]
-			continue
-		}
-		switch {
-		case strings.HasPrefix(line, ">"):
-			line = line[1:]
-		default:
-			rest, ok := cutMarkdownListMarker(line)
-			if !ok {
-				return line
-			}
-			line = strings.TrimSpace(rest)
-			if len(line) >= 3 && line[0] == '[' && line[2] == ']' &&
-				(line[1] == ' ' || line[1] == 'x' || line[1] == 'X') {
-				line = line[3:]
-			}
-		}
+	source := []byte(strings.TrimRight(line, "\r\n"))
+	if len(source) == 0 {
+		return ""
 	}
-}
-
-func markdownHeadingPrefix(line string) int {
-	length := 0
-	for length < len(line) && length < 6 && line[length] == '#' {
-		length++
-	}
-	if length == 0 || (length < len(line) && line[length] != ' ' && line[length] != '\t') {
-		return 0
-	}
-	return length
-}
-
-func cutMarkdownListMarker(line string) (string, bool) {
-	if len(line) >= 2 && (line[0] == '-' || line[0] == '+' || line[0] == '*') &&
-		(line[1] == ' ' || line[1] == '\t') {
-		return line[2:], true
-	}
-	digits := 0
-	for digits < len(line) && digits < 9 && line[digits] >= '0' && line[digits] <= '9' {
-		digits++
-	}
-	if digits > 0 && digits+1 < len(line) && (line[digits] == '.' || line[digits] == ')') &&
-		(line[digits+1] == ' ' || line[digits+1] == '\t') {
-		return line[digits+2:], true
-	}
-	return "", false
-}
-
-func plainMarkdownInline(runes []rune) string {
+	doc := thoughtMarkdown.Parser().Parse(text.NewReader(source))
 	var out strings.Builder
-	for index := 0; index < len(runes); {
-		switch rune := runes[index]; {
-		case rune == '\\' && index+1 < len(runes) && isMarkdownPunctuation(runes[index+1]):
-			out.WriteRune(runes[index+1])
-			index += 2
-		case rune == '`':
-			if content, next, ok := markdownCodeSpan(runes, index); ok {
-				out.WriteString(content)
-				index = next
-			} else {
-				count := markdownDelimiterRun(runes, index, '`')
-				out.WriteString(string(runes[index : index+count]))
-				index += count
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch node := node.(type) {
+		case *ast.Text:
+			writeMarkdownText(&out, node.Value(source), !node.IsRaw())
+			if node.SoftLineBreak() || node.HardLineBreak() {
+				out.WriteByte(' ')
 			}
-		case rune == '!' && index+1 < len(runes) && runes[index+1] == '[':
-			if label, next, ok := markdownLinkLabel(runes, index+1); ok {
-				out.WriteString(plainMarkdownInline(label))
-				index = next
-			} else {
-				out.WriteRune(rune)
-				index++
-			}
-		case rune == '[':
-			if label, next, ok := markdownLinkLabel(runes, index); ok {
-				out.WriteString(plainMarkdownInline(label))
-				index = next
-			} else {
-				out.WriteRune(rune)
-				index++
-			}
-		case rune == '*' || rune == '_' || rune == '~':
-			if content, next, ok := markdownEmphasis(runes, index, rune); ok {
-				out.WriteString(plainMarkdownInline(content))
-				index = next
-			} else {
-				out.WriteRune(rune)
-				index++
-			}
-		default:
-			out.WriteRune(rune)
+		case *ast.String:
+			out.Write(node.Value)
+		case *ast.AutoLink:
+			out.Write(node.Label(source))
+		case *ast.CodeBlock:
+			out.Write(node.Lines().Value(source))
+		case *ast.FencedCodeBlock:
+			out.Write(node.Lines().Value(source))
+		}
+		return ast.WalkContinue, nil
+	})
+	return strings.Join(strings.Fields(out.String()), " ")
+}
+
+func writeMarkdownText(out *strings.Builder, value []byte, unescape bool) {
+	if !unescape {
+		out.Write(value)
+		return
+	}
+	for index := 0; index < len(value); index++ {
+		if value[index] == '\\' && index+1 < len(value) && isMarkdownPunctuation(value[index+1]) {
 			index++
 		}
+		out.WriteByte(value[index])
 	}
-	return out.String()
 }
 
-func markdownCodeSpan(runes []rune, start int) (string, int, bool) {
-	count := markdownDelimiterRun(runes, start, '`')
-	for index := start + count; index < len(runes); index++ {
-		if runes[index] != '`' {
-			continue
-		}
-		closing := markdownDelimiterRun(runes, index, '`')
-		if closing != count {
-			index += closing - 1
-			continue
-		}
-		content := runes[start+count : index]
-		if len(content) >= 2 && content[0] == ' ' && content[len(content)-1] == ' ' &&
-			strings.TrimSpace(string(content)) != "" {
-			content = content[1 : len(content)-1]
-		}
-		return string(content), index + closing, true
-	}
-	return "", start, false
-}
-
-func markdownLinkLabel(runes []rune, bracket int) ([]rune, int, bool) {
-	depth := 1
-	for close := bracket + 1; close < len(runes); close++ {
-		switch runes[close] {
-		case '\\':
-			close++
-		case '[':
-			depth++
-		case ']':
-			depth--
-			if depth == 0 {
-				if close+1 >= len(runes) || runes[close+1] != '(' {
-					return nil, bracket, false
-				}
-				if end, ok := markdownLinkDestination(runes, close+1); ok {
-					return runes[bracket+1 : close], end, true
-				}
-				return nil, bracket, false
-			}
-		}
-	}
-	return nil, bracket, false
-}
-
-func markdownLinkDestination(runes []rune, paren int) (int, bool) {
-	depth := 1
-	inAngle := false
-	for index := paren + 1; index < len(runes); index++ {
-		switch runes[index] {
-		case '\\':
-			index++
-		case '<':
-			inAngle = true
-		case '>':
-			inAngle = false
-		case '(':
-			if !inAngle {
-				depth++
-			}
-		case ')':
-			if !inAngle {
-				depth--
-				if depth == 0 {
-					return index + 1, true
-				}
-			}
-		}
-	}
-	return paren, false
-}
-
-func markdownEmphasis(runes []rune, start int, delimiter rune) ([]rune, int, bool) {
-	count := markdownDelimiterRun(runes, start, delimiter)
-	if delimiter == '~' {
-		if count != 2 {
-			return nil, start, false
-		}
-	} else if count > 2 {
-		count = 2
-	}
-	if start+count >= len(runes) || unicode.IsSpace(runes[start+count]) {
-		return nil, start, false
-	}
-	if delimiter == '_' && start > 0 && isAlphaNumeric(runes[start-1]) {
-		return nil, start, false
-	}
-	for close := start + count; close+count <= len(runes); close++ {
-		if !runesEqual(runes[close:close+count], delimiter) ||
-			unicode.IsSpace(runes[close-1]) {
-			continue
-		}
-		if delimiter == '_' && close+count < len(runes) && isAlphaNumeric(runes[close+count]) {
-			continue
-		}
-		return runes[start+count : close], close + count, true
-	}
-	return nil, start, false
-}
-
-func markdownDelimiterRun(runes []rune, start int, delimiter rune) int {
-	count := 0
-	for start+count < len(runes) && runes[start+count] == delimiter {
-		count++
-	}
-	return count
-}
-
-func runesEqual(runes []rune, delimiter rune) bool {
-	for _, rune := range runes {
-		if rune != delimiter {
-			return false
-		}
-	}
-	return true
-}
-
-func isAlphaNumeric(rune rune) bool {
-	return unicode.IsLetter(rune) || unicode.IsDigit(rune)
-}
-
-func isMarkdownPunctuation(r rune) bool {
-	return strings.ContainsRune("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", r)
+func isMarkdownPunctuation(char byte) bool {
+	return strings.ContainsRune("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", rune(char))
 }
 
 func firstLine(text string) string {
