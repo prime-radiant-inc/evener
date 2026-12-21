@@ -22,7 +22,10 @@ private struct ConversationTitle: ViewModifier {
             .environment(\.conversationHeadingHidden, $hidden)
             .navigationTitle(Text(verbatim: scope.title))
             .toolbar(removing: .title)
-            .safeAreaInset(edge: .top, spacing: 0) {
+            // The heading is one of the system's bars, so the transcript fades
+            // out under it.
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .safeAreaBar(edge: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     if !hidden {
                         heading
@@ -33,7 +36,6 @@ private struct ConversationTitle: ViewModifier {
                             .padding(.horizontal, Metrics.pageMargin)
                     }
                 }
-                .background(Theme.paper)
             }
             .sheet(isPresented: $showingIdentity) {
                 NavigationStack {
