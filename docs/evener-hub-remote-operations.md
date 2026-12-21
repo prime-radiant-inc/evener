@@ -92,7 +92,8 @@ A managed host needs SSH connectivity, the required tools, and repository/config
    updates → Update hubs**.
 2. The list shows connection and reported build information without requesting
    plans. If an operation is running, follow it in the host details. Otherwise,
-   Deploy requests a plan and supersedes any previous plan for that host.
+   on the web **Deploy** requests a plan, and on iPhone choosing a host
+   requests its plan. A new plan supersedes any previous plan for that host.
 3. Check the target build and whether deployment restarts the remote hub.
    Confirm **Deploy** for that host or cancel without deploying.
 4. Follow the operation in host details. On iPhone, you can also return to the
