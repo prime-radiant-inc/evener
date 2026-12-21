@@ -23,7 +23,6 @@ export * from "./fileReferences";
 
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bindServedPath, type FileReference, parseFileReference, type ServedRoots } from "./fileReferences";
-import { toHex } from "./pairing";
 
 export interface DocFileContent {
   text: string;
@@ -188,6 +187,10 @@ export async function readDocFile(
     ...(Number.isSafeInteger(modifiedAt) && modifiedAt > 0 ? { modifiedAt } : {}),
     ...(integrity === undefined ? {} : { integrity }),
   };
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
