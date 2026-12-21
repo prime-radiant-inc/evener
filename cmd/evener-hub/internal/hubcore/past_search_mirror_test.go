@@ -315,6 +315,9 @@ func TestPastSearchTermsPreserveCodePunctuation(t *testing.T) {
 	}{
 		{`\?`, `\?`},
 		{`.*?`, `.*?`},
+		{`rc=$?`, `rc=$?`},
+		{`rc=$?.`, `rc=$?`},
+		{`$!`, `$!`},
 		{`!==.`, `!==`},
 		{`{ }.`, `{ }`},
 		{`C++?`, `c++`},
@@ -326,6 +329,36 @@ func TestPastSearchTermsPreserveCodePunctuation(t *testing.T) {
 				t.Fatalf("pastSearchTerms(%q) = %q, want [%q]", tc.query, got, tc.want)
 			}
 		})
+	}
+}
+
+// Shell status variables keep their final punctuation while a sentence-ending
+// dot still trims.
+func TestSearchPreservesShellStatusPunctuation(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "shell-status")
+	literal := hubtest.SessionID(t)
+	status := hubtest.SessionID(t)
+	writeMeta(t, project, schema.SessionMeta{
+		ID: literal, OriginalPrompt: "run rc=$? and wait for $! now",
+		UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: status, OriginalPrompt: "run rc=$status and wait for $x now",
+		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	for _, query := range []string{"rc=$?.", "$!."} {
+		results := idx.Search(query, 10, 0)
+		if !containsEntryID(results, literal) {
+			t.Fatalf("Search(%q) did not find the shell variable literal", query)
+		}
+		if containsEntryID(results, status) {
+			t.Fatalf("Search(%q) matched the degraded variable prefix", query)
+		}
 	}
 }
 
