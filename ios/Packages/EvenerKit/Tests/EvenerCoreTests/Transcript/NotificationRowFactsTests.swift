@@ -415,6 +415,84 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(jobFacts.searchText.contains("JOB_INTENT_NEEDLE_6d7e"))
     }
 
+    @Test func findDecodesEscapedManagerRosterSessionTitle() throws {
+        let roster = #"""
+            <job-notification job_id="hub:roster" event="watch_send" delivery_id="wd_roster" trigger="roster revision 12, 1 changes">
+            Watch frame
+            watch_id: watch_roster
+            delivery_id: wd_roster
+            job_id: hub:roster
+            trigger: roster revision 12, 1 changes
+            note: Watch the fleet roster
+            provenance: external
+            roster_initial: true
+            roster_events: [{"ref":"local:manager","title":"Build \u0026 Test","level":"needs_you","kind":"needs_you","askPending":true,"pendingQuestion":{"question":"Ship it \u0026 relax?","count":1}}]
+            </job-notification>
+            """#
+        let facts = NotificationRowFacts(try notification(roster))
+        #expect(facts.searchText.contains("Build & Test"))
+        #expect(facts.searchText.contains("Ship it & relax?"))
+        #expect(occurrences(of: "Build & Test", in: facts.searchText) == 1)
+        #expect(!facts.searchText.contains(#"Build \u0026 Test"#))
+    }
+
+    @Test func findDecodesAssistantToolArgumentsJSONQuotedText() throws {
+        let frame = #"""
+            <job-notification job_id="job_tool" event="watch_send" delivery_id="wd_tool" trigger="event: assistant.tool">
+            Watch frame
+            watch_id: watch_tool
+            delivery_id: wd_tool
+            job_id: job_tool
+            trigger: event: assistant.tool
+            note: Watch the build
+            provenance: external
+            event:
+              kind: assistant.tool
+              tool_name: bash
+              call_id: call-1
+              status: ok
+              arguments_json: {"command":"printf \"READY\" && echo \"hello world\""}
+              output: ok
+              output_truncated: false
+            </job-notification>
+            """#
+        let phrase = #"printf "READY" && echo "hello world""#
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.searchText.contains(phrase))
+        #expect(occurrences(of: phrase, in: facts.searchText) == 1)
+        #expect(!facts.searchText.contains(#"printf \"READY\""#))
+        #expect(facts.searchText.contains("bash"))
+        #expect(occurrences(of: "Watch the build", in: facts.searchText) == 1)
+    }
+
+    @Test func truncatedWatchSendJSONStaysSearchable() throws {
+        let frame = """
+            <job-notification job_id="job_tool" event="watch_send" delivery_id="wd_tool" trigger="event: assistant.tool">
+            Watch frame
+            watch_id: watch_tool
+            delivery_id: wd_tool
+            job_id: job_tool
+            trigger: event: assistant.tool
+            note: Watch the build
+            provenance: external
+            roster_events: [{"ref":"local:worker","title":"TRUNCATED_ROSTER_TITLE_4b2e"
+            roster_dropped: 1
+            event:
+              kind: assistant.tool
+              tool_name: bash
+              call_id: call-1
+              status: ok
+              arguments_json: {"command":"TRUNCATED_ARGUMENT_NEEDLE_8f1a
+                [truncated]
+            </job-notification>
+            """
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.searchText.contains("TRUNCATED_ROSTER_TITLE_4b2e"))
+        #expect(facts.searchText.contains("TRUNCATED_ARGUMENT_NEEDLE_8f1a"))
+        #expect(facts.searchText.contains("bash"))
+        #expect(facts.searchText.utf8.count <= jobOutputPageMaxBytes)
+    }
+
     @Test func findReadsAWatchEventsReasonAndProgressTrigger() throws {
         let event = """
             <job-notification job_id="job_1" event="watch" job_type="watch" description="" status="watch" reason="event: assistant.tool" intent="" output_bytes="0" watch_id="watch_1">

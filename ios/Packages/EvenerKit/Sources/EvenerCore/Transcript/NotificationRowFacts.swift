@@ -223,7 +223,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// and whitespace, while keys and non-string values stay searchable within
     /// the byte cap. A copy of the decoded report under a `message` key is left
     /// out so the report reads once.
-    private static func decodedSearchText(
+    static func decodedSearchText(
         _ value: JSONValue, omittingMessageMatching report: String?
     ) -> String? {
         switch value {

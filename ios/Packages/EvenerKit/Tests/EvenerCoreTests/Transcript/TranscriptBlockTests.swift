@@ -302,6 +302,48 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(hit.before + hit.matched + hit.after == match)
     }
 
+    @Test func findShowsDecodedWatchSendRosterTitleAndQuotedArgumentsInPassage() async throws {
+        let roster = #"""
+            <job-notification job_id="hub:roster" event="watch_send" delivery_id="wd_roster" trigger="roster revision 12, 1 changes">
+            Watch frame
+            watch_id: watch_roster
+            delivery_id: wd_roster
+            job_id: hub:roster
+            trigger: roster revision 12, 1 changes
+            note: Watch the fleet roster
+            provenance: external
+            roster_events: [{"ref":"local:manager","title":"Build \u0026 Test","level":"needs_you"}]
+            </job-notification>
+            """#
+        let tool = #"""
+            <job-notification job_id="job_tool" event="watch_send" delivery_id="wd_tool" trigger="event: assistant.tool">
+            Watch frame
+            watch_id: watch_tool
+            delivery_id: wd_tool
+            job_id: job_tool
+            trigger: event: assistant.tool
+            note: Watch the build
+            provenance: external
+            event:
+              kind: assistant.tool
+              tool_name: bash
+              call_id: call-1
+              status: ok
+              arguments_json: {"command":"echo \"READY\""}
+              output: ok
+              output_truncated: false
+            </job-notification>
+            """#
+        let steer = makeItem("steer", "steering", text: roster + "\n" + tool) { $0.steeringKind = "notification" }
+        let blocks = await arrange([makeTurn([user("u"), steer])])
+        let block = try #require(blocks.first { $0.rowKey == steer.id })
+        let titleHit = try #require(TranscriptMatch.occurrences(of: "Build & Test", in: block).first)
+        #expect(titleHit.before + titleHit.matched + titleHit.after == "Build & Test")
+        let argumentsHit = try #require(TranscriptMatch.occurrences(of: #"echo "READY""#, in: block).first)
+        #expect(argumentsHit.before + argumentsHit.matched + argumentsHit.after == #"echo "READY""#)
+        #expect(titleHit.noticeFragment != argumentsHit.noticeFragment)
+    }
+
     @Test func findTellsEachNotificationRowOfAMultiNotificationSteerApart() async throws {
         let first = """
             <job-notification job_id="job_1" event="completed" job_type="shell" description="Build" status="completed" reason="" intent="" output_bytes="16" exit_code="0">

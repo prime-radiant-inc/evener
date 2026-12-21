@@ -752,7 +752,10 @@ private func watchFrameField(_ frame: String, prefix: String, continuedWith inde
 
 /// A watch-send frame's searchable text: its decoded fields without the note
 /// naming the row or a message the row already shows. Terminal styling is
-/// read away so a match does not split on a style change.
+/// read away so a match does not split on a style change. JSON-valued frame
+/// fields are decoded for Find so wire escapes such as `\u0026` and `\"` do
+/// not hide the text they stand for; a truncated or malformed value stays
+/// searchable as sent.
 private func watchSendSearchText(_ body: String, hidesMessage: Bool) -> String? {
     guard let plain = plainOutput(body) else { return nil }
     var lines = plain.split(separator: "\n", omittingEmptySubsequences: false)
@@ -761,7 +764,41 @@ private func watchSendSearchText(_ body: String, hidesMessage: Bool) -> String? 
         removeFrameField(in: &lines, prefix: "  message: ", continuation: "    ")
         removeFrameField(in: &lines, prefix: "  text: ", continuation: "    ")
     }
-    return lines.joined(separator: "\n").nonBlank
+    var output: [String] = []
+    var index = lines.startIndex
+    while index < lines.endIndex {
+        let line = lines[index]
+        if let field = watchSearchJSONFields.first(where: { line.hasPrefix($0.prefix) }) {
+            var end = index + 1
+            while end < lines.endIndex, lines[end].hasPrefix(field.continuation) { end += 1 }
+            var value = String(line.dropFirst(field.prefix.count))
+            if end > index + 1 {
+                let indent = field.continuation.count
+                let continuation = lines[(index + 1)..<end].map { String($0.dropFirst(indent)) }
+                value += "\n" + continuation.joined(separator: "\n")
+            }
+            if let decoded = decodedWatchJSON(value) {
+                output.append(decoded)
+                index = end
+                continue
+            }
+        }
+        output.append(String(line))
+        index += 1
+    }
+    return output.joined(separator: "\n").nonBlank
+}
+
+private let watchSearchJSONFields: [(prefix: String, continuation: String)] = [
+    ("roster_events: ", "  "),
+    ("  arguments_json: ", "    "),
+]
+
+private func decodedWatchJSON(_ value: String) -> String? {
+    guard let data = value.data(using: .utf8),
+        let json = try? JSONDecoder().decode(JSONValue.self, from: data)
+    else { return nil }
+    return NotificationRowFacts.decodedSearchText(json, omittingMessageMatching: nil)
 }
 
 private func removeFrameField(in lines: inout [Substring], prefix: String, continuation: String) {
