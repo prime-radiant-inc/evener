@@ -369,7 +369,7 @@ test.each([
   ["./docs//a.md", "docs/a.md"],
   ["/workspace/project/docs/a.md", "docs/a.md"],
   ["`README.md:12`", "README.md"],
-  ["`src/Makefile`", "src/Makefile"],
+  ["`src/retry.go`", "src/retry.go"],
   ["> docs/a.md", "docs/a.md"],
   ["# docs/a.md", "docs/a.md"],
   ["- docs/a.md", "docs/a.md"],
@@ -481,7 +481,7 @@ test.each([false, true])("file links survive popout updates and redocking (live=
   const view = within(container);
   const initial = view.getByRole("link");
   const body = [
-    "docs/bare.md and `src/Makefile` and [explicit](docs/authored.md)",
+    "docs/bare.md and `src/retry.go` and [explicit](docs/authored.md)",
     "../**docs/unsafe.md** docs/**split.md** ../`docs/code.md`",
     "```\ndocs/excluded.md\n```",
   ].join("\n\n");
@@ -498,12 +498,12 @@ test.each([false, true])("file links survive popout updates and redocking (live=
     // The authored-link control works even when traversal loses generated links.
     expect(view.getAllByRole("link")).toHaveLength(3);
     const bare = view.getByRole("link", { name: "docs/bare.md" });
-    const code = view.getByRole("link", { name: "src/Makefile" });
+    const code = view.getByRole("link", { name: "src/retry.go" });
     expect(code.parentElement?.tagName).toBe("CODE");
     const paragraph = bare.closest("p");
     for (const [link, filename] of [
       [bare, "docs/bare.md"],
-      [code, "src/Makefile"],
+      [code, "src/retry.go"],
     ] as const) {
       expect(link.ownerDocument).toBe(popout);
       expect(link.constructor).toBe(popout.createElement("a").constructor);
@@ -522,7 +522,7 @@ test.each([false, true])("file links survive popout updates and redocking (live=
     const reboundLinks = view.getAllByRole("link");
     for (const [name, filename] of [
       ["docs/bare.md", "docs/bare.md"],
-      ["src/Makefile", "src/Makefile"],
+      ["src/retry.go", "src/retry.go"],
       ["explicit", "docs/authored.md"],
     ] as const) {
       const link = view.getByRole("link", { name });
@@ -535,7 +535,7 @@ test.each([false, true])("file links survive popout updates and redocking (live=
     unmount();
     expect(paragraph?.querySelectorAll("a")).toHaveLength(1);
     expect(explicit.getAttribute("href")).toBe("docs/authored.md");
-    expect(paragraph?.textContent).toBe("docs/bare.md and src/Makefile and explicit");
+    expect(paragraph?.textContent).toBe("docs/bare.md and src/retry.go and explicit");
     const panes = workspaceStore.getState().panes;
     for (const link of [initial, bare, code, ...reboundLinks]) {
       link.addEventListener(
@@ -841,6 +841,45 @@ test("opening a scratch link records a reference that keeps the scratch root", (
   const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
   if (!pane) throw new Error("expected a document pane");
   expect(documentPaneState(pane)?.reference).toMatchObject({
+    root: "scratch",
+    cwd: scratchDir,
+    path: "shot-6-message-link-fixed.png",
+    readTarget: shotPath,
+  });
+});
+
+const worktreeCwd = "/home/jesse/.local/state/evener/projects/evener/worktrees/evener/settle-fix";
+
+test("the phone's stricter code-span rule keeps worktree and scratch paths linked", () => {
+  const owner = workspaceStore.getState().openPane("session", { ref: thread.ref });
+  const worktreeThread: ThreadModel = { ...thread, cwd: worktreeCwd, scratchDir };
+  const relativeFile = "agent/retirement.go";
+  const absoluteFile = "internal/dispatch/retry.go";
+  render(
+    message(
+      [
+        `- \`${relativeFile}\``,
+        `- \`${worktreeCwd}/${absoluteFile}\``,
+        `- \`${shotPath}\``,
+        "- `lunaroute/deepseek-4.1-flash`",
+        "- `ios/Makefile`",
+      ].join("\n"),
+      false,
+      worktreeThread,
+      owner,
+    ),
+  );
+  const links = screen.getAllByRole("link");
+  expect(links.map((link) => link.textContent)).toEqual([relativeFile, `${worktreeCwd}/${absoluteFile}`, shotPath]);
+  fireEvent.click(screen.getByRole("link", { name: relativeFile }));
+  assertDocument(thread.ref, relativeFile, worktreeCwd, owner);
+  fireEvent.click(screen.getByRole("link", { name: `${worktreeCwd}/${absoluteFile}` }));
+  assertDocument(thread.ref, absoluteFile, worktreeCwd, owner, "absolute");
+  fireEvent.click(screen.getByRole("link", { name: shotPath }));
+  const scratchPane = workspaceStore
+    .getState()
+    .panes.find((pane) => pane.type === "doc" && (pane.params as { root?: string }).root === "scratch");
+  expect(scratchPane && documentPaneState(scratchPane)?.reference).toMatchObject({
     root: "scratch",
     cwd: scratchDir,
     path: "shot-6-message-link-fixed.png",

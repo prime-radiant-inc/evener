@@ -205,6 +205,15 @@ function hasFilenameExtension(path: string): boolean {
   return /^.+\.[^./]+$/u.test(filename);
 }
 
+// Code spans match the phone's WorkingFile.linkingPaths rule: the final
+// component needs an extension starting with an ASCII letter (or `7z`), so
+// model aliases such as `lunaroute/deepseek-4.1-flash` and extensionless paths
+// such as `ios/Makefile` stay code instead of becoming file links.
+function hasCodeFilenameExtension(path: string): boolean {
+  const filename = path.split("/").at(-1) ?? "";
+  return /^.+\.[A-Za-z][A-Za-z0-9+]*$/u.test(filename) || /^.+\.7z$/u.test(filename);
+}
+
 function hasAmbiguousLiteralPrefix(value: string): boolean {
   if (SCHEME.test(value) || value.includes("@")) return true;
   if (!value.includes("/")) return false;
@@ -238,7 +247,7 @@ function parseLiteral(
   if (kind === "prose") {
     return value.includes("/") && hasFilenameExtension(reference.path) ? reference : undefined;
   }
-  return value.includes("/") || hasFilenameExtension(reference.path) ? reference : undefined;
+  return hasCodeFilenameExtension(reference.path) ? reference : undefined;
 }
 
 function parseLink(value: string, cwd: string, served?: ServedRoots): FileReference | undefined {

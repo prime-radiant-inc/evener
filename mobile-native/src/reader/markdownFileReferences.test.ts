@@ -50,13 +50,16 @@ describe("native token/source-span file adapter", () => {
 		]);
 	});
 	it("keeps literal code/prose percent text, Unicode, aliases, and location meaning", () => {
-		expect(paths("“docs/é.md:12.” docs/./100%25.md… `README.md:12` `src/Makefile` /work/b/docs/a.md")).toEqual([
+		expect(paths("“docs/é.md:12.” docs/./100%25.md… `README.md:12` `src/main.go` /work/b/docs/a.md")).toEqual([
 			"docs/é.md",
 			"docs/100%25.md",
 			"README.md",
-			"src/Makefile",
+			"src/main.go",
 			"docs/a.md",
 		]);
+	});
+	it("uses the phone's code-span extension rule for model names and extensionless paths", () => {
+		expect(paths("`lunaroute/deepseek-4.1-flash` `ios/Makefile` `cmd/main.go`")).toEqual(["cmd/main.go"]);
 	});
 	it("decodes destination escapes and entities once, before URI decoding", () => {
 		expect(
@@ -89,19 +92,19 @@ describe("native token/source-span file adapter", () => {
 	});
 	it("walks headings, nested lists, blockquotes and table cells using raw spans", () => {
 		const original =
-			"# docs/h.md\n\n> docs/a.md\n> **docs/b.md**\n\n- docs/c.md\n  - `src/Makefile`\n\n| File | Why |\n| --- | --- |\n| docs/d.md | *docs/e.md* |";
+			"# docs/h.md\n\n> docs/a.md\n> **docs/b.md**\n\n- docs/c.md\n  - `src/main.go`\n\n| File | Why |\n| --- | --- |\n| docs/d.md | *docs/e.md* |";
 		expect(paths(original)).toEqual([
 			"docs/h.md",
 			"docs/a.md",
 			"docs/b.md",
 			"docs/c.md",
-			"src/Makefile",
+			"src/main.go",
 			"docs/d.md",
 			"docs/e.md",
 		]);
 		const result = renderMarkdownFileReferences(original, cwd);
 		expect(result.markdown).toContain("> **[");
-		expect(result.markdown).toContain("  - [`src/Makefile`]");
+		expect(result.markdown).toContain("  - [`src/main.go`]");
 	});
 	it("leaves excluded fences, indented code, Mermaid, HTML and external links byte-for-byte", () => {
 		const original =

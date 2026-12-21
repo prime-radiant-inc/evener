@@ -106,11 +106,13 @@ describe("the documents a message names (spec 8.2)", () => {
 	});
 
 	it("discovers prose with the same normalized URI identity as inline actions", () => {
-		expect(messageDocuments("Spec: docs/./plan.md:12. [R](./docs/a%26b.md) `src/Makefile`", cwd, none)).toEqual([
-			bound("docs/plan.md"),
-			bound("docs/a&b.md"),
-			bound("src/Makefile"),
-		]);
+		expect(
+			messageDocuments(
+				"Spec: docs/./plan.md:12. [R](./docs/a%26b.md) `src/main.go` `lunaroute/deepseek-4.1-flash` `ios/Makefile`",
+				cwd,
+				none,
+			),
+		).toEqual([bound("docs/plan.md"), bound("docs/a&b.md"), bound("src/main.go")]);
 	});
 
 	it("rejects adjacent traversal formatting and literal percent decoding", () => {
