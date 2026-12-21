@@ -103,6 +103,28 @@ import Testing
         #expect(try link(calls.step("call_tasks_1")) == nil)
     }
 
+    @Test func aLinkToANamedAgentCarriesItsName() throws {
+        let calls = try ToolWire.load(path: "agent/testdata/subagentwire/calls.json")
+        for id in ["call_delegate_1", "call_send_2"] {
+            let link = try #require(try link(calls.step(id)))
+            #expect(link.name == link.agent.name)
+        }
+    }
+
+    /// A launch need not name its agent. The agent is then known only by an
+    /// id, which is where the link goes and never its name.
+    @Test @MainActor func aLinkToAnAgentKnownOnlyByItsIDCarriesNoName() async throws {
+        let (harness, scope) = try await conversation("local:" + DemoWorld.sessionID(
+            title: "Upgrade the date library", in: DemoProjects.ledgerline))
+        defer { withExtendedLifetime(harness) {} }
+        let links = Self.calls(in: scope.transcript.rows).compactMap(scope.agentLink(for:))
+        try #require(links.map(\.kind) == [.started, .message])
+        #expect(links.allSatisfy { $0.name == nil })
+        // Both still go to the agent the launch started.
+        #expect(links[0].agent.ref != nil)
+        #expect(links[0].agent.target == links[1].agent.target)
+    }
+
     @Test @MainActor func theWorkingConversationsLaunchAndSendGoToTheirAgents() async throws {
         // At rest the working conversation's turn holds both calls.
         let (harness, hub) = try await AppHarness.exploring(.idle)

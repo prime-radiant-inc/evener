@@ -891,6 +891,43 @@ extension DemoWorld {
             session.status = .ended
         }
         addReplyLinksConversation()
+        if let upgrade = sessions[Self.sessionID(title: "Upgrade the date library", in: DemoProjects.ledgerline)] {
+            addUnnamedAgentTurn(to: upgrade)
+        }
+    }
+
+    /// A turn that starts an agent and messages it, where the launch gave the
+    /// agent no name. `name` is optional (agent/internal/tool/definitions.go),
+    /// and then neither the receipt nor the send's result has one, and the
+    /// agent's roster row has no name or description
+    /// (agent/session_tools_delegate.go, session_tools_delegate_send.go).
+    private func addUnnamedAgentTurn(to session: DemoSession) {
+        let task = "Find every date that is parsed without a time zone."
+        let question = "Are any of them in the invoice export?"
+        let reply = "No. The invoice export passes a time zone everywhere."
+        let agent = addDelegate(to: session, name: "", description: "Find dates parsed without a time zone", task: task,
+                                running: false, minutesAgo: 3_080, report: reply)
+        session.delegates[session.delegates.count - 1].row.description = ""
+        addHistory(agent, [exchange(task, [], answer: "Two reports parse a date without one.")])
+        markSeen(agent)
+        let id = session.delegates[session.delegates.count - 1].row.delegateId
+        let send = DemoTool(
+            name: "delegate_send",
+            arguments: String(decoding: DemoWire.encode(["to": id, "content": question]), as: UTF8.self),
+            intent: "Ask about the invoice export", output: "\(reply)\n[delegate_id \(id) · completed]",
+            raw: ["delegate_id": .string(id), "type": "delegate", "action": "completed", "status": "completed",
+                  "running_in_background": false, "transcript_ref": .string(agent.ref), "output": .string(reply),
+                  "truncated": false, "task": .string(task)])
+        addHistory(session, [exchange(
+            "Does anything still parse dates without a time zone?",
+            [
+                DemoRound(prose: "I'll have an agent look.", tools: [
+                    DemoTools.delegate(nil, prompt: task, id: id, child: agent.id, "Find dates without a time zone"),
+                ]),
+                DemoRound(prose: "Two reports do. I'll ask about the export.", tools: [send]),
+            ],
+            answer: "Two reports parse dates without a time zone. The invoice export does not.")], startMinutes: 20)
+        markSeen(session)
     }
 
     /// A read of an image in the launch-time session, as a hub records one:

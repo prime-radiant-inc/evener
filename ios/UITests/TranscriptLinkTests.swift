@@ -6,6 +6,9 @@ final class TranscriptLinkTests: EvenerUITestCase {
     /// The rate limiter review: its launch names no agent, and the hub no
     /// longer lists the watch that notified it.
     private let rateLimiterReview = "local:931f4301f4181b77d0fb0f"
+    /// The date library upgrade: it starts an agent without naming it, then
+    /// messages it.
+    private let dateLibraryUpgrade = "local:5f9c70283b5e34b98e44ea"
     /// A row's slot at the default text size: one line and the space around it.
     private let slot: CGFloat = 44
 
@@ -38,6 +41,22 @@ final class TranscriptLinkTests: EvenerUITestCase {
         waitFor("conversation.agentIdentity")
         tap("BackButton")
         waitFor(first("transcript.go.agent.", in: element(call.identifier)))
+    }
+
+    /// A launch need not name its agent, which is then known only by an id.
+    /// The row goes to the agent and never shows the id.
+    func testAnAgentKnownOnlyByItsIDIsReachedWithoutShowingTheID() {
+        for tool in ["delegate_send", "delegate"] {
+            launch("-demo", "idle", "-session", dateLibraryUpgrade)
+            let link = waitFor(first("transcript.go.agent.", in: recordedLinkRow(tool)))
+            let id = link.identifier.replacingOccurrences(of: "transcript.go.agent.", with: "")
+            XCTAssertFalse(id.isEmpty)
+            XCTAssertFalse(link.label.isEmpty)
+            XCTAssertFalse(link.label.contains(id), "\(tool) shows its agent's id")
+            shot("agent-unnamed-\(tool)")
+            link.tap()
+            waitFor("conversation.agentIdentity")
+        }
     }
 
     func testALaunchWithNoAgentFinishedOrInFlightIsAStepThatOpens() {

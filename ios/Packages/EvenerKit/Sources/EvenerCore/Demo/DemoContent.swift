@@ -150,7 +150,7 @@ enum DemoTools {
         }
     }
 
-    static func delegate(_ name: String, prompt: String, id: String, child: String, _ intent: String) -> DemoTool {
+    static func delegate(_ name: String?, prompt: String, id: String, child: String, _ intent: String) -> DemoTool {
         DemoTool(name: "delegate", arguments: DemoToolArguments.delegate(name: name, prompt: prompt), intent: intent,
                  output: "{\"delegate_id\":\"\(id)\",\"child_session_id\":\"\(child)\",\"status\":\"running\",\"transcript_ref\":\"local:\(child)\"}")
     }
