@@ -147,3 +147,23 @@ export function foldTurnEntries(turn: ProjectedTurn): (ProjectedEntry | ToolRun)
 export function intentGroupId(firstEntryId: string | undefined): string {
   return `intent-group:${firstEntryId ?? "empty"}`;
 }
+
+export type IntentGroupEntry = Extract<ProjectedEntry, { kind: "intent" }>;
+
+export interface ActionGroupFacts {
+  readonly firstAction: IntentGroupEntry | undefined;
+  readonly actionCount: number;
+}
+
+/** The one rule for which entry names an action group and how many actions it
+ * counts: the first intent entry in reading order, never a thought. */
+export function actionGroupFacts(entries: readonly ProjectedEntry[]): ActionGroupFacts {
+  let firstAction: IntentGroupEntry | undefined;
+  let actionCount = 0;
+  for (const entry of entries) {
+    if (entry.kind !== "intent") continue;
+    firstAction ??= entry;
+    actionCount += 1;
+  }
+  return { firstAction, actionCount };
+}

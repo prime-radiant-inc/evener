@@ -465,11 +465,13 @@ test("an action is searched by its rationale and the hit opens its collapsed gro
   ]);
   // A cross-turn action group names its own row id.
   const entries: IntentEntry[] = [intentEntry("c1", "list the repo"), intentEntry("c2", "grep for the needle")];
+  const turn = { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel;
   const group: TranscriptBodyRow = {
     kind: "intentGroup",
     id: "intent-group:intent:c1",
-    turn: { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel,
+    turn,
     entries,
+    turns: [turn],
     sourceTurnIndex: 0,
     sourceTurnIndexes: [0],
     sourceTurnIds: ["t"],
@@ -1331,11 +1333,13 @@ test("an ordinary intent row is searchable from its outline, while a delegate br
     { ...shell, item: { ...shell.item, bodyOmitted: true } },
     { ...delegate, item: { ...delegate.item, bodyOmitted: true } },
   ] as IntentEntry[];
+  const turn = { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel;
   const group: TranscriptBodyRow = {
     kind: "intentGroup",
     id: "intent-group:intent:c1",
-    turn: { id: "t", status: "completed", items: entries.map((entry) => entry.item) } as unknown as TurnModel,
+    turn,
     entries,
+    turns: [turn],
     sourceTurnIndex: 0,
     sourceTurnIndexes: [0],
     sourceTurnIds: ["t"],

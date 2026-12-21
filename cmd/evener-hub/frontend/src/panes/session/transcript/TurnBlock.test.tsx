@@ -533,7 +533,8 @@ test("an intent-less read_file shows the Read summary, never 'Action summary una
 test("a folded action group keeps its anchor without preparing the tools until opened", () => {
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
   const actions = Array.from({ length: 48 }, (_, i) => toolItem(`call${i}`, "read_file"));
-  const entries = turn(actions, { status: "completed" }, config).entries.filter((entry) => entry.kind === "intent");
+  const projected = turn(actions, { status: "completed" }, config);
+  const entries = projected.entries.filter((entry) => entry.kind === "intent");
   let lookups = 0;
   for (const action of actions) {
     Object.defineProperty(action, "toolName", {
@@ -543,7 +544,11 @@ test("a folded action group keeps its anchor without preparing the tools until o
       },
     });
   }
-  const group = () => withConfig(config, <ProjectedIntentGroup entries={entries} viewAnchorIndex={1} />);
+  const group = () =>
+    withConfig(
+      config,
+      <ProjectedIntentGroup entries={entries} turns={entries.map(() => projected.source)} viewAnchorIndex={1} />,
+    );
   const { container, rerender } = render(group());
   rerender(group());
   const anchor = container.querySelector("[data-view-anchor-members]");
@@ -676,6 +681,34 @@ test("a thought before the first call does not name the Intent action group", ()
     element.getAttribute("data-view-anchor-id"),
   );
   expect(anchors).toEqual(["leading-thought", "intent:leading-call"]);
+});
+
+test("a suppressed call does not create a ghost action group or hide an adjacent thought", () => {
+  const config = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: true,
+    toolCalls: false,
+    reasoning: false,
+    expandByDefault: false,
+    thinkingOpenByDefault: false,
+  });
+  const thought = item({
+    id: "ghost-thought",
+    type: "reasoning",
+    status: "completed",
+    reasoningSummaries: [["the visible thought"]],
+  });
+  const view = item({
+    id: "ghost-view",
+    type: "commandExecution",
+    toolName: "task_list",
+    argumentsJSON: JSON.stringify({ action: "view" }),
+    status: "completed",
+  });
+  render(withConfig(config, <TurnBlock turn={turn([thought, view], { status: "completed" }, config)} />));
+
+  expect(screen.queryByTestId("intent-group")).toBeNull();
+  expect(screen.getByTestId("think-block")).toBeTruthy();
 });
 
 test("named Intent opens only its action group while generic interaction and system disclosures stay closed", () => {
@@ -1297,7 +1330,10 @@ test("a completed intent group closes after its trailing tool calls", () => {
   };
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }, { roundTimings: true });
   render(
-    withConfig(config, <ProjectedIntentGroup rowId="intent-group-row" entries={[entry]} separatorTurn={source} />),
+    withConfig(
+      config,
+      <ProjectedIntentGroup rowId="intent-group-row" entries={[entry]} turns={[source]} separatorTurn={source} />,
+    ),
   );
   const group = document.querySelector('[data-transcript-row-id="intent-group-row"]');
   expect(group?.contains(screen.getByTestId("turn-separator"))).toBe(true);

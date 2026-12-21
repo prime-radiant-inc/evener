@@ -10,6 +10,7 @@ import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
 import type { ComponentType } from "react";
 import type { TranscriptRenderContextValue } from "../../../transcriptDisplay/renderContext";
 import { RawItemView } from "./RawItemView";
+import { toolRendererFor } from "./toolRenderers";
 
 export interface ItemRenderProps {
   item: ItemModel;
@@ -160,4 +161,18 @@ export function threadFingerprintForItem(
   });
   commandFingerprints.set(thread, { summarySuffix, value });
   return value;
+}
+
+/** Snapshot fingerprint for a projected entry, skipping the descriptor lookup
+ * for every non-tool entry. */
+export function threadFingerprintForEntry(
+  entry: { readonly item: ItemModel },
+  thread: ThreadModel | undefined,
+): string {
+  if (entry.item.type !== "commandExecution") return "";
+  return threadFingerprintForItem(
+    entry.item,
+    thread,
+    toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
+  );
 }

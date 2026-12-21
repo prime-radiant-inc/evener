@@ -30,12 +30,11 @@ import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/syst
 import { isCurrentThought } from "./messages/thoughtState";
 import { hasVisibleTurnMeta } from "./messages/turnMeta";
 import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
-import { foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import { actionGroupFacts, foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import { asTurnError } from "./turnFailure";
 import "./tools";
 import { toolRendererFor } from "./toolRenderers";
 
-type IntentEntry = Extract<ProjectedEntry, { kind: "intent" }>;
 type QuietWakeEntry = Extract<ProjectedEntry, { kind: "item" | "critical" | "thinking" }>;
 /** Every projected entry that carries an item, the shapes a system run or a
  * tool run can absorb. A tool-repair notice is a `critical` entry, and the
@@ -81,9 +80,8 @@ export interface TranscriptIntentGroupRow {
   readonly turn: TurnModel;
   /** The stretch's calls and thoughts, in reading order. */
   readonly entries: readonly ProjectedEntry[];
-  /** Each entry's displayed turn, parallel to `entries`; absent on a
-   * hand-built group whose entries all share `turn`. */
-  readonly turns?: readonly TurnModel[];
+  /** Each entry's displayed turn, parallel to `entries`. */
+  readonly turns: readonly TurnModel[];
   readonly sourceTurnIndex: number;
   readonly sourceTurnIndexes: readonly number[];
   readonly sourceTurnIds: readonly string[];
@@ -209,10 +207,11 @@ function quietWakeEntries(turn: ProjectedTurn): { entries: readonly QuietWakeEnt
 
 // ---- what renders at all ---------------------------------------------------
 
-/** A tool call whose descriptor renders nothing (task_list `view`, a malformed
- * non-mutation) neither joins a tool card nor splits one. */
+/** A tool call (as a plain item or an intent entry) whose descriptor renders
+ * nothing (task_list `view`, a malformed non-mutation) neither joins a tool
+ * card nor splits one. */
 function isSuppressedEntry(entry: ProjectedEntry): boolean {
-  if (entry.kind !== "item" || entry.item.type !== "commandExecution") return false;
+  if (entry.kind !== "intent" && (entry.kind !== "item" || entry.item.type !== "commandExecution")) return false;
   return toolRendererFor(entry.item.toolName ?? "").suppress?.(entry.item) === true;
 }
 
@@ -246,9 +245,9 @@ type ToolCardMembership = "row" | "suppressed" | "other";
 
 function toolCardMembership(entry: ProjectedEntry | ToolRun): ToolCardMembership {
   if (entry.kind === "run") return "row";
-  if (entry.kind === "intent") return "other";
+  if (entry.kind === "intent") return isSuppressedEntry(entry) ? "suppressed" : "other";
   if (entry.item.type !== "commandExecution" || htmlDisplayID(entry.item)) return "other";
-  return toolRendererFor(entry.item.toolName ?? "").suppress?.(entry.item) ? "suppressed" : "row";
+  return isSuppressedEntry(entry) ? "suppressed" : "row";
 }
 
 /** Each laid-out entry's position in its tool card, or undefined for a row that
@@ -310,37 +309,36 @@ function isActionStretchEntry(entry: ProjectedEntry): boolean {
   return entry.kind === "intent" || isActionStretchThought(entry);
 }
 
+/** A stretch member that renders nothing: an empty settled thought, or a call
+ * its descriptor suppresses (task_list `view`, a malformed non-mutation). */
+function isIgnoredStretchEntry(entry: ProjectedEntry, turnItems: readonly ItemModel[]): boolean {
+  return isSuppressedEntry(entry) || (isActionStretchThought(entry) && isZeroRenderEntry(entry, turnItems));
+}
+
 /**
  * Records a contiguous intent run's segments. A run is one intentGroup row,
  * except where it must break: at a turn carrying a failure (the same split
  * TurnBlock already makes), at a turn that is not adjacent (a visible turn
- * between them breaks the run), and at the seen-divider boundary turn - a
+ * between them breaks the run), at a quiet-wake turn (whose rows the
+ * quiet-yield coalescer owns), and at the seen-divider boundary turn - a
  * group spanning the divider would leave the divider with no exact
  * chronological slot.
  *
  * A run holds calls and the thoughts among them (matching iPhone's action
  * groups), but only a run with at least one call becomes a group: thoughts
  * with no call in their stretch stay rows of their own, and a thought that
- * renders nothing neither joins nor breaks a stretch.
+ * renders nothing or a suppressed call neither joins nor breaks a stretch.
  */
 function intentSegments(
   projection: TranscriptProjection,
+  displayedTurns: readonly TurnModel[],
   boundaryIndex: number,
 ): {
   segmentByEntry: ReadonlyMap<string, IntentSegment>;
 } {
-  const flat = projection.turns.flatMap((turn, turnIndex) => {
-    const displayed = displayedTurn(turn);
-    return turn.entries.map((entry) => ({
-      entry,
-      turnIndex,
-      turnItems: turn.visibleItems,
-      displayed,
-    }));
-  });
+  const flat = projection.turns.flatMap((turn, turnIndex) => turn.entries.map((entry) => ({ entry, turnIndex, turn })));
   const segmentByEntry = new Map<string, IntentSegment>();
-  const isIgnoredThought = (item: (typeof flat)[number]) =>
-    isActionStretchThought(item.entry) && isZeroRenderEntry(item.entry, item.turnItems);
+  const displayedFor = (item: (typeof flat)[number]) => displayedTurns[item.turnIndex] ?? displayedTurn(item.turn);
 
   const shouldSplit = (previous: number, current: number): boolean => {
     if (current <= previous) return false;
@@ -351,6 +349,11 @@ function intentSegments(
     const currentTurn = projection.turns[current];
     if (previousTurn !== undefined && asTurnError(previousTurn.source.error)) return true;
     if (currentTurn !== undefined && asTurnError(currentTurn.source.error)) return true;
+    // A quiet-wake turn's content is coalesced into a quiet-yield group that
+    // discards planTurn's own rows. No action segment may start or continue
+    // across that boundary or its row would be dropped.
+    if (previousTurn !== undefined && quietWakeEntries(previousTurn) !== undefined) return true;
+    if (currentTurn !== undefined && quietWakeEntries(currentTurn) !== undefined) return true;
     for (let mid = previous + 1; mid < current; mid += 1) {
       const middle = projection.turns[mid];
       if (middle === undefined || !isEmptyHiddenTurn(middle)) return true;
@@ -372,35 +375,37 @@ function intentSegments(
       end += 1;
     }
 
-    let segmentStart = cursor;
-    for (let index = cursor + 1; index <= end; index += 1) {
-      const previous = flat[index - 1];
-      const current = flat[index];
-      const splits =
-        current !== undefined && previous !== undefined && shouldSplit(previous.turnIndex, current.turnIndex);
-      if (!splits && index < end) continue;
-      const run = flat.slice(segmentStart, index);
-      const members = run.filter((item) => !isIgnoredThought(item));
-      const entries = members.map((item) => item.entry);
-      const firstAction = entries.find((entry): entry is IntentEntry => entry.kind === "intent");
-      const firstMember = members[0];
-      const sourceTurnIndexes = [...new Set(members.map((item) => item.turnIndex))];
-      const lastMember = members.at(-1);
+    let members: (typeof flat)[number][] = [];
+    const addSegment = () => {
+      const run = members;
+      members = [];
+      const entries = run.map((item) => item.entry);
+      const { firstAction } = actionGroupFacts(entries);
+      const firstMember = run[0];
+      const sourceTurnIndexes = [...new Set(run.map((item) => item.turnIndex))];
+      const lastMember = run.at(-1);
       if (firstAction !== undefined && firstMember !== undefined && sourceTurnIndexes.length > 0) {
         const segment: IntentSegment = {
           id: intentGroupId(firstAction.id),
           entries,
-          turns: members.map((item) => item.displayed),
+          turns: run.map(displayedFor),
           sourceTurnIndexes,
           sourceTurnIds: sourceTurnIndexes.map((turnIndex) => projection.turns[turnIndex]?.id ?? ""),
           firstTurnIndex: firstMember.turnIndex,
           firstEntryId: firstMember.entry.id,
           lastTurnIndex: lastMember?.turnIndex ?? firstMember.turnIndex,
         };
-        for (const item of members) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
+        for (const item of run) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
       }
-      segmentStart = index;
+    };
+    for (let index = cursor; index < end; index += 1) {
+      const current = flat[index];
+      if (current === undefined) continue;
+      const previous = flat[index - 1];
+      if (index > cursor && previous !== undefined && shouldSplit(previous.turnIndex, current.turnIndex)) addSegment();
+      if (!isIgnoredStretchEntry(current.entry, displayedFor(current).items)) members.push(current);
     }
+    addSegment();
     cursor = end;
   }
   return { segmentByEntry };
@@ -426,9 +431,9 @@ function planTurn(
   projection: TranscriptProjection,
   turn: ProjectedTurn,
   turnIndex: number,
+  displayed: TurnModel,
   segmentByEntry: ReadonlyMap<string, IntentSegment>,
 ): TurnBlockPlan {
-  const displayed = displayedTurn(turn);
   const quiet = quietWakeEntries(turn);
 
   const laidOut = foldTurnEntries(turn);
@@ -454,7 +459,7 @@ function planTurn(
       });
       continue;
     }
-    const segment = segmentByEntry.get(entryKey(turnIndex, laid));
+    const segment = isActionStretchEntry(laid) ? segmentByEntry.get(entryKey(turnIndex, laid)) : undefined;
     if (segment !== undefined) {
       if (segment.firstTurnIndex === turnIndex && segment.firstEntryId === laid.id) {
         content.push({
@@ -495,9 +500,18 @@ function planTurn(
   }
 
   const failure = asTurnError(turn.source.error);
-  const last = laidOut.at(-1);
+  let last: ProjectedEntry | ToolRun | undefined;
+  for (let index = laidOut.length - 1; index >= 0; index -= 1) {
+    const candidate = laidOut[index];
+    if (candidate === undefined) continue;
+    if (candidate.kind !== "run" && isIgnoredStretchEntry(candidate, displayed.items)) continue;
+    last = candidate;
+    break;
+  }
   const lastSegment =
-    last !== undefined && last.kind !== "run" ? segmentByEntry.get(entryKey(turnIndex, last)) : undefined;
+    last !== undefined && last.kind !== "run" && isActionStretchEntry(last)
+      ? segmentByEntry.get(entryKey(turnIndex, last))
+      : undefined;
   // A turn whose entire content continues into a later turn's intent run keeps
   // no separator of its own: the run's last turn carries it once, at the end.
   const separatorSuppressed = lastSegment !== undefined && lastSegment.lastTurnIndex !== turnIndex;
@@ -645,8 +659,11 @@ export function transcriptRowsForProjection(
 ): readonly TranscriptBodyRow[] {
   const boundaryIndex =
     showSeenDividerTurnId === undefined ? -1 : projection.turns.findIndex((turn) => turn.id === showSeenDividerTurnId);
-  const { segmentByEntry } = intentSegments(projection, boundaryIndex);
-  const blocks = projection.turns.map((turn, turnIndex) => planTurn(projection, turn, turnIndex, segmentByEntry));
+  const displayedTurns = projection.turns.map(displayedTurn);
+  const { segmentByEntry } = intentSegments(projection, displayedTurns, boundaryIndex);
+  const blocks = projection.turns.map((turn, turnIndex) =>
+    planTurn(projection, turn, turnIndex, displayedTurns[turnIndex] ?? displayedTurn(turn), segmentByEntry),
+  );
 
   const rows: TranscriptBodyRow[] = [];
   // Empty hidden turns scanned while looking for a later quiet turn; they join

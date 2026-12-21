@@ -32,12 +32,10 @@ import { SeenDivider } from "./flow/SeenDivider";
 import { rowRoleFor } from "./layoutRoles";
 import { TurnSeparator } from "./messages";
 import { SystemNoticeGroup } from "./messages/SystemNoticeItem";
-import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
-import { ToolCallItem } from "./ToolCallItem";
+import { type StreamSettlementMap, sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
 import { ToolRunGroup } from "./ToolRunGroup";
 import { TurnFailureEndCap } from "./TurnFailureEndCap";
-import { toolRendererFor } from "./toolRenderers";
-import { intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import { actionGroupFacts, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import type {
   TranscriptIntentGroupRow,
   TranscriptItemRow,
@@ -49,7 +47,7 @@ import type {
 } from "./transcriptRows";
 import styles from "./turnblock.module.css";
 import { asTurnError } from "./turnFailure";
-import { itemRendererFor, threadFingerprintForItem } from "./types";
+import { itemRendererFor, threadFingerprintForEntry } from "./types";
 
 const CLASS = {
   turn: requireClass(styles.turn, "turnblock.module.css", "turn"),
@@ -116,12 +114,19 @@ function runAnchorFor(run: ToolRun, viewAnchorIndex: number | undefined) {
 // stands in for them: its first action's anchor (a leading thought does not
 // name the group), listing every entry it holds. Open, each entry carries its
 // own anchor instead.
-function closedIntentGroupAnchorFor(entries: readonly ProjectedEntry[], viewAnchorIndex: number | undefined) {
-  const first = entries.find((entry) => entry.kind === "intent") ?? entries[0];
-  if (!first) return undefined;
-  const anchor = projectedEntryAnchor(first, viewAnchorIndex);
+function closedIntentGroupAnchorFor(
+  leader: ProjectedEntry | undefined,
+  entries: readonly ProjectedEntry[],
+  viewAnchorIndex: number | undefined,
+) {
+  if (!leader) return undefined;
+  const anchor = projectedEntryAnchor(leader, viewAnchorIndex);
   if (!anchor) return undefined;
   return { ...anchor, "data-view-anchor-members": entries.map((entry) => stableEntryKey(entry)).join(",") };
+}
+
+function syntheticEntryTurn(entry: ProjectedEntry): TurnModel {
+  return { id: entry.turnId, status: "completed", items: [entry.item] };
 }
 
 /** Whether an intent group starts expanded with nothing recorded. ProjectedIntentGroup
@@ -135,12 +140,13 @@ export interface ProjectedIntentGroupProps {
   entries: readonly ProjectedEntry[];
   /** Each entry's displayed turn, parallel to `entries`; a group spanning
    * turns lists one per member. */
-  turns?: readonly TurnModel[];
+  turns: readonly TurnModel[];
   rowId?: string;
   sourceTurnIds?: readonly string[];
   separatorTurn?: TurnModel;
   viewAnchorIndex?: number;
   showSeenDivider?: boolean;
+  settlement?: Pick<StreamSettlementMap, "reactKeyFor">;
   sessionRef?: string;
   renderContext?: TranscriptRenderContextValue;
   thread?: ThreadModel;
@@ -154,6 +160,7 @@ export function ProjectedIntentGroup({
   separatorTurn,
   viewAnchorIndex,
   showSeenDivider = false,
+  settlement,
   sessionRef,
   renderContext,
   thread,
@@ -162,12 +169,12 @@ export function ProjectedIntentGroup({
   const { config } = context;
   const itemRenderContext = renderContext ?? context;
   const scope = disclosureScopeForSession(context, undefined);
-  const firstAction = entries.find((entry) => entry.kind === "intent");
-  const identity = rowId ?? intentGroupId(firstAction?.id ?? entries[0]?.id);
+  const { firstAction, actionCount } = actionGroupFacts(entries);
+  const firstEntry = firstAction ?? entries[0];
+  const identity = rowId ?? intentGroupId(firstEntry?.id);
   const disclosureKey = scopedDisclosureId(scope, identity);
   const fallback = intentGroupDefaultOpen(config, scope, identity);
   const open = isDisclosureOpen(disclosureKey, fallback);
-  const actionCount = entries.filter((entry) => entry.kind === "intent").length;
   return (
     <>
       {showSeenDivider && <SeenDivider />}
@@ -175,7 +182,7 @@ export function ProjectedIntentGroup({
         className={transcriptStyles.intentGroup}
         data-transcript-row-id={rowId}
         data-transcript-source-turn-ids={sourceTurnIds.join(",") || undefined}
-        {...(open ? undefined : closedIntentGroupAnchorFor(entries, viewAnchorIndex))}
+        {...(open ? undefined : closedIntentGroupAnchorFor(firstEntry, entries, viewAnchorIndex))}
       >
         <Disclosure
           variant="rule"
@@ -189,39 +196,21 @@ export function ProjectedIntentGroup({
               {open &&
                 entries.map((entry, index) => {
                   const memberKey = stableEntryKey(entry);
-                  const entryTurn = turns?.[index] ?? {
-                    id: entry.turnId,
-                    status: "completed" as const,
-                    items: [entry.item],
-                  };
+                  const entryTurn = turns[index] ?? syntheticEntryTurn(entry);
                   return (
-                    <div key={memberKey} {...projectedEntryAnchor(entry, viewAnchorIndex)}>
-                      {entry.kind === "intent" ? (
-                        <ToolCallItem
-                          item={entry.item}
-                          turn={entryTurn}
-                          live={entry.item.status === "inProgress"}
-                          sessionRef={sessionRef}
-                          projectedSummary={statedIntentOf(entry.item) === undefined ? entry.rationale : undefined}
-                          renderContext={itemRenderContext}
-                          thread={thread}
-                          threadFingerprint={threadFingerprintForItem(
-                            entry.item,
-                            thread,
-                            toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
-                          )}
-                        />
-                      ) : (
-                        <ProjectedItem
-                          entry={entry}
-                          turn={entryTurn}
-                          live={isItemLive(entry.item)}
-                          displayKey={memberKey}
-                          sessionRef={sessionRef}
-                          renderContext={itemRenderContext}
-                          thread={thread}
-                        />
-                      )}
+                    <div
+                      key={settlement?.reactKeyFor(entry) ?? memberKey}
+                      {...projectedEntryAnchor(entry, viewAnchorIndex)}
+                    >
+                      <ProjectedItem
+                        entry={entry}
+                        turn={entryTurn}
+                        live={isItemLive(entry.item)}
+                        displayKey={memberKey}
+                        sessionRef={sessionRef}
+                        renderContext={itemRenderContext}
+                        thread={thread}
+                      />
                     </div>
                   );
                 })}
@@ -248,7 +237,7 @@ function ProjectedItem({
   closesExchange,
   agentLabel,
 }: {
-  entry: Exclude<ProjectedEntry, { kind: "intent" }>;
+  entry: ProjectedEntry;
   turn: TurnModel;
   live: boolean;
   displayKey: string;
@@ -260,6 +249,12 @@ function ProjectedItem({
   agentLabel?: string;
 }) {
   const ItemRenderer = itemRendererFor(entry.item.type);
+  const projectedSummary =
+    entry.kind === "critical"
+      ? entry.summary
+      : entry.kind === "intent" && statedIntentOf(entry.item) === undefined
+        ? entry.rationale
+        : undefined;
   return (
     <ItemRenderer
       item={entry.item}
@@ -270,17 +265,13 @@ function ProjectedItem({
       opensExchange={opensExchange}
       closesExchange={closesExchange}
       agentLabel={agentLabel}
-      projectedSummary={entry.kind === "critical" ? entry.summary : undefined}
+      projectedSummary={projectedSummary}
       contentFree={entry.kind === "thinking"}
       contentFreeLive={entry.kind === "thinking" ? entry.live : undefined}
       redacted={entry.kind === "critical" && entry.redacted}
       renderContext={renderContext}
       thread={thread}
-      threadFingerprint={threadFingerprintForItem(
-        entry.item,
-        thread,
-        toolRendererFor(entry.item.toolName ?? "").summarySuffix?.(entry.item, thread),
-      )}
+      threadFingerprint={threadFingerprintForEntry(entry, thread)}
     />
   );
 }
@@ -358,7 +349,7 @@ export function ProjectedQuietYieldGroup({
                     <div key={memberKey} {...projectedEntryAnchor(entry, viewAnchorIndex)}>
                       <ProjectedItem
                         entry={entry}
-                        turn={turn ?? { id: entry.turnId, status: "completed", items: [entry.item] }}
+                        turn={turn ?? syntheticEntryTurn(entry)}
                         live={false}
                         sessionRef={sessionRef}
                         displayKey={memberKey}
@@ -390,6 +381,7 @@ export function ProjectedQuietYieldGroup({
 export interface TranscriptRowViewProps {
   /** Row index in the flattened transcript row list; the scroll anchor. */
   readonly index: number;
+  readonly settlement?: Pick<StreamSettlementMap, "reactKeyFor">;
   readonly sessionRef?: string;
   readonly renderContext?: TranscriptRenderContextValue;
   readonly thread?: ThreadModel;
@@ -519,6 +511,7 @@ export function TranscriptSystemGroupRowView({
 export function TranscriptIntentGroupRowView({
   row,
   index,
+  settlement,
   sessionRef,
   renderContext,
   thread,
@@ -531,6 +524,7 @@ export function TranscriptIntentGroupRowView({
       rowId={row.id}
       sourceTurnIds={row.sourceTurnIds}
       viewAnchorIndex={index}
+      settlement={settlement}
       sessionRef={sessionRef}
       renderContext={renderContext ?? providerContext}
       thread={thread}

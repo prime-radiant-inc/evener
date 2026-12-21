@@ -3479,6 +3479,82 @@ describe("stream settlement", () => {
     const grownDetails = grown.querySelector("details");
     expect(grownDetails?.open).toBe(true);
   });
+
+  test("a settled streamed thought inside an action group keeps its DOM node and expansion", async () => {
+    const streamId = "stream:r1/0:reasoning";
+    const summary = [["thinking about the needle"]];
+    const call = {
+      id: "call_reason",
+      turnId: "turn_reason",
+      type: "commandExecution",
+      toolName: "read_file",
+      description: "Read the file",
+      status: "completed",
+    };
+    const live = {
+      ...fixture,
+      turns: [
+        {
+          id: "turn_reason",
+          status: "inProgress",
+          items: [
+            call,
+            {
+              id: streamId,
+              turnId: "turn_reason",
+              type: "reasoning",
+              text: "",
+              status: "inProgress",
+              roundId: "r1",
+              reasoningSummaries: summary,
+            },
+          ],
+        },
+      ],
+    } as ThreadModel;
+    const settled = {
+      ...fixture,
+      turns: [
+        {
+          id: "turn_reason",
+          status: "completed",
+          items: [
+            call,
+            {
+              id: "recorded_reason",
+              turnId: "turn_reason",
+              type: "reasoning",
+              text: "thinking about the needle",
+              status: "completed",
+              roundId: "r1",
+              reasoningSummaries: summary,
+            },
+          ],
+        },
+      ],
+    } as ThreadModel;
+    const config = preset("intent");
+    const body = (model: ThreadModel) => (
+      <TranscriptBody model={model} config={config} surface="live" disclosureScope="settle:group-thought" />
+    );
+
+    const { rerender } = await act(async () => render(body(live)));
+    expect(screen.getByTestId("intent-group")).toBeTruthy();
+    const thought = screen.getByTestId("think-block");
+    const details = thought.querySelector("details");
+    const thoughtSummary = details?.querySelector(":scope > summary");
+    if (details === null || details === undefined || thoughtSummary === null || thoughtSummary === undefined)
+      throw new Error("thought disclosure did not render");
+    if (!details.open) await act(async () => fireEvent.click(thoughtSummary));
+    expect(details.open).toBe(true);
+
+    await act(async () => {
+      rerender(body(settled));
+    });
+    const grown = screen.getByTestId("think-block");
+    expect(grown).toBe(thought);
+    expect(grown.querySelector("details")?.open).toBe(true);
+  });
 });
 
 describe("quiet-yield group disclosures", () => {

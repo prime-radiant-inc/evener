@@ -753,6 +753,7 @@ export function TranscriptBody({
   const renderRow = (row: TranscriptBodyRow, index: number) => {
     const viewProps = {
       index,
+      settlement,
       sessionRef,
       renderContext: itemRenderContext,
       thread: hydratedModel,

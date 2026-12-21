@@ -1792,6 +1792,82 @@ test("a live turn's coalesced run keeps the reading call where it was", async ()
   }
 });
 
+// A live turn's thought starts as a standalone row, then joins its action
+// group when the turn's first call arrives. The group row has a new virtual
+// key, so the thought's reading point must still be restored.
+test("a live thought joining its first action group keeps the reader's place", async () => {
+  const geometry: {
+    width: number;
+    viewportHeight: number;
+    rowHeights: number[];
+    entryBoxes?: Record<string, { top: number; height: number }>;
+  } = {
+    width: 500,
+    viewportHeight: 400,
+    rowHeights: [500, 0],
+    entryBoxes: { '[data-view-anchor-id="thought_1"]': { top: 60, height: 200 } },
+  };
+  const external = installTranscriptGeometry(() => geometry);
+  const listRef = createRef<VirtualListHandle>();
+  const thought = {
+    id: "thought_1",
+    turnId: "t1",
+    type: "reasoning",
+    text: "",
+    status: "completed",
+    reasoningSummaries: [["looking around"]],
+  } as ItemModel;
+  const call = toolItem("call_1", "read_file");
+  const live = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items: [thought] }],
+  } as unknown as ThreadModel;
+  const withCall = {
+    ...makeTranscriptPreviewModel(),
+    turns: [{ id: "t1", status: "inProgress", items: [thought, call] }],
+  } as unknown as ThreadModel;
+  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "intent" });
+  const body = (model: ThreadModel) => (
+    <TranscriptBody
+      model={model}
+      config={config}
+      surface="readOnly"
+      disclosureScope="live-intent-regroup"
+      viewId="live-intent-regroup"
+      listRef={listRef}
+    />
+  );
+  let mounted: ReturnType<typeof render> | undefined;
+  try {
+    mounted = await renderMeasured(body(live));
+    await act(async () => external.notify());
+    const port = listRef.current?.getScrollElement();
+    if (!port) throw new Error("the real body has no scroll port");
+    await act(async () => {
+      port.scrollTop = 40;
+      fireEvent.scroll(port);
+    });
+    const thoughtAnchor = () => port.querySelector<HTMLElement>('[data-view-anchor-id="thought_1"]');
+    expect(thoughtAnchor()?.getBoundingClientRect().top).toBe(20);
+
+    geometry.rowHeights = [600, 0];
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="thought_1"]': { top: 120, height: 200 },
+      '[data-view-anchor-id="intent:call_1"]': { top: 340, height: 120 },
+    };
+    mounted.rerender(body(withCall));
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await act(async () => external.notify());
+    await waitFor(() => expect(port.scrollTop).toBe(100));
+    expect(thoughtAnchor()?.getBoundingClientRect().top).toBe(20);
+  } finally {
+    mounted?.unmount();
+    external.restore();
+    resetTranscriptViewRegistryForTests();
+  }
+});
+
 test("a live turn's coalesced run keeps a following reader on the live end", async () => {
   const geometry: {
     width: number;
