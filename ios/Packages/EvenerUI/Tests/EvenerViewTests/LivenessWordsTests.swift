@@ -3,6 +3,21 @@ import Testing
 @testable import EvenerCore
 @testable import EvenerUI
 
+/// PNG bytes of `image` drawn into a bitmap the test makes, or of a blank one
+/// the same size. The encode cannot fail the way `UIImage.pngData()` can on an
+/// image with no bitmap behind it.
+@MainActor
+private func bitmapBytes(of image: UIImage, blank: Bool = false) -> Data {
+    UIGraphicsImageRenderer(size: image.size, format: image.imageRendererFormat).pngData { _ in
+        if !blank { image.draw(at: .zero) }
+    }
+}
+
+@MainActor
+private func renderedImage(_ content: some View) throws -> UIImage {
+    try #require(ImageRenderer(content: content).uiImage)
+}
+
 @Suite struct LivenessWordsTests {
     private func row(_ reason: BoardReason, state: BoardState = .working) -> BoardRow {
         BoardRow(
@@ -36,13 +51,16 @@ import Testing
         let facts = try #require(LivenessFacts(thread: thread, timeline: [], activity: nil, rowRunningAgents: 0))
         // Localized Text values can have different storage for the same rendered retry.
         func rendered(_ text: Text) throws -> Data {
-            try #require(ImageRenderer(content: text).uiImage?.pngData())
+            bitmapBytes(of: try renderedImage(text))
         }
         for (elapsed, longest) in [(1.0, 720.0), (660, 720), (840, 840)] {
             let live = facts.liveness(at: thread.lastFrameAt.addingTimeInterval(elapsed))
             let words = LivenessWords(board: stuck, live: live) ?? LivenessWords(live)
             let uninterrupted = LivenessWords(facts.liveness(at: thread.lastFrameAt.addingTimeInterval(longest)))
             #expect(words.signal == .needsYou)
+            // Two blank renders would compare equal.
+            let line = try renderedImage(words.line)
+            #expect(bitmapBytes(of: line) != bitmapBytes(of: line, blank: true))
             #expect(try rendered(words.line) == rendered(uninterrupted.line))
             #expect(try rendered(words.spoken) == rendered(uninterrupted.spoken))
         }
@@ -54,13 +72,13 @@ import Testing
             func render(width: CGFloat, silence: Duration) throws -> UIImage {
                 let words = try #require(LivenessWords(board: row(.stuck(silence: silence)), live: retry))
                 let view = LivenessLabel(words: words).frame(width: width).dynamicTypeSize(size)
-                return try #require(ImageRenderer(content: view).uiImage)
+                return try renderedImage(view)
             }
             let compact = try render(width: 320, silence: .seconds(720))
             let wide = try render(width: 600, silence: .seconds(720))
             let later = try render(width: 320, silence: .seconds(780))
             #expect(compact.size.height > wide.size.height)
-            #expect(try #require(compact.pngData()) != #require(later.pngData()))
+            #expect(bitmapBytes(of: compact) != bitmapBytes(of: later))
         }
     }
 
