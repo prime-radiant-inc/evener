@@ -514,6 +514,36 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(!text.contains("\"message\""))
     }
 
+    @Test func recordedEnvelopeArtifactsStaySearchableWithoutStructuredResult() throws {
+        let report = "Reviewed the patch."
+        let artifact = "/tmp/artifacts/RECORDED_ARTIFACT_PATH_8e4b.txt"
+        let decision = "RECORDED_DECISION_NEEDLE_1f9c"
+        let envelope = JSONValue.object([
+            "message": .string(report),
+            "data": .object(["verdict": .string("ship")]),
+            "artifacts": .array([.string(artifact)]),
+            "decision": .string(decision),
+        ])
+        let storedMessage = try String(decoding: JSONEncoder().encode(envelope), as: UTF8.self)
+        let packet = JSONValue.object([
+            "kind": .string("reported"),
+            "message": .string(storedMessage),
+        ])
+        let body = try String(decoding: JSONEncoder().encode(packet), as: UTF8.self)
+        let frame = """
+            <delegate-notification delegate_id="dlg_1" name="audit">\(body)</delegate-notification>
+            """
+        let notification = try notification(frame)
+        #expect(notification.message == report)
+        #expect(notification.structuredResult == ["verdict": "ship"])
+        let text = NotificationRowFacts(notification).searchText
+        #expect(text.contains(artifact))
+        #expect(text.contains(decision))
+        #expect(text.contains("ship"))
+        #expect(occurrences(of: report, in: text) == 1)
+        #expect(!text.contains("\"message\""))
+    }
+
     @Test func aLargeReportWithASmallStructuredResultKeepsTheResultSearchable() throws {
         let cap = jobOutputPageMaxBytes
         let preview = NotificationRowFacts.searchDisplayLimit

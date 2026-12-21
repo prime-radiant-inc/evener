@@ -157,8 +157,8 @@ public struct SteeringNotification: Hashable, Sendable {
     public var structuredResult: JSONValue?
     public var structuredResultValid: Bool?
     public var structuredResultReason: String?
-    /// The structured result as delivered, kept for Find when the row unwraps
-    /// a default envelope to its data or refuses an invalid result.
+    /// The structured result as delivered, or a recorded packet's message
+    /// envelope, kept for Find when the row unwraps or refuses its result.
     var deliveredStructuredResult: JSONValue?
     public var concerns: [String]
     /// The verbatim block.
@@ -380,13 +380,13 @@ private func terminalPacket(_ body: String) -> TerminalPacket? {
 /// A reported packet's message: the plain message, or the canonical output
 /// envelope {message, data, artifacts[, decision]}, whose message is the
 /// report and whose data is the schema output.
-private func packetEnvelope(_ text: String) -> (message: String, data: JSONValue?)? {
+private func packetEnvelope(_ text: String) -> (message: String, data: JSONValue?, payload: JSONValue)? {
     guard let parsed = jsonRecord(text), let message = parsed["message"]?.stringValue,
         parsed["data"] != nil, let artifacts = parsed["artifacts"]?.arrayElements,
         artifacts.allSatisfy({ $0.stringValue != nil }),
         parsed.keys.allSatisfy(canonicalEnvelopeKeys.contains)
     else { return nil }
-    return (message.trimmed, parsed["data"])
+    return (message.trimmed, parsed["data"], .object(parsed))
 }
 
 /// A no-schema delegate's capture of its whole default envelope, whose data
@@ -425,6 +425,7 @@ private func delegatePacketNotification(
     if let value = message, value == packetEndingWords(packet) { message = nil }
     let reported = packet.kind == "reported"
     let captured = packet.structuredResult ?? envelope?.data
+    let delivered = packet.structuredResult ?? envelope?.payload
     let unwraps =
         packet.structuredResultSource != "schema"
         && captured?.objectMembers.map { isDefaultEnvelopeCopy($0, envelopeMessage: envelope?.message) } == true
@@ -437,7 +438,7 @@ private func delegatePacketNotification(
     notification.error = packet.error.nonEmpty
     notification.message = message
     if reported {
-        notification.deliveredStructuredResult = captured
+        notification.deliveredStructuredResult = delivered
         if packet.structuredResultValid != false {
             notification.structuredResult = unwraps ? captured?["data"] : captured
         }

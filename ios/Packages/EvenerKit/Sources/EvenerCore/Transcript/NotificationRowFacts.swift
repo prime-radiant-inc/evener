@@ -212,9 +212,9 @@ public struct NotificationRowFacts: Equatable, Sendable {
         return joinedUnique(fields, limit: searchOutputLimit)
     }
 
-    /// A default-envelope structured result repeats the report in its message;
-    /// Find reads that message once as the report's own lines and keeps the
-    /// distinct fields around it.
+    /// An envelope's structured result repeats the report in its message; Find
+    /// reads that message once as the report's own lines and keeps the distinct
+    /// fields around it.
     private static func structuredResultText(for notification: SteeringNotification) -> String? {
         guard let result = notification.deliveredStructuredResult ?? notification.structuredResult else { return nil }
         if case .object(var members) = result,
