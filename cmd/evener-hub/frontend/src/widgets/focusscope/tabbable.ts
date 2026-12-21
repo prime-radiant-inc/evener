@@ -14,13 +14,15 @@ const FOCUSABLE_SELECTOR = [
   "summary",
 ].join(",");
 
-// Walks up from `el` checking computed style on each ancestor, so an
-// element hidden by an ancestor's display:none or visibility:hidden isn't
-// treated as tabbable even though it matches FOCUSABLE_SELECTOR itself.
+// Walks up from `el` checking computed style and inertness on each ancestor,
+// so an element hidden by an ancestor's display:none or visibility:hidden, or
+// inside a layer leaving with motion, isn't treated as tabbable even though it
+// matches FOCUSABLE_SELECTOR itself.
 export function isRendered(el: Element): boolean {
   if (el instanceof HTMLElement && el.hidden) return false;
   let node: Element | null = el;
   while (node) {
+    if (node.hasAttribute("inert")) return false;
     const style = getComputedStyle(node);
     if (style.display === "none") return false;
     if (style.visibility === "hidden") return false;
@@ -36,8 +38,6 @@ export function tabbable(root: HTMLElement): HTMLElement[] {
   for (const node of nodes) {
     if (node.getAttribute("tabindex") === "-1") continue;
     if (!isRendered(node)) continue;
-    // An inert subtree (a layer leaving with motion) takes no focus.
-    if (node.closest("[inert]") !== null) continue;
     out.push(node);
   }
   return out;
