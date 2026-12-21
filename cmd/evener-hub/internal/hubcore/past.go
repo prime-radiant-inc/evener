@@ -927,7 +927,7 @@ func (i *PastIndex) Search(q string, limit, offset int) []PastEntry {
 	i.searchProbeNotify(limit, offset)
 	if strings.TrimSpace(q) != "" {
 		i.ensureFTSFresh()
-		if fts, ok := i.searchFTSCandidates(q); ok {
+		if fts, ok := i.searchFTS(q); ok {
 			return paginatePastEntries(fts, limit, offset)
 		}
 	}
@@ -956,7 +956,7 @@ func (i *PastIndex) SearchAdmitted(q string, limit int, admit func(PastEntry) bo
 	i.searchProbeNotify(limit, 0)
 	if strings.TrimSpace(q) != "" {
 		i.ensureFTSFresh()
-		if fts, ok := i.searchFTSCandidates(q); ok {
+		if fts, ok := i.searchFTS(q); ok {
 			i.mu.RLock()
 			defer i.mu.RUnlock()
 			out := make([]PastEntry, 0, limit)
@@ -1118,7 +1118,9 @@ const insertPastSessionsFTS = `INSERT INTO past_sessions_fts(id, name, original_
 // FTS5's default columnsize setting stores one small docsize row per document.
 // SQLite can count that B-tree without walking the virtual table's prompts.
 const countPastSessionsFTS = `SELECT COUNT(*) FROM past_sessions_fts_docsize`
-const matchPastSessionsFTS = `SELECT id FROM past_sessions_fts WHERE past_sessions_fts MATCH ?`
+const selectPastSessionsFTS = `SELECT id FROM past_sessions_fts WHERE `
+const pastFTSMatchPredicate = `past_sessions_fts MATCH ?`
+const matchPastSessionsFTS = selectPastSessionsFTS + pastFTSMatchPredicate
 
 func deletePastSessionsFTS(n int) string {
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", n), ",")
@@ -1543,12 +1545,41 @@ func chmodSQLiteIndexFilesFS(fs afero.Fs, dbPath string) error {
 }
 
 func (i *PastIndex) searchFTS(q string) ([]PastEntry, bool) {
-	return i.searchFTSQuery(pastFTSQuery(q))
+	where, args, ok := pastSearchMirrorPredicate(q)
+	if !ok {
+		return nil, false
+	}
+	return i.searchFTSWhere(where, args)
 }
 
-func (i *PastIndex) searchFTSQuery(query string) ([]PastEntry, bool) {
-	ids, gen, ok := i.searchFTSIDs(query)
-	if !ok {
+// searchFTSWhere runs one mirror predicate and joins its ids to entries in
+// index order.
+func (i *PastIndex) searchFTSWhere(where string, args []any) ([]PastEntry, bool) {
+	i.mu.RLock()
+	gen, available := i.gen, i.ftsCurrentLocked()
+	i.mu.RUnlock()
+	if !available || i.dbPath == "" {
+		return nil, false
+	}
+	db, err := i.readHandle()
+	if err != nil {
+		return nil, false
+	}
+	// local in-process SQLite query; PastIndex.Search is a context-free API. (noctx)
+	rows, err := db.Query(selectPastSessionsFTS+where, args...) //nolint:noctx
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, false
+		}
+		ids[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
 		return nil, false
 	}
 	i.mu.RLock()
@@ -1557,46 +1588,6 @@ func (i *PastIndex) searchFTSQuery(query string) ([]PastEntry, bool) {
 		return nil, false
 	}
 	return i.pastEntriesInIndexOrder(ids), true
-}
-
-func (i *PastIndex) searchFTSIDs(query string) (map[string]struct{}, uint64, bool) {
-	if query == "" {
-		return nil, 0, false
-	}
-	return i.queryMirrorIDs(matchPastSessionsFTS, query)
-}
-
-// queryMirrorIDs runs a mirror id query and returns its id set with the
-// generation it was read at.
-func (i *PastIndex) queryMirrorIDs(query string, args ...any) (map[string]struct{}, uint64, bool) {
-	i.mu.RLock()
-	gen, available := i.gen, i.ftsCurrentLocked()
-	i.mu.RUnlock()
-	if !available || i.dbPath == "" {
-		return nil, 0, false
-	}
-	db, err := i.readHandle()
-	if err != nil {
-		return nil, 0, false
-	}
-	// local in-process SQLite query; PastIndex.Search is a context-free API. (noctx)
-	rows, err := db.Query(query, args...) //nolint:noctx
-	if err != nil {
-		return nil, 0, false
-	}
-	defer func() { _ = rows.Close() }()
-	ids := make(map[string]struct{})
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, 0, false
-		}
-		ids[id] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, false
-	}
-	return ids, gen, true
 }
 
 // pastSearchMirrorTerms returns q's folded, normalized terms.
@@ -1616,43 +1607,23 @@ func pastSearchMirrorWhere(terms []string) (string, []any) {
 	return strings.Join(clauses, " AND "), args
 }
 
-func (i *PastIndex) searchMirrorTermsIDs(q string) (map[string]struct{}, uint64, bool) {
-	where, args := pastSearchMirrorWhere(pastSearchMirrorTerms(q))
-	if where == "" {
-		return nil, 0, false
-	}
-	return i.queryMirrorIDs(`SELECT id FROM past_sessions_fts WHERE `+where, args...)
-}
-
-// searchFTSCandidates answers q from the mirror, or, when trimming made a
-// previously searchable literal too short for the trigram index, matches the
-// normalized terms against the full mirrored text and the resident scan.
-// Matches come back once each in index order.
-func (i *PastIndex) searchFTSCandidates(q string) ([]PastEntry, bool) {
-	query := pastFTSQuery(q)
-	if query != "" {
-		return i.searchFTSQuery(query)
+// pastSearchMirrorPredicate selects the one mirror predicate for q. Trigram
+// queries use MATCH; a literal that trailing-punctuation trimming shortened
+// below the trigram minimum matches its normalized terms against the mirror's
+// searchable text. Ordinary short queries return ok=false for the resident
+// fallback.
+func pastSearchMirrorPredicate(q string) (string, []any, bool) {
+	if query := pastFTSQuery(q); query != "" {
+		return pastFTSMatchPredicate, []any{query}, true
 	}
 	if pastFTSQueryUntrimmed(q) == "" {
-		return nil, false
+		return "", nil, false
 	}
-	ids, gen, ok := i.searchMirrorTermsIDs(q)
-	if !ok {
-		return nil, false
+	where, args := pastSearchMirrorWhere(pastSearchMirrorTerms(q))
+	if where == "" {
+		return "", nil, false
 	}
-	i.mu.RLock()
-	defer i.mu.RUnlock()
-	if i.gen != gen || !i.ftsCurrentLocked() {
-		return nil, false
-	}
-	out := make([]PastEntry, 0, len(ids))
-	for _, e := range i.all {
-		i.residentProbeNotify()
-		if _, ok := ids[e.row.ID]; ok || matches(e.row, q) {
-			out = append(out, e)
-		}
-	}
-	return out, true
+	return where, args, true
 }
 
 // IsIndexWordRune reports whether r is a word rune: a letter or a digit, the
@@ -1705,8 +1676,9 @@ func pastSearchTokens(q string) []string {
 // hyphenated string the mirror already split. A term containing a slash names
 // a path fragment and stays whole apart from trailing sentence punctuation,
 // so "work/repo" cannot match "/work/monorepo". Punctuation-only text stays
-// one literal term with its spaces kept: "{ }" describes an empty block, not
-// two brace terms.
+// one literal term with its spaces kept, apart from trailing sentence
+// punctuation: "{ }" describes an empty block, not two brace terms, and a
+// standalone punctuation run such as "..." stays whole.
 func pastSearchTerms(folded string) []string {
 	return pastSearchTermsSplit(folded, true)
 }
@@ -1720,8 +1692,10 @@ func pastSearchTermsUntrimmed(folded string) []string {
 
 func pastSearchTermsSplit(folded string, trimTrailing bool) []string {
 	if len(pastSearchTokens(folded)) == 0 {
-		if trimTrailing && strings.ContainsRune(folded, '/') {
-			folded = trimPastSearchTrailingPunctuation(folded)
+		if trimTrailing {
+			if trimmed := trimPastSearchTrailingPunctuation(folded); trimmed != "" {
+				folded = trimmed
+			}
 		}
 		return []string{folded}
 	}
@@ -1956,13 +1930,6 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 		}
 		return out
 	}
-	if pastFTSQuery(lower) == "" && pastFTSQueryUntrimmed(lower) != "" {
-		if ftsIDs, ok := i.ftsMatchIDsTerms(lower, candidateIDs); ok {
-			for _, id := range ftsIDs {
-				out[id] = true
-			}
-		}
-	}
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	for _, id := range candidateIDs {
@@ -1982,22 +1949,11 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 // FTS — so any error reports ok=false and MatchIDs falls back to the substring
 // scan alone.
 func (i *PastIndex) ftsMatchIDs(q string, ids []string) ([]string, bool) {
-	return i.ftsMatchIDsQuery(pastFTSQuery(q), ids)
-}
-
-func (i *PastIndex) ftsMatchIDsQuery(query string, ids []string) ([]string, bool) {
-	if query == "" || len(ids) == 0 {
-		return nil, false
-	}
-	return i.ftsMatchIDsWhere("past_sessions_fts MATCH ?", []any{query}, ids)
-}
-
-func (i *PastIndex) ftsMatchIDsTerms(q string, ids []string) ([]string, bool) {
 	if len(ids) == 0 {
 		return nil, false
 	}
-	where, args := pastSearchMirrorWhere(pastSearchMirrorTerms(q))
-	if where == "" {
+	where, args, ok := pastSearchMirrorPredicate(q)
+	if !ok {
 		return nil, false
 	}
 	return i.ftsMatchIDsWhere(where, args, ids)
@@ -2026,7 +1982,7 @@ func (i *PastIndex) ftsMatchIDsWhere(where string, whereArgs []any, ids []string
 			args = append(args, id)
 		}
 		// local in-process SQLite query; PastIndex.Search is a context-free API. (noctx)
-		rows, err := db.Query(`SELECT id FROM past_sessions_fts WHERE `+where+` AND id IN (`+placeholders+`)`, args...) //nolint:noctx
+		rows, err := db.Query(selectPastSessionsFTS+where+` AND id IN (`+placeholders+`)`, args...) //nolint:noctx
 		if err != nil {
 			return nil, false
 		}

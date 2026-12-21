@@ -269,6 +269,34 @@ func TestSearchRetainsOriginalLiteralMatchesAfterTrim(t *testing.T) {
 	}
 }
 
+// The mirror holds the full prompt, name, working directory, and ID, so a
+// trimmed literal it can answer directly must not run a resident scan.
+func TestTrimmedLiteralQueryUsesMirrorWithoutResidentScan(t *testing.T) {
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), strings.Repeat("a long walk in the park ", 10)+"use F# code")
+	scans := 0
+	idx.SetResidentScanProbeForTest(func() { scans++ })
+	if results := idx.Search("F#.", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("Search did not find the trimmed literal in the mirror prompt")
+	}
+	if scans != 0 {
+		t.Fatalf("Search ran %d resident comparisons after a mirror answer, want 0", scans)
+	}
+	scans = 0
+	if got := idx.SearchAdmitted("F#.", 10, nil); !containsEntryID(got, id) {
+		t.Fatal("SearchAdmitted did not find the trimmed literal in the mirror prompt")
+	}
+	if scans != 0 {
+		t.Fatalf("SearchAdmitted ran %d resident comparisons after a mirror answer, want 0", scans)
+	}
+	scans = 0
+	if !idx.MatchIDs([]string{id}, "F#.")[id] {
+		t.Fatal("MatchIDs did not find the trimmed literal in the mirror prompt")
+	}
+	if scans != 0 {
+		t.Fatalf("MatchIDs ran %d resident comparisons after a mirror answer, want 0", scans)
+	}
+}
+
 func TestFTSDeltaStatusRescanDoesNotReadIndividualPrompts(t *testing.T) {
 	root := t.TempDir()
 	project := hubtest.ProjectDir(t, root, "status")

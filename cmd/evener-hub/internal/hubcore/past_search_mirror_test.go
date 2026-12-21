@@ -185,6 +185,9 @@ func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
 		{"run ./...!", `"run" AND "./..."`},
 		{"./...!", `"./..."`},
 		{"../...?", `"../..."`},
+		{"!==.", `"!=="`},
+		{"{ }.", `"{ }"`},
+		{"...", `"..."`},
 	}
 	for _, tc := range cases {
 		if got := pastFTSQuery(tc.query); got != tc.want {
@@ -278,6 +281,28 @@ func TestSearchKeepsAPunctuationQueryContiguous(t *testing.T) {
 	}
 	if results := idx.Search("{ }", 10, 0); containsEntryID(results, id) {
 		t.Fatal("an empty block matched a prompt with text between the braces")
+	}
+}
+
+// Trailing sentence punctuation is stripped from punctuation-only code and
+// brace literals while preserving internal spaces and standalone dot runs.
+func TestSearchTrimsTrailingPunctuationFromPunctuationQueries(t *testing.T) {
+	cases := []struct {
+		name   string
+		prompt string
+		query  string
+	}{
+		{"code literal", "assert value !== expected", "!==."},
+		{"empty block", "Explain { } as an empty block", "{ }."},
+		{"standalone dots", "wait ... done", "..."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			idx, id := searchContractIndex(t, hubtest.SessionID(t), tc.prompt)
+			if results := idx.Search(tc.query, 10, 0); !containsEntryID(results, id) {
+				t.Fatalf("Search(%q) did not find the literal without trailing punctuation", tc.query)
+			}
+		})
 	}
 }
 
