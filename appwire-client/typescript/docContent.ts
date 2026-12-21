@@ -22,7 +22,6 @@ export * from "./documentReadDemand";
 export * from "./fileReferences";
 
 import { bindServedPath, type FileReference, parseFileReference, type ServedRoots } from "./fileReferences";
-import { toHex } from "./pairing";
 
 export interface DocFileContent {
   text: string;
@@ -192,7 +191,8 @@ export async function readDocFile(
 async function sha256Hex(buffer: ArrayBuffer): Promise<string | undefined> {
   const subtle = globalThis.crypto?.subtle;
   if (subtle === undefined) return undefined;
-  return toHex(new Uint8Array(await subtle.digest("SHA-256", buffer)));
+  const bytes = new Uint8Array(await subtle.digest("SHA-256", buffer));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function compareSha(actual: string | undefined, expected: string): DocFileIntegrity {
