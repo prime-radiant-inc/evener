@@ -712,6 +712,24 @@ func TestNearestEditLineUsesAlignedContext(t *testing.T) {
 			old:      []string{"## Deployment", "run migrations", "restart workers"},
 			wantLine: 2,
 		},
+		{
+			name:     "exact heading stays above repeated settings after inserted comment",
+			content:  "[production]\n# inserted comment\nretries = 3\nmode = active\n[staging]\nretries = 3\nmode = active\n",
+			old:      []string{"[production]", "retries = 3", "mode = active"},
+			wantLine: 1,
+		},
+		{
+			name:     "repeated exact heading is distinguished by later context",
+			content:  "[production]\nretries = 1\nmode = dry\n[production]\nretries = 3\nmode = active\n",
+			old:      []string{"[production]", "retries = 3", "mode = active"},
+			wantLine: 4,
+		},
+		{
+			name:     "missing heading still rescues matching trailing lines",
+			content:  "[staging]\nretries = 3\nmode = active\n",
+			old:      []string{"[production]", "retries = 3", "mode = active"},
+			wantLine: 1,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

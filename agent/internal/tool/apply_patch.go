@@ -536,24 +536,26 @@ func (d *PatchMismatchError) Error() string {
 	candidateContextEnd := 0
 	var candidateOmitted []int
 	if contextLine > 0 {
+		snippet, shownEnd, omitted := formatLineSnippetBounded(d.lines, contextLine, 2, maxPatchSnippetBytes)
+		candidateContextEnd = shownEnd
+		candidateOmitted = omitted
 		switch {
 		case d.candidate && d.candidateTied:
-			fmt.Fprintf(&b, "\n\nFile context around one of several candidates at line %d:\n%s", contextLine, formatLineSnippet(d.lines, contextLine, 2))
+			fmt.Fprintf(&b, "\n\nFile context around one of several candidates at line %d:\n%s", contextLine, snippet)
 		case d.candidate:
-			snippet, shownEnd, omitted := formatLineSnippetBounded(d.lines, contextLine, 2, maxPatchSnippetBytes)
-			candidateContextEnd = shownEnd
-			candidateOmitted = omitted
 			fmt.Fprintf(&b, "\n\nFile context around nearest candidate at line %d:\n%s", contextLine, snippet)
 		default:
-			fmt.Fprintf(&b, "\n\nFile context around line %d:\n%s", contextLine, formatLineSnippet(d.lines, contextLine, 2))
+			fmt.Fprintf(&b, "\n\nFile context around line %d:\n%s", contextLine, snippet)
 		}
 	}
 
 	if d.kind == "expected lines not found" {
 		targetEnd := d.Line + len(oldLines) - 1
+		targetOmitted := d.Line > 0 && targetEnd >= d.Line &&
+			slices.ContainsFunc(candidateOmitted, func(n int) bool { return n >= d.Line && n <= targetEnd })
 		if d.candidate && !d.candidateTied && len(oldLines) > 0 && len(oldLines) <= 3 &&
 			d.Line > 0 && candidateContextEnd >= targetEnd &&
-			!slices.ContainsFunc(candidateOmitted, func(n int) bool { return n >= d.Line && n <= targetEnd }) {
+			!targetOmitted {
 			b.WriteString("\n\n")
 			switch d.FileState {
 			case PatchFileStateUnchanged:
@@ -565,7 +567,11 @@ func (d *PatchMismatchError) Error() string {
 		} else {
 			switch d.FileState {
 			case PatchFileStateUnchanged:
-				fmt.Fprintf(&b, "\n\nthe file has not changed since your last read or write; inspect the mismatch and snippet above, then rebuild the patch")
+				if targetOmitted {
+					fmt.Fprintf(&b, "\n\nthe file has not changed since your last read or write; re-read the target region with read_file, then rebuild the patch")
+				} else {
+					fmt.Fprintf(&b, "\n\nthe file has not changed since your last read or write; inspect the mismatch and snippet above, then rebuild the patch")
+				}
 			case PatchFileStateChanged:
 				fmt.Fprintf(&b, "\n\nthe file has changed since your last read or write; re-read the target region with read_file, then rebuild the patch")
 			default:

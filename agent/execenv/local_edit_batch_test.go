@@ -305,6 +305,22 @@ func TestEditMissShowsOriginalDrift(t *testing.T) {
 			wantRegion: "L1:\nstatus = ready\nship Monday",
 		},
 		{
+			name:       "partial first line uses uniquely surviving prefix",
+			content:    "status = pending review\nkeep this line",
+			old:        "pending approval\nkeep this line",
+			actual:     "pending review\nkeep this line",
+			wantDetail: "first difference at L1, column 18: wanted 'a', got 'r'",
+			wantRegion: "L1:\nstatus = pending review\nkeep this line",
+		},
+		{
+			name:       "surviving production heading stays ahead of staging settings",
+			content:    "[production]\n# inserted comment\nretries = 3\nmode = active\n[staging]\nretries = 3\nmode = active\n",
+			old:        "[production]\nretries = 3\nmode = active",
+			actual:     "[production]\n# inserted comment\nretries = 3\nmode = active",
+			wantDetail: "first difference at L2, column 1: wanted 'r', got '#'",
+			wantRegion: "L1:\n[production]\n# inserted comment\nretries = 3",
+		},
+		{
 			name:       "leading newline starts after empty first-line suffix",
 			content:    "## Schedule\nship Monday\nbring a map",
 			old:        "\nship Friday\nbring a map",

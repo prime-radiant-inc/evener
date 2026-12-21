@@ -410,10 +410,10 @@ func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool)
 	if !useful {
 		return 0, false
 	}
-	best, bestScore := 0, -1.0
-	// Keep an exact first-line anchor across overlapping window starts.
-	anchorAge := 2
-	advanceAnchor := func() { anchorAge = min(anchorAge+1, 2) }
+	best, bestScore, tied := 0, -1.0, false
+	firstBest, firstBestScore, firstTied := 0, -1.0, false
+	trailingBestScore := -1.0
+	hasExact := false
 	evaluate := func(start int, window []string) {
 		score, first := 0.0, 0.0
 		eligible := false
@@ -440,14 +440,21 @@ func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool)
 				}
 			}
 		}
-		if first < 0.5 && (!eligible || (first == 0 && anchorAge < limit-1)) {
-			advanceAnchor()
+		if first < 0.5 && !eligible {
 			return
 		}
 		if firstExact {
-			anchorAge = 0
-		} else {
-			advanceAnchor()
+			hasExact = true
+		}
+		if first > 0 {
+			switch {
+			case score > firstBestScore+nearestScoreTolerance:
+				firstBest, firstBestScore, firstTied = start+1, score, false
+			case score >= firstBestScore-nearestScoreTolerance:
+				firstTied = true
+			}
+		} else if score > trailingBestScore {
+			trailingBestScore = score
 		}
 		switch {
 		case score > bestScore+nearestScoreTolerance:
@@ -478,6 +485,13 @@ func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool)
 	}
 	for i := first; i < ringLen; i++ {
 		evaluate(ringStart+i, ring[i:ringLen])
+	}
+	if hasExact && firstBest != 0 {
+		if trailingBestScore >= firstBestScore-nearestScoreTolerance &&
+			trailingBestScore <= firstBestScore+nearestScoreTolerance {
+			firstTied = true
+		}
+		return firstBest, firstTied
 	}
 	return best, tied
 }
@@ -655,19 +669,27 @@ func foldedSubstringColumn(line, want string, atLineEnd bool) (int, bool, bool) 
 		return 0, false, false
 	}
 	fLine, cols := foldLineWithColumns(line)
+	if fLine == "" {
+		return 0, false, false
+	}
 	var runes int
 	if atLineEnd && strings.HasSuffix(fLine, fWant) {
 		runes = utf8.RuneCountInString(fLine[:len(fLine)-len(fWant)])
 	} else {
 		count := strings.Count(fLine, fWant)
-		if count == 0 {
-			return 0, false, false
-		}
-		if count > 1 {
+		switch {
+		case count == 1:
+			idx := strings.Index(fLine, fWant)
+			runes = utf8.RuneCountInString(fLine[:idx])
+		case count > 1:
 			return 0, false, true
+		default:
+			start, ok := foldedPrefixStart(fLine, fWant)
+			if !ok {
+				return 0, false, true
+			}
+			runes = start
 		}
-		idx := strings.Index(fLine, fWant)
-		runes = utf8.RuneCountInString(fLine[:idx])
 	}
 	wantHasLeading := leadingWhitespace(want) != ""
 	if runes == 0 {
@@ -681,6 +703,39 @@ func foldedSubstringColumn(line, want string, atLineEnd bool) (int, bool, bool) 
 		return 0, false, false
 	}
 	return cols[runes], true, false
+}
+
+// foldedPrefixStart finds the rune offset of the longest surviving prefix of
+// fWant in fLine when that prefix identifies a unique start. A match at the
+// line beginning is accepted as an established column-one comparison.
+func foldedPrefixStart(fLine, fWant string) (int, bool) {
+	wantRunes, lineRunes := []rune(fWant), []rune(fLine)
+	startLCP := 0
+	for startLCP < len(wantRunes) && startLCP < len(lineRunes) && wantRunes[startLCP] == lineRunes[startLCP] {
+		startLCP++
+	}
+	lo, hi, best := 1, len(wantRunes), 0
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		if strings.Contains(fLine, string(wantRunes[:mid])) {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if startLCP > 0 && startLCP >= best {
+		return 0, true
+	}
+	if best < 2 {
+		return 0, false
+	}
+	prefix := string(wantRunes[:best])
+	if strings.Count(fLine, prefix) != 1 {
+		return 0, false
+	}
+	idx := strings.Index(fLine, prefix)
+	return utf8.RuneCountInString(fLine[:idx]), true
 }
 
 func leadingWhitespace(s string) string {

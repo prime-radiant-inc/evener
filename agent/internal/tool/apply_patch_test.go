@@ -827,6 +827,42 @@ func TestFormatLineSnippetBoundedStopsWhenOmissionMarkerCannotFit(t *testing.T) 
 	}
 }
 
+func TestPatchMissOmittedCandidateWithUnchangedFileRequestsReread(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.txt")
+	assetLine := "asset = \"" + strings.Repeat("x", 2390) + "\""
+	orig := assetLine + "\n"
+	if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldLine := assetLine[:1200]
+	patch := "*** Begin Patch\n*** Update File: config.txt\n@@\n-" + oldLine + "\n+asset = \"updated\"\n*** End Patch\n"
+	_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+	mm, ok := errors.AsType[*PatchMismatchError](err)
+	if !ok {
+		t.Fatalf("err = %v, want *PatchMismatchError", err)
+	}
+	mm.FileState = PatchFileStateUnchanged
+	msg := mm.Error()
+	const status = "the file has not changed since your last read or write; "
+	const reread = "re-read the target region with read_file, then rebuild the patch"
+	if !strings.HasSuffix(msg, status+reread) {
+		t.Fatalf("unchanged omitted-candidate error does not request a targeted reread:\n%s", msg)
+	}
+	if strings.Contains(msg, "inspect the mismatch and snippet above") ||
+		strings.Contains(msg, "rebuild the patch from the snippet above") {
+		t.Fatalf("unchanged omitted-candidate error still relies on incomplete snippet:\n%s", msg)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != orig {
+		t.Fatalf("file changed on miss: got %q, want %q", string(got), orig)
+	}
+}
+
 func TestPatchMissBoundsCandidateContext(t *testing.T) {
 	t.Parallel()
 	longLine := "const asset = \"" + strings.Repeat("x", 12000) + "\""
