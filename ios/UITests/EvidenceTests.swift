@@ -248,12 +248,15 @@ final class EvidenceTests: EvenerUITestCase {
 
     func testJobWatchAndMessagePagesNameWhatTheCallWasAbout() {
         // The idle working session checks its vet job, inspects the watch on
-        // it, and messages an agent, each naming its subject only by id.
+        // it, and messages an agent, each naming its subject only by id: the
+        // demo's job, watch and agent ids are a prefix, an underscore and hex.
+        let id = #"(job|watch|dlg)_[0-9a-f]{8,}"#
         for tool in ["job_status", "job_watch", "delegate_send"] {
             launch("-demo", "idle", "-session", "working", "-push", "evidence:\(tool)")
             waitFor("evidence")
-            XCTAssertTrue(element("evidence.header").descendants(matching: .any)["evidence.subject"].firstMatch
-                .waitForExistence(timeout: Self.patience), "\(tool)")
+            let subject = element("evidence.header").descendants(matching: .any)["evidence.subject"].firstMatch
+            XCTAssertTrue(subject.waitForExistence(timeout: Self.patience), "\(tool)")
+            XCTAssertNil(subject.label.range(of: id, options: .regularExpression), "\(tool) is named by an id")
             shot("evidence-subject-\(tool)")
         }
     }

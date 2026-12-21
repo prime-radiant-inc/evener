@@ -109,9 +109,8 @@ private struct EvidencePage: View, Equatable {
         let rosterRows = scope.delegates.delegates.rows
         let agentState = launched?.state(in: rosterRows)
         let agentStopped = launched?.endedInStop(in: rosterRows) ?? false
-        let session = SessionSubjects(jobs: scope.activity.jobs.rows, delegates: rosterRows,
-                                      watches: scope.activity.watches.rows)
-        let callSubject = CallSubject(summary: summary, evidence: evidence, agent: agents.first, session: session)
+        let callSubject = CallSubject(summary: summary, evidence: evidence, agent: agents.first,
+                                      session: sessionSubjects(roster: rosterRows))
         let content = EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files,
                                    jobs: jobs, agents: agents, agentState: agentState)
         ScrollViewReader { reader in
@@ -175,6 +174,15 @@ private struct EvidencePage: View, Equatable {
         case "job_watch": [.delegates, .jobs, .watches]
         default: []
         }
+    }
+
+    /// The session's jobs and watches as the call's subject needs them.
+    /// Every other page leaves them unread, so it is not redrawn when they
+    /// change.
+    private func sessionSubjects(roster: [SessionDelegate]) -> SessionSubjects {
+        let kinds = observedCollections
+        return SessionSubjects(jobs: kinds.contains(.jobs) ? scope.activity.jobs.rows : [], delegates: roster,
+                               watches: kinds.contains(.watches) ? scope.activity.watches.rows : [])
     }
 
     private func observe(_ kind: ActivityCollectionKind) -> ActivityObservation {

@@ -22,7 +22,7 @@ public struct SessionSubjects: Sendable {
     public var delegates: [SessionDelegate]
     public var watches: [SessionWatch]
 
-    public init(jobs: [JobActivityJob] = [], delegates: [SessionDelegate] = [], watches: [SessionWatch] = []) {
+    public init(jobs: [JobActivityJob], delegates: [SessionDelegate], watches: [SessionWatch]) {
         self.jobs = jobs
         self.delegates = delegates
         self.watches = watches
@@ -81,16 +81,17 @@ extension SessionSubjects {
 
     /// A job's command or an agent's name, for the job or delegate id given.
     func named(_ id: String) -> CallSubject? {
-        if let job = jobs.first(where: { $0.jobId == id }),
-           let command = job.command.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
-            return .command(command)
+        if let job = jobs.first(where: { $0.jobId == id }) {
+            let subject = jobLogSubject(job: job, jobId: id)
+            if subject.isCommand { return .command(subject.text) }
         }
-        if let delegate = delegates.first(where: { $0.delegateId == id }) {
-            // A delegate with no name, description or task is titled by its ref.
-            let title = subagentTitle(delegate)
-            return title == delegate.childRef ? nil : .agent(title)
-        }
-        return nil
+        // A delegate id alone can repeat under two child sessions; then it
+        // names neither agent.
+        let matches = delegates.filter { $0.delegateId == id }
+        guard matches.count == 1, let delegate = matches.first else { return nil }
+        // A delegate with no name, description or task is titled by its ref.
+        let title = subagentTitle(delegate)
+        return title == delegate.childRef ? nil : .agent(title)
     }
 }
 

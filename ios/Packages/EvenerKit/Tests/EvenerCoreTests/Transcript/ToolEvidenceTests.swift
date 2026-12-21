@@ -477,6 +477,9 @@ import Testing
             $0.argumentsJSON = #"{"job_id":"dlg_survey"}"#
         }
         #expect(subject(byRoster, delegates: [unnamed]) == nil)
+        // A delegate id under two child sessions names neither agent.
+        let twin = SessionDelegate(name: "retry-survey-2", delegateId: "dlg_survey", childRef: "work:survey-2")
+        #expect(subject(byRoster, delegates: [survey, twin]) == nil)
     }
 
     @Test func anInspectedWatchIsAboutItsNote() throws {
@@ -529,6 +532,18 @@ import Testing
         let idOnly = InlineAgent(target: .delegateID("dlg_load"), name: "dlg_load")
         #expect(subject(send, agent: idOnly) == nil)
         #expect(subject(send) == nil)
+    }
+
+    @Test func aMessageSentWithTheRetiredToolIsAPlainJobCall() {
+        // job_send_message reads as a job tool, so the page is "Used a tool"
+        // and names the tool rather than its recipient.
+        let send = makeItem("send", "commandExecution") {
+            $0.toolName = "job_send_message"
+            $0.argumentsJSON = #"{"to":"dlg_load","content":"Check every endpoint."}"#
+        }
+        #expect(ToolSummary(send) == .job(toolName: "job_send_message", operation: nil))
+        let recipient = InlineAgent(target: .transcript("work:load"), name: "backoff-load-test")
+        #expect(subject(send, agent: recipient) == nil)
     }
 
     @Test func otherCallsAreNotNamedHere() throws {
