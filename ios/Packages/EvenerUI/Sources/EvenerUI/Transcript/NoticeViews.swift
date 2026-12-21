@@ -23,9 +23,6 @@ struct NoticeView: View {
     let scope: SessionScope
     let openDelegate: (InlineAgent) -> Void
     let openJob: (String) -> Void
-    var findMatch: TranscriptMatch? = nil
-    var findIncludesContext = true
-    var findTimestamp: Date? = nil
     var visibleFragmentRange: Range<Int>? = nil
 
     var body: some View {
@@ -57,18 +54,7 @@ struct NoticeView: View {
     private func notifications(_ fragments: [SteeringFragment], indexes: [Int]? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(indexes ?? Array(fragments.indices), id: \.self) { index in
-                let fragment = fragments[index]
-                if let findMatch, findMatch.noticeFragment == index {
-                    fragmentView(fragment, index: index)
-                        .id(findMatch.sourceAnchor)
-                    FindPassage(result: findMatch, includesContext: findIncludesContext)
-                        .accessibilityIdentifier("find.passage")
-                        .modifier(TranscriptTime(timestamp: findTimestamp))
-                        .textStyle(.message)
-                        .padding(.vertical, 8)
-                } else {
-                    fragmentView(fragment, index: index)
-                }
+                fragmentView(fragments[index], index: index)
             }
         }
     }

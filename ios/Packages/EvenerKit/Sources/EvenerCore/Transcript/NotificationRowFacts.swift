@@ -208,8 +208,25 @@ public struct NotificationRowFacts: Equatable, Sendable {
             break
         }
         if let reason = notification.structuredResultReason?.nonBlank { fields.append(reason) }
-        if let result = notification.structuredResult { fields.append(result.displayText.nonBlank) }
+        if let result = structuredResultText(for: notification) { fields.append(result) }
         return joinedUnique(fields, limit: searchOutputLimit)
+    }
+
+    /// A default-envelope structured result repeats the report in its message;
+    /// Find reads that message once as the report's own lines and keeps the
+    /// distinct fields around it.
+    private static func structuredResultText(for notification: SteeringNotification) -> String? {
+        guard let result = notification.structuredResult ?? notification.refusedStructuredResult else { return nil }
+        if case .object(var members) = result,
+            let message = members["message"]?.stringValue,
+            let report = notification.message?.trimmed,
+            message.trimmed == report
+        {
+            members.removeValue(forKey: "message")
+            guard !members.isEmpty else { return nil }
+            return JSONValue.object(members).displayText.nonBlank
+        }
+        return result.displayText.nonBlank
     }
 
     private static func joinedUnique(_ fields: [String?], limit: Int) -> String? {

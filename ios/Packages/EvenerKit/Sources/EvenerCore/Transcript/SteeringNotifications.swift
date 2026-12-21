@@ -157,6 +157,9 @@ public struct SteeringNotification: Hashable, Sendable {
     public var structuredResult: JSONValue?
     public var structuredResultValid: Bool?
     public var structuredResultReason: String?
+    /// A refused report's delivered structured result, kept for Find while the
+    /// row presents only a validated result.
+    var refusedStructuredResult: JSONValue?
     public var concerns: [String]
     /// The verbatim block.
     public var rawText: String
@@ -433,8 +436,13 @@ private func delegatePacketNotification(
     notification.reason = packet.reason.nonEmpty
     notification.error = packet.error.nonEmpty
     notification.message = message
-    if reported && packet.structuredResultValid != false {
-        notification.structuredResult = unwraps ? captured?["data"] : captured
+    if reported {
+        let result = unwraps ? captured?["data"] : captured
+        if packet.structuredResultValid == false {
+            notification.refusedStructuredResult = result
+        } else {
+            notification.structuredResult = result
+        }
     }
     notification.structuredResultValid = reported ? packet.structuredResultValid : nil
     notification.structuredResultReason = reported ? packet.structuredResultReason : nil

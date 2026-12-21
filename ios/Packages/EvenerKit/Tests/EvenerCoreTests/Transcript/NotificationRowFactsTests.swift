@@ -413,6 +413,77 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(NotificationRowFacts(try notification(refused)).searchText.contains("schema mismatch"))
     }
 
+    @Test func findReadsADelegateStructuredResultThatFailedValidation() throws {
+        let needle = "REJECTED_STRUCTURED_NEEDLE_5b1d"
+        let refused = """
+            <delegate-notification delegate_id="dlg_9" name="audit">{"kind":"reported","message":"Reviewed.","structured_result":{"verdict":"\(needle)"},"structured_result_valid":false,"structured_result_reason":"schema mismatch"}</delegate-notification>
+            """
+        let notification = try notification(refused)
+        #expect(notification.structuredResult == nil)
+        #expect(notification.structuredResultValid == false)
+        #expect(notification.structuredResultReason == "schema mismatch")
+        let text = NotificationRowFacts(notification).searchText
+        #expect(text.contains(needle))
+        #expect(occurrences(of: needle, in: text) == 1)
+        #expect(text.contains("schema mismatch"))
+    }
+
+    @Test func aDefaultEnvelopeStructuredResultSearchesTheReportOnceAndKeepsDistinctFields() throws {
+        let summary = "DEFAULT_DATA_SUMMARY_9f2a"
+        let artifact = "DEFAULT_ARTIFACT_4b7c"
+        func searchText(report: String) throws -> String {
+            let packet = JSONValue.object([
+                "kind": .string("reported"),
+                "message": .string(report),
+                "structured_result": .object([
+                    "message": .string(report),
+                    "data": .object(["summary": .string(summary)]),
+                    "artifacts": .array([.string(artifact)]),
+                ]),
+                "structured_result_valid": .bool(true),
+                "structured_result_source": .string("default_envelope"),
+            ])
+            let body = try String(decoding: JSONEncoder().encode(packet), as: UTF8.self)
+            let frame = """
+                <delegate-notification delegate_id="dlg_1" name="audit">\(body)</delegate-notification>
+                """
+            let text = NotificationRowFacts(try notification(frame)).searchText
+            #expect(text.contains(summary))
+            #expect(text.contains(artifact))
+            #expect(!text.contains("\"message\""))
+            return text
+        }
+
+        let singleLine = "Reviewed the patch."
+        let single = try searchText(report: singleLine)
+        #expect(single.split(separator: "\n", omittingEmptySubsequences: false).map(String.init).contains(singleLine))
+
+        let multiline = "First report line.\nSecond report line."
+        let multi = try searchText(report: multiline)
+        #expect(occurrences(of: "First report line.", in: multi) == 1)
+        #expect(occurrences(of: "Second report line.", in: multi) == 1)
+        #expect(!multi.contains("\\n"))
+
+        let custom = JSONValue.object([
+            "kind": .string("reported"),
+            "message": .string("Human report"),
+            "structured_result": .object([
+                "message": .string("Machine custom"),
+                "summary": .string("CUSTOM_SCHEMA_SUMMARY_7d3e"),
+            ]),
+            "structured_result_valid": .bool(true),
+            "structured_result_source": .string("schema"),
+        ])
+        let customBody = try String(decoding: JSONEncoder().encode(custom), as: UTF8.self)
+        let customFrame = """
+            <delegate-notification delegate_id="dlg_1" name="audit">\(customBody)</delegate-notification>
+            """
+        let customText = NotificationRowFacts(try notification(customFrame)).searchText
+        #expect(customText.contains("Human report"))
+        #expect(customText.contains("Machine custom"))
+        #expect(customText.contains("CUSTOM_SCHEMA_SUMMARY_7d3e"))
+    }
+
     @Test func aLargeReportWithASmallStructuredResultKeepsTheResultSearchable() throws {
         let cap = jobOutputPageMaxBytes
         let preview = NotificationRowFacts.searchDisplayLimit

@@ -46,10 +46,11 @@ struct NotificationFindPassageTests {
         defer { session.release() }
 
         func rendered(_ timestamp: Date?) -> Data? {
-            let view = TranscriptBlockView(
-                block: block, isFound: false, findWords: "", noticeMatch: match,
-                noticeIncludesContext: true, noticeTimestamp: timestamp, scope: session.scope,
-                shelf: TranscriptImageShelf(), openImage: { _ in })
+            var source = block
+            source.timestamp = timestamp
+            let view = NotificationFindRows(
+                block: source, match: match, words: "", navigating: true, includesContext: true,
+                scope: session.scope, shelf: TranscriptImageShelf(), openImage: { _ in })
                 .environment(app)
                 .environment(\.transcriptTimeReveal, 88)
                 .frame(width: 360)
