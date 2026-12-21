@@ -38,7 +38,7 @@
       "@evener/appwire-client/state/connection": ["../appwire-client/typescript/state/connection/index.ts"],
       "@evener/appwire-client/testing/*": ["../appwire-client/typescript/testing/*"],
       "anser": ["./node_modules/anser"],
-      "@noble/hashes/sha2.js": ["./node_modules/@noble/hashes/sha2.d.ts"]
+      "@noble/hashes/sha2.js": ["./node_modules/@noble/hashes/esm/sha2.js"]
     }
   },
   "exclude": [
