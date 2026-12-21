@@ -43,6 +43,24 @@ final class TranscriptLinkTests: EvenerUITestCase {
         waitFor(first("transcript.go.agent.", in: element(call.identifier)))
     }
 
+    /// Touch and hold reaches what the row leaves out, the call's own page;
+    /// a tap still goes to the agent.
+    func testALinkRowsMenuOpensTheCallsPageAndATapStillOpensTheAgent() {
+        for (tool, record) in [("delegate_send", "evidence.outgoingMessage"), ("delegate", "evidence.assignment")] {
+            launch("-demo", "idle", "-session", "working")
+            let call = recordedLinkRow(tool)
+            waitFor(first("transcript.go.agent.", in: call)).press(forDuration: 1.2)
+            let details = waitFor("transcript.menu.details")
+            shot("agent-link-menu-\(tool)")
+            details.tap()
+            waitFor(record)
+            XCTAssertFalse(element("conversation.agentIdentity").exists)
+            tap("BackButton")
+            waitFor(first("transcript.go.agent.", in: element(call.identifier))).tap()
+            waitFor("conversation.agentIdentity")
+        }
+    }
+
     /// A launch need not name its agent, which is then known only by an id.
     /// The row goes to the agent and never shows the id.
     func testAnAgentKnownOnlyByItsIDIsReachedWithoutShowingTheID() {
