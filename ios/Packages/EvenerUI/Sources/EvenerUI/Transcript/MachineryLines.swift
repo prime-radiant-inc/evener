@@ -133,6 +133,7 @@ struct StepLine: View, Equatable {
         if case .message = activity.summary {
             InlineToolPreview(activity: activity, details: details, scope: scope)
         } else if let list = scope.recordedJobList(for: activity.item) {
+            InlineToolArguments(arguments: details.arguments)
             RecordedJobRows(list: list, scope: scope, showEvidence: openEvidence)
         } else if let job = status, let destination = job.destination, case .log = destination {
             RecordedJobRow(job: job, area: "transcript") {

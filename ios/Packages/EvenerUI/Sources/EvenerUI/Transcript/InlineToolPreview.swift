@@ -32,11 +32,7 @@ struct InlineToolPreview: View {
                 }
             }
         }
-        if let input = details.arguments {
-            ToolPreviewSection(title: Text("Arguments"), identifier: "transcript.toolInput") {
-                ToolValueContent(value: input, compact: true)
-            }
-        }
+        InlineToolArguments(arguments: details.arguments)
         if details.wroteNothing {
             ToolPreviewSection(title: nil, identifier: details.previewIdentifier) {
                 Text("Empty file").textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
@@ -56,6 +52,19 @@ struct InlineToolPreview: View {
                 ToolResultContent(parts: details.result, compact: !details.isError && activity.toolName != "delegate_send",
                                   rendersTerminalOutput: toolFamily(activity.toolName ?? "") == .shell, scope: scope)
                     .previewPlace("result")
+            }
+        }
+    }
+}
+
+/// The arguments an opened call's own line leaves out.
+struct InlineToolArguments: View {
+    let arguments: JSONValue?
+
+    var body: some View {
+        if let arguments {
+            ToolPreviewSection(title: Text("Arguments"), identifier: "transcript.toolInput") {
+                ToolValueContent(value: arguments, compact: true)
             }
         }
     }
@@ -224,7 +233,7 @@ struct InlineToolDetails {
     /// intent its row states.
     private static func extraInput(_ input: JSONValue?, summary: ToolSummary?, intent: String?) -> JSONValue? {
         switch summary {
-        case .mcp, .other, .job, nil:
+        case .mcp, .other, .job, .jobList, nil:
             if case .object(var fields) = input {
                 if let intent, fields["intent"]?.stringValue == intent { fields.removeValue(forKey: "intent") }
                 return fields.isEmpty ? nil : .object(fields)

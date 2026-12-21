@@ -389,7 +389,8 @@ job it watches are. A failure keeps its red mark, and a report with concerns
 its amber one and the concerns. A reminder from the system that goes
 nowhere, like the one about quiet jobs, folds like any notice.
 
-A recorded job list preserves the order and status returned by the tool.
+A recorded job list preserves the order and status returned by the tool, and
+shows the filter it was called with.
 Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
