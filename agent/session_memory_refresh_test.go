@@ -923,7 +923,11 @@ func TestMemoryEditShowsInterveningText(t *testing.T) {
 	if body := string(postB); !strings.Contains(body, "owner: new\nship Friday\nbody line\n") || !strings.Contains(body, memoryOwnStamps(b)) {
 		t.Fatalf("B's edit did not leave its body and stamp:\n%s", body)
 	}
-	ownerLine := 1 + strings.Count(string(postB[:strings.Index(string(postB), "owner: new")]), "\n")
+	before, _, ok := bytes.Cut(postB, []byte("owner: new"))
+	if !ok {
+		t.Fatal("B's edit did not write owner: new")
+	}
+	ownerLine := 1 + bytes.Count(before, []byte("\n"))
 
 	res := memoryExec(t, a, "memory_edit", map[string]any{
 		"scope": "personal", "file_path": "opaque-stale-page.md",
