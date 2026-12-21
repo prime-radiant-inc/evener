@@ -184,7 +184,7 @@ private struct BoardSearchRow: View {
                                 .foregroundStyle(Theme.inkSecondary)
                         }
                         if let preview = found.hitPreview {
-                            Text(preview)
+                            Text(preview.paintingSearchMatches())
                                 .textStyle(.supporting)
                                 .foregroundStyle(Theme.inkSecondary)
                                 .lineLimit(2)
@@ -229,5 +229,18 @@ private struct BoardSearchRow: View {
         .overlay(alignment: .bottom) {
             if !isLast { RowSeparator() }
         }
+    }
+}
+
+extension AttributedString {
+    /// The runs the kit tagged as a match, in primary ink on the selection
+    /// ground: the supporting line's secondary ink is under 4.5:1 there.
+    func paintingSearchMatches() -> AttributedString {
+        var painted = self
+        for (isMatch, range) in runs[SearchMatchAttribute.self] where isMatch ?? false {
+            painted[range].swiftUI.backgroundColor = Theme.selection
+            painted[range].swiftUI.foregroundColor = Theme.ink
+        }
+        return painted
     }
 }

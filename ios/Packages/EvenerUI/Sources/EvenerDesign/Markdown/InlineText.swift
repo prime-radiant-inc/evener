@@ -70,12 +70,15 @@ enum InlineStyling {
                 if intent.contains(.emphasized) { font = font.italic() }
                 piece.swiftUI.font = font
             }
+            // A run that already has an ink was marked (Find): its mark's ink
+            // stands over the ink its style would give.
+            let marked = run.swiftUI.foregroundColor != nil
             if intent.contains(.strikethrough) {
                 piece.swiftUI.strikethroughStyle = Text.LineStyle(pattern: .solid, color: Theme.inkTertiary)
-                piece.swiftUI.foregroundColor = Theme.inkSecondary
+                if !marked { piece.swiftUI.foregroundColor = Theme.inkSecondary }
             }
             if run.link != nil {
-                piece.swiftUI.foregroundColor = Theme.accentInk
+                if !marked { piece.swiftUI.foregroundColor = Theme.accentInk }
                 piece.swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: Theme.accentInk)
             }
             styled.append(piece)

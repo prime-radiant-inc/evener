@@ -742,7 +742,7 @@ private struct TranscriptList: View {
         let inline = selectedIndex.flatMap { index in
             selected.flatMap { match in
                 let block = displayed(blocks[index])
-                return block.searchText.count <= 480 ? inlinePassage(block, match: match) : nil
+                return block.searchText.count <= 480 ? inlinePassage(block, match: match, words: words) : nil
             }
         }
         let excerptAnchor: String? = if measuresInline, let viewportHeight, let selected, inline != nil, let measuredInline,
@@ -810,8 +810,7 @@ private struct TranscriptList: View {
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
         inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
     ) -> some View {
-        let passage = FindPassage(result: match, includesContext: !useExactAnchor)
-            .accessibilityIdentifier("find.passage")
+        let passage = FindPassage(result: match, includesContext: !useExactAnchor, isCurrent: true, words: words)
             .frame(maxWidth: .infinity, alignment: .leading)
         let time = TranscriptTime(timestamp: navigating ? block.timestamp : nil)
         if let inline, !useExactAnchor {
@@ -831,14 +830,14 @@ private struct TranscriptList: View {
             let before = String(parts.before) + (useExactAnchor ? match.before : "")
             let after = (useExactAnchor ? match.after : "") + String(parts.after)
             if !before.isEmpty {
-                fragment(before, style: splitStyle).id(block.id)
+                fragment(before, style: splitStyle, words: words).id(block.id)
             }
             passage
                 .modifier(time)
                 .modifier(splitStyle)
                 .padding(.vertical, 6)
                 .id(match.anchor)
-            if !after.isEmpty { fragment(after, style: splitStyle).id(match.afterAnchor) }
+            if !after.isEmpty { fragment(after, style: splitStyle, words: words).id(match.afterAnchor) }
         } else if match.noticeFragment != nil,
                   case .row(let row, _) = block.content, case .notice(let notice) = row.content,
                   notice.notifications != nil {
@@ -877,11 +876,11 @@ private struct TranscriptList: View {
         }
     }
 
-    private func inlinePassage(_ block: TranscriptBlock, match: TranscriptMatch) -> TranscriptBlockView? {
+    private func inlinePassage(_ block: TranscriptBlock, match: TranscriptMatch, words: String) -> TranscriptBlockView? {
         switch block.content {
         case .prose(let reply):
-            if let marked = reply.row?.marking(match) {
-                return TranscriptBlockView(block: block, isFound: true, findWords: "", matchedProse: marked,
+            if let marked = reply.row?.marking(match, among: words) {
+                return TranscriptBlockView(block: block, isFound: true, findWords: words, matchedProse: marked,
                                            scope: scope, shelf: shelf, openImage: openImage)
             }
             return nil
@@ -889,7 +888,7 @@ private struct TranscriptList: View {
             guard case .user(let message) = row.content else { return nil }
             let rendered = MarkdownLinks.inline(message.text, tracksSource: true)
             guard match.inlineRange(in: rendered, markdownSource: message.text) != nil else { return nil }
-            return TranscriptBlockView(block: block, isFound: true, findWords: "", matchedMessage: match,
+            return TranscriptBlockView(block: block, isFound: true, findWords: words, matchedMessage: match,
                                        scope: scope, shelf: shelf, openImage: openImage)
         default: return nil
         }
@@ -918,8 +917,9 @@ private struct TranscriptList: View {
         links(text).runs.allSatisfy { $0.link == nil && $0.inlinePresentationIntent == nil }
     }
 
-    private func fragment(_ text: String, style: PassageStyle) -> some View {
-        Text(verbatim: text)
+    private func fragment(_ text: String, style: PassageStyle, words: String) -> some View {
+        let plain = AttributedString(text)
+        return Text(words.isEmpty ? plain : plain.marking(words))
             .modifier(style)
             .foregroundStyle(Theme.ink)
             .textSelection(.enabled)
@@ -963,8 +963,7 @@ struct NotificationFindRows: View {
             }
             notificationPiece(index..<(index + 1), timestamp: index > 0 ? nil : firstTime)
                 .id(match.sourceAnchor)
-            FindPassage(result: match, includesContext: includesContext)
-                .accessibilityIdentifier("find.passage")
+            FindPassage(result: match, includesContext: includesContext, isCurrent: true, words: words)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(TranscriptTime(timestamp: navigating ? block.timestamp : nil))
                 .textStyle(.message)

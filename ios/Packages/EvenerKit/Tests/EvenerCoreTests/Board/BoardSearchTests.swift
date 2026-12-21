@@ -24,6 +24,187 @@ struct BoardSearchTests {
         #expect(palette.sessionResults().isEmpty)
     }
 
+    private func preview(of parts: [SearchSnippetPart]) throws -> AttributedString {
+        let hit = SearchHit(transcriptKey: "item", snippet: parts)
+        let row = SearchResultRow(result: SearchResult(hits: [hit]), nested: false, indirect: false)
+        let preview = try #require(row.hitPreview)
+        #expect(!hasFenceScalar(preview))
+        return preview
+    }
+
+    private func hasFenceScalar(_ preview: AttributedString) -> Bool {
+        String(preview.characters).unicodeScalars.contains { $0 == "\u{E000}" || $0 == "\u{E001}" }
+    }
+
+    /// Where each tagged run starts and ends, in characters of the preview.
+    private func taggedOffsets(_ preview: AttributedString) -> [Range<Int>] {
+        preview.runs.compactMap { run in
+            guard run[SearchMatchAttribute.self] == true else { return nil }
+            let start = preview.characters.distance(from: preview.startIndex, to: run.range.lowerBound)
+            let end = preview.characters.distance(from: preview.startIndex, to: run.range.upperBound)
+            return start..<end
+        }
+    }
+
+    @Test func everyMatchedPartOfAPreviewIsTaggedAtItsOwnPlace() throws {
+        let parts = [
+            SearchSnippetPart(text: "lead ", match: false),
+            SearchSnippetPart(text: "word", match: true),
+            SearchSnippetPart(text: " between ", match: false),
+            SearchSnippetPart(text: "word", match: true),
+            SearchSnippetPart(text: " trail", match: false),
+        ]
+        let preview = try preview(of: parts)
+        let first = parts[0].text.count
+        let second = first + parts[1].text.count + parts[2].text.count
+        #expect(taggedOffsets(preview) == [first..<(first + 4), second..<(second + 4)])
+        #expect(preview.runs.allSatisfy { $0.inlinePresentationIntent == nil })
+    }
+
+    @Test func aMatchedPartIsNotTaggedInsideAnEarlierWordThatContainsIt() throws {
+        let parts = [
+            SearchSnippetPart(text: "often needs ", match: false),
+            SearchSnippetPart(text: "ten", match: true),
+            SearchSnippetPart(text: " more", match: false),
+        ]
+        let preview = try preview(of: parts)
+        let start = parts[0].text.count
+        #expect(taggedOffsets(preview) == [start..<(start + 3)])
+    }
+
+    private func taggedTexts(_ preview: AttributedString) -> [String] {
+        preview.runs.compactMap { run in
+            run[SearchMatchAttribute.self] == true ? String(preview[run.range].characters) : nil
+        }
+    }
+
+    @Test func aMatchedPartTagsItsWordAndNotTheSpacesAroundIt() throws {
+        let word = "ledger"
+        let spaced = try preview(of: [
+            SearchSnippetPart(text: "a", match: false),
+            SearchSnippetPart(text: " \(word) ", match: true),
+            SearchSnippetPart(text: "b", match: false),
+        ])
+        #expect(taggedTexts(spaced) == [word])
+
+        let doubled = try preview(of: [
+            SearchSnippetPart(text: "a ", match: false),
+            SearchSnippetPart(text: " b", match: true),
+        ])
+        #expect(!String(doubled.characters).contains("  "))
+        #expect(taggedTexts(doubled) == ["b"])
+    }
+
+    @Test func aMatchedPartBeforeACombiningAccentTagsTheWholeAccentedCharacter() throws {
+        let word = "cafe\u{301}"
+        let preview = try preview(of: [
+            SearchSnippetPart(text: "a ", match: false),
+            SearchSnippetPart(text: "cafe", match: true),
+            SearchSnippetPart(text: "\u{301} b", match: false),
+        ])
+        #expect(taggedTexts(preview) == [word])
+        #expect(String(preview.characters).unicodeScalars.map(\.value) == "a \(word) b".unicodeScalars.map(\.value))
+    }
+
+    @Test func aMatchedAddressInsideAngleBracketsStillShowsAsTheParserWouldShowIt() throws {
+        let preview = try preview(of: [
+            SearchSnippetPart(text: "see <", match: false),
+            SearchSnippetPart(text: "https", match: true),
+            SearchSnippetPart(text: "://example.com> now", match: false),
+        ])
+        #expect(!String(preview.characters).contains("<"))
+    }
+
+    /// An address in angle brackets sends the preview to its fallback, which
+    /// must mark whole words only, as the hub does.
+    private func fallbackTags(_ before: String, _ word: String, _ after: String) throws -> [Range<Int>] {
+        let preview = try preview(of: [
+            SearchSnippetPart(text: before, match: false),
+            SearchSnippetPart(text: word, match: true),
+            SearchSnippetPart(text: " with libhttps. See <", match: false),
+            SearchSnippetPart(text: word.lowercased(), match: true),
+            SearchSnippetPart(text: after, match: false),
+        ])
+        return taggedOffsets(preview)
+    }
+
+    @Test func theFallbackMarksWholeWordsNotTheTailOfALongerOne() throws {
+        // "Use HTTPS with libhttps. See https://example.com."
+        #expect(try fallbackTags("Use ", "HTTPS", "://example.com>.") == [4..<9, 29..<34])
+    }
+
+    @Test func theFallbackSkipsAWordInsideLargerWordsBeforeItsOwnPlace() throws {
+        let before = "libhttps and httpsd and xhttps2. See "
+        let preview = try preview(of: [
+            SearchSnippetPart(text: before + "<", match: false),
+            SearchSnippetPart(text: "https", match: true),
+            SearchSnippetPart(text: "://example.com>.", match: false),
+        ])
+        // The window keeps 16 characters before the first match, behind an ellipsis.
+        #expect(taggedOffsets(preview) == [17..<22])
+        #expect(taggedTexts(preview) == ["https"])
+    }
+
+    @Test func theFallbackMarksAWordFollowedByACombiningAccentWhole() throws {
+        let preview = try preview(of: [
+            SearchSnippetPart(text: "cafe\u{301} <", match: false),
+            SearchSnippetPart(text: "https", match: true),
+            SearchSnippetPart(text: "://example.com> ", match: false),
+            SearchSnippetPart(text: "cafe", match: true),
+            SearchSnippetPart(text: "\u{301} end", match: false),
+        ])
+        #expect(taggedTexts(preview) == ["https", "cafe\u{301}"])
+        #expect(taggedOffsets(preview).last?.lowerBound == "cafe\u{301} https://example.com ".count)
+    }
+
+    @Test func aPreviewCutBeforeItsFirstMatchTagsExactlyTheMatchedWord() throws {
+        let word = "needle"
+        let preview = try preview(of: [
+            SearchSnippetPart(text: String(repeating: "lead ", count: 12), match: false),
+            SearchSnippetPart(text: word, match: true),
+            SearchSnippetPart(text: " tail", match: false),
+        ])
+        #expect(String(preview.characters).hasPrefix("…"))
+        #expect(taggedTexts(preview) == [word])
+    }
+
+    @Test func aMatchCrossingTheEndOfThePreviewIsTaggedUpToTheCutOnly() throws {
+        let first = "first"
+        let filler = String(repeating: "a", count: 100)
+        let crossing = String(repeating: "z", count: 40)
+        let preview = try preview(of: [
+            SearchSnippetPart(text: first, match: true),
+            SearchSnippetPart(text: " " + filler + " ", match: false),
+            SearchSnippetPart(text: crossing, match: true),
+        ])
+        let tagged = taggedTexts(preview)
+        #expect(tagged.first == first)
+        #expect(tagged.count == 2)
+        #expect(tagged.last.map { !$0.isEmpty && $0.count < crossing.count && crossing.hasPrefix($0) } == true)
+        let ranges = taggedOffsets(preview)
+        #expect(String(preview.characters).hasSuffix("…"))
+        #expect(ranges.last?.upperBound == String(preview.characters).count - 1)
+    }
+
+    @Test func aPreviewFromARealSearchTagsOnlyTheQueryWords() async throws {
+        let (_, hub) = try await AppHarness.exploring(.idle)
+        let search = hub.board.search
+        let query = "sliding ten-minute window"
+        search.setQuery(query)
+        try await settled("the root transcript search answered") { search.results?.sessionKind == "root" }
+        let rootRef = DemoHub.ref(of: .working)
+        let result = try #require(search.sessionResults().first { $0.result.ref == rootRef })
+        let preview = try #require(result.hitPreview)
+
+        #expect(!hasFenceScalar(preview))
+        let words = Set(query.lowercased().split(separator: " ").map(String.init))
+        let tagged = taggedTexts(preview)
+        #expect(!tagged.isEmpty)
+        for text in tagged {
+            for piece in text.lowercased().split(separator: " ") { #expect(words.contains(String(piece))) }
+        }
+    }
+
     @Test func opensTheIndexedMessageAndRequiresOptInForChildTranscriptHits() async throws {
         let (harness, hub) = try await AppHarness.exploring(.idle)
         let search = hub.board.search

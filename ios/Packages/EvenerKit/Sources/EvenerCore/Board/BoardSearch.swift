@@ -297,6 +297,13 @@ public final class BoardSearch {
     }
 }
 
+/// Tags the run of a result's preview that matched the query. The kit holds
+/// no colours: the view that draws the preview decides how a match looks.
+public enum SearchMatchAttribute: AttributedStringKey {
+    public typealias Value = Bool
+    public static let name = "EvenerCore.SearchMatch"
+}
+
 /// One row of grouped search results.
 public struct SearchResultRow: Hashable, Sendable {
     /// The session's own match row, or an anchor made from a subagent's
@@ -319,33 +326,118 @@ public struct SearchResultRow: Hashable, Sendable {
     /// inside the row independently actionable.
     public var hitPreview: AttributedString? {
         guard let hit = firstHit else { return nil }
+        // Each matched part is fenced by markers that no whitespace handling
+        // touches, so its place in the displayed text is read back after the
+        // text is flattened. The fences are found by scalar: a closing fence
+        // before a combining accent joins it into one Character.
+        let open: Unicode.Scalar = "\u{E000}"
+        let close: Unicode.Scalar = "\u{E001}"
+        func flattened(_ text: String) -> String {
+            text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
         func plain(_ text: String) -> String {
             let decoded = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-            return (decoded.map { String($0.characters) } ?? text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return flattened(decoded.map { String($0.characters) } ?? text)
+        }
+        // The fences go round the part's words, with its edge whitespace outside.
+        func fence(_ part: SearchSnippetPart) -> String {
+            guard part.match, let first = part.text.firstIndex(where: { !$0.isWhitespace }),
+                let last = part.text.lastIndex(where: { !$0.isWhitespace })
+            else { return part.text }
+            return "\(part.text[..<first])\(open)\(part.text[first...last])\(close)\(part.text[part.text.index(after: last)...])"
         }
         let literal = hit.snippet.map(\.text).joined()
-        let terms = hit.snippet.filter(\.match).map { plain($0.text) }.filter { !$0.isEmpty }
-        func firstMark(in text: String) -> String.Index? {
-            terms.compactMap { text.range(of: $0, options: .caseInsensitive)?.lowerBound }.min()
+        let fenced = hit.snippet.map(fence).joined()
+        /// Spans of scalar offsets as ranges of `display`'s Characters,
+        /// widened to whole Characters.
+        func covering(_ spans: [Range<Int>], in display: [Character]) -> [Range<Int>] {
+            var starts: [Int] = []
+            var total = 0
+            for character in display {
+                starts.append(total)
+                total += character.unicodeScalars.count
+            }
+            return spans.compactMap { span -> Range<Int>? in
+                guard let first = starts.lastIndex(where: { $0 <= span.lowerBound }),
+                    let last = starts.lastIndex(where: { $0 < span.upperBound })
+                else { return nil }
+                return first..<(last + 1)
+            }
         }
-        var display = plain(literal)
-        if !terms.isEmpty, firstMark(in: display) == nil {
+        /// The hub's word rule (hubcore.IsIndexWordRune): letters and digits.
+        /// A combining mark is neither, so it ends a word.
+        func isWordScalar(_ scalar: Unicode.Scalar?) -> Bool {
+            switch scalar?.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber: true
+            default: false
+            }
+        }
+        /// The text without its fences, and each fenced span as a range of
+        /// Characters.
+        func unfenced(_ text: String) -> (display: [Character], matches: [Range<Int>]) {
+            var scalars = String.UnicodeScalarView()
+            var spans: [Range<Int>] = []
+            var start: Int?
+            for scalar in text.unicodeScalars {
+                if scalar == open {
+                    start = scalars.count
+                } else if scalar == close {
+                    if let from = start, scalars.dropFirst(from).contains(where: { !$0.properties.isWhitespace }) {
+                        spans.append(from..<scalars.count)
+                    }
+                    start = nil
+                } else {
+                    scalars.append(scalar)
+                }
+            }
+            let display = Array(String(scalars))
+            return (display, covering(spans, in: display))
+        }
+        var (display, matches) = unfenced(plain(fenced))
+        let direct = plain(literal)
+        if String(display) != direct {
+            // The fences changed how Markdown read the text (an address in
+            // angle brackets stops being an autolink): show what the text
+            // alone reads as, and find each matched part in order.
+            // The hub matches whole words only, so a candidate inside a
+            // longer word is passed over.
+            display = Array(direct)
+            let scalars = direct.unicodeScalars
+            var spans: [Range<Int>] = []
+            var cursor = direct.startIndex
+            for part in hit.snippet where part.match {
+                let term = plain(part.text)
+                guard !term.isEmpty else { continue }
+                while let found = direct.range(of: term, options: [.caseInsensitive, .literal], range: cursor..<direct.endIndex) {
+                    if !isWordScalar(scalars[..<found.lowerBound].last), !isWordScalar(scalars[found.upperBound...].first) {
+                        let from = scalars.distance(from: scalars.startIndex, to: found.lowerBound)
+                        spans.append(from..<(from + scalars.distance(from: found.lowerBound, to: found.upperBound)))
+                        cursor = found.upperBound
+                        break
+                    }
+                    cursor = scalars.index(after: found.lowerBound)
+                }
+            }
+            matches = covering(spans, in: display)
+        }
+        if matches.isEmpty, hit.snippet.contains(where: \.match) {
             // A token may have matched a Markdown destination discarded by the parser.
-            display = literal.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            (display, matches) = unfenced(flattened(fenced))
         }
         guard !display.isEmpty else { return nil }
-        let mark = firstMark(in: display) ?? display.startIndex
-        let leading = display[..<mark]
-        let keptLeading = leading.suffix(16)
-        let rest = display[mark...]
-        let keptRest = rest.prefix(112)
-        let snippet = (keptLeading.startIndex == leading.startIndex ? "" : "…")
-            + String(keptLeading) + String(keptRest) + (keptRest.endIndex == rest.endIndex ? "" : "…")
-        var preview = AttributedString(snippet)
-        for term in terms {
-            if let range = preview.range(of: term, options: .caseInsensitive) {
-                preview[range].inlinePresentationIntent = .stronglyEmphasized
-            }
+        let mark = matches.first?.lowerBound ?? 0
+        let keptFrom = max(0, mark - 16)
+        let keptTo = min(display.count, mark + 112)
+        let leading = keptFrom > 0 ? "…" : ""
+        let trailing = keptTo < display.count ? "…" : ""
+        var preview = AttributedString(leading + String(display[keptFrom..<keptTo]) + trailing)
+        for match in matches {
+            let from = max(match.lowerBound, keptFrom) - keptFrom + leading.count
+            let to = min(match.upperBound, keptTo) - keptFrom + leading.count
+            guard from < to else { continue }
+            let start = preview.characters.index(preview.startIndex, offsetBy: from)
+            let end = preview.characters.index(preview.startIndex, offsetBy: to)
+            preview[start..<end][SearchMatchAttribute.self] = true
         }
         return preview
     }

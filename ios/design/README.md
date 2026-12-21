@@ -672,10 +672,7 @@ the same change.
 |---|---|
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
-| The current match's block at `block` radius, 12 | `TranscriptBlockView` draws it at corner 10 |
-| The current match's words on the accent fill in `onAccent` ink | Inside a reply, `MarkdownRow.marking(_:)` (`FindHighlight.swift`) sets the current match on `Theme.selection` in `Theme.ink`, the same as every other match |
-| A match in Find's results on the selection ground, ink unchanged; bold is not a match mark | `FindPassage` sets the match bold on `Theme.accentInk` at 20% |
-| A match in Board search on the selection ground, ink unchanged; bold is not a match mark | `SearchResultRow.hitPreview` (EvenerCore, `BoardSearch.swift`) sets the match bold with no ground |
+| The current match is marked where it stands, on the accent fill in its block on wash | Only a reply's paragraph or heading, and a sent message with its marks reversed, and only up to 480 characters. Anything else shows the match as a `FindPassage` on the accent fill in a wash block. While Find is not stepping, the passage sits beneath the block, which stays as it was with the other matches marked. While Find steps through plain text (a paragraph without links or styling, code, a message without files) the block's text becomes plain-text fragments with the passage between them. A notification always shows `NotificationFindRows`. A sent message over 480 characters gets a passage on the accent fill, not reversed marks. Other matches inside a code block, a table, a call's text and a notification's text are not marked in place, as on main, though Find counts them: `MarkdownRow.marking(_:)` skips code blocks and tables, and `rowContent` (`TranscriptBlockView.swift`) and `NotificationRow`/`FoldedNotice` (`NoticeViews.swift`) never read the query, so each would have to take it |
 | A section header shows no count; the jump strip carries them (board 16, which draws no pinned section) | A pinned section's header shows its count (`BoardPinnedSections` in `BoardSections.swift`), because the strip has no place for pinned sections |
 | A block is 12 inside at the sides | `BlockSurface` is 14 (`BlockMetrics.inset`) |
 | `aside` is italic on a one-line label | `aside` and `rowAside` are regular |
@@ -722,7 +719,6 @@ constant that is not a `Radius` step):
 | `EvenerUI/Shell/CommandPalette.swift` | 12 | block |
 | `EvenerUI/Transcript/MessageBubbles.swift` (`BubbleMetrics.corner`) | 20 | bubble |
 | `EvenerUI/Transcript/RowSlot.swift` (`BlockUnderRow`) | 12 | block |
-| `EvenerUI/Transcript/TranscriptBlockView.swift` (the current match) | 10 | block, 12 |
 | `EvenerUI/Transcript/TranscriptImages.swift` | 12 | block |
 | `EvenerUI/Transcript/TranscriptMeasure.swift` | 14 | block, 12 |
 
@@ -862,6 +858,8 @@ Jesse accepted them together:
 
 The builders and the designer made these calls; most are on no board.
 
+- A match in a Board search preview takes primary ink on the selection
+  ground, because secondary ink on that ground is under 4.5:1.
 - A stretch counts the rows it opens to under the current level and
   settings. A failure is never hidden by a level or setting: "A hook
   failed" stays in its stretch at Chat and counts as a failure.

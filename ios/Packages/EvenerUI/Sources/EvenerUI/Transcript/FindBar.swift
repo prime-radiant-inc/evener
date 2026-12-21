@@ -192,30 +192,63 @@ struct FindBar: View {
 }
 
 /// The same exact source passage in the results list and at its destination.
+/// In the conversation it draws the current match, on the accent fill in a
+/// wash block; in the results list a match is on the selection ground. Other
+/// occurrences of `words` in the surrounding text take the selection ground.
 struct FindPassage: View {
     let result: TranscriptMatch
     var includesContext = true
+    var isCurrent = false
+    var words = ""
 
     var body: some View {
         if let field = result.agentReceiptField {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Agent · \(ToolValueContent.label(field))")
                     .textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-                passage
+                passage(identifier: "")
             }
             .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(identifier)
         } else {
-            passage
+            passage(identifier: identifier)
         }
     }
 
-    private var passage: some View {
-        var text = AttributedString(includesContext ? result.before : "")
+    /// The conversation's current passage is what a test finds; a result is found by its row.
+    private var identifier: String { isCurrent ? "find.passage" : "" }
+
+    /// The wash reaches past the words by padding that the negative padding
+    /// takes back, and it stands outside the passage's accessibility element,
+    /// so the element's frame is the words' frame.
+    private func passage(identifier: String) -> some View {
+        Text(passageText).foregroundStyle(Theme.ink)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(identifier)
+            .padding(.horizontal, isCurrent ? 8 : 0)
+            .padding(.vertical, isCurrent ? 4 : 0)
+            .background {
+                if isCurrent {
+                    RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
+                        .fill(Theme.wash)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, isCurrent ? -8 : 0)
+            .padding(.vertical, isCurrent ? -4 : 0)
+    }
+
+    var passageText: AttributedString {
+        func context(_ text: String) -> AttributedString {
+            let plain = AttributedString(text)
+            return words.isEmpty ? plain : plain.marking(words)
+        }
         var found = AttributedString(result.matched)
-        found.inlinePresentationIntent = .stronglyEmphasized
-        found.backgroundColor = Theme.accentInk.opacity(0.20)
+        found.swiftUI.backgroundColor = isCurrent ? Theme.accent : Theme.selection
+        if isCurrent { found.swiftUI.foregroundColor = Theme.onAccent }
+        var text = includesContext ? context(result.before) : AttributedString()
         text.append(found)
-        if includesContext { text.append(AttributedString(result.after)) }
-        return Text(text).foregroundStyle(Theme.ink)
+        if includesContext { text.append(context(result.after)) }
+        return text
     }
 }

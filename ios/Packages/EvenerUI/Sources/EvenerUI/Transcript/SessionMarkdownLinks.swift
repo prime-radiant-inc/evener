@@ -88,14 +88,24 @@ struct SessionMarkdownText: View {
         for run in text.runs where run.link != nil {
             text[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: linkInk)
         }
-        if let findMatch, let marked = text.marking(findMatch, markdownSource: source, ground: Theme.onFill, ink: Theme.accentFill) {
-            text = marked
-        } else if !findWords.isEmpty {
-            text = text.marking(findWords, ground: Theme.onFill, ink: Theme.accentFill)
-        }
+        text = Self.marked(text, source: source, findMatch: findMatch, findWords: findWords)
         return Text(text)
             .textStyle(style)
             .tint(linkInk)
             .textSelection(.enabled)
+    }
+
+    /// A sent message marks every match alike, on `onFill` in `accentFill`
+    /// ink; the current one is found by the Markdown runs, which marking the
+    /// others splits, so it goes first.
+    static func marked(_ text: AttributedString, source: String, findMatch: TranscriptMatch?, findWords: String) -> AttributedString {
+        var text = text
+        if let findMatch, let marked = text.marking(findMatch, markdownSource: source, ground: Theme.onFill, ink: Theme.accentFill) {
+            text = marked
+        }
+        if !findWords.isEmpty {
+            text = text.marking(findWords, ground: Theme.onFill, ink: Theme.accentFill)
+        }
+        return text
     }
 }
