@@ -82,7 +82,7 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 		if explicitDir == "" {
 			homeDir := strings.TrimSpace(resolution.meta.HomeDir())
 			if homeDir != "" && filepath.IsAbs(homeDir) {
-				if runtimeDir := resolution.meta.ResumeWorkingDir(); runtimeDir != homeDir && filepath.IsAbs(runtimeDir) &&
+				if runtimeDir := resolution.meta.ResumeWorkingDir(); filepath.IsAbs(runtimeDir) &&
 					identifier.ExistingDirectory(runtimeDir) == nil {
 					if resolved, err := identifier.ResolveProject(homeDir); err == nil && resolved.ID == bucketProjectID(resolution.stateDir) {
 						return runtimeDir, resolved, nil
