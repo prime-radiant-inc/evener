@@ -259,7 +259,10 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
     case "agentMessage":
     case "userMessage": {
       if (textBytes > MESSAGE_INLINE_LIMIT) {
-        if (item.type === "agentMessage") {
+        if (
+          item.type === "agentMessage" &&
+          (meta.firstSubstantiveLine === undefined || meta.firstSubstantiveLine === "")
+        ) {
           meta.firstSubstantiveLine = firstSubstantiveLine(item.text);
           metaChanged = true;
         }

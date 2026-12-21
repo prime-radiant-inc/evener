@@ -548,6 +548,14 @@ describe("normalizeItemToOutline", () => {
     expect(item.text).toBe(text);
   });
 
+  test("keeps the hub's first substantive line on an oversized agent message", () => {
+    const text = `${"# Heading\n\n"}${"word ".repeat(4000)}`;
+    const item = bodyOf(wireItem(1, text, { outlineMeta: { firstSubstantiveLine: "Hub's opening line." } }));
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.outlineMeta?.firstSubstantiveLine).toBe("Hub's opening line.");
+  });
+
   test("keeps a complete inline command bodyOmitted false", () => {
     const item = bodyOf(
       wireItem(1, "", {

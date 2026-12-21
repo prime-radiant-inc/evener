@@ -15,6 +15,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/searchresult"
@@ -1793,10 +1794,11 @@ func lastMeaningfulThoughtLine(text string) string {
 var thoughtMarkdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 
 func markdownPlain(line string) string {
-	source := []byte(strings.TrimRight(line, "\r\n"))
-	if len(source) == 0 {
+	line = strings.TrimRight(line, "\r\n")
+	if strings.TrimSpace(line) == "" {
 		return ""
 	}
+	source := []byte(line)
 	doc := thoughtMarkdown.Parser().Parse(text.NewReader(source))
 	var out strings.Builder
 	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -1805,12 +1807,14 @@ func markdownPlain(line string) string {
 		}
 		switch node := node.(type) {
 		case *ast.Text:
-			writeMarkdownText(&out, node.Value(source), !node.IsRaw())
+			value := node.Value(source)
+			if !node.IsRaw() {
+				value = util.UnescapePunctuations(value)
+			}
+			out.Write(value)
 			if node.SoftLineBreak() || node.HardLineBreak() {
 				out.WriteByte(' ')
 			}
-		case *ast.String:
-			out.Write(node.Value)
 		case *ast.AutoLink:
 			out.Write(node.Label(source))
 		case *ast.CodeBlock:
@@ -1821,23 +1825,6 @@ func markdownPlain(line string) string {
 		return ast.WalkContinue, nil
 	})
 	return strings.Join(strings.Fields(out.String()), " ")
-}
-
-func writeMarkdownText(out *strings.Builder, value []byte, unescape bool) {
-	if !unescape {
-		out.Write(value)
-		return
-	}
-	for index := 0; index < len(value); index++ {
-		if value[index] == '\\' && index+1 < len(value) && isMarkdownPunctuation(value[index+1]) {
-			index++
-		}
-		out.WriteByte(value[index])
-	}
-}
-
-func isMarkdownPunctuation(char byte) bool {
-	return strings.ContainsRune("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", rune(char))
 }
 
 func firstLine(text string) string {
@@ -1911,11 +1898,15 @@ func truncateUTF8(text string, limit int) string {
 }
 
 func clipThoughtPreview(text string, limit int) string {
-	runes := []rune(text)
-	if len(runes) <= limit {
+	if utf8.RuneCountInString(text) <= limit {
 		return text
 	}
-	return strings.TrimRightFunc(string(runes[:limit]), unicode.IsSpace) + "…"
+	end := 0
+	for count := 0; count < limit && end < len(text); count++ {
+		_, size := utf8.DecodeRuneInString(text[end:])
+		end += size
+	}
+	return strings.TrimRightFunc(text[:end], unicode.IsSpace) + "…"
 }
 
 func clipBytes(text string, limit int) string {
