@@ -196,6 +196,10 @@ func TestPastFTSQueryRendersWordsAsTrigramPhrases(t *testing.T) {
 		{"foo?", `"foo"`},
 		{"3.5%.", `"3.5%"`},
 		{"{ } !", `"{ }"`},
+		{"C++... Rust", `"c++" AND "rust"`},
+		{"C++...", `"c++"`},
+		{"foo...", `"foo"`},
+		{"3.5%...", `"3.5%"`},
 	}
 	for _, tc := range cases {
 		if got := pastFTSQuery(tc.query); got != tc.want {
@@ -355,6 +359,11 @@ func TestPastSearchTermsPreserveCodePunctuation(t *testing.T) {
 		{`foo.`, `foo`},
 		{`foo!`, `foo`},
 		{`foo?`, `foo`},
+		{`C++...`, `c++`},
+		{`F#...`, `f#`},
+		{`C#...`, `c#`},
+		{`foo...`, `foo`},
+		{`3.5%...`, `3.5%`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.query, func(t *testing.T) {

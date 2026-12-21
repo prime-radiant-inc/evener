@@ -191,7 +191,7 @@ func TestSearchListSeparatedMixedTokenTerms(t *testing.T) {
 	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust", "C++: Rust", "C++. Rust", "C++! Rust", "C++? Rust"} {
+	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust", "C++: Rust", "C++. Rust", "C++! Rust", "C++? Rust", "C++...", "C++... Rust"} {
 		results := idx.Search(query, 10, 0)
 		if !containsEntryID(results, found) {
 			t.Fatalf("Search(%q) did not find the session through its C++ and Rust text", query)
@@ -242,30 +242,34 @@ func TestSearchRetainsOriginalLiteralMatchesAfterTrim(t *testing.T) {
 	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	results := idx.Search("F#.", 10, 0)
 	want := []string{tailPeriod, tailCode, residentOnly, both}
-	if len(results) != len(want) {
-		t.Fatalf("Search(%q) returned %d results, want %d", "F#.", len(results), len(want))
-	}
-	for i, wantID := range want {
-		if got := results[i].Row().ID; got != wantID {
-			t.Fatalf("Search(%q) result %d = %s, want %s", "F#.", i, got, wantID)
+	for _, query := range []string{"F#", "F#.", "F#..."} {
+		results := idx.Search(query, 10, 0)
+		if len(results) != len(want) {
+			t.Fatalf("Search(%q) returned %d results, want %d", query, len(results), len(want))
+		}
+		for i, wantID := range want {
+			if got := results[i].Row().ID; got != wantID {
+				t.Fatalf("Search(%q) result %d = %s, want %s", query, i, got, wantID)
+			}
+		}
+		if got := idx.SearchAdmitted(query, 10, nil); len(got) != len(want) {
+			t.Fatalf("SearchAdmitted(%q) returned %d results, want %d", query, len(got), len(want))
+		}
+		if got := idx.MatchIDs(want, query); len(got) != len(want) || !got[tailPeriod] || !got[tailCode] || !got[residentOnly] || !got[both] {
+			t.Fatalf("MatchIDs(%q) = %v, want all four sessions", query, got)
 		}
 	}
-	if got := idx.SearchAdmitted("F#.", 10, nil); len(got) != len(want) {
-		t.Fatalf("SearchAdmitted(%q) returned %d results, want %d", "F#.", len(got), len(want))
-	}
-	if got := idx.MatchIDs(want, "F#."); len(got) != len(want) || !got[tailPeriod] || !got[tailCode] || !got[residentOnly] || !got[both] {
-		t.Fatalf("MatchIDs(%q) = %v, want all four sessions", "F#.", got)
-	}
-	if got := idx.Search("F#. code", 10, 0); len(got) != 1 || got[0].Row().ID != tailCode {
-		t.Fatalf("Search(%q) returned %d results, want only %s", "F#. code", len(got), tailCode)
-	}
-	if got := idx.SearchAdmitted("F#. code", 10, nil); len(got) != 1 || got[0].Row().ID != tailCode {
-		t.Fatalf("SearchAdmitted(%q) returned %d results, want only %s", "F#. code", len(got), tailCode)
-	}
-	if got := idx.MatchIDs(want, "F#. code"); len(got) != 1 || !got[tailCode] {
-		t.Fatalf("MatchIDs(%q) = %v, want only %s", "F#. code", got, tailCode)
+	for _, query := range []string{"F# code", "F#. code", "F#... code"} {
+		if got := idx.Search(query, 10, 0); len(got) != 1 || got[0].Row().ID != tailCode {
+			t.Fatalf("Search(%q) returned %d results, want only %s", query, len(got), tailCode)
+		}
+		if got := idx.SearchAdmitted(query, 10, nil); len(got) != 1 || got[0].Row().ID != tailCode {
+			t.Fatalf("SearchAdmitted(%q) returned %d results, want only %s", query, len(got), tailCode)
+		}
+		if got := idx.MatchIDs(want, query); len(got) != 1 || !got[tailCode] {
+			t.Fatalf("MatchIDs(%q) = %v, want only %s", query, got, tailCode)
+		}
 	}
 }
 
@@ -275,25 +279,28 @@ func TestTrimmedLiteralQueryUsesMirrorWithoutResidentScan(t *testing.T) {
 	idx, id := searchContractIndex(t, hubtest.SessionID(t), strings.Repeat("a long walk in the park ", 10)+"use F# code")
 	scans := 0
 	idx.SetResidentScanProbeForTest(func() { scans++ })
-	if results := idx.Search("F#.", 10, 0); !containsEntryID(results, id) {
-		t.Fatal("Search did not find the trimmed literal in the mirror prompt")
-	}
-	if scans != 0 {
-		t.Fatalf("Search ran %d resident comparisons after a mirror answer, want 0", scans)
-	}
-	scans = 0
-	if got := idx.SearchAdmitted("F#.", 10, nil); !containsEntryID(got, id) {
-		t.Fatal("SearchAdmitted did not find the trimmed literal in the mirror prompt")
-	}
-	if scans != 0 {
-		t.Fatalf("SearchAdmitted ran %d resident comparisons after a mirror answer, want 0", scans)
-	}
-	scans = 0
-	if !idx.MatchIDs([]string{id}, "F#.")[id] {
-		t.Fatal("MatchIDs did not find the trimmed literal in the mirror prompt")
-	}
-	if scans != 0 {
-		t.Fatalf("MatchIDs ran %d resident comparisons after a mirror answer, want 0", scans)
+	for _, query := range []string{"F#", "F#.", "F#..."} {
+		if results := idx.Search(query, 10, 0); !containsEntryID(results, id) {
+			t.Fatalf("Search(%q) did not find the short code literal in the mirror prompt", query)
+		}
+		if scans != 0 {
+			t.Fatalf("Search(%q) ran %d resident comparisons after a mirror answer, want 0", query, scans)
+		}
+		scans = 0
+		if got := idx.SearchAdmitted(query, 10, nil); !containsEntryID(got, id) {
+			t.Fatalf("SearchAdmitted(%q) did not find the short code literal in the mirror prompt", query)
+		}
+		if scans != 0 {
+			t.Fatalf("SearchAdmitted(%q) ran %d resident comparisons after a mirror answer, want 0", query, scans)
+		}
+		scans = 0
+		if !idx.MatchIDs([]string{id}, query)[id] {
+			t.Fatalf("MatchIDs(%q) did not find the short code literal in the mirror prompt", query)
+		}
+		if scans != 0 {
+			t.Fatalf("MatchIDs(%q) ran %d resident comparisons after a mirror answer, want 0", query, scans)
+		}
+		scans = 0
 	}
 }
 

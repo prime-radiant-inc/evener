@@ -1608,22 +1608,40 @@ func pastSearchMirrorWhere(terms []string) (string, []any) {
 }
 
 // pastSearchMirrorPredicate selects the one mirror predicate for q. Trigram
-// queries use MATCH; a literal that trailing-punctuation trimming shortened
-// below the trigram minimum matches its normalized terms against the mirror's
-// searchable text. Ordinary short queries return ok=false for the resident
+// queries use MATCH; a normalized short code literal (such as "f#", or one a
+// trailing-punctuation trim shortened below the trigram minimum) uses the
+// mirror substring predicate so it searches the same fields with or without
+// that punctuation. Ordinary short queries return ok=false for the resident
 // fallback.
 func pastSearchMirrorPredicate(q string) (string, []any, bool) {
 	if query := pastFTSQuery(q); query != "" {
 		return pastFTSMatchPredicate, []any{query}, true
 	}
-	if pastFTSQueryUntrimmed(q) == "" {
+	terms := pastSearchMirrorTerms(q)
+	if pastFTSQueryUntrimmed(q) == "" && !pastSearchHasShortCodeLiteral(terms) {
 		return "", nil, false
 	}
-	where, args := pastSearchMirrorWhere(pastSearchMirrorTerms(q))
+	where, args := pastSearchMirrorWhere(terms)
 	if where == "" {
 		return "", nil, false
 	}
 	return where, args, true
+}
+
+// pastSearchHasShortCodeLiteral reports whether any normalized term is a
+// mixed-token code literal below the trigram minimum, such as "f#" or "c#",
+// which the mirror can still match against its folded text.
+func pastSearchHasShortCodeLiteral(terms []string) bool {
+	for _, term := range terms {
+		if utf8.RuneCountInString(term) >= 3 {
+			continue
+		}
+		tokens := pastSearchTokens(term)
+		if len(tokens) > 0 && pastSearchKeepsLiteral(term, tokens) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsIndexWordRune reports whether r is a word rune: a letter or a digit, the
@@ -1739,6 +1757,16 @@ func pastSearchTermsSplit(folded string, trimTrailing bool) []string {
 // literal. Punctuation separated from the literal by whitespace is standalone
 // sentence punctuation and is dropped with that whitespace.
 func trimPastSearchTrailingPunctuation(term string) string {
+	// An attached ellipsis is one sentence ending when the text before it ends
+	// in an eligible word or code-token ending.
+	if base := strings.TrimRight(term, "."); len(term)-len(base) >= 3 {
+		if trimmed := strings.TrimRightFunc(base, unicode.IsSpace); trimmed != base {
+			return trimmed
+		}
+		if pastSearchTokenEnding(base) {
+			term = base
+		}
+	}
 	for len(term) > 0 {
 		switch term[len(term)-1] {
 		case '.', '!', '?':
