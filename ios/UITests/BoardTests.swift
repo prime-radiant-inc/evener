@@ -363,6 +363,34 @@ final class BoardTests: EvenerUITestCase {
         }
     }
 
+    /// Every inline shortcut is a tap target of at least 44 pt each way, however
+    /// short its word.
+    func testJumpStripShortcutsAreAtLeastAsBigAsATapTarget() {
+        launch("-demo", "steady-bands")
+        waitFor("board.section.needsYou")
+        var inline = 0
+        for section in ["needsYou", "working", "waiting", "recent", "projects"] {
+            let shortcut = element("board.jump.\(section)")
+            guard shortcut.exists else { continue }
+            inline += 1
+            XCTAssertGreaterThanOrEqual(shortcut.frame.width, 44, "the \(section) shortcut is too narrow to tap")
+            XCTAssertGreaterThanOrEqual(shortcut.frame.height, 44, "the \(section) shortcut is too short to tap")
+        }
+        XCTAssertGreaterThan(inline, 0, "no inline shortcut to measure")
+    }
+
+    /// At the accessibility text sizes the strip is the one Sections menu,
+    /// whatever width the shortcuts would need.
+    func testJumpStripIsTheSectionsMenuAtAccessibilityTextSizes() {
+        launch("-demo", "steady-bands", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue)
+        waitFor("board.section.needsYou")
+        waitFor("board.jump.menu")
+        shot("board-strip-largest")
+        for section in ["needsYou", "working", "waiting", "recent", "projects"] {
+            XCTAssertFalse(element("board.jump.\(section)").exists, "the \(section) shortcut shows beside the menu")
+        }
+    }
+
     func testWaitingShortcutOpensAWakableSession() {
         launch("-demo", "steady-bands")
         waitFor("board.section.needsYou")
