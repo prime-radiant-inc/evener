@@ -187,7 +187,7 @@ func TestHarnessInventoryDetectsMissingAndRestoredPiConnector(t *testing.T) {
 		if err := os.WriteFile(entrypoint, []byte("pi-acp"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if e := settled(); !e.Installed || e.RepairRequired || e.RepairComponent != "" {
+		if e := settled(); !e.Installed || e.RepairRequired || e.RepairComponent != "" || e.ConnectorVersion != "0.1.23" {
 			t.Fatalf("repaired publication: %+v", e)
 		}
 	})
@@ -256,6 +256,9 @@ func TestManagedPiLaunchAdmissionRecoversWithoutSettingsRefresh(t *testing.T) {
 			if e.ID == "pi" && !e.Inspecting {
 				if !e.Registered || !e.Installed || !e.LaunchBlocked || !e.RepairRequired || !harnessActionAllowed(e, "remove") || harnessActionAllowed(e, "install") {
 					t.Fatalf("outdated Pi inventory: %+v", e)
+				}
+				if e.ConnectorVersion != "" || e.Recipe == nil || !slices.Contains(e.Recipe.Versions, "0.1.23") {
+					t.Fatalf("outdated Pi: installed version %q, replacement recipe %+v", e.ConnectorVersion, e.Recipe)
 				}
 				return true
 			}

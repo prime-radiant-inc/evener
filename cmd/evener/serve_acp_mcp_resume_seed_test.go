@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -289,15 +290,12 @@ func TestServeACPMCPHistoryOnlyResumeServesHumanVerbs(t *testing.T) {
 		t.Run(harness, func(t *testing.T) {
 			f, _, entry, closeOwner := startResumableOptedInRoot(t, harness)
 			closeOwner()
+			// Fail profile lookup before the owner can bind the MCP service.
 			if harness == "pi" {
-				// Replace the resumable adapter with one that refuses
-				// session/resume, so the resumed Pi root serves saved state
-				// without a harness session.
-				f.installManagedPi("acp-wire-peer")
+				if err := acpprofile.Disable(f.root, harness); err != nil {
+					t.Fatal(err)
+				}
 			} else {
-				// A registry without the fixture harness makes the resume's profile
-				// lookup fail before the MCP service could start, which is exactly the
-				// history-only leg under test.
 				f.writeHarnesses("")
 			}
 			client, resumed, closeResumed := f.boot("--resume", entry.SessionID)

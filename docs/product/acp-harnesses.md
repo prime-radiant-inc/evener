@@ -48,7 +48,7 @@ While Settings is open, the host checks the files recorded for an Evener-managed
 
 Earlier Evener releases installed the agent and a private Node beside the connector. Those managed directories no longer supply an agent or Node: agents come from your `PATH`, and only the connector’s recorded files matter. Files beyond the current connector receipt show as leftover; they are inert and never damage a thread. **Remove** clears them and reclaims roughly 1 GB on hosts that had the full bundles. A host without Node loses the Pi and Codex connectors until you install Node.
 
-**Upgrading Pi from `pi-acp` 0.0.35 or a private-Node bundle:** Stop the host’s running Pi sessions, choose **Remove** on the Pi row, then **Install connector**. Evener blocks new launches and resumes with the old launcher until you replace it. Both steps keep the enabled selection, saved threads and your Pi installation. Resume an existing thread to continue its Pi session.
+**Upgrading Pi from `pi-acp` 0.0.35 or a private-Node bundle:** Stop the host’s running Pi sessions, choose **Remove** on the Pi row, then **Install connector**. Evener blocks new launches and resumes with the old launcher until you replace it. Settings shows the replacement version in the install prompt and leaves the version blank beside the blocked connector. Both steps keep the enabled selection, saved threads and your Pi installation. Resume an existing thread to continue its Pi session.
 
 ## Register a harness manually
 
