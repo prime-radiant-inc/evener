@@ -3008,21 +3008,21 @@ final class TranscriptTests: EvenerUITestCase {
     func testTheHeadingFoldsToTheInlineTitleForFindAndReadingBack() {
         openLongConversation()
         let heading = waitFor("conversation.heading")
-        let inlineTitle = inlineTitle(reading: waitFor("conversation.title").label)
-        XCTAssertFalse(inlineTitle.exists, "the bar names the conversation above its heading")
+        let barName = inlineTitle(reading: waitFor("conversation.title").label)
+        XCTAssertFalse(barName.exists, "the bar names the conversation above its heading")
 
         tap("conversation.find")
         waitFor("find.field")
-        waitFor(inlineTitle)
+        waitFor(barName)
         waitUntilGone(heading)
         shot("heading-folded-find")
 
         tap("find.done")
         waitFor(heading)
-        waitUntilGone(inlineTitle)
+        waitUntilGone(barName)
 
         drag(element("transcript"), by: 260)
-        waitFor(inlineTitle)
+        waitFor(barName)
         waitUntilGone(heading)
         shot("heading-folded-reading")
     }

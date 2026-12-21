@@ -23,17 +23,17 @@ private struct ConversationTitle: ViewModifier {
     private static let fadeHeight: CGFloat = 30
 
     func body(content: Content) -> some View {
-        let showsHeading = showsHeading(readingBack: hidden, finding: scope.presentation.find != nil)
+        let headingShown = showsHeading(readingBack: hidden, finding: scope.presentation.find != nil)
         // At rest at its top the first row stands clear of the fade, and the
         // transcript's own bar for located history must not be veiled by it.
-        let showsFade = showsHeading && contentUnderHeading
+        let showsFade = headingShown && contentUnderHeading
             && !scope.presentation.showingLocatedHistory && !scope.presentation.isSeekingBoardHit
         content
             .environment(\.conversationHeadingHidden, $hidden)
             .environment(\.transcriptUnderHeading, $contentUnderHeading)
             // The bar's inline title stands in for the heading, and only then.
             .navigationTitle(name)
-            .toolbar(removing: showsHeading ? .title : nil)
+            .toolbar(removing: headingShown ? .title : nil)
             // Under the bar's inline title the transcript fades as it does under
             // any system bar. The large heading is too tall for that effect to
             // keep its words clear, so it stands on paper and the transcript
@@ -41,7 +41,7 @@ private struct ConversationTitle: ViewModifier {
             .scrollEdgeEffectStyle(.soft, for: .top)
             .safeAreaBar(edge: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if showsHeading {
+                    if headingShown {
                         heading
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
@@ -50,7 +50,7 @@ private struct ConversationTitle: ViewModifier {
                             .padding(.horizontal, Metrics.pageMargin)
                     }
                 }
-                .background(showsHeading ? Theme.paper : Color.clear, ignoresSafeAreaEdges: .all)
+                .background(headingShown ? Theme.paper : Color.clear, ignoresSafeAreaEdges: .all)
                 .overlay(alignment: .bottom) {
                     if showsFade {
                         LinearGradient(
