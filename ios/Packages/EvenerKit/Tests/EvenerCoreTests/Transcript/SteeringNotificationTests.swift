@@ -321,6 +321,32 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
         }
     }
 
+    @Test func onlyRecognizedEnvelopesAreUnwrappedAsTransportJSON() throws {
+        let legacy = try #require(one(
+            #"<delegate-notification delegate_id="dlg_1" name="audit">{"service":"NEEDLE_SERVICE"}</delegate-notification>"#))
+        #expect(legacy.message == nil)
+        #expect(NotificationRowFacts(legacy).searchText.contains("NEEDLE_SERVICE"))
+
+        let job = try #require(one("""
+            <job-notification job_id="job_1" event="completed" job_type="delegate" status="completed">
+            Job job_1 completed. Complete output below.
+            excerpt:
+            {"service":"NEEDLE_SERVICE"}
+            </job-notification>
+            """))
+        #expect(job.message == nil)
+        #expect(NotificationRowFacts(job).searchText.contains("NEEDLE_SERVICE"))
+
+        let recognized = try #require(one(
+            #"<delegate-notification delegate_id="dlg_1" name="audit">{"message":"Reviewed.","data":{"verdict":"ship"}}</delegate-notification>"#))
+        #expect(recognized.message == "Reviewed.")
+        let text = NotificationRowFacts(recognized).searchText
+        #expect(text.contains("verdict"))
+        #expect(text.contains("ship"))
+        #expect(text.components(separatedBy: "Reviewed.").count == 2)
+        #expect(!text.contains("\"message\""))
+    }
+
     @Test func aLegacyAttributeFrameKeepsItsStatusAndReasonCode() {
         let parsed = one(
             #"<delegate-notification delegate_id="dlg_2" name="Split the retry loop" status="failed" reason="exit_nonzero"></delegate-notification>"#
@@ -381,12 +407,12 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
         #expect(matched?.watchBody == .outputMatched(text: "PASS & ok", job: "job_1"))
         #expect(matched?.watchNote == "check CI")
         let matchWithContext = watch(
-            #"job_id="job_1" event="watch" reason="output_match:     --- FAIL: TestRetryBudget (0.00s)  " watch_id="w_context""#,
-            "Job job_1 watch.\nNote: Verify retries.\nexcerpt:\n    --- FAIL: TestRetryBudget (0.00s)  ")
+            #"job_id="job_1" event="watch" job_type="watch" description="" status="watch" reason="output_match:     --- FAIL: TestRetryBudget (0.00s)  " intent="" output_bytes="0" watch_id="w_context""#,
+            "Job job_1 watch. Output is available through read_transcript(transcript_ref=\"job:job_1\") if needed.\nNote: Verify retries.")
         #expect(matchWithContext?.watchBody == .outputMatched(text: "    --- FAIL: TestRetryBudget (0.00s)  ", job: "job_1"))
         #expect(matchWithContext?.watchTrigger == .outputMatch("    --- FAIL: TestRetryBudget (0.00s)  "))
         #expect(matchWithContext?.watchNote == "Verify retries.")
-        #expect(matchWithContext?.excerpt == "    --- FAIL: TestRetryBudget (0.00s)  ")
+        #expect(matchWithContext?.excerpt == "")
         let missing = watch(#"job_id="self" event="watch" reason="output_match:""#)
         #expect(missing?.headline == .outputMatched(job: "self"))
         #expect(missing?.watchBody == .outputMatched(text: nil, job: "self"))

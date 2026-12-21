@@ -14,11 +14,17 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     public let line: Int
     /// The recorded delegate receipt member containing the entire occurrence.
     public let agentReceiptField: String?
+    /// The notification fragment holding the occurrence in a steer that
+    /// delivers several notifications as one block.
+    public let noticeFragment: Int?
     private let passageStart: Int
     public var anchor: String { "find:\(id.block):\(id.occurrence)" }
     public var afterAnchor: String { anchor + "-after" }
     /// The interactive row beside the passage, shared by occurrences in that row.
-    public var sourceAnchor: String { "find-row:\(id.block)" }
+    public var sourceAnchor: String {
+        if let noticeFragment { return "find-row:\(id.block)#notification\(noticeFragment)" }
+        return "find-row:\(id.block)"
+    }
 
     func containsAnchor(_ anchor: String) -> Bool {
         anchor == self.anchor || anchor == afterAnchor || anchor == sourceAnchor
@@ -79,9 +85,32 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
                let receipt = text.range(of: output, options: [.literal, .backwards]) {
                 return occurrences(of: query, in: text, block: block.id, fields: receiptFields(in: text[receipt]))
             }
+            if case .notice(let notice) = row.content, let fragments = notice.notifications {
+                return noticeOccurrences(of: query, in: fragments, block: block.id, text: text)
+            }
         default: break
         }
         return occurrences(of: query, in: text, block: block.id)
+    }
+
+    private static func noticeOccurrences(
+        of query: String, in fragments: [SteeringFragment], block: String, text: String
+    ) -> [Self] {
+        var ranges: [(index: Int, start: Int, end: Int)] = []
+        var offset = 0
+        for (index, fragment) in fragments.enumerated() {
+            let length = fragment.searchText.utf16.count
+            ranges.append((index, offset, offset + length))
+            offset += length + 1
+        }
+        return occurrences(of: query, in: text, block: block).map { hit in
+            let matchOffset = hit.passageStart + hit.before.utf16.count
+            let fragment = ranges.first { matchOffset >= $0.start && matchOffset < $0.end }?.index
+                ?? ranges.last { matchOffset >= $0.start }?.index
+            return Self(
+                id: hit.id, before: hit.before, matched: hit.matched, after: hit.after, line: hit.line,
+                agentReceiptField: hit.agentReceiptField, noticeFragment: fragment, passageStart: hit.passageStart)
+        }
     }
 
     static func occurrences(of query: String, in text: String, block: String) -> [Self] {
@@ -135,7 +164,7 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
             let after = String(right.prefix(while: { !$0.isNewline }))
             results.append(Self(id: ID(block: block, occurrence: results.count), before: before,
                 matched: String(text[found]), after: after, line: line, agentReceiptField: field?.name,
-                passageStart: offset - before.utf16.count))
+                noticeFragment: nil, passageStart: offset - before.utf16.count))
             line += text[found].count(where: \.isNewline)
             offset += text[found].utf16.count
             start = found.upperBound

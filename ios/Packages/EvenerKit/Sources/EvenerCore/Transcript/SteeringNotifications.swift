@@ -140,6 +140,11 @@ public struct SteeringNotification: Hashable, Sendable {
     public var prose: String?
     /// A report's message (Markdown).
     public var message: String?
+    /// The excerpt as it reads, cached while parsing so row facts and Find
+    /// do not reparse terminal escapes. An empty string caches a blank excerpt.
+    var plainExcerpt: String? = nil
+    /// Find's bounded search text, computed once when the notification parses.
+    var searchableText: String? = nil
     /// A reported run's validated result; `.null` is a present null.
     public var structuredResult: JSONValue?
     public var structuredResultValid: Bool?
@@ -248,17 +253,22 @@ private struct CommunicateEnvelope {
     var message: String
     var status: String
     var concerns: [String]
+    /// The whole envelope as delivered, for Find to read decoded.
+    var raw: JSONValue
 }
 
-/// A communicate result's envelope {message, data:{status, concerns}}.
+/// A communicate result's envelope {message, data:{status, concerns, ...}}.
+/// Another JSON object is ordinary output, not the envelope.
 private func communicateEnvelope(_ text: String) -> CommunicateEnvelope? {
     guard let parsed = jsonRecord(text) else { return nil }
-    let data = parsed["data"]?.objectMembers ?? [:]
-    let concerns = data["concerns"]?.arrayElements?.map { jsonText($0).trimmed }.filter { !$0.isEmpty } ?? []
+    let data = parsed["data"]?.objectMembers
+    guard parsed["message"]?.stringValue != nil || data != nil else { return nil }
+    let concerns = data?["concerns"]?.arrayElements?.map { jsonText($0).trimmed }.filter { !$0.isEmpty } ?? []
     return CommunicateEnvelope(
-        message: parsed["message"].map(jsonText)?.trimmed ?? "",
-        status: data["status"].map(jsonText)?.trimmed ?? "",
-        concerns: concerns
+        message: parsed["message"]?.stringValue?.trimmed ?? "",
+        status: data?["status"].map(jsonText)?.trimmed ?? "",
+        concerns: concerns,
+        raw: .object(parsed)
     )
 }
 
@@ -350,13 +360,13 @@ private func terminalPacket(_ body: String) -> TerminalPacket? {
 /// A reported packet's message: the plain message, or the canonical output
 /// envelope {message, data, artifacts[, decision]}, whose message is the
 /// report and whose data is the schema output.
-private func packetEnvelope(_ text: String) -> (message: String, data: JSONValue?)? {
+private func packetEnvelope(_ text: String) -> (message: String, data: JSONValue?, raw: JSONValue)? {
     guard let parsed = jsonRecord(text), let message = parsed["message"]?.stringValue,
         parsed["data"] != nil, let artifacts = parsed["artifacts"]?.arrayElements,
         artifacts.allSatisfy({ $0.stringValue != nil }),
         parsed.keys.allSatisfy(canonicalEnvelopeKeys.contains)
     else { return nil }
-    return (message.trimmed, parsed["data"])
+    return (message.trimmed, parsed["data"], .object(parsed))
 }
 
 /// A no-schema delegate's capture of its whole default envelope, whose data
@@ -388,7 +398,8 @@ private func delegatePacketNotification(
     var notification = SteeringNotification(
         source: .delegate, headline: .delegateOutcome(outcome), tone: tone, rawText: block)
     let envelope = packetEnvelope(packet.message)
-    var message: String? = (envelope?.message ?? packet.message).trimmed.nonEmpty
+    let report = (envelope?.message ?? packet.message).trimmed.nonEmpty
+    var message = report
     if let value = message, outcome == .failed || outcome == .stopped, machineryPacketMessages.contains(value) {
         message = nil
     }
@@ -411,7 +422,8 @@ private func delegatePacketNotification(
     }
     notification.structuredResultValid = reported ? packet.structuredResultValid : nil
     notification.structuredResultReason = reported ? packet.structuredResultReason : nil
-    return notification
+    let payload = reported ? (packet.structuredResult ?? envelope?.raw) : nil
+    return withSearchableText(notification, report: report, payload: payload)
 }
 
 private func parseDelegateNotification(_ block: String) -> SteeringNotification? {
@@ -425,7 +437,7 @@ private func parseDelegateNotification(_ block: String) -> SteeringNotification?
         update.delegateId = delegateId
         update.name = name.nonEmpty
         update.message = decodeNotificationEntities(body).nonEmpty
-        return update
+        return withSearchableText(update, report: update.message)
     }
     if let packet = terminalPacket(body) {
         return delegatePacketNotification(block: block, frameName: name, delegateId: delegateId, packet: packet)
@@ -439,12 +451,14 @@ private func parseDelegateNotification(_ block: String) -> SteeringNotification?
         watchdog.name = name.nonEmpty
         watchdog.quiet = SteeringNotification.Quiet(silence: silence, lastActivityAt: last)
         watchdog.prose = decodedBody
-        return watchdog
+        return withSearchableText(watchdog)
     }
     // A legacy frame: status attributes and an "excerpt:" body, or a body
     // kept whole so the card still says what came.
-    let excerpt = decodeNotificationEntities(
-        body.contains("\nexcerpt:\n") ? splitExcerpt(body).excerpt : body)
+    let hasExcerpt = body.contains("\nexcerpt:\n")
+    let split = hasExcerpt ? splitExcerpt(body) : (prose: "", excerpt: body)
+    let excerpt = decodeNotificationEntities(split.excerpt)
+    let prose = hasExcerpt ? decodeNotificationEntities(split.prose).nonBlank : nil
     let communicate = communicateEnvelope(excerpt)
     let tone = notificationTone(attrs, communicate)
     let statusAttribute = (attrs["status"]?.nonEmpty ?? attrs["event"]?.nonEmpty)?.trimmed
@@ -460,7 +474,8 @@ private func parseDelegateNotification(_ block: String) -> SteeringNotification?
     legacy.excerpt = excerpt
     legacy.message = communicate?.message.nonEmpty
     legacy.concerns = communicate?.concerns ?? []
-    return legacy
+    return withSearchableText(
+        legacy, report: communicate?.message.nonEmpty, payload: communicate?.raw, details: [prose])
 }
 
 private func splitExcerpt(_ body: String, preservingExcerpt: Bool = false) -> (prose: String, excerpt: String) {
@@ -719,7 +734,11 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
     notification.prose = source == .watch ? prose.nonEmpty : nil
     notification.message = communicate?.message.nonEmpty ?? notification.message
     notification.concerns = communicate?.concerns ?? []
-    return notification
+    let details = source == .watchSend
+        ? [watchSendSearchText(prose, hidesMessage: notification.message != nil)] : []
+    return withSearchableText(
+        notification, report: communicate?.message.nonEmpty ?? notification.message,
+        payload: communicate?.raw, details: details)
 }
 
 /// A send frame indents continuation lines one level below the field.
@@ -731,6 +750,64 @@ private func watchFrameField(_ frame: String, prefix: String, continuedWith inde
     return ([value] + continuation.map { String($0.dropFirst(indent.count)) }).joined(separator: "\n").trimmed.nonEmpty
 }
 
+/// A watch-send frame's searchable text: its decoded fields without the note
+/// naming the row or a message the row already shows. Terminal styling is
+/// read away so a match does not split on a style change. JSON-valued frame
+/// fields are decoded for Find so wire escapes such as `\u0026` and `\"` do
+/// not hide the text they stand for; a truncated or malformed value stays
+/// searchable as sent.
+private func watchSendSearchText(_ body: String, hidesMessage: Bool) -> String? {
+    guard let plain = plainOutput(body) else { return nil }
+    var lines = plain.split(separator: "\n", omittingEmptySubsequences: false)
+    removeFrameField(in: &lines, prefix: "note: ", continuation: "  ")
+    if hidesMessage {
+        removeFrameField(in: &lines, prefix: "  message: ", continuation: "    ")
+        removeFrameField(in: &lines, prefix: "  text: ", continuation: "    ")
+    }
+    var output: [String] = []
+    var index = lines.startIndex
+    while index < lines.endIndex {
+        let line = lines[index]
+        if let field = watchSearchJSONFields.first(where: { line.hasPrefix($0.prefix) }) {
+            var end = index + 1
+            while end < lines.endIndex, lines[end].hasPrefix(field.continuation) { end += 1 }
+            var value = String(line.dropFirst(field.prefix.count))
+            if end > index + 1 {
+                let indent = field.continuation.count
+                let continuation = lines[(index + 1)..<end].map { String($0.dropFirst(indent)) }
+                value += "\n" + continuation.joined(separator: "\n")
+            }
+            if let decoded = decodedWatchJSON(value) {
+                output.append(decoded)
+                index = end
+                continue
+            }
+        }
+        output.append(String(line))
+        index += 1
+    }
+    return output.joined(separator: "\n").nonBlank
+}
+
+private let watchSearchJSONFields: [(prefix: String, continuation: String)] = [
+    ("roster_events: ", "  "),
+    ("  arguments_json: ", "    "),
+]
+
+private func decodedWatchJSON(_ value: String) -> String? {
+    guard let data = value.data(using: .utf8),
+        let json = try? JSONDecoder().decode(JSONValue.self, from: data)
+    else { return nil }
+    return NotificationRowFacts.decodedSearchText(json, omittingMessageMatching: nil)
+}
+
+private func removeFrameField(in lines: inout [Substring], prefix: String, continuation: String) {
+    guard let start = lines.firstIndex(where: { $0.hasPrefix(prefix) }) else { return }
+    var end = start + 1
+    while end < lines.count, lines[end].hasPrefix(continuation) { end += 1 }
+    lines.removeSubrange(start..<end)
+}
+
 // MARK: - Observer callbacks
 
 /// The historic "Observer callback:\n" header. Nothing emits it any more, but
@@ -740,11 +817,17 @@ private func parseObserverCallback(_ stripped: String) -> SteeringNotification? 
     guard stripped.hasPrefix(header) else { return nil }
     let withoutHeader = String(stripped.dropFirst(header.count))
     let marker = withoutHeader.range(of: "\noutput: ")
+    let leading = marker.map { String(withoutHeader[..<$0.lowerBound]) } ?? ""
     let output = marker.map { String(withoutHeader[$0.upperBound...]).trimmed } ?? ""
     var proseOnly = ""
     if marker == nil {
         proseOnly = (withoutHeader.hasPrefix("message: ") ? String(withoutHeader.dropFirst(9)) : withoutHeader).trimmed
     }
+    let leadingProse = marker != nil
+        ? decodeNotificationEntities(
+            (leading.hasPrefix("message: ") ? String(leading.dropFirst(9)) : leading).trimmed
+        ).nonBlank
+        : nil
     let communicate = communicateEnvelope(output)
     // A callback firing at all is worth noticing, so success reads as warning.
     let tone = notificationTone(["event": "observer_callback"], communicate)
@@ -754,7 +837,8 @@ private func parseObserverCallback(_ stripped: String) -> SteeringNotification? 
     notification.excerpt = decodeNotificationEntities(output.isEmpty ? proseOnly : output)
     notification.message = communicate?.message.nonEmpty
     notification.concerns = communicate?.concerns ?? []
-    return notification
+    return withSearchableText(
+        notification, report: communicate?.message.nonEmpty, payload: communicate?.raw, details: [leadingProse])
 }
 
 // MARK: - Entry points
@@ -786,6 +870,21 @@ public func parseSteeringNotifications(_ text: String) -> [SteeringFragment] {
     if sawNotification { return fragments }
     if let observer = parseObserverCallback(stripped) { return [.notification(observer)] }
     return stripped.isEmpty ? [] : [.text(stripped)]
+}
+
+/// Computes Find's search text once per parsed notification, so row bodies
+/// and Find's repeated passes reuse the bounded result.
+private func withSearchableText(
+    _ notification: SteeringNotification,
+    report: String? = nil,
+    payload: JSONValue? = nil,
+    details: [String?] = []
+) -> SteeringNotification {
+    var result = notification
+    result.plainExcerpt = plainOutput(result.excerpt) ?? ""
+    result.searchableText = NotificationRowFacts(result).makeSearchText(
+        report: report, payload: payload, details: details)
+    return result
 }
 
 /// A steer's fragments when its text carries notification markup, nil for

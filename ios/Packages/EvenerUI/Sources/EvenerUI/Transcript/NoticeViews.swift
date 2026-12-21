@@ -23,12 +23,15 @@ struct NoticeView: View {
     let scope: SessionScope
     let openDelegate: (InlineAgent) -> Void
     let openJob: (String) -> Void
+    var visibleFragmentRange: Range<Int>? = nil
 
     var body: some View {
-        if let fragments = notice.notifications, fragments.count > 1 {
+        if let fragments = notice.notifications, visibleFragmentRange == nil, fragments.count > 1 {
             notifications(fragments)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("transcript.notifications")
+        } else if let fragments = notice.notifications, let visibleFragmentRange {
+            notifications(fragments, indexes: Array(visibleFragmentRange))
         } else if let fragments = notice.notifications {
             // A container over a single row takes the row's own identifier,
             // so a steer of one fragment has none.
@@ -48,21 +51,26 @@ struct NoticeView: View {
 
     /// A steer's fragments: each notification a row of its own, and the text
     /// between them.
-    private func notifications(_ fragments: [SteeringFragment]) -> some View {
+    private func notifications(_ fragments: [SteeringFragment], indexes: [Int]? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(fragments.enumerated()), id: \.offset) { index, fragment in
-                switch fragment {
-                case .notification(let notification):
-                    NotificationRow(
-                        notification: notification, isOpen: openNotifications.contains(index),
-                        toggle: { toggleNotification(index) }, scope: scope,
-                        openDelegate: openDelegate, openJob: openJob)
-                case .text(let text):
-                    RowSlot {
-                        SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .row)
-                            .foregroundStyle(Theme.inkSecondary)
-                    }
-                }
+            ForEach(indexes ?? Array(fragments.indices), id: \.self) { index in
+                fragmentView(fragments[index], index: index)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fragmentView(_ fragment: SteeringFragment, index: Int) -> some View {
+        switch fragment {
+        case .notification(let notification):
+            NotificationRow(
+                notification: notification, isOpen: openNotifications.contains(index),
+                toggle: { toggleNotification(index) }, scope: scope,
+                openDelegate: openDelegate, openJob: openJob)
+        case .text(let text):
+            RowSlot {
+                SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .row)
+                    .foregroundStyle(Theme.inkSecondary)
             }
         }
     }
