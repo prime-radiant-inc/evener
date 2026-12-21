@@ -176,7 +176,8 @@ func TestLaunchBlockedRefusesUnreadableRecordedFile(t *testing.T) {
 		_ = f.Close()
 		t.Skip("POSIX read enforcement unavailable (root or CAP_DAC_OVERRIDE)")
 	}
-	if err := os.Chmod(executable, 0000); err != nil {
+	// Keep the executable discoverable so only the recorded-file read fails.
+	if err := os.Chmod(executable, 0100); err != nil {
 		t.Fatal(err)
 	}
 	if !LaunchBlocked(root, "pi") {

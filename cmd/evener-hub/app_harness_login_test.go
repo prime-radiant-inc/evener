@@ -12,14 +12,14 @@ import (
 
 func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 	for _, tc := range []struct {
-		id, adapter, cli, args string
-		managed                bool
+		id, adapter, cli, wantOutput string
+		managed                      bool
 	}{
-		{"pi", "pi-acp", "pi", "", true},
-		{"opencode", "opencode", "opencode", "auth|login", false},
-		{"codex", "codex-acp", "codex", "login", true},
-		{"antigravity", "agy", "agy", "acp|--login", false},
-		{"claude", "claude-agent-acp", "claude", "auth|login", true},
+		{"pi", "pi-acp", "pi", "0:", true},
+		{"opencode", "opencode", "opencode", "2:auth|login", false},
+		{"codex", "codex-acp", "codex", "1:login", true},
+		{"antigravity", "agy", "agy", "2:acp|--login", false},
+		{"claude", "claude-agent-acp", "claude", "2:auth|login", true},
 	} {
 		for _, source := range []string{"private", "external", "missing-cli", "override"} {
 			if source == "missing-cli" && tc.cli == tc.adapter {
@@ -56,10 +56,12 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 				if source != "missing-cli" {
 					write(filepath.Join(bin, tc.cli), "#!/bin/sh\nexec fixture-companion \"$@\"\n")
 				}
-				write(filepath.Join(companions, "fixture-companion"), "#!/bin/sh\nIFS='|'\nprintf '%s' \"$*\"\n")
+				// Report argc so a zero-argument invocation differs from no invocation.
+				const companion = "#!/bin/sh\nIFS='|'\nprintf '%s:%s' \"$#\" \"$*\"\n"
+				write(filepath.Join(companions, "fixture-companion"), companion)
 				// A login command that resolves the agent on PATH finds its
 				// companion on that same PATH.
-				write(filepath.Join(terminal, "fixture-companion"), "#!/bin/sh\nIFS='|'\nprintf '%s' \"$*\"\n")
+				write(filepath.Join(terminal, "fixture-companion"), companion)
 				if source == "override" {
 					write(filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='"+tc.id+"'\ncommand='/bin/sh'\n")
 				}
@@ -100,7 +102,7 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 					}
 					cmd.Env = []string{"PATH=" + terminal, "HOME=" + home}
 					cmd.Dir = home
-					if out, err := cmd.CombinedOutput(); err != nil || string(out) != tc.args {
+					if out, err := cmd.CombinedOutput(); err != nil || string(out) != tc.wantOutput {
 						t.Fatalf("inventory command %q: output %q, err %v", loginCommand, out, err)
 					}
 					return
