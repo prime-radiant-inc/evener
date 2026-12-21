@@ -1964,17 +1964,19 @@ func (i *PastIndex) RecentModels(limit int) []appwire.ModelDescriptor {
 // actual recency of use: the index's most-recently-updated-first session
 // order (session_order.go's sessionMetaLess — a session's UpdatedAt is its
 // last activity moment), not directory mtime. Entries with a blank WorkingDir
-// are skipped, as are entries whose WorkingDir no longer exists on disk
+// are skipped, as are entries whose chosen directory no longer exists on disk
 // (issue #50) — a deleted project directory would otherwise linger in the
 // dropdown until it failed later at spawn/submit validation. Session
 // machinery is excluded: an evener-managed worktree lane (WorktreeManaged —
-// the delegate isolation and manage_worktree task lanes) has its WorkingDir
-// replaced by the project it was entered from (WorktreeRestoreRoot, following
-// EffectiveWorkingDir in tree.go, the spec §7 shared mechanism) when that is
-// known, and is skipped when it is not; a delegate session (IsSubagent) is
-// skipped too, because its dir is either its parent's project — which the
-// parent session's own row already surfaces — or an isolation lane. That
-// leaves one deliberate divergence from EffectiveWorkingDir: a worktree
+// the delegate isolation and manage_worktree task lanes) uses the session's
+// recorded project home (ProjectDir), falling back to the project it was
+// entered from (WorktreeRestoreRoot, following EffectiveWorkingDir in tree.go,
+// the spec §7 shared mechanism) when that is known, and is skipped when it is
+// not; a session resumed into another directory with --dir uses its recorded
+// ProjectDir instead of its runtime WorkingDir; a delegate session
+// (IsSubagent) is skipped too, because its dir is either its parent's project —
+// which the parent session's own row already surfaces — or an isolation lane.
+// That leaves one deliberate divergence from EffectiveWorkingDir: a worktree
 // entered by path but not managed (WorktreePath set, WorktreeManaged false)
 // keeps its raw path here, since recents answers "which dirs would you spawn
 // into next" and that worktree is the user's own checkout, while §7's
@@ -1999,7 +2001,13 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 			continue
 		}
 		if row.WorktreeManaged {
-			dir = strings.TrimSpace(row.WorktreeRestoreRoot)
+			if home := strings.TrimSpace(row.ProjectDir); home != "" {
+				dir = home
+			} else {
+				dir = strings.TrimSpace(row.WorktreeRestoreRoot)
+			}
+		} else if row.WorktreePath == "" && strings.TrimSpace(row.ProjectDir) != "" {
+			dir = strings.TrimSpace(row.ProjectDir)
 		}
 		if dir == "" || seen[dir] {
 			continue

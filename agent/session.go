@@ -321,6 +321,13 @@ type Session struct {
 	// is the bridge.
 	authoritativeConsumer bool
 	envInfo               schema.EnvironmentInfo
+	// projectDir is the session's original project/home directory, distinct
+	// from the runtime working directory in envInfo.WorkingDir. Set once at
+	// construction (the launch directory, an adopted lane's restore root, or
+	// the restored meta.HomeDir()) and persisted as SessionMeta.ProjectDir so
+	// the hub keeps grouping and labeling by the original project after a
+	// resume with --dir. Guarded by mu.
+	projectDir string
 
 	// capabilities is the toolchain measurement the capability preamble renders
 	// (see session_capabilities.go). It is taken ONCE, at session start, by one
@@ -439,7 +446,7 @@ type Session struct {
 	//   modelResponses, totalRounds,
 	//   sessionEndEmitted, profile (swapped here; read via currentProfile()),
 	//   env (swapped here; read via currentEnv()), envInfo (swapped alongside
-	//   env so the two never observe a torn intermediate state), the mutable
+	//   env so the two never observe a torn intermediate state), projectDir, the mutable
 	//   cfg knobs (ReasoningEffort, command timeouts, MaxToolRoundsPerInput),
 	//   cachedSystemPrompt, cachedToolDefs, the comm communicate-result,
 	//   steeringQueue, activeProvenance, inputQueue,

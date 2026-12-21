@@ -839,6 +839,7 @@ func treeMetasWithLive(metas []schema.SessionMeta, live []LiveEntry, now time.Ti
 			meta.WorktreePath = source.WorktreePath
 			meta.WorktreeManaged = source.WorktreeManaged
 			meta.WorktreeRestoreRoot = source.WorktreeRestoreRoot
+			meta.ProjectDir = source.ProjectDir
 			if le.WorkingDir != "" {
 				meta.EnvInfo.WorkingDir = le.WorkingDir
 			}

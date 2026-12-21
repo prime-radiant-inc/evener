@@ -161,11 +161,18 @@ type SessionMeta struct {
 	// Manager records that this session was started as a Manager. It is a
 	// launch property the daemon owns, persisted here so a resume keeps it: the
 	// hub never re-asserts it, and nothing disables it.
-	Manager   bool            `json:"manager,omitempty"`
-	Config    ConfigSnapshot  `json:"config"`     // the session's configuration
-	EnvInfo   EnvironmentInfo `json:"env_info"`   // captured environment description
-	CreatedAt time.Time       `json:"created_at"` // when the session was first created
-	UpdatedAt time.Time       `json:"updated_at"` // last time the meta was written
+	Manager bool            `json:"manager,omitempty"`
+	Config  ConfigSnapshot  `json:"config"`   // the session's configuration
+	EnvInfo EnvironmentInfo `json:"env_info"` // captured environment description
+	// ProjectDir is the session's original project/home directory, distinct
+	// from EnvInfo.WorkingDir (the runtime tools working directory). It is
+	// persisted at session start and preserved across a resume with --dir so
+	// the hub groups and labels the session by its project while tools run in
+	// the chosen directory. Empty on metas written before it existed; HomeDir
+	// falls back to the worktree restore root, then EnvInfo.WorkingDir.
+	ProjectDir string    `json:"project_dir,omitempty"`
+	CreatedAt  time.Time `json:"created_at"` // when the session was first created
+	UpdatedAt  time.Time `json:"updated_at"` // last time the meta was written
 	// Revision is a monotonic per-session counter bumped on every save, so two
 	// revisions that share a timestamp (a fork tag or an ObservedBy append
 	// re-saves without advancing UpdatedAt) can still be ordered. Zero on metas
@@ -323,10 +330,13 @@ type SessionMeta struct {
 	JobTreeRevision uint64 `json:"job_tree_revision,omitzero"`
 }
 
-// HomeDir is the directory the session calls home: while it is inside a
-// worktree, the root it entered the worktree from; otherwise its persisted
-// working directory.
+// HomeDir is the directory the session calls home: its recorded project
+// directory; for legacy metas written before ProjectDir existed, the root it
+// entered a worktree from; otherwise its persisted working directory.
 func (m SessionMeta) HomeDir() string {
+	if m.ProjectDir != "" {
+		return m.ProjectDir
+	}
 	if m.WorktreePath != "" && m.WorktreeRestoreRoot != "" {
 		return m.WorktreeRestoreRoot
 	}

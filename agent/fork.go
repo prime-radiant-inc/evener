@@ -489,6 +489,7 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 		CheapModel:            parentMeta.CheapModel,
 		Config:                childConfig,
 		EnvInfo:               parentMeta.EnvInfo,
+		ProjectDir:            parentMeta.ProjectDir,
 		CreatedAt:             now,
 		UpdatedAt:             now,
 		TurnCount:             modelResponses,

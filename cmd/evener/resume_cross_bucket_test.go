@@ -223,6 +223,33 @@ func TestRunResumeResolvesSessionInSiblingBucket(t *testing.T) {
 	}
 }
 
+// A session resumed earlier with --dir keeps that runtime working directory,
+// but its recorded project home must still drive cross-bucket resume adoption
+// rather than the foreign runtime directory requiring --dir again.
+func TestResumeAdoptsRecordedProjectDirOverRuntimeWorkingDir(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.ProjectDir = home.projectA
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectB}
+	})
+
+	capture := &resumeCapture{}
+	err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectC, capture)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("serve --resume = %v, want the restore fixture", err)
+	}
+	if !capture.restored {
+		t.Fatal("serve --resume did not reach the restored session")
+	}
+	if capture.stateDir != home.bucketA {
+		t.Errorf("resumed state dir = %q, want project A's bucket %q", capture.stateDir, home.bucketA)
+	}
+	if capture.workingDir != home.projectA {
+		t.Errorf("resumed working dir = %q, want recorded project dir %q", capture.workingDir, home.projectA)
+	}
+	requireForeignProject(t, capture)
+}
+
 func TestRunResumeKeepsOneShotLifetime(t *testing.T) {
 	home := newCrossBucketHome(t)
 	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {

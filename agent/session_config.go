@@ -113,6 +113,11 @@ type SessionConfig struct {
 	// closes and the replacement is published. Used by thread/clear to keep the
 	// lane (#2957). Not persisted.
 	AdoptWorktreeLane *WorktreeLane `json:"-"`
+	// ProjectDir keeps an existing session's recorded project home on a
+	// replacement session (thread/clear) instead of recording the fresh
+	// launch directory. Not persisted; when empty, NewSession records its
+	// environment's working directory.
+	ProjectDir string `json:"-"`
 	// MaxToolRoundsPerInput caps how many tool-call rounds a single
 	// ProcessInput may run before the turn stops with a TURN_LIMIT event.
 	// Zero defaults to unlimited; set an explicit positive value to cap it.

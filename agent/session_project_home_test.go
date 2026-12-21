@@ -1,0 +1,173 @@
+package agent
+
+import (
+	"os"
+	"testing"
+
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
+)
+
+func TestFreshSessionRecordsProjectDir(t *testing.T) {
+	t.Parallel()
+	projectA := t.TempDir()
+	stateDir := t.TempDir()
+	sess := newSession(t, withDir(projectA), withStateDir(stateDir))
+
+	if got := sess.Meta().ProjectDir; got != projectA {
+		t.Errorf("fresh ProjectDir = %q, want launch directory %q", got, projectA)
+	}
+	if got := sess.Meta().HomeDir(); got != projectA {
+		t.Errorf("fresh HomeDir = %q, want launch directory %q", got, projectA)
+	}
+
+	sess.maybeAutoSave()
+	saved, err := schema.LoadSessionMeta(stateDir, sess.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if got := saved.ProjectDir; got != projectA {
+		t.Errorf("autosaved ProjectDir = %q, want %q", got, projectA)
+	}
+	if got := saved.HomeDir(); got != projectA {
+		t.Errorf("autosaved HomeDir = %q, want %q", got, projectA)
+	}
+}
+
+func TestFreshSessionKeepsProvidedProjectDir(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	runtimeDir := t.TempDir()
+	stateDir := t.TempDir()
+	cfg := minimalTestSessionConfig(t)
+	cfg.ProjectDir = home
+	sess := newSession(t, withDir(runtimeDir), withStateDir(stateDir), withConfig(cfg))
+
+	if got := sess.Meta().ProjectDir; got != home {
+		t.Errorf("fresh ProjectDir = %q, want provided home %q", got, home)
+	}
+	if got := sess.Meta().HomeDir(); got != home {
+		t.Errorf("fresh HomeDir = %q, want provided home %q", got, home)
+	}
+	if got := sess.Meta().EnvInfo.WorkingDir; got != runtimeDir {
+		t.Errorf("fresh runtime working dir = %q, want %q", got, runtimeDir)
+	}
+}
+
+// TestRestoreWithDirKeepsOriginalProjectHome pins issue #8312: resuming a
+// session with an explicit runtime working directory must keep the session's
+// original project home in its meta across autosave, while tools run in the
+// chosen directory and the session's state stays in its original bucket.
+func TestRestoreWithDirKeepsOriginalProjectHome(t *testing.T) {
+	t.Parallel()
+	projectA := t.TempDir()
+	projectB := t.TempDir()
+	stateDirA := t.TempDir()
+	stateDirB := t.TempDir()
+	const id = "02wMz5Txv1C3Hut0M8GCeB"
+	seed := schema.SessionMeta{
+		ID:        id,
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Config:    (SessionConfig{}).toSnapshot(),
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: projectA},
+	}
+	if err := schema.SaveSessionMeta(stateDirA, seed); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+
+	client := llm.NewClient()
+	sess, err := RestoreSessionFromMetaWithConfig(client, NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(projectB), seed,
+		RestoreSessionConfig{
+			StateDir: stateDirA,
+			testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer sess.Close()
+
+	if got := sess.StateDir(); got != stateDirA {
+		t.Errorf("restored state dir = %q, want %q", got, stateDirA)
+	}
+	if got := sess.Meta().EnvInfo.WorkingDir; got != projectB {
+		t.Errorf("runtime working dir = %q, want --dir %q", got, projectB)
+	}
+	if got := sess.Meta().HomeDir(); got != projectA {
+		t.Errorf("restored HomeDir = %q, want original project home %q", got, projectA)
+	}
+
+	sess.maybeAutoSave()
+	saved, err := schema.LoadSessionMeta(stateDirA, id)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if got := saved.EnvInfo.WorkingDir; got != projectB {
+		t.Errorf("autosaved runtime working dir = %q, want %q", got, projectB)
+	}
+	if got := saved.HomeDir(); got != projectA {
+		t.Errorf("autosaved HomeDir = %q, want original project home %q", got, projectA)
+	}
+	if got := saved.ProjectDir; got != projectA {
+		t.Errorf("autosaved ProjectDir = %q, want original project home %q", got, projectA)
+	}
+	if _, err := os.Stat(schema.SessionMetaPath(stateDirA, id)); err != nil {
+		t.Errorf("session meta missing from its original bucket: %v", err)
+	}
+	if _, err := os.Stat(schema.SessionMetaPath(stateDirB, id)); !os.IsNotExist(err) {
+		t.Errorf("session meta unexpectedly present in the --dir bucket: %v", err)
+	}
+}
+
+// TestRestoreWithDirPreservesRecordedProjectDir pins that a meta already
+// carrying ProjectDir keeps it when a later resume chooses yet another --dir.
+func TestRestoreWithDirPreservesRecordedProjectDir(t *testing.T) {
+	t.Parallel()
+	projectA := t.TempDir()
+	runtimeDir := t.TempDir()
+	stateDir := t.TempDir()
+	const id = "02wMz5Txv2enqVTitaig6F"
+	seed := schema.SessionMeta{
+		ID:         id,
+		ProfileID:  "openai",
+		Model:      "gpt-5.2",
+		Config:     (SessionConfig{}).toSnapshot(),
+		ProjectDir: projectA,
+		EnvInfo:    schema.EnvironmentInfo{WorkingDir: projectA},
+	}
+	if err := schema.SaveSessionMeta(stateDir, seed); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+
+	client := llm.NewClient()
+	sess, err := RestoreSessionFromMetaWithConfig(client, NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(runtimeDir), seed,
+		RestoreSessionConfig{
+			StateDir: stateDir,
+			testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+		})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer sess.Close()
+
+	if got := sess.Meta().HomeDir(); got != projectA {
+		t.Errorf("restored HomeDir = %q, want recorded project dir %q", got, projectA)
+	}
+	sess.maybeAutoSave()
+	saved, err := schema.LoadSessionMeta(stateDir, id)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if got := saved.ProjectDir; got != projectA {
+		t.Errorf("autosaved ProjectDir = %q, want %q", got, projectA)
+	}
+	if got := saved.HomeDir(); got != projectA {
+		t.Errorf("autosaved HomeDir = %q, want %q", got, projectA)
+	}
+	if got := saved.EnvInfo.WorkingDir; got != runtimeDir {
+		t.Errorf("autosaved runtime working dir = %q, want %q", got, runtimeDir)
+	}
+}

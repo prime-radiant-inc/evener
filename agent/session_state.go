@@ -469,6 +469,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		Manager:                  s.cfg.Manager,
 		Config:                   s.cfg.toSnapshot(),
 		EnvInfo:                  s.envInfo,
+		ProjectDir:               s.projectDir,
 		CreatedAt:                s.createdAt,
 		UpdatedAt:                now,
 		TurnCount:                s.modelResponses,

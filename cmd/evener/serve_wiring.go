@@ -266,6 +266,9 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		// The launch picked the first session's ID into sessionCfg; the cleared
 		// session is a new session and picks its own.
 		clearCfg.SessionID = ""
+		if home := strings.TrimSpace(oldMeta.HomeDir()); home != "" {
+			clearCfg.ProjectDir = home
+		}
 		clearCfg.SessionStartKind = plugin.SessionStartKindClear
 		if lane != "" {
 			clearCfg.AdoptWorktreeLane = &agent.WorktreeLane{

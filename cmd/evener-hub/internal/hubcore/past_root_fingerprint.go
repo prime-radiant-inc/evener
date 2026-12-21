@@ -22,7 +22,7 @@ import (
 //
 // Where each is read: ID, Name and ForkLabel build the title
 // (nodeTitle); ParentSessionID, IsSubagent and ForkLabel place the row
-// (nestedSessionIDs, nodeKind); WorktreePath, WorktreeManaged,
+// (nestedSessionIDs, nodeKind); ProjectDir, WorktreePath, WorktreeManaged,
 // WorktreeRestoreRoot and EnvInfo.WorkingDir resolve the project
 // (EffectiveWorkingDir); EnvInfo.GitBranch is the branch; EnvInfo.GitOriginURL
 // identifies the repository projects coalesce by; Origin classifies test
@@ -36,7 +36,7 @@ var shownMetaFields = []string{
 	"ID", "Name", "ForkLabel", "ParentSessionID", "IsSubagent",
 	"Origin", "Model", "Manager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
-	"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
+	"ProjectDir", "WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
 	"EnvInfo.WorkingDir", "EnvInfo.GitBranch", "EnvInfo.GitOriginURL", "JobTreeRootSessionID",
 }
 

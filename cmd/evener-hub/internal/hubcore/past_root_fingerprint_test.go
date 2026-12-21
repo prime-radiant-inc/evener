@@ -52,6 +52,7 @@ func TestRootFingerprintStreamsTheMaterializedDigest(t *testing.T) {
 			LastTurnEndedAt: base, Manager: true, MCPToolsEnabled: true,
 			ObservedBy: []string{"observer-b", "observer-c"}, Origin: "test",
 			WorktreePath: "/work/wt", WorktreeManaged: true, WorktreeRestoreRoot: "/work",
+			ProjectDir:           "/work",
 			EnvInfo:              schema.EnvironmentInfo{WorkingDir: "/work", GitBranch: "main"},
 			JobTreeRootSessionID: "root-a",
 		})},
