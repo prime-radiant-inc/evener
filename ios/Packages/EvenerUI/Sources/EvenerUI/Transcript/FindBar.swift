@@ -192,9 +192,14 @@ struct FindBar: View {
 }
 
 /// The same exact source passage in the results list and at its destination.
+/// In the conversation it draws the current match, on the accent fill in a
+/// wash block; in the results list a match is on the selection ground. Other
+/// occurrences of `words` in the surrounding text take the selection ground.
 struct FindPassage: View {
     let result: TranscriptMatch
     var includesContext = true
+    var isCurrent = false
+    var words = ""
 
     var body: some View {
         if let field = result.agentReceiptField {
@@ -211,14 +216,28 @@ struct FindPassage: View {
 
     private var passage: some View {
         Text(passageText).foregroundStyle(Theme.ink)
+            .background {
+                if isCurrent {
+                    RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
+                        .fill(Theme.wash)
+                        .padding(.horizontal, -8)
+                        .padding(.vertical, -4)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 
     var passageText: AttributedString {
-        var text = AttributedString(includesContext ? result.before : "")
+        func context(_ text: String) -> AttributedString {
+            let plain = AttributedString(text)
+            return words.isEmpty ? plain : plain.marking(words)
+        }
         var found = AttributedString(result.matched)
-        found.swiftUI.backgroundColor = Theme.selection
+        found.swiftUI.backgroundColor = isCurrent ? Theme.accent : Theme.selection
+        if isCurrent { found.swiftUI.foregroundColor = Theme.onAccent }
+        var text = includesContext ? context(result.before) : AttributedString()
         text.append(found)
-        if includesContext { text.append(AttributedString(result.after)) }
+        if includesContext { text.append(context(result.after)) }
         return text
     }
 }

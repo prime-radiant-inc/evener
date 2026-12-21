@@ -34,17 +34,6 @@ extension AttributedString {
     }
 }
 
-extension AttributedString {
-    /// The runs the kit tagged as a match, set on the selection ground.
-    func paintingSearchMatches() -> AttributedString {
-        var painted = self
-        for (isMatch, range) in runs[SearchMatchAttribute.self] where isMatch == true {
-            painted[range].swiftUI.backgroundColor = Theme.selection
-        }
-        return painted
-    }
-}
-
 extension MarkdownRow {
     /// The current match, on the accent fill. It keeps the actual Markdown runs, including links.
     func marking(_ match: TranscriptMatch) -> MarkdownRow? {
@@ -60,6 +49,12 @@ extension MarkdownRow {
             return nil
         }
         return row
+    }
+
+    /// The current match on the accent fill, and every other occurrence of
+    /// `words` on the selection ground.
+    func marking(_ match: TranscriptMatch, among words: String) -> MarkdownRow? {
+        (words.isEmpty ? self : marking(words)).marking(match)
     }
 
     /// The row with `words` marked in its prose.

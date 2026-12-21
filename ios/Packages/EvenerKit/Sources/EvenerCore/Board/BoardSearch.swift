@@ -301,7 +301,7 @@ public final class BoardSearch {
 /// no colours: the view that draws the preview decides how a match looks.
 public enum SearchMatchAttribute: AttributedStringKey {
     public typealias Value = Bool
-    public static let name = "searchMatch"
+    public static let name = "EvenerCore.SearchMatch"
 }
 
 /// One row of grouped search results.
@@ -326,33 +326,54 @@ public struct SearchResultRow: Hashable, Sendable {
     /// inside the row independently actionable.
     public var hitPreview: AttributedString? {
         guard let hit = firstHit else { return nil }
-        func plain(_ text: String) -> String {
+        // Each matched part is fenced by markers that no Markdown syntax or
+        // whitespace handling touches, so its place in the displayed text is
+        // read back after the text is flattened.
+        let open: Character = "\u{E000}"
+        let close: Character = "\u{E001}"
+        func flattened(_ text: String) -> [Character] {
+            Array(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+        }
+        func plain(_ text: String) -> [Character] {
             let decoded = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-            return (decoded.map { String($0.characters) } ?? text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return flattened(decoded.map { String($0.characters) } ?? text)
         }
-        let literal = hit.snippet.map(\.text).joined()
-        let terms = hit.snippet.filter(\.match).map { plain($0.text) }.filter { !$0.isEmpty }
-        func firstMark(in text: String) -> String.Index? {
-            terms.compactMap { text.range(of: $0, options: .caseInsensitive)?.lowerBound }.min()
+        let fenced = hit.snippet.map { $0.match ? "\(open)\($0.text)\(close)" : $0.text }.joined()
+        func unfenced(_ characters: [Character]) -> (text: [Character], matches: [Range<Int>]) {
+            var text: [Character] = []
+            var matches: [Range<Int>] = []
+            var start: Int?
+            for character in characters {
+                if character == open {
+                    start = text.count
+                } else if character == close {
+                    if let from = start, text[from...].contains(where: { !$0.isWhitespace }) { matches.append(from..<text.count) }
+                    start = nil
+                } else {
+                    text.append(character)
+                }
+            }
+            return (text, matches)
         }
-        var display = plain(literal)
-        if !terms.isEmpty, firstMark(in: display) == nil {
+        var (display, matches) = unfenced(plain(fenced))
+        if matches.isEmpty, hit.snippet.contains(where: \.match) {
             // A token may have matched a Markdown destination discarded by the parser.
-            display = literal.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            (display, matches) = unfenced(flattened(fenced))
         }
         guard !display.isEmpty else { return nil }
-        let mark = firstMark(in: display) ?? display.startIndex
-        let leading = display[..<mark]
-        let keptLeading = leading.suffix(16)
-        let rest = display[mark...]
-        let keptRest = rest.prefix(112)
-        let snippet = (keptLeading.startIndex == leading.startIndex ? "" : "…")
-            + String(keptLeading) + String(keptRest) + (keptRest.endIndex == rest.endIndex ? "" : "…")
-        var preview = AttributedString(snippet)
-        for term in terms {
-            if let range = preview.range(of: term, options: .caseInsensitive) {
-                preview[range][SearchMatchAttribute.self] = true
-            }
+        let mark = matches.first?.lowerBound ?? 0
+        let keptFrom = max(0, mark - 16)
+        let keptTo = min(display.count, mark + 112)
+        let leading = keptFrom > 0 ? "…" : ""
+        let trailing = keptTo < display.count ? "…" : ""
+        var preview = AttributedString(leading + String(display[keptFrom..<keptTo]) + trailing)
+        for match in matches {
+            let from = max(match.lowerBound, keptFrom) - keptFrom + leading.count
+            let to = min(match.upperBound, keptTo) - keptFrom + leading.count
+            guard from < to else { continue }
+            let start = preview.characters.index(preview.startIndex, offsetBy: from)
+            let end = preview.characters.index(preview.startIndex, offsetBy: to)
+            preview[start..<end][SearchMatchAttribute.self] = true
         }
         return preview
     }

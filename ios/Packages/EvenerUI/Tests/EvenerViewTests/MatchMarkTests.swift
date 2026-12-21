@@ -10,30 +10,44 @@ import Testing
 /// match on the selection ground, and neither one bold.
 @MainActor
 struct MatchMarkTests {
-    private func paragraphText(_ row: MarkdownRow) throws -> AttributedString {
-        guard case .paragraph(let text) = row.content else {
-            Issue.record("Expected a paragraph")
-            throw CancellationError()
-        }
-        return text
+    private func runs(of text: AttributedString, at range: Range<AttributedString.Index>) -> AttributedString.Runs {
+        text[range].runs
     }
 
-    @Test func theCurrentMatchInAReplyIsMarkedApartFromTheOtherMatches() throws {
+    @Test func theCurrentMatchInAReplyIsMarkedApartFromAnotherMatchInTheSameParagraph() throws {
         let source = "ledger first, ledger second"
         let row = MarkdownRow(id: MarkdownNodeID(path: [0], kind: .paragraph), content: .paragraph(AttributedString(source)), gap: .none)
         let matches = TranscriptMatch.occurrences(of: "ledger", in: source, block: "reply")
         try #require(matches.count == 2)
 
-        let current = try paragraphText(try #require(row.marking(matches[0])))
-        let range = try #require(matches[0].inlineRange(in: current))
-        #expect(current[range].runs.allSatisfy { $0.swiftUI.backgroundColor == Theme.accent })
-        #expect(current[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.onAccent })
+        let marked = try #require(row.marking(matches[0], among: "ledger"))
+        guard case .paragraph(let text) = marked.content else { throw CancellationError() }
+        let current = try #require(matches[0].inlineRange(in: text))
+        let other = try #require(matches[1].inlineRange(in: text))
 
-        let others = try paragraphText(row.marking("ledger"))
-        let otherRange = try #require(matches[0].inlineRange(in: others))
-        #expect(others[otherRange].runs.allSatisfy { $0.swiftUI.backgroundColor == Theme.selection })
-        #expect(others[otherRange].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.ink })
-        #expect(others[otherRange].runs.allSatisfy { $0.inlinePresentationIntent == nil })
+        #expect(runs(of: text, at: current).allSatisfy { $0.swiftUI.backgroundColor == Theme.accent })
+        #expect(runs(of: text, at: current).allSatisfy { $0.swiftUI.foregroundColor == Theme.onAccent })
+        #expect(runs(of: text, at: other).allSatisfy { $0.swiftUI.backgroundColor == Theme.selection })
+        #expect(runs(of: text, at: other).allSatisfy { $0.swiftUI.foregroundColor == Theme.ink })
+        #expect(text.runs.allSatisfy { $0.inlinePresentationIntent == nil })
+    }
+
+    @Test func theCurrentMatchInAListItemIsMarkedApartFromTheOthersAround() throws {
+        let source = "- ledger first and ledger second"
+        let matches = TranscriptMatch.occurrences(of: "ledger", in: source, block: "reply")
+        try #require(matches.count == 2)
+
+        let text = FindPassage(result: matches[0], isCurrent: true, words: "ledger").passageText
+        let grounds = text.runs.compactMap { run in
+            run.swiftUI.backgroundColor.map { ($0, run.swiftUI.foregroundColor, String(text[run.range].characters)) }
+        }
+        try #require(grounds.count == 2)
+        #expect(grounds[0].0 == Theme.accent)
+        #expect(grounds[0].1 == Theme.onAccent)
+        #expect(grounds[0].2 == matches[0].matched)
+        #expect(grounds[1].0 == Theme.selection)
+        #expect(grounds[1].1 == Theme.ink)
+        #expect(text.runs.allSatisfy { $0.inlinePresentationIntent == nil })
     }
 
     @Test func aResultsMatchSitsOnTheSelectionGroundAndIsNotBold() throws {
@@ -44,20 +58,22 @@ struct MatchMarkTests {
         let marked = text.runs.filter { $0.swiftUI.backgroundColor != nil }
         #expect(marked.count == 1)
         #expect(marked.allSatisfy { $0.swiftUI.backgroundColor == Theme.selection })
+        #expect(marked.allSatisfy { $0.swiftUI.foregroundColor == nil })
         #expect(marked.allSatisfy { String(text[$0.range].characters) == match.matched })
         #expect(text.runs.allSatisfy { $0.inlinePresentationIntent == nil })
     }
 
-    @Test func aBoardSearchMatchSitsOnTheSelectionGroundAndNothingElseDoes() {
+    @Test func aBoardSearchMatchSitsOnTheSelectionGroundInPrimaryInkAndNothingElseDoes() throws {
         var preview = AttributedString("some words here")
-        let range = preview.range(of: "words")!
+        let range = try #require(preview.range(of: "words"))
         preview[range][SearchMatchAttribute.self] = true
 
         let painted = preview.paintingSearchMatches()
         let grounded = painted.runs.filter { $0.swiftUI.backgroundColor == Theme.selection }
         #expect(grounded.count == 1)
         #expect(grounded.allSatisfy { painted[$0.range].characters.elementsEqual(preview[range].characters) })
-        #expect(painted.runs.allSatisfy { $0.swiftUI.foregroundColor == nil })
+        #expect(grounded.allSatisfy { $0.swiftUI.foregroundColor == Theme.ink })
+        #expect(painted.runs.filter { $0.swiftUI.foregroundColor != nil }.count == 1)
         #expect(painted.runs.allSatisfy { $0.inlinePresentationIntent == nil })
     }
 }

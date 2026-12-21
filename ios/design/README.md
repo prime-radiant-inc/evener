@@ -672,7 +672,7 @@ the same change.
 |---|---|
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
-| The current match's words on the accent fill wherever the transcript draws it | Only a reply's paragraph or heading drawn inline does (`MarkdownRow.marking(_:)`). Where the transcript draws the current match as `FindPassage` (a list item or other block, a long paragraph while Find lands on it) it is on the selection ground, like a result |
+| The current match is marked where it stands, on the accent fill in its block on wash | A reply's paragraph or heading of up to 480 characters and a sent message mark it in place. Any other block (list item, block quote, table, code block, a call's row, a notification, a longer paragraph) keeps its own words and shows the current match as a `FindPassage` beneath it, on the accent fill in a wash block |
 | The Board's section headers show no count; the jump strip carries them (board 16) | `BoardDeck.swift` and `BoardSections.swift` pass a count to `SectionHeader` |
 | A block is 12 inside at the sides | `BlockSurface` is 14 (`BlockMetrics.inset`) |
 | `aside` is italic on a one-line label | `aside` and `rowAside` are regular |
@@ -857,6 +857,8 @@ Jesse accepted them together:
 
 The builders and the designer made these calls; most are on no board.
 
+- A match in a Board search preview takes primary ink on the selection
+  ground, because secondary ink on that ground is under 4.5:1.
 - A stretch counts the rows it opens to under the current level and
   settings. A failure is never hidden by a level or setting: "A hook
   failed" stays in its stretch at Chat and counts as a failure.

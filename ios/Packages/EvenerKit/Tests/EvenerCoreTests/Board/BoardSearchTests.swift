@@ -24,22 +24,46 @@ struct BoardSearchTests {
         #expect(palette.sessionResults().isEmpty)
     }
 
-    @Test func aHitPreviewTagsTheMatchedRunAndLeavesItsWeightAlone() async throws {
-        let (_, hub) = try await AppHarness.exploring(.idle)
-        let search = hub.board.search
-        let query = "sliding ten-minute window"
-        search.setQuery(query)
-        try await settled("the root transcript search answered") { search.results?.sessionKind == "root" }
-        let rootRef = DemoHub.ref(of: .working)
-        let result = try #require(search.sessionResults().first { $0.result.ref == rootRef })
-        let preview = try #require(result.hitPreview)
+    private func preview(of parts: [SearchSnippetPart]) throws -> AttributedString {
+        let hit = SearchHit(transcriptKey: "item", snippet: parts)
+        let row = SearchResultRow(result: SearchResult(hits: [hit]), nested: false, indirect: false)
+        return try #require(row.hitPreview)
+    }
 
-        let tagged = preview.runs.filter { $0[SearchMatchAttribute.self] == true }
-        #expect(!tagged.isEmpty)
-        let taggedText = tagged.map { String(preview[$0.range].characters) }.joined()
-        #expect(!taggedText.isEmpty)
-        #expect(taggedText.count < String(preview.characters).count)
+    /// Where each tagged run starts and ends, in characters of the preview.
+    private func taggedOffsets(_ preview: AttributedString) -> [Range<Int>] {
+        preview.runs.compactMap { run in
+            guard run[SearchMatchAttribute.self] == true else { return nil }
+            let start = preview.characters.distance(from: preview.startIndex, to: run.range.lowerBound)
+            let end = preview.characters.distance(from: preview.startIndex, to: run.range.upperBound)
+            return start..<end
+        }
+    }
+
+    @Test func everyMatchedPartOfAPreviewIsTaggedAtItsOwnPlace() throws {
+        let parts = [
+            SearchSnippetPart(text: "lead ", match: false),
+            SearchSnippetPart(text: "word", match: true),
+            SearchSnippetPart(text: " between ", match: false),
+            SearchSnippetPart(text: "word", match: true),
+            SearchSnippetPart(text: " trail", match: false),
+        ]
+        let preview = try preview(of: parts)
+        let first = parts[0].text.count
+        let second = first + parts[1].text.count + parts[2].text.count
+        #expect(taggedOffsets(preview) == [first..<(first + 4), second..<(second + 4)])
         #expect(preview.runs.allSatisfy { $0.inlinePresentationIntent == nil })
+    }
+
+    @Test func aMatchedPartIsNotTaggedInsideAnEarlierWordThatContainsIt() throws {
+        let parts = [
+            SearchSnippetPart(text: "often needs ", match: false),
+            SearchSnippetPart(text: "ten", match: true),
+            SearchSnippetPart(text: " more", match: false),
+        ]
+        let preview = try preview(of: parts)
+        let start = parts[0].text.count
+        #expect(taggedOffsets(preview) == [start..<(start + 3)])
     }
 
     @Test func opensTheIndexedMessageAndRequiresOptInForChildTranscriptHits() async throws {

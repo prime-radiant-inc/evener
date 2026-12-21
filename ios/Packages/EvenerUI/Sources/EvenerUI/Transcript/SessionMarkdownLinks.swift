@@ -88,9 +88,12 @@ struct SessionMarkdownText: View {
         for run in text.runs where run.link != nil {
             text[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: linkInk)
         }
+        // The current match is found by the Markdown runs, which marking
+        // the other matches splits, so it goes first. A bubble marks both alike.
         if let findMatch, let marked = text.marking(findMatch, markdownSource: source, ground: Theme.onFill, ink: Theme.accentFill) {
             text = marked
-        } else if !findWords.isEmpty {
+        }
+        if !findWords.isEmpty {
             text = text.marking(findWords, ground: Theme.onFill, ink: Theme.accentFill)
         }
         return Text(text)
