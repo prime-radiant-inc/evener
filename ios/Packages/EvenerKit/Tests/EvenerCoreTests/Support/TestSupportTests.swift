@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import Testing
 @testable import EvenerCore
 
@@ -59,6 +60,38 @@ struct TestSupportTests {
             await waiting.value
         } matching: { issue in
             issue.comments.contains { $0.rawValue.contains(wait) }
+        }
+    }
+
+    // MARK: until
+
+    @Test func untilWaitsOutWorkThatFinishesOffTheMainActorAfterManyYields() async {
+        let done = Mutex(false)
+        Task.detached {
+            try? await Task.sleep(for: .milliseconds(300))
+            done.withLock { $0 = true }
+        }
+        await until { done.withLock { $0 } }
+        #expect(done.withLock { $0 })
+    }
+
+    @Test func untilEndsAndReportsAtItsCallerWhenItsTaskIsCancelled() async {
+        let asked = #_sourceLocation
+        await withKnownIssue {
+            let waiting = Task { @MainActor in await until({ false }, sourceLocation: asked) }
+            waiting.cancel()
+            await waiting.value
+        } matching: { issue in
+            issue.sourceLocation == asked
+        }
+    }
+
+    @Test func untilGivesUpAtItsBackstopAndReportsAtItsCaller() async {
+        let asked = #_sourceLocation
+        await withKnownIssue {
+            await until({ false }, backstop: .milliseconds(20), sourceLocation: asked)
+        } matching: { issue in
+            issue.sourceLocation == asked
         }
     }
 
