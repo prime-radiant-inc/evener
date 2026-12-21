@@ -276,18 +276,26 @@ enum HubConnectionErrorForTests: Error {
 /// state no observation can see (a harness's call list) is polled: first
 /// by yielding, which is enough for work that stays on the main actor, then
 /// by sleeping a moment between looks so work on other threads can finish.
-/// Nothing here decides how long a wait may take; when its task is cancelled,
-/// which is how a test's time limit ends it, this records an issue at the
-/// caller's line and returns.
+///
+/// A wait can never hang a run. When its task is cancelled, which is how a
+/// test's time limit ends it, or `backstop` passes first, this records an
+/// issue at the caller's line and returns. The backstop never decides whether
+/// slow work passes, and only this helper's own tests pass one.
 @MainActor
 func until(
     _ condition: @MainActor () -> Bool,
+    backstop limit: Duration? = waitBackstop(),
     sourceLocation: SourceLocation = #_sourceLocation
 ) async {
+    let deadline = limit.map { ContinuousClock.now + $0 }
     var yields = 0
     while !condition() {
         if Task.isCancelled {
             Issue.record("condition never held before the wait was cancelled", sourceLocation: sourceLocation)
+            return
+        }
+        if let deadline, ContinuousClock.now >= deadline {
+            Issue.record("condition never held before the backstop of \(limit!)", sourceLocation: sourceLocation)
             return
         }
         if yields < 200 {

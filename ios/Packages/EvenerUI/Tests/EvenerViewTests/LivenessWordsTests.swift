@@ -50,17 +50,17 @@ private func renderedImage(_ content: some View) throws -> UIImage {
         thread.modelRetry?.errorClass = "rate_limit"
         let facts = try #require(LivenessFacts(thread: thread, timeline: [], activity: nil, rowRunningAgents: 0))
         // Localized Text values can have different storage for the same rendered retry.
-        func rendered(_ text: Text) throws -> Data {
-            bitmapBytes(of: try renderedImage(text))
+        // Two blank renders would compare equal, so each must differ from a blank one.
+        func rendered(_ text: Text, sourceLocation: SourceLocation = #_sourceLocation) throws -> Data {
+            let image = try renderedImage(text)
+            #expect(bitmapBytes(of: image) != bitmapBytes(of: image, blank: true), sourceLocation: sourceLocation)
+            return bitmapBytes(of: image)
         }
         for (elapsed, longest) in [(1.0, 720.0), (660, 720), (840, 840)] {
             let live = facts.liveness(at: thread.lastFrameAt.addingTimeInterval(elapsed))
             let words = LivenessWords(board: stuck, live: live) ?? LivenessWords(live)
             let uninterrupted = LivenessWords(facts.liveness(at: thread.lastFrameAt.addingTimeInterval(longest)))
             #expect(words.signal == .needsYou)
-            // Two blank renders would compare equal.
-            let line = try renderedImage(words.line)
-            #expect(bitmapBytes(of: line) != bitmapBytes(of: line, blank: true))
             #expect(try rendered(words.line) == rendered(uninterrupted.line))
             #expect(try rendered(words.spoken) == rendered(uninterrupted.spoken))
         }

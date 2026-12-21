@@ -86,6 +86,15 @@ struct TestSupportTests {
         }
     }
 
+    @Test func untilGivesUpAtItsBackstopAndReportsAtItsCaller() async {
+        let asked = #_sourceLocation
+        await withKnownIssue {
+            await until({ false }, backstop: .milliseconds(20), sourceLocation: asked)
+        } matching: { issue in
+            issue.sourceLocation == asked
+        }
+    }
+
     // MARK: ManualClock
 
     @Test func aSleeperWakesOnlyWhenTimeReachesItsDeadline() async throws {
