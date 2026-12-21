@@ -1118,7 +1118,9 @@ const insertPastSessionsFTS = `INSERT INTO past_sessions_fts(id, name, original_
 // FTS5's default columnsize setting stores one small docsize row per document.
 // SQLite can count that B-tree without walking the virtual table's prompts.
 const countPastSessionsFTS = `SELECT COUNT(*) FROM past_sessions_fts_docsize`
-const matchPastSessionsFTS = `SELECT id FROM past_sessions_fts WHERE past_sessions_fts MATCH ?`
+const selectPastSessionsFTS = `SELECT id FROM past_sessions_fts WHERE `
+const pastFTSMatchPredicate = `past_sessions_fts MATCH ?`
+const matchPastSessionsFTS = selectPastSessionsFTS + pastFTSMatchPredicate
 
 func deletePastSessionsFTS(n int) string {
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", n), ",")
@@ -1543,10 +1545,16 @@ func chmodSQLiteIndexFilesFS(fs afero.Fs, dbPath string) error {
 }
 
 func (i *PastIndex) searchFTS(q string) ([]PastEntry, bool) {
-	query := pastFTSQuery(q)
-	if query == "" {
+	where, args, ok := pastSearchMirrorPredicate(q)
+	if !ok {
 		return nil, false
 	}
+	return i.searchFTSWhere(where, args)
+}
+
+// searchFTSWhere runs one mirror predicate and joins its ids to entries in
+// index order.
+func (i *PastIndex) searchFTSWhere(where string, args []any) ([]PastEntry, bool) {
 	i.mu.RLock()
 	gen, available := i.gen, i.ftsCurrentLocked()
 	i.mu.RUnlock()
@@ -1558,7 +1566,7 @@ func (i *PastIndex) searchFTS(q string) ([]PastEntry, bool) {
 		return nil, false
 	}
 	// local in-process SQLite query; PastIndex.Search is a context-free API. (noctx)
-	rows, err := db.Query(matchPastSessionsFTS, query) //nolint:noctx
+	rows, err := db.Query(selectPastSessionsFTS+where, args...) //nolint:noctx
 	if err != nil {
 		return nil, false
 	}
@@ -1580,6 +1588,60 @@ func (i *PastIndex) searchFTS(q string) ([]PastEntry, bool) {
 		return nil, false
 	}
 	return i.pastEntriesInIndexOrder(ids), true
+}
+
+// pastSearchMirrorTerms returns q's folded, normalized terms.
+func pastSearchMirrorTerms(q string) []string {
+	return pastSearchTerms(searchFold(strings.TrimSpace(q)))
+}
+
+// pastSearchMirrorWhere builds a bounded instr predicate requiring every term
+// to appear in one of the mirror's searchable columns.
+func pastSearchMirrorWhere(terms []string) (string, []any) {
+	clauses := make([]string, 0, len(terms))
+	args := make([]any, 0, len(terms)*4)
+	for _, term := range terms {
+		clauses = append(clauses, `(instr(name, ?) > 0 OR instr(original_prompt, ?) > 0 OR instr(working_dir, ?) > 0 OR instr(lower(id), ?) > 0)`)
+		args = append(args, term, term, term, term)
+	}
+	return strings.Join(clauses, " AND "), args
+}
+
+// pastSearchMirrorPredicate selects the one mirror predicate for q. Trigram
+// queries use MATCH; a normalized short code literal (such as "f#", or one a
+// trailing-punctuation trim shortened below the trigram minimum) uses the
+// mirror substring predicate so it searches the same fields with or without
+// that punctuation. Ordinary short queries return ok=false for the resident
+// fallback.
+func pastSearchMirrorPredicate(q string) (string, []any, bool) {
+	if query := pastFTSQuery(q); query != "" {
+		return pastFTSMatchPredicate, []any{query}, true
+	}
+	terms := pastSearchMirrorTerms(q)
+	if pastFTSQueryUntrimmed(q) == "" && !pastSearchHasShortCodeLiteral(terms) {
+		return "", nil, false
+	}
+	where, args := pastSearchMirrorWhere(terms)
+	if where == "" {
+		return "", nil, false
+	}
+	return where, args, true
+}
+
+// pastSearchHasShortCodeLiteral reports whether any normalized term is a
+// mixed-token code literal below the trigram minimum, such as "f#" or "c#",
+// which the mirror can still match against its folded text.
+func pastSearchHasShortCodeLiteral(terms []string) bool {
+	for _, term := range terms {
+		if utf8.RuneCountInString(term) >= 3 {
+			continue
+		}
+		tokens := pastSearchTokens(term)
+		if len(tokens) > 0 && pastSearchKeepsLiteral(term, tokens) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsIndexWordRune reports whether r is a word rune: a letter or a digit, the
@@ -1630,20 +1692,47 @@ func pastSearchTokens(q string) []string {
 // disagree about word boundaries: "auth-service" and "auth service" ask the
 // same question, and the resident scan no longer insists on the literal
 // hyphenated string the mirror already split. A term containing a slash names
-// a path fragment and stays whole, so "work/repo" cannot match
-// "/work/monorepo". Punctuation-only text stays one literal term with its
-// spaces kept: "{ }" describes an empty block, not two brace terms.
+// a path fragment and stays whole apart from trailing sentence punctuation,
+// so "work/repo" cannot match "/work/monorepo". Punctuation-only text stays
+// one literal term with its spaces kept: "{ }" describes an empty block, not
+// two brace terms, and standalone punctuation such as "..." stays whole.
+// Trailing sentence punctuation trims only after a word or code-token ending.
 func pastSearchTerms(folded string) []string {
+	return pastSearchTermsSplit(folded, true)
+}
+
+// pastSearchTermsUntrimmed is pastSearchTerms without trailing sentence
+// punctuation trimming, matching what the trigram mirror indexed before the
+// trim was introduced.
+func pastSearchTermsUntrimmed(folded string) []string {
+	return pastSearchTermsSplit(folded, false)
+}
+
+func pastSearchTermsSplit(folded string, trimTrailing bool) []string {
 	if len(pastSearchTokens(folded)) == 0 {
+		if trimTrailing {
+			if trimmed := trimPastSearchTrailingPunctuation(folded); trimmed != "" {
+				folded = trimmed
+			}
+		}
 		return []string{folded}
 	}
 	terms := []string{}
 	for term := range strings.FieldsSeq(folded) {
 		if strings.ContainsRune(term, '/') {
+			if trimTrailing {
+				term = trimPastSearchTrailingPunctuation(term)
+			}
 			terms = append(terms, term)
 			continue
 		}
 		for _, piece := range strings.FieldsFunc(term, isPastSearchListSeparator) {
+			// Trailing sentence punctuation is stripped from each piece when
+			// it follows a word or code-token ending, so "C++. Rust" yields
+			// "C++" while ".+?" and "src/file.?" stay literal.
+			if trimTrailing {
+				piece = trimPastSearchTrailingPunctuation(piece)
+			}
 			tokens := pastSearchTokens(piece)
 			if len(tokens) == 0 {
 				// Standalone punctuation between words separates them; requiring
@@ -1660,6 +1749,59 @@ func pastSearchTerms(folded string) []string {
 		}
 	}
 	return terms
+}
+
+// trimPastSearchTrailingPunctuation strips trailing sentence punctuation from
+// a term only when the text before it ends in a word character or a recognized
+// code-token ending ("++", "#", "%"); otherwise the punctuation is part of the
+// literal. Punctuation separated from the literal by whitespace is standalone
+// sentence punctuation and is dropped with that whitespace.
+func trimPastSearchTrailingPunctuation(term string) string {
+	for len(term) > 0 {
+		// An attached ellipsis is one sentence ending when the text before it
+		// ends in an eligible word or code-token ending.
+		if base := strings.TrimRight(term, "."); len(term)-len(base) >= 3 {
+			if trimmed := strings.TrimRightFunc(base, unicode.IsSpace); trimmed != base {
+				return trimmed
+			}
+			if pastSearchTokenEnding(base) {
+				term = base
+				continue
+			}
+		}
+		// A run of exclamation/question marks is sentence punctuation when
+		// the text before it ends in an eligible word or code-token ending.
+		if base := strings.TrimRight(term, "!?"); base != term {
+			if trimmed := strings.TrimRightFunc(base, unicode.IsSpace); trimmed != base {
+				return trimmed
+			}
+			if !pastSearchTokenEnding(base) {
+				return term
+			}
+			term = base
+			continue
+		}
+		if term[len(term)-1] != '.' {
+			return term
+		}
+		base := term[:len(term)-1]
+		if trimmed := strings.TrimRightFunc(base, unicode.IsSpace); trimmed != base {
+			return trimmed
+		}
+		if !pastSearchTokenEnding(base) {
+			return term
+		}
+		term = base
+	}
+	return term
+}
+
+func pastSearchTokenEnding(s string) bool {
+	if s == "" {
+		return false
+	}
+	last, _ := utf8.DecodeLastRuneInString(s)
+	return IsIndexWordRune(last) || strings.HasSuffix(s, "++") || last == '#' || last == '%'
 }
 
 // isPastSearchListSeparator reports the punctuation that ends a search term
@@ -1713,9 +1855,20 @@ func ftsQuery(q string) string {
 // dropping it would silently turn an AND into a narrower search of the other
 // words, so the whole query is left to the resident-row scan instead ("").
 func pastFTSQuery(q string) string {
-	trimmed := searchFold(strings.TrimSpace(q))
+	folded := searchFold(strings.TrimSpace(q))
+	return pastFTSQueryForTerms(pastSearchTerms(folded))
+}
+
+// pastFTSQueryUntrimmed is the mirror query for q before trailing sentence
+// punctuation is trimmed.
+func pastFTSQueryUntrimmed(q string) string {
+	folded := searchFold(strings.TrimSpace(q))
+	return pastFTSQueryForTerms(pastSearchTermsUntrimmed(folded))
+}
+
+func pastFTSQueryForTerms(terms []string) string {
 	parts := []string{}
-	for _, term := range pastSearchTerms(trimmed) {
+	for _, term := range terms {
 		// A term shorter than a trigram produces no token at all, and dropping
 		// it would silently turn an AND into a narrower search of the other
 		// terms, so the whole query is left to the resident-row scan instead.
@@ -1849,10 +2002,17 @@ func (i *PastIndex) MatchIDs(ids []string, q string) map[string]bool {
 // FTS — so any error reports ok=false and MatchIDs falls back to the substring
 // scan alone.
 func (i *PastIndex) ftsMatchIDs(q string, ids []string) ([]string, bool) {
-	query := pastFTSQuery(q)
-	if query == "" || len(ids) == 0 {
+	if len(ids) == 0 {
 		return nil, false
 	}
+	where, args, ok := pastSearchMirrorPredicate(q)
+	if !ok {
+		return nil, false
+	}
+	return i.ftsMatchIDsWhere(where, args, ids)
+}
+
+func (i *PastIndex) ftsMatchIDsWhere(where string, whereArgs []any, ids []string) ([]string, bool) {
 	i.ensureFTSFresh()
 	i.mu.RLock()
 	gen, available := i.gen, i.ftsCurrentLocked()
@@ -1869,13 +2029,13 @@ func (i *PastIndex) ftsMatchIDs(q string, ids []string) ([]string, bool) {
 		end := min(start+ftsDeleteChunk, len(ids))
 		chunk := ids[start:end]
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]any, 0, len(chunk)+1)
-		args = append(args, query)
+		args := make([]any, 0, len(whereArgs)+len(chunk))
+		args = append(args, whereArgs...)
 		for _, id := range chunk {
 			args = append(args, id)
 		}
 		// local in-process SQLite query; PastIndex.Search is a context-free API. (noctx)
-		rows, err := db.Query(`SELECT id FROM past_sessions_fts WHERE past_sessions_fts MATCH ? AND id IN (`+placeholders+`)`, args...) //nolint:noctx
+		rows, err := db.Query(selectPastSessionsFTS+where+` AND id IN (`+placeholders+`)`, args...) //nolint:noctx
 		if err != nil {
 			return nil, false
 		}

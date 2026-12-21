@@ -191,7 +191,7 @@ func TestSearchListSeparatedMixedTokenTerms(t *testing.T) {
 	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
-	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust", "C++: Rust"} {
+	for _, query := range []string{"C++, Rust", "C++,Rust", "C++; Rust", "C++: Rust", "C++. Rust", "C++! Rust", "C++? Rust", "C++...", "C++... Rust", "C++?!", "C++?! Rust"} {
 		results := idx.Search(query, 10, 0)
 		if !containsEntryID(results, found) {
 			t.Fatalf("Search(%q) did not find the session through its C++ and Rust text", query)
@@ -199,6 +199,108 @@ func TestSearchListSeparatedMixedTokenTerms(t *testing.T) {
 		if containsEntryID(results, bareCore) {
 			t.Fatalf("Search(%q) admitted a row carrying only the bare core", query)
 		}
+	}
+}
+
+// Internal punctuation stays part of the literal, so queries like a decimal
+// percentage still reach the mirror text the resident row no longer carries.
+func TestSearchDecimalLiteralBeyondThePrefix(t *testing.T) {
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), strings.Repeat("a long walk in the park ", 8)+"gain 3.5% over the baseline")
+	if results := idx.Search("3.5%", 10, 0); !containsEntryID(results, id) {
+		t.Fatal("Search(\"3.5%\") did not find the prompt text the mirror holds")
+	}
+}
+
+// Trimming trailing punctuation can drop a mixed-token literal below the
+// trigram minimum. Match the normalized term in the full mirrored text as
+// well as the resident fields, once each in index order and conjunctively.
+func TestSearchRetainsOriginalLiteralMatchesAfterTrim(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0).UTC()
+	tailPeriod := hubtest.SessionID(t)
+	tailCode := hubtest.SessionID(t)
+	residentOnly := hubtest.SessionID(t)
+	both := hubtest.SessionID(t)
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "trimmed-literal")
+	writeMeta(t, project, schema.SessionMeta{
+		ID: tailPeriod, Name: "notes",
+		OriginalPrompt: strings.Repeat("a long walk in the park ", 10) + "write F#.",
+		UpdatedAt:      base.Add(3 * time.Minute),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: tailCode, Name: "notes two",
+		OriginalPrompt: strings.Repeat("a long walk in the park ", 10) + "use F# code",
+		UpdatedAt:      base.Add(2 * time.Minute),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: residentOnly, Name: "F# notes", UpdatedAt: base.Add(time.Minute),
+	})
+	writeMeta(t, project, schema.SessionMeta{
+		ID: both, Name: "F#.", UpdatedAt: base,
+	})
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	want := []string{tailPeriod, tailCode, residentOnly, both}
+	for _, query := range []string{"F#", "F#.", "F#..."} {
+		results := idx.Search(query, 10, 0)
+		if len(results) != len(want) {
+			t.Fatalf("Search(%q) returned %d results, want %d", query, len(results), len(want))
+		}
+		for i, wantID := range want {
+			if got := results[i].Row().ID; got != wantID {
+				t.Fatalf("Search(%q) result %d = %s, want %s", query, i, got, wantID)
+			}
+		}
+		if got := idx.SearchAdmitted(query, 10, nil); len(got) != len(want) {
+			t.Fatalf("SearchAdmitted(%q) returned %d results, want %d", query, len(got), len(want))
+		}
+		if got := idx.MatchIDs(want, query); len(got) != len(want) || !got[tailPeriod] || !got[tailCode] || !got[residentOnly] || !got[both] {
+			t.Fatalf("MatchIDs(%q) = %v, want all four sessions", query, got)
+		}
+	}
+	for _, query := range []string{"F# code", "F#. code", "F#... code"} {
+		if got := idx.Search(query, 10, 0); len(got) != 1 || got[0].Row().ID != tailCode {
+			t.Fatalf("Search(%q) returned %d results, want only %s", query, len(got), tailCode)
+		}
+		if got := idx.SearchAdmitted(query, 10, nil); len(got) != 1 || got[0].Row().ID != tailCode {
+			t.Fatalf("SearchAdmitted(%q) returned %d results, want only %s", query, len(got), tailCode)
+		}
+		if got := idx.MatchIDs(want, query); len(got) != 1 || !got[tailCode] {
+			t.Fatalf("MatchIDs(%q) = %v, want only %s", query, got, tailCode)
+		}
+	}
+}
+
+// The mirror holds the full prompt, name, working directory, and ID, so a
+// trimmed literal it can answer directly must not run a resident scan.
+func TestTrimmedLiteralQueryUsesMirrorWithoutResidentScan(t *testing.T) {
+	idx, id := searchContractIndex(t, hubtest.SessionID(t), strings.Repeat("a long walk in the park ", 10)+"use F# code")
+	scans := 0
+	idx.SetResidentScanProbeForTest(func() { scans++ })
+	for _, query := range []string{"F#", "F#.", "F#..."} {
+		if results := idx.Search(query, 10, 0); !containsEntryID(results, id) {
+			t.Fatalf("Search(%q) did not find the short code literal in the mirror prompt", query)
+		}
+		if scans != 0 {
+			t.Fatalf("Search(%q) ran %d resident comparisons after a mirror answer, want 0", query, scans)
+		}
+		scans = 0
+		if got := idx.SearchAdmitted(query, 10, nil); !containsEntryID(got, id) {
+			t.Fatalf("SearchAdmitted(%q) did not find the short code literal in the mirror prompt", query)
+		}
+		if scans != 0 {
+			t.Fatalf("SearchAdmitted(%q) ran %d resident comparisons after a mirror answer, want 0", query, scans)
+		}
+		scans = 0
+		if !idx.MatchIDs([]string{id}, query)[id] {
+			t.Fatalf("MatchIDs(%q) did not find the short code literal in the mirror prompt", query)
+		}
+		if scans != 0 {
+			t.Fatalf("MatchIDs(%q) ran %d resident comparisons after a mirror answer, want 0", query, scans)
+		}
+		scans = 0
 	}
 }
 
