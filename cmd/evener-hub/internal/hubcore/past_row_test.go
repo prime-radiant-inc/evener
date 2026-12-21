@@ -37,6 +37,7 @@ func shownFieldMeta(id string, updated time.Time) schema.SessionMeta {
 		WorktreeManaged:      true,
 		WorktreeRestoreRoot:  "/root/" + id,
 		ProjectDir:           "/project/" + id,
+		ProjectGitOriginURL:  "git@github.com:owner/home-repo.git",
 		EnvInfo:              schema.EnvironmentInfo{WorkingDir: "/work/" + id, GitBranch: "branch-" + id, GitOriginURL: "git@github.com:owner/repo.git"},
 		JobTreeRootSessionID: "02wMz5Txv3JgQc9Xb1LmNp4",
 	}
@@ -123,7 +124,7 @@ func TestSlimRowsDoNotRetainDetailFields(t *testing.T) {
 		"PromptPrefix", "ForkLabel", "IsSubagent", "ParentSessionID",
 		"JobTreeRootSessionID", "Origin", "Model", "ProfileID", "ACPHarness",
 		"Manager", "MCPToolsEnabled", "LastMessage", "LastTurnEndedAt", "TurnCount",
-		"AcceptedInputTurns", "ObservedBy", "WorkingDir", "ProjectDir", "GitBranch", "GitOriginURL",
+		"AcceptedInputTurns", "ObservedBy", "WorkingDir", "ProjectDir", "ProjectGitOriginURL", "GitBranch", "GitOriginURL",
 		"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot", "ScratchTempDir",
 		"ScratchTreeRootID", "ScratchDirSessionID",
 	}
@@ -267,7 +268,7 @@ func readFTSContent(t *testing.T, dbPath string) string {
 		t.Fatalf("open %s: %v", dbPath, err)
 	}
 	defer func() { _ = db.Close() }()
-	rows, err := db.Query(`SELECT id, name, original_prompt, working_dir, state_dir, sort_rank FROM past_sessions_fts ORDER BY id`)
+	rows, err := db.Query(`SELECT id, name, original_prompt, project_dir, state_dir, sort_rank FROM past_sessions_fts ORDER BY id`)
 	if err != nil {
 		t.Fatalf("query FTS: %v", err)
 	}

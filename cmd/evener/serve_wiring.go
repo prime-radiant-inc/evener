@@ -269,6 +269,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		if home := strings.TrimSpace(oldMeta.HomeDir()); home != "" {
 			clearCfg.ProjectDir = home
 		}
+		clearCfg.ProjectGitOriginURL = oldMeta.HomeGitOriginURL()
 		clearCfg.SessionStartKind = plugin.SessionStartKindClear
 		if lane != "" {
 			clearCfg.AdoptWorktreeLane = &agent.WorktreeLane{

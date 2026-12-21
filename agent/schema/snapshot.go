@@ -170,9 +170,15 @@ type SessionMeta struct {
 	// the hub groups and labels the session by its project while tools run in
 	// the chosen directory. Empty on metas written before it existed; HomeDir
 	// falls back to the worktree restore root, then EnvInfo.WorkingDir.
-	ProjectDir string    `json:"project_dir,omitempty"`
-	CreatedAt  time.Time `json:"created_at"` // when the session was first created
-	UpdatedAt  time.Time `json:"updated_at"` // last time the meta was written
+	ProjectDir string `json:"project_dir,omitempty"`
+	// ProjectGitOriginURL is the git origin URL of the session's original
+	// project home, recorded alongside ProjectDir so repository identity stays
+	// consistent when a resumed session runs in another checkout. Empty on
+	// metas written before it existed; HomeGitOriginURL falls back to
+	// EnvInfo.GitOriginURL when the recorded home and runtime agree.
+	ProjectGitOriginURL string    `json:"project_git_origin_url,omitempty"`
+	CreatedAt           time.Time `json:"created_at"` // when the session was first created
+	UpdatedAt           time.Time `json:"updated_at"` // last time the meta was written
 	// Revision is a monotonic per-session counter bumped on every save, so two
 	// revisions that share a timestamp (a fork tag or an ObservedBy append
 	// re-saves without advancing UpdatedAt) can still be ordered. Zero on metas
@@ -341,6 +347,27 @@ func (m SessionMeta) HomeDir() string {
 		return m.WorktreeRestoreRoot
 	}
 	return m.EnvInfo.WorkingDir
+}
+
+// HomeGitOriginURL is the git origin URL of the session's project home. A
+// recorded value wins so a resume with --dir keeps the original project's
+// repository identity. Legacy metas without ProjectDir fall back to
+// EnvInfo.GitOriginURL, and a home recorded equal to the runtime directory or
+// worktree restore root can share the runtime snapshot's origin. A divergent
+// runtime directory whose home origin was never recorded returns "" rather
+// than claiming the runtime checkout's repository.
+func (m SessionMeta) HomeGitOriginURL() string {
+	if origin := strings.TrimSpace(m.ProjectGitOriginURL); origin != "" {
+		return origin
+	}
+	if m.ProjectDir == "" ||
+		strings.TrimSpace(m.HomeDir()) == strings.TrimSpace(m.EnvInfo.WorkingDir) ||
+		(m.WorktreePath != "" &&
+			strings.TrimSpace(m.HomeDir()) == strings.TrimSpace(m.WorktreeRestoreRoot) &&
+			strings.TrimSpace(m.EnvInfo.WorkingDir) == strings.TrimSpace(m.WorktreePath)) {
+		return m.EnvInfo.GitOriginURL
+	}
+	return ""
 }
 
 // RestoredScratchTreeRoot is the root session whose scratch tree this

@@ -11,8 +11,12 @@ type Thread struct {
 	// Empty values mean the source could not resolve a local project (for
 	// example, a pathless external thread), which clients must treat as
 	// presentation-only.
-	ProjectID     string       `json:"projectId,omitempty"`
-	ProjectPath   string       `json:"projectPath,omitempty"`
+	ProjectID   string `json:"projectId,omitempty"`
+	ProjectPath string `json:"projectPath,omitempty"`
+	// ProjectDir is the original project home for a session whose runtime CWD
+	// was changed (for example by --dir). CWD keeps naming the runtime working
+	// directory; ProjectDir is the path project identity and labels derive from.
+	ProjectDir    string       `json:"projectDir,omitempty"`
 	ForkedFromID  string       `json:"forkedFromId,omitempty"`
 	Preview       string       `json:"preview"`
 	Ephemeral     bool         `json:"ephemeral"`

@@ -1125,6 +1125,7 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		EnvInfo: schema.EnvironmentInfo{
 			WorkingDir: thread.CWD,
 		},
+		ProjectDir:      thread.ProjectDir,
 		ParentSessionID: appThreadTreeParentSessionID(thread, ref),
 		IsSubagent:      thread.Evener.Kind == "subagent",
 		ForkLabel:       thread.Evener.ForkLabel,
@@ -1147,6 +1148,9 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 	if thread.GitInfo != nil {
 		meta.EnvInfo.GitBranch = thread.GitInfo.Branch
 		meta.EnvInfo.GitOriginURL = thread.GitInfo.OriginURL
+		if thread.ProjectDir != "" && thread.GitInfo.OriginURL != "" {
+			meta.ProjectGitOriginURL = thread.GitInfo.OriginURL
+		}
 	}
 	entry := hubcore.LiveEntry{
 		Entry: rendezvous.Entry{

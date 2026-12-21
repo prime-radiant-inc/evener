@@ -1501,6 +1501,7 @@ func TestMemoryDelegateRestore(t *testing.T) {
 				// An unbound parent whose home cannot bind stays unbound, so its
 				// child drops the binding it saved.
 				meta.Config.MemoryProjectID = ""
+				meta.ProjectDir = ""
 				meta.EnvInfo.WorkingDir = "."
 			case "project-different":
 				meta.Config.MemoryProjectID = "different-project"
@@ -2222,6 +2223,7 @@ func TestMemoryResumeAdoptsProjectBinding(t *testing.T) {
 			switch mode {
 			case "relative-home":
 				// A relative path names no home outside the process that wrote it.
+				meta.ProjectDir = ""
 				meta.EnvInfo.WorkingDir = "."
 			case "delegate":
 				meta.IsSubagent = true

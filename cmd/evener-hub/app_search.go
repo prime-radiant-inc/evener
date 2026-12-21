@@ -188,6 +188,7 @@ func searchScopeAdmits(scope string, archived, live bool) bool {
 func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool, now time.Time) appwire.SearchResult {
 	// A live session with no meta yet has no last activity to age.
 	lastActivity := now
+	projectDir := le.WorkingDir
 	// The roster never carries Project (only the Board's tree-building path
 	// resolves one, onto its own local copy search never sees), so
 	// LiveSessionArchived would always see it empty and skip the project
@@ -198,6 +199,9 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 		if pe, ok := cfg.Past.FindForRead(le.SessionID); ok {
 			row := pe.Row()
 			lastActivity = hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)
+			if home := strings.TrimSpace(hubcore.EffectiveWorkingDir(row.Meta())); home != "" {
+				projectDir = home
+			}
 			if archiveEntry.Project.ID == "" {
 				if id, ok := stateDirProjectID(pe.StateDir); ok {
 					archiveEntry.Project.ID = id
@@ -209,7 +213,7 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 		ID:              le.SessionID,
 		Title:           liveTitle(le.SessionID, cfg.Past),
 		State:           hubcore.NormalizeState(le.Status),
-		Project:         filepath.Base(le.WorkingDir),
+		Project:         filepath.Base(projectDir),
 		Age:             "now",
 		Ref:             hubRefFromTreeNodeID(le.SessionID).String(),
 		AskPending:      le.PendingAsk,
@@ -266,11 +270,15 @@ func compactSessionPromptTitle(prompt string) string {
 
 func pastSearchResult(e hubcore.PastEntry, decisions map[hubcore.ArchiveKey]bool, now time.Time) appwire.SearchResult {
 	row := e.Row()
+	projectDir := strings.TrimSpace(hubcore.EffectiveWorkingDir(row.Meta()))
+	if projectDir == "" {
+		projectDir = row.WorkingDir
+	}
 	return appwire.SearchResult{
 		ID:       row.ID,
 		Title:    searchPastTitle(e),
 		State:    "ended",
-		Project:  filepath.Base(row.WorkingDir),
+		Project:  filepath.Base(projectDir),
 		Age:      hubcore.AgeString(row.UpdatedAt),
 		Ref:      hubRefFromTreeNodeID(row.ID).String(),
 		Archived: pastArchived(e, decisions, now),

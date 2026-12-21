@@ -81,3 +81,63 @@ func TestSessionMeta_ProjectDirJSONRoundTrip(t *testing.T) {
 		t.Errorf("zero-value SessionMeta JSON unexpectedly has key %q: %s", "project_dir", zeroData)
 	}
 }
+
+func TestSessionMetaHomeGitOriginURL(t *testing.T) {
+	cases := []struct {
+		name string
+		meta SessionMeta
+		want string
+	}{
+		{
+			name: "recorded project origin wins over divergent runtime",
+			meta: SessionMeta{
+				ProjectDir:          "/original",
+				ProjectGitOriginURL: "git@github.com:owner/home.git",
+				EnvInfo:             EnvironmentInfo{WorkingDir: "/runtime", GitOriginURL: "git@github.com:owner/runtime.git"},
+			},
+			want: "git@github.com:owner/home.git",
+		},
+		{
+			name: "legacy meta falls back to recorded runtime origin",
+			meta: SessionMeta{
+				EnvInfo: EnvironmentInfo{WorkingDir: "/original", GitOriginURL: "git@github.com:owner/legacy.git"},
+			},
+			want: "git@github.com:owner/legacy.git",
+		},
+		{
+			name: "divergent runtime without home origin does not claim runtime repository",
+			meta: SessionMeta{
+				ProjectDir: "/original",
+				EnvInfo:    EnvironmentInfo{WorkingDir: "/runtime", GitOriginURL: "git@github.com:owner/runtime.git"},
+			},
+			want: "",
+		},
+		{
+			name: "worktree whose restore root is home keeps runtime origin",
+			meta: SessionMeta{
+				ProjectDir:          "/original",
+				WorktreePath:        "/worktree",
+				WorktreeRestoreRoot: "/original",
+				EnvInfo:             EnvironmentInfo{WorkingDir: "/worktree", GitOriginURL: "git@github.com:owner/home.git"},
+			},
+			want: "git@github.com:owner/home.git",
+		},
+		{
+			name: "worktree resumed into a different runtime does not claim runtime origin",
+			meta: SessionMeta{
+				ProjectDir:          "/original",
+				WorktreePath:        "/worktree",
+				WorktreeRestoreRoot: "/original",
+				EnvInfo:             EnvironmentInfo{WorkingDir: "/runtime", GitOriginURL: "git@github.com:owner/runtime.git"},
+			},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.meta.HomeGitOriginURL(); got != tc.want {
+				t.Errorf("HomeGitOriginURL() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

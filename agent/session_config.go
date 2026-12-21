@@ -118,6 +118,10 @@ type SessionConfig struct {
 	// launch directory. Not persisted; when empty, NewSession records its
 	// environment's working directory.
 	ProjectDir string `json:"-"`
+	// ProjectGitOriginURL keeps an existing session's recorded project-home git
+	// origin on a replacement session (thread/clear). Not persisted; when
+	// empty, NewSession records its launch environment's origin.
+	ProjectGitOriginURL string `json:"-"`
 	// MaxToolRoundsPerInput caps how many tool-call rounds a single
 	// ProcessInput may run before the turn stops with a TURN_LIMIT event.
 	// Zero defaults to unlimited; set an explicit positive value to cap it.

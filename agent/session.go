@@ -328,6 +328,10 @@ type Session struct {
 	// the hub keeps grouping and labeling by the original project after a
 	// resume with --dir. Guarded by mu.
 	projectDir string
+	// projectGitOriginURL is the recorded git origin URL of projectDir,
+	// preserved across --dir resumes so repository identity follows the project
+	// home rather than the runtime checkout. Guarded by mu.
+	projectGitOriginURL string
 
 	// capabilities is the toolchain measurement the capability preamble renders
 	// (see session_capabilities.go). It is taken ONCE, at session start, by one
@@ -446,7 +450,8 @@ type Session struct {
 	//   modelResponses, totalRounds,
 	//   sessionEndEmitted, profile (swapped here; read via currentProfile()),
 	//   env (swapped here; read via currentEnv()), envInfo (swapped alongside
-	//   env so the two never observe a torn intermediate state), projectDir, the mutable
+	//   env so the two never observe a torn intermediate state), projectDir,
+	//   projectGitOriginURL, the mutable
 	//   cfg knobs (ReasoningEffort, command timeouts, MaxToolRoundsPerInput),
 	//   cachedSystemPrompt, cachedToolDefs, the comm communicate-result,
 	//   steeringQueue, activeProvenance, inputQueue,

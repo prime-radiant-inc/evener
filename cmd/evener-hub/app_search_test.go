@@ -384,3 +384,55 @@ func TestCompactSessionPromptTitleKeepsRunesWhole(t *testing.T) {
 		t.Fatalf("title split a rune: %q", got)
 	}
 }
+
+func TestHubSearchLabelsResumedSessionByProjectHome(t *testing.T) {
+	now := time.Now()
+	for _, tc := range searchPastIndexes {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			projectsRoot := filepath.Join(root, "projects")
+			projectA := hubtest.ProjectDir(t, projectsRoot, "project-a")
+			projectB := hubtest.ProjectDir(t, projectsRoot, "project-b")
+			stateDir := hubtest.ProjectDir(t, projectsRoot, "state-alpha")
+			id := hubtest.SessionID(t)
+			if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+				ID:         id,
+				Name:       "resumed label search",
+				UpdatedAt:  now,
+				ProjectDir: projectA,
+				EnvInfo:    schema.EnvironmentInfo{WorkingDir: projectB},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			past := tc.newIndex(t, projectsRoot, filepath.Join(root, "index.db"))
+			if _, err := past.Rebuild(); err != nil {
+				t.Fatalf("Rebuild: %v", err)
+			}
+
+			resp, err := hubSearch(context.Background(), hubcore.WebConfig{Past: past}, appwire.SearchParams{Query: "resumed"}, now)
+			if err != nil {
+				t.Fatalf("hubSearch: %v", err)
+			}
+			if len(resp.Past) != 1 || resp.Past[0].ID != id {
+				t.Fatalf("past results = %+v, want %s", resp.Past, id)
+			}
+			if got, want := resp.Past[0].Project, filepath.Base(projectA); got != want {
+				t.Fatalf("past result project = %q, want home label %q", got, want)
+			}
+
+			roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+				PID: 1, SessionID: id, WorkingDir: projectB, Status: appwire.ThreadStatusIdle,
+			})
+			resp, err = hubSearch(context.Background(), hubcore.WebConfig{Past: past, Roster: roster}, appwire.SearchParams{Query: "resumed"}, now)
+			if err != nil {
+				t.Fatalf("hubSearch live: %v", err)
+			}
+			if len(resp.Live) != 1 || resp.Live[0].ID != id {
+				t.Fatalf("live results = %+v, want %s", resp.Live, id)
+			}
+			if got, want := resp.Live[0].Project, filepath.Base(projectA); got != want {
+				t.Fatalf("live result project = %q, want home label %q", got, want)
+			}
+		})
+	}
+}

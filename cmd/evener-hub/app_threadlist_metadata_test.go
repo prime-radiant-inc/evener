@@ -2,6 +2,8 @@ package hub
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -276,5 +278,96 @@ func TestThreadListUserlessScpOriginReachesTreeMetadata(t *testing.T) {
 	}
 	if normalized := identifier.NormalizeRepository("https://github.com/owner/repo.git"); normalized != "github.com/owner/repo" {
 		t.Fatalf("controller HTTPS origin normalized to %q", normalized)
+	}
+}
+
+func TestThreadProjectionUsesProjectHomeForResumedSession(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
+	projectA := filepath.Join(t.TempDir(), "project-a")
+	projectB := filepath.Join(t.TempDir(), "project-b")
+	for _, dir := range []string{projectA, projectB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.ProjectDir = projectA
+	meta.ProjectGitOriginURL = "git@github.com:owner/home-a.git"
+	meta.EnvInfo.WorkingDir = projectB
+	meta.EnvInfo.GitBranch = "main"
+	meta.EnvInfo.GitOriginURL = "git@github.com:owner/runtime-b.git"
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	wantA, err := identifier.ResolveProject(projectA)
+	if err != nil {
+		t.Fatalf("ResolveProject(projectA): %v", err)
+	}
+
+	response, err := hubThreadList(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(response.Data) != 1 {
+		t.Fatalf("thread list = %+v, want one row", response.Data)
+	}
+	row := response.Data[0]
+	if row.CWD != projectB {
+		t.Fatalf("thread CWD = %q, want runtime dir %q", row.CWD, projectB)
+	}
+	if got, want := row.Path, filepath.Base(projectA); got != want {
+		t.Fatalf("thread Path = %q, want home label %q", got, want)
+	}
+	if row.ProjectID != wantA.ID || row.ProjectPath != wantA.CanonicalPath {
+		t.Fatalf("thread project = (%q, %q), want (%q, %q)", row.ProjectID, row.ProjectPath, wantA.ID, wantA.CanonicalPath)
+	}
+	if row.GitInfo == nil || row.GitInfo.OriginURL != meta.ProjectGitOriginURL {
+		t.Fatalf("thread git origin = %+v, want home origin %q", row.GitInfo, meta.ProjectGitOriginURL)
+	}
+	treeMeta, _, ok := appThreadTreeEntries(row)
+	if !ok {
+		t.Fatal("appThreadTreeEntries rejected the listed thread")
+	}
+	if treeMeta.ProjectDir != projectA || treeMeta.ProjectGitOriginURL != meta.ProjectGitOriginURL {
+		t.Fatalf("tree project = (%q, %q), want home (%q, %q)", treeMeta.ProjectDir, treeMeta.ProjectGitOriginURL, projectA, meta.ProjectGitOriginURL)
+	}
+
+	thread, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
+	if err != nil || !ok {
+		t.Fatalf("pastThreadForRead = (%t, %v), want detail", ok, err)
+	}
+	if got, want := thread.Path, filepath.Base(projectA); got != want {
+		t.Fatalf("read Path = %q, want home label %q", got, want)
+	}
+	if thread.ProjectID != wantA.ID || thread.ProjectPath != wantA.CanonicalPath {
+		t.Fatalf("read project = (%q, %q), want (%q, %q)", thread.ProjectID, thread.ProjectPath, wantA.ID, wantA.CanonicalPath)
+	}
+	if thread.GitInfo == nil || thread.GitInfo.OriginURL != meta.ProjectGitOriginURL {
+		t.Fatalf("read git origin = %+v, want home origin %q", thread.GitInfo, meta.ProjectGitOriginURL)
+	}
+
+	live := appwire.Thread{
+		ID:        sessionID,
+		SessionID: sessionID,
+		Source:    appwire.LocalSourceID,
+		CWD:       projectB,
+		Path:      filepath.Base(projectB),
+		Evener:    appwire.EvenerThread{Ref: "local:" + sessionID},
+	}
+	merged, err := mergePastMetadataForList(context.Background(), cfg, appwire.LocalSourceID, live)
+	if err != nil {
+		t.Fatalf("mergePastMetadataForList: %v", err)
+	}
+	if got, want := merged.Path, filepath.Base(projectA); got != want {
+		t.Fatalf("merged live Path = %q, want home label %q", got, want)
+	}
+	if !appThreadMatches(merged, appwire.ThreadListParams{SearchTerm: projectA}) {
+		t.Fatalf("thread list search did not match project home %q in %+v", projectA, merged)
 	}
 }

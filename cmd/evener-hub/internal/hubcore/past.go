@@ -1082,22 +1082,21 @@ const createPastSessionsFTS = `CREATE VIRTUAL TABLE IF NOT EXISTS past_sessions_
 id,
 name,
 original_prompt,
-working_dir,
+project_dir,
 state_dir UNINDEXED,
 sort_rank UNINDEXED,
 tokenize='trigram remove_diacritics 1'
 )`
 
-// dropForeignFTSTokenizer drops a mirror built with any other tokenizer.
-// SQLite keeps a virtual table's tokenizer in the table's schema, so changing
-// createPastSessionsFTS alone would leave an existing install on the old
-// token-prefix contract forever. The match names the whole tokenizer setting,
-// not just trigram, so a mirror built before diacritic folding is replaced
-// too. Dropping is safe whenever the table's DDL is not the one above: the
-// first write after startup is a full rebuild from the scan (the
-// in-memory baseline starts empty), so no delta can reach a table this
-// function dropped.
-func dropForeignFTSTokenizer(db *sql.DB) error {
+// dropStalePastSessionsFTS drops a mirror whose schema differs from
+// createPastSessionsFTS: another tokenizer, or the earlier working_dir column
+// that indexed the runtime directory instead of the project home. SQLite keeps
+// a virtual table's definition in its schema, so changing the DDL alone would
+// leave existing installs on the old contract forever. Dropping is safe
+// whenever the table's DDL is not the one above: the first write after startup
+// is a full rebuild from the scan (the in-memory baseline starts empty), so no
+// delta can reach a table this function dropped.
+func dropStalePastSessionsFTS(db *sql.DB) error {
 	var ddl string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'past_sessions_fts'`).Scan(&ddl) //nolint:noctx
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1106,14 +1105,15 @@ func dropForeignFTSTokenizer(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if strings.Contains(ddl, "trigram remove_diacritics 1") {
+	expected := strings.Replace(createPastSessionsFTS, "IF NOT EXISTS ", "", 1)
+	if strings.Join(strings.Fields(ddl), " ") == strings.Join(strings.Fields(expected), " ") {
 		return nil
 	}
 	_, err = db.Exec(`DROP TABLE past_sessions_fts`) //nolint:noctx
 	return err
 }
 
-const insertPastSessionsFTS = `INSERT INTO past_sessions_fts(id, name, original_prompt, working_dir, state_dir, sort_rank) VALUES (?, ?, ?, ?, ?, ?)`
+const insertPastSessionsFTS = `INSERT INTO past_sessions_fts(id, name, original_prompt, project_dir, state_dir, sort_rank) VALUES (?, ?, ?, ?, ?, ?)`
 
 // FTS5's default columnsize setting stores one small docsize row per document.
 // SQLite can count that B-tree without walking the virtual table's prompts.
@@ -1259,7 +1259,7 @@ func (i *PastIndex) ftsRowEqual(a, b PastEntry) bool {
 		ar.Name == br.Name &&
 		ar.PromptPrefix == br.PromptPrefix &&
 		a.promptID == b.promptID &&
-		ar.WorkingDir == br.WorkingDir &&
+		ar.effectiveWorkingDir() == br.effectiveWorkingDir() &&
 		a.StateDir == b.StateDir
 }
 
@@ -1388,7 +1388,7 @@ func (i *PastIndex) writeFTSTx(ctx context.Context, fn func(*sql.Tx) error) erro
 	}()
 	// Schema setup runs before the transaction, so it is not covered by the
 	// rollback: it only creates the tables a fresh mirror needs. (noctx)
-	if err := dropForeignFTSTokenizer(db); err != nil {
+	if err := dropStalePastSessionsFTS(db); err != nil {
 		return err
 	}
 	if _, err := db.Exec(createPastSessionsFTS); err != nil { //nolint:noctx
@@ -1496,7 +1496,7 @@ func (i *PastIndex) execInsertPastSessionsFTS(ctx context.Context, stmt *sql.Stm
 	if id := sha256.Sum256([]byte(prompt)); id != entry.promptID {
 		i.promptIDs[row.ID] = id
 	}
-	result, err := stmt.ExecContext(ctx, row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), entry.StateDir, rank)
+	result, err := stmt.ExecContext(ctx, row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.effectiveWorkingDir()), entry.StateDir, rank)
 	if err != nil {
 		return err
 	}
@@ -1785,7 +1785,7 @@ func matches(row PastRow, query string) bool {
 		searchFold(row.Name),
 		searchFold(row.PromptPrefix),
 		searchFold(row.ID),
-		searchFold(row.WorkingDir),
+		searchFold(row.effectiveWorkingDir()),
 	}
 	for _, term := range terms {
 		found := false

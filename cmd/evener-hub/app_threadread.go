@@ -2136,6 +2136,10 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 	title, name := pastRowThreadTitle(row)
 	ref, parentRef, kind := pastRowThreadIdentity(row)
 	cwd := row.WorkingDir
+	projectDir := strings.TrimSpace(hubcore.EffectiveWorkingDir(row.Meta()))
+	if projectDir == "" {
+		projectDir = cwd
+	}
 	thread := appwire.Thread{
 		ID:            row.ID,
 		SessionID:     row.ID,
@@ -2144,8 +2148,9 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 		ModelProvider: row.Model,
 		CreatedAt:     hubcore.UnixSeconds(hubcore.OrderCreatedAt(row.CreatedAt, row.UpdatedAt)),
 		UpdatedAt:     hubcore.UnixSeconds(hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)),
-		Path:          filepath.Base(cwd),
+		Path:          filepath.Base(projectDir),
 		CWD:           cwd,
+		ProjectDir:    projectDir,
 		Source:        "local",
 		Evener: appwire.EvenerThread{
 			Ref:                ref,
@@ -2157,7 +2162,7 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 			AcceptedInputTurns: row.AcceptedInputTurns,
 		},
 	}
-	if branch, origin := row.GitBranch, sanitizeGitRemote(row.GitOriginURL); branch != "" || origin != "" {
+	if branch, origin := row.GitBranch, sanitizeGitRemote(row.Meta().HomeGitOriginURL()); branch != "" || origin != "" {
 		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
 	}
 	return thread
@@ -2429,7 +2434,7 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	}
 	row := entry.Row()
 	thread.Preview, thread.Name = pastThreadTitleFromMeta(row, meta)
-	branch, origin := row.GitBranch, sanitizeGitRemote(meta.EnvInfo.GitOriginURL)
+	branch, origin := row.GitBranch, sanitizeGitRemote(meta.HomeGitOriginURL())
 	if branch != "" || origin != "" {
 		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
 	}

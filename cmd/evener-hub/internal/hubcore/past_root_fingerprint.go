@@ -36,7 +36,7 @@ var shownMetaFields = []string{
 	"ID", "Name", "ForkLabel", "ParentSessionID", "IsSubagent",
 	"Origin", "Model", "Manager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
-	"ProjectDir", "WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
+	"ProjectDir", "ProjectGitOriginURL", "WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
 	"EnvInfo.WorkingDir", "EnvInfo.GitBranch", "EnvInfo.GitOriginURL", "JobTreeRootSessionID",
 }
 

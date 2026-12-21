@@ -551,6 +551,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		driveCounter:                  dc,
 		env:                           env,
 		projectDir:                    cmp.Or(strings.TrimSpace(cfg.ProjectDir), env.WorkingDirectory()),
+		projectGitOriginURL:           strings.TrimSpace(cfg.ProjectGitOriginURL),
 		clock:                         cfg.clock,
 		stateDir:                      cfg.StateDir,
 		installID:                     resolveInstallationID(cfg, cfg.StateDir),
@@ -1357,6 +1358,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		driveCounter:             dc,
 		env:                      env,
 		projectDir:               meta.HomeDir(),
+		projectGitOriginURL:      meta.HomeGitOriginURL(),
 		clock:                    cfg.clock,
 		stateDir:                 cfg.StateDir,
 		installID:                resolveInstallationID(cfg, cfg.StateDir),
@@ -1990,6 +1992,10 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		}
 	}
 	s.envInfo = ei
+	if s.projectGitOriginURL == "" && strings.TrimSpace(s.projectDir) != "" &&
+		strings.TrimSpace(s.projectDir) == strings.TrimSpace(ei.WorkingDir) {
+		s.projectGitOriginURL = ei.GitOriginURL
+	}
 
 	// The capability preamble's measured half, taken once here (see
 	// Session.capabilities). It rides the same testOnly gate as the git

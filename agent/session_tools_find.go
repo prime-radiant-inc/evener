@@ -798,9 +798,10 @@ func sessionKind(m schema.SessionMeta) string {
 	return kindRoot
 }
 
-// projectName is the display project string: basename of EnvInfo.GitOriginURL
-// when present, else derived from the main repository root (for git worktrees or
-// checkouts) or bucket metadata, falling back to WorkingDir basename.
+// projectName is the display project string: basename of the project home's
+// git origin URL when present, else derived from the main repository root (for
+// git worktrees or checkouts) or bucket metadata, falling back to WorkingDir
+// basename.
 // A trailing ".git" is stripped so "…/evener.git" displays as "evener".
 func projectName(m schema.SessionMeta, bucketDir ...string) string {
 	bDir := ""
@@ -992,7 +993,7 @@ func (r *projectNameResolver) projectName(m schema.SessionMeta, bucketDir string
 	// An origin whose last segment is empty once ".git" is stripped names no
 	// repository, so it is no evidence. Returning it would answer the row with an
 	// empty name and skip every field after it that still can.
-	if origin := strings.TrimSpace(m.EnvInfo.GitOriginURL); origin != "" {
+	if origin := strings.TrimSpace(m.HomeGitOriginURL()); origin != "" {
 		if name := repoBasename(origin); name != "" {
 			return name
 		}
@@ -1330,7 +1331,7 @@ func (r *projectNameResolver) worktreePathFallback(wd, bucketDir, parentSessionI
 	// lane, and that must not stop the parent or a sibling from answering.
 	if sameBucket(stateDir, bound) && ownerSessionID != "" {
 		if meta, ok := r.loadOwnedSessionMeta(bound, ownerSessionID); ok {
-			ownerOrigin := strings.TrimSpace(meta.EnvInfo.GitOriginURL)
+			ownerOrigin := strings.TrimSpace(meta.HomeGitOriginURL())
 			// The saved origin is the strongest thing this owner can say, and it is
 			// the only candidate here that needs nothing on disk. It is returned
 			// before anything below is touched: reading the owner's record resolves
@@ -1426,7 +1427,7 @@ func (r *projectNameResolver) worktreePathFallback(wd, bucketDir, parentSessionI
 				// parent names the lane only by positively identifying that same
 				// project. The origin cannot supply an ID, so that case falls through.
 				if managedProjectID == "" && !foreignProject {
-					if origin := strings.TrimSpace(parent.EnvInfo.GitOriginURL); origin != "" && repoBasename(origin) != "" {
+					if origin := strings.TrimSpace(parent.HomeGitOriginURL()); origin != "" && repoBasename(origin) != "" {
 						return repoBasename(origin), true
 					}
 				}
@@ -1446,7 +1447,7 @@ func (r *projectNameResolver) worktreePathFallback(wd, bucketDir, parentSessionI
 				// lane. A session-owned lane records no project, so there the
 				// owner relation ties the parent and its evidence answers as it is.
 				if namesTheLane(recorded) && admissible(recorded) {
-					if origin := strings.TrimSpace(parent.EnvInfo.GitOriginURL); origin != "" {
+					if origin := strings.TrimSpace(parent.HomeGitOriginURL()); origin != "" {
 						found = append(found, projectEvidence{name: repoBasename(origin), projectID: recorded, rank: evidenceRankParentOrigin})
 					}
 					if resolved && checkout != "" {
@@ -1700,7 +1701,7 @@ func (r *projectNameResolver) siblingEvidenceFor(bucketDir string, needProjectID
 	// answers and the walk is the point.
 	if !needProjectID {
 		for _, sm := range metas {
-			origin := strings.TrimSpace(sm.EnvInfo.GitOriginURL)
+			origin := strings.TrimSpace(sm.HomeGitOriginURL())
 			if origin == "" {
 				continue
 			}
@@ -1737,7 +1738,7 @@ func (r *projectNameResolver) siblingEvidenceFor(bucketDir string, needProjectID
 		// way: not appended as an empty answer, and not allowed to skip the rest of
 		// the record, because the sibling's recorded restore root and checkout can
 		// still name its project.
-		if origin := strings.TrimSpace(sm.EnvInfo.GitOriginURL); origin != "" && repoBasename(origin) != "" {
+		if origin := strings.TrimSpace(sm.HomeGitOriginURL()); origin != "" && repoBasename(origin) != "" {
 			recorded := ""
 			if needProjectID {
 				_, recorded, _, _ = r.recordedProject(sm, bucketDir)

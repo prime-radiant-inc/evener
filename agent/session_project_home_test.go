@@ -2,10 +2,12 @@ package agent
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -169,5 +171,72 @@ func TestRestoreWithDirPreservesRecordedProjectDir(t *testing.T) {
 	}
 	if got := saved.EnvInfo.WorkingDir; got != runtimeDir {
 		t.Errorf("autosaved runtime working dir = %q, want %q", got, runtimeDir)
+	}
+}
+
+func TestClearReplacementLaneAdoptionKeepsExplicitProjectHome(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	lanePath := t.TempDir()
+	laneRoot := t.TempDir()
+	stateDir := t.TempDir()
+	cfg := minimalTestSessionConfig(t)
+	cfg.ProjectDir = home
+	cfg.ProjectGitOriginURL = "git@github.com:owner/home.git"
+	cfg.AdoptWorktreeLane = &WorktreeLane{Path: lanePath, Managed: true, RestoreRoot: laneRoot}
+	sess := newSession(t, withDir(lanePath), withStateDir(stateDir), withConfig(cfg))
+
+	if got := sess.Meta().ProjectDir; got != home {
+		t.Errorf("clear replacement ProjectDir = %q, want preserved home %q", got, home)
+	}
+	if lane := sess.WorktreeLane(); lane.Path == "" {
+		t.Errorf("clear replacement lost its worktree lane")
+	}
+	if got := sess.Meta().ProjectGitOriginURL; got != cfg.ProjectGitOriginURL {
+		t.Errorf("clear replacement ProjectGitOriginURL = %q, want %q", got, cfg.ProjectGitOriginURL)
+	}
+}
+
+func TestResumedSessionKeepsHomeRepositoryIdentity(t *testing.T) {
+	t.Parallel()
+	repoA := t.TempDir()
+	repoB := t.TempDir()
+	initRepo := func(dir, origin string) {
+		gittest.Run(t, dir, "init", "-q")
+		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gittest.Run(t, dir, "add", "README.md")
+		gittest.Run(t, dir, "commit", "-q", "-m", "initial")
+		gittest.Run(t, dir, "remote", "add", "origin", origin)
+	}
+	initRepo(repoA, "git@github.com:owner/repo-a.git")
+	initRepo(repoB, "git@github.com:owner/repo-b.git")
+	stateDir := t.TempDir()
+	sess := newSession(t, withDir(repoA), withStateDir(stateDir), withEnvironmentSnapshot())
+	meta := sess.Meta()
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+	sess.Close()
+
+	restored, err := RestoreSessionFromMetaWithConfig(
+		llm.NewClient(), NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(repoB), meta,
+		RestoreSessionConfig{
+			StateDir: stateDir,
+			testOnly: testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+		},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer restored.Close()
+	restoredMeta := restored.Meta()
+	if got := restoredMeta.EnvInfo.GitOriginURL; got != "git@github.com:owner/repo-b.git" {
+		t.Fatalf("restored runtime origin = %q, want repo-b origin", got)
+	}
+	if got := newProjectNameResolver().projectName(restoredMeta, stateDir); got != "repo-a" {
+		t.Fatalf("find project label = %q, want home repository label repo-a", got)
 	}
 }

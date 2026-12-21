@@ -1112,7 +1112,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		if m.WorktreePath != "" {
 			acc.worktrees[m.WorktreePath] = true
 		}
-		if repository := identifier.NormalizeRepository(m.EnvInfo.GitOriginURL); repository != "" && !acc.repositoryConflict {
+		if repository := identifier.NormalizeRepository(m.HomeGitOriginURL()); repository != "" && !acc.repositoryConflict {
 			switch {
 			case acc.repository == "":
 				acc.repository = repository

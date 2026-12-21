@@ -1294,3 +1294,37 @@ func TestCrossProviderForkRegeneratesProviderPromptOnRestore(t *testing.T) {
 		t.Fatalf("restored child meta LaunchSystemPrompt did not persist regenerated prompt")
 	}
 }
+
+func TestForkLegacyWorktreeParentPreservesProjectHome(t *testing.T) {
+	stateDir, parentID := buildParentSession(t)
+	parent, err := schema.LoadSessionMeta(stateDir, parentID)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta(parent): %v", err)
+	}
+	parent.ProjectDir = ""
+	parent.WorktreePath = "/tmp/legacy-worktree"
+	parent.WorktreeManaged = true
+	parent.WorktreeRestoreRoot = "/tmp/legacy-home"
+	parent.EnvInfo.WorkingDir = parent.WorktreePath
+	parent.EnvInfo.GitOriginURL = "git@github.com:owner/legacy.git"
+	if err := schema.SaveSessionMeta(stateDir, parent); err != nil {
+		t.Fatalf("SaveSessionMeta(parent): %v", err)
+	}
+	childID, err := ForkSession(stateDir, parentID, 3, "edited", "")
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	child, err := schema.LoadSessionMeta(stateDir, childID)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta(child): %v", err)
+	}
+	if got, want := child.ProjectDir, parent.HomeDir(); got != want {
+		t.Fatalf("child ProjectDir = %q, want parent home %q", got, want)
+	}
+	if got := child.HomeDir(); got != "/tmp/legacy-home" {
+		t.Fatalf("child HomeDir = %q, want /tmp/legacy-home", got)
+	}
+	if got, want := child.ProjectGitOriginURL, parent.HomeGitOriginURL(); got != want {
+		t.Fatalf("child ProjectGitOriginURL = %q, want parent home origin %q", got, want)
+	}
+}

@@ -49,6 +49,7 @@ type PastRow struct {
 	// Project.
 	WorkingDir          string
 	ProjectDir          string
+	ProjectGitOriginURL string
 	GitBranch           string
 	GitOriginURL        string
 	WorktreePath        string
@@ -91,6 +92,7 @@ func rowFromMeta(meta schema.SessionMeta) PastRow {
 		ObservedBy:           meta.ObservedBy,
 		WorkingDir:           meta.EnvInfo.WorkingDir,
 		ProjectDir:           meta.ProjectDir,
+		ProjectGitOriginURL:  meta.ProjectGitOriginURL,
 		GitBranch:            meta.EnvInfo.GitBranch,
 		GitOriginURL:         meta.EnvInfo.GitOriginURL,
 		WorktreePath:         meta.WorktreePath,
@@ -132,6 +134,7 @@ func (r PastRow) Meta() schema.SessionMeta {
 		ObservedBy:           r.ObservedBy,
 		EnvInfo:              schema.EnvironmentInfo{WorkingDir: r.WorkingDir, GitBranch: r.GitBranch, GitOriginURL: r.GitOriginURL},
 		ProjectDir:           r.ProjectDir,
+		ProjectGitOriginURL:  r.ProjectGitOriginURL,
 		WorktreePath:         r.WorktreePath,
 		WorktreeManaged:      r.WorktreeManaged,
 		WorktreeRestoreRoot:  r.WorktreeRestoreRoot,
@@ -139,6 +142,12 @@ func (r PastRow) Meta() schema.SessionMeta {
 		ScratchTreeRootID:    r.ScratchTreeRootID,
 		ScratchDirSessionID:  r.ScratchDirSessionID,
 	}
+}
+
+// effectiveWorkingDir is the project home this row searches and labels under,
+// matching the navigation tree's grouping path.
+func (r PastRow) effectiveWorkingDir() string {
+	return EffectiveWorkingDir(r.Meta())
 }
 
 // Row returns the entry's resident row. It is the seam a reader that only

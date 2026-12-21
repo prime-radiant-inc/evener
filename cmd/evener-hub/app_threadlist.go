@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -423,7 +424,10 @@ func annotateThreadProjects(threads []appwire.Thread, resolve func(string) (iden
 		if threadListSourceID("local", threads[i]) != "local" {
 			continue
 		}
-		path := strings.TrimSpace(threads[i].CWD)
+		path := strings.TrimSpace(threads[i].ProjectDir)
+		if path == "" {
+			path = strings.TrimSpace(threads[i].CWD)
+		}
 		if path == "" {
 			continue
 		}
@@ -659,6 +663,13 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	if live.CWD == "" {
 		live.CWD = past.CWD
 	}
+	if live.ProjectDir == "" {
+		live.ProjectDir = past.ProjectDir
+	}
+	if past.Path != "" && live.Path != past.Path &&
+		(live.Path == "" || live.Path == "." || live.Path == filepath.Base(live.CWD)) {
+		live.Path = past.Path
+	}
 	if live.GitInfo == nil && past.GitInfo != nil && live.CWD == past.CWD {
 		live.GitInfo = past.GitInfo
 	}
@@ -747,6 +758,8 @@ func appThreadMatches(thread appwire.Thread, params appwire.ThreadListParams) bo
 		thread.Preview,
 		thread.CWD,
 		thread.Path,
+		thread.ProjectDir,
+		thread.ProjectPath,
 		thread.ModelProvider,
 		thread.Evener.Profile,
 	}, " "))
