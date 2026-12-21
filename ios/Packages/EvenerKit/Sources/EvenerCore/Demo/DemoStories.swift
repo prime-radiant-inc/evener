@@ -99,6 +99,33 @@ extension DemoWorld {
         """
         let note = DemoTool(name: "notes_agent_set", arguments: String(decoding: DemoWire.encode(["content": progress]), as: UTF8.self),
                             intent: "Record the load test plan", output: "Updated the whiteboard.", raw: ["agentNote": .string(progress)])
+        // A check of the vet run, then a look at and the clearing of the
+        // watch on it. The calls name the job and the watch only by id.
+        let jobArguments = String(decoding: DemoWire.encode(["job_id": check.jobId]), as: UTF8.self)
+        let jobStatus: JSONValue = .object([
+            "id": .string(check.jobId), "job_id": .string(check.jobId), "type": "shell", "kind": "shell",
+            "status": .string(check.status), "description": .string(check.description),
+            "started_at": .string(check.startedAt), "transcript_ref": .string(check.transcriptRef), "exit_code": 0])
+        let status = DemoTool(name: "job_status", arguments: jobArguments, intent: "Check the vet run",
+                              output: String(decoding: DemoWire.encode(jobStatus), as: UTF8.self))
+        let vetWatchID = "watch_\(DemoIDs.hex(of: "vet-watch:\(session.id)", count: 8))"
+        let watchNote = "Tell me if vet reports anything"
+        func watchCall(_ operation: String, intent: String, output: String, raw: JSONValue) -> DemoTool {
+            DemoTool(name: "job_watch",
+                     arguments: String(decoding: DemoWire.encode(["operation": operation, "watch_id": vetWatchID]), as: UTF8.self),
+                     intent: intent, output: output, raw: raw)
+        }
+        let inspect = watchCall(
+            "inspect", intent: "Look at the vet watch",
+            output: "\(vetWatchID)  watching \(check.jobId)  output_match: \\S; note: \(watchNote)",
+            raw: ["watch_id": .string(vetWatchID), "source": .string(check.jobId), "watching": true,
+                  "condition": .string("output_match: \\S; note: \(watchNote)"), "note": .string(watchNote),
+                  "created_at": .string(check.startedAt)])
+        let clear = watchCall(
+            "clear", intent: "Stop watching the vet run",
+            output: "[watch on \(check.jobId) cleared · watch_id \(vetWatchID)]",
+            raw: ["watch_id": .string(vetWatchID), "source": .string(check.jobId), "watching": false,
+                  "replaced_existing": false, "fired": false])
         addHistory(session, [DemoTurnScript(input: .user("""
         Add a per-endpoint retry budget to the dispatcher so one failing receiver can't use up all our retry \
         capacity. The [delivery runbook](https://docs.harbor.example/delivery) explains the retry envelope.
@@ -152,7 +179,7 @@ extension DemoWorld {
                       The [retry survey](session:\(survey.ref)) is ready. The [receiver signing guide](session:\(DemoHub.ref(of: .ended)))
                       covers the envelope these retries ride in. Next I'll add a `Budget` type keyed by endpoint
                       and [load test the budget](task:4) with a sliding ten-minute window.
-                      """, tools: (live ? [] : [list, send, note]) + [
+                      """, tools: (live ? [] : [list, send, note, status, inspect, clear]) + [
                         DemoTool(name: "write_file", arguments: DemoToolArguments.writeFile("docs/retry-budget.md",
                             content: "# Retry budget\n\nDefault window: 10 minutes.\n"),
                             intent: "Record the retry window", output: "Wrote docs/retry-budget.md."),

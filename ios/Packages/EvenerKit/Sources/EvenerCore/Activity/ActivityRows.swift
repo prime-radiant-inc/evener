@@ -560,11 +560,15 @@ public struct WatchRow: Hashable, Sendable {
     /// `jobs` and `delegates` are the loaded rows a watch's source may name.
     public init(_ watch: SessionWatch, jobs: [JobActivityJob] = [], delegates: [SessionDelegate] = []) {
         self.watch = watch
-        let info = watch.watch
-        // The hub leaves `source` empty on older watches; `target` then
-        // carries "self" for the session's own.
-        subject = WatchSubject(source: info.source.isEmpty ? info.target : info.source, jobs: jobs, delegates: delegates)
+        subject = WatchSubject(source: watch.watchedSource, jobs: jobs, delegates: delegates)
     }
+}
+
+extension SessionWatch {
+    /// What the watch watches: a job or delegate id, `self` or `parent`.
+    /// The hub leaves `source` empty on older watches; `target` then carries
+    /// "self" for the session's own.
+    var watchedSource: String { watch.source.isEmpty ? watch.target : watch.source }
 }
 
 /// What a watch watches, in the facts the hub gave. Never a watch's own id.

@@ -90,8 +90,9 @@ private struct EvidencePage: View, Equatable {
     let activity: Activity
     let cwd: String?
 
-    /// The session's agent roster, read while the page of a launch is up.
-    @State private var roster: ActivityObservation?
+    /// The session's agents, jobs and watches the page names, read while
+    /// it is up.
+    @State private var observations: [ActivityObservation] = []
 
     nonisolated static func == (lhs: EvidencePage, rhs: EvidencePage) -> Bool {
         lhs.scope === rhs.scope && lhs.activity == rhs.activity && lhs.cwd == rhs.cwd
@@ -108,6 +109,8 @@ private struct EvidencePage: View, Equatable {
         let rosterRows = scope.delegates.delegates.rows
         let agentState = launched?.state(in: rosterRows)
         let agentStopped = launched?.endedInStop(in: rosterRows) ?? false
+        let callSubject = CallSubject(summary: summary, evidence: evidence, agent: agents.first,
+                                      session: sessionSubjects(roster: rosterRows))
         let content = EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files,
                                    jobs: jobs, agents: agents, agentState: agentState)
         ScrollViewReader { reader in
@@ -116,7 +119,7 @@ private struct EvidencePage: View, Equatable {
                 // under them comes on screen a piece at a time.
                 VStack(alignment: .leading, spacing: Space.s) {
                     VStack(alignment: .leading, spacing: 0) {
-                        EvidenceHeader(activity: activity, evidence: evidence, summary: summary,
+                        EvidenceHeader(activity: activity, evidence: evidence, summary: summary, callSubject: callSubject,
                                        agent: launched, agentState: agentState, agentStopped: agentStopped)
                         EvidenceDestinations(scope: scope, activity: activity, evidence: evidence)
                     }
@@ -150,16 +153,41 @@ private struct EvidencePage: View, Equatable {
         .toolbarTitleDisplayMode(.inline)
         .accessibilityIdentifier("evidence")
         .onAppear {
-            if isLaunch, roster == nil { roster = scope.delegates.observe(.delegates) }
+            if observations.isEmpty { observations = observedCollections.map(observe) }
         }
         .onDisappear {
-            roster?.release()
-            roster = nil
+            observations.forEach { $0.release() }
+            observations = []
         }
     }
 
     /// Whether the call started an agent, whose state the page shows.
     private var isLaunch: Bool { activity.toolName == "delegate" }
+
+    /// What the page reads to name the call's subject and a launched agent's
+    /// state: the session's agents for a launch, a job checked or stopped,
+    /// or a watch; its jobs for a job or a watch; its watches for a watch.
+    private var observedCollections: [ActivityCollectionKind] {
+        switch activity.toolName {
+        case "delegate": [.delegates]
+        case "job_status", "job_read_output", "job_stop": [.delegates, .jobs]
+        case "job_watch": [.delegates, .jobs, .watches]
+        default: []
+        }
+    }
+
+    /// The session's jobs and watches as the call's subject needs them.
+    /// Every other page leaves them unread, so it is not redrawn when they
+    /// change.
+    private func sessionSubjects(roster: [SessionDelegate]) -> SessionSubjects {
+        let kinds = observedCollections
+        return SessionSubjects(jobs: kinds.contains(.jobs) ? scope.activity.jobs.rows : [], delegates: roster,
+                               watches: kinds.contains(.watches) ? scope.activity.watches.rows : [])
+    }
+
+    private func observe(_ kind: ActivityCollectionKind) -> ActivityObservation {
+        kind == .delegates ? scope.delegates.observe(.delegates) : scope.activity.observe(kind)
+    }
 
     /// Generic evidence places the error after the recorded arguments.
     private func specializedError(for evidence: ToolEvidence) -> EvidenceError? {
@@ -206,6 +234,8 @@ private struct EvidenceHeader: View {
     let activity: Activity
     let evidence: ToolEvidence
     let summary: ToolSummary
+    /// What a job, watch or message call was about.
+    let callSubject: CallSubject?
     /// The agent a launch started, when the call started one.
     let agent: InlineAgent?
     /// That agent's state as the session's roster lists it.
@@ -237,6 +267,16 @@ private struct EvidenceHeader: View {
             default: return (subject, evidence.subjectCopyLabel)
             }
         }
+        switch callSubject {
+        case .command(let command)?: return (command, Self.copyCommand)
+        case .agent(let name)?: return (name, Self.copyName)
+        case .note(let note)?: return (note, Self.copyNote)
+        case .thisSession?:
+            return (String(localized: "This session", comment: "Evidence subject: the watch watches the session it belongs to."), nil)
+        case .parentSession?:
+            return (String(localized: "The session that started this one", comment: "Evidence subject: the watch watches the session that started this one."), nil)
+        case nil: break
+        }
         switch summary {
         case .job, .other, .mcp:
             guard let toolName = activity.toolName else { return nil }
@@ -246,7 +286,9 @@ private struct EvidenceHeader: View {
         }
     }
 
-    private static let copyName = LocalizedStringResource("Copy name", comment: "Menu item: copies the name of the skill or agent a call started.")
+    private static let copyName = LocalizedStringResource("Copy name", comment: "Menu item: copies the name of the skill or agent a call is about.")
+    private static let copyCommand = LocalizedStringResource("Copy command", comment: "Menu item: copies the command of the job a call checked or stopped.")
+    private static let copyNote = LocalizedStringResource("Copy note", comment: "Menu item: copies the note of the watch a call acted on.")
 
     private func intent(besides subject: String?) -> String? {
         guard let intent = activity.intent?.trimmingCharacters(in: .whitespacesAndNewlines),
