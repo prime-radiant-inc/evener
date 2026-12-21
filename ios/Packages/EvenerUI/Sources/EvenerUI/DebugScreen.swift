@@ -204,6 +204,7 @@ struct DebugLaunch {
         case "idle": .idle
         case "empty": .empty
         case "approval-testing": .approvalTesting
+        case "steady-bands": .steadyBands
         case "queued-approval": .queuedApproval
         case "paged-activity": .pagedActivity
         case "partial-delete": .partialDelete

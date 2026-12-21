@@ -310,6 +310,10 @@ public enum DemoScenario: Sendable, CaseIterable {
     case idle
     /// Holds a working turn and has a conversation with simultaneous approvals.
     case approvalTesting
+    /// The standard demo with nothing that changes band: the working session's
+    /// turn is held open, no other session cycles, and the sessions that need
+    /// the person, wait and rest stay as they are.
+    case steadyBands
     /// A pending approval with a follow-up waiting behind the current turn.
     case queuedApproval
     /// An idle conversation with its delegates split across pages.

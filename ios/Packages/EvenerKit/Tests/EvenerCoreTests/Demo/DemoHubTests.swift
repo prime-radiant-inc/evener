@@ -694,6 +694,26 @@ struct DemoHubTests {
         #expect(try await h.client.rows("needs_you").isEmpty)
     }
 
+    @Test func theSteadyBandsScenarioKeepsOneSessionWorkingAndOneWaitingBelowTheDeck() async throws {
+        let h = try await DemoHarness(.steadyBands)
+        let working = DemoHub.ref(of: .working)
+        let waiting = DemoHub.ref(of: .waiting)
+        func shape() async throws -> [String] {
+            let live = try await h.client.rows("live")
+            let deck = try await h.client.rows("needs_you")
+            return deck.map { "deck \($0.ref)" } + live.map { "\($0.ref) \($0.state)" }
+        }
+        let first = try await shape()
+        let live = try await h.client.rows("live")
+        #expect(live.filter { $0.state == "active" && !$0.approvalPending }.map(\.ref) == [working])
+        #expect(live.contains { $0.ref == waiting && $0.state != "active" })
+        #expect(!(try await h.client.rows("needs_you")).isEmpty)
+        for _ in 0..<12 {
+            h.clock.advance(by: .seconds(30))
+            #expect(try await shape() == first)
+        }
+    }
+
     @Test func theBusyScenarioHasMoreWorkingAndWaitingThanTheStandardOne() async throws {
         let busy = try await DemoHarness(.busy)
         let standard = try await DemoHarness()
