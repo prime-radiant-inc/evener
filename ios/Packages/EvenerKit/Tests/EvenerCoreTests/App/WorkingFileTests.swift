@@ -47,15 +47,38 @@ struct WorkingFileTests {
         model.scratchDir = "/scratch"
         let file = try #require(WorkingFile(pendingFile: item, model: model))
         try file.verify(Data("x".utf8))
-        try file.verify(HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain"))
-        try file.verify(HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain", revision: sha))
+        #expect(try file.verify(HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain")) == .verified)
+        #expect(
+            try file.verify(HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain", revision: sha))
+                == .verified)
         #expect(throws: WorkingFileError.contentMismatch) { try file.verify(Data("changed".utf8)) }
         #expect(throws: WorkingFileError.contentMismatch) {
             try file.verify(HubHTTPResponse(status: 200, body: Data("changed".utf8), mediaType: "text/plain"))
         }
-        #expect(throws: WorkingFileError.contentUnverified) {
+        #expect(
             try file.verify(
                 HubHTTPResponse(status: 200, body: Data("x".utf8), mediaType: "text/plain", truncated: true))
+                == .unverified)
+    }
+
+    @Test func aLargeTruncatedPreviewWithoutRevisionIsUnverified() throws {
+        let sha = "492d5ea496056f1a6a6592241032fab764c321596317930b4fa0e1e8bc3b7470"
+        let item = InputItem(
+            type: "file", name: "big.pdf", path: "/scratch/uploads/big.pdf",
+            metadata: ["size": "17825792", "sha": sha])
+        var model = ThreadModel(ref: "local:s", threadId: "s", lastFrameAt: .now)
+        model.scratchDir = "/scratch"
+        let file = try #require(WorkingFile(pendingFile: item, model: model))
+        let preview = HubHTTPResponse(
+            status: 200, body: Data(repeating: 0x25, count: 512 * 1024), mediaType: "application/octet-stream",
+            truncated: true)
+        #expect(try file.verify(preview) == .unverified)
+        #expect(WorkingFileContent(raw: preview) == .binary(size: nil))
+        #expect(throws: WorkingFileError.contentMismatch) {
+            try file.verify(
+                HubHTTPResponse(
+                    status: 200, body: Data("prefix".utf8), mediaType: "application/octet-stream", truncated: true,
+                    revision: String(repeating: "0", count: 64)))
         }
     }
 
@@ -132,8 +155,11 @@ struct WorkingFileTests {
         try await settled("the thread's roots load") { scope.thread.model != nil }
         let model = try #require(scope.thread.model)
         let file = try #require(WorkingFile(path: "internal/dispatch/retry.go", model: model))
-        let content = try await scope.preview(file)
-        guard case .text(let source, false) = content else { Issue.record("Expected a complete text preview"); return }
+        let preview = try await scope.preview(file)
+        guard case .text(let source, false) = preview.content else {
+            Issue.record("Expected a complete text preview")
+            return
+        }
         let destination = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: destination) }
         try await scope.export(file, to: destination)
@@ -150,7 +176,11 @@ struct WorkingFileTests {
         try await settled("the thread's roots load") { scope.thread.model != nil }
         let model = try #require(scope.thread.model)
         let file = try #require(WorkingFile(path: "Tidewater/Docs/launch-trace.png", model: model))
-        guard case .image(let data) = try await scope.preview(file) else { Issue.record("Expected an image"); return }
+        let preview = try await scope.preview(file)
+        guard case .image(let data) = preview.content else {
+            Issue.record("Expected an image")
+            return
+        }
         #expect(!data.isEmpty)
     }
 
@@ -185,7 +215,7 @@ struct WorkingFileTests {
         let model = try #require(scope.thread.model)
         let file = try #require(WorkingFile(path: "readme.txt", model: model))
         let content = try await scope.preview(file)
-        #expect(content == .text("preview", truncated: false))
+        #expect(content.content == .text("preview", truncated: false))
         let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: destination) }
         await #expect(throws: expected) { try await scope.export(file, to: destination) }

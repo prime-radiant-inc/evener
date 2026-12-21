@@ -210,7 +210,7 @@ public final class SessionScope {
         guard file.ref == ref, file.sessionID == thread.model?.imageSessionId else { throw WorkingFileError.sessionChanged }
     }
 
-    public func preview(_ file: WorkingFile) async throws -> WorkingFileContent {
+    public func preview(_ file: WorkingFile) async throws -> WorkingFilePreview {
         try verify(file)
         let content = try await context.session.preview(file)
         try verify(file)

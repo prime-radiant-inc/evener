@@ -78,14 +78,16 @@ public struct WorkingFile: Hashable, Sendable {
         guard digest == expectedSha else { throw WorkingFileError.contentMismatch }
     }
 
-    func verify(_ response: HubHTTPResponse) throws {
-        guard let expectedSha else { return }
+    @discardableResult
+    func verify(_ response: HubHTTPResponse) throws -> WorkingFileIntegrity {
+        guard let expectedSha else { return .verified }
         if let revision = response.revision {
             guard revision == expectedSha else { throw WorkingFileError.contentMismatch }
-            return
+            return .verified
         }
-        guard !response.truncated else { throw WorkingFileError.contentUnverified }
+        guard !response.truncated else { return .unverified }
         try verify(response.body)
+        return .verified
     }
 
     func verifyDownloadedFile(at destination: URL) throws {
@@ -199,6 +201,21 @@ public enum WorkingFileContent: Equatable, Sendable {
     }
 }
 
+public enum WorkingFileIntegrity: Equatable, Sendable {
+    case verified
+    case unverified
+}
+
+public struct WorkingFilePreview: Equatable, Sendable {
+    public let content: WorkingFileContent
+    public let integrity: WorkingFileIntegrity
+
+    public init(content: WorkingFileContent, integrity: WorkingFileIntegrity) {
+        self.content = content
+        self.integrity = integrity
+    }
+}
+
 public enum WorkingFileError: Error, Equatable, Sendable {
     case sessionChanged
     case refused(Int)
@@ -224,18 +241,18 @@ extension HubSession {
         return response
     }
 
-    func preview(_ file: WorkingFile) async throws -> WorkingFileContent {
+    func preview(_ file: WorkingFile) async throws -> WorkingFilePreview {
         let query = [("session", file.ref), ("path", file.path)]
         if file.previewAsImage {
             let image = try await get(path: "/doc/image", query: query, responseLimit: AttachmentLimits.maxImageBytes)
             if image.status == 200 {
-                try file.verify(image)
-                return .image(image.body)
+                let integrity = try file.verify(image)
+                return WorkingFilePreview(content: .image(image.body), integrity: integrity)
             }
         }
         let raw = try await get(path: "/doc/file", query: query + [("format", "raw")], responseLimit: 512 * 1024)
         guard raw.status == 200 else { throw WorkingFileError.refused(raw.status) }
-        try file.verify(raw)
-        return WorkingFileContent(raw: raw)
+        let integrity = try file.verify(raw)
+        return WorkingFilePreview(content: WorkingFileContent(raw: raw), integrity: integrity)
     }
 }
