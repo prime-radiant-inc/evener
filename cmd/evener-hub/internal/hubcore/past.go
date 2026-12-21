@@ -1757,20 +1757,21 @@ func pastSearchTermsSplit(folded string, trimTrailing bool) []string {
 // literal. Punctuation separated from the literal by whitespace is standalone
 // sentence punctuation and is dropped with that whitespace.
 func trimPastSearchTrailingPunctuation(term string) string {
-	// An attached ellipsis is one sentence ending when the text before it ends
-	// in an eligible word or code-token ending.
-	if base := strings.TrimRight(term, "."); len(term)-len(base) >= 3 {
-		if trimmed := strings.TrimRightFunc(base, unicode.IsSpace); trimmed != base {
-			return trimmed
-		}
-		if pastSearchTokenEnding(base) {
-			term = base
-		}
-	}
 	for len(term) > 0 {
-		switch term[len(term)-1] {
-		case '.', '!', '?':
-			base := term[:len(term)-1]
+		// An attached ellipsis is one sentence ending when the text before it
+		// ends in an eligible word or code-token ending.
+		if base := strings.TrimRight(term, "."); len(term)-len(base) >= 3 {
+			if trimmed := strings.TrimRightFunc(base, unicode.IsSpace); trimmed != base {
+				return trimmed
+			}
+			if pastSearchTokenEnding(base) {
+				term = base
+				continue
+			}
+		}
+		// A run of exclamation/question marks is sentence punctuation when
+		// the text before it ends in an eligible word or code-token ending.
+		if base := strings.TrimRight(term, "!?"); base != term {
 			if trimmed := strings.TrimRightFunc(base, unicode.IsSpace); trimmed != base {
 				return trimmed
 			}
@@ -1778,9 +1779,19 @@ func trimPastSearchTrailingPunctuation(term string) string {
 				return term
 			}
 			term = base
-		default:
+			continue
+		}
+		if term[len(term)-1] != '.' {
 			return term
 		}
+		base := term[:len(term)-1]
+		if trimmed := strings.TrimRightFunc(base, unicode.IsSpace); trimmed != base {
+			return trimmed
+		}
+		if !pastSearchTokenEnding(base) {
+			return term
+		}
+		term = base
 	}
 	return term
 }
