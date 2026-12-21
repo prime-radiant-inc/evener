@@ -393,10 +393,11 @@ A recorded job list preserves the order and status returned by the tool.
 Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
-Expand a message to see who it was for, what the agent wrote and any replies.
-Sent images appear inline, files show their names, and remote images stay
-links. Tap a linked recipient to open its conversation. Open full details for
-the arguments and delivery receipt. Expand a whiteboard update to read the
+Starting an agent and sending one a message are each one row that names the
+agent. Tap it to open the agent's conversation. A message's row shows up to
+three lines of what was said. Until Evener knows which agent a call reached,
+and when the call failed, the row opens in place like any other step. It also
+does while Find matches its words. Expand a whiteboard update to read the
 saved note, with **Now** and **Next** on separate lines.
 
 Tap a task to read its dependencies, prompt and progress notes, or a watch
@@ -630,10 +631,11 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource`, `transcript.toolOutput`, `transcript.preview.line` | The current working file link, changed lines, submitted source and other results in expanded tool steps, and one line of such a glance |
 | `transcript.notification`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; an image; the seen divider; Retry on the card of a failed turn, at every level |
 | `transcript.notifications` | The container of the notifications one steer delivered together |
-| `transcript.go.job`, `transcript.go.watch`, `transcript.go.agent`, each with `.<id>` where the place holds several | A row that goes to a job's log, a watch's details or an agent's transcript: a notification's row (no id) or a row inside a tool call (with the job, watch or agent id); `evidence.go.*` are the same rows on a call's evidence page |
+| `transcript.go.job`, `transcript.go.watch`, `transcript.go.agent`, each with `.<id>` where the place holds several | A row that goes to a job's log, a watch's details or an agent's transcript: a notification's row (no id), the row of a call that started or messaged an agent (with the agent id), or a row inside a tool call (with the job, watch or agent id); `evidence.go.*` are the same rows on a call's evidence page |
 | `transcript.watch.progress`, `.match` | A watch's progress update or output match, in place of `transcript.go.watch` |
 | `transcript.watch.result`, `transcript.agents.more`, `evidence.agents.more` | A recorded watch that opens nothing; the button that shows the rest of a long recorded agent list |
 | `overview.watch.go.job` | The job a watch watches, on the watch's details |
+| `overview.watch.note` | The note a watch's notification carried, on the watch's details while the hub has no record of the watch |
 | `overview.watch.notifies`, `.created`, `.ended` | A watch's facts on its details: whom it notifies (this session; absent if the receiver is any other), when it was created, why it ended |
 | `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
