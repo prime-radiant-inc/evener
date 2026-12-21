@@ -225,7 +225,7 @@ final class ShellTests: EvenerUITestCase {
     }
 
     func testEverySheetOpensAndCloses() {
-        launch("-demo")
+        launch("-demo", "steady-bands")
         tap("board.settings")
         waitFor("settings.openAtUnread")
         shot("shell-sheet-settings")
@@ -238,7 +238,9 @@ final class ShellTests: EvenerUITestCase {
         tap("sheet.newSession.cancel")
         waitUntilGone(element("newSession.prompt"))
 
-        waitFor(first("board.row.", in: waitFor("board.section.working"))).tap()
+        let row = waitFor(first("board.row.", in: waitFor("board.section.working")))
+        waitUntil("the working row can be tapped") { row.isHittable }
+        row.tap()
         tap("conversation.overview")
         tap("conversation.overview.details")
         waitFor("overview.directory.agents")

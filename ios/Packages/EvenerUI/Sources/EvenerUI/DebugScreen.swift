@@ -61,7 +61,7 @@ private struct DebugScreenReplacement: ViewModifier {
 /// Launch arguments that open the real app, in a debug build, on any screen
 /// without tapping there. ios/README.md lists them with examples.
 ///
-/// - `-demo [standard|busy|idle|empty|partial-delete]`: run on the demo hub, with no
+/// - `-demo [standard|busy|idle|empty|steady-bands|partial-delete]`: run on the demo hub, with no
 ///   pairing. The scenario is `standard` when none is named.
 ///   UI tests also use `approval-testing` for simultaneous requests and
 ///   a working turn held for input.
