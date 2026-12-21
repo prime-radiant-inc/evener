@@ -2126,7 +2126,7 @@ func pastRowInstanceID(ctx context.Context, cfg hubcore.WebConfig, row hubcore.P
 // roots, and capabilities stay with their own paths, as does the harness
 // label, whose read-only effects each path applies through
 // applyArchiveHarnessIdentity.
-func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
+func pastRowThreadBase(row hubcore.PastRow, stateDir string) appwire.Thread {
 	title, name := pastRowThreadTitle(row)
 	ref, parentRef, kind := pastRowThreadIdentity(row)
 	meta := row.Meta()
@@ -2154,10 +2154,31 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 			AcceptedInputTurns: row.AcceptedInputTurns,
 		},
 	}
+	if projectID := pastStateBucketProjectID(row, stateDir); projectID != "" {
+		thread.ProjectID = projectID
+	}
 	if branch, origin := meta.HomeGitBranch(), identifier.SanitizeGitRemote(meta.HomeGitOriginURL()); branch != "" || origin != "" {
 		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
 	}
 	return thread
+}
+
+// pastStateBucketProjectID returns the indexed state bucket's project ID when
+// the recorded home is gone but the runtime checkout survives. The project
+// annotator leaves the ID in place when the deleted home cannot resolve, so a
+// moved session still carries the owning hub's project identity to clients.
+func pastStateBucketProjectID(row hubcore.PastRow, stateDir string) string {
+	projectDir := strings.TrimSpace(row.ProjectDir)
+	workingDir := strings.TrimSpace(row.WorkingDir)
+	if projectDir == "" || workingDir == "" || projectDir == workingDir ||
+		identifier.ExistingDirectory(projectDir) == nil || identifier.ExistingDirectory(workingDir) != nil {
+		return ""
+	}
+	projectID, ok := stateDirProjectID(stateDir)
+	if !ok {
+		return ""
+	}
+	return projectID
 }
 
 // applyArchiveHarnessIdentity carries the ACP-harness arm's read-only
@@ -2212,7 +2233,7 @@ func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry h
 	}
 	row := entry.Row()
 	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
-	thread := pastRowThreadBase(row)
+	thread := pastRowThreadBase(row, entry.StateDir)
 	thread.Status = appwire.ThreadStatus{Type: status}
 	// A past session has no live daemon, so it names its thread id; a live
 	// parent-managed delegate names its owner's serving instance instead.
@@ -2331,7 +2352,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	// session too. A row the registry cannot resolve stays honestly absent: no
 	// fabricated ladder, no invented capability, no guessed default.
 	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry, meta)
-	thread := pastRowThreadBase(row)
+	thread := pastRowThreadBase(row, entry.StateDir)
 	thread.Status = appwire.ThreadStatus{Type: status}
 	// A standalone past session names its thread id; a parent-managed delegate
 	// still listed by a live owner names that owner's serving instance. Frontends

@@ -1986,52 +1986,38 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 	if limit <= 0 {
 		return nil
 	}
-	// Collect every distinct candidate dir under the lock, then stat after
-	// releasing it: os.Stat on a hung network mount can block indefinitely,
-	// and holding even the read lock through that would wedge every index
-	// writer. Collection cannot stop at limit dirs because the cap applies
-	// after the existence filter — a deleted dir must not consume a slot.
-	i.mu.RLock()
-	rows := make([]recentProjectCandidate, 0, len(i.all))
-	for _, e := range i.all {
+	// Walk the immutable installed snapshot, which returns without the lock:
+	// os.Stat/resolve on a hung network mount must never wedge an index writer.
+	// Stop once limit existing dirs are found — a deleted dir does not consume
+	// a slot, and rows after the limit need no filesystem work.
+	all, _ := i.installedSnapshot()
+	seen := make(map[string]bool)
+	var out []string
+	for _, e := range all {
 		row := e.row
 		if row.IsSubagent {
 			continue
 		}
-		rows = append(rows, recentProjectCandidate{
-			managed:      row.WorktreeManaged,
-			workingDir:   strings.TrimSpace(row.WorkingDir),
-			projectDir:   strings.TrimSpace(row.ProjectDir),
-			worktreePath: strings.TrimSpace(row.WorktreePath),
-			restoreRoot:  strings.TrimSpace(row.WorktreeRestoreRoot),
-		})
-	}
-	i.mu.RUnlock()
-
-	seen := make(map[string]bool, len(rows))
-	candidates := make([]string, 0, len(rows))
-	for _, row := range rows {
-		dir := row.workingDir
+		workingDir := strings.TrimSpace(row.WorkingDir)
+		projectDir := strings.TrimSpace(row.ProjectDir)
+		worktreePath := strings.TrimSpace(row.WorktreePath)
+		restoreRoot := strings.TrimSpace(row.WorktreeRestoreRoot)
+		dir := workingDir
 		switch {
-		case row.managed:
-			if row.projectDir != "" && (row.worktreePath == "" ||
-				resolveRecentProjectDir(row.projectDir) != resolveRecentProjectDir(row.worktreePath)) {
-				dir = row.projectDir
+		case row.WorktreeManaged:
+			if projectDir != "" && (worktreePath == "" ||
+				resolveRecentProjectDir(projectDir) != resolveRecentProjectDir(worktreePath)) {
+				dir = projectDir
 			} else {
-				dir = row.restoreRoot
+				dir = restoreRoot
 			}
-		case row.worktreePath == "" && row.projectDir != "":
-			dir = row.projectDir
+		case worktreePath == "" && projectDir != "":
+			dir = projectDir
 		}
 		if dir == "" || seen[dir] {
 			continue
 		}
 		seen[dir] = true
-		candidates = append(candidates, dir)
-	}
-
-	var out []string
-	for _, dir := range candidates {
 		if _, err := statRecentProjectDir(dir); os.IsNotExist(err) {
 			continue
 		}
@@ -2041,14 +2027,6 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 		}
 	}
 	return out
-}
-
-type recentProjectCandidate struct {
-	managed      bool
-	workingDir   string
-	projectDir   string
-	worktreePath string
-	restoreRoot  string
 }
 
 var (

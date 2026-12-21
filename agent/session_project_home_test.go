@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -306,5 +309,91 @@ func TestResumedSessionKeepsHomeRepositoryIdentity(t *testing.T) {
 	}
 	if got := newProjectNameResolver().projectName(restoredMeta, stateDir); got != "repo-a" {
 		t.Fatalf("find project label = %q, want home repository label repo-a", got)
+	}
+	if got := restoredMeta.ProjectGitOriginURL; got != "git@github.com:owner/repo-a.git" {
+		t.Fatalf("restored recorded project origin = %q, want saved home origin repo-a", got)
+	}
+}
+
+func TestResumedSessionRefreshesProjectOriginWhenSameCheckoutRemoteMoves(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	gittest.Run(t, repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, repo, "add", "README.md")
+	gittest.Run(t, repo, "commit", "-q", "-m", "initial")
+	gittest.Run(t, repo, "remote", "add", "origin", "git@github.com:old-org/repo.git")
+
+	stateDir := t.TempDir()
+	sess := newSession(t, withDir(repo), withStateDir(stateDir), withEnvironmentSnapshot())
+	meta := sess.Meta()
+	if got := meta.ProjectGitOriginURL; got != "git@github.com:old-org/repo.git" {
+		t.Fatalf("fresh recorded project origin = %q, want old origin", got)
+	}
+	sess.Close()
+
+	gittest.Run(t, repo, "remote", "set-url", "origin", "git@github.com:new-org/repo.git")
+	restored, err := RestoreSessionFromMetaWithConfig(
+		llm.NewClient(), NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(repo), meta,
+		RestoreSessionConfig{
+			StateDir: stateDir,
+			testOnly: testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+		},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer restored.Close()
+	if got := restored.Meta().ProjectGitOriginURL; got != "git@github.com:new-org/repo.git" {
+		t.Fatalf("resumed recorded project origin = %q, want refreshed origin", got)
+	}
+}
+
+// failingOriginProbeEnv delegates every command to the real local environment
+// except the origin lookup, which fails as an unavailable probe would.
+type failingOriginProbeEnv struct {
+	execenv.ExecutionEnvironment
+}
+
+func (e failingOriginProbeEnv) ExecCommand(ctx context.Context, command string, timeoutMS int, workingDir string, env map[string]string) (execenv.ExecResult, error) {
+	if strings.Contains(command, "remote get-url origin") {
+		return execenv.ExecResult{}, errors.New("origin probe failed")
+	}
+	return e.ExecutionEnvironment.ExecCommand(ctx, command, timeoutMS, workingDir, env)
+}
+
+func TestResumedSessionKeepsProjectOriginWhenSameCheckoutProbeFails(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	gittest.Run(t, repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, repo, "add", "README.md")
+	gittest.Run(t, repo, "commit", "-q", "-m", "initial")
+	gittest.Run(t, repo, "remote", "add", "origin", "git@github.com:owner/repo.git")
+
+	stateDir := t.TempDir()
+	sess := newSession(t, withDir(repo), withStateDir(stateDir), withEnvironmentSnapshot())
+	meta := sess.Meta()
+	sess.Close()
+
+	env := failingOriginProbeEnv{execenv.NewLocalExecutionEnvironment(repo)}
+	restored, err := RestoreSessionFromMetaWithConfig(
+		llm.NewClient(), NewOpenAIProfile("gpt-5.2"), env, meta,
+		RestoreSessionConfig{
+			StateDir: stateDir,
+			testOnly: testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+		},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	defer restored.Close()
+	if got := restored.Meta().ProjectGitOriginURL; got != "git@github.com:owner/repo.git" {
+		t.Fatalf("recorded project origin after failed probe = %q, want saved origin", got)
 	}
 }

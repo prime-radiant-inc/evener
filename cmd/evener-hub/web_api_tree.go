@@ -1110,7 +1110,7 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		return schema.SessionMeta{}, hubcore.LiveEntry{}, false
 	}
 	project := identifier.Project{}
-	if thread.ProjectPath != "" && identifier.ValidateProjectID(thread.ProjectID) == nil {
+	if identifier.ValidateProjectID(thread.ProjectID) == nil {
 		project = identifier.Project{ID: thread.ProjectID, CanonicalPath: thread.ProjectPath}
 	}
 	refText := ref.String()

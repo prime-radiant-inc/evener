@@ -263,3 +263,35 @@ func TestPastIndex_RecentProjectDirs_RunsFilesystemWorkOutsideIndexLock(t *testi
 		t.Fatalf("expected filesystem work (resolve=%d stat=%d)", resolveCalls, statCalls)
 	}
 }
+
+func TestPastIndex_RecentProjectDirs_StopsResolvingRowsAfterLimit(t *testing.T) {
+	root := t.TempDir()
+	first := mkExistingDir(t, root, "first")
+	second := mkExistingDir(t, root, "second")
+	lane := mkExistingDir(t, root, "lane")
+	home := mkExistingDir(t, root, "home")
+	idx := closeOnCleanup(t, NewPastIndex(""))
+	now := time.Now().UTC()
+	idx.SeedForTest([]schema.SessionMeta{
+		{ID: "02wMz5Txv0LimitStop001", UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: first}},
+		{ID: "02wMz5Txv1LimitStop002", UpdatedAt: now.Add(-time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: second}},
+		{ID: "02wMz5Txv2LimitStop003", UpdatedAt: now.Add(-2 * time.Minute), ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: lane}, WorktreePath: lane, WorktreeManaged: true},
+	})
+
+	oldResolve := resolveRecentProjectDir
+	t.Cleanup(func() { resolveRecentProjectDir = oldResolve })
+	resolveCalls := 0
+	resolveRecentProjectDir = func(path string) string {
+		resolveCalls++
+		return oldResolve(path)
+	}
+
+	got := idx.RecentProjectDirs(2)
+	want := []string{first, second}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecentProjectDirs(2) = %v, want %v", got, want)
+	}
+	if resolveCalls != 0 {
+		t.Fatalf("resolved %d managed-worktree paths beyond the limit, want none", resolveCalls)
+	}
+}

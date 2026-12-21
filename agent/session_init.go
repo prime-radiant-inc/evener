@@ -1992,9 +1992,10 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		}
 	}
 	s.envInfo = ei
-	if s.projectGitOriginURL == "" && strings.TrimSpace(s.projectDir) != "" &&
-		strings.TrimSpace(s.projectDir) == strings.TrimSpace(ei.WorkingDir) {
-		s.projectGitOriginURL = ei.GitOriginURL
+	if home := strings.TrimSpace(s.projectDir); home != "" &&
+		home == strings.TrimSpace(ei.WorkingDir) &&
+		strings.TrimSpace(ei.GitOriginURL) != "" {
+		s.projectGitOriginURL = strings.TrimSpace(ei.GitOriginURL)
 	}
 
 	// The capability preamble's measured half, taken once here (see

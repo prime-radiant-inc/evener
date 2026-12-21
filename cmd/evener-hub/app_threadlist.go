@@ -590,6 +590,9 @@ func mergePastThreadLocation(live, past appwire.Thread) appwire.Thread {
 	if live.ProjectDir == "" {
 		live.ProjectDir = past.ProjectDir
 	}
+	if live.ProjectID == "" && past.ProjectID != "" && past.ProjectPath == "" {
+		live.ProjectID = past.ProjectID
+	}
 	if past.Path != "" && live.Path != past.Path &&
 		(live.Path == "" || live.Path == "." || live.Path == filepath.Base(live.CWD)) {
 		live.Path = past.Path
@@ -649,7 +652,7 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	// projection — so the merge reads the base and only the saved-only leg
 	// keeps the full row.
 	row := entry.Row()
-	past := pastRowThreadBase(row)
+	past := pastRowThreadBase(row, entry.StateDir)
 	// The label's error rides along as data — an unreadable marker still
 	// distinguishes a foreign archive, so the harness arm treats it like a
 	// label — exactly as the full construction does.
