@@ -345,6 +345,38 @@ test("an action rationale match opens the collapsed action group and lands on it
   });
 });
 
+test("a thought inside a collapsed action group is found and opens both folds", async () => {
+  const config = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: true,
+    toolCalls: false,
+    reasoning: false,
+    expandByDefault: false,
+    thinkingOpenByDefault: false,
+  });
+  const model = modelOf([
+    turn([
+      action("c1", "list the repo"),
+      reasoning("r1", "the **needle** sits in the thought"),
+      action("c2", "grep for the needle"),
+    ]),
+  ]);
+  render(<Harness model={model} config={config} />);
+
+  const group = () => screen.getByTestId("intent-group") as HTMLDetailsElement;
+  expect(group().open).toBe(false);
+  expect(screen.queryByTestId("think-block")).toBeNull();
+
+  act(() => requestFindInSession(REF, { query: "needle sits" }));
+  await waitFor(() => expect(count()).toBe(1));
+  await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("r1"));
+  await waitFor(() => {
+    expect(group().open).toBe(true);
+    expect(currentAnchor()?.textContent).toContain("needle sits");
+    expect(painted("evener-find-current")).toContain("needle sits");
+  });
+});
+
 // The compact trace row's heading says "Thought · ~N tokens", which is chrome,
 // not the thought: a match belongs in the body the disclosure unfolds, never in
 // that heading.

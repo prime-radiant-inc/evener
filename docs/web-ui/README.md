@@ -135,10 +135,12 @@ Use the shared default clears only the selected layout's browser-local override.
 Thinking is intent-level content: Chat omits reasoning rows. At Intent and
 above, live and settled thinking render as unfoldable disclosures. Compact
 rows use the shared icon rail and UI-size summary type when Reasoning is off;
-Full retains the richer reasoning presentation. "Thinking open by default"
-controls their initial state, with an explicit reader choice taking precedence.
-Broken-turn thoughts above Chat follow the same disclosure and keep their
-neutral summary label.
+Full retains the richer reasoning presentation. At Intent, thoughts between
+adjacent calls sit inside the action group and fold with it, while the group
+still counts only calls and a thought with no call stays on its own. "Thinking
+open by default" controls their initial state, with an explicit reader choice
+taking precedence. Broken-turn thoughts above Chat follow the same disclosure
+and keep their neutral summary label.
 Scope and the local-override action appear before the editor. Editing a shared
 default keeps both browser-local layout choices. **Use the shared default** clears
 only the selected layout's browser-local override, without writing shared defaults.

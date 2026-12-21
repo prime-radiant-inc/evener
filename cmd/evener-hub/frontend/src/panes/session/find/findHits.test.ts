@@ -479,6 +479,44 @@ test("an action is searched by its rationale and the hit opens its collapsed gro
   ]);
 });
 
+test("a thought inside an action group is found on the group's row and opens both folds", () => {
+  const rows = [
+    ...turnRows("t", [
+      intentEntry("c1", "list the repo"),
+      reasoningEntry("r1", [["the needle sits in the thought"]]),
+      intentEntry("c2", "grep for the needle"),
+    ]),
+  ];
+  expect(findHits(rows, "needle sits", { config: COLLAPSED_INTENT })).toEqual([
+    {
+      key: "r1",
+      itemId: "r1",
+      itemType: "reasoning",
+      rowIndex: 0,
+      opens: ["intent-group:intent:c1", "r1"],
+    },
+  ]);
+});
+
+test("a live thought inside an action group is searched as the turn's tail", () => {
+  const rows = [
+    ...turnRows(
+      "t",
+      [intentEntry("c1", "list the repo"), reasoningEntry("r1", [["check **the assumptions"]], "thinking", true)],
+      "inProgress",
+    ),
+  ];
+  expect(findHits(rows, "check the assumptions", { config: COLLAPSED_INTENT })).toEqual([
+    {
+      key: "r1",
+      itemId: "r1",
+      itemType: "reasoning",
+      rowIndex: 0,
+      opens: ["intent-group:intent:c1", "r1"],
+    },
+  ]);
+});
+
 test("an action row with no stated rationale is not searched by the projector's fallback", () => {
   const rows = [...turnRows("t", [rationaleLessAction("c1", "read_file", '{"file_path":"agent/tree.go"}')])];
   // The opened group shows read_file's own summary, never this neutral text.

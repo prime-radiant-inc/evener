@@ -185,6 +185,98 @@ describe("transcriptRowsForProjection item rows", () => {
   });
 });
 
+describe("transcriptRowsForProjection action groups", () => {
+  const thought = (id: string, overrides: Partial<ItemModel> = {}) =>
+    item(id, "reasoning", { reasoningSummaries: [["a thought"]], ...overrides });
+
+  test("lists adjacent thoughts inside one action group, uncounted and in order", () => {
+    const model = threadWith([
+      turn("turn_1", [
+        thought("first-thought"),
+        readCall("call_1", "turn_1"),
+        thought("middle-thought"),
+        readCall("call_2", "turn_1"),
+        thought("last-thought"),
+      ]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected a coalesced action group");
+    // The group is keyed by its first call, not a thought that preceded it.
+    expect(group.id).toBe("intent-group:intent:call_1");
+    expect(group.entries.map((entry) => entry.kind)).toEqual(["thinking", "intent", "thinking", "intent", "thinking"]);
+    expect(group.entries.map((entry) => entry.item.id)).toEqual([
+      "first-thought",
+      "call_1",
+      "middle-thought",
+      "call_2",
+      "last-thought",
+    ]);
+  });
+
+  test("leaves a thought with no action in its stretch as its own row", () => {
+    const model = threadWith([
+      turn("turn_1", [thought("only-thought")]),
+      turn("turn_2", [item("reply", "agentMessage", { text: "done" }), thought("after-reply")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
+    expect(rows.map((row) => (row.kind === "item" ? row.item.id : null))).toEqual([
+      "only-thought",
+      "reply",
+      "after-reply",
+    ]);
+  });
+
+  test("a reply ends the stretch so a following thought joins only the next action group", () => {
+    const model = threadWith([
+      turn("turn_1", [
+        readCall("call_1", "turn_1"),
+        item("reply", "agentMessage", { text: "between" }),
+        thought("later-thought"),
+        readCall("call_2", "turn_1"),
+      ]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "item", "intentGroup"]);
+    const second = rows[2];
+    if (second?.kind !== "intentGroup") throw new Error("expected a second action group");
+    expect(second.id).toBe("intent-group:intent:call_2");
+    expect(second.entries.map((entry) => entry.item.id)).toEqual(["later-thought", "call_2"]);
+  });
+
+  test("keeps a failed thought inside the action group as a redacted critical row", () => {
+    const failedThought = thought("failed-thought", { status: "failed", error: "cut short" });
+    const model = threadWith([turn("turn_1", [readCall("call_1", "turn_1"), failedThought])]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected a coalesced action group");
+    expect(group.entries.map((entry) => entry.kind)).toEqual(["intent", "critical"]);
+    const failed = group.entries[1];
+    if (failed?.kind !== "critical") throw new Error("expected a critical thought entry");
+    expect(failed.redacted).toBe(true);
+  });
+
+  test("an empty settled thought neither joins nor breaks the action stretch", () => {
+    const emptyThought = item("empty-thought", "reasoning", { reasoningSummaries: [] });
+    const model = threadWith([
+      turn("turn_1", [readCall("call_1", "turn_1"), emptyThought, readCall("call_2", "turn_1")]),
+    ]);
+    const rows = transcriptRowsForProjection(projectThread(model, preset("intent")));
+
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const group = rows[0];
+    if (group?.kind !== "intentGroup") throw new Error("expected a coalesced action group");
+    expect(group.entries.map((entry) => entry.item.id)).toEqual(["call_1", "call_2"]);
+  });
+});
+
 describe("transcriptRowsForProjection system groups", () => {
   test("groups three consecutive joinable system messages under the leader's stable key", () => {
     const notice = (id: string, transcriptKey: string) =>

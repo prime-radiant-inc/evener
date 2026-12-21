@@ -79,7 +79,11 @@ export interface TranscriptIntentGroupRow {
   readonly kind: "intentGroup";
   readonly id: string;
   readonly turn: TurnModel;
-  readonly entries: readonly IntentEntry[];
+  /** The stretch's calls and thoughts, in reading order. */
+  readonly entries: readonly ProjectedEntry[];
+  /** Each entry's displayed turn, parallel to `entries`; absent on a
+   * hand-built group whose entries all share `turn`. */
+  readonly turns?: readonly TurnModel[];
   readonly sourceTurnIndex: number;
   readonly sourceTurnIndexes: readonly number[];
   readonly sourceTurnIds: readonly string[];
@@ -287,12 +291,23 @@ function entryKey(turnIndex: number, entry: ProjectedEntry): string {
 
 interface IntentSegment {
   readonly id: string;
-  readonly entries: readonly IntentEntry[];
+  readonly entries: readonly ProjectedEntry[];
+  readonly turns: readonly TurnModel[];
   readonly sourceTurnIndexes: readonly number[];
   readonly sourceTurnIds: readonly string[];
   readonly firstTurnIndex: number;
   readonly firstEntryId: string;
   readonly lastTurnIndex: number;
+}
+
+/** A thought joins an action stretch like a call, but is never counted as an
+ * action. */
+function isActionStretchThought(entry: ProjectedEntry): boolean {
+  return entry.kind !== "intent" && entry.item.type === "reasoning";
+}
+
+function isActionStretchEntry(entry: ProjectedEntry): boolean {
+  return entry.kind === "intent" || isActionStretchThought(entry);
 }
 
 /**
@@ -302,6 +317,11 @@ interface IntentSegment {
  * between them breaks the run), and at the seen-divider boundary turn - a
  * group spanning the divider would leave the divider with no exact
  * chronological slot.
+ *
+ * A run holds calls and the thoughts among them (matching iPhone's action
+ * groups), but only a run with at least one call becomes a group: thoughts
+ * with no call in their stretch stay rows of their own, and a thought that
+ * renders nothing neither joins nor breaks a stretch.
  */
 function intentSegments(
   projection: TranscriptProjection,
@@ -309,8 +329,18 @@ function intentSegments(
 ): {
   segmentByEntry: ReadonlyMap<string, IntentSegment>;
 } {
-  const flat = projection.turns.flatMap((turn, turnIndex) => turn.entries.map((entry) => ({ entry, turnIndex })));
+  const flat = projection.turns.flatMap((turn, turnIndex) => {
+    const displayed = displayedTurn(turn);
+    return turn.entries.map((entry) => ({
+      entry,
+      turnIndex,
+      turnItems: turn.visibleItems,
+      displayed,
+    }));
+  });
   const segmentByEntry = new Map<string, IntentSegment>();
+  const isIgnoredThought = (item: (typeof flat)[number]) =>
+    isActionStretchThought(item.entry) && isZeroRenderEntry(item.entry, item.turnItems);
 
   const shouldSplit = (previous: number, current: number): boolean => {
     if (current <= previous) return false;
@@ -331,12 +361,16 @@ function intentSegments(
   let cursor = 0;
   while (cursor < flat.length) {
     const first = flat[cursor];
-    if (first?.entry.kind !== "intent") {
+    if (first === undefined || !isActionStretchEntry(first.entry)) {
       cursor += 1;
       continue;
     }
     let end = cursor + 1;
-    while (end < flat.length && flat[end]?.entry.kind === "intent") end += 1;
+    while (end < flat.length) {
+      const next = flat[end];
+      if (next === undefined || !isActionStretchEntry(next.entry)) break;
+      end += 1;
+    }
 
     let segmentStart = cursor;
     for (let index = cursor + 1; index <= end; index += 1) {
@@ -346,21 +380,24 @@ function intentSegments(
         current !== undefined && previous !== undefined && shouldSplit(previous.turnIndex, current.turnIndex);
       if (!splits && index < end) continue;
       const run = flat.slice(segmentStart, index);
-      const entries = run.map((item) => item.entry).filter((entry): entry is IntentEntry => entry.kind === "intent");
-      const firstRun = run[0];
-      const sourceTurnIndexes = [...new Set(run.map((item) => item.turnIndex))];
-      const lastRun = run.at(-1);
-      if (firstRun !== undefined && entries.length > 0 && sourceTurnIndexes.length > 0) {
+      const members = run.filter((item) => !isIgnoredThought(item));
+      const entries = members.map((item) => item.entry);
+      const firstAction = entries.find((entry): entry is IntentEntry => entry.kind === "intent");
+      const firstMember = members[0];
+      const sourceTurnIndexes = [...new Set(members.map((item) => item.turnIndex))];
+      const lastMember = members.at(-1);
+      if (firstAction !== undefined && firstMember !== undefined && sourceTurnIndexes.length > 0) {
         const segment: IntentSegment = {
-          id: intentGroupId(entries[0]?.id),
+          id: intentGroupId(firstAction.id),
           entries,
+          turns: members.map((item) => item.displayed),
           sourceTurnIndexes,
           sourceTurnIds: sourceTurnIndexes.map((turnIndex) => projection.turns[turnIndex]?.id ?? ""),
-          firstTurnIndex: firstRun.turnIndex,
-          firstEntryId: firstRun.entry.id,
-          lastTurnIndex: lastRun?.turnIndex ?? firstRun.turnIndex,
+          firstTurnIndex: firstMember.turnIndex,
+          firstEntryId: firstMember.entry.id,
+          lastTurnIndex: lastMember?.turnIndex ?? firstMember.turnIndex,
         };
-        for (const item of run) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
+        for (const item of members) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
       }
       segmentStart = index;
     }
@@ -417,20 +454,23 @@ function planTurn(
       });
       continue;
     }
-    if (laid.kind === "intent") {
-      const segment = segmentByEntry.get(entryKey(turnIndex, laid));
-      if (segment === undefined || segment.firstTurnIndex !== turnIndex || segment.firstEntryId !== laid.id) continue;
-      content.push({
-        kind: "intentGroup",
-        id: segment.id,
-        turn: displayed,
-        entries: segment.entries,
-        sourceTurnIndex: turnIndex,
-        sourceTurnIndexes: segment.sourceTurnIndexes,
-        sourceTurnIds: segment.sourceTurnIds,
-      });
+    const segment = segmentByEntry.get(entryKey(turnIndex, laid));
+    if (segment !== undefined) {
+      if (segment.firstTurnIndex === turnIndex && segment.firstEntryId === laid.id) {
+        content.push({
+          kind: "intentGroup",
+          id: segment.id,
+          turn: displayed,
+          entries: segment.entries,
+          turns: segment.turns,
+          sourceTurnIndex: turnIndex,
+          sourceTurnIndexes: segment.sourceTurnIndexes,
+          sourceTurnIds: segment.sourceTurnIds,
+        });
+      }
       continue;
     }
+    if (laid.kind === "intent") continue;
     if (isSuppressedEntry(laid) || isZeroRenderEntry(laid, displayed.items)) continue;
     if (laid.item.type === "systemMessage") {
       // SystemNoticeItem groups over the turn it is handed, and TurnBlock hands
@@ -456,7 +496,8 @@ function planTurn(
 
   const failure = asTurnError(turn.source.error);
   const last = laidOut.at(-1);
-  const lastSegment = last?.kind === "intent" ? segmentByEntry.get(entryKey(turnIndex, last)) : undefined;
+  const lastSegment =
+    last !== undefined && last.kind !== "run" ? segmentByEntry.get(entryKey(turnIndex, last)) : undefined;
   // A turn whose entire content continues into a later turn's intent run keeps
   // no separator of its own: the run's last turn carries it once, at the end.
   const separatorSuppressed = lastSegment !== undefined && lastSegment.lastTurnIndex !== turnIndex;
