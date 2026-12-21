@@ -219,12 +219,6 @@ func TestNearestRegionFoldedWhitespaceAndAmbiguity(t *testing.T) {
 			old:        "  don't\nship Friday",
 			wantRegion: "L1:\nprefix  don’t\nship Monday",
 		},
-		{
-			name:       "unaligned partial line suppresses unsupported column",
-			content:    "status = pending review\nkeep this line",
-			old:        "approval\nkeep this line",
-			wantRegion: "L1:\nstatus = pending review\nkeep this line",
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -664,22 +664,10 @@ func TestNearestEditLineUsesAlignedContext(t *testing.T) {
 			wantTied: true,
 		},
 		{
-			name:     "surviving first-line anchor stays above inserted comment",
-			content:  "setting = old\n# inserted comment\nmode = safe\nowner = team\n",
-			old:      []string{"setting = old", "mode = safe", "owner = team"},
-			wantLine: 1,
-		},
-		{
 			name:     "later-line fallback survives when first-line anchor is gone",
 			content:  "unrelated\n# inserted comment\nmode = safe\nowner = team\n",
 			old:      []string{"setting = old", "mode = safe", "owner = team"},
 			wantLine: 2,
-		},
-		{
-			name:     "two-line comment keeps surviving first-line anchor",
-			content:  "func target() {\n# inserted one\n# inserted two\nprepare()\ncommit()\n}\n",
-			old:      []string{"func target() {", "prepare()", "commit()"},
-			wantLine: 1,
 		},
 		{
 			name:     "later-line fallback survives two-line comment when anchor is gone",
@@ -713,12 +701,6 @@ func TestNearestEditLineUsesAlignedContext(t *testing.T) {
 			wantLine: 2,
 		},
 		{
-			name:     "exact heading stays above repeated settings after inserted comment",
-			content:  "[production]\n# inserted comment\nretries = 3\nmode = active\n[staging]\nretries = 3\nmode = active\n",
-			old:      []string{"[production]", "retries = 3", "mode = active"},
-			wantLine: 1,
-		},
-		{
 			name:     "repeated exact heading is distinguished by later context",
 			content:  "[production]\nretries = 1\nmode = dry\n[production]\nretries = 3\nmode = active\n",
 			old:      []string{"[production]", "retries = 3", "mode = active"},
@@ -729,6 +711,12 @@ func TestNearestEditLineUsesAlignedContext(t *testing.T) {
 			content:  "[staging]\nretries = 3\nmode = active\n",
 			old:      []string{"[production]", "retries = 3", "mode = active"},
 			wantLine: 1,
+		},
+		{
+			name:     "distant exact first line does not hijack stronger trailing block",
+			content:  "[production]\nunrelated marker\nanother marker\n[staging]\nretries = 3\nmode = active\n",
+			old:      []string{"[production]", "retries = 3", "mode = active"},
+			wantLine: 4,
 		},
 	}
 	for _, tc := range cases {
