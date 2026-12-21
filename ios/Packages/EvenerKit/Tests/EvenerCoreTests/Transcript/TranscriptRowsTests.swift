@@ -642,7 +642,7 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(session.count == 2)
         let delegate = activity(session.first)
         #expect(delegate?.toolName == "delegate")
-        #expect(delegate?.summary == .delegate(intent: "Fix race in tree settle"))
+        #expect(delegate?.summary == .delegate(intent: "Fix race in tree settle", name: "settle-race"))
         guard case .run(let run) = session.last?.content else {
             Issue.record("the other calls are not one run")
             return

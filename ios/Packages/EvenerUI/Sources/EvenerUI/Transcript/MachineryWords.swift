@@ -51,11 +51,7 @@ struct StepWords: Equatable {
     /// Keep the parent directories that distinguish similarly named files.
     static func workspacePath(_ path: String?, cwd: String?) -> String? {
         guard let path, !path.isEmpty else { return nil }
-        if let cwd, !cwd.isEmpty {
-            let prefix = cwd.hasSuffix("/") ? cwd : cwd + "/"
-            if path.hasPrefix(prefix), path.count > prefix.count { return String(path.dropFirst(prefix.count)) }
-        }
-        return path
+        return WorkingFile.pathFromWorkingDirectory(path, workingDirectory: cwd)
     }
 
     private static func target(_ summary: ToolSummary, cwd: String?) -> String? {

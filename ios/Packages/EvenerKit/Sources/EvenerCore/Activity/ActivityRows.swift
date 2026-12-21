@@ -279,6 +279,20 @@ public func shellJobTitle(_ job: JobActivityJob) -> String {
     return command.isEmpty ? job.jobId : command
 }
 
+/// What a job log's head says the job is.
+public struct JobLogSubject: Hashable, Sendable {
+    public var text: String
+    /// Whether `text` is the job's command rather than its id.
+    public var isCommand: Bool
+}
+
+/// The job's command, trimmed; where the command is not known (the job's
+/// metadata is outside the jobs loaded, or it has none), the job's id.
+public func jobLogSubject(job: JobActivityJob?, jobId: String) -> JobLogSubject {
+    let command = job?.command.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return command.isEmpty ? JobLogSubject(text: jobId, isCommand: false) : JobLogSubject(text: command, isCommand: true)
+}
+
 /// One delegate in the flat Agents list.
 public struct SubagentRow: Hashable, Sendable, Identifiable {
     /// The row's key: its child session and delegate id together, the pair

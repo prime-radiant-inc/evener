@@ -294,7 +294,7 @@ struct LivenessWords {
             return Text("checking on a job", comment: comment)
         case .jobStop:
             return Text("stopping a job", comment: comment)
-        case .delegate(let intent):
+        case .delegate(let intent, _):
             if let intent { return Text(verbatim: intent) }
             return Text("starting an agent", comment: comment)
         case .message(let to):
