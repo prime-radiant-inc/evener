@@ -172,7 +172,8 @@ private struct CardSurface<Content: View, Actions: View>: View {
                     BoardWords.age(of: waitingSince, now: timeline.date)
                         .accessibilityLabel(BoardWords.age(of: waitingSince, now: timeline.date, spoken: true))
                 },
-                open: open
+                open: open,
+                actionsBesideContent: true
             ) {
                 content
             } actions: {
@@ -209,7 +210,7 @@ private struct FailedCard: View {
             Button {
                 if card.retry() { resolved() }
             } label: {
-                Label("Retry", systemImage: "arrow.clockwise")
+                Text("Retry", comment: "Button on a failed session's card that asks its agent to continue.")
             }
             .buttonStyle(.ink)
             .disabled(!card.isAnswerable)

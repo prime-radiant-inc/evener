@@ -83,8 +83,11 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
     private let project: Text?
     private let age: Text?
     private let open: (() -> Void)?
+    private let actionsBesideContent: Bool
     private let content: Content
     private let actions: Actions
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// - Parameters:
     ///   - signal: `.needsYou` for a question or an approval, `.failed` for a
@@ -93,8 +96,11 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
     ///   - session: The session's name.
     ///   - project: The project where the session runs.
     ///   - age: How long the session has been waiting.
-    ///   - open: Opens the session. With it, everything on the card above
-    ///     its actions is one button, which VoiceOver reads as one element.
+    ///   - open: Opens the session. With it, everything on the card that is
+    ///     not an action opens the session.
+    ///   - actionsBesideContent: The actions sit at the trailing end of the
+    ///     content's line rather than under it, except at the accessibility
+    ///     sizes, where they stay under it.
     ///   - content: What the session is waiting for.
     ///   - actions: The buttons that resolve it.
     public init(
@@ -104,6 +110,7 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
         project: Text? = nil,
         age: Text? = nil,
         open: (() -> Void)? = nil,
+        actionsBesideContent: Bool = false,
         @ViewBuilder content: () -> Content,
         @ViewBuilder actions: () -> Actions
     ) {
@@ -113,20 +120,33 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
         self.project = project
         self.age = age
         self.open = open
+        self.actionsBesideContent = actionsBesideContent
         self.content = content()
         self.actions = actions()
     }
 
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
-        VStack(alignment: .leading, spacing: 14) {
-            if let open {
-                Button(action: open) { waitingFor }
-                    .buttonStyle(CardBodyButtonStyle())
+        Group {
+            if actionsBesideContent, !isStacked {
+                VStack(alignment: .leading, spacing: 8) {
+                    opening { heading }
+                    HStack(alignment: .center, spacing: 12) {
+                        opening { details }
+                        actions
+                    }
+                }
             } else {
-                waitingFor
+                VStack(alignment: .leading, spacing: 14) {
+                    opening {
+                        VStack(alignment: .leading, spacing: 8) {
+                            heading
+                            details
+                        }
+                    }
+                    actions
+                }
             }
-            actions
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,10 +154,34 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
         .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 1) }
     }
 
-    /// The card above its actions: which session, and what it waits for.
-    private var waitingFor: some View {
+    /// At the accessibility sizes the state line holds only the mark and the
+    /// state word, and where and when move under what the card says.
+    private var isStacked: Bool { dynamicTypeSize.isAccessibilitySize }
+
+    /// Part of the card that opens the session, when it can.
+    @ViewBuilder private func opening(@ViewBuilder _ part: () -> some View) -> some View {
+        if let open {
+            Button(action: open) { part() }
+                .buttonStyle(CardBodyButtonStyle())
+        } else {
+            part()
+        }
+    }
+
+    /// What the session waits for, and at the accessibility sizes where and
+    /// when.
+    private var details: some View {
         VStack(alignment: .leading, spacing: 8) {
-            NeedsYouCardHeader(signal: signal, state: state, project: project, age: age)
+            content
+            if isStacked, let place = NeedsYouCardPlace(project: project, age: age) { place }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The state line and which session.
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NeedsYouCardHeader(signal: signal, state: state, place: isStacked ? nil : NeedsYouCardPlace(project: project, age: age))
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 session
                     .textStyle(.rowTitle)
@@ -150,7 +194,6 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
                         .accessibilityHidden(true)
                 }
             }
-            content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -168,30 +211,24 @@ private struct CardBodyButtonStyle: ButtonStyle {
     }
 }
 
-/// The card's one line of color: the mark, the state word, and the age at
-/// the trailing edge. When the type is too large for one line, the age
-/// moves under the state word instead of squeezing it.
+/// The card's one line of color: the mark, the state word, and where and
+/// when at the trailing edge. When the type is too large for one line, where
+/// and when move under the state word instead of squeezing it.
 private struct NeedsYouCardHeader: View {
     let signal: Signal
     let state: Text
-    let project: Text?
-    let age: Text?
+    let place: NeedsYouCardPlace?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .center, spacing: 8) {
                 stateLabel
-                projectLabel
                 Spacer(minLength: 0)
-                ageLabel
+                place
             }
             VStack(alignment: .leading, spacing: 2) {
                 stateLabel
-                HStack(alignment: .firstTextBaseline) {
-                    projectLabel
-                    Spacer(minLength: 0)
-                    ageLabel
-                }
+                place
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -208,16 +245,30 @@ private struct NeedsYouCardHeader: View {
         }
     }
 
-    private var ageLabel: some View {
-        age?
-            .textStyle(.caption)
-            .foregroundStyle(Theme.inkTertiary)
+}
+
+/// Where the session runs and how long it has waited: "orchard · 37m".
+private struct NeedsYouCardPlace: View {
+    let project: Text?
+    let age: Text?
+
+    /// Nil when the card has neither to say.
+    init?(project: Text?, age: Text?) {
+        guard project != nil || age != nil else { return nil }
+        self.project = project
+        self.age = age
     }
 
-    private var projectLabel: some View {
-        project?
-            .textStyle(.caption)
-            .foregroundStyle(Theme.inkSecondary)
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            project
+            if project != nil, age != nil {
+                Text(verbatim: "·").accessibilityHidden(true)
+            }
+            age
+        }
+        .textStyle(.caption)
+        .foregroundStyle(Theme.inkTertiary)
     }
 }
 
