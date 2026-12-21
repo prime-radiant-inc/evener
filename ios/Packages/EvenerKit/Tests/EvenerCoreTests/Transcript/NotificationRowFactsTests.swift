@@ -209,4 +209,59 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(facts.searchText.contains("retry-survey"))
         #expect(facts.searchText.contains("Found three endpoints."))
     }
+
+    @Test func findReadsTheWholeDeliveredOutputBeyondThePreview() throws {
+        let frame = """
+            <job-notification job_id="job_9" event="completed" job_type="shell" description="Build the app" status="completed" reason="" intent="" output_bytes="40" exit_code="0">
+            Job job_9 completed. Complete output below.
+            excerpt:
+            compiling earlier
+            linked the app
+            </job-notification>
+            """
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.searchText.contains("compiling earlier"))
+        // The preview line belongs to the output once, not twice.
+        #expect(facts.searchText.components(separatedBy: "linked the app").count == 2)
+    }
+
+    @Test func findReadsTheWholeExcerptOfAWatchMatch() throws {
+        let match = "--- FAIL: TestRetryBudget/endpoint_07 (0.00s)"
+        let frame = """
+            <job-notification job_id="job_7" event="watch" status="watch" reason="output_match: \(match)" output_bytes="0" watch_id="watch_1">
+            Job job_7 watch.
+            excerpt:
+            === RUN   TestRetryBudget
+            \(match)
+            ok
+            </job-notification>
+            """
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.searchText.contains("=== RUN   TestRetryBudget"))
+        #expect(facts.searchText.contains("ok"))
+    }
+
+    @Test func findCapsAVeryLargeDeliveredOutput() throws {
+        let cap = jobOutputPageMaxBytes
+        let early = "early-output-needle-7f3a"
+        let late = "late-output-needle-9c1b"
+        let preview = "final preview line"
+        let filler = String(repeating: "x", count: cap)
+        let frame = """
+            <job-notification job_id="job_cap" event="completed" job_type="shell" description="Cap check" status="completed" reason="" intent="" output_bytes="\(filler.utf8.count)" exit_code="0">
+            Job job_cap completed. Complete output below.
+            excerpt:
+            \(early)
+            \(filler)
+            \(late)
+            \(preview)
+            </job-notification>
+            """
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.searchText.utf8.count <= cap)
+        #expect(facts.searchText.contains(early))
+        #expect(!facts.searchText.contains(late))
+        // The line the row shows stays searchable when its output is cut.
+        #expect(facts.searchText.contains(preview))
+    }
 }

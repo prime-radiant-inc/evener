@@ -243,6 +243,32 @@ struct TranscriptPresentationTests {
         #expect(presentation.find?.current == 0)
     }
 
+    @Test func findSelectsAndLandsOnANotificationRowThatHoldsTheFullOutputMatch() async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("rotateKeys", near: nil)
+
+        let match = try #require(presentation.find?.selected)
+        let block = try #require(presentation.blocks.first { $0.id == match.id.block })
+        guard case .row(let row, _) = block.content, case .notice(let notice) = row.content,
+              notice.notifications != nil else {
+            Issue.record("Find did not land on a notification row")
+            return
+        }
+        #expect(presentation.find?.results.count == 1)
+        #expect(presentation.find?.currentBlockID == block.id)
+        let line = match.before + match.matched + match.after
+        #expect(line == "internal/signing/keys.go:18:6: func rotateKeys is unused (unused)")
+
+        presentation.selectMatch(match.id)
+        #expect(presentation.find?.currentBlockID == block.id)
+        #expect(presentation.find?.selected?.id == match.id)
+        presentation.settled(on: match.sourceAnchor)
+        #expect(scope.transcript.readingBlock == block.id)
+        #expect(presentation.startBlockID == match.anchor)
+    }
+
     @Test func findWaitsForAnOlderCursorBeforeOfferingToSearchEarlier() async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .long))

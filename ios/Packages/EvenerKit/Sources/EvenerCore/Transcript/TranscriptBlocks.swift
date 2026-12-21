@@ -805,8 +805,8 @@ extension TranscriptRow {
                 case .text(let text):
                     return text
                 case .notification(let notification):
-                    // A row holds its name and its evidence; the rest is
-                    // where it goes.
+                    // Find reads the whole delivered output, not only the
+                    // line the row shows.
                     return NotificationRowFacts(notification).searchText
                 }
             }.joined(separator: "\n")

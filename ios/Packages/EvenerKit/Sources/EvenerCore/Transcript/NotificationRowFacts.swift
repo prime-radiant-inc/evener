@@ -26,14 +26,21 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// go, like the reminder about quiet jobs: it folds like any notice,
     /// its words beneath its line.
     public var isNotice: Bool
+    /// The delivered output Find searches beyond the line the row shows.
+    private let fullOutput: String?
 
     /// How much of a matched line before the match leads into it.
     static let matchLeadIn = 24
+    /// How many UTF-8 bytes of a notification's delivered output Find reads.
+    /// This is the hub's largest job-output page (`jobOutputPageMaxBytes`,
+    /// 64 KiB), so very large outputs keep Find bounded.
+    static let searchOutputLimit = jobOutputPageMaxBytes
 
     /// `watchedJobName` is what the job a watch names runs, when the
     /// session's activity knows; it names the job in place of its id.
     public init(_ notification: SteeringNotification, watchedJobName: String? = nil) {
         let excerpt = plainOutput(notification.excerpt)
+        fullOutput = Self.searchableOutput(notification, excerpt: excerpt)
         evidence = nil
         concerns = notification.concerns
         isNotice = false
@@ -92,15 +99,67 @@ public struct NotificationRowFacts: Equatable, Sendable {
         return excerpt.flatMap(lastLine).map(Evidence.output)
     }
 
-    /// The words Find reads in the row: its name, its evidence and its
-    /// concerns.
+    /// The words Find reads in the row: its name, its evidence, its concerns
+    /// and the notification's whole delivered output, capped for very large
+    /// outputs.
     public var searchText: String {
         var fields = [name]
+        var shown: String?
         switch evidence {
-        case .output(let text), .report(let text), .words(let text): fields.append(text)
+        case .output(let text), .report(let text), .words(let text): shown = text
         case nil: break
         }
-        return (fields.compactMap { $0 } + concerns).joined(separator: "\n")
+        // The row's own line stays searchable even when its output is cut.
+        if let shown, !outputCovers(shown) { fields.append(shown) }
+        fields.append(fullOutput)
+        fields += concerns
+        let joined = fields.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        return Self.capped(joined, toBytes: Self.searchOutputLimit)
+    }
+
+    /// Whether the delivered output Find reads already contains the line the
+    /// row shows. A matched output line's preview leads with an ellipsis when
+    /// the match sits late in a long line.
+    private func outputCovers(_ shown: String) -> Bool {
+        guard let fullOutput else { return false }
+        if shown.hasPrefix(fullOutput) || shown.hasPrefix(fullOutput.trimmed) { return true }
+        if fullOutput.contains(shown) { return true }
+        return shown.hasPrefix("…") && fullOutput.contains(String(shown.dropFirst()))
+    }
+
+    private static func searchableOutput(_ notification: SteeringNotification, excerpt: String?) -> String? {
+        var fields: [String?] = [notification.message, notification.prose, excerpt, notification.error]
+        switch notification.watchBody {
+        case .outputMatched(let text, _):
+            if let text = text.flatMap(plainOutput), excerpt?.contains(text) != true { fields.append(text) }
+        case .teardown(let reason), .reason(let reason):
+            fields.append(reason.nonBlank)
+        case .prose, .eventTriggered, .progressTick, nil:
+            break
+        }
+        var seen = Set<String>()
+        var unique: [String] = []
+        for field in fields.compactMap({ $0 }) where !field.isEmpty {
+            let piece = capped(field, toBytes: searchOutputLimit)
+            guard !piece.isEmpty, seen.insert(piece).inserted else { continue }
+            unique.append(piece)
+        }
+        guard !unique.isEmpty else { return nil }
+        return capped(unique.joined(separator: "\n"), toBytes: searchOutputLimit)
+    }
+
+    /// `text` cut to at most `limit` UTF-8 bytes without splitting a character.
+    private static func capped(_ text: String, toBytes limit: Int) -> String {
+        var used = 0
+        var end = text.startIndex
+        while end < text.endIndex {
+            let next = text.index(after: end)
+            let bytes = text[end..<next].utf8.count
+            guard used + bytes <= limit else { break }
+            used += bytes
+            end = next
+        }
+        return end == text.endIndex ? text : String(text[..<end])
     }
 }
 
