@@ -119,7 +119,7 @@ test("the inventory wait uses the shared loader", async () => {
 });
 
 test("shows independent connection, turn refusal, manual override and operation states", async () => {
-  const loginCommand = "'/srv/pi runtime/pi-acp' --terminal-login";
+  const loginCommand = "'/srv/pi runtime/pi'";
   const unsupportedReason = "Host runtime fixture detail";
   const fake = start(false);
   fake.on(
@@ -129,7 +129,16 @@ test("shows independent connection, turn refusal, manual override and operation 
         host: "beta",
         account,
         entries: [
-          { ...pi, installed: true, registered: true, turnLoginRequired: true, connection: "opened", loginCommand },
+          { ...pi, installed: true, registered: true, connection: "opened", loginCommand },
+          {
+            ...pi,
+            id: "refused",
+            label: "Refused fixture",
+            installed: true,
+            registered: true,
+            turnLoginRequired: true,
+            connection: "opened",
+          },
           {
             ...pi,
             id: "manual",
@@ -163,6 +172,8 @@ test("shows independent connection, turn refusal, manual override and operation 
   await screen.findByText(pi.label);
   expect(action("check")).toBeTruthy();
   expect(action("disable")).toBeTruthy();
+  expect(action("instructions", "refused")).toBeTruthy();
+  expect(action("instructions", "manual")).toBeNull();
   expect(action("instructions")).toBeTruthy();
   // A damaged managed publication is removable: Remove is the way out when
   // repair cannot succeed.

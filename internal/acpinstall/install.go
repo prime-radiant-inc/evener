@@ -79,11 +79,6 @@ func (h *platform) describe(id string) (Recipe, bool) {
 	}
 	var r Recipe
 	arts := catalogs[id](id, h.os, h.arch)
-	if id == "pi" && len(arts) > 0 {
-		for _, p := range piAdapterPackages[1:] {
-			arts = append(arts, piPackage(p))
-		}
-	}
 	for _, a := range arts {
 		r.Packages = append(r.Packages, a.name)
 		r.Versions = append(r.Versions, a.version)
@@ -234,7 +229,8 @@ func LaunchBlocked(stateDir, id string) bool {
 	if _, err := os.Lstat(filepath.Join(dst, "receipt.json")); errors.Is(err, os.ErrNotExist) && !known {
 		return false // Operator-provided executable without an installer receipt.
 	}
-	for _, a := range components(id) {
+	arts := components(id)
+	for _, a := range arts {
 		if _, err := exec.LookPath(filepath.Join(dst, "bin", a.name)); err != nil {
 			if !known {
 				damaged.LoadOrStore(dst, observedDamage(stateDir, id, nil))
@@ -244,27 +240,15 @@ func LaunchBlocked(stateDir, id string) bool {
 	}
 	// A first launch can arrive before Settings has ever inspected the
 	// installation, and intact executable names do not make it launchable:
-	// a receipt-recorded file the vendor needs at startup — the Pi adapter's
-	// entrypoint — must still be present and readable by this account, or
-	// the start dies mid-launch and the keyed draft stays blocked after the
-	// file is restored. The check is the same readable recorded shape the
-	// ambient scan compares.
-	if RecordedFilesFingerprint(stateDir, id) == "" {
+	// every receipt-recorded file must still be present and readable by this
+	// account, or the start dies mid-launch and the keyed draft stays blocked
+	// after the file is restored. The check is the same readable recorded
+	// shape the ambient scan compares.
+	sums, err := recordedFiles(dst)
+	if err != nil || stalePi(arts, sums) || fingerprint(dst, arts, sums) == "" {
 		return true
 	}
 	if !known {
-		// A first launch can arrive before Settings has ever inspected the
-		// installation, and the recorded shape above is stat-only, so a
-		// pre-upgrade bundle still carrying its private-node launcher would
-		// execute the bundled Node the connector split retired. The same
-		// single-file comparison Inspect runs refuses that launcher before it
-		// can execute and shares the recorded-damage guards, so the row routes
-		// to repair; a launcher in the current PATH-based shape stays eligible
-		// without a prior Settings visit.
-		if err := verifyLauncher(filepath.Join(dst, "bin"), components(id)); err != nil {
-			damaged.LoadOrStore(dst, observedDamage(stateDir, id, err))
-			return true
-		}
 		return false
 	}
 	d := previous.(damage)
@@ -339,12 +323,6 @@ func install(ctx context.Context, dst string, arts []artifact) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if a.format == "npm-lock" {
-			if err := installLockedPi(ctx, bin); err != nil {
-				return fmt.Errorf("install %s: %w", a.name, err)
-			}
-			continue
-		}
 		archive := filepath.Join(work, a.sha256)
 		if _, err := os.Stat(archive); errors.Is(err, os.ErrNotExist) {
 			if err := download(ctx, a, archive); err != nil {
@@ -399,11 +377,11 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if stalePi(arts, sums) {
+		return false, repair("pi-acp")
+	}
 	got, err := snapshot(bin, arts)
 	if err != nil {
-		return false, err
-	}
-	if err := verifyLauncher(bin, arts); err != nil {
 		return false, err
 	}
 	stale := removedReceipt(arts, sums)
@@ -413,7 +391,7 @@ func inspect(dst string, arts []artifact) (bool, error) {
 		if got[name] != sum {
 			mismatch := fmt.Errorf("changed component: %s", name)
 			for _, a := range arts {
-				if name == a.name || (a.format == "npm-lock" && strings.HasPrefix(name, "node_modules/")) {
+				if name == a.name {
 					mismatch = repair(a.name)
 					break
 				}
@@ -443,23 +421,10 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	return true, nil
 }
 
-// verifyLauncher pins a connector whose executable bytes the installer writes
-// rather than extracts. A pre-split Pi receipt matches its own private-node
-// launcher, so only a comparison with the current shape finds it and routes
-// the installation to repair.
-func verifyLauncher(bin string, arts []artifact) error {
-	if len(arts) == 0 || arts[0].format != "npm-lock" {
-		return nil
-	}
-	path := filepath.Join(bin, arts[0].name)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return &absentFileError{repair(arts[0].name), path}
-	}
-	if string(data) == piLauncher {
-		return nil
-	}
-	return &changedFileError{repair(arts[0].name), path, fmt.Sprintf("%x", sha256.Sum256(data))}
+// Both npm launchers use the same executable name as the standalone Pi
+// connector. Check the release pin before trusting either launcher's files.
+func stalePi(arts []artifact, sums map[string]string) bool {
+	return len(arts) == 1 && arts[0].name == "pi-acp" && sums["@pi-acp"] != arts[0].sha256
 }
 
 // removedReceipt reports whether the receipt names a component the current
@@ -534,16 +499,23 @@ func RecordedFilesFingerprint(stateDir, id string) string {
 	if err != nil {
 		return ""
 	}
-	for _, dir := range []string{dst, filepath.Join(dst, "bin")} {
-		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-			return ""
-		}
-	}
-	sums, err := readReceipt(dst)
+	sums, err := recordedFiles(dst)
 	if err != nil {
 		return ""
 	}
-	arts := components(id)
+	return fingerprint(dst, components(id), sums)
+}
+
+func recordedFiles(dst string) (map[string]string, error) {
+	for _, dir := range []string{dst, filepath.Join(dst, "bin")} {
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+			return nil, errors.New("unrecognized installation")
+		}
+	}
+	return readReceipt(dst)
+}
+
+func fingerprint(dst string, arts []artifact, sums map[string]string) string {
 	stale := removedReceipt(arts, sums)
 	dropRemoved(sums, arts, stale)
 	for _, a := range arts {

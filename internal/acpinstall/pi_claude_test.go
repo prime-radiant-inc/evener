@@ -1,32 +1,40 @@
 package acpinstall
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 func TestPiClaudeDistributions(t *testing.T) {
-	for _, osName := range []string{"linux", "darwin"} {
-		for _, arch := range []string{"amd64", "arm64"} {
-			for id, want := range map[string][]string{"pi": {"pi-acp"}, "claude": {"claude-agent-acp"}} {
-				files := piClaude(id, osName, arch)
-				if len(files) != len(want) {
-					t.Fatalf("%s/%s/%s: %v", id, osName, arch, files)
-				}
-				for i, f := range files {
-					u, err := url.Parse(f.url)
-					h, digestErr := hex.DecodeString(f.sha256)
-					if f.name != want[i] || f.version == "" || err != nil || u.Scheme != "https" || digestErr != nil || len(h) != 32 {
-						t.Fatalf("%s: %+v", id, f)
-					}
-				}
+	for _, p := range []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"} {
+		osName, arch, _ := strings.Cut(p, "/")
+		t.Run(p, func(t *testing.T) {
+			pi := piClaude("pi", osName, arch)
+			if len(pi) != 1 {
+				t.Fatalf("pi recipe = %+v, want one release", pi)
 			}
-		}
+			f := pi[0]
+			if f.name != "pi-acp" || f.version != "0.1.23" ||
+				f.url != "https://github.com/atrium-cloud/pi-acp/releases/download/v0.1.23/pi-acp.zip" ||
+				f.sha256 != "fa6cb4db168a0f850f8416b2a13de9d0969aa1811f4ab6018cc21f26546889ef" ||
+				f.member != "pi-acp" || f.format != "zip" {
+				t.Fatalf("pi recipe = %+v", f)
+			}
+			claude := piClaude("claude", osName, arch)
+			if len(claude) != 1 {
+				t.Fatalf("claude recipe = %+v", claude)
+			}
+			c := claude[0]
+			u, err := url.Parse(c.url)
+			digest, digestErr := hex.DecodeString(c.sha256)
+			if c.name != "claude-agent-acp" || c.version == "" || err != nil || u.Scheme != "https" || digestErr != nil || len(digest) != sha256.Size || c.member != "claude-agent-acp" || c.format == "" {
+				t.Fatalf("claude recipe = %+v", c)
+			}
+		})
 	}
 	for _, id := range []string{"pi", "claude"} {
 		if piClaude(id, "linux", "386") != nil || piClaude(id, "freebsd", "amd64") != nil {
@@ -38,51 +46,29 @@ func TestPiClaudeDistributions(t *testing.T) {
 	}
 }
 
-func TestPiAdapterDependencyIntegrity(t *testing.T) {
-	for _, p := range piAdapterPackages {
-		a := piPackage(p)
-		u, err := url.Parse(a.url)
-		digest, hashErr := hex.DecodeString(a.sha256)
-		if err != nil || u.Host != "registry.npmjs.org" || u.Scheme != "https" || hashErr != nil || len(digest) != 32 || a.version == "" {
-			t.Fatal(a)
+func TestDescribePiDisclosesOnlyRelease(t *testing.T) {
+	for _, p := range []struct{ osName, arch string }{
+		{"linux", "amd64"},
+		{"linux", "arm64"},
+		{"darwin", "amd64"},
+		{"darwin", "arm64"},
+	} {
+		h := platform{os: p.osName, arch: p.arch}
+		r, ok := h.describe("pi")
+		if !ok || !r.Supported ||
+			!slices.Equal(r.Packages, []string{"pi-acp"}) ||
+			!slices.Equal(r.Versions, []string{"0.1.23"}) ||
+			!slices.Equal(r.Sources, []string{"https://github.com/atrium-cloud/pi-acp/releases/download/v0.1.23/pi-acp.zip"}) {
+			t.Fatalf("describe(pi) on %s/%s = %+v, known=%v", p.osName, p.arch, r, ok)
 		}
-	}
-	if len(piAdapterPackages) != 9 {
-		t.Fatalf("unexpected dependency count: %d", len(piAdapterPackages))
 	}
 }
 
-// TestPiLauncherRunsAdapterOnOperatorNode pins the connector boundary: the
-// launcher is a thin shim that runs the pinned adapter on whatever node the
-// operator's PATH provides, never on a runtime shipped beside it.
-func TestPiLauncherRunsAdapterOnOperatorNode(t *testing.T) {
-	bin := t.TempDir()
-	entry := filepath.Join(bin, "node_modules", "pi-acp", "dist", "index.js")
-	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
-		t.Fatal(err)
+func TestPiConnectorUsesOperatorNode(t *testing.T) {
+	if !ConnectorNeedsNode("pi") {
+		t.Fatal("pi connector no longer requires operator Node")
 	}
-	if err := os.WriteFile(entry, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	launcher := filepath.Join(bin, "pi-acp")
-	if err := os.WriteFile(launcher, []byte(piLauncher), 0700); err != nil {
-		t.Fatal(err)
-	}
-	nodeDir := t.TempDir()
-	trace := filepath.Join(nodeDir, "trace")
-	if err := os.WriteFile(filepath.Join(nodeDir, "node"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$PI_TRACE\"\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(launcher, "one", "two")
-	cmd.Env = []string{"PATH=" + nodeDir, "PI_TRACE=" + trace}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("launcher: %v: %s", err, out)
-	}
-	data, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := strings.Join([]string{entry, "one", "two"}, "\n") + "\n"; string(data) != want {
-		t.Fatalf("node argv = %q, want %q", data, want)
+	if ConnectorNeedsNode("claude") {
+		t.Fatal("native claude connector requires Node")
 	}
 }

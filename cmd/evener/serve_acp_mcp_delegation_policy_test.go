@@ -3,8 +3,7 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -19,18 +18,20 @@ func delegationAndSurfaceToolNames() []string {
 	return append(names, mcpDelegationToolNames...)
 }
 
-// resumeBothEnabledRootWithOverlay starts one root opted into both the surface
-// tools and the children allowlist, retires it, then resumes it under the
-// overlay body the caller supplies. The recorded binding outlives the overlay,
-// so a resumed helper still sees the descriptor it was started with.
-func resumeBothEnabledRootWithOverlay(t *testing.T, resumedOverlay string) (*acpMCPFixture, []acp.McpServer, func()) {
+// resumeBothEnabledRootWithOverlay starts one root for the harness opted into
+// both the surface tools and the children allowlist, retires it, then resumes
+// it under the overlay body the caller supplies. The recorded binding outlives
+// the overlay, so a resumed helper still sees the descriptor it was started
+// with.
+func resumeBothEnabledRootWithOverlay(t *testing.T, harness, resumedOverlay string) (*acpMCPFixture, []acp.McpServer, func()) {
 	t.Helper()
 	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") +
-		"\n[mcp.fixture]\ntools = true\nchildren = [\"opencode\"]\n")
-	_, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	overlay := fmt.Sprintf("\n[mcp.%s]\ntools = true\nchildren = [\"opencode\"]\n", harness)
+	rootRow := f.rootHarness(harness, "acp-wire-resumable-peer")
+	f.writeHarnesses(rootRow + overlay)
+	_, entry, closeOwner := f.boot("--acp-harness", harness)
 	closeOwner()
-	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + resumedOverlay)
+	f.writeHarnesses(rootRow + resumedOverlay)
 	_, _, closeResumed := f.boot("--resume", entry.SessionID)
 	servers := f.recordedServers("session-resume-mcp.json")
 	return f, servers, closeResumed
@@ -40,23 +41,28 @@ func resumeBothEnabledRootWithOverlay(t *testing.T, resumedOverlay string) (*acp
 // root opted into both the surface tools and the children allowlist lists
 // exactly the fourteen tools.
 func TestServeACPMCPBothEnabledRootListsSurfaceAndDelegationTools(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
-		"\n[mcp.fixture]\ntools = true\nchildren = [\"opencode\"]\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	defer closeOwner()
-	f.completeTurn(client, entry, "mcp-both-enabled")
+	for _, harness := range []string{"fixture", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			overlay := fmt.Sprintf("\n[mcp.%s]\ntools = true\nchildren = [\"opencode\"]\n", harness)
+			rootRow := f.rootHarness(harness, "acp-wire-peer")
+			f.writeHarnesses(rootRow + overlay)
+			client, entry, closeOwner := f.boot("--acp-harness", harness)
+			defer closeOwner()
+			f.completeTurn(client, entry, "mcp-both-enabled")
 
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	defer session.close()
-	initializeMCPHelper(t, session)
+			stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+			session := launchMCPHelperAfterBinding(t, stdio)
+			defer session.close()
+			initializeMCPHelper(t, session)
 
-	want := delegationAndSurfaceToolNames()
-	listed := listMCPTools(t, session, 2)
-	if !delegationToolSetMatches(listed, want) {
-		t.Errorf("both-enabled tools/list returned %d tool(s) %v, want exactly the 14 surface and delegation tools %v",
-			len(listed), listed, want)
+			want := delegationAndSurfaceToolNames()
+			listed := listMCPTools(t, session, 2)
+			if !delegationToolSetMatches(listed, want) {
+				t.Errorf("both-enabled tools/list returned %d tool(s) %v, want exactly the 14 surface and delegation tools %v",
+					len(listed), listed, want)
+			}
+		})
 	}
 }
 
@@ -64,28 +70,34 @@ func TestServeACPMCPBothEnabledRootListsSurfaceAndDelegationTools(t *testing.T) 
 // surface-only root lists exactly the ten D1 tools and refuses the delegation
 // tools as no admitted binding, not as unimplemented ones.
 func TestServeACPMCPDelegationDisabledRefusesDelegationTools(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\ntools = true\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	defer closeOwner()
-	f.completeTurn(client, entry, "mcp-surface-only")
+	for _, harness := range []string{"fixture", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			overlay := fmt.Sprintf("\n[mcp.%s]\ntools = true\n", harness)
+			rootRow := f.rootHarness(harness, "acp-wire-peer")
+			f.writeHarnesses(rootRow + overlay)
+			client, entry, closeOwner := f.boot("--acp-harness", harness)
+			defer closeOwner()
+			f.completeTurn(client, entry, "mcp-surface-only")
 
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	defer session.close()
-	initializeMCPHelper(t, session)
+			stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+			session := launchMCPHelperAfterBinding(t, stdio)
+			defer session.close()
+			initializeMCPHelper(t, session)
 
-	listed := listMCPTools(t, session, 2)
-	if !delegationToolSetMatches(listed, mcpHelperToolNames) {
-		t.Errorf("surface-only tools/list returned %d tool(s) %v, want exactly the ten surface tools %v",
-			len(listed), listed, mcpHelperToolNames)
-	}
-	for i, tool := range []string{"delegate_read", "delegate_stop"} {
-		class, code := callMCPTool(session, 10+i, tool)
-		if class != mcpReplyError || code != wantBindingRefusalCode {
-			t.Errorf("surface-only tools/call %s outcome = %q with code %d, want the no-admitted-binding refusal %d",
-				tool, class, code, wantBindingRefusalCode)
-		}
+			listed := listMCPTools(t, session, 2)
+			if !delegationToolSetMatches(listed, mcpHelperToolNames) {
+				t.Errorf("surface-only tools/list returned %d tool(s) %v, want exactly the ten surface tools %v",
+					len(listed), listed, mcpHelperToolNames)
+			}
+			for i, tool := range []string{"delegate_read", "delegate_stop"} {
+				class, code := callMCPTool(session, 10+i, tool)
+				if class != mcpReplyError || code != wantBindingRefusalCode {
+					t.Errorf("surface-only tools/call %s outcome = %q with code %d, want the no-admitted-binding refusal %d",
+						tool, class, code, wantBindingRefusalCode)
+				}
+			}
+		})
 	}
 }
 
@@ -94,9 +106,20 @@ func TestServeACPMCPDelegationDisabledRefusesDelegationTools(t *testing.T) {
 // are refused as no admitted binding, and read and stop get past protocol
 // gating to the unimplemented dispatcher.
 func TestServeACPMCPRevokedDelegationKeepsListingAndGatesStartSend(t *testing.T) {
-	_, servers, closeResumed := resumeBothEnabledRootWithOverlay(t, "\n[mcp.fixture]\ntools = true\n")
-	defer closeResumed()
+	for _, harness := range []string{"fixture", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			overlay := fmt.Sprintf("\n[mcp.%s]\ntools = true\n", harness)
+			_, servers, closeResumed := resumeBothEnabledRootWithOverlay(t, harness, overlay)
+			defer closeResumed()
+			assertRevokedDelegationSurface(t, servers)
+		})
+	}
+}
 
+// assertRevokedDelegationSurface drives a resumed helper whose delegation
+// grant the current overlay revoked.
+func assertRevokedDelegationSurface(t *testing.T, servers []acp.McpServer) {
+	t.Helper()
 	stdio := requireEvenerStdio(t, servers)
 	session := launchMCPHelperAfterBinding(t, stdio)
 	defer session.close()
@@ -127,23 +150,4 @@ func TestServeACPMCPRevokedDelegationKeepsListingAndGatesStartSend(t *testing.T)
 				tool, code, wantBindingRefusalCode, wantLivePromptRefusalCode)
 		}
 	}
-}
-
-// TestServeACPMCPDelegationSuppressedForPi pins that a pi root declaring a
-// children allowlist gets no evener helper at all: pi suppresses the parent
-// binding, and the children allowlist rides that binding.
-func TestServeACPMCPDelegationSuppressedForPi(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.installPiAdapter("acp-wire-peer")
-	if err := os.WriteFile(filepath.Join(f.root, "acp-harnesses-managed.toml"), []byte("enabled=['pi']\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	f.writeHarnesses("[mcp.pi]\nchildren = [\"opencode\"]\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "pi")
-	defer closeOwner()
-	f.completeTurn(client, entry, "pi-delegation-children")
-
-	// No descriptor means neither the four delegation tools nor any surface
-	// tool is reachable through a helper on this root.
-	assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
 }

@@ -194,6 +194,9 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
         <PropertyList
           rows={inventory.entries.map((entry) => {
             const needsLogin = entry.connection === "loginRequired" || entry.turnLoginRequired;
+            // Pi can open an ACP session before a provider is configured.
+            const piSetup = entry.id === "pi" && !!entry.loginCommand;
+            const showLogin = piSetup || needsLogin;
             const operation = entry.operation;
             return {
               label: entry.label,
@@ -324,7 +327,7 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                       )}
                     </div>
                   )}
-                  {needsLogin && instructions === entry.id && (
+                  {showLogin && instructions === entry.id && (
                     <p>
                       Sign in with the vendor as <strong>{inventory.account}</strong> on{" "}
                       <strong>{inventory.host}</strong>.{" "}
@@ -333,14 +336,14 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                           Run <code>{entry.loginCommand}</code> there.{" "}
                         </>
                       )}
-                      Then check the connection again.
+                      {piSetup ? "Choose a provider in Pi, then try a prompt." : "Then check the connection again."}
                     </p>
                   )}
                 </>
               ),
               actions: (
                 <div className={styles.actions}>
-                  {needsLogin && (
+                  {showLogin && (
                     <Button
                       size="sm"
                       data-action="instructions"

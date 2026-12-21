@@ -34,6 +34,17 @@ func TestLiveInstall(t *testing.T) {
 			}
 			bin := filepath.Join(root, "harnesses", id, "bin")
 			env := []string{"HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "PATH=" + bin + ":" + os.Getenv("PATH")}
+			if id == "pi" {
+				pi, err := exec.LookPath("pi")
+				if err != nil {
+					t.Skip("operator Pi executable is not on PATH")
+				}
+				pi, err = filepath.Abs(pi)
+				if err != nil {
+					t.Fatal(err)
+				}
+				env = append(env, "PI_ACP_PI_BIN="+pi)
+			}
 			entry := filepath.Join(bin, components(id)[0].name)
 			if st, err := os.Lstat(entry); err != nil || !st.Mode().IsRegular() {
 				t.Fatalf("bad entry point %s: %v", entry, err)
@@ -41,7 +52,7 @@ func TestLiveInstall(t *testing.T) {
 			cmd := exec.Command(entry)
 			cmd.Env, cmd.Dir = env, t.TempDir()
 			s, err := acpclient.Open(ctx, cmd, cmd.Dir, "", nil, nil, nil)
-			needsLogin := id == "codex" || id == "pi"
+			needsLogin := id == "codex"
 			if needsLogin && errors.Is(err, acpclient.ErrStartAuthRequired) {
 				return
 			}

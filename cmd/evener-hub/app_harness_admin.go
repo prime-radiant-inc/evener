@@ -41,7 +41,11 @@ func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r := appwire.HarnessEntry{ID: e.ID, Label: e.Label, BuiltIn: e.BuiltIn, Manual: e.Manual, Registered: e.Registered, Installed: e.Installed, ConfigPath: e.ConfigPath}
 	r.LoginCommand = e.LoginCommand
 	r.LaunchBlocked = e.LaunchBlocked
-	r.Connector, r.ConnectorVersion = e.Connector, e.ConnectorVersion
+	r.Connector = e.Connector
+	// A blocked Pi receipt can belong to a different connector than the recipe.
+	if e.ID != "pi" || !e.LaunchBlocked {
+		r.ConnectorVersion = e.ConnectorVersion
+	}
 	r.ConfiguredCommand = e.ConfiguredCommand
 	r.Agent, r.AgentPath, r.AgentSource = e.Agent, e.AgentPath, e.AgentSource
 	r.Leftover = e.Leftover

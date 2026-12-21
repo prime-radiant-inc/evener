@@ -475,57 +475,61 @@ func TestServeACPDelegationSendRefusesNarrowedAllowlist(t *testing.T) {
 		narrowHarness = "child-narrow"
 		keepHarness   = "child-keep"
 	)
-	f := newACPMCPFixture(t)
-	rootRow := func() string { return f.wireHarness("acp-wire-resumable-peer") }
-	childRows := func() string {
-		return f.delegationChildHarness(narrowHarness, t.TempDir(), "resume-capable") +
-			f.delegationChildHarness(keepHarness, t.TempDir(), "echo-brief")
-	}
-	f.writeHarnesses(rootRow() + childRows() +
-		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q, %q]\n", narrowHarness, keepHarness))
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	held := f.startHeldTurn(client, entry)
-	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
-	session := launchMCPHelperAfterBinding(t, stdio)
-	initializeMCPHelper(t, session)
+	for _, harness := range []string{"fixture", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			rootRow := f.rootHarness(harness, "acp-wire-resumable-peer")
+			childRows := func() string {
+				return f.delegationChildHarness(narrowHarness, t.TempDir(), "resume-capable") +
+					f.delegationChildHarness(keepHarness, t.TempDir(), "echo-brief")
+			}
+			f.writeHarnesses(rootRow + childRows() +
+				fmt.Sprintf("\n[mcp.%s]\nchildren = [%q, %q]\n", harness, narrowHarness, keepHarness))
+			client, entry, closeOwner := f.boot("--acp-harness", harness)
+			held := f.startHeldTurn(client, entry)
+			stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
+			session := launchMCPHelperAfterBinding(t, stdio)
+			initializeMCPHelper(t, session)
 
-	narrow := startDelegation(t, session, 10, map[string]any{
-		"harness": narrowHarness, "name": "narrow",
-		"brief": "settle before the allowlist narrows", "request_id": "req-narrow-1",
-	})
-	settled := waitDelegationSettled(t, session, 20, narrow.Run)
+			narrow := startDelegation(t, session, 10, map[string]any{
+				"harness": narrowHarness, "name": "narrow",
+				"brief": "settle before the allowlist narrows", "request_id": "req-narrow-1",
+			})
+			settled := waitDelegationSettled(t, session, 20, narrow.Run)
 
-	f.cancelHeldTurn(client, entry, held.Turn)
-	session.close()
-	closeOwner()
+			f.cancelHeldTurn(client, entry, held.Turn)
+			session.close()
+			closeOwner()
 
-	// The current profile admits only the kept harness, so the resumed root's
-	// live intersection is non-empty while the existing child's harness is out.
-	f.writeHarnesses(rootRow() + childRows() +
-		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", keepHarness))
-	if err := os.Remove(filepath.Join(f.wd, "prompt-count")); err != nil && !os.IsNotExist(err) {
-		t.Fatalf("clear the first boot's prompt count: %v", err)
-	}
-	client, entry, closeOwner = f.boot("--resume", entry.SessionID)
-	defer closeOwner()
-	// A resumed root replays the first boot's admitted mutation, so the held
-	// turn needs an id the previous worker never used to reach the vendor.
-	held = f.startHeldTurnAs(client, entry, "mcp-hold-resumed")
-	defer f.cancelHeldTurnAs(client, entry, held.Turn, "mcp-hold-resumed")
-	stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
-	session = launchMCPHelperAfterBinding(t, stdio)
-	defer session.close()
-	initializeMCPHelper(t, session)
+			// The current profile admits only the kept harness, so the resumed root's
+			// live intersection is non-empty while the existing child's harness is out.
+			f.writeHarnesses(rootRow + childRows() +
+				fmt.Sprintf("\n[mcp.%s]\nchildren = [%q]\n", harness, keepHarness))
+			if err := os.Remove(filepath.Join(f.wd, "prompt-count")); err != nil && !os.IsNotExist(err) {
+				t.Fatalf("clear the first boot's prompt count: %v", err)
+			}
+			client, entry, closeOwner = f.boot("--resume", entry.SessionID)
+			defer closeOwner()
+			// A resumed root replays the first boot's admitted mutation, so the held
+			// turn needs an id the previous worker never used to reach the vendor.
+			held = f.startHeldTurnAs(client, entry, "mcp-hold-resumed")
+			defer f.cancelHeldTurnAs(client, entry, held.Turn, "mcp-hold-resumed")
+			stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
+			session = launchMCPHelperAfterBinding(t, stdio)
+			defer session.close()
+			initializeMCPHelper(t, session)
 
-	if code := delegationToolErrorCode(t, session, 30, "delegate_send", map[string]any{
-		"child_id": narrow.ChildID, "after_run": settled.Run,
-		"brief": "a follow-up the narrowed allowlist refuses", "request_id": "req-narrow-2",
-	}); code != "not_allowlisted" {
-		t.Fatalf("narrowed-allowlist follow-up refusal code = %q, want %q", code, "not_allowlisted")
-	}
-	manifest := readDelegationManifest(t, session, 31)
-	if len(manifest.Children) != 1 || manifest.Children[0].ChildID != narrow.ChildID {
-		t.Fatalf("delegate_read manifest = %+v, want the narrowed child still readable", manifest.Children)
+			if code := delegationToolErrorCode(t, session, 30, "delegate_send", map[string]any{
+				"child_id": narrow.ChildID, "after_run": settled.Run,
+				"brief": "a follow-up the narrowed allowlist refuses", "request_id": "req-narrow-2",
+			}); code != "not_allowlisted" {
+				t.Fatalf("narrowed-allowlist follow-up refusal code = %q, want %q", code, "not_allowlisted")
+			}
+			manifest := readDelegationManifest(t, session, 31)
+			if len(manifest.Children) != 1 || manifest.Children[0].ChildID != narrow.ChildID {
+				t.Fatalf("delegate_read manifest = %+v, want the narrowed child still readable", manifest.Children)
+			}
+		})
 	}
 }
 
@@ -1590,9 +1594,8 @@ func TestServeACPDelegationSupportsResumePersisted(t *testing.T) {
 // data here; the tool allowlist is what admits it.
 //
 // The root side of every row is the fixture harness, so the ids below name
-// child harnesses. Root-side Pi suppression does not reach them: it denies the
-// delegation surface to a root whose own profile id is "pi", while an installed
-// Pi stays a legal delegated child. The pi row proves that boundary.
+// child harnesses. An installed Pi stays a legal delegated child, and an
+// opted-in Pi root delegates like any other profile.
 var delegationQualificationHarnesses = []string{"opencode", "pi", "claude", "codex"}
 
 // delegationStopStatus asks delegate_stop for its structured status and fails
