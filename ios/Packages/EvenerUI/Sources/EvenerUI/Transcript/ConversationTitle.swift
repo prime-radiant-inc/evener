@@ -16,16 +16,28 @@ private struct ConversationTitle: ViewModifier {
     /// Whether the transcript has scrolled the heading out of its way. The
     /// transcript sets it from the person's reading direction.
     @State private var hidden = false
+    /// Whether the transcript has content scrolled up under the heading. The
+    /// transcript sets it from its scroll geometry.
+    @State private var contentUnderHeading = false
+    /// How far below the heading the transcript reaches full strength.
+    private static let fadeHeight: CGFloat = 30
 
     func body(content: Content) -> some View {
         let showsHeading = showsHeading(readingBack: hidden, finding: scope.presentation.find != nil)
+        // At rest at its top the first row stands clear of the fade, and the
+        // transcript's own bar for located history must not be veiled by it.
+        let showsFade = showsHeading && contentUnderHeading
+            && !scope.presentation.showingLocatedHistory && !scope.presentation.isSeekingBoardHit
         content
             .environment(\.conversationHeadingHidden, $hidden)
+            .environment(\.transcriptUnderHeading, $contentUnderHeading)
             // The bar's inline title stands in for the heading, and only then.
             .navigationTitle(name)
             .toolbar(removing: showsHeading ? .title : nil)
-            // The heading is one of the system's bars, so the transcript fades
-            // out under it.
+            // Under the bar's inline title the transcript fades as it does under
+            // any system bar. The large heading is too tall for that effect to
+            // keep its words clear, so it stands on paper and the transcript
+            // fades in below it.
             .scrollEdgeEffectStyle(.soft, for: .top)
             .safeAreaBar(edge: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -36,6 +48,18 @@ private struct ConversationTitle: ViewModifier {
                     if scope.attention != .approval {
                         LivenessLine(scope: scope)
                             .padding(.horizontal, Metrics.pageMargin)
+                    }
+                }
+                .background(showsHeading ? Theme.paper : Color.clear, ignoresSafeAreaEdges: .all)
+                .overlay(alignment: .bottom) {
+                    if showsFade {
+                        LinearGradient(
+                            colors: [Theme.paper, Theme.paper.opacity(0)], startPoint: .top, endPoint: .bottom
+                        )
+                        .frame(height: Self.fadeHeight)
+                        .offset(y: Self.fadeHeight)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
                 }
             }
@@ -174,6 +198,8 @@ extension EnvironmentValues {
     /// way while the person reads earlier messages. Transcripts outside a
     /// conversation with a heading leave it false.
     @Entry var conversationHeadingHidden: Binding<Bool> = .constant(false)
+    /// Whether content has scrolled up under the session's heading.
+    @Entry var transcriptUnderHeading: Binding<Bool> = .constant(false)
     /// Horizontal travel shared by the visible blocks, zero at rest.
     @Entry var transcriptTimeReveal: CGFloat = 0
 }

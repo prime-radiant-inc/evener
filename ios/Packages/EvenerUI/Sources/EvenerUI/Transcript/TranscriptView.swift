@@ -142,6 +142,7 @@ private struct TranscriptPage: View {
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.conversationHeadingHidden) private var headingHidden
+    @Environment(\.transcriptUnderHeading) private var underHeading
     @State private var position: ScrollPosition
     // Keyboard actions read the latest geometry without invalidating the
     // transcript on every point of a finger scroll.
@@ -390,6 +391,8 @@ private struct TranscriptPage: View {
                     }
                 }
                 if viewportHeight != new.viewportHeight { viewportHeight = new.viewportHeight }
+                let isUnderHeading = new.readableTop > 0.5
+                if underHeading.wrappedValue != isUnderHeading { underHeading.wrappedValue = isUnderHeading }
                 isAtEnd = new.atEnd
                 if presentation.find != nil {
                     if phase == .interacting || phase == .decelerating { presentation.leftEnd() }
