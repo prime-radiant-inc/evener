@@ -243,6 +243,14 @@ func writeRootKeys(rp ResolvedPolicy, sessionTmp string, ps *paramSet) []string 
 // defineBothSpellings):
 // macOS firmlinks give a data-volume file a second real path that EvalSymlinks
 // does not collapse, so a deny for one spelling alone is bypassable via the other.
+//
+// The per-worktree git config surfaces (<worktreesRoot>/<id>/config and
+// config.worktree) are the one exception to per-path params: they are compacted
+// into O(1) root-scoped denies (see worktreeConfigSurface). sandbox-exec
+// recompiles the whole policy at every process start and its compile cost grows
+// superlinearly with the rule and param count, so one literal per worktree made
+// every sandboxed command on a worktree-heavy repository pay seconds of
+// compilation before its command even began.
 func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	var rules []string
 	mi := 0
@@ -263,13 +271,119 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 		mi++
 	}
 	pi := 0
+	var worktreeConfigRoots []string
 	for _, p := range rp.Git.ProtectedPaths {
+		if root, ok := worktreeConfigSurface(p); ok {
+			worktreeConfigRoots = append(worktreeConfigRoots, root)
+			// A grouped surface the scoped rule does not cover — a symlink escape,
+			// whether it resolves outside the worktrees root or to a differently
+			// named file inside it — keeps the per-path deny in both firmlink
+			// spellings: the root-scoped rule only matches the config-leaf shape,
+			// and git reads a symlinked config as worktree configuration wherever
+			// it points.
+			if c := ps.canon(p); !worktreeConfigScopedCovered(c, root) {
+				for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), c) {
+					rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
+				}
+				pi++
+			}
+			continue
+		}
 		for _, k := range ps.defineBothSpellings(fmt.Sprintf("PROTECTED_%d", pi), p) {
 			rules = append(rules, "(deny file-write* "+literalAndSubpath(k)+")")
 		}
 		pi++
 	}
+	// Seed the common git dir's worktrees root even when the checkout had no
+	// linked worktrees at Resolve time: the first worktree created during the
+	// session must have its config surfaces denied from session start — the
+	// content-root grant would otherwise make them writable. dedupeRoots
+	// merges this with any root the enumeration found.
+	if rp.Git.CommonDir != "" {
+		worktreeConfigRoots = append(worktreeConfigRoots, filepath.Join(rp.Git.CommonDir, "worktrees"))
+	}
+	// One require-all rule per firmlink spelling of each worktrees root: the
+	// subpath param scopes the deny to the root, and the regex tail matches
+	// the per-worktree config surfaces beneath it (plus anything planted under
+	// those names, mirroring the literal+subpath pair the per-path form
+	// emitted). The tail is anchored by the spelling's component count — see
+	// anchoredWorktreeConfigRegex — because seatbelt searches the regex over
+	// the full resolved path; the root itself travels only as a -D param.
+	for i, root := range dedupeRoots(worktreeConfigRoots) {
+		for _, k := range ps.defineBothSpellings(fmt.Sprintf("WORKTREE_CONFIG_%d", i), root) {
+			rules = append(rules, "(deny file-write* (require-all "+subpathParam(k)+" (regex #\""+anchoredWorktreeConfigRegex(ps.pathForKey(k))+"\")))")
+		}
+	}
 	return strings.Join(rules, "\n")
+}
+
+// pathForKey returns the path a defined param key carries.
+func (ps *paramSet) pathForKey(key string) string {
+	for _, p := range ps.params {
+		if p.Key == key {
+			return p.Path
+		}
+	}
+	return ""
+}
+
+// worktreeConfigScopedCovered reports whether the root-scoped worktree-config
+// rule for root covers canonical path p. It mirrors anchoredWorktreeConfigRegex
+// exactly: the regex matches paths whose second component under the root is
+// config or config.worktree, plus their descendants. A symlinked config
+// surface resolving anywhere else stays outside the scoped rule and needs its
+// own per-path deny.
+func worktreeConfigScopedCovered(p, root string) bool {
+	rel, ok := strings.CutPrefix(p, root+"/")
+	if !ok {
+		return false
+	}
+	segs := strings.Split(rel, "/")
+	return len(segs) >= 2 && (segs[1] == "config" || segs[1] == "config.worktree")
+}
+
+// anchoredWorktreeConfigRegex builds the worktree-config deny tail for one
+// firmlink spelling of a worktrees root: the config segment must sit exactly
+// one component past the worktree-id component of that spelling, so an
+// ancestor directory named "config" cannot match the pattern through a suffix
+// (seatbelt searches the regex over the full resolved path). The component
+// count is the only root-derived value in the pattern — a number expressed as
+// repeated groups, never path text — keeping the no-interpolation invariant.
+// A worktrees root always ends in its "worktrees" segment, so the count is
+// never zero.
+func anchoredWorktreeConfigRegex(rootPath string) string {
+	n := 0
+	for seg := range strings.SplitSeq(strings.Trim(rootPath, "/"), "/") {
+		if seg != "" {
+			n++
+		}
+	}
+	return "^" + strings.Repeat("(/[^/]+)", n) + `/[^/]+/(config|config\.worktree)(/.*)?$`
+}
+
+// worktreeConfigSurface reports whether p is a per-worktree git config surface —
+// <root>/<id>/config or <root>/<id>/config.worktree, the shape
+// gitDirProtectedSurfaces enumerates for every worktree directory — and returns
+// the worktrees root. The leaf names mirror gitProtectedLeaves' config and
+// config.worktree entries; TestSeatbeltWorktreeConfigDenyScales pins that the
+// enumerator and this recognizer agree, so a new per-worktree leaf cannot
+// silently fall back to per-path O(N) denies.
+//
+// Recognition is shape-based, not restricted to the session's own admin roots:
+// a protected include target under some content directory named "worktrees"
+// groups too, over-denying writes to its siblings' config files (deny-side
+// only). That trade buys submodule worktree roots — whose git dirs are neither
+// CommonDir nor GitDir — the same O(1) treatment. Grouping by root also covers
+// worktrees created after the policy resolved.
+func worktreeConfigSurface(p string) (root string, ok bool) {
+	if base := filepath.Base(p); base != "config" && base != "config.worktree" {
+		return "", false
+	}
+	root = filepath.Dir(filepath.Dir(p))
+	if filepath.Base(root) != "worktrees" {
+		return "", false
+	}
+	return root, true
 }
 
 // unmaskedSection re-grants each of rp.UnmaskedRoots for reading, under both

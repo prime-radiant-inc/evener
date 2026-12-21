@@ -145,7 +145,12 @@ private struct TranscriptPage: View {
     @State private var position: ScrollPosition
     // Keyboard actions read the latest geometry without invalidating the
     // transcript on every point of a finger scroll.
-    private final class ReadingWindow { var top: CGFloat = 0 }
+    private final class ReadingWindow {
+        var watch: TranscriptEndWatch?
+        /// Where the person's scroll began, until it comes to rest.
+        var scrollStart: TranscriptEndWatch?
+        var top: CGFloat { watch?.readableTop ?? 0 }
+    }
     @State private var readingWindow = ReadingWindow()
     @State private var viewportHeight: CGFloat?
     @State private var visibleBlocks: [String] = []
@@ -367,14 +372,14 @@ private struct TranscriptPage: View {
     /// The list, with everything that follows where the person is in it.
     private var scrollFollowed: some View {
         list
-            .onScrollGeometryChange(for: EndWatch.self, of: EndWatch.init) { old, new in
-                readingWindow.top = new.readableTop
+            .onScrollGeometryChange(for: TranscriptEndWatch.self, of: TranscriptEndWatch.init) { old, new in
+                readingWindow.watch = new
                 // Reveal the title when the reader reaches either end, including
                 // by coasting. A programmatic jump such as Find leaves it alone.
                 if !headingMoving, phase == .interacting || phase == .decelerating {
-                    if new.atEnd || new.readableTop <= 0.5 {
+                    if new.reachedEnd(from: old) || new.readableTop <= 0.5 {
                         setHeadingHidden(false)
-                    } else if phase == .decelerating, old.atEnd,
+                    } else if phase == .decelerating, old.atEnd, !new.atEnd,
                               old.viewportHeight == new.viewportHeight,
                               new.scrolledBack(from: old) {
                         // A finger can lift while the latest message is still
@@ -403,20 +408,17 @@ private struct TranscriptPage: View {
                     }
                     return
                 }
-                if new.atEnd {
-                    presentation.reachedEnd()
-                } else if !presentation.isFollowing {
-                    return
-                } else if phase == .interacting || phase == .decelerating || new.scrolledBack(from: old) {
-                    presentation.leftEnd()
-                } else if phase == .idle {
-                    // Nothing scrolled: the end moved away from a reader who
-                    // stayed, because the list measured rows it had only
-                    // guessed at, a row grew, or the screen got shorter.
-                    // They are still at the end, and it comes back to them.
-                    pinToEnd()
+                let motion: TranscriptEndWatch.Motion = switch phase {
+                case .idle: .still
+                case .interacting, .decelerating: .reader
+                default: .other
                 }
-                // Otherwise the app is moving the list to the end itself.
+                switch new.following(from: old, isFollowing: presentation.isFollowing, motion: motion) {
+                case .follow: presentation.reachedEnd()
+                case .leave: presentation.leftEnd()
+                case .bringBackEnd: pinToEnd()
+                case .keep: break
+                }
             }
             .onScrollGeometryChange(for: Bool.self, of: Self.isNearTop) { _, near in
                 nearTop = near
@@ -435,7 +437,10 @@ private struct TranscriptPage: View {
             }
             .onScrollPhaseChange { previous, phase in
                 self.phase = phase
-                if phase == .interacting { presentation.cancelBoardHit() }
+                if phase == .interacting {
+                    presentation.cancelBoardHit()
+                    if readingWindow.scrollStart == nil { readingWindow.scrollStart = readingWindow.watch }
+                }
                 // Once the person scrolls, where they go is theirs.
                 if phase == .interacting, opening != nil {
                     opening = nil
@@ -443,6 +448,18 @@ private struct TranscriptPage: View {
                     if isAtEnd { presentation.reachedEnd() }
                 }
                 guard phase == .idle else { return }
+                let scrollStart = readingWindow.scrollStart
+                readingWindow.scrollStart = nil
+                // A drag slower than a pixel a frame never moves the list
+                // far enough between two frames to count, so the scroll as
+                // a whole is weighed when it ends.
+                if !presentation.isFollowing, opening == nil, presentation.find == nil,
+                   let scrollStart, let watch = readingWindow.watch, watch.reachedEnd(from: scrollStart) {
+                    presentation.reachedEnd()
+                    // The per-tick path reveals the heading on reaching the
+                    // end; a drag too slow for it does so here.
+                    if !headingMoving { setHeadingHidden(false) }
+                }
                 if presentation.isFollowing {
                     // A move to the end that came to rest short of it, on
                     // rows it had only guessed at, finishes the way.
@@ -555,37 +572,6 @@ private struct TranscriptPage: View {
         }
     }
 
-    /// Where the person stands to the live end.
-    private struct EndWatch: Equatable {
-        let viewportHeight: CGFloat
-        /// The last of the content is in sight above the dock at the
-        /// bottom, or all but a line of it.
-        var atEnd: Bool
-        /// Where in the content the readable part of the screen begins,
-        /// under the bars at the top.
-        var readableTop: CGFloat
-        var contentHeight: CGFloat
-
-        init(_ geometry: ScrollGeometry) {
-            // The visible rect runs under the bars once the scroll view
-            // extends beneath them; their heights are its content insets.
-            viewportHeight = max(0, geometry.visibleRect.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
-            let readableBottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
-            atEnd = geometry.contentSize.height - readableBottom < 24
-            readableTop = geometry.visibleRect.minY + geometry.contentInsets.top
-            contentHeight = geometry.contentSize.height
-        }
-
-        /// The view moved back up content that kept its height: a finger
-        /// did that, even when the scroll phase has not said so yet. Rows
-        /// measured above the screen move the offset too, but they change
-        /// the content's height with it, and a bar that comes or grows
-        /// moves the offset but not what is readable.
-        func scrolledBack(from old: EndWatch) -> Bool {
-            readableTop < old.readableTop - 0.5 && contentHeight == old.contentHeight
-        }
-    }
-
     /// Finger velocity still gives the reading direction while a title animation
     /// or an older page arriving above the reader moves the content underneath.
     private func headingFollowsFinger(_ value: DragGesture.Value) {
@@ -686,6 +672,16 @@ private struct TranscriptPage: View {
         guard !presentation.isSeekingBoardHit, !presentation.showingLocatedHistory,
               let model = scope.thread.model, model.olderFrontier != .none else { return }
         scope.thread.olderPages.request(Self.reader)
+    }
+}
+
+private extension TranscriptEndWatch {
+    init(_ geometry: ScrollGeometry) {
+        // The visible rect runs under the bars once the scroll view
+        // extends beneath them; their heights are its content insets.
+        self.init(readableTop: geometry.visibleRect.minY + geometry.contentInsets.top,
+                  viewportHeight: geometry.visibleRect.height - geometry.contentInsets.top - geometry.contentInsets.bottom,
+                  contentHeight: geometry.contentSize.height)
     }
 }
 

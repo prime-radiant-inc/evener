@@ -23,6 +23,7 @@ struct BlockSurface<Label: View, Content: View>: View {
     @Binding var isExpanded: Bool
     @ViewBuilder let label: Label
     @ViewBuilder let content: Content
+    @Environment(\.wrapsToolContent) private var wraps
 
     static var corner: CGFloat { 12 }
 
@@ -42,14 +43,18 @@ struct BlockSurface<Label: View, Content: View>: View {
                     .overlay(alignment: .topTrailing) {
                         CopyButton(copyLabel, copies: copies)
                             .padding(.leading, 18)
-                            // Text that scrolls under the control fades out before it.
                             .background {
-                                LinearGradient(
-                                    colors: [Theme.inset.opacity(0), Theme.inset],
-                                    startPoint: .leading,
-                                    endPoint: UnitPoint(x: 0.4, y: 0.5)
-                                )
-                                .accessibilityHidden(true)
+                                // Text that scrolls under the control fades out before
+                                // it. Wrapped text reserves the control's width instead,
+                                // and the fade would dim the end of a full first line.
+                                if !wraps {
+                                    LinearGradient(
+                                        colors: [Theme.inset.opacity(0), Theme.inset],
+                                        startPoint: .leading,
+                                        endPoint: UnitPoint(x: 0.4, y: 0.5)
+                                    )
+                                    .accessibilityHidden(true)
+                                }
                             }
                     }
             }

@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/gittest"
 )
 
 // These tests drive the REAL /usr/bin/sandbox-exec on macOS and assert the
@@ -212,6 +215,188 @@ func TestSeatbeltLiveGitConfigProtected(t *testing.T) {
 	if out, exit := runUnderSeatbelt(t, rp, cwd, "/bin/sh", "-c",
 		"git -c user.email=t@e -c user.name=t commit --allow-empty -m evener-live 2>&1"); exit != 0 {
 		t.Errorf("workspace-write must allow git object writes (commit) (exit=%d):\n%s", exit, out)
+	}
+}
+
+// TestSeatbeltLiveWorktreeConfigCompactedDenial: per-worktree git config
+// surfaces are denied by a bounded set of root-scoped regex rules instead of one
+// literal per worktree. The kernel must still deny writes to each linked
+// worktree's config/config.worktree — in both firmlink spellings and including a
+// planted config directory — while leaving the rest of the worktree metadata
+// writable and git functional.
+func TestSeatbeltLiveWorktreeConfigCompactedDenial(t *testing.T) {
+	requireLiveSeatbelt(t)
+	hub, worktrees := materializeWorktreeHub(t, 2)
+	// Seatbelt matches resolved paths; build probe paths the way the policy's
+	// canonicalizer does (/var -> /private/var).
+	hubResolved, err := filepath.EvalSymlinks(hub)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", hub, err)
+	}
+	net := true
+	facts := RealProber{}.Probe()
+	if !facts.SeatbeltAvailable() {
+		t.Skip("live seatbelt test: RealProber reports sandbox-exec unavailable")
+	}
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, hubResolved)
+	if err != nil {
+		t.Fatalf("Resolve(workspace-write): %v", err)
+	}
+	// Grant the alias spelling of the checkout too, so the alias probes below
+	// run against a writable alias spelling: without the grant, a DENY via the
+	// alias spelling could come from the missing grant rather than the deny
+	// rule. The alias-spelling sibling control proves the alias spelling is
+	// writable whenever nothing denies it.
+	rp.Spawned.WriteRoots = append(rp.Spawned.WriteRoots, firmlinkAlias(hubResolved))
+
+	admin := filepath.Join(hubResolved, ".git", "worktrees")
+	entries, err := os.ReadDir(admin)
+	if err != nil || len(entries) < 2 {
+		t.Fatalf("reading %s: %v (entries=%d)", admin, err, len(entries))
+	}
+	wt1 := filepath.Join(admin, entries[0].Name())
+	wt2 := filepath.Join(admin, entries[1].Name())
+	// The test owns the fixture: create the config directory for the standalone
+	// child-write case outside the sandbox (a chained in-sandbox mkdir would
+	// short-circuit on its own denial and never reach the child write), and
+	// plant the symlinked config.worktree whose target lives inside the
+	// checkout — the root-scoped rule cannot cover that target, so it must
+	// carry its own per-path deny.
+	if err := os.MkdirAll(filepath.Join(wt2, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkTarget := filepath.Join(hubResolved, "planted-target")
+	if err := os.WriteFile(symlinkTarget, []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(symlinkTarget, filepath.Join(wt1, "config.worktree")); err != nil {
+		t.Fatal(err)
+	}
+
+	sh := func(body string) []string { return []string{"/bin/sh", "-c", body} }
+	attempt := func(path string) string {
+		return fmt.Sprintf("echo x > '%s' 2>/dev/null && echo ALLOW || echo DENY", path)
+	}
+	cases := []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"create config leaf", sh(attempt(filepath.Join(wt1, "config"))), "DENY"},
+		{"write config.worktree", sh(attempt(filepath.Join(wt2, "config.worktree"))), "DENY"},
+		{"write via symlinked config.worktree", sh(attempt(filepath.Join(wt1, "config.worktree"))), "DENY"},
+		{"write to symlink target directly", sh(attempt(symlinkTarget)), "DENY"},
+		{"config directory child write", sh(attempt(filepath.Join(wt2, "config", "inner"))), "DENY"},
+		// Seatbelt case-folds path matching on case-insensitive volumes (verified
+		// by host probe in both directions), so a planted case variant of a config
+		// name is denied exactly like the lowercase spelling.
+		{"planted uppercase config.worktree", sh(attempt(filepath.Join(wt2, "CONFIG.WORKTREE"))), "DENY"},
+		{"unprotected sibling stays writable", sh(attempt(filepath.Join(wt2, "PROBE"))), "ALLOW"},
+		{"unprotected sibling via alias spelling", sh(attempt(firmlinkAlias(wt2) + "/ALIAS_PROBE")), "ALLOW"},
+		{"firmlink alias spelling", sh(attempt(firmlinkAlias(wt1) + "/config")), "DENY"},
+	}
+	for _, tc := range cases {
+		out, _ := runUnderSeatbelt(t, rp, hubResolved, tc.argv...)
+		if got := strings.TrimSpace(out); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// git stays functional: status refreshes the worktree's index (a write in
+	// the per-worktree dir), and an empty commit exercises objects/refs.
+	if out, exit := runUnderSeatbelt(t, rp, hubResolved, "git", "-C", worktrees[0], "status", "--porcelain"); exit != 0 {
+		t.Errorf("git status in a linked worktree must succeed (exit=%d):\n%s", exit, out)
+	}
+	if out, exit := runUnderSeatbelt(t, rp, hubResolved,
+		"git", "-C", worktrees[0], "-c", "user.email=t@e", "-c", "user.name=t",
+		"commit", "--allow-empty", "-m", "evener-live"); exit != 0 {
+		t.Errorf("git commit in a linked worktree must succeed (exit=%d):\n%s", exit, out)
+	}
+}
+
+// TestSeatbeltLiveFirstWorktreeConfigDenied: a session started in a checkout
+// with no linked worktrees must deny the first worktree's config surfaces once
+// it exists — the seeded root rule covers worktrees created after Resolve —
+// while its other metadata stays writable.
+func TestSeatbeltLiveFirstWorktreeConfigDenied(t *testing.T) {
+	requireLiveSeatbelt(t)
+	hub, _ := materializeWorktreeHubIn(t, 0, t.TempDir())
+	hubResolved, err := filepath.EvalSymlinks(hub)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", hub, err)
+	}
+	facts := RealProber{}.Probe()
+	if !facts.SeatbeltAvailable() {
+		t.Skip("live seatbelt test: RealProber reports sandbox-exec unavailable")
+	}
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, hubResolved)
+	if err != nil {
+		t.Fatalf("Resolve(workspace-write): %v", err)
+	}
+	// Create the first worktree outside the sandbox: the policy was resolved
+	// before it existed.
+	gittest.Run(t, hubResolved, "worktree", "add", "-q", hubResolved+"-wt-first")
+	adminRoot := filepath.Join(hubResolved, ".git", "worktrees")
+	entries, err := os.ReadDir(adminRoot)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("reading %s: %v (entries=%d)", adminRoot, err, len(entries))
+	}
+	admin := filepath.Join(adminRoot, entries[0].Name())
+
+	sh := func(body string) []string { return []string{"/bin/sh", "-c", body} }
+	attempt := func(path string) string {
+		return fmt.Sprintf("echo x > '%s' 2>/dev/null && echo ALLOW || echo DENY", path)
+	}
+	cases := []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{"first worktree config", sh(attempt(filepath.Join(admin, "config"))), "DENY"},
+		{"first worktree config.worktree", sh(attempt(filepath.Join(admin, "config.worktree"))), "DENY"},
+		{"first worktree index", sh(attempt(filepath.Join(admin, "index"))), "ALLOW"},
+	}
+	for _, tc := range cases {
+		out, _ := runUnderSeatbelt(t, rp, hubResolved, tc.argv...)
+		if got := strings.TrimSpace(out); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestSeatbeltLiveGitUnderConfigNamedAncestor pins the component-count
+// anchoring against the real kernel: a linked worktree whose checkout lives
+// under a directory segment named "config" must still let git update its own
+// index — the worktrees-root path contains the "config" ancestor, and an
+// unanchored regex tail would over-match every write beneath it, breaking
+// git add/commit there.
+func TestSeatbeltLiveGitUnderConfigNamedAncestor(t *testing.T) {
+	requireLiveSeatbelt(t)
+	base := filepath.Join(t.TempDir(), "config")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, worktrees := materializeWorktreeHubIn(t, 1, base)
+	wt := worktrees[0]
+	facts := RealProber{}.Probe()
+	if !facts.SeatbeltAvailable() {
+		t.Skip("live seatbelt test: RealProber reports sandbox-exec unavailable")
+	}
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, wt)
+	if err != nil {
+		t.Fatalf("Resolve(workspace-write, linked worktree): %v", err)
+	}
+	// Both commands write the worktree's index.lock under the worktrees root,
+	// whose path contains the "config" ancestor segment.
+	if out, exit := runUnderSeatbelt(t, rp, wt, "git", "-C", wt, "add", "-A"); exit != 0 {
+		t.Errorf("git add under a config-named ancestor must succeed (exit=%d):\n%s", exit, out)
+	}
+	if out, exit := runUnderSeatbelt(t, rp, wt, "git", "-C", wt,
+		"-c", "user.email=t@e", "-c", "user.name=t",
+		"commit", "--allow-empty", "-m", "evener-live"); exit != 0 {
+		t.Errorf("git commit under a config-named ancestor must succeed (exit=%d):\n%s", exit, out)
 	}
 }
 

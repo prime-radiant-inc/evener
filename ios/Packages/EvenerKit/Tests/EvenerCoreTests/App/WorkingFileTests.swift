@@ -82,6 +82,35 @@ struct WorkingFileTests {
         }
     }
 
+    @Test func aPathIsSpelledFromTheWorkingDirectoryOnlyWhenInsideIt() {
+        func spelled(_ path: String, _ directory: String?) -> String {
+            WorkingFile.pathFromWorkingDirectory(path, workingDirectory: directory)
+        }
+        #expect(spelled("/project/docs/a.md", "/project") == "docs/a.md")
+        #expect(spelled("/project/docs/a.md", "/project/") == "docs/a.md")
+        #expect(spelled("/project/docs/a.md", "/project//") == "docs/a.md")
+        #expect(spelled("/project/docs/a.md", "/project/docs") == "a.md")
+        #expect(spelled("/project/docs/a.md", "/project/./docs") == "a.md")
+        #expect(spelled("/tmp/session/notes.md", "/project") == "/tmp/session/notes.md")
+        #expect(spelled("/project", "/project") == "/project")
+        #expect(spelled("/project/", "/project") == "/project/")
+        #expect(spelled("docs/a.md", "/project") == "docs/a.md")
+        for unhelpful in [nil, "", "/", "/proj", "relative/dir", "/project/../project"] {
+            #expect(spelled("/project/docs/a.md", unhelpful) == "/project/docs/a.md")
+        }
+        #expect(spelled("relative/dir/a.md", "relative/dir") == "relative/dir/a.md")
+    }
+
+    @Test func aWorkingFileIsShownFromTheWorkingDirectory() throws {
+        var model = ThreadModel(ref: "remote:worker", threadId: "worker", lastFrameAt: .now)
+        model.cwd = "/project"
+        let file = try #require(WorkingFile(path: "docs/retry-budget.md", model: model))
+        for directory in [nil, "", "/", "/project", "/project/", "/project/docs", "/proj"] {
+            #expect(file.shownPath(workingDirectory: directory)
+                == WorkingFile.pathFromWorkingDirectory(file.path, workingDirectory: directory))
+        }
+    }
+
     @Test func pathsBindToTheSessionAndItsAdvertisedRoots() throws {
         var model = ThreadModel(ref: "remote-box:worker", threadId: "worker", lastFrameAt: .now)
         model.cwd = "/project"

@@ -44,7 +44,8 @@ struct WorkingFileView: View {
             } else if let content {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text(verbatim: file.path).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                        Text(verbatim: file.shownPath(workingDirectory: scope.thread.model?.cwd))
+                            .textStyle(.code).foregroundStyle(Theme.inkSecondary)
                             .textSelection(.enabled)
                         if integrity == .unverified {
                             Text("Preview unverified. Save or share the complete file to verify it against the staged attachment.")

@@ -4,11 +4,13 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -138,6 +140,18 @@ func TestSeatbeltArgs(t *testing.T) {
 // --- Task 2: golden snapshots per (mode × net) -----------------------------
 
 func TestSeatbeltGolden(t *testing.T) {
+	// The worktree-config deny anchors by the root spelling's component count
+	// — path-derived, therefore machine-dependent. The golden asserts the
+	// host-independent structure, so normalize the repetition run on both sides
+	// before comparing; the unit tests verify the emitted count against real
+	// paths. The run is matched as LITERAL text (QuoteMeta): the policy text
+	// carries the regex source itself, whose internal "/" defeats a wildcard
+	// character class. A drift inside the group body still shows up (the
+	// normalization pattern then matches nothing and the literal text compares).
+	goldenRepeatRun := regexp.MustCompile(`(?:` + regexp.QuoteMeta("(/[^/]+)") + `){2,}`)
+	normalizeGolden := func(s string) string {
+		return goldenRepeatRun.ReplaceAllString(s, "(/[^/]+){N}")
+	}
 	cases := []struct {
 		name string
 		mode Mode
@@ -172,8 +186,8 @@ func TestSeatbeltGolden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read golden (run: go test ./agent/sandbox -run TestSeatbeltGolden -update-seatbelt-golden): %v", err)
 			}
-			if string(want) != text {
-				t.Errorf("policy text drift for %s (rerun with -update-seatbelt-golden if intended)\n%s", tc.name, firstDiff(string(want), text))
+			if got, exp := normalizeGolden(text), normalizeGolden(string(want)); got != exp {
+				t.Errorf("policy text drift for %s (rerun with -update-seatbelt-golden if intended)\n%s", tc.name, firstDiff(exp, got))
 			}
 		})
 	}
@@ -323,7 +337,12 @@ func TestSeatbeltGitProtection(t *testing.T) {
 	// Every protected config/hook surface is denied for WRITE authoritatively (as
 	// a PROTECTED_n param), as BOTH a literal (deny first-time creation) and a
 	// subpath, in a trailing (deny file-write* ...) that overrides every allow.
+	// Per-worktree config surfaces are the exception: they are denied by the
+	// scoped WORKTREE_CONFIG_ rule instead (see TestSeatbeltWorktreeConfigDenyScales).
 	for _, protected := range rp.Git.ProtectedPaths {
+		if _, ok := worktreeConfigSurface(protected); ok {
+			continue
+		}
 		key := paramKeyForPath(params, protected)
 		if key == "" || !strings.HasPrefix(key, "PROTECTED_") {
 			t.Errorf("protected surface %q has no PROTECTED_ deny param (key %q)", protected, key)
@@ -376,6 +395,354 @@ func TestSeatbeltFirmlinkAliasDenies(t *testing.T) {
 		t.Fatal("expected protected git paths for a main checkout")
 	}
 	assertDeniedBothSpellings(t, text, params, rp.Git.ProtectedPaths[0], "PROTECTED_", "(deny file-write* ")
+}
+
+// materializeWorktreeHub creates a main checkout carrying n linked worktrees and
+// returns the hub path plus the worktree working-dir paths. The worktrees put
+// config/config.worktree surfaces under .git/worktrees/<id> that the policy must
+// protect.
+func materializeWorktreeHub(t *testing.T, n int) (hub string, worktrees []string) {
+	t.Helper()
+	return materializeWorktreeHubIn(t, n, t.TempDir())
+}
+
+// materializeWorktreeHubIn creates the main checkout under base (which the
+// caller ensures exists) so a test can force a specific ancestor layout — such
+// as a directory segment named "config" — around the worktrees root.
+func materializeWorktreeHubIn(t *testing.T, n int, base string) (hub string, worktrees []string) {
+	t.Helper()
+	// Create the repo directory BEFORE canonicalizing: resolving a
+	// not-yet-existing path keeps its unresolved spelling, so a fixture under
+	// a symlinked temp root (macOS /var/folders, /tmp -> /private/tmp) would
+	// disagree with Resolve's canonical view of the created repo and every
+	// policy-param lookup in the tests would miss it.
+	hub = filepath.Join(base, "repo")
+	if err := os.MkdirAll(hub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hub = identifier.ResolveClean(hub)
+	gittest.Run(t, hub, "init", "-q")
+	gittest.Run(t, hub, "commit", "-q", "--allow-empty", "-m", "init")
+	for i := range n {
+		wt := hub + "-wt-" + strconv.Itoa(i)
+		gittest.Run(t, hub, "worktree", "add", "-q", wt)
+		worktrees = append(worktrees, wt)
+	}
+	return hub, worktrees
+}
+
+// scopedDenyTail extracts the regex tail of the root-scoped worktree-config
+// deny rule emitted for the given root spelling path.
+func scopedDenyTail(t *testing.T, text string, params []DirParam, root string) string {
+	t.Helper()
+	key := paramKeyForPath(params, root)
+	if key == "" {
+		t.Errorf("worktrees root %q has no deny param", root)
+		return ""
+	}
+	re := regexp.MustCompile(`\(deny file-write\* \(require-all \(subpath \(param "` + regexp.QuoteMeta(key) + `"\)\) \(regex #"([^"]*)"\)\)\)`)
+	m := re.FindStringSubmatch(text)
+	if m == nil {
+		t.Errorf("worktrees root %q (param %q) has no require-all regex deny rule", root, key)
+		return ""
+	}
+	return m[1]
+}
+
+// TestSeatbeltWorktreeConfigDenyScales pins the compacted denial of per-worktree
+// git config surfaces. Protecting every linked worktree's config/config.worktree
+// must not scale the policy with the worktree count: all worktree-shaped
+// protected surfaces under one worktrees root collapse into a bounded set of
+// require-all (subpath root) (regex ...) denials in both firmlink spellings,
+// whose regexes match exactly the enumerated surfaces, while every other
+// protected surface keeps its per-path PROTECTED_ literal deny.
+func TestSeatbeltWorktreeConfigDenyScales(t *testing.T) {
+	t.Parallel()
+
+	type fixture struct {
+		hub    string
+		rp     ResolvedPolicy
+		text   string
+		params []DirParam
+	}
+	resolve := func(n int) fixture {
+		t.Helper()
+		hub, _ := materializeWorktreeHub(t, n)
+		net := true
+		rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, seatbeltHost(), hub)
+		if err != nil {
+			t.Fatalf("Resolve(workspace-write, n=%d): %v", n, err)
+		}
+		text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+		return fixture{hub: hub, rp: rp, text: text, params: params}
+	}
+
+	small, large := resolve(2), resolve(9)
+
+	// Sanity: the fixtures really enumerate per-worktree config surfaces.
+	worktreeSurfaces := func(f fixture) []string {
+		var out []string
+		for _, p := range f.rp.Git.ProtectedPaths {
+			if _, ok := worktreeConfigSurface(p); ok {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	if got, want := len(worktreeSurfaces(small)), 4; got != want {
+		t.Fatalf("small fixture: got %d worktree config surfaces, want %d", got, want)
+	}
+	if got, want := len(worktreeSurfaces(large)), 18; got != want {
+		t.Fatalf("large fixture: got %d worktree config surfaces, want %d", got, want)
+	}
+
+	// Every worktree-shaped surface is covered by a root-scoped regex deny in
+	// both firmlink spellings, and carries no per-path PROTECTED_ param. The
+	// synthetic surfaces pin that the rule is root-scoped, not id-enumerated:
+	// worktrees created after Resolve are denied too.
+	for _, f := range []fixture{small, large} {
+		synthetic := []string{
+			filepath.Join(f.hub, ".git", "worktrees", "wt-later", "config"),
+			filepath.Join(f.hub, ".git", "worktrees", "wt-later", "config.worktree"),
+		}
+		for _, p := range append(worktreeSurfaces(f), synthetic...) {
+			if key := paramKeyForPath(f.params, p); key != "" {
+				t.Errorf("worktree config surface %q still has per-path deny param %q; compaction regressed", p, key)
+				continue
+			}
+			root, _ := worktreeConfigSurface(p)
+			for _, spelling := range []string{root, firmlinkAlias(root)} {
+				tail := scopedDenyTail(t, f.text, f.params, spelling)
+				if tail == "" {
+					continue
+				}
+				compiled, err := regexp.Compile(tail)
+				if err != nil {
+					t.Errorf("worktree-config deny regex %q does not compile: %v", tail, err)
+					continue
+				}
+				// The anchored tail is spelling-specific (its component count
+				// comes from the root spelling), so pair it with the surface's
+				// matching spelling.
+				surface := p
+				if spelling != root {
+					surface = firmlinkAlias(p)
+				}
+				if !compiled.MatchString(surface) {
+					t.Errorf("worktree-config deny regex %q does not match protected surface %q", tail, surface)
+				}
+			}
+		}
+		// The anchored rule covers the config leaf and its descendants, and
+		// nothing else under the root: the old per-path denies never covered a
+		// nested non-leaf config name, so pin both directions.
+		root := filepath.Join(f.hub, ".git", "worktrees")
+		if tail := scopedDenyTail(t, f.text, f.params, root); tail != "" {
+			if compiled, err := regexp.Compile(tail); err != nil {
+				t.Errorf("worktree-config deny regex %q does not compile: %v", tail, err)
+			} else {
+				if !compiled.MatchString(filepath.Join(root, "wt-later", "config", "inner")) {
+					t.Errorf("worktree-config deny regex %q does not match the config-leaf descendant", tail)
+				}
+				if compiled.MatchString(filepath.Join(root, "wt-later", "deep", "config")) {
+					t.Errorf("worktree-config deny regex %q over-matches a nested non-leaf config path", tail)
+				}
+			}
+		}
+		// The enumerator and the recognizer must agree: a per-worktree leaf added
+		// to gitDirProtectedSurfaces without updating worktreeConfigSurface would
+		// silently fall back to per-path O(N) denies on worktree-heavy repos.
+		for _, p := range gitDirProtectedSurfaces(filepath.Join(f.hub, ".git")) {
+			if _, ok := worktreeConfigSurface(p); !ok && filepath.Base(filepath.Dir(filepath.Dir(p))) == "worktrees" {
+				t.Errorf("enumerator produced worktree-shaped surface %q that the compaction does not recognize", p)
+			}
+		}
+	}
+
+	// O(1) in the worktree count: the scoped-rule and param counts for this
+	// subset are identical whether the hub carries 2 or 9 worktrees.
+	countScoped := func(f fixture) int {
+		return len(regexp.MustCompile(`\(deny file-write\* \(require-all \(subpath \(param "[^"]*"\)\) \(regex #"[^"]*"\)\)\)`).FindAllString(f.text, -1))
+	}
+	countProtected := func(f fixture) int {
+		n := 0
+		for _, p := range f.params {
+			if strings.HasPrefix(p.Key, "PROTECTED_") {
+				n++
+			}
+		}
+		return n
+	}
+	if got, want := countScoped(large), countScoped(small); got != want {
+		t.Errorf("scoped regex denials scale with worktree count: small=%d large=%d", want, got)
+	}
+	if got, want := countProtected(large), countProtected(small); got != want {
+		t.Errorf("PROTECTED_ params scale with worktree count: small=%d large=%d", want, got)
+	}
+
+	// Non-worktree protected surfaces keep per-path PROTECTED_ literal denies.
+	for _, p := range small.rp.Git.ProtectedPaths {
+		if _, ok := worktreeConfigSurface(p); ok {
+			continue
+		}
+		key := paramKeyForPath(small.params, p)
+		if key == "" || !strings.HasPrefix(key, "PROTECTED_") {
+			t.Errorf("protected surface %q lost its PROTECTED_ deny param (key %q)", p, key)
+			continue
+		}
+		if want := "(deny file-write* " + literalAndSubpath(key) + ")"; !strings.Contains(small.text, want) {
+			t.Errorf("protected surface %q (%s) missing authoritative write-deny", p, key)
+		}
+	}
+}
+
+// TestSeatbeltWorktreeConfigDenyAncestorSegments pins the component-count
+// anchoring of the worktree-config deny: an ancestor directory segment named
+// "config" must not over-match per-worktree metadata writes through the
+// path-free suffix, while the config leaf and its descendants stay denied.
+// Seatbelt matches the regex as a search over the full resolved path, so an
+// unanchored tail would match every path under a checkout whose directory (or
+// any parent) is named "config" — breaking git's own index writes there.
+func TestSeatbeltWorktreeConfigDenyAncestorSegments(t *testing.T) {
+	t.Parallel()
+	base := filepath.Join(t.TempDir(), "config")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hub, _ := materializeWorktreeHubIn(t, 1, base)
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, seatbeltHost(), hub)
+	if err != nil {
+		t.Fatalf("Resolve(workspace-write): %v", err)
+	}
+	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	root := filepath.Join(hub, ".git", "worktrees")
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("reading %s: %v (entries=%d)", root, err, len(entries))
+	}
+	id := entries[0].Name()
+	tail := scopedDenyTail(t, text, params, root)
+	if tail == "" {
+		return
+	}
+	compiled, err := regexp.Compile(tail)
+	if err != nil {
+		t.Fatalf("worktree-config deny regex %q does not compile: %v", tail, err)
+	}
+	for _, m := range []struct {
+		path string
+		want bool
+	}{
+		{filepath.Join(root, id, "config"), true},
+		{filepath.Join(root, id, "config.worktree"), true},
+		{filepath.Join(root, id, "config", "inner"), true},
+		{filepath.Join(root, id, "index.lock"), false},
+		{filepath.Join(root, id, "HEAD"), false},
+		{filepath.Join(root, id, "refs", "config"), false},
+	} {
+		if got := compiled.MatchString(m.path); got != m.want {
+			t.Errorf("tail %q match for %q = %v, want %v", tail, m.path, got, m.want)
+		}
+	}
+}
+
+// TestSeatbeltWorktreeConfigDenySymlinkEscape pins that a grouped worktree
+// config surface which is a symlink keeps a per-path deny on its resolved
+// target whenever the scoped rule cannot cover that target — whether the
+// target lies outside the worktrees root or is a differently named file
+// inside it. Git reads a symlinked config.worktree as worktree configuration
+// wherever it points, so an uncovered target is a persistence vector.
+func TestSeatbeltWorktreeConfigDenySymlinkEscape(t *testing.T) {
+	t.Parallel()
+	hub, _ := materializeWorktreeHub(t, 2)
+	admin := filepath.Join(hub, ".git", "worktrees")
+	entries, err := os.ReadDir(admin)
+	if err != nil || len(entries) < 2 {
+		t.Fatalf("reading %s: %v (entries=%d)", admin, err, len(entries))
+	}
+	// Scenario 1: the target is inside the checkout but outside the worktrees
+	// root. Scenario 2: the target is inside the worktrees root but is not a
+	// config-leaf-shaped path, so the scoped rule cannot cover it.
+	outsideTarget := identifier.ResolveClean(filepath.Join(hub, "planted-target"))
+	if err := os.WriteFile(outsideTarget, []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	insideTarget := filepath.Join(admin, entries[0].Name(), "evil-config")
+	if err := os.WriteFile(insideTarget, []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkOutside := filepath.Join(admin, entries[0].Name(), "config.worktree")
+	linkInside := filepath.Join(admin, entries[1].Name(), "config.worktree")
+	if err := os.Symlink(outsideTarget, linkOutside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(insideTarget, linkInside); err != nil {
+		t.Fatal(err)
+	}
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, seatbeltHost(), hub)
+	if err != nil {
+		t.Fatalf("Resolve(workspace-write): %v", err)
+	}
+	// The injected canonicalizer resolves the planted symlinks exactly as the
+	// darwin backend's longest-prefix canonicalizer does on a real host.
+	canon := func(p string) string {
+		if p == linkOutside {
+			return outsideTarget
+		}
+		if p == linkInside {
+			return insideTarget
+		}
+		return p
+	}
+	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", canon)
+	for _, target := range []string{outsideTarget, insideTarget} {
+		for _, spelling := range []string{target, firmlinkAlias(target)} {
+			key := paramKeyForPath(params, spelling)
+			if key == "" || !strings.HasPrefix(key, "PROTECTED_") {
+				t.Errorf("symlinked config target %q has no per-path deny param (key %q)", spelling, key)
+				continue
+			}
+			if want := "(deny file-write* " + literalAndSubpath(key) + ")"; !strings.Contains(text, want) {
+				t.Errorf("symlinked config target %q (%s) missing authoritative write-deny", spelling, key)
+			}
+		}
+	}
+}
+
+// TestSeatbeltWorktreeConfigDenySeedsFirstWorktree pins that the scoped rule
+// is seeded from the common git dir's worktrees root even when the checkout
+// had no linked worktrees at Resolve time: the first worktree created during
+// the session must have its config surfaces denied from session start, while
+// its other metadata stays writable.
+func TestSeatbeltWorktreeConfigDenySeedsFirstWorktree(t *testing.T) {
+	t.Parallel()
+	hub, _ := materializeWorktreeHubIn(t, 0, t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, seatbeltHost(), hub)
+	if err != nil {
+		t.Fatalf("Resolve(workspace-write): %v", err)
+	}
+	text, params := SeatbeltPolicy(rp, "/evener-session-tmp", identityCanon)
+	root := filepath.Join(hub, ".git", "worktrees")
+	tail := scopedDenyTail(t, text, params, root)
+	if tail == "" {
+		return
+	}
+	compiled, err := regexp.Compile(tail)
+	if err != nil {
+		t.Fatalf("worktree-config deny regex %q does not compile: %v", tail, err)
+	}
+	if !compiled.MatchString(filepath.Join(root, "first-wt", "config")) {
+		t.Errorf("seeded rule does not deny the first worktree's config")
+	}
+	if !compiled.MatchString(filepath.Join(root, "first-wt", "config.worktree")) {
+		t.Errorf("seeded rule does not deny the first worktree's config.worktree")
+	}
+	if compiled.MatchString(filepath.Join(root, "first-wt", "index")) {
+		t.Errorf("seeded rule over-matches the first worktree's index")
+	}
 }
 
 // assertDeniedBothSpellings asserts base and its /System/Volumes/Data firmlink
