@@ -46,12 +46,16 @@ function isWithinLogicalRoot(root: HTMLElement, target: HTMLElement): boolean {
   return false;
 }
 
-/** Whether `element` can hold focus: in the document, rendered, enabled, and
+/** Cheap per-commit check: connected, enabled, and outside every inert
+ * subtree. Skips the computed-style walk that canHoldFocus adds. */
+function canHoldFocusCheap(element: Element): boolean {
+  return element.isConnected && element.closest("[inert]") === null && !element.matches(":disabled");
+}
+
+/** Whether `element` can hold focus: in the document, rendered and enabled,
  * outside every inert subtree. */
 export function canHoldFocus(element: Element): boolean {
-  return (
-    element.isConnected && element.closest("[inert]") === null && !element.matches(":disabled") && isRendered(element)
-  );
+  return element.isConnected && !element.matches(":disabled") && isRendered(element);
 }
 
 function isElementInRealm(value: unknown, anchor: Node): value is HTMLElement {
@@ -63,7 +67,10 @@ function isElementInRealm(value: unknown, anchor: Node): value is HTMLElement {
  * focus is on `<body>`, it sits on `lost` or inside `closingScope`, or the
  * active element can no longer hold focus (detached, inert, disabled, or
  * hidden). Focus on any live control elsewhere is left untouched. */
-export function focusIsLost(doc: Document, lost: Element | null = null, closingScope: Element | null = null): boolean {
+export function focusIsLost(
+  doc: Document,
+  { lost = null, closingScope = null }: { lost?: Element | null; closingScope?: Element | null } = {},
+): boolean {
   const active = doc.activeElement;
   if (active === null || active === doc.body || active === lost) return true;
   if (closingScope?.contains(active)) return true;
@@ -99,7 +106,7 @@ export function focusTargetIn(root: HTMLElement): HTMLElement | null {
 export function rehomeFocus(root: HTMLElement | null, lost: HTMLElement | null = null): void {
   if (root === null || !canHoldFocus(root)) return;
   const doc = ownerDocumentOf(root);
-  if (!focusIsLost(doc, lost)) return;
+  if (!focusIsLost(doc, { lost })) return;
   const next = focusTargetIn(root);
   next?.focus();
 }
@@ -172,7 +179,7 @@ export function useFocusRehome(root: RefObject<HTMLElement | null>, targetDocume
     // Inside an inert subtree counts as gone: a layer leaving with motion stays
     // in the document, inert, until its exit has played, and an inert control
     // can hold focus no more than a removed one.
-    if (canHoldFocus(remembered.target)) return;
+    if (canHoldFocusCheap(remembered.target)) return;
     lastFocused.current = null;
     // An overlay that closed with the control goes with it: the surface's own
     // container is then what is left to hand focus to.

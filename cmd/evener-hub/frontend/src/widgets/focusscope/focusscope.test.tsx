@@ -376,253 +376,154 @@ test("a released scope no longer traps Tab", async () => {
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "after" }));
 });
 
-function EnclosingLayerFlow({
-  openerPresent,
-  confirmMounted,
-  released,
+type OpenerState = "present" | "absent" | "disabled" | "inert" | "hidden" | "css-hidden";
+type EnclosingState = "present" | "inert" | "hidden" | "detached";
+
+function TwoLayerFlow({
+  enclosing = "present",
+  outerLabel = "sheet first",
+  extraOuterLabel,
+  openerState = "present",
+  openerLabel = "sheet opener",
+  innerLabel = "confirm close",
+  innerNested = false,
+  innerMounted = false,
+  innerReleased = false,
+  externalLabel,
 }: {
-  openerPresent: boolean;
-  confirmMounted: boolean;
-  released: boolean;
+  enclosing?: EnclosingState;
+  outerLabel?: string;
+  extraOuterLabel?: string;
+  openerState?: OpenerState;
+  openerLabel?: string;
+  innerLabel?: string;
+  innerNested?: boolean;
+  innerMounted?: boolean;
+  innerReleased?: boolean;
+  externalLabel?: string;
 }) {
-  return (
-    <>
-      <LayerFocusScope trap released={false}>
-        <button type="button">sheet first</button>
-        {openerPresent && <button type="button">sheet opener</button>}
-      </LayerFocusScope>
-      {confirmMounted && (
-        <LayerFocusScope trap released={released}>
-          <button type="button">confirm close</button>
-        </LayerFocusScope>
-      )}
-    </>
-  );
-}
-
-test("releasing restores into the opener's enclosing layer when the opener is gone", () => {
-  const { rerender } = render(<EnclosingLayerFlow openerPresent confirmMounted={false} released={false} />);
-  act(() => screen.getByRole("button", { name: "sheet opener" }).focus());
-
-  rerender(<EnclosingLayerFlow openerPresent confirmMounted released={false} />);
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "confirm close" }));
-
-  rerender(<EnclosingLayerFlow openerPresent={false} confirmMounted released />);
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "sheet first" }));
-});
-
-type OpenerAvailability = "enabled" | "disabled" | "inert" | "hidden" | "css-hidden";
-
-function UnfocusableOpenerFlow({
-  openerState,
-  confirmMounted,
-  released,
-}: {
-  openerState: OpenerAvailability;
-  confirmMounted: boolean;
-  released: boolean;
-}) {
-  return (
-    <>
-      <LayerFocusScope trap released={false}>
-        <button type="button">sheet first</button>
-        <div inert={openerState === "inert"}>
-          <button
-            type="button"
-            disabled={openerState === "disabled"}
-            hidden={openerState === "hidden"}
-            style={openerState === "css-hidden" ? { display: "none" } : undefined}
-          >
-            sheet opener
-          </button>
-        </div>
-      </LayerFocusScope>
-      {confirmMounted && (
-        <LayerFocusScope trap released={released}>
-          <button type="button">confirm close</button>
-        </LayerFocusScope>
-      )}
-    </>
-  );
-}
-
-test.each(["disabled", "inert", "hidden", "css-hidden"] as const)(
-  "a connected but unfocusable (%s) opener falls back into the enclosing layer",
-  (openerState) => {
-    const { rerender } = render(
-      <UnfocusableOpenerFlow openerState="enabled" confirmMounted={false} released={false} />,
+  const opener =
+    openerState === "absent" ? null : (
+      <div inert={openerState === "inert"}>
+        <button
+          type="button"
+          disabled={openerState === "disabled"}
+          hidden={openerState === "hidden"}
+          style={openerState === "css-hidden" ? { display: "none" } : undefined}
+        >
+          {openerLabel}
+        </button>
+      </div>
     );
-    act(() => screen.getByRole("button", { name: "sheet opener" }).focus());
-
-    rerender(<UnfocusableOpenerFlow openerState="enabled" confirmMounted released={false} />);
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "confirm close" }));
-
-    rerender(<UnfocusableOpenerFlow openerState={openerState} confirmMounted released />);
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "sheet first" }));
-  },
-);
-
-function EnclosingAvailabilityFlow({
-  enclosing,
-  openerPresent,
-  confirmMounted,
-  released,
-}: {
-  enclosing: "present" | "inert" | "hidden" | "detached";
-  openerPresent: boolean;
-  confirmMounted: boolean;
-  released: boolean;
-}) {
+  const inner = innerMounted ? (
+    <LayerFocusScope trap released={innerReleased}>
+      <button type="button">{innerLabel}</button>
+    </LayerFocusScope>
+  ) : null;
   return (
     <>
       {enclosing !== "detached" && (
         <div inert={enclosing === "inert"} style={enclosing === "hidden" ? { display: "none" } : undefined}>
           <LayerFocusScope trap released={false}>
-            <button type="button">sheet first</button>
-            {openerPresent && <button type="button">sheet opener</button>}
+            <button type="button">{outerLabel}</button>
+            {extraOuterLabel !== undefined && <button type="button">{extraOuterLabel}</button>}
+            {opener}
+            {innerNested && inner}
           </LayerFocusScope>
         </div>
       )}
-      {confirmMounted && (
-        <LayerFocusScope trap released={released}>
-          <button type="button">confirm close</button>
-        </LayerFocusScope>
-      )}
+      {!innerNested && inner}
+      {externalLabel !== undefined && <button type="button">{externalLabel}</button>}
     </>
   );
 }
 
+test("releasing restores into the opener's enclosing layer when the opener is gone", () => {
+  const { rerender } = render(<TwoLayerFlow innerMounted={false} />);
+  act(() => screen.getByRole("button", { name: "sheet opener" }).focus());
+
+  rerender(<TwoLayerFlow innerMounted />);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "confirm close" }));
+
+  rerender(<TwoLayerFlow openerState="absent" innerMounted innerReleased />);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "sheet first" }));
+});
+
+test.each(["disabled", "inert", "hidden", "css-hidden"] as const)(
+  "a connected but unfocusable (%s) opener falls back into the enclosing layer",
+  (openerState) => {
+    const { rerender } = render(<TwoLayerFlow innerMounted={false} />);
+    act(() => screen.getByRole("button", { name: "sheet opener" }).focus());
+
+    rerender(<TwoLayerFlow innerMounted />);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "confirm close" }));
+
+    rerender(<TwoLayerFlow openerState={openerState} innerMounted innerReleased />);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "sheet first" }));
+  },
+);
+
 test.each(["inert", "hidden"] as const)(
   "an unusable (%s) enclosing layer does not receive fallback focus",
   (enclosing) => {
-    const { rerender } = render(
-      <EnclosingAvailabilityFlow enclosing="present" openerPresent confirmMounted={false} released={false} />,
-    );
+    const { rerender } = render(<TwoLayerFlow innerMounted={false} />);
     act(() => screen.getByRole("button", { name: "sheet opener" }).focus());
 
-    rerender(<EnclosingAvailabilityFlow enclosing="present" openerPresent confirmMounted released={false} />);
+    rerender(<TwoLayerFlow innerMounted />);
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "confirm close" }));
 
-    rerender(<EnclosingAvailabilityFlow enclosing={enclosing} openerPresent={false} confirmMounted released />);
+    rerender(<TwoLayerFlow enclosing={enclosing} openerState="absent" innerMounted innerReleased />);
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "confirm close" }));
   },
 );
 
 test("a detached enclosing layer does not receive fallback focus", () => {
-  const { rerender } = render(
-    <EnclosingAvailabilityFlow enclosing="present" openerPresent confirmMounted={false} released={false} />,
-  );
+  const { rerender } = render(<TwoLayerFlow innerMounted={false} />);
   act(() => screen.getByRole("button", { name: "sheet opener" }).focus());
-  rerender(<EnclosingAvailabilityFlow enclosing="present" openerPresent confirmMounted released={false} />);
+  rerender(<TwoLayerFlow innerMounted />);
   const sheetFirst = screen.getByRole("button", { name: "sheet first" });
 
   expect(() =>
-    rerender(<EnclosingAvailabilityFlow enclosing="detached" openerPresent={false} confirmMounted released />),
+    rerender(<TwoLayerFlow enclosing="detached" openerState="absent" innerMounted innerReleased />),
   ).not.toThrow();
   expect(sheetFirst.isConnected).toBe(false);
   expect(document.activeElement).not.toBe(sheetFirst);
 });
 
-function ActiveInEnclosingFlow({
-  openerPresent,
-  confirmMounted,
-  released,
-}: {
-  openerPresent: boolean;
-  confirmMounted: boolean;
-  released: boolean;
-}) {
-  return (
-    <>
-      <LayerFocusScope trap released={false}>
-        <button type="button">sheet first</button>
-        <button type="button">sheet second</button>
-        {openerPresent && <button type="button">sheet opener</button>}
-      </LayerFocusScope>
-      {confirmMounted && (
-        <LayerFocusScope trap released={released}>
-          <button type="button">confirm close</button>
-        </LayerFocusScope>
-      )}
-    </>
-  );
-}
-
 test("live focus already inside the enclosing layer is left where it is", () => {
-  const { rerender } = render(<ActiveInEnclosingFlow openerPresent confirmMounted={false} released={false} />);
+  const { rerender } = render(<TwoLayerFlow extraOuterLabel="sheet second" innerMounted={false} />);
   act(() => screen.getByRole("button", { name: "sheet opener" }).focus());
-  rerender(<ActiveInEnclosingFlow openerPresent confirmMounted released={false} />);
+  rerender(<TwoLayerFlow extraOuterLabel="sheet second" innerMounted />);
   const sheetSecond = screen.getByRole("button", { name: "sheet second" });
   act(() => sheetSecond.focus());
 
-  rerender(<ActiveInEnclosingFlow openerPresent={false} confirmMounted released />);
+  rerender(<TwoLayerFlow extraOuterLabel="sheet second" openerState="absent" innerMounted innerReleased />);
   expect(document.activeElement).toBe(sheetSecond);
 });
 
-function NestedInlineFlow({
-  openerPresent,
-  innerMounted,
-  innerReleased,
-}: {
-  openerPresent: boolean;
-  innerMounted: boolean;
-  innerReleased: boolean;
-}) {
-  return (
-    <LayerFocusScope trap released={false}>
-      <button type="button">outer first</button>
-      {openerPresent && <button type="button">inner opener</button>}
-      {innerMounted && (
-        <LayerFocusScope trap released={innerReleased}>
-          <button type="button">inner control</button>
-        </LayerFocusScope>
-      )}
-    </LayerFocusScope>
-  );
-}
-
 test("releasing a nested inline scope falls back into its enclosing layer", () => {
-  const { rerender } = render(<NestedInlineFlow openerPresent innerMounted={false} innerReleased={false} />);
+  const nested = {
+    outerLabel: "outer first",
+    openerLabel: "inner opener",
+    innerLabel: "inner control",
+    innerNested: true,
+  } as const;
+  const { rerender } = render(<TwoLayerFlow {...nested} innerMounted={false} />);
   act(() => screen.getByRole("button", { name: "inner opener" }).focus());
-  rerender(<NestedInlineFlow openerPresent innerMounted innerReleased={false} />);
+  rerender(<TwoLayerFlow {...nested} innerMounted />);
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "inner control" }));
 
-  rerender(<NestedInlineFlow openerPresent={false} innerMounted innerReleased />);
+  rerender(<TwoLayerFlow {...nested} openerState="absent" innerMounted innerReleased />);
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "outer first" }));
 });
 
-function ExternalFocusFlow({
-  openerPresent,
-  confirmMounted,
-  released,
-}: {
-  openerPresent: boolean;
-  confirmMounted: boolean;
-  released: boolean;
-}) {
-  return (
-    <>
-      <LayerFocusScope trap released={false}>
-        <button type="button">sheet first</button>
-        {openerPresent && <button type="button">sheet opener</button>}
-      </LayerFocusScope>
-      {confirmMounted && (
-        <LayerFocusScope trap released={released}>
-          <button type="button">confirm close</button>
-        </LayerFocusScope>
-      )}
-      <button type="button">external live</button>
-    </>
-  );
-}
-
 test("live focus outside the enclosing layer is not stolen", () => {
-  const { rerender } = render(<ExternalFocusFlow openerPresent confirmMounted={false} released={false} />);
+  const { rerender } = render(<TwoLayerFlow innerMounted={false} externalLabel="external live" />);
   act(() => screen.getByRole("button", { name: "sheet opener" }).focus());
-  rerender(<ExternalFocusFlow openerPresent confirmMounted released={false} />);
+  rerender(<TwoLayerFlow innerMounted externalLabel="external live" />);
   const external = screen.getByRole("button", { name: "external live" });
   act(() => external.focus());
 
-  rerender(<ExternalFocusFlow openerPresent={false} confirmMounted released />);
+  rerender(<TwoLayerFlow openerState="absent" innerMounted innerReleased externalLabel="external live" />);
   expect(document.activeElement).toBe(external);
 });

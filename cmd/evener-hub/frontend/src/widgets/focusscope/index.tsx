@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from "react";
+import { ownerDocumentOf } from "../internal/documentRealm";
 import { canHoldFocus, focusIsLost, focusTargetIn } from "./rehome";
 import { tabbable } from "./tabbable";
 
@@ -68,8 +69,10 @@ export function LayerFocusScope({
   restoreWithoutScroll?: { current: boolean };
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const restoreTargetRef = useRef<Element | null>(null);
-  const restoreEnclosingLayerRef = useRef<HTMLElement | null>(null);
+  const restoreRef = useRef<{ target: Element | null; enclosing: HTMLElement | null }>({
+    target: null,
+    enclosing: null,
+  });
   const ownerDocumentRef = useRef<Document | null>(null);
   const preCommitRestoreRef = useRef<{ doc: Document; target: Element | null } | null>(null);
   const activeRef = useRef(false);
@@ -107,11 +110,14 @@ export function LayerFocusScope({
     // Child autoFocus or mount effects run before this parent effect and move
     // activeElement inside the scope; keep the pre-commit opener so closing
     // never tries to restore to an unmounted or inert child.
-    restoreTargetRef.current = scope?.contains(liveActive) ? preTarget : liveActive;
+    const target = scope?.contains(liveActive) ? preTarget : liveActive;
     // The opener may be inside another portaled layer, so capture that layer
     // now while the opener is still attached: if the opener unmounts before
     // this scope releases, focus falls back into the layer that held it.
-    restoreEnclosingLayerRef.current = restoreTargetRef.current?.closest<HTMLElement>("[data-focus-layer]") ?? null;
+    restoreRef.current = {
+      target,
+      enclosing: target?.closest<HTMLElement>("[data-focus-layer]") ?? null,
+    };
     if (scope) {
       if (scope.contains(liveActive) && liveActive !== scope) {
         childFocusedOnMountRef.current = liveActive;
@@ -129,7 +135,7 @@ export function LayerFocusScope({
     }
     return () => {
       activeRef.current = false;
-      const target = restoreTargetRef.current;
+      const { target, enclosing } = restoreRef.current;
       // Realm-independent: a node adopted into another window keeps its original
       // prototype, so `instanceof HTMLElement` from either window rejects it.
       const focusable =
@@ -160,13 +166,12 @@ export function LayerFocusScope({
       // Fall back into the layer that held the opener so the keyboard stays in
       // the open modal instead of dropping to <body>, but only when focus is
       // actually lost/stranded: live focus elsewhere is left untouched.
-      const enclosing = restoreEnclosingLayerRef.current;
       if (enclosing === null) return;
-      const enclosingDocument = enclosing.ownerDocument;
+      const enclosingDocument = ownerDocumentOf(enclosing);
       if (!canHoldFocus(enclosing)) return;
-      if (!focusIsLost(enclosingDocument, null, scope)) return;
+      if (!focusIsLost(enclosingDocument, { closingScope: scope })) return;
       const fallback = focusTargetIn(enclosing);
-      if (fallback === null || !canHoldFocus(fallback)) return;
+      if (fallback === null) return;
       fallback.focus(withoutScroll ? { preventScroll: true } : undefined);
     };
   }, [autoFocus, released]);

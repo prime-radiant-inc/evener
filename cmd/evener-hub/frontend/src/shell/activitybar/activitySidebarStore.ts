@@ -6,7 +6,7 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { zoomPaneCoversConversation } from "../../panes/zoom/cascadeCoverage";
 import { keepRecentEntries, readStorageJSON, removeStorageRaw, writeStorageJSON } from "../../stores/localStoragePort";
-import { isRendered } from "../../widgets/focusscope/tabbable";
+import { canHoldFocus } from "../../widgets/focusscope/rehome";
 import { focusedActivityScopeRef, useFocusedActivityScopeRef } from "../focusedSession";
 import { refParam } from "../routing";
 import type { ActivityTab } from "../statusbar/statusScope";
@@ -287,8 +287,7 @@ workspaceStore.subscribe((state, previous) => {
 });
 
 export function activitySidebarReturnFocusTarget(tab: ActivityTab): HTMLElement | null {
-  const visible = (element: HTMLElement | null): element is HTMLElement =>
-    element?.isConnected === true && !element.matches(":disabled") && isRendered(element);
+  const visible = (element: HTMLElement | null): element is HTMLElement => element !== null && canHoldFocus(element);
   if (visible(activitySidebarOpener)) return activitySidebarOpener;
   const actions = Array.from(document.querySelectorAll<HTMLElement>("[data-session-actions-ref]"))
     .filter((marker) => marker.dataset.sessionActionsRef === activitySidebarOpenerRef)
