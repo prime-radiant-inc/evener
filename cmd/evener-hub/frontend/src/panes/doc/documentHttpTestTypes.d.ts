@@ -27,6 +27,10 @@ declare module "node:events" {
   export function once(emitter: import("node:http").Server, eventName: "listening"): Promise<unknown[]>;
 }
 
+declare module "node:crypto" {
+  export const webcrypto: Crypto;
+}
+
 declare module "node:fs/promises" {
   export function mkdtemp(prefix: string): Promise<string>;
   export function readFile(path: string, encoding: "utf8"): Promise<string>;

@@ -200,6 +200,11 @@ function compareSha(actual: string | undefined, expected: string): DocFileIntegr
   return actual === expected ? "verified" : "mismatch";
 }
 
+/** How complete downloaded bytes compare against an attachment's SHA-256. */
+export async function docBytesIntegrity(bytes: ArrayBuffer, expectedSha: string): Promise<DocFileIntegrity> {
+  return compareSha(await sha256Hex(bytes), expectedSha);
+}
+
 // etagRevision reads the revision out of an ETag. The hub sends the whole
 // file's sha256 as a strong tag (cmd/evener-hub/doc_serve.go writeDocFileRaw),
 // so only a quoted 64-character lowercase hex tag names one; a weak tag, or any

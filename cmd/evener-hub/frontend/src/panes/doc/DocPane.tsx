@@ -8,6 +8,7 @@ import {
   type DocFileContent,
   type DocFileErrorKind,
   type DocFileIntegrity,
+  docBytesIntegrity,
   docDownloadURL,
   docImageReadURL,
   type FileReference,
@@ -71,7 +72,8 @@ const INTEGRITY_NOTICE: Partial<Record<DocFileIntegrity, string>> = {
 
 function downloadDocument(url: string, filename: string): void {
   // A transient anchor is the browser's own whole-file download: it keeps the
-  // response out of the page (no navigation) and needs no blob round-trip.
+  // response out of the page (no navigation) and, for an ordinary document,
+  // needs no blob round-trip.
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = filename;
@@ -82,6 +84,26 @@ function downloadDocument(url: string, filename: string): void {
   anchor.remove();
 }
 
+async function downloadVerifiedDocument(url: string, filename: string, expectedSha: string): Promise<void> {
+  const response = await browserDocPort.fetch(url);
+  if (!response.ok) throw new Error("The hub could not send this file for download.");
+  const bytes = await response.arrayBuffer();
+  const integrity = await docBytesIntegrity(bytes, expectedSha);
+  if (integrity !== "verified") {
+    throw new Error(
+      integrity === "mismatch"
+        ? "This file does not match the staged attachment's content hash, so it was not saved."
+        : "This file could not be verified against the staged attachment's content hash, so it was not saved.",
+    );
+  }
+  const objectURL = URL.createObjectURL(new Blob([bytes]));
+  try {
+    downloadDocument(objectURL, filename);
+  } finally {
+    URL.revokeObjectURL(objectURL);
+  }
+}
+
 type DocView = "rendered" | "raw";
 
 function DocActions({
@@ -90,12 +112,16 @@ function DocActions({
   view,
   onViewChange,
   remote,
+  expectedSha,
+  onDownloadError,
 }: {
   downloadURL: string;
   filename: string;
   view?: DocView;
   onViewChange?: (view: DocView) => void;
   remote: boolean;
+  expectedSha?: string;
+  onDownloadError?: (message: string | undefined) => void;
 }) {
   const downloadHelpId = useId();
   return (
@@ -118,7 +144,16 @@ function DocActions({
         size="sm"
         data-testid="doc-download"
         aria-describedby={remote ? downloadHelpId : undefined}
-        onClick={() => downloadDocument(downloadURL, filename)}
+        onClick={() => {
+          if (expectedSha === undefined) {
+            onDownloadError?.(undefined);
+            downloadDocument(downloadURL, filename);
+            return;
+          }
+          void downloadVerifiedDocument(downloadURL, filename, expectedSha)
+            .then(() => onDownloadError?.(undefined))
+            .catch((error: unknown) => onDownloadError?.(error instanceof Error ? error.message : String(error)));
+        }}
       >
         Download
       </Button>
@@ -131,9 +166,16 @@ function DocActions({
   );
 }
 
-type DocFileViewProps = { content: DocFileContent; path: string; downloadURL: string; remote: boolean };
+type DocFileViewProps = {
+  content: DocFileContent;
+  path: string;
+  downloadURL: string;
+  remote: boolean;
+  expectedSha?: string;
+  onDownloadError?: (message: string | undefined) => void;
+};
 
-function DocFileView({ content, path, downloadURL, remote }: DocFileViewProps) {
+function DocFileView({ content, path, downloadURL, remote, expectedSha, onDownloadError }: DocFileViewProps) {
   // Rendered | Raw belongs to a format this pane renders as prose. The mode is
   // local to this document view, so a different file starts rendered while a
   // same-file refresh keeps the reader's choice.
@@ -147,6 +189,8 @@ function DocFileView({ content, path, downloadURL, remote }: DocFileViewProps) {
         view={markdown ? view : undefined}
         onViewChange={markdown ? setView : undefined}
         remote={remote}
+        expectedSha={expectedSha}
+        onDownloadError={onDownloadError}
       />
       {content.truncated && !content.binary && (
         <div className={CLASS.notice} data-testid="doc-truncated-notice">
@@ -200,6 +244,7 @@ function BoundDocument({
   visible,
 }: PaneProps<DocParams> & { reference: FileReference; reopen: number; visible: boolean }) {
   const read = useDocumentRead(params.session, reference, reopen, visible);
+  const [downloadError, setDownloadError] = useState<string | undefined>(undefined);
   const hasContent = read.content !== undefined || read.imageGeneration !== undefined;
   const integrity = read.content?.integrity;
   const integrityNotice = integrity === undefined ? undefined : INTEGRITY_NOTICE[integrity];
@@ -213,7 +258,13 @@ function BoundDocument({
   if (params.kind === "image" && read.imageGeneration) {
     body = (
       <>
-        <DocActions downloadURL={downloadURL} filename={filenameOf(reference.path)} remote={!local} />
+        <DocActions
+          downloadURL={downloadURL}
+          filename={filenameOf(reference.path)}
+          remote={!local}
+          expectedSha={reference.expectedSha}
+          onDownloadError={setDownloadError}
+        />
         <DocImageView
           key={JSON.stringify([params.session, reference])}
           path={reference.path}
@@ -222,7 +273,16 @@ function BoundDocument({
       </>
     );
   } else if (read.content)
-    body = <DocFileView content={read.content} path={reference.path} downloadURL={downloadURL} remote={!local} />;
+    body = (
+      <DocFileView
+        content={read.content}
+        path={reference.path}
+        downloadURL={downloadURL}
+        remote={!local}
+        expectedSha={reference.expectedSha}
+        onDownloadError={setDownloadError}
+      />
+    );
   else if (read.errorKind) {
     const copy = ERROR_COPY[read.errorKind];
     body =
@@ -274,6 +334,11 @@ function BoundDocument({
       {hasContent && integrityNotice !== undefined && (
         <InlineNotice tone="danger" live="alert" data-testid="doc-integrity-notice">
           {integrityNotice}
+        </InlineNotice>
+      )}
+      {hasContent && downloadError !== undefined && (
+        <InlineNotice tone="danger" live="alert" data-testid="doc-download-error">
+          {downloadError}
         </InlineNotice>
       )}
       {hasContent && read.notice && <InlineNotice>{read.notice}</InlineNotice>}
