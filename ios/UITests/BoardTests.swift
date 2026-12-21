@@ -379,6 +379,21 @@ final class BoardTests: EvenerUITestCase {
         XCTAssertGreaterThan(inline, 0, "no inline shortcut to measure")
     }
 
+    /// At the accessibility text sizes the strip is the one Sections menu, even
+    /// when the shortcuts would fit side by side.
+    func testJumpStripIsTheSectionsMenuAtAccessibilityTextSizes() {
+        launch("-demo", "idle", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM")
+        waitFor("board.title")
+        let menu = element("board.jump.menu")
+        let shortcuts = ["needsYou", "working", "waiting", "recent", "projects"].map { element("board.jump.\($0)") }
+        waitUntil("the strip is showing") { menu.exists || shortcuts.contains { $0.exists } }
+        shot("board-strip-smallest-accessibility")
+        XCTAssertTrue(menu.exists, "the strip is not the Sections menu")
+        for shortcut in shortcuts {
+            XCTAssertFalse(shortcut.exists, "\(shortcut) shows as an inline shortcut")
+        }
+    }
+
     func testWaitingShortcutOpensAWakableSession() {
         launch("-demo", "steady-bands")
         waitFor("board.section.needsYou")
