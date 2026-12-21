@@ -246,6 +246,18 @@ final class EvidenceTests: EvenerUITestCase {
         shot("evidence-fetch")
     }
 
+    func testJobWatchAndMessagePagesNameWhatTheCallWasAbout() {
+        // The idle working session checks its vet job, inspects the watch on
+        // it, and messages an agent, each naming its subject only by id.
+        for tool in ["job_status", "job_watch", "delegate_send"] {
+            launch("-demo", "idle", "-session", "working", "-push", "evidence:\(tool)")
+            waitFor("evidence")
+            XCTAssertTrue(element("evidence.header").descendants(matching: .any)["evidence.subject"].firstMatch
+                .waitForExistence(timeout: Self.patience), "\(tool)")
+            shot("evidence-subject-\(tool)")
+        }
+    }
+
     func testARecordedToolShowsItsRequestAndReturnedFields() {
         // The waiting session's first launch started an agent that still
         // runs, so its state is on the head's facts line, above the request.

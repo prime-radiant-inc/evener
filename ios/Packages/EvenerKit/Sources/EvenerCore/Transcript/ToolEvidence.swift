@@ -85,7 +85,7 @@ extension ToolEvidence {
         case .useSkill(let name):
             return name
         case .delegate(_, let name):
-            if let agent, agent.name != agent.id { return agent.name }
+            if let name = agent?.knownName { return name }
             return name
         default:
             return nil
