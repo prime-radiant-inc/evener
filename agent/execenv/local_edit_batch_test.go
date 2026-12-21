@@ -230,6 +230,157 @@ func TestEditFileBatch_MultiErrorCollectionAndNearestCap(t *testing.T) {
 	}
 }
 
+func TestEditMissShowsOriginalDrift(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		content    string
+		old        string
+		actual     string
+		wantDetail string
+		wantRegion string
+	}{
+		{
+			name:       "curly apostrophe",
+			content:    "don’t\n",
+			old:        "don't",
+			actual:     "don’t",
+			wantDetail: "first difference at L1, column 4: wanted '\\'', got '\\u2019'",
+			wantRegion: "L1:\ndon’t",
+		},
+		{
+			name:       "curly double quote",
+			content:    "“go”\n",
+			old:        "\"go\"",
+			actual:     "“go”",
+			wantDetail: "first difference at L1, column 1: wanted '\"', got '\\u201c'",
+			wantRegion: "L1:\n“go”",
+		},
+		{
+			name:       "en dash",
+			content:    "a–b\n",
+			old:        "a-b",
+			actual:     "a–b",
+			wantDetail: "first difference at L1, column 2: wanted '-', got '\\u2013'",
+			wantRegion: "L1:\na–b",
+		},
+		{
+			name:       "tab versus space at threshold",
+			content:    "ship date Monday\n",
+			old:        "ship\tdate Friday",
+			actual:     "ship date Monday",
+			wantDetail: "first difference at L1, column 5: wanted '\\t', got ' '",
+			wantRegion: "L1:\nship date Monday",
+		},
+		{
+			name:       "short line at end of line",
+			content:    "ship\n",
+			old:        "ship Friday",
+			actual:     "ship",
+			wantDetail: "first difference at L1, column 5: wanted ' ', got end of line",
+			wantRegion: "L1:\nship",
+		},
+		{
+			name:       "requested lines past EOF",
+			content:    "header\nship Friday",
+			old:        "header\nship Friday\nextra",
+			actual:     "header\nship Friday",
+			wantDetail: "first difference at L2, column 12: wanted '\\n', got EOF",
+			wantRegion: "L1:\nheader\nship Friday",
+		},
+		{
+			name:       "requested line after final newline hits EOF",
+			content:    "header\nship Friday\n",
+			old:        "header\nship Friday\nextra",
+			actual:     "header\nship Friday\n",
+			wantDetail: "first difference at L3, column 1: wanted 'e', got EOF",
+			wantRegion: "L1:\nheader\nship Friday\n",
+		},
+		{
+			name:       "multiline old string starts at first-line suffix",
+			content:    "status = ready\nship Monday",
+			old:        "ready\nship Friday",
+			actual:     "ready\nship Monday",
+			wantDetail: "first difference at L2, column 6: wanted 'F', got 'M'",
+			wantRegion: "L1:\nstatus = ready\nship Monday",
+		},
+		{
+			name:       "single-line suffix with requested newline at EOF",
+			content:    "version = latest",
+			old:        "latest\n",
+			actual:     "latest",
+			wantDetail: "first difference at L1, column 17: wanted '\\n', got EOF",
+			wantRegion: "L1:\nversion = latest",
+		},
+		{
+			name:       "folded substring reports difference at file column",
+			content:    "title = \"don’t\"",
+			old:        "don't",
+			actual:     "don’t",
+			wantDetail: "first difference at L1, column 13: wanted '\\'', got '\\u2019'",
+			wantRegion: "L1:\ntitle = \"don’t\"",
+		},
+		{
+			name:       "missing final newline at EOF",
+			content:    "header\nship Friday",
+			old:        "header\nship Friday\n",
+			actual:     "header\nship Friday",
+			wantDetail: "first difference at L2, column 12: wanted '\\n', got EOF",
+			wantRegion: "L1:\nheader\nship Friday",
+		},
+		{
+			name:       "missing second trailing newline at EOF",
+			content:    "title\nbody\n",
+			old:        "title\nbody\n\n",
+			actual:     "title\nbody\n",
+			wantDetail: "first difference at L3, column 1: wanted '\\n', got EOF",
+			wantRegion: "L1:\ntitle\nbody\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			env := NewLocalExecutionEnvironment(dir)
+			if _, err := env.WriteFile("drift.txt", tc.content); err != nil {
+				t.Fatal(err)
+			}
+			_, err := env.EditFile("drift.txt", tc.old, "FIXED", false)
+			if err == nil {
+				t.Fatal("expected edit miss")
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, tc.wantDetail) {
+				t.Fatalf("error missing detail %q:\n%s", tc.wantDetail, msg)
+			}
+			prompt := "nearest text in the file (check the target and preserve intervening edits):\n" + tc.wantRegion
+			if !strings.Contains(msg, prompt) {
+				t.Fatalf("error missing review prompt and region %q:\n%s", prompt, msg)
+			}
+			if strings.Contains(msg, "copy it exactly") {
+				t.Fatalf("error still tells caller to copy exactly:\n%s", msg)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "drift.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.content {
+				t.Fatalf("file changed on miss: got %q, want %q", got, tc.content)
+			}
+			if _, err := env.EditFile("drift.txt", tc.actual, "FIXED", false); err != nil {
+				t.Fatalf("retry with actual text: %v", err)
+			}
+			got, err = os.ReadFile(filepath.Join(dir, "drift.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(got), "FIXED") {
+				t.Fatalf("retry did not apply: file = %q", got)
+			}
+		})
+	}
+}
+
 func TestEditFileBatch_OverlapRejection(t *testing.T) {
 	t.Parallel()
 

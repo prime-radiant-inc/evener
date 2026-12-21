@@ -91,11 +91,93 @@ func TestNearestFileRegionWindowBoundaries(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := nearestFileRegion(tc.content, tc.old); got != tc.want {
+			if got, _ := nearestFileRegion(tc.content, tc.old); got != tc.want {
 				t.Fatalf("nearestFileRegion(%q, %q) = %q, want %q", tc.content, tc.old, got, tc.want)
 			}
 		})
 	}
+}
+
+func TestNearestRegionLimitsAndAmbiguity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nine line request clips after eight complete lines", func(t *testing.T) {
+		t.Parallel()
+		lines := []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine"}
+		content := strings.Join(lines, "\n") + "\n"
+		region, detail := nearestFileRegion(content, strings.Join(lines, "\n"))
+		wantPrefix := "L1:\n" + strings.Join(lines[:8], "\n")
+		if !strings.HasPrefix(region, wantPrefix) {
+			t.Fatalf("region = %q, want prefix %q", region, wantPrefix)
+		}
+		if strings.Contains(region, "\nnine") {
+			t.Fatalf("region included the ninth line: %q", region)
+		}
+		if !strings.Contains(region, "clipped") || !strings.Contains(region, "inspect the target") {
+			t.Fatalf("region missing explicit clipping advice: %q", region)
+		}
+		if detail != "" {
+			t.Fatalf("detail = %q, want empty for equal displayed lines", detail)
+		}
+		if strings.Contains(region, "copy it exactly") {
+			t.Fatalf("region still instructs copying: %q", region)
+		}
+	})
+
+	t.Run("multibyte line over byte cap stops before partial line", func(t *testing.T) {
+		t.Parallel()
+		long := strings.Repeat("é", 1025)
+		region, detail := nearestFileRegion("keep\n"+long+"\n", "keep\n"+long)
+		if !strings.HasPrefix(region, "L1:\nkeep\n") {
+			t.Fatalf("region = %q, want complete first line at L1", region)
+		}
+		if strings.Contains(region, "é") {
+			t.Fatalf("region included any part of the oversized multibyte line: %q", region)
+		}
+		if !strings.Contains(region, "clipped") || !strings.Contains(region, "inspect the target") {
+			t.Fatalf("region missing explicit clipping advice: %q", region)
+		}
+		if detail != "" {
+			t.Fatalf("detail = %q, want empty when the difference would be clipped", detail)
+		}
+	})
+
+	t.Run("oversized first line keeps location", func(t *testing.T) {
+		t.Parallel()
+		long := strings.Repeat("é", 1025)
+		region, detail := nearestFileRegion("intro\n"+long+"\n", long)
+		if !strings.HasPrefix(region, "L2:\n") {
+			t.Fatalf("region = %q, want location L2 for oversized first line", region)
+		}
+		if strings.Contains(region, "é") {
+			t.Fatalf("region included part of the oversized first line: %q", region)
+		}
+		if !strings.Contains(region, "clipped") || !strings.Contains(region, "inspect the target") {
+			t.Fatalf("region missing explicit clipping advice: %q", region)
+		}
+		if detail != "" {
+			t.Fatalf("detail = %q, want empty for clipped oversized line", detail)
+		}
+	})
+
+	t.Run("duplicate candidates keep earliest and mark tie", func(t *testing.T) {
+		t.Parallel()
+		content := "alpha block\nship Friday\nseparator\nalpha block\nship Friday\n"
+		region, detail := nearestFileRegion(content, "alpha block\nship Friday")
+		wantPrefix := "L1:\nalpha block\nship Friday\n"
+		if !strings.HasPrefix(region, wantPrefix) {
+			t.Fatalf("region = %q, want earliest candidate %q", region, wantPrefix)
+		}
+		if !strings.Contains(region, "tied") || !strings.Contains(region, "inspect the target") {
+			t.Fatalf("region missing explicit tie advice: %q", region)
+		}
+		if detail != "" {
+			t.Fatalf("detail = %q, want empty for equal displayed lines", detail)
+		}
+		if strings.Contains(region, "copy it exactly") {
+			t.Fatalf("region still instructs copying: %q", region)
+		}
+	})
 }
 
 // Not parallel: the allocation measurement must exclude sibling test activity.
@@ -152,7 +234,7 @@ func TestNearestFileRegionBoundsAllocationOnALineHeavyFile(t *testing.T) {
 	content := strings.Repeat("\n", 32<<20)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	nearestFileRegion(content, "absent thing")
+	_, _ = nearestFileRegion(content, "absent thing")
 	runtime.ReadMemStats(&after)
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
 		t.Fatalf("nearest-region over a %d-byte line-heavy buffer allocated %d bytes, want a streamed scan", len(content), allocated)

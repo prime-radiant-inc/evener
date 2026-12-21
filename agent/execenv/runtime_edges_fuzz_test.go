@@ -111,7 +111,7 @@ func FuzzRuntimeBoundaryEdges(f *testing.F) {
 		venvCandidateDirs = candidateOrig
 		splitEditOrig := splitEditLines
 		splitEditLines = func(string, string) []string { return nil }
-		_ = nearestFileRegion("content", "old")
+		_, _ = nearestFileRegion("content", "old")
 		splitEditLines = splitEditOrig
 		splitPathOrig := splitPathComponents
 		splitPathComponents = func(string, string) []string { return []string{"."} }

@@ -650,6 +650,431 @@ func TestApplyPatchMismatchReportsFirstDifferingLine(t *testing.T) {
 	}
 }
 
+func TestPatchMissWithChangedFirstLine(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unique candidate and rebuild advice", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		orig := "unrelated start\nanother line\nowner: new\nship Friday\ntail line\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: config.txt\n@@\n-owner: old\n-ship Friday\n+owner: old\n+ship Saturday\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 0 || mm.Line != 3 || mm.Want != "owner: old" || mm.Got != "owner: new" {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d Want:%q Got:%q}, want {0 3 %q %q}",
+				mm.HunkLine, mm.Line, mm.Want, mm.Got, "owner: old", "owner: new")
+		}
+		if mm.FileState != PatchFileStateUnknown {
+			t.Fatalf("default FileState = %v, want PatchFileStateUnknown", mm.FileState)
+		}
+		msg := mm.Error()
+		if !strings.Contains(msg, "nearest candidate") {
+			t.Fatalf("error missing nearest-candidate label:\n%s", msg)
+		}
+		if !strings.Contains(msg, "if the nearest candidate is the target, rebuild the patch from the snippet above") {
+			t.Fatalf("error missing rebuild advice:\n%s", msg)
+		}
+		if strings.Contains(msg, "the file has changed") || strings.Contains(msg, "the file has not changed") {
+			t.Fatalf("unknown state should carry no state warning:\n%s", msg)
+		}
+		for _, tc := range []struct {
+			state PatchFileState
+			warn  string
+		}{
+			{PatchFileStateUnchanged, "the file has not changed since your last read or write"},
+			{PatchFileStateChanged, "the file has changed since your last read or write"},
+		} {
+			mm.FileState = tc.state
+			msg := mm.Error()
+			if !strings.Contains(msg, tc.warn) || !strings.Contains(msg, "rebuild the patch from the snippet above") {
+				t.Fatalf("state %v error missing warning/rebuild advice:\n%s", tc.state, msg)
+			}
+		}
+		mm.FileState = PatchFileStateUnknown
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file changed on miss: got %q, want %q", got, orig)
+		}
+		retry := "*** Begin Patch\n*** Update File: config.txt\n@@\n-owner: new\n-ship Friday\n+owner: new\n+ship Saturday\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), retry); err != nil {
+			t.Fatalf("corrected retry: %v", err)
+		}
+		got, err = os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "unrelated start\nanother line\nowner: new\nship Saturday\ntail line\n"; string(got) != want {
+			t.Fatalf("retry file = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("candidate after hint", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		orig := "unrelated start\n// scope marker\nother line\nowner: new\nship Friday\ntail line\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: config.txt\n@@ // scope marker\n-owner: old\n-ship Friday\n+owner: old\n+ship Saturday\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 0 || mm.Line != 4 || mm.Got != "owner: new" {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d Got:%q}, want {0 4 %q}", mm.HunkLine, mm.Line, mm.Got, "owner: new")
+		}
+		msg := mm.Error()
+		if !strings.Contains(msg, "nearest candidate") || !strings.Contains(msg, "rebuild the patch from the snippet above") {
+			t.Fatalf("hinted error missing candidate or rebuild advice:\n%s", msg)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file changed on miss: got %q, want %q", got, orig)
+		}
+		retry := "*** Begin Patch\n*** Update File: config.txt\n@@ // scope marker\n-owner: new\n-ship Friday\n+owner: new\n+ship Saturday\n*** End Patch\n"
+		if _, _, err := ApplyPatch(t.Context(), testMutator(dir), retry); err != nil {
+			t.Fatalf("corrected retry: %v", err)
+		}
+	})
+
+	t.Run("tied candidate keeps conservative advice", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		orig := "owner: new\nship Friday\nseparator\nowner: new\nship Friday\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: config.txt\n@@\n-owner: old\n-ship Friday\n+owner: old\n+ship Saturday\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 0 || mm.Line != 1 || mm.Got != "owner: new" {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d Got:%q}, want {0 1 %q}", mm.HunkLine, mm.Line, mm.Got, "owner: new")
+		}
+		msg := mm.Error()
+		if !strings.Contains(msg, "one of several candidates") {
+			t.Fatalf("tied error missing one-of-several label:\n%s", msg)
+		}
+		if !strings.HasSuffix(msg, "re-read the target region with read_file, then rebuild the patch") {
+			t.Fatalf("tied error lost conservative recovery pointer:\n%s", msg)
+		}
+		if strings.Contains(msg, "rebuild the patch from the snippet") {
+			t.Fatalf("tied error must not suggest rebuilding from one candidate:\n%s", msg)
+		}
+	})
+
+	t.Run("old span beyond three lines keeps conservative advice", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		orig := "unrelated start\nowner: new\nship Friday\nthird line\nfourth line\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patch := "*** Begin Patch\n*** Update File: config.txt\n@@\n-owner: old\n-ship Friday\n-third line\n-fourth line\n+owner: new\n+ship Friday\n+third line\n+fourth line\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 0 || mm.Line != 2 || mm.Got != "owner: new" {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d Got:%q}, want {0 2 %q}", mm.HunkLine, mm.Line, mm.Got, "owner: new")
+		}
+		msg := mm.Error()
+		if !strings.Contains(msg, "nearest candidate") {
+			t.Fatalf("long-span error missing nearest-candidate label:\n%s", msg)
+		}
+		if !strings.HasSuffix(msg, "re-read the target region with read_file, then rebuild the patch") {
+			t.Fatalf("long-span error lost conservative recovery pointer:\n%s", msg)
+		}
+		if strings.Contains(msg, "rebuild the patch from the snippet") {
+			t.Fatalf("long-span error must not suggest rebuilding from a partial span:\n%s", msg)
+		}
+	})
+}
+
+func TestPatchMissBoundsCandidateContext(t *testing.T) {
+	t.Parallel()
+	longLine := "const asset = \"" + strings.Repeat("x", 12000) + "\""
+	const patch = "*** Begin Patch\n*** Update File: config.txt\n@@\n-setting = old\n+setting = updated\n*** End Patch\n"
+
+	t.Run("long following line keeps candidate and rebuild advice in the tail", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		orig := "setting = new\n" + longLine + "\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 0 || mm.Line != 1 || mm.Got != "setting = new" {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d Got:%q}, want {0 1 %q}", mm.HunkLine, mm.Line, mm.Got, "setting = new")
+		}
+		msg := mm.Error()
+		if len(msg) >= 10_000 {
+			t.Fatalf("error length = %d, want bounded context under the 10,000-char output tail (got %.200q...)", len(msg), msg)
+		}
+		if strings.Contains(msg, strings.Repeat("x", 100)) {
+			t.Fatalf("error included the oversized neighboring line:\n%s", msg)
+		}
+		for _, want := range []string{
+			"expected lines not found in config.txt at line 1",
+			"nearest candidate at line 1",
+			"setting = new",
+			"rebuild the patch from the snippet above",
+		} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("error missing %q:\n%s", want, msg)
+			}
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file changed on miss: got %q, want %q", got, orig)
+		}
+	})
+
+	t.Run("target below a long preceding line is shown", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		orig := "before = true\n" + longLine + "\nsetting = new\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), patch)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 0 || mm.Line != 3 || mm.Got != "setting = new" {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d Got:%q}, want {0 3 %q}", mm.HunkLine, mm.Line, mm.Got, "setting = new")
+		}
+		msg := mm.Error()
+		if len(msg) >= 10_000 {
+			t.Fatalf("error length = %d, want bounded context under the 10,000-char output tail (got %.200q...)", len(msg), msg)
+		}
+		if strings.Contains(msg, strings.Repeat("x", 100)) {
+			t.Fatalf("error included the oversized neighboring line:\n%s", msg)
+		}
+		if !strings.Contains(msg, "nearest candidate at line 3") {
+			t.Fatalf("error lost candidate location:\n%s", msg)
+		}
+		if !strings.Contains(msg, "> 3 | setting = new") {
+			t.Fatalf("error omitted the short target below the long line:\n%s", msg)
+		}
+		if !strings.Contains(msg, "rebuild the patch from the snippet above") {
+			t.Fatalf("error lost rebuild advice for a fully shown candidate:\n%s", msg)
+		}
+	})
+
+	t.Run("primary candidate stays next to recovery after large expected echo", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		orig := "owner = new\n" + longLine + "\ntail = true\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hugePatch := "*** Begin Patch\n*** Update File: config.txt\n@@\n-owner = old\n " + longLine + "\n+owner = new\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), hugePatch)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 0 || mm.Line != 1 || mm.Got != "owner = new" {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d Got:%q}, want {0 1 %q}", mm.HunkLine, mm.Line, mm.Got, "owner = new")
+		}
+		msg := mm.Error()
+		if len(msg) < 10_000 {
+			t.Fatalf("error length = %d, want the huge expected-line echo to exercise tail truncation", len(msg))
+		}
+		tail := msg[max(0, len(msg)-10_000):]
+		for _, want := range []string{
+			"File context around nearest candidate at line 1",
+			"> 1 | owner = new",
+			"re-read the target region with read_file, then rebuild the patch",
+		} {
+			if !strings.Contains(tail, want) {
+				t.Fatalf("output tail missing %q:\n%s", want, tail)
+			}
+		}
+		if strings.Contains(tail, "rebuild the patch from the snippet") {
+			t.Fatalf("tail suggested rebuilding from an incomplete target block:\n%s", tail)
+		}
+		if echo := strings.Index(msg, "Expected old/context lines from patch:"); echo < 0 || strings.Index(msg, "File context around nearest candidate") < echo {
+			t.Fatalf("primary candidate block was not placed after expected-line echo:\n%s", msg)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file changed on miss: got %q, want %q", got, orig)
+		}
+	})
+
+	t.Run("partial-match diagnostic keeps context below a long line", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		orig := longLine + "\nalpha\nbeta\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		partialPatch := "*** Begin Patch\n*** Update File: config.txt\n@@\n alpha\n-gamma\n+delta\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), partialPatch)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 1 || mm.Line != 3 {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d}, want {1 3}", mm.HunkLine, mm.Line)
+		}
+		msg := mm.Error()
+		if len(msg) >= 10_000 || strings.Contains(msg, strings.Repeat("x", 100)) {
+			t.Fatalf("error included the oversized preceding line (%d bytes):\n%.200q...", len(msg), msg)
+		}
+		for _, want := range []string{"File context around line 3:", " 2 | alpha", "> 3 | beta"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("partial-match diagnostic missing %q:\n%s", want, msg)
+			}
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file changed on miss: got %q, want %q", got, orig)
+		}
+	})
+
+	t.Run("oversized row is omitted while nearby target row survives", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		orig := longLine + "\nsetting = new\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hunk := "*** Begin Patch\n*** Update File: config.txt\n@@\n-const asset = \"stale\"\n setting = new\n+const asset = \"new\"\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), hunk)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 0 || mm.Line != 1 {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d}, want {0 1}", mm.HunkLine, mm.Line)
+		}
+		msg := mm.Error()
+		const label = "File context around nearest candidate at line 1:\n"
+		at := strings.Index(msg, label)
+		if at < 0 {
+			t.Fatalf("error missing candidate context label:\n%s", msg)
+		}
+		const recovery = "re-read the target region with read_file, then rebuild the patch"
+		end := strings.Index(msg[at:], recovery)
+		if end < 0 {
+			t.Fatalf("error missing reread guidance after omitted hunk row:\n%s", msg)
+		}
+		section := msg[at : at+end]
+		if !strings.Contains(section, "omitted") {
+			t.Fatalf("candidate context did not mark the oversized row omitted:\n%s", section)
+		}
+		if !strings.Contains(section, "setting = new") {
+			t.Fatalf("candidate context dropped the short row that anchored the match:\n%s", section)
+		}
+		if strings.Contains(section, strings.Repeat("x", 100)) {
+			t.Fatalf("candidate context included the oversized row:\n%s", section)
+		}
+		if strings.Contains(msg, "rebuild the patch from the snippet") {
+			t.Fatalf("error suggested rebuilding from a partially omitted hunk:\n%s", msg)
+		}
+		tail := msg[max(0, len(msg)-10_000):]
+		if !strings.Contains(tail, "omitted") || !strings.Contains(tail, "setting = new") || !strings.Contains(tail, recovery) {
+			t.Fatalf("output tail lost omitted-row context or recovery advice:\n%s", tail)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file changed on miss: got %q, want %q", got, orig)
+		}
+	})
+
+	t.Run("nearest candidate got value respects snippet budget", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.txt")
+		asset := "asset = \"" + strings.Repeat("x", 12000) + "\""
+		orig := "name = demo\nsetting = keep\n" + asset + "\nafter = keep\n"
+		if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hunk := "*** Begin Patch\n*** Update File: config.txt\n@@\n-asset = \"placeholder\"\n+asset = \"replaced\"\n after = keep\n*** End Patch\n"
+		_, _, err := ApplyPatch(t.Context(), testMutator(dir), hunk)
+		mm, ok := errors.AsType[*PatchMismatchError](err)
+		if !ok {
+			t.Fatalf("err = %v, want *PatchMismatchError", err)
+		}
+		if mm.HunkLine != 0 || mm.Line != 3 || mm.Got != asset {
+			t.Fatalf("mismatch = {HunkLine:%d Line:%d GotLen:%d}, want {0 3 %d}", mm.HunkLine, mm.Line, len(mm.Got), len(asset))
+		}
+		msg := mm.Error()
+		if len(msg) >= 10_000 || strings.Contains(msg, strings.Repeat("x", 100)) {
+			t.Fatalf("error was not bounded for the oversized nearest-candidate got value (%d bytes):\n%.200q...", len(msg), msg)
+		}
+		const recovery = "re-read the target region with read_file, then rebuild the patch"
+		tail := msg[max(0, len(msg)-10_000):]
+		for _, want := range []string{
+			"expected lines not found in config.txt at line 3",
+			"File context around nearest candidate at line 3:",
+			"omitted",
+			"after = keep",
+			recovery,
+		} {
+			if !strings.Contains(tail, want) {
+				t.Fatalf("displayed error/tail missing %q:\n%s", want, msg)
+			}
+		}
+		if strings.Contains(msg, "rebuild the patch from the snippet") {
+			t.Fatalf("error suggested rebuilding from a partially omitted hunk:\n%s", msg)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != orig {
+			t.Fatalf("file changed on miss: got %q, want %q", got, orig)
+		}
+	})
+}
+
 func assertPatchMismatch(t *testing.T, err error, hunkLine int, want, got string, line int) {
 	t.Helper()
 	var mm *PatchMismatchError

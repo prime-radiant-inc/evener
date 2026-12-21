@@ -895,6 +895,71 @@ func TestMemoryRefreshIgnoresOwnPageEdit(t *testing.T) {
 	}
 }
 
+// Two sessions share a memory root. After B changes the first line of a
+// two-line target, A's stale edit still shows the actual lines and their first
+// difference, and A can merge them without another read.
+func TestMemoryEditShowsInterveningText(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
+	page := writeMemoryPage(t, root, "opaque-stale-page.md",
+		"---\ndescription: stale-edit-page\nupdated: 2026-10-01\n---\nowner: old\nship Friday\nbody line\n")
+	a := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+	b := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}))
+
+	if res := memoryExec(t, a, "memory_read", map[string]any{"scope": "personal", "file_path": "opaque-stale-page.md"}); res.IsError {
+		t.Fatalf("A memory_read: %s", res.Output)
+	}
+	if res := memoryExec(t, b, "memory_edit", map[string]any{
+		"scope": "personal", "file_path": "opaque-stale-page.md",
+		"edits": []any{map[string]any{"old_string": "owner: old", "new_string": "owner: new"}},
+	}); res.IsError {
+		t.Fatalf("B memory_edit: %s", res.Output)
+	}
+	postB, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := string(postB); !strings.Contains(body, "owner: new\nship Friday\nbody line\n") || !strings.Contains(body, memoryOwnStamps(b)) {
+		t.Fatalf("B's edit did not leave its body and stamp:\n%s", body)
+	}
+	ownerLine := 1 + strings.Count(string(postB[:strings.Index(string(postB), "owner: new")]), "\n")
+
+	res := memoryExec(t, a, "memory_edit", map[string]any{
+		"scope": "personal", "file_path": "opaque-stale-page.md",
+		"edits": []any{map[string]any{"old_string": "owner: old\nship Friday", "new_string": "owner: old\nship Saturday"}},
+	})
+	if !res.IsError {
+		t.Fatal("expected A's stale memory_edit to fail")
+	}
+	wantDetail := fmt.Sprintf("first difference at L%d, column 8: wanted 'o', got 'n'", ownerLine)
+	wantRegion := fmt.Sprintf("L%d:\nowner: new\nship Friday", ownerLine)
+	prompt := "nearest text in the file (check the target and preserve intervening edits):\n" + wantRegion
+	if !strings.Contains(res.Output, wantDetail) || !strings.Contains(res.Output, prompt) {
+		t.Fatalf("A's stale edit output missing detail %q or region %q:\n%s", wantDetail, prompt, res.Output)
+	}
+	afterMiss, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterMiss, postB) {
+		t.Fatalf("failed edit changed the page: got %q, want %q", afterMiss, postB)
+	}
+	if res := memoryExec(t, a, "memory_edit", map[string]any{
+		"scope": "personal", "file_path": "opaque-stale-page.md",
+		"edits": []any{map[string]any{"old_string": "owner: new\nship Friday", "new_string": "owner: new\nship Saturday"}},
+	}); res.IsError {
+		t.Fatalf("A merged memory_edit: %s", res.Output)
+	}
+	final, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := string(final); !strings.Contains(body, "owner: new\nship Saturday\nbody line\n") || !strings.Contains(body, memoryOwnStamps(a)) {
+		t.Fatalf("A's merge did not preserve the intervening edit:\n%s", body)
+	}
+}
+
 // A stalled read delivers no page notice; the next completed read notices a
 // changed page the session read, once.
 func TestMemoryRefreshStalledReadDefersPageNotice(t *testing.T) {

@@ -2,7 +2,10 @@ package execenv
 
 import (
 	"fmt"
+	"iter"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // byteSpan is an exact [start,end) byte range within a file's content.
@@ -374,50 +377,303 @@ func normalizeWS(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// nearestFileRegion returns the file region most similar to oldString's first
-// line, verbatim and spanning oldString's line count, so a failed edit_file
-// match can show the model the actual bytes at the intended site — surfacing a
-// dropped word or an omitted line, the usual causes of a near miss the fuzzy
-// matcher cannot rescue. The region is prefixed with the 1-based number of its
-// first line (`L<n>:`) so the model can locate it in the file. Returns "" when
-// nothing is similar enough to help.
-func nearestFileRegion(content, oldString string) string {
-	oldLines := splitEditLines(strings.TrimRight(oldString, "\n"), "\n")
-	if len(oldLines) == 0 {
-		return ""
+const (
+	nearestRegionMaxLines = 8
+	nearestRegionMaxBytes = 2048
+	nearestScoreTolerance = 1e-9
+)
+
+// NearestEditLine returns the one-based line in lines that best aligns with
+// old, or 0 when no candidate is useful. It compares at most the first three
+// old lines against a streaming three-line window, folding whitespace and
+// punctuation for comparison only. A candidate needs either a first-line
+// score of at least 0.5 or a later exact normalized line with a letter or
+// digit. The earliest start wins ties, which are reported through tied.
+func NearestEditLine(lines iter.Seq[string], old []string) (line int, tied bool) {
+	limit := min(len(old), 3)
+	if limit == 0 {
+		return 0, false
 	}
-	target := normalizeWS(oldLines[0])
-	if target == "" {
-		return ""
-	}
-	// Score every segment, then re-walk to collect the best window: two
-	// streamed passes instead of a whole-file split, which would hold ~16
-	// bytes of slice header per line at once (issue #4556).
-	best, bestScore := -1, 0.0
-	lineNo := 0
-	eachLine(content, func(line string) bool {
-		if score := lineSimilarity(normalizeWS(line), target); score > bestScore {
-			best, bestScore = lineNo, score
+	folded := make([]string, limit)
+	blank := make([]bool, limit)
+	rescue := make([]bool, limit)
+	useful := false
+	for i := range limit {
+		folded[i] = foldEditLine(old[i])
+		if folded[i] == "" {
+			blank[i] = true
+			continue
 		}
-		lineNo++
-		return false
-	})
-	if best < 0 || bestScore < 0.5 {
-		return ""
+		useful = true
+		rescue[i] = i > 0 && hasLetterOrDigit(folded[i])
 	}
-	window := make([]string, 0, len(oldLines))
-	lineNo = 0
-	eachLine(content, func(line string) bool {
-		if lineNo >= best && lineNo < best+len(oldLines) {
-			window = append(window, line)
-			if len(window) == len(oldLines) {
-				return true
+	if !useful {
+		return 0, false
+	}
+	best, bestScore := 0, -1.0
+	prevAnchor := false
+	evaluate := func(start int, window []string) {
+		score, first := 0.0, 0.0
+		eligible := false
+		firstExact := false
+		for j := 0; j < limit && j < len(window); j++ {
+			if blank[j] {
+				continue
+			}
+			cur := foldEditLine(window[j])
+			if cur == "" {
+				continue
+			}
+			sim := lineSimilarity(cur, folded[j])
+			exact := cur == folded[j]
+			if j == 0 {
+				first = sim
+				firstExact = exact
+			}
+			score += sim
+			if exact {
+				score++ // exact normalized context outranks substring-only matches
+				if rescue[j] {
+					eligible = true
+				}
 			}
 		}
+		if first < 0.5 && !eligible {
+			prevAnchor = false
+			return
+		}
+		if first < 0.5 && prevAnchor {
+			prevAnchor = false
+			return
+		}
+		prevAnchor = firstExact
+		switch {
+		case score > bestScore+nearestScoreTolerance:
+			best, bestScore, tied = start+1, score, false
+		case score >= bestScore-nearestScoreTolerance:
+			tied = true
+		}
+	}
+	var ring [3]string
+	ringLen, ringStart := 0, 0
+	for lineText := range lines {
+		if ringLen < 3 {
+			ring[ringLen] = lineText
+			ringLen++
+			if ringLen == 3 {
+				evaluate(ringStart, ring[:3])
+			}
+			continue
+		}
+		copy(ring[:2], ring[1:])
+		ring[2] = lineText
+		ringStart++
+		evaluate(ringStart, ring[:3])
+	}
+	first := 0
+	if ringLen == 3 {
+		first = 1
+	}
+	for i := first; i < ringLen; i++ {
+		evaluate(ringStart+i, ring[i:ringLen])
+	}
+	return best, tied
+}
+
+// nearestFileRegion returns the bounded file region most similar to
+// oldString's aligned lines and, separately, their first positional
+// difference. The region is prefixed with the 1-based line number (`L<n>:`)
+// so the caller can locate it in the file. Both strings are empty when nothing
+// is similar enough to help.
+func nearestFileRegion(content, oldString string) (region, detail string) {
+	oldLines := splitEditLines(strings.TrimSuffix(oldString, "\n"), "\n")
+	wantNewline := strings.HasSuffix(oldString, "\n")
+	if len(oldLines) == 0 {
+		return "", ""
+	}
+	start, tied := NearestEditLine(strings.SplitSeq(content, "\n"), oldLines)
+	if start == 0 {
+		return "", ""
+	}
+	displayLimit := min(len(oldLines), nearestRegionMaxLines)
+	window := make([]string, 0, displayLimit)
+	bytesUsed := 0
+	lineNo := 0
+	clipped := false
+	byteOffset := 0
+	eachLine(content, func(line string) bool {
+		lineEnd := byteOffset + len(line)
+		byteOffset = lineEnd + 1
+		if lineNo < start-1 {
+			lineNo++
+			return false
+		}
+		if lineNo >= start-1+displayLimit {
+			return true
+		}
+		size := len(line)
+		if len(window) > 0 {
+			size++
+		}
+		if bytesUsed+size > nearestRegionMaxBytes {
+			clipped = true
+			return true
+		}
+		lineTerminated := lineEnd < len(content)
+		eofSegment := line == "" && !lineTerminated && lineEnd > 0 && content[lineEnd-1] == '\n'
+		offset := lineNo - (start - 1)
+		if detail == "" && offset < len(oldLines) {
+			// A requested block can begin at a suffix of the selected line.
+			firstLineSuffix := offset == 0 && (len(oldLines) > 1 || wantNewline) && oldLines[0] != "" && strings.HasSuffix(line, oldLines[0])
+			if !firstLineSuffix {
+				usedFold := false
+				if offset == 0 && oldLines[0] != "" && line != "" {
+					if startCol, ok := foldedSubstringColumn(line, oldLines[0]); ok {
+						detail = firstDifferenceDetailFrom(lineNo+1, oldLines[0], line, startCol-1, false)
+						usedFold = true
+					}
+				}
+				if !usedFold {
+					if eofSegment && oldLines[offset] != "" {
+						detail = firstDifferenceDetail(lineNo+1, oldLines[offset], "", true)
+					} else {
+						detail = firstDifferenceDetail(lineNo+1, oldLines[offset], line, false)
+					}
+				}
+			}
+			if detail == "" && (offset < len(oldLines)-1 || wantNewline) && !lineTerminated {
+				detail = fmt.Sprintf("first difference at L%d, column %d: wanted %+q, got EOF",
+					lineNo+1, utf8.RuneCountInString(line)+1, '\n')
+			}
+		}
+		window = append(window, line)
+		bytesUsed += size
 		lineNo++
 		return false
 	})
-	return fmt.Sprintf("L%d:\n%s", best+1, strings.Join(window, "\n"))
+	if len(window) == displayLimit && len(oldLines) > displayLimit {
+		clipped = true
+	}
+	region = fmt.Sprintf("L%d:\n%s", start, strings.Join(window, "\n"))
+	if clipped {
+		region += "\nnearest region clipped; inspect the target in the file instead of copying it"
+	}
+	if tied {
+		region += "\nnearest region tied with another location; inspect the target in the file instead of copying it"
+	}
+	return region, detail
+}
+
+// firstDifferenceDetail compares original lines without folding and reports
+// the first differing rune one-based. It distinguishes an end of line from a
+// missing line at end of file.
+func firstDifferenceDetail(lineNo int, want, got string, eof bool) string {
+	return firstDifferenceDetailFrom(lineNo, want, got, 0, eof)
+}
+
+func firstDifferenceDetailFrom(lineNo int, want, got string, start int, eof bool) string {
+	wantRunes, gotRunes := []rune(want), []rune(got)
+	if start > 0 {
+		if start < len(gotRunes) {
+			gotRunes = gotRunes[start:]
+		} else {
+			gotRunes = nil
+		}
+	}
+	n := min(len(wantRunes), len(gotRunes))
+	for i := range n {
+		if wantRunes[i] != gotRunes[i] {
+			return fmt.Sprintf("first difference at L%d, column %d: wanted %+q, got %+q", lineNo, start+i+1, wantRunes[i], gotRunes[i])
+		}
+	}
+	column := start + n + 1
+	if eof {
+		if len(wantRunes) > 0 {
+			return fmt.Sprintf("first difference at L%d, column %d: wanted %+q, got EOF", lineNo, column, wantRunes[n])
+		}
+		return fmt.Sprintf("first difference at L%d, column 1: wanted an empty line, got EOF", lineNo)
+	}
+	if len(wantRunes) > n {
+		return fmt.Sprintf("first difference at L%d, column %d: wanted %+q, got end of line", lineNo, column, wantRunes[n])
+	}
+	if len(gotRunes) > n {
+		return fmt.Sprintf("first difference at L%d, column %d: wanted end of line, got %+q", lineNo, column, gotRunes[n])
+	}
+	return ""
+}
+
+// foldEditLine normalizes whitespace and folds punctuation for diagnostic
+// comparison only.
+func foldEditLine(s string) string {
+	norm := normalizeWS(s)
+	if norm == "" {
+		return ""
+	}
+	return NormalizeEditPunctuation(norm)
+}
+
+func foldLineWithColumns(s string) (string, []int) {
+	var b strings.Builder
+	var cols []int
+	col := 0
+	inField := false
+	for _, r := range s {
+		col++
+		if unicode.IsSpace(r) {
+			inField = false
+			continue
+		}
+		if !inField {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+				cols = append(cols, col)
+			}
+			inField = true
+		}
+		folded := NormalizeEditPunctuation(string(r))
+		b.WriteString(folded)
+		for range folded {
+			cols = append(cols, col)
+		}
+	}
+	return b.String(), cols
+}
+
+func foldedSubstringColumn(line, want string) (int, bool) {
+	fWant := foldEditLine(want)
+	if fWant == "" {
+		return 0, false
+	}
+	fLine, cols := foldLineWithColumns(line)
+	if strings.Count(fLine, fWant) != 1 {
+		return 0, false
+	}
+	idx := strings.Index(fLine, fWant)
+	runes := utf8.RuneCountInString(fLine[:idx])
+	if runes >= len(cols) {
+		return 0, false
+	}
+	return cols[runes], true
+}
+
+func hasLetterOrDigit(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r)
+	})
+}
+
+var editPunctuationReplacer = strings.NewReplacer(
+	"\u2018", "'", "\u2019", "'", // left/right single quote
+	"\u201C", "\"", "\u201D", "\"", // left/right double quote
+	"\u2013", "-", "\u2014", "-", // en-dash, em-dash
+	"\u2026", "...", // ellipsis
+	"\u00A0", " ", // non-breaking space
+)
+
+// NormalizeEditPunctuation folds common typographic punctuation to ASCII for
+// diagnostic comparison and existing patch matching, never for stored text.
+func NormalizeEditPunctuation(s string) string {
+	return editPunctuationReplacer.Replace(s)
 }
 
 // lineSimilarity scores two whitespace-normalized lines in [0,1]: 1.0 when one
