@@ -300,7 +300,7 @@ final class BoardTests: EvenerUITestCase {
     }
 
     func testWorkingShortcutOpensASessionBeyondTheDeck() {
-        launch("-demo")
+        launch("-demo", "steady-bands")
         waitFor("board.section.needsYou")
         let menu = element("board.jump.menu")
         if menu.isHittable { menu.tap() }
@@ -313,7 +313,7 @@ final class BoardTests: EvenerUITestCase {
     }
 
     func testWaitingShortcutOpensAWakableSession() {
-        launch("-demo")
+        launch("-demo", "steady-bands")
         waitFor("board.section.needsYou")
         let menu = element("board.jump.menu")
         if menu.isHittable { menu.tap() }

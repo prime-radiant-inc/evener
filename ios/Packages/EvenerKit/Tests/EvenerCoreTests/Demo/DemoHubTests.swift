@@ -1,10 +1,10 @@
 import AppWire
 import AppWireTypes
-import EvenerCore
 import EvenerMarkdown
 import Foundation
 import Synchronization
 import Testing
+@testable import EvenerCore
 
 @Suite(.timeLimit(.minutes(1)))
 struct DemoHubTests {
@@ -692,6 +692,36 @@ struct DemoHubTests {
         #expect(!live.isEmpty)
         #expect(live.allSatisfy { $0.state == "idle" })
         #expect(try await h.client.rows("needs_you").isEmpty)
+    }
+
+    @Test func theSteadyBandsScenarioKeepsEverySessionInItsBoardBandAsTheClockRuns() async throws {
+        let h = try await DemoHarness(.steadyBands)
+        let working = DemoHub.ref(of: .working)
+        let waiting = DemoHub.ref(of: .waiting)
+        /// Each session's Board band as the Board derives it from a fresh
+        /// activity read, which is where the stuck rule moves a session.
+        func bandsByRef() async throws -> [String: BoardBand] {
+            let live = try await h.client.rows("live")
+            let needsYou = try await h.client.rows("needs_you")
+            let read = try await h.client.call(.evenerActivityRead, ActivityReadParams(refs: live.map(\.ref))).sessions
+            let reads = Dictionary(uniqueKeysWithValues: read.map { ($0.ref, $0) })
+            let bands = BoardClassifier(needsYouSection: needsYou, activity: { reads[$0] })
+                .bands(live: live, needsYou: needsYou)
+            var result: [String: BoardBand] = [:]
+            for band in BoardBand.allCases {
+                for row in bands[band] { result[row.ref] = band }
+            }
+            return result
+        }
+        let first = try await bandsByRef()
+        #expect(first.filter { $0.value == .working }.map(\.key) == [working])
+        #expect(first[waiting] == .waiting)
+        #expect(first.values.contains(.needsYou))
+        // Past the ten minutes after which a quiet working session reads stuck.
+        for _ in 0..<24 {
+            h.clock.advance(by: .seconds(30))
+            #expect(try await bandsByRef() == first)
+        }
     }
 
     @Test func theBusyScenarioHasMoreWorkingAndWaitingThanTheStandardOne() async throws {

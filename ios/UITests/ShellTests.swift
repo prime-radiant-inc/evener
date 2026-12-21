@@ -225,7 +225,7 @@ final class ShellTests: EvenerUITestCase {
     }
 
     func testEverySheetOpensAndCloses() {
-        launch("-demo")
+        launch("-demo", "steady-bands")
         tap("board.settings")
         waitFor("settings.openAtUnread")
         shot("shell-sheet-settings")

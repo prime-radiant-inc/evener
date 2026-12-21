@@ -10,15 +10,20 @@ extension DemoScenario {
         switch self {
         case .empty:
             return
-        case .standard:
+        case .standard, .steadyBands:
+            let steady = self == .steadyBands
             world.addProjects()
             world.addRecentWork()
             world.addRetryBudgetSession(live: true)
-            world.addStreamingExportsSession(live: true)
+            world.addStreamingExportsSession(live: !steady)
             world.addColdStartProfiling()
             world.addCachePolicyQuestion()
             world.addBillingClientApproval()
             world.addSchedulerFailure()
+            if steady {
+                let working = DemoSessionAlias.working.identity
+                world.sessions[DemoWorld.sessionID(title: working.title, in: working.project)]?.playback = nil
+            }
         case .busy:
             world.addProjects()
             world.addRecentWork()
