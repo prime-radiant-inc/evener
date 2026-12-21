@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from "react";
+import { canHoldFocus, focusIsLost, focusTargetIn } from "./rehome";
 import { tabbable } from "./tabbable";
 
 export interface FocusScopeProps {
@@ -145,20 +146,27 @@ export function LayerFocusScope({
       // focused the trigger, so the recorded target is some OTHER control,
       // and this restore is the path that would scroll to it.
       const withoutScroll = restoreWithoutScroll?.current === true;
-      if (focusable !== null && home.contains(focusable) && typeof focusable.focus === "function") {
+      if (
+        focusable !== null &&
+        home.contains(focusable) &&
+        typeof focusable.focus === "function" &&
+        canHoldFocus(focusable)
+      ) {
         focusable.focus(withoutScroll ? { preventScroll: true } : undefined);
-        return;
+        if (home.activeElement === focusable) return;
       }
-      // The opener is gone (a surface re-moded or unmounted it in the same
-      // commit). Fall back into the layer that held the opener so the keyboard
-      // stays in the open modal instead of dropping to <body> when this layer
-      // finishes leaving.
+      // The opener is gone or can no longer hold focus (a surface re-moded or
+      // unmounted it in the same commit, or left it disabled/inert/hidden).
+      // Fall back into the layer that held the opener so the keyboard stays in
+      // the open modal instead of dropping to <body>, but only when focus is
+      // actually lost/stranded: live focus elsewhere is left untouched.
       const enclosing = restoreEnclosingLayerRef.current;
       if (enclosing === null) return;
       const enclosingDocument = enclosing.ownerDocument;
-      if (!enclosingDocument.contains(enclosing) || enclosing.closest("[inert]") !== null) return;
-      if (enclosing.contains(enclosingDocument.activeElement)) return;
-      const fallback = tabbable(enclosing)[0] ?? enclosing;
+      if (!canHoldFocus(enclosing)) return;
+      if (!focusIsLost(enclosingDocument, null, scope)) return;
+      const fallback = focusTargetIn(enclosing);
+      if (fallback === null || !canHoldFocus(fallback)) return;
       fallback.focus(withoutScroll ? { preventScroll: true } : undefined);
     };
   }, [autoFocus, released]);
