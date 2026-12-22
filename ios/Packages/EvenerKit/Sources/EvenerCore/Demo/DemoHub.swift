@@ -315,7 +315,7 @@ public enum DemoScenario: Sendable, CaseIterable {
     /// session never reads stuck while its delegate `backoff-load-test` runs.
     /// That delegate still cycles, and has no Board row of its own.
     case steadyBands
-    /// A pending approval with a follow-up waiting behind the current turn.
+    /// A pending approval with follow-ups waiting behind the current turn.
     case queuedApproval
     /// An idle conversation with its delegates split across pages.
     case pagedActivity

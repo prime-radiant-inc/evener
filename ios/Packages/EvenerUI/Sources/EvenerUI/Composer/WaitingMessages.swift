@@ -22,10 +22,22 @@ struct WaitingMessages: View {
     @State private var problems: [String: WaitingProblem] = [:]
     @State private var queueProblem: WaitingProblem?
 
+    @Environment(\.canRevealDraft) private var canRevealDraft
+
     var body: some View {
         let entries = entries
         if !entries.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
+                // Above the messages, where a list too tall for the dock
+                // still shows it.
+                if !canRevealDraft, entries.contains(where: { $0.actions.contains(.edit) }) {
+                    Text("Editing waits until you’ve answered.", comment: "Above the waiting messages, whose Edit is off while a question or approval waits.")
+                        .textStyle(.caption)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .accessibilityIdentifier("dock.waiting.editWaits")
+                }
                 if let queue = scope.composer.queuedSteer, entries.count != 1 || entries[0].actions.first != .steerNow {
                     Button {
                         do {

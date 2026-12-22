@@ -79,7 +79,8 @@ Next or Send button scroll with the question in the transcript. The message
 composer stays hidden while the question loads and until the last question
 clears, then returns with your draft. While a question or approval is pending,
 you can still select text and remove queued messages. **Quote in reply** and
-**Edit** become available again when the draft can open.
+**Edit** become available again when the draft can open. One line above the
+waiting messages says when **Edit** is off.
 The card uses the choices recorded when the tool ran, including
 edits from a pre-tool hook. When an outline omits that result, the app fetches
 the call and presents the complete set in transcript order. A later turn can ask
@@ -671,7 +672,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.context`, `dock.model`, `dock.effort` | The composer’s context indicator and model and reasoning-effort controls while it is focused or holds a draft |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
 | `conversation.status` | Current activity at the top of the conversation |
-| `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
+| `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more`, `.editWaits` | Messages waiting to reach the agent, and their actions |
 | `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
 | `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
