@@ -74,6 +74,8 @@ public struct TranscriptEndWatch: Equatable, Sendable {
         /// The end moved away from a follower who stayed, because the list
         /// measured rows it had only guessed at, a row grew, or the screen
         /// got shorter. They are still at the end, and it comes back to them.
+        /// Or the list left the end by itself and has returned to its place:
+        /// the reader follows again, and the end comes back the same way.
         case bringBackEnd
         case keep
     }
@@ -99,15 +101,31 @@ public struct TranscriptEndWatch: Equatable, Sendable {
 }
 
 /// Decides following the live end across one change of the screen after
-/// another.
+/// another. A list measuring its rows can move away from the end and return
+/// within a frame, and that move looks like one a person makes without a
+/// finger, such as a tap on the status bar. So such a move leaves the end
+/// at once, and the leave is taken back if the list returns to its place.
 public struct TranscriptEndFollower: Sendable {
+    /// Where the list left the end from with nothing scrolling it, until
+    /// something scrolls it.
+    private var leftFrom: TranscriptEndWatch?
+
     public init() {}
 
-    /// The person or an animation is scrolling the list.
-    public mutating func scrolls() {}
+    /// The person or an animation is scrolling the list, so an earlier
+    /// leave is final: only reaching the end follows it again.
+    public mutating func scrolls() { leftFrom = nil }
 
     public mutating func following(from old: TranscriptEndWatch, to new: TranscriptEndWatch, isFollowing: Bool,
                                    motion: TranscriptEndWatch.Motion) -> TranscriptEndWatch.Following {
-        new.following(from: old, isFollowing: isFollowing, motion: motion)
+        let decision = new.following(from: old, isFollowing: isFollowing, motion: motion)
+        if isFollowing || decision == .follow { leftFrom = decision == .leave && motion == .still ? old : nil }
+        // Only the place itself counts. An older page arriving above moves
+        // the offset past it under a reader who has not returned.
+        guard decision == .keep, let place = leftFrom, new.readableTop > old.readableTop,
+              abs(new.readableTop - place.readableTop) < TranscriptEndWatch.leastScroll
+        else { return decision }
+        leftFrom = nil
+        return .bringBackEnd
     }
 }

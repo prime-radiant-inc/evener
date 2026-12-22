@@ -457,7 +457,9 @@ private struct TranscriptPage: View {
                 switch readingWindow.follower.following(from: old, to: new, isFollowing: presentation.isFollowing, motion: motion) {
                 case .follow: presentation.reachedEnd()
                 case .leave: presentation.leftEnd()
-                case .bringBackEnd: pinToEnd()
+                case .bringBackEnd:
+                    presentation.reachedEnd()
+                    pinToEnd()
                 case .keep: break
                 }
             }
