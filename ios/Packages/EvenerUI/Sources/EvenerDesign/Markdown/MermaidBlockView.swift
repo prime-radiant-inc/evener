@@ -22,7 +22,9 @@ extension View {
 /// and the source, as any code block shows it, until then and whenever it
 /// cannot be drawn.
 ///
-/// The block asks for its picture when it comes on screen, not before. A
+/// The block asks for its picture when it is built. Once it is well out of
+/// sight it lets the bitmap go and keeps its room, so the renderer's memory
+/// budget bounds what a long page holds and nothing on it moves. A
 /// block that ends a reply still streaming, one whose diagram mermaid
 /// rejects, and one that takes longer than the time limit stay source.
 struct MermaidBlockView: View {
@@ -34,6 +36,11 @@ struct MermaidBlockView: View {
     @State private var blockWidth: CGFloat = 0
     @State private var failed = false
     @State private var picture: MermaidRenderer.Picture?
+    /// The source and size of the last picture drawn: the room it takes while
+    /// its bitmap is let go or being drawn again.
+    @State private var drawn: (source: String, size: CGSize)?
+    /// Whether the block is on screen or close to it.
+    @State private var isNear = true
     @State private var showsSource = false
     @State private var showsFullScreen = false
 
@@ -45,28 +52,44 @@ struct MermaidBlockView: View {
         )
     }
 
+    /// What the picture is asked for, and again when the block comes back.
+    private struct Request: Equatable {
+        var key: MermaidDiagram.CacheKey?
+        var isNear: Bool
+    }
+
     var body: some View {
-        let shown = key.flatMap(shownPicture)
+        let shown = isNear || showsFullScreen ? key.flatMap(shownPicture) : nil
         Group {
-            if let shown {
+            if let size = shown?.size ?? room {
                 DiagramSurface(
-                    code: block.code, picture: shown, showsSource: $showsSource, showsFullScreen: $showsFullScreen
+                    code: block.code, picture: shown, size: size,
+                    showsSource: $showsSource, showsFullScreen: $showsFullScreen
                 )
             } else {
                 CodeBlockView(code: block.code, language: block.language, isStreaming: endsStreamingReply)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { blockWidth = $0 }
-        .onDisappear {
-            // The renderer's cache owns the bitmap; a row that is off screen
-            // asks for it again when it returns, so memory stays bounded.
-            if !showsFullScreen { picture = nil }
+        .onGeometryChange(for: Bool.self) { proxy in
+            // Half a screen to spare, so a picture is back before it shows.
+            guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+            return viewport.insetBy(dx: 0, dy: -viewport.height / 2)
+                .intersects(CGRect(origin: .zero, size: proxy.size))
+        } action: { near in
+            isNear = near
+            if !near && !showsFullScreen { picture = nil }
         }
-        .task(id: key) {
-            guard let key else { return }
+        .task(id: Request(key: key, isNear: isNear)) {
+            // Out of sight, a block draws only what it has no room for yet.
+            guard let key, isNear || drawn?.source != key.source else { return }
             let outcome = await renderer.outcome(for: key)
             guard !Task.isCancelled else { return }
-            if case .picture(let result) = outcome { (picture, failed) = (result, false) } else { (picture, failed) = (nil, true) }
+            if case .picture(let result) = outcome {
+                (picture, drawn, failed) = (isNear ? result : nil, (key.source, result.size), false)
+            } else {
+                (picture, drawn, failed) = (nil, nil, true)
+            }
         }
         .overlay {
             // Says that drawing was tried and the block stays source.
@@ -84,12 +107,18 @@ struct MermaidBlockView: View {
         }
     }
 
+    /// The last picture's size, while it is still a picture of this source.
+    private var room: CGSize? {
+        guard !failed, let drawn, drawn.source == block.code else { return nil }
+        return drawn.size
+    }
+
     /// The picture for `key`: one this renderer has already drawn, or else
-    /// the last one this view drew, which holds the place of a picture
-    /// being drawn for a new width or appearance.
+    /// the last one this view drew of the same source, which holds the place
+    /// of a picture being drawn for a new width or appearance.
     private func shownPicture(for key: MermaidDiagram.CacheKey) -> MermaidRenderer.Picture? {
         if case .picture(let known)? = renderer.remembered(key) { return known }
-        return picture
+        return drawn?.source == key.source ? picture : nil
     }
 }
 
@@ -97,7 +126,9 @@ struct MermaidBlockView: View {
 /// its source and back, and the control that copies the source.
 private struct DiagramSurface: View {
     let code: String
-    let picture: MermaidRenderer.Picture
+    /// Nil while the bitmap is let go or being drawn: its room stays empty.
+    let picture: MermaidRenderer.Picture?
+    let size: CGSize
     @Binding var showsSource: Bool
     @Binding var showsFullScreen: Bool
 
@@ -112,7 +143,7 @@ private struct DiagramSurface: View {
             .padding(.leading, BlockMetrics.inset)
             if showsSource {
                 MonospacedLines(text: Text(verbatim: code), clearsCopyControl: false)
-            } else {
+            } else if let picture {
                 Button {
                     showsFullScreen = true
                 } label: {
@@ -131,6 +162,13 @@ private struct DiagramSurface: View {
                     showsSource = true
                 }
                 .accessibilityIdentifier("markdown.diagram.picture")
+            } else {
+                // Laid out as the picture is.
+                Color.clear
+                    .aspectRatio(size.width / size.height, contentMode: .fit)
+                    .frame(maxWidth: size.width, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(BlockMetrics.inset)
             }
         }
         .background { Theme.inset }
