@@ -73,7 +73,7 @@ enum BoardMetrics {
     /// How far a project's sessions sit in from the project's own row.
     static let nestedIndent: CGFloat = 16
     /// The space between two sections of the Board.
-    static let sectionGap: CGFloat = 30
+    static let sectionGap = Space.xl
 }
 
 /// Swipe to archive, on a row that can be archived. A row that cannot be
@@ -290,7 +290,7 @@ struct BoardRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
                     .fill(isSelected ? Theme.selectedRow : Theme.wash)
                     .padding(.horizontal, 8)
                     .opacity(isSelected || configuration.isPressed ? 1 : 0)

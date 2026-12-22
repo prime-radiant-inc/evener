@@ -28,6 +28,7 @@ struct BoardDeck: View {
                 // The jump strip carries the count.
                 SectionHeader("Needs you")
                     .accessibilityIdentifier("board.section.needsYou.header")
+                    .padding(.top, BoardMetrics.sectionGap)
                     .padding(.bottom, Space.xs)
                 ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
                     let next = cards.indices.contains(index + 1) ? cards[index + 1] : nil
@@ -60,6 +61,7 @@ struct BoardDeck: View {
                     .textStyle(.supporting)
                     .foregroundStyle(Theme.inkSecondary)
                     .padding(.horizontal, Metrics.pageMargin)
+                    .padding(.top, BoardMetrics.sectionGap)
                     .transition(.opacity)
                     .accessibilityIdentifier("board.deck.empty")
             }
