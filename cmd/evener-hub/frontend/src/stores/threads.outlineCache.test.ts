@@ -1097,7 +1097,7 @@ describe("cached outline open", () => {
   }
 
   it("keeps the live ending on underfill and lets the reader scroll back past hidden rows", async () => {
-    const reader = await mountPagingReader(25, { from: 4, to: 79 });
+    const reader = await mountPagingReader(25, { from: 2, to: 79 });
     const { keys, geometry, shown } = reader;
     try {
       const disk = currentTranscriptCachePort();
@@ -1115,13 +1115,17 @@ describe("cached outline open", () => {
       await act(async () => {
         fireEvent.wheel(port, { deltaY: -100 });
       });
-      await waitFor(() => expect(shown()).toContain(keys[3]));
+      await waitFor(() => expect(shown()).toContain(keys[1]));
       expect(reads.mock.calls.slice(1).map((call) => call[3])).toEqual([
         { before: { entry: 30, item: 0 } },
         { before: { entry: 5, item: 0 } },
       ]);
       expect(reader.transcript.hasNewer).toBe(true);
-      await act(async () => reader.transcript.returnToLive?.());
+      expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
+      await act(async () => {
+        fireEvent.wheel(port, { deltaY: 100 });
+      });
+      await waitFor(() => expect(reader.transcript.hasNewer).toBe(false));
       await act(async () => geometry.notify());
       await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
       expect(shown().at(-1)).toBe(keys[79]);
@@ -1875,7 +1879,7 @@ describe("cached outline open", () => {
     const page = { bootGeneration: "1", epoch: 1, snapshot: { incarnation: INCARNATION, length: 40 } };
     const pending = deferred<void>();
     const requestsForCursor: string[] = [];
-    connectOutlineClient((client) => {
+    const client = connectOutlineClient((client) => {
       client.on("thread/read", () =>
         responseFixture({ response: { olderCursor: "earlier" }, turns: turnsFromRows([outlineRow(2)]) }),
       );
@@ -1890,6 +1894,8 @@ describe("cached outline open", () => {
     await settleOutlineWritesForTests();
     await threadsStore.getState().loadOlderTurns(REF);
     expect(requestsForCursor).toEqual(["first"]);
+    await prefetchOlderOutlineChunk(REF, "earlier");
+    expect(callsTo(client, "thread/turns/list")).toBe(2);
     const reader = threadsStore.getState().loadOlderTurns(REF);
     await nextMacrotask();
     pending.resolve();
@@ -5267,8 +5273,10 @@ describe("outline review regressions", () => {
   it.each([
     { first: "cache", replacement: false, fallback: false, retained: "complete" },
     { first: "hub", replacement: false, fallback: false, retained: "complete" },
+    { first: "hub+append", replacement: false, fallback: false, retained: "complete" },
     { first: "cache", replacement: false, fallback: false, retained: "deeper" },
     { first: "hub", replacement: false, fallback: false, retained: "deeper" },
+    { first: "hub+append", replacement: false, fallback: false, retained: "deeper" },
     { first: "cache", replacement: false, fallback: true, retained: "complete" },
     { first: "cache", replacement: false, fallback: true, retained: "deeper" },
     { first: "cache", replacement: true, fallback: false, retained: "complete" },
@@ -5333,7 +5341,11 @@ describe("outline review regressions", () => {
           return answer.promise;
         });
       });
-      const hold = first === "hub" ? holdNextTransaction(["cacheState", "refGenerations"], "readonly") : undefined;
+      const hold = first !== "cache" ? holdNextTransaction(["cacheState", "refGenerations"], "readonly") : undefined;
+      const append =
+        first === "hub+append"
+          ? [itemFixture({ id: "item_3", turnId: "turn_2", position: { entry: 40, item: 0 } })]
+          : [];
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const reopening = threadsStore.getState().ensureThread(REF);
       try {
@@ -5362,25 +5374,28 @@ describe("outline review regressions", () => {
         );
         await reopening;
         if (hold) expect(threadsStore.getState().threads.get(REF)?.olderCursor).toBe("older-1");
+        if (append.length) emitHistory(fake, { length: 41, items: append });
       } finally {
         hold?.release();
         vi.useRealTimers();
       }
       await settleOutlineWritesForTests();
+      if (append.length) await flushLiveWrite(liveSession());
 
       expect(readParams).toHaveLength(1);
       expect(readParams[0]?.heldSnapshot).toEqual(first === "cache" ? latest.snapshot : undefined);
       const visible = threadsStore.getState().threads.get(REF);
       const visibleIds = (visible?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id));
       const keepsVisibleOlder = first === "cache" && !replacement;
+      const tailIds = [windowItem.id, ...append.map((item) => item.id)];
       const expectedCursor = replacement ? "older-1" : retained === "deeper" ? "older-2" : undefined;
       expect(visible?.status.type).not.toBe("");
       expect(visibleIds).toEqual(
         fallback
           ? [olderItem.id, windowItem.id, fallbackNewer.id]
           : keepsVisibleOlder
-            ? [olderItem.id, windowItem.id]
-            : [windowItem.id],
+            ? [olderItem.id, ...tailIds]
+            : tailIds,
       );
       expect(visible?.olderCursor).toBe(expectedCursor);
       expect(visible?.olderFrontier).toBe(expectedCursor ?? "none");
@@ -5407,7 +5422,8 @@ describe("outline review regressions", () => {
 
       const reloaded = (await disk.getSessionByRef(HUB, REF)).session;
       const expectedComplete = !replacement && retained === "complete";
-      const expected = replacement ? [windowItem.id] : [olderItem.id, windowItem.id];
+      const expected = replacement ? tailIds : [olderItem.id, ...tailIds];
+      expect(reloaded?.meta.snapshotLength).toBe(40 + append.length);
       const offline = await openCachedOutline(undefined, REF);
       expect(reloaded?.items.map((row) => row.transcriptKey)).toEqual(expected);
       expect(reloaded?.meta.oldestOutlinePosition).toEqual(replacement ? windowItem.position : olderItem.position);
@@ -5418,7 +5434,7 @@ describe("outline review regressions", () => {
       expect(offline?.model?.olderCursor).toBe(expectedCursor);
       expect(offline?.model?.olderFrontier).toBe(expectedCursor ?? "none");
       expect(offline?.model?.history?.outlineComplete).toBe(expectedComplete);
-      if (first === "hub" && !replacement) {
+      if (hold && !replacement) {
         const cursors: unknown[] = [];
         const oldest = itemFixture({ id: "item_0", turnId: "turn_0", position: { entry: 1, item: 0 } });
         fake.on("thread/turns/list", ({ cursor }) => {
@@ -5428,7 +5444,7 @@ describe("outline review regressions", () => {
             ...(cursor === "older-1" && retained === "deeper" ? { nextCursor: "older-2" } : {}),
             bootGeneration: "1",
             epoch: 1,
-            snapshot: latest.snapshot,
+            snapshot: { incarnation: INCARNATION, length: 40 + append.length },
           };
         });
         await threadsStore.getState().loadOlderTurns(REF);

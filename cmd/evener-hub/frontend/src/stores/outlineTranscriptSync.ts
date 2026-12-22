@@ -18,6 +18,7 @@ import type {
   ThreadItemPosition,
   ThreadModel,
   ThreadReadResponse,
+  ThreadTurnsListParams,
   ThreadTurnsListResponse,
   Turn,
   TurnModel,
@@ -386,14 +387,14 @@ interface PendingLive {
   headerDirty: boolean;
 }
 
-export interface OlderOutlinePage {
+export interface OlderPage {
   response: ThreadTurnsListResponse;
   stash: Promise<CacheWriteOutcome | undefined>;
 }
 
 interface PendingOlderPage {
   readerStillOwns: (() => boolean) | undefined;
-  result: Promise<OlderOutlinePage | undefined>;
+  result: Promise<OlderPage | undefined>;
 }
 
 export interface OutlineSession {
@@ -432,6 +433,7 @@ export interface OutlineSession {
 }
 
 const sessions = new Map<string, OutlineSession>();
+const uncachedOlderReads = new Map<string, PendingOlderPage>();
 // An immutable outline can outlive its hydrator entry. A new object at the
 // same key and version can still carry a body or new observation evidence.
 const capturedOutlines = new WeakSet<ItemModel>();
@@ -513,7 +515,7 @@ export function settleOutlineWritesForTests(): Promise<void> {
 type CacheAccess = "display" | "storage";
 let suppressionReader: (ref: string, access?: CacheAccess) => boolean = () => false;
 let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
-let onCommitted: ((session: OutlineSession, prefetchedCursor?: string, windowCursor?: string) => void) | undefined;
+let onCommitted: ((session: OutlineSession, coveredCursor?: string) => void) | undefined;
 let archivedReader: (ref: string) => boolean | undefined = () => undefined;
 
 function sharedAdmission(): EntryWriteAdmission {
@@ -557,8 +559,7 @@ function publishCommitted(session: OutlineSession, write: OutlineCacheWrite, win
           };
     for (const reader of session.readers) reader(changes);
   }
-  if (session.pending.items.size === 0 && session.pending.turns.size === 0)
-    onCommitted?.(session, undefined, windowCursor);
+  onCommitted?.(session, windowCursor);
 }
 
 export interface OutlineOpen {
@@ -1595,27 +1596,14 @@ export function shouldPrefetchOlderOutline(input: {
  * rows. The scroll-back page and the idle prefetch both land here, so a reopen
  * paints either chunk without another read.
  */
-export async function stashOlderOutlinePage(
-  ref: string,
-  page: ThreadTurnsListResponse,
-  cursor?: string,
-): Promise<CacheWriteOutcome | undefined> {
-  // A saved fallback can extend the display but cannot advance the live cursor.
-  if (historyFallback(page)) return undefined;
-  const session = sessions.get(ref);
-  if (session === undefined || session.outlineComplete || session.oldest === undefined) return undefined;
-  if (suppressionReader(ref)) return undefined;
-  return serializeRefWrite(session.ref, () => writeOlderOutlinePage(session, page, cursor));
-}
-
 async function writeOlderOutlinePage(
   session: OutlineSession,
   page: ThreadTurnsListResponse,
-  cursor?: string,
+  cursor: string,
 ): Promise<CacheWriteOutcome | undefined> {
   const authority = authorityOf(page);
   if (authority === undefined) return undefined;
-  if (cursor !== undefined && session.olderCursor !== undefined && cursor !== session.olderCursor) {
+  if (session.olderCursor !== undefined && cursor !== session.olderCursor) {
     return "prepend-position";
   }
   const turns = page.data;
@@ -1667,43 +1655,59 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
   if (session === undefined || session.client === undefined || session.outlineComplete || session.oldest === undefined)
     return undefined;
   if (suppressionReader(ref)) return undefined;
-  return (await readOlderOutlinePage(session.client, ref, cursor))?.stash;
+  return (await readOlderPage(session.client, { ref, itemsView: "outline", itemLimit: OUTLINE_ITEM_LIMIT, cursor }))
+    ?.stash;
 }
 
-/** The reader owns publication once it joins a prefetch, even during the cache write. */
-export function readOlderOutlinePage(
+/** Only matching ranges share work. A reader joining a prefetch owns publication through the write. */
+export async function readOlderPage(
   client: AppwireClientLike,
-  ref: string,
-  cursor: string,
+  params: ThreadTurnsListParams & { ref: string },
   readerStillOwns?: () => boolean,
-): Promise<OlderOutlinePage | undefined> | undefined {
+): Promise<OlderPage | undefined> {
+  const { ref, cursor, before, itemsView } = params;
   const session = sessions.get(ref);
-  if (session?.client !== client) return;
-  const pending = session.pendingOlder.get(cursor);
+  const reads = session?.client === client ? session.pendingOlder : uncachedOlderReads;
+  const key = JSON.stringify([ref, itemsView, params.itemLimit, cursor, before?.entry, before?.item]);
+  const pending = reads.get(key);
   if (pending && pending.readerStillOwns?.() !== false) {
     if (readerStillOwns) pending.readerStillOwns = readerStillOwns;
     return pending.result;
   }
-  const current = () => sessions.get(ref) === session && session.pendingOlder.get(cursor) === read;
+  // Saved history and post-Clear gap requests page from display positions.
+  // Neither may consume or advance the durable live cursor.
+  const outline = itemsView === "outline" && !before && cursor && session?.client === client ? session : undefined;
+  if (outline && cursor) {
+    if (!readerStillOwns && outline.prefetchedOlder.has(cursor)) return;
+    if (
+      localOutlineSession(ref) === outline &&
+      (outline.outlineComplete || (outline.olderCursor && outline.olderCursor !== cursor))
+    )
+      return;
+  }
+  const held = outline && cursor ? takePrefetchedOlderPage(ref, cursor) : undefined;
+  const current = () => reads.get(key) === read && (!outline || sessions.get(ref) === outline);
   const store = async (response: ThreadTurnsListResponse) => {
-    const outcome = await stashOlderOutlinePage(ref, response, cursor).catch(() => undefined);
+    if (!outline || !cursor || outline.outlineComplete || !outline.oldest || suppressionReader(ref)) return;
+    const outcome = historyFallback(response)
+      ? undefined
+      : await serializeRefWrite(ref, () => writeOlderOutlinePage(outline, response, cursor)).catch(() => undefined);
     if (current() && !read.readerStillOwns && !suppressionReader(ref)) {
-      retainPrefetchedOlderPage(session, cursor, response, outcome);
+      retainPrefetchedOlderPage(outline, cursor, response, outcome);
     }
     return outcome;
   };
+  const source = held ? Promise.resolve(held) : client.request("thread/turns/list", params);
   const read: PendingOlderPage = {
     readerStillOwns,
-    result: client
-      .request("thread/turns/list", { ref, itemsView: "outline", itemLimit: OUTLINE_ITEM_LIMIT, cursor })
-      .then((response) => {
-        if (!current() || read.readerStillOwns?.() === false) return;
-        return { response, stash: store(response) };
-      }),
+    result: source.then((response) => {
+      if (!current() || read.readerStillOwns?.() === false) return;
+      return { response, stash: store(response) };
+    }),
   };
-  session.pendingOlder.set(cursor, read);
+  reads.set(key, read);
   const release = () => {
-    if (session.pendingOlder.get(cursor) === read) session.pendingOlder.delete(cursor);
+    if (reads.get(key) === read) reads.delete(key);
   };
   // Memory-only readers can display the reply before storage finishes. A prefetch waits for both.
   void read.result.then((page) => page?.stash).then(release, release);
@@ -1874,6 +1878,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   }
   sessions.clear();
   olderPrefetchFor.clear();
+  uncachedOlderReads.clear();
   inFlightWrites.clear();
   inFlightClears.clear();
   refWriteChains.clear();

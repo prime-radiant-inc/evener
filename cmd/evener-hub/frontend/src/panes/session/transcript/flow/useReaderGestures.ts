@@ -5,7 +5,7 @@ import { isAtBottom, type ScrollMetrics } from "./scrollMetrics";
 import {
   DRAG_BUTTON_BITS,
   MIDDLE_BUTTON_BIT,
-  upwardInputAtPortTop,
+  pagingInputAtPortTop,
   verticalInputCanMovePort,
 } from "./scrollPredicates";
 import type { PendingViewAnchor } from "./viewAnchor";
@@ -32,11 +32,8 @@ export interface UseReaderGesturesOptions {
   pendingViewAnchorRef: RefObject<PendingViewAnchor | null>;
   pendingBottomJumpRef: RefObject<{ element: HTMLElement; scrollHeight: number; clientHeight: number } | null>;
   pendingInitialEndRef: RefObject<string | null>;
-  /**
-   * Asks for older history when an upward input reaches an already-at-top
-   * port. The port cannot move, so no scroll event will carry the request.
-   */
-  requestOlderRef: RefObject<(() => void) | undefined>;
+  /** Carries paging intent when no scroll event can follow the input. */
+  pageAtTopRef: RefObject<((direction: -1 | 1) => void) | undefined>;
   /** The lookahead latch: an upward read of history that may page older turns. */
   readerScrolledUpRef: RefObject<boolean>;
 }
@@ -58,7 +55,7 @@ export function useReaderGestures({
   pendingViewAnchorRef,
   pendingBottomJumpRef,
   pendingInitialEndRef,
-  requestOlderRef,
+  pageAtTopRef,
   readerScrolledUpRef,
 }: UseReaderGesturesOptions) {
   const gestureClearFrameRef = useRef<number | null>(null);
@@ -301,10 +298,8 @@ export function useReaderGestures({
         previous.scrollTop > 0 &&
         metrics.scrollHeight === previous.scrollHeight &&
         metrics.clientHeight === previous.clientHeight;
-      // An upward wheel on a port already at its top asks for older history:
-      // the browser has nothing left to scroll, so no scroll event follows.
-      if (direction === -1 && previous.scrollTop <= 0 && upwardInputAtPortTop(port, metrics, event.target)) {
-        requestOlderRef.current?.();
+      if (pagingInputAtPortTop(port, metrics, previous, event.target, direction)) {
+        pageAtTopRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, reachedTopBeforeHandler ? previous : metrics, event.target, direction))
@@ -352,12 +347,8 @@ export function useReaderGestures({
       // A finger moving UP - clientY decreasing - pushes content down.
       const direction = y < last ? 1 : -1;
       const metrics = measure(port);
-      if (
-        direction === -1 &&
-        lastScrollGeometryRef.current.scrollTop <= 0 &&
-        upwardInputAtPortTop(port, metrics, event.target)
-      ) {
-        requestOlderRef.current?.();
+      if (pagingInputAtPortTop(port, metrics, lastScrollGeometryRef.current, event.target, direction)) {
+        pageAtTopRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, metrics, event.target, direction)) return;
@@ -401,12 +392,8 @@ export function useReaderGestures({
       const port = listRef.current?.getScrollElement();
       if (direction === undefined || !port || event.currentTarget !== port) return;
       const metrics = measure(port);
-      if (
-        direction === -1 &&
-        lastScrollGeometryRef.current.scrollTop <= 0 &&
-        upwardInputAtPortTop(port, metrics, event.target)
-      ) {
-        requestOlderRef.current?.();
+      if (pagingInputAtPortTop(port, metrics, lastScrollGeometryRef.current, event.target, direction)) {
+        pageAtTopRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, metrics, event.target, direction)) return;

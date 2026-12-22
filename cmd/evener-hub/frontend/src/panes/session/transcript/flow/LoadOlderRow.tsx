@@ -39,7 +39,7 @@
 // with geometry while its document is hidden, and queueing demand there would
 // hand historyPaging a page nobody can see. historyPaging still owns
 // single-flight, backoff, and the key.
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Button } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./loadolderrow.module.css";
@@ -127,6 +127,7 @@ export function LoadOlderRow({
   const continueLookaheadRef = useRef<() => void>(() => {});
   const readerScrolledUpRef = useRef(readerScrolledUp);
   readerScrolledUpRef.current = readerScrolledUp;
+  const loadForPosition = useCallback(() => onLoadRef.current(readerScrolledUpRef.current?.() ? "older" : "fill"), []);
   // The page key whose settled check has already been made. Initialised to the
   // mount key so the mount's own observer notification stays the only mount
   // check.
@@ -142,7 +143,7 @@ export function LoadOlderRow({
     const maybeLoad = (): boolean => {
       const el = loadablePort();
       if (el === null || !shouldAutoLoadOlder(el)) return false;
-      onLoadRef.current(readerScrolledUpRef.current?.() ? "older" : "fill");
+      loadForPosition();
       return true;
     };
     maybeLoadRef.current = maybeLoad;
@@ -197,7 +198,7 @@ export function LoadOlderRow({
       continueLookaheadRef.current = () => {};
       observer?.disconnect();
     };
-  }, []);
+  }, [loadForPosition]);
 
   // A swapped port, or a port's first content child appearing after the first
   // check, changes no observed border box - so the observer alone could never
@@ -248,11 +249,7 @@ export function LoadOlderRow({
           <span role="alert" className={CLASS.error}>
             {error}
           </span>
-          <Button
-            variant="link"
-            data-testid="load-older-retry"
-            onClick={() => onLoad(readerScrolledUp?.() ? "older" : "fill")}
-          >
+          <Button variant="link" data-testid="load-older-retry" onClick={loadForPosition}>
             Retry
           </Button>
         </>

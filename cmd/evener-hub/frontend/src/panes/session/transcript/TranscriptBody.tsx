@@ -533,13 +533,14 @@ export function TranscriptBody({
       const withoutVisibleRange = live || range === null || range === undefined;
       // At the top of an underfilled page both ends are visible. An upward
       // gesture owns that boundary until the reader can move forward again.
-      const readingBack = port && port.scrollTop <= 0 && readerScrolledUp?.();
+      const metrics = port && readScrollMetrics(port);
+      const readingBack = metrics && metrics.scrollTop <= 0 && readerScrolledUp?.();
       const first = withoutVisibleRange ? undefined : visiblePosition(rows, range.startIndex, "first", range.endIndex);
       const last =
         withoutVisibleRange || readingBack
           ? undefined
           : visiblePosition(rows, range.startIndex, "last", range.endIndex);
-      const measuredEnd = !readingBack && port !== null && port !== undefined && isAtBottom(readScrollMetrics(port));
+      const measuredEnd = !readingBack && !!metrics && isAtBottom(metrics);
       // A forward page can advance the model boundary without changing the
       // visible positions, so the boundary is part of the report key and the
       // measured-end trigger rechecks against the new boundary.

@@ -34,7 +34,7 @@
 //    data's own shape stays correct regardless of that interleaving.
 
 import type { ThreadModel, TurnModel } from "@evener/appwire-client";
-import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { threadsStore } from "../../../../stores/threads";
 import type { CommittedVirtualListLayout, VirtualListHandle } from "../../../../widgets";
@@ -456,7 +456,8 @@ export function useTranscriptScroll({
   // the same effect pass, before the scroll listener is attached, so no handler
   // can ever read the previous session's geometry.
   const lastScrollGeometryRef = useRef<ScrollMetrics>({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
-  const requestOlderAtTopRef = useRef<(() => void) | undefined>(undefined);
+  const pageAtTopRef = useRef<((direction: -1 | 1) => void) | undefined>(undefined);
+  const [, recheckViewport] = useReducer((revision: number) => revision + 1, 0);
   const {
     pointerDraggingRef,
     middleButtonHeldRef,
@@ -483,7 +484,7 @@ export function useTranscriptScroll({
     pendingViewAnchorRef,
     pendingBottomJumpRef,
     pendingInitialEndRef,
-    requestOlderRef: requestOlderAtTopRef,
+    pageAtTopRef,
     readerScrolledUpRef,
   });
 
@@ -612,9 +613,17 @@ export function useTranscriptScroll({
   // recorded restore still painting its rows and a port with nothing measured
   // yet must not page now, but the settlement check pages for this demand once
   // placement is committed.
-  requestOlderAtTopRef.current = () => {
+  pageAtTopRef.current = (direction) => {
     const el = listRef.current?.getScrollElement();
     if (!el) return;
+    if (direction === 1) {
+      // Release a short page to the same measured-end check as a scroll.
+      if (readerScrolledUpRef.current) {
+        readerScrolledUpRef.current = false;
+        recheckViewport();
+      }
+      return;
+    }
     readerScrolledUpRef.current = true;
     if (openingPendingRef.current || contentIsUnmeasured(el)) return;
     loadOlderRef.current().catch(() => {});
@@ -1874,7 +1883,7 @@ export function useTranscriptScroll({
     // The request an upward input at an already-at-top port makes: the port
     // cannot move, so no scroll event carries the demand. useTranscriptScrollKeys
     // forwards its own top-boundary chords through this same guarded request.
-    requestOlderAtTop: () => requestOlderAtTopRef.current?.(),
+    requestOlderAtTop: () => pageAtTopRef.current?.(-1),
     pillVisible,
     // needs-you is gated on VISIBILITY, not on a nonzero count: an awaiting
     // flip that lands after the reader scrolled away (no new items at all)

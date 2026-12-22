@@ -170,16 +170,18 @@ export function verticalInputCanMovePort(
 }
 
 /**
- * Whether an upward input is asking an already-at-top port for more history.
- * The port cannot scroll further, so no scroll event will carry the request;
- * the caller forwards it to paging instead. A nested scroller with room still
- * answers the input itself.
+ * At the top the reader can ask for older rows without moving the port.
+ * When the whole page fits, a forward input also has no native scroll event.
+ * A nested scroller with room still answers the input itself.
  */
-export function upwardInputAtPortTop(
+export function pagingInputAtPortTop(
   port: HTMLElement,
   portMetrics: ScrollMetrics,
+  previous: ScrollMetrics,
   target: EventTarget | null,
+  direction: ScrollDirection,
 ): boolean {
   if (portMetrics.scrollTop > 0) return false;
-  return !nestedScrollerAnswers(port, target, -1);
+  if (direction === -1 ? previous.scrollTop > 0 : portMetrics.scrollHeight > portMetrics.clientHeight) return false;
+  return !nestedScrollerAnswers(port, target, direction);
 }
