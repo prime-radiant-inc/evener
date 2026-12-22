@@ -1570,9 +1570,11 @@ authorize opening that fold. A new child scope keeps an ongoing sidebar
 inspection open on its current category with fresh child-specific view choices;
 returning to a visited session restores that session's choices.
 
-The [visible transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts)
-observes session-scoped jobs and delegates for inline entity links and controls.
-It shares those reads with other holders of the same binding. If neither
+The [transcript activity provider](../../cmd/evener-hub/frontend/src/panes/session/transcript/TranscriptBody.tsx)
+observes [session jobs and subtree delegates](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts)
+for inline entity links and controls. A refresh updates those consumers without
+asking the transcript list to measure again. The list still observes row resizes.
+The provider shares reads with other holders of the same binding. If neither
 collection is already observed, mounting the transcript starts up to two bounded
 initial collection reads. Closing it releases that demand. Transcript watch
 references use the transcript's own watch evidence. This view lifetime does not
