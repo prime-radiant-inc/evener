@@ -1005,7 +1005,7 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	// Each tick advances the session clock past a full grace window. The first
 	// pass after the terminal turn arms the reference; later ticks complete the
 	// two-window policy and let the drain return.
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		f.clk.Advance(DrainStallTimeout + time.Second)
 		select {
 		case recheck <- f.clk.Now():
