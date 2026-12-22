@@ -1265,6 +1265,33 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
+    /// The same report on the call's details page, whose content is a lazy
+    /// list too.
+    func testShowMoreOnALongResultKeepsTheDetailsPageOnScreen() {
+        for growing in 0..<3 {
+            launch("-demo", "transcript-rows", "-session", "local:03d57ca6c08a971992a95c",
+                   "-push", "evidence:docs__check_all_links", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue)
+            let page = waitFor("evidence")
+            let report = waitFor("evidence.error")
+            waitUntilStill(report, "the report is drawn")
+            let window = app.windows.firstMatch.frame
+            for _ in 0..<40 where report.frame.maxY > window.maxY - 80 { drag(page, by: -400) }
+            waitUntilStill(report, "the page is at rest")
+            let before = report.frame
+            XCTAssertLessThan(before.maxY, window.maxY - 40, "growing \(growing): the report's end is not on screen")
+            XCTAssertLessThan(before.minY, -window.height, "growing \(growing): the report starts too near the screen")
+            // The report is one element to VoiceOver, so its Show more is
+            // tapped by its place: above the two lines of the file's link
+            // that end the report.
+            report.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1)).withOffset(CGVector(dx: 40, dy: -61)).tap()
+            Thread.sleep(forTimeInterval: 3)
+            shot("long-details-grown-\(growing)", wholeScreen: true)
+            XCTAssertTrue(report.exists && report.frame.contains(CGPoint(x: window.midX, y: window.midY)),
+                          "growing \(growing): the report is not on screen")
+            XCTAssertGreaterThan(report.frame.height, before.height + window.height, "growing \(growing): the report grew by too little")
+        }
+    }
+
     /// The transcript-rows conversation's last turn holds a system notice too
     /// long for one line, then a short one, then an error and a warning. The
     /// long one is a row that folds
