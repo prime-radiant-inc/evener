@@ -42,6 +42,9 @@ struct ConversationDock: View {
     /// How many times the person resolved something in this conversation
     /// since it came on screen: an answer sent, or a decision confirmed.
     @Binding var resolved: Int
+    /// How far above the dock's top edge the floating Needs you button
+    /// reaches over the transcript; zero while it does not.
+    @Binding var reachOverTranscript: CGFloat
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// The height of the dock's fixed controls.
     @State private var essentialsHeight: CGFloat = 0
@@ -127,6 +130,9 @@ struct ConversationDock: View {
                     .padding(.trailing, Self.triageEdgeInset)
                     .offset(y: floatsAboveDock ? -Self.floatingTriageHeight : 0)
             }
+        }
+        .onChange(of: floatsAboveDock, initial: true) { _, floats in
+            reachOverTranscript = floats ? Self.floatingTriageHeight : 0
         }
         // No taller than its room allows, so the transcript stays readable
         // above it, unless a decision and the composer need more: those are

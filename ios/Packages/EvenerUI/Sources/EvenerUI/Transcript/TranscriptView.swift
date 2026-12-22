@@ -161,6 +161,7 @@ private struct TranscriptPage: View {
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.conversationHeadingHidden) private var headingHidden
     @Environment(\.transcriptUnderHeading) private var underHeading
+    @Environment(\.triageReachOverTranscript) private var triageReach
     @State private var position: ScrollPosition
     // Keyboard actions read the latest geometry without invalidating the
     // transcript on every point of a finger scroll.
@@ -364,7 +365,9 @@ private struct TranscriptPage: View {
                         }
                     })
                     Color.clear
-                        .frame(height: 16)
+                        // A failed turn's card has Retry where the floating
+                        // Needs you button rests, so it ends above the button.
+                        .frame(height: 16 + (presentation.blocks.last?.isRetryableFailure == true ? triageReach : 0))
                         .id(TranscriptPage.endID)
                         .accessibilityHidden(true)
                 }
