@@ -2790,7 +2790,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// A message that shows whole while Find is open, and no longer does once
-    /// the heading and the composer are back, still shows its last line's match.
+    /// the heading and the composer are back, still shows its last line's match,
+    /// and shows it again after the phone is turned and turned back.
     func testClosingFindKeepsAMatchInViewWhenItsMessageNoLongerFits() {
         openLongConversation()
         let heading = waitFor("conversation.heading")
@@ -2835,12 +2836,21 @@ final class TranscriptTests: EvenerUITestCase {
         shot("find-message-fits", wholeScreen: true)
         closeFind.tap()
         waitUntilGone(field)
-        waitUntil("the match is between the heading and the composer after closing Find") {
+        let matchIsInView: @MainActor () -> Bool = {
             let frame = passage.frame
             return heading.exists && editor.exists && passage.isHittable
                 && frame.minY >= heading.frame.maxY && frame.maxY <= editor.frame.minY
         }
+        waitUntil("the match is between the heading and the composer after closing Find", matchIsInView)
         shot("find-message-closed", wholeScreen: true)
+
+        // A new width discards the message's measured height, so the message
+        // is measured again with Find closed.
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        rotate(to: .landscapeLeft)
+        rotate(to: .portrait)
+        waitUntil("the match is between the heading and the composer after turning and turning back", matchIsInView)
+        shot("find-message-turned-back", wholeScreen: true)
     }
 
     func testFindRevealsALateMatchInAMultilineSentMessage() {

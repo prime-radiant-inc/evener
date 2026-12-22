@@ -16,20 +16,14 @@ import Testing
         #expect(!standsApart(block: 620, room: 620))
     }
 
-    @Test func aBlockTallerThanTheRoomDoesNot() {
-        #expect(standsApart(block: 620, room: 560))
+    /// As when Find closes and the returning bars take the block's room.
+    @Test func aHeldPassageStandsApartOnceItsBlockIsTallerThanTheRoom() {
+        #expect(standsApart(block: 620, room: 560, stoodApart: false))
     }
 
-    @Test func aHeldPassageStandsApartOnceTheReturningBarsLeaveItsBlockTooLittleRoom() {
-        let withFindOpen = standsApart(block: 620, room: 680)
-        #expect(!withFindOpen)
-        #expect(standsApart(block: 620, room: 560, stoodApart: withFindOpen))
-    }
-
-    @Test func aHeldPassageGoesBackIntoItsBlockWhenTheKeyboardGivesTheRoomBack() {
-        let overTheKeyboard = standsApart(block: 300, room: 250)
-        #expect(overTheKeyboard)
-        #expect(!standsApart(block: 300, room: 560, stoodApart: overTheKeyboard))
+    /// As when the keyboard leaves and gives the block its room back.
+    @Test func aHeldPassageGoesBackIntoItsBlockOnceItFits() {
+        #expect(!standsApart(block: 300, room: 560, stoodApart: true))
     }
 
     @Test func aPassageTheReaderScrolledFromStaysAsItWas() {
