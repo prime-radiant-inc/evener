@@ -142,15 +142,21 @@ import UIKit
         let drawnHeight = hosted.page.height
 
         // The renderer draws one diagram at a time, so these hold back the
-        // edited one while the page is looked at.
-        for number in 1...5 {
-            let key = MermaidDiagram.CacheKey(source: "flowchart TD\n    Held --> N\(number)", isDark: false, width: 300)
-            Task { _ = await hosted.renderer.outcome(for: key) }
+        // edited one for many times longer than the page takes to change.
+        let renderer = hosted.renderer
+        let held = (1...40).map { number in
+            MermaidDiagram.CacheKey(source: "flowchart TD\n    Held --> N\(number)", isDark: false, width: 300)
         }
+        let holding = held.map { key in Task { _ = await renderer.outcome(for: key) } }
+        defer { holding.forEach { $0.cancel() } }
+        for _ in 0..<1000 where renderer.remembered(held[0]) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(renderer.remembered(held[0]) != nil)
         // Before the new source is drawn, the block shows that source.
         let edited = "flowchart TD\n    A --> B"
         await hosted.show(edited)
-        for _ in 0..<100 where hosted.page.height >= drawnHeight / 2 && hosted.drawnImage(of: edited) == nil {
+        for _ in 0..<1000 where hosted.page.height >= drawnHeight / 2 && hosted.drawnImage(of: edited) == nil {
             try await Task.sleep(for: .milliseconds(10))
             hosted.pump()
         }
