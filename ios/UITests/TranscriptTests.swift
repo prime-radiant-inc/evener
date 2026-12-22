@@ -2766,7 +2766,7 @@ final class TranscriptTests: EvenerUITestCase {
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
         tap("conversation.find")
         let field = waitFor("find.field")
-        typeFindQuery("exists", in: field, using: waitFor(app.keyboards.firstMatch))
+        typeOnTheKeys("exists", in: field)
         tap("find.count")
         waitFor(first("find.result.")).tap()
         let passage = waitFor("find.passage")
@@ -2800,7 +2800,7 @@ final class TranscriptTests: EvenerUITestCase {
         tap("conversation.find")
         let field = waitFor("find.field")
         let keyboard = waitFor(app.keyboards.firstMatch)
-        typeFindQuery("marker", in: field, using: keyboard)
+        typeOnTheKeys("marker", in: field)
         shot("multiline-find-arrival", wholeScreen: true)
         let passage = waitFor("find.passage")
         let controls = field.frame.union(waitFor("find.done").frame)
@@ -2854,7 +2854,7 @@ final class TranscriptTests: EvenerUITestCase {
         dismissTranscriptKeyboard()
         tap("conversation.find")
         let field = waitFor("find.field")
-        typeFindQuery("checkpoint", in: field, using: waitFor(app.keyboards.firstMatch))
+        typeOnTheKeys("checkpoint", in: field)
         let passage = waitFor("find.passage")
         let transcript = waitFor("transcript")
         let following = transcript.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", continuation)).firstMatch
@@ -2881,13 +2881,6 @@ final class TranscriptTests: EvenerUITestCase {
             if let clock = shown.first { XCTAssertGreaterThan(clockContrast(clock), 40) }
         }
         XCTAssertEqual(passage.frame.minX, start.minX, accuracy: 1)
-    }
-
-    private func typeFindQuery(_ query: String, in field: XCUIElement, using keyboard: XCUIElement) {
-        for character in query {
-            keyboard.keys[String(character)].tap()
-        }
-        waitUntil("Find has the typed query") { field.value as? String == query }
     }
 
     // MARK: A failed turn

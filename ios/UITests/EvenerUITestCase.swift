@@ -285,6 +285,19 @@ class EvenerUITestCase: XCTestCase {
         field.typeText(text)
     }
 
+    /// Types `text` into the focused `field` by tapping the software
+    /// keyboard's keys. `typeText` sends hardware key events, which can put
+    /// the software keyboard away for a moment and move what is above it.
+    func typeOnTheKeys(
+        _ text: String, in field: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let keyboard = waitForKeyboard()
+        for character in text {
+            keyboard.keys[String(character)].tap()
+        }
+        waitUntil("\(field) has the typed text", file: file, line: line) { field.value as? String == text }
+    }
+
     /// Sends a shortcut after attaching the simulator's hardware keyboard.
     /// XCTest attaches a temporary keyboard for each key event; on a warm
     /// simulator the first event can be routed before the app's key commands

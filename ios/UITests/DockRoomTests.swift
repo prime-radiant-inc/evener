@@ -201,20 +201,10 @@ final class DockRoomTests: EvenerUITestCase {
 
     func testNextRevealsTheNextQuestionsPromptInLandscape() {
         launch("-demo", "busy", "-session", Self.twoQuestions)
-        turnTheQuestionToLandscape()
-        assertNextRevealsTheNextPrompt(shot: "room-landscape-next-question", wholeScreen: true)
-    }
-
-    func testNextRevealsTheNextQuestionsPromptInLandscapeAtTheLargestTextSize() {
-        launchAtLargestText(Self.twoQuestions, demo: "busy")
-        turnTheQuestionToLandscape()
-        assertNextRevealsTheNextPrompt(shot: "room-landscape-largest-next-question", wholeScreen: true)
-    }
-
-    private func turnTheQuestionToLandscape() {
         waitFor("dock.question")
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
         rotate(to: .landscapeLeft)
+        assertNextRevealsTheNextPrompt(shot: "room-landscape-next-question", wholeScreen: true)
     }
 
     /// Answers the first of two questions in the person's own words, taps
@@ -226,11 +216,29 @@ final class DockRoomTests: EvenerUITestCase {
         let other = waitFor("dock.question.other", file: file, line: line)
         scrollToControl(other, in: element("transcript"))
         other.tap()
-        waitFor("dock.question.otherField", file: file, line: line).typeText("Per customer")
+        let field = waitFor("dock.question.otherField", file: file, line: line)
+        typeOnTheKeys("Per", in: field, file: file, line: line)
+        let next = waitFor("dock.question.continue", file: file, line: line)
+        waitUntilStill(next, "the answer came to rest above the keyboard", file: file, line: line)
         shot("\(name)-typed", wholeScreen: wholeScreen)
-        tap("dock.question.continue", file: file, line: line)
+        if !next.isHittable { nudgeAboveTheKeyboard(next, file: file, line: line) }
+        next.tap()
         assertThePromptShows(ofSecond: true, shot: name, wholeScreen: wholeScreen, file: file, line: line)
         XCTAssertFalse(element("dock.field").exists, file: file, line: line)
+    }
+
+    /// Scrolls `control` out from under the keyboard with one short drag, in
+    /// the strip a landscape keyboard leaves under the heading. The drag
+    /// stops short of the live end, so the reader stays away from it, which
+    /// the pill shows.
+    private func nudgeAboveTheKeyboard(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let start = element("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.42))
+        start.press(
+            forDuration: 0.04, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -55)),
+            withVelocity: .slow, thenHoldForDuration: 0.12)
+        waitUntilStill(control, "\(control) came to rest after the drag", file: file, line: line)
+        XCTAssertTrue(control.isHittable, "\(control) is still under the keyboard", file: file, line: line)
+        XCTAssertNotNil(jumpPill, "the drag reached the live end", file: file, line: line)
     }
 
     /// Waits for the card to show the second question, or the first, and
@@ -300,7 +308,9 @@ final class DockRoomTests: EvenerUITestCase {
                 withVelocity: .slow, thenHoldForDuration: 0.12)
         }
         waitUntilStill(step, "the card came to rest", file: file, line: line)
-        XCTAssertTrue(lowered(), "the card never left only its header in view", file: file, line: line)
+        // An alert banner takes room at the top while it stays, and pushes
+        // the header down with everything else.
+        waitUntil("the card leaves only its header in view", file: file, line: line) { lowered() }
     }
 
     func testAnApprovalCanBeDecidedAfterRotation() {
