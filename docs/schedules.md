@@ -64,7 +64,7 @@ and post the exact failing test names. Do not push or merge changes.
 
 ## Session target modes
 
-Archived sessions remain valid wake targets and auto-resume when a scheduled turn arrives.
+Archived native Evener sessions remain valid wake targets and auto-resume when a scheduled turn arrives. An explicit ref targeting a saved [external harness (ACP)](external-harnesses.md) thread does not auto-resume after its owner exits: the harness needs a live owner or a successful manual **Resume harness** before dispatch.
 
 - **`sticky` (default):** The first fire creates a non-interactive session and remembers its ref in `state.json`. Later fires send turns to that same session so context carries over. If the sticky session is deleted, the next fire creates a replacement.
 - **`fresh`:** Every fire creates a brand-new non-interactive session.

@@ -81,17 +81,19 @@ Put options before positional arguments.
 ```bash
 evener plugin marketplace add --yes OWNER/REPOSITORY
 evener plugin marketplace add --ref BRANCH_OR_TAG --yes OWNER/REPOSITORY
-evener plugin marketplace add --replace [--ref BRANCH_OR_TAG] --yes OWNER/REPOSITORY
-evener plugin marketplace list [--json]
-evener plugin marketplace browse [--json] MARKETPLACE
+evener plugin marketplace add --replace --yes OWNER/REPOSITORY
+evener plugin marketplace list
+evener plugin marketplace browse MARKETPLACE
 evener plugin install --yes PLUGIN@MARKETPLACE
-evener plugin list [--json]
-evener plugin list --effective [--json]
+evener plugin list
+evener plugin list --effective
 ```
 
 `--yes` confirms trust without prompting. Do not use it for an unreviewed source.
 `--replace` replaces the registered source of an existing marketplace with the
-same name. A marketplace source may be a supported repository URL, `owner/repo`,
+same name (and can be combined with `--ref BRANCH_OR_TAG`). Pass `--json` before
+positional arguments on `marketplace list`, `marketplace browse`, or `plugin list`
+for machine-readable output. A marketplace source may be a supported repository URL, `owner/repo`,
 or a local path. For a repository URL or `owner/repo`, `--ref BRANCH_OR_TAG`
 checks out that branch or tag; a branch follows its tip when the marketplace
 refreshes, while a tag stays at the commit it names. Name the branch or tag

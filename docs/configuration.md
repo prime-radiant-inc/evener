@@ -13,7 +13,7 @@ Use launch settings to choose how a new session runs, provider settings to choos
 | API key or OAuth sign-in | Connect provider or provider settings | Named instance on the selected host |
 | Hub listener, discovery paths, indexing | `hub.toml` and hub startup flags | Restart the hub |
 | Installed plugins and their default enablement | Extensions → Plugins | New sessions, existing sessions keep their resolved plugin set |
-| MCP servers and MCP OAuth sign-in | Settings → Extensions → MCP servers | New sessions connect with the saved config and OAuth tokens |
+| MCP servers and MCP OAuth sign-in | Settings → Extensions → MCP servers | Server configuration applies to new sessions; existing sessions pick up saved OAuth sign-in changes the next time they retry the connection or call the server |
 | Shell environment | Shell or service supervisor that starts Evener | New process, not an already-running hub |
 
 For a single CLI invocation, use [CLI flags](cli.md#one-shot-options). The layered `launch.toml` resolver described here belongs to hub launches; do not assume a direct CLI invocation reads those files.
