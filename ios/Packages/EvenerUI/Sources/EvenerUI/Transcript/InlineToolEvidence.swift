@@ -42,9 +42,11 @@ struct CallPreviewLines: Equatable {
         var path: String?
 
         /// The line as VoiceOver reads it: its number, its marker, then its
-        /// words, each where the line has one.
+        /// words, each where the line has one. A file's line is read with its
+        /// whole path, whose end names the file.
         var spoken: String {
-            [number.map { String($0) }, kind.marker, String(text.characters)].compactMap { $0 }.joined(separator: " ")
+            [number.map { String($0) }, kind.marker, path ?? String(text.characters)]
+                .compactMap { $0 }.joined(separator: " ")
         }
     }
 
