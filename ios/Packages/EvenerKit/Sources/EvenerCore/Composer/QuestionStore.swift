@@ -101,6 +101,19 @@ public final class QuestionStore {
         activeKey[batchID] = key
     }
 
+    /// Whether the card went from one question to the other because the
+    /// person moved it, by a step or a one-tap answer. The hub only adds
+    /// questions at a batch's end and takes them away, so while the question
+    /// that was on show is still in its batch, no other takes its place
+    /// unless the person moves there.
+    public func personMoved(from previous: AskQuestion.ID?, to current: AskQuestion.ID?) -> Bool {
+        guard let previous, let current, previous != current else { return false }
+        return batches.contains { batch in
+            let keys = batch.questions.map(\.key)
+            return keys.contains(previous) && keys.contains(current)
+        }
+    }
+
     /// The reply this batch would send, or nil when it is not ready.
     public func reply(for batchID: String) -> String? {
         guard missingBodies.isEmpty, let batch = batches.first(where: { $0.id == batchID }) else { return nil }
