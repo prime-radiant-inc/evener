@@ -152,8 +152,8 @@ public final class TranscriptPresentation {
     // MARK: Folds
 
     /// Reading a collapsed tool only needs its outline. Expanded evidence,
-    /// a thought, whose line shows its opening words, and visible
-    /// conversation prose need bodies.
+    /// a thought, whose line shows its opening words, a row that goes to an
+    /// agent, and visible conversation prose need bodies.
     public struct BodyDemand: Hashable, Sendable {
         let position: ThreadItemPosition
         let version: UInt?
@@ -835,19 +835,29 @@ public final class TranscriptPresentation {
                 case .row(let row, let open):
                     switch row.content {
                     // A folded thought's line shows its opening words, which
-                    // only its body has; a folded call shows nothing of its.
-                    case .activity(let activity) where !open && activity.family != .reasoning: break
+                    // only its body has; a folded call shows nothing of its,
+                    // unless it is a row that goes to an agent.
+                    case .activity(let activity) where !open && activity.family != .reasoning:
+                        if goesToAnAgent(row) { viewport[block.id] = body }
                     case .activity, .user, .notice, .note, .failure: viewport[block.id] = body
                     default: break
                     }
                 case .step(let row, let open):
-                    if open, case .activity = row.content { viewport[block.id] = body }
+                    if open || goesToAnAgent(row), case .activity = row.content { viewport[block.id] = body }
                 default: break
                 }
             }
         }
         if unreadBodyPositions != unread { unreadBodyPositions = unread }
         if viewportBodies != viewport { viewportBodies = viewport }
+    }
+
+    /// Whether the row is drawn as a link to its agent (`AgentLink`), which
+    /// never opens, so its own line needs what the call's body says.
+    private func goesToAnAgent(_ row: TranscriptRow) -> Bool {
+        guard !row.heldByFind, case .activity(let activity) = row.content,
+              AgentLink.tools.contains(activity.toolName ?? ""), let model = thread.model else { return false }
+        return AgentLink(activity, agents: model.agentResolver.inlineAgents(for: activity.item)) != nil
     }
 
     private func matches(for query: String) -> [TranscriptMatch] {
