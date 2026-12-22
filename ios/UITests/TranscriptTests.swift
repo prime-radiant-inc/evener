@@ -84,7 +84,13 @@ final class TranscriptTests: EvenerUITestCase {
         let transcript = waitFor("transcript", file: file, line: line)
         for _ in 0..<swipes {
             if let found = onScreen(identifier) { return found }
-            transcript.swipeDown()
+            // A fling can carry a short transcript past every match to its
+            // top. Once one is prepared, drag by less than a screen instead.
+            if element(identifier).exists {
+                drag(transcript, by: readableArea().height * 0.75)
+            } else {
+                transcript.swipeDown()
+            }
         }
         guard let found = onScreen(identifier) else {
             XCTFail("never scrolled into view: \(identifier)", file: file, line: line)
