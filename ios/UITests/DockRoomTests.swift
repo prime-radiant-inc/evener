@@ -319,8 +319,11 @@ final class DockRoomTests: EvenerUITestCase {
     private func waitOutTheBanner(
         still target: XCUIElement, _ what: String, file: StaticString, line: UInt
     ) {
-        waitUntilGone(element("alert.banner"), file: file, line: line)
-        waitUntilStill(target, what, file: file, line: line)
+        // One that arrives while the target comes to rest moves it again.
+        repeat {
+            waitUntilGone(element("alert.banner"), file: file, line: line)
+            waitUntilStill(target, what, file: file, line: line)
+        } while element("alert.banner").exists
     }
 
     /// Reads back until the card's header, with `step` in it, is low on the
