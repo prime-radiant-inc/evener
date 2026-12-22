@@ -170,9 +170,10 @@ struct TurnGapTests {
         let first = try row(.countLine, "first", turn: "turn-2")
 
         // What the slot supplies at the usual spacing is what it supplies at Compact.
-        let slot = try betweenSmallThings(compact: false) - spaceAboveLast(of: arrange([read, begins]), showing: begins)
+        let usualGap = try betweenSmallThings(compact: false)
+        let slot = try usualGap - spaceAboveLast(of: arrange([read, begins]), showing: begins)
         let gap = try betweenSmallThings(compact: true)
-        try #require(gap < betweenSmallThings(compact: false), "Compact does not shrink the turn's gap")
+        try #require(gap < usualGap, "Compact does not shrink the turn's gap")
 
         // A drawn height is whole points, so the two sides can differ by one.
         let underRow = try spaceAboveLast(of: arrange([read, begins]), showing: begins, compact: true)
