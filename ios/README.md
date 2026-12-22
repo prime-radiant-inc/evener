@@ -348,9 +348,10 @@ Open the details button on an expanded call to read its complete evidence.
 A folded thought shows its opening words and a rough count of its tokens,
 estimated from its length; tap it to read the rest, and the line keeps
 only the word Thought and the count. At accessibility text sizes the folded
-line is the thought's preview words alone, and the count waits for the
-opened line. The preview words are the hub's preview when it sends one, else
-the thought's first non-empty line.
+line of a thought that has preview words is those words alone, and the
+count waits for the opened line; a thought with no preview words keeps the
+word Thought and its count. The preview words are the hub's preview when it
+sends one, else the first non-empty line of the thought read as plain text.
 
 What the agent did, and what the system notes about it, is a row at least a
 tap target tall. Rows share one edge for their words, a step in from the

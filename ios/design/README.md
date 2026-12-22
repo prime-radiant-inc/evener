@@ -751,9 +751,10 @@ constant, `ReadingPreferences.largestSize`
 - A fold chevron is part of the text run, so it follows the last word onto
   whatever line that is. A link chevron stays at the trailing edge, on the
   first line.
-- A folded thought shows its preview words, wrapped and cut as a step's intent
-  is, with the chevron after them, and leaves its token count for the opened
-  line.
+- A folded thought that has preview words shows them, wrapped and cut as a
+  step's intent is, with the chevron after them, and leaves its token count
+  for the opened line. One with no preview words keeps the word Thought and
+  its count.
 - Status marks and tool glyphs grow to 20 pt and stop, so the mark column is
   28 and the work edge 44. The voice edge stays 16, and the rail one
   hairline. In code: `MarkColumn` caps at 28 and 20, `StatusMark` at 20,
