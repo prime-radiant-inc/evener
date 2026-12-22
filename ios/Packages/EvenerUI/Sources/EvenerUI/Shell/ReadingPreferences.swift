@@ -6,6 +6,10 @@ import UIKit
 /// Resolves app preferences against the person's system size, outside any
 /// overrides applied to the window and its presented controllers.
 struct ReadingPreferences: ViewModifier {
+    /// The largest size text and code are drawn at, whatever the person's
+    /// system size and their choices in the app.
+    static let largestSize = DynamicTypeSize.accessibility3
+
     let settings: AppSettings?
     @State private var systemSize = DynamicTypeSize(UIApplication.shared.preferredContentSizeCategory) ?? .large
     @Environment(\.scenePhase) private var scenePhase
@@ -48,7 +52,8 @@ struct ReadingPreferences: ViewModifier {
     }
 
     private static func size(system: DynamicTypeSize, offset: Int) -> Size {
-        let sizes = DynamicTypeSize.allCases
+        let system = min(system, largestSize)
+        let sizes = DynamicTypeSize.allCases.filter { $0 <= largestSize }
         guard let base = sizes.firstIndex(of: system) else { return (system, 1) }
         let index = base + offset
         let category = sizes[min(max(0, index), sizes.count - 1)]

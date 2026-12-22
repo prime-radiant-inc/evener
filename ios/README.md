@@ -91,7 +91,9 @@ hub settings and editors on this iPhone. Choose System, Light or Dark. Text
 size follows iPhone Dynamic Type by default. Adjust it for Evener, or size
 code separately for commands, files, diffs and logs. Smallest and Very small
 are available for both, with Smallest text also sizing native controls.
-Accessibility text sizes remain the minimum. Compact and Comfortable spacing
+Accessibility text sizes remain the minimum, up to iOS accessibility size 3,
+the largest the app draws text or code at (`ReadingPreferences.largestSize`).
+Compact and Comfortable spacing
 change how much room reading and browsing use. These appearance choices stay
 on the phone across launches and hub changes. **Settings → Transcript
 verbosity** changes this iPhone’s override immediately and edits the hub's
