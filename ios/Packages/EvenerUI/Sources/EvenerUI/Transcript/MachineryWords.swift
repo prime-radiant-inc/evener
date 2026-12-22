@@ -34,10 +34,10 @@ struct StepWords: Equatable {
         default:
             target = summary.flatMap { Self.target($0, cwd: cwd) }
         }
-        // A row's words are one run: a line break, with any whitespace around
-        // it, is one space. The activity keeps its intent as recorded, for
-        // Find and the call's full details.
-        intent = (activity.intent ?? Self.fallbackIntent(activity)).replacing(#/\s*\R\s*/#, with: " ")
+        // A row's words are one run, and Find searches the intent as it is
+        // drawn here. The activity keeps its intent as recorded, for the
+        // call's full details.
+        intent = (activity.intent ?? Self.fallbackIntent(activity)).onOneLine
     }
 
     /// What an opened step's input line shows after its title. A tool with no
