@@ -25,7 +25,7 @@ If the owning host temporarily disconnects, an open web transcript retries a fai
 
 Every `display_html` call commits an immutable snapshot into a per-project bare Git store (`html-apps.git` beside the project's sessions directory) keyed by its `snapshot_ref`. Editing the draft file later never alters earlier previews in the transcript.
 
-- **Forks and Asides:** Forking a conversation (including **Aside: fork to side thread**) pins every display in its transcript and seeds editable drafts for the new session. Delegates created with `fork_context` keep read-only pins without authoring tools.
+- **Forks and Asides:** Interactive forks (including **Aside: fork to side thread**) pin every display in the transcript and seed editable drafts for the new session. One-shot CLI forks (`--resume-with`) and delegates created with `fork_context` keep read-only pins without seeding editable drafts.
 - **Clear and delete:** Clearing a session closes the previous session's preview tabs. Archiving preserves all pins. Deleting a session releases its pins, and unreachable snapshot objects are pruned on subsequent hub startups after Git's two-week grace period.
 
 ## Security boundary

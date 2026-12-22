@@ -11,7 +11,7 @@ A session working in a Git repository can create, enter, inspect, leave, and cle
 | Operation | What it does |
 | --- | --- |
 | `create` | Creates a new worktree and branch (optionally from `base_ref`) and enters it so subsequent file, search, and shell tools operate there. |
-| `switch` | Enters an existing managed worktree (by `name`) or any Git worktree (by `path`). |
+| `switch` | Enters an existing managed worktree (by `name`) or any managed or unmanaged Git worktree registered to the session's current repository (by `path`). |
 | `adopt` | Registers an eligible existing checkout under the managed root without switching into it; run `switch` afterward to enter it. |
 | `exit` | Leaves the current worktree and returns to the prior checkout without modifying or deleting the worktree. |
 | `list` | Lists managed worktrees (path, branch, lock/owner state, age, dirty state, commits ahead, merge status) and any unmanaged worktrees under the managed root, paged via `limit` (1–15) and `offset`. |

@@ -72,7 +72,7 @@ On the first pairing screen, you can also paste a pairing link, an `EVENER-INVIT
 To type connection details manually, choose **Enter address**:
 
 - **Address:** enter the hub's base address (its **origin**), with or without a scheme. Omitting the scheme (for example, `hub.example.com:9180`) probes HTTPS first and then falls back to HTTP.
-- **Token:** enter the hub's **bearer token** when authentication is enabled, or leave it blank if the hub has no authentication configured. The hub operator can obtain the token from the `auth-token` file in the hub state root, `${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth-token` by default (a `hub_state_root` override in `hub.toml` relocates it). Transfer it privately. The app stores credentials in the iOS Keychain.
+- **Token:** enter the hub's **bearer token** (hub startup automatically loads or creates a token, so leaving this blank causes AppWire to refuse the connection on a standard hub). The hub operator can read the token from the `auth-token` file in the hub state root, `${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth-token` by default (a `hub_state_root` override in `hub.toml` relocates it). Transfer it privately. The app stores credentials in the iOS Keychain.
 
 Pairing grants access to the hub. It does not configure model credentials, make an unreachable address reachable, or start a stopped hub. The [device-pairing reference](device-pairing.md) defines invitation expiry, approval, and credential delivery for client authors.
 

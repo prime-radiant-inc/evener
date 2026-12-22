@@ -25,7 +25,7 @@ A **session** is a conversation with an identity, working context, and retained 
 
 A **turn** is one stretch of agent work responding to input. It may include several model calls and many tool calls before the agent returns an answer or waits. “The agent answered” and “all background work finished” are not always the same event.
 
-The model can receive only a limited amount of text and other input at once. That limit is its **context window**. Evener can **compact** a long conversation (triggering automatically near the configured `compact_at_percent` threshold, default 90%, after a 75% nudge), replacing older working context with a summary while preserving human messages verbatim (trimming only the middle of very long pastes). Compaction is not a filesystem rollback and is not the same as saving a memory page. Ask the agent to reread a source file when its current contents matter more than an earlier summary.
+The model can receive only a limited amount of text and other input at once. That limit is its **context window**. Evener can **compact** a long conversation (triggering automatically near the configured `compact_at_percent` threshold, default 90%, after a 75% nudge), replacing older working context with a summary while keeping a bounded set of user messages verbatim in model context (trimming very long messages and summarizing older messages once the quote budget fills). The full original wording remains in the saved transcript. Compaction is not a filesystem rollback and is not the same as saving a memory page. Ask the agent to reread a source file when its current contents matter more than an earlier summary.
 
 ## Attention and session states
 

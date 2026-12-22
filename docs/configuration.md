@@ -144,7 +144,7 @@ Later layers override earlier ones where the field's merge rule permits it. An u
 | `skills_dirs`, `plugin_dirs`, `mcp_configs`, `mcps` | Append in layer order, without deduplication |
 | `model_fallbacks` | Replace the whole list; `[]` clears it |
 | `enabled_plugins` | Per-launch only, replace selection; omitted uses defaults, `[]` selects none |
-| `non_interactive` | Per-launch only; adds headless-mode guidance for unattended runs |
+| `non_interactive` | Last explicit TOML or per-launch value wins (not exposed in Settings; adds headless-mode guidance and passes `--non-interactive` when true) |
 | `commit_provenance` | Global and per-launch only; project and repo layers produce a diagnostic |
 | `[env]` | Merge by key, later value wins |
 | System prompt mode and payload | A new mode replaces the associated file/text source |
