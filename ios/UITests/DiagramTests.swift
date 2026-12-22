@@ -21,6 +21,35 @@ final class DiagramTests: EvenerUITestCase {
         waitFor("markdown.diagram.picture")
     }
 
+    func testAMarkdownFilesDiagramIsDrawnWhenItScrollsIntoView() {
+        launch("-demo", "-session", "working")
+        tap("conversation.overview")
+        tap("conversation.overview.details")
+        waitFor("sheet.overview.done")
+        tap("overview.directory.files")
+        tap("files.folder.docs")
+        tap("files.file.retry-flow.md")
+        waitFor("file.contents")
+        let picture = element("markdown.diagram.picture")
+        for _ in 0..<12 where !picture.waitForExistence(timeout: 2) {
+            // The whole app: every line of the file answers to file.contents,
+            // so a swipe on that would only cross the first line.
+            app.swipeUp()
+        }
+        waitFor(picture)
+        shot("mermaid-in-a-file")
+        // Scrolled away, the diagram lets its picture go, and draws it again
+        // on the way back.
+        for _ in 0..<12 where picture.exists {
+            app.swipeDown()
+        }
+        waitUntilGone(picture)
+        for _ in 0..<12 where !picture.waitForExistence(timeout: 2) {
+            app.swipeUp()
+        }
+        waitFor(picture)
+    }
+
     func testADiagramMermaidRejectsStaysSource() {
         launch("-demo", "-session", "brokenDiagram")
         waitFor("transcript")
