@@ -861,8 +861,8 @@ extension DemoWorld {
                     docs/webhooks/retries.md:7:Read [backoff](/guides/backoff) first.
 
                     """),
+                    refusedLinkMessage,
                     linkCheck,
-                    longLinkCheck,
                 ])],
                 answer: "Fixed 31 links across 12 pages and added redirects for the old paths.")),
             (DemoProjects.ledgerline, "Upgrade the date library", 3_100, true, exchange(
@@ -1010,43 +1010,49 @@ extension DemoWorld {
             """)
     }
 
-    /// A link check whose words run a few lines past what an opened call's
-    /// preview shows before Show more, so one Show more shows all of them
-    /// and the call grows by little.
-    private var linkCheck: DemoTool {
-        failedLinkCheck(name: "docs__check_links", intent: "Check every relative link", brokenOnEachPage: 7)
-    }
-
-    /// A link check whose words run several screens past what an opened
-    /// call's preview shows before Show more, and one Show more shows all of
-    /// them.
-    private var longLinkCheck: DemoTool {
-        failedLinkCheck(name: "docs__check_all_links", intent: "Check the archived pages too", brokenOnEachPage: 10)
+    /// A message to an agent that is not this session's own, which the
+    /// daemon refuses (agent/delegate_tree_controller.go,
+    /// errDelegateNotControllable). Its words run a few lines past what an
+    /// opened call's preview shows before Show more, so one Show more shows
+    /// all of them and the call grows by little.
+    private var refusedLinkMessage: DemoTool {
+        let broken = brokenLinks(onEachPage: 7)
+        let message = (["Fix these \(broken.count) links and leave the rest of each page as it is:"] + broken)
+            .joined(separator: "\n")
+        return DemoTool(
+            name: "delegate_send",
+            arguments: String(decoding: DemoWire.encode([
+                "to": "dlg_\(DemoIDs.hex(of: "docs-links", count: 12))", "content": message,
+            ]), as: UTF8.self),
+            intent: "Hand the broken links to the docs agent", error: "not_controllable: delegate")
     }
 
     /// An MCP link check that failed with a report of every broken link and
-    /// a link to the report's file, as the MCP client records a tool error
-    /// (`[MCP Error]` and the result's content).
-    private func failedLinkCheck(name: String, intent: String, brokenOnEachPage: Int) -> DemoTool {
+    /// a link to the report's file, as the MCP client records a tool error:
+    /// `[MCP Error]`, then each part of the result's content on lines of its
+    /// own (agent/internal/mcp/manager.go, mcpResultToString). Its words run
+    /// several screens past what the call's full details show before Show
+    /// more, and one Show more shows all of them.
+    private var linkCheck: DemoTool {
+        let broken = brokenLinks(onEachPage: 10)
+        let report = ["The docs build found \(broken.count) relative links that point nowhere:"] + broken
+        let file: JSONValue = [
+            "type": "resource_link", "name": "report.txt", "uri": "file:///tmp/docs-links/report.txt", "mimeType": "text/plain",
+        ]
+        return DemoTool(
+            name: "docs__check_all_links", arguments: #"{"path":"docs"}"#, intent: "Check the archived pages too",
+            error: "[MCP Error] " + (report + [String(decoding: DemoWire.encode(file), as: UTF8.self)]).joined(separator: "\n"))
+    }
+
+    /// One line for each broken link in the docs.
+    private func brokenLinks(onEachPage count: Int) -> [String] {
         let pages = ["quickstart", "signing", "retries", "delivery", "backoff", "events", "receivers", "errors", "limits"]
-        let broken = pages.flatMap { page in
-            (1...brokenOnEachPage).map { index in
+        return pages.flatMap { page in
+            (1...count).map { index in
                 "- `docs/\(page).md` line \(index * 7): the link to `../guides/\(pages[(index + page.count) % pages.count]).md` "
                     + "points into the old guides folder, so the docs build stops there."
             }
         }
-        let report = (["The docs build found \(broken.count) relative links that point nowhere:"] + broken)
-            .joined(separator: "\n")
-        let result: JSONValue = [
-            "isError": true,
-            "content": [
-                ["type": "text", "text": .string(report)],
-                ["type": "resource_link", "uri": "file:///tmp/docs-links/report.txt", "mimeType": "text/plain"],
-            ],
-        ]
-        return DemoTool(
-            name: name, arguments: #"{"path":"docs"}"#, intent: intent,
-            error: "[MCP Error] " + String(decoding: DemoWire.encode(result), as: UTF8.self))
     }
 
     // MARK: The long conversation

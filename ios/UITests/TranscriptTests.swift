@@ -1201,9 +1201,9 @@ final class TranscriptTests: EvenerUITestCase {
         // The docs-move conversation, which no other test counts.
         launch("-demo", "transcript-rows", "-session", "local:03d57ca6c08a971992a95c", "-sheet", "settings")
         setTranscriptVerbosity("intent")
-        // The failed link check's report is longer than a preview shows.
-        let call = revealRecordedCall("docs__check_links")
-        let message = first("transcript.toolOutput", in: call)
+        // The refused message is longer than a preview shows.
+        let call = revealRecordedCall("delegate_send")
+        let message = first("transcript.outgoingMessage", in: call)
         let more = first("tool.showMore", in: call)
         // Read on to the end of what the preview shows.
         let transcript = waitFor("transcript")
@@ -1218,7 +1218,7 @@ final class TranscriptTests: EvenerUITestCase {
         shot("preview-grown")
 
         leaveAndReturn()
-        let returned = first("transcript.toolOutput", in: element(call.identifier))
+        let returned = first("transcript.outgoingMessage", in: element(call.identifier))
         waitFor(returned)
         XCTAssertEqual(returned.frame.height, grown, accuracy: 1, "the preview went back to its first length")
         shot("preview-grown-after-returning")
