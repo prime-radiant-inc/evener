@@ -126,7 +126,7 @@ func TestFatalDelegateAnnouncementWakesQuietRoot(t *testing.T) {
 	})
 	held.parent.acceptTerminalCommunicate()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	recheck := make(chan time.Time)
 	firstKick := make(chan struct{})

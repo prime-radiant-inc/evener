@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -2101,18 +2100,6 @@ type artifactTestSearchSourceFunc func(offset int64, maxBytes int) (jobstore.Out
 
 func (f artifactTestSearchSourceFunc) ReadWindow(offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
 	return f(offset, maxBytes)
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func repeatRespFn(fn func(llm.Request) llm.Response, n int) []func(llm.Request) llm.Response {
-	out := make([]func(llm.Request) llm.Response, n)
-	for i := range out {
-		out[i] = fn
-	}
-	return out
 }
 
 type codeModeCallbackAdapter struct {
