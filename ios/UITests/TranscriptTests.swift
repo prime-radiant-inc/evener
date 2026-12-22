@@ -232,9 +232,10 @@ final class TranscriptTests: EvenerUITestCase {
         let status = revealRecordedCall("job_status")
         let result = first("transcript.toolOutput", in: status)
         XCTAssertTrue(result.waitForExistence(timeout: Self.patience), "the opened check does not show its result")
+        let marks = result.descendants(matching: .any).matching(identifier: "tool.more")
+        XCTAssertEqual(marks.count, 1, "the result does not mark the fields it leaves out")
+        visibleTranscriptAction(marks.firstMatch, named: "tool.more", searchEarlier: true)
         shot("inline-job-status")
-        XCTAssertEqual(result.descendants(matching: .any).matching(identifier: "tool.more").count, 1,
-                       "the result does not mark the fields it leaves out")
         XCTAssertFalse(first("transcript.toolInput", in: status).descendants(matching: .any)["tool.more"].firstMatch.exists,
                        "an argument that fits is marked as cut")
     }
