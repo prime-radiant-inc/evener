@@ -89,10 +89,10 @@ test("production VitePress config publishes exports and links from a space and U
   const dist = path.join(root, ".vitepress/dist");
   await checkBuilt(dist, manifest);
   for (const [file, expected] of [
-    ["index.html", ["/evener/reference/two.html#target", `/evener/assets/${textPath}`]],
+    ["index.html", ["/reference/two.html#target", `/assets/${textPath}`]],
     [
       "reference/two.html",
-      ["/evener/index.html#start", "/evener/reference/two.html#target"],
+      ["/index.html#start", "/reference/two.html#target"],
     ],
   ]) {
     const $ = load(await readFile(path.join(dist, file), "utf8"));
@@ -104,13 +104,13 @@ test("production VitePress config publishes exports and links from a space and U
     );
   }
   const $ = load(await readFile(path.join(dist, "index.html"), "utf8"));
-  assert.equal($(".vp-doc img").attr("src"), `/evener/assets/${imagePath}`);
+  assert.equal($(".vp-doc img").attr("src"), `/assets/${imagePath}`);
   const urls = [];
   visit(unified().use(parse).parse(await readFile(path.join(dist, "markdown/index.md"), "utf8")), node => {
     if (node.type === "image" || node.type === "link") urls.push(node.url);
   });
-  assert.ok(urls.includes(`https://primeradiant.com/evener/assets/${imagePath}`));
-  assert.ok(urls.includes(`https://primeradiant.com/evener/assets/${textPath}`));
+  assert.ok(urls.includes(`https://evener.org/assets/${imagePath}`));
+  assert.ok(urls.includes(`https://evener.org/assets/${textPath}`));
   const hash = bytes => createHash("sha256").update(bytes).digest("hex");
   for (const [file, bytes] of [[imagePath, image], [textPath, text]]) {
     assert.equal(hash(await readFile(path.join(dist, "assets", file))), hash(bytes));

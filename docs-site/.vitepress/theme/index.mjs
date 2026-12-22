@@ -3,6 +3,11 @@ import DOMPurify from "dompurify";
 import DefaultTheme from "vitepress/theme";
 import { useRoute } from "vitepress";
 import { defineComponent, h, nextTick, onMounted, watch } from "vue";
+import EvenerHome from "./components/EvenerHome.vue";
+import EvenerSurfaces from "./components/EvenerSurfaces.vue";
+import EvenerCapabilities from "./components/EvenerCapabilities.vue";
+import EvenerInstall from "./components/EvenerInstall.vue";
+import EvenerSecurity from "./components/EvenerSecurity.vue";
 import "./style.css";
 
 let renderer;
@@ -46,6 +51,13 @@ async function renderDiagrams() {
 
 export default {
   extends: DefaultTheme,
+  enhanceApp({ app }) {
+    app.component("EvenerHome", EvenerHome);
+    app.component("EvenerSurfaces", EvenerSurfaces);
+    app.component("EvenerCapabilities", EvenerCapabilities);
+    app.component("EvenerInstall", EvenerInstall);
+    app.component("EvenerSecurity", EvenerSecurity);
+  },
   Layout: defineComponent({
     setup() {
       const route = useRoute();

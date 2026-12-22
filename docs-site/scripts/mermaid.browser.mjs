@@ -42,7 +42,7 @@ test("Mermaid fences render SVG on initial load and client navigation", async ({
 }) => {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("http://127.0.0.1:4174/evener/");
+  await page.goto("http://127.0.0.1:4174/");
   await waitForDiagrams(page);
   await expect(page.locator(".vp-doc svg .node")).toHaveCount(3);
   await expect(page.locator(".vp-doc svg")).toBeVisible();
@@ -62,7 +62,7 @@ test("A fence mermaid cannot parse stays raw, leaks no error diagram, and does n
 }) => {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("http://127.0.0.1:4174/evener/broken");
+  await page.goto("http://127.0.0.1:4174/broken");
   // This page settles when its good fence renders: the broken fence stays raw
   // forever, so the default no-raw-fences predicate cannot apply, and a fixed
   // retry window cannot absorb a cold mermaid import on a slow CI runner.
@@ -95,7 +95,7 @@ test("A mermaid label cannot inject forbidden markup into the rendered diagram",
     dialogs.push(dialog.message());
     await dialog.dismiss();
   });
-  await page.goto("http://127.0.0.1:4174/evener/injection");
+  await page.goto("http://127.0.0.1:4174/injection");
   await waitForDiagrams(page);
   const diagram = page.locator(".vp-doc .mermaid-diagram");
   await expect(diagram.locator("svg")).toBeVisible();

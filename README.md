@@ -29,7 +29,7 @@ Start the service with `evener hub`. Its listener (`--addr`, `EVENER_HUB_LISTEN_
 | Diagnose a problem | [Troubleshooting](docs/troubleshooting.md) |
 | Upgrade an existing install | [Upgrading](UPGRADING.md) |
 
-The [documentation home](docs/index.md) brings these paths together. The [published guide](https://prime-radiant-inc.github.io/evener/) uses the same Markdown sources.
+The [documentation home](docs/index.md) brings these paths together. The [evener.org website and published guide](https://evener.org/) uses the same Markdown sources.
 
 ## Work with evidence
 

@@ -2,6 +2,7 @@ import {
   readFile,
   writeFile,
   mkdir,
+  readdir,
   stat,
   realpath,
   rm,
@@ -17,11 +18,10 @@ import { visit } from "unist-util-visit";
 import GithubSlugger from "github-slugger";
 import { load } from "cheerio";
 
-export const base = "/evener/";
-// GitHub Pages serves this project through the organization's custom domain,
-// so the github.io address redirects here. Absolute links in the Markdown
-// exports and llms.txt name the final host to avoid a redirect per link.
-export const origin = "https://primeradiant.com";
+export const base = "/";
+// GitHub Pages serves the project at its custom apex domain evener.org.
+// Absolute links in Markdown exports and llms.txt name this host directly.
+export const origin = "https://evener.org";
 export const repository = "https://github.com/prime-radiant-inc/evener";
 export const site = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -49,6 +49,25 @@ async function local(root, file) {
   if (!resolved.startsWith((await realpath(root)) + path.sep))
     throw new Error(`Outside repository: ${file}`);
   return resolved;
+}
+async function copyDirectory(sourceDir, destinationDir) {
+  let entries;
+  try {
+    entries = await readdir(sourceDir, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    const src = path.join(sourceDir, entry.name);
+    const dst = path.join(destinationDir, entry.name);
+    if (entry.isDirectory()) {
+      await copyDirectory(src, dst);
+    } else if (entry.isFile()) {
+      await mkdir(path.dirname(dst), { recursive: true });
+      await copyFile(src, dst);
+    }
+  }
 }
 export function headings(tree) {
   const ids = new Set();
@@ -78,6 +97,7 @@ export async function prepare({
     await readFile(path.join(site, "publication.json"), "utf8"),
   );
   const pages = new Map();
+  const sitePages = new Map();
   const routes = new Set();
   const assets = new Set(manifest.assets || []);
   for (const row of manifest.pages) {
@@ -94,6 +114,22 @@ export async function prepare({
     )
       throw new Error(`Invalid publication row: ${JSON.stringify(row)}`);
     pages.set(row.source, row);
+    routes.add(row.path);
+  }
+  for (const row of manifest.sitePages || []) {
+    safe(row.source);
+    safe(row.path);
+    if (
+      !row.source.endsWith(".md") ||
+      !row.path.endsWith(".md") ||
+      !row.title ||
+      pages.has(row.source) ||
+      sitePages.has(row.source) ||
+      routes.has(row.path) ||
+      row.path.startsWith("public/")
+    )
+      throw new Error(`Invalid sitePage row: ${JSON.stringify(row)}`);
+    sitePages.set(row.source, row);
     routes.add(row.path);
   }
   if (!routes.has("index.md")) throw new Error("Publication needs index.md");
@@ -208,15 +244,28 @@ export async function prepare({
       );
     }
   }
+  for (const row of sitePages.values()) {
+    const sourceText = await readFile(await local(root, row.source), "utf8");
+    output.set(row.path, sourceText);
+  }
   output.set(
     "public/llms.txt",
-    `# Evener\n\n> Documentation for main.\n\n${[...pages.values()].map((row) => `- [${row.title}](${origin}${base}markdown/${encodePath(row.path)})`).join("\n")}\n`,
+    `# Evener\n\n> Documentation for main at ${origin}.\n\n${[...pages.values()].map((row) => `- [${row.title}](${origin}${base}markdown/${encodePath(row.path)})`).join("\n")}\n`,
   );
+  if (manifest.cname) {
+    output.set("public/CNAME", `${manifest.cname.trim()}\n`);
+  }
   // Only this generated destination is replaced, after every source passes validation.
   await rm(out, { recursive: true, force: true });
   for (const [file, text] of output) {
     await mkdir(path.dirname(path.join(out, file)), { recursive: true });
     await writeFile(path.join(out, file), text);
+  }
+  if (sitePages.size > 0) {
+    await copyDirectory(
+      path.join(root, "docs-site/site/public"),
+      path.join(out, "public"),
+    );
   }
   for (const asset of assets) {
     safe(asset);
@@ -225,7 +274,12 @@ export async function prepare({
     await mkdir(path.dirname(destination), { recursive: true });
     await copyFile(source, destination);
   }
-  return { pages: pages.size, assets: assets.size, out };
+  return {
+    pages: pages.size,
+    sitePages: sitePages.size,
+    assets: assets.size,
+    out,
+  };
 }
 if (
   process.argv[1] &&
