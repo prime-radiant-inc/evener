@@ -55,7 +55,9 @@ struct TurnGapTests {
 
     /// The space above the last of `blocks`: how much taller it is drawn
     /// there than `row`, which it shows, is drawn as the only block.
-    private func spaceAboveLast(of blocks: [TranscriptBlock], showing row: TranscriptRow) throws -> CGFloat {
+    private func spaceAboveLast(
+        of blocks: [TranscriptBlock], showing row: TranscriptRow, compact: Bool = false
+    ) throws -> CGFloat {
         let alone = arrange([row])
         try #require(alone.count == 1)
         let last = try #require(blocks.last)
@@ -74,6 +76,7 @@ struct TurnGapTests {
                 openImage: { _ in })
                 .environment(app)
                 .environment(\.dynamicTypeSize, .large)
+                .environment(\.comfortableSpacing, !compact)
                 .frame(width: 360)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 1
@@ -149,6 +152,33 @@ struct TurnGapTests {
         let ends = small(kind, "ends", turn: "turn-1")
         let first = try row(.countLine, "first", turn: "turn-2")
         #expect(try spaceAboveLast(of: arrange([ends, first]), showing: first) == Space.m)
+    }
+
+    /// The Compact setting shrinks gaps and not a row's slot, so beside a row
+    /// the slot and the gap together are still the turn's gap that two small
+    /// things have between them.
+    @Test(arguments: SmallKind.allCases)
+    func aRowAndASmallThingShareTheCompactGapBetweenTurns(kind: SmallKind) throws {
+        func betweenSmallThings(compact: Bool) throws -> CGFloat {
+            let below = small(kind, "below", turn: "turn-2")
+            let blocks = arrange([small(.note, "above", turn: "turn-1"), below])
+            return try spaceAboveLast(of: blocks, showing: below, compact: compact)
+        }
+        let read = try row(.countLine, "read", turn: "turn-1")
+        let begins = small(kind, "begins", turn: "turn-2")
+        let ends = small(kind, "ends", turn: "turn-1")
+        let first = try row(.countLine, "first", turn: "turn-2")
+
+        // What the slot supplies at the usual spacing is what it supplies at Compact.
+        let slot = try betweenSmallThings(compact: false) - spaceAboveLast(of: arrange([read, begins]), showing: begins)
+        let gap = try betweenSmallThings(compact: true)
+        try #require(gap < betweenSmallThings(compact: false), "Compact does not shrink the turn's gap")
+
+        // A drawn height is whole points, so the two sides can differ by one.
+        let underRow = try spaceAboveLast(of: arrange([read, begins]), showing: begins, compact: true)
+        #expect(abs(underRow - (gap - slot)) <= 1)
+        let overRow = try spaceAboveLast(of: arrange([ends, first]), showing: first, compact: true)
+        #expect(abs(overRow - (gap - slot)) <= 1)
     }
 
     @Test(arguments: SmallKind.allCases, [SmallKind.numbers, .note])
