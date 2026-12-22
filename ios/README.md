@@ -391,14 +391,17 @@ its amber one and the concerns. A reminder from the system that goes
 nowhere, like the one about quiet jobs, folds like any notice.
 
 A recorded job list preserves the order and status returned by the tool, and
-shows a short preview of the filter it was called with. The preview of any call's
-structured arguments or result lists at most three entries of the outermost list
-or object. Inside that, a list with no object or list in it shows its first
-three, and any other list or object shows one. Deeper ones show only their
-count. A call's result shows at most two parts. Where a preview leaves items,
-fields or results out, a line at its end says how many. Identifier fields left
-out beside other fields are not counted, and an item shown as its title and
-status has no such line. The whole call is on its Full details page.
+shows a short preview of the filter it was called with. A short preview of
+structured arguments or a structured result lists at most three entries of the
+outermost list or object. Inside that, a list with no object or list in it shows
+its first three, and any other list or object shows one. Deeper ones show only
+their count. A result in several parts previews the first two. Where a short
+preview leaves items, fields or results out, a line at the end of that list,
+object or result says how many. Identifier fields left out beside other fields
+are not counted, and an item shown as its title and status has no such line. The
+results of a failed call and of a message to an agent are not shortened this
+way, and a watch call shows its watches. The whole call is on its Full details
+page.
 Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
