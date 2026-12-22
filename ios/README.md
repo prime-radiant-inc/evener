@@ -315,7 +315,8 @@ its last three, where its result is. Any other machine text shows its first
 three. Prose, such as a fetched answer or a skill's instructions, shows a few
 wrapped lines of rendered text. What a failed call said went wrong is in the
 code style: shown whole up to six lines, and as its last three when it is
-longer, with the whole of it in the full details. A watch call shows its
+longer, with the whole of it in the full details. A failed call whose result
+holds more than words is cut as a successful call's is. A watch call shows its
 watches. The block's last
 row, **Full details**, opens the complete recorded evidence, and says how many
 lines the glance left out, how a command ended and how long it ran, or that
@@ -414,9 +415,8 @@ their count. A result in several parts previews the first two. Where a short
 preview leaves items, fields or results out, a line at the end of that list,
 object or result says how many. Identifier fields left out beside other fields
 are not counted, and an item shown as its title and status has no such line. The
-results of a failed call and of a message to an agent are not shortened this
-way, and a watch call shows its watches. The whole call is on its Full details
-page.
+result of a message to an agent is not shortened this way, and a watch call
+shows its watches. The whole call is on its Full details page.
 Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
