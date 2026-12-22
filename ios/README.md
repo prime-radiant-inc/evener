@@ -391,8 +391,17 @@ its amber one and the concerns. A reminder from the system that goes
 nowhere, like the one about quiet jobs, folds like any notice.
 
 A recorded job list preserves the order and status returned by the tool, and
-shows a short preview of the filter it was called with: at most three arguments,
-and only the first entry of each list. The whole filter is on its Full details page.
+shows a short preview of the filter it was called with. A short preview of
+structured arguments or a structured result lists at most three entries of the
+outermost list or object. Inside that, a list with no object or list in it shows
+its first three, and any other list or object shows one. Deeper ones show only
+their count. A result in several parts previews the first two. Where a short
+preview leaves items, fields or results out, a line at the end of that list,
+object or result says how many. Identifier fields left out beside other fields
+are not counted, and an item shown as its title and status has no such line. The
+results of a failed call and of a message to an agent are not shortened this
+way, and a watch call shows its watches. The whole call is on its Full details
+page.
 Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
@@ -693,6 +702,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `evidence`, `evidence.header`, `evidence.subject`, `evidence.intent`, `evidence.facts`, `evidence.state`, `evidence.error`, `evidence.note` | A tool call’s evidence page, input, agent intent, outcome and other recorded details |
 | `transcript.outgoingMessage`, `evidence.outgoingMessage`, `transcript.agentNote`, `evidence.agentNote`, `whiteboard.now`, `whiteboard.next.<index>` | Agent messages and whiteboard updates in the conversation and full details |
 | `tool.showMore` | Show more in a tool's result, arguments or message, where it holds more than is shown |
+| `tool.more` | The line that says how many items, fields or results an opened call's short preview leaves out |
 | `evidence.files`, `evidence.jump.file.<index>` | A multi-file patch's changed files and their diff destinations |
 | `evidence.diff`, `evidence.diff.file.<index>`, `evidence.output`, `evidence.code`, `evidence.parameters`, `evidence.page`, `evidence.arguments`, `evidence.image`, `evidence.openPage`, `evidence.identifiers` | The edit diff, each file in a patch, tool output, a search's facts line (its pattern's place and count), evidence actions, and the row that unfolds a launch's ids |
 | `evidence.copy`, `evidence.copyItem`, `evidence.share`, `evidence.missing` | The Copy menu and its items; Share; the line shown when the call is gone |

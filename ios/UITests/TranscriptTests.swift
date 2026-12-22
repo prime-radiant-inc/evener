@@ -207,15 +207,37 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// A job list names no file or command, so its opened call shows the
-    /// filter it was called with beside the jobs it found.
+    /// filter it was called with beside the jobs it found. The preview lists
+    /// both of the filter's types, so nothing marks it as cut.
     func testAnOpenedJobListShowsItsFilterAndItsJobs() {
         openFullWorkingTranscript()
         let list = revealRecordedCall("job_list")
         waitFor(first("transcript.go.agent.", in: list))
         let arguments = first("transcript.toolInput", in: list)
         XCTAssertTrue(arguments.waitForExistence(timeout: Self.patience), "the opened list does not show its filter")
-        XCTAssertTrue(arguments.descendants(matching: .any)["tool.field.type"].firstMatch.exists)
+        let types = arguments.descendants(matching: .any)["tool.field.type"].firstMatch
+        XCTAssertTrue(types.exists)
         shot("inline-job-list-filter")
+        for type in ["shell", "delegate"] {
+            XCTAssertTrue(types.staticTexts[type].exists, "the filter does not list \(type)")
+        }
+        XCTAssertFalse(arguments.descendants(matching: .any)["tool.more"].firstMatch.exists,
+                       "a filter that all fits is marked as cut")
+    }
+
+    /// A job's status holds more fields than a preview lists. One line marks
+    /// what the result leaves out; the one argument fits.
+    func testAnOpenedJobStatusMarksWhatItsPreviewLeavesOut() {
+        openFullWorkingTranscript()
+        let status = revealRecordedCall("job_status")
+        let result = first("transcript.toolOutput", in: status)
+        XCTAssertTrue(result.waitForExistence(timeout: Self.patience), "the opened check does not show its result")
+        let marks = result.descendants(matching: .any).matching(identifier: "tool.more")
+        XCTAssertEqual(marks.count, 1, "the result does not mark the fields it leaves out")
+        visibleTranscriptAction(marks.firstMatch, named: "tool.more", searchEarlier: true)
+        shot("inline-job-status")
+        XCTAssertFalse(first("transcript.toolInput", in: status).descendants(matching: .any)["tool.more"].firstMatch.exists,
+                       "an argument that fits is marked as cut")
     }
 
     func testACallsFileLinkKeepsAWholeTargetUnderTheIntentRow() {
@@ -849,6 +871,8 @@ final class TranscriptTests: EvenerUITestCase {
         let arguments = first("transcript.toolInput", in: call)
         XCTAssertTrue(arguments.exists, "the opened call does not show its arguments")
         XCTAssertTrue(arguments.descendants(matching: .any)["tool.field.scope"].firstMatch.exists)
+        XCTAssertFalse(arguments.descendants(matching: .any)["tool.more"].firstMatch.exists,
+                       "arguments that all fit are marked as cut")
         shot("failed-call-open-with-arguments")
         XCTAssertLessThan(arguments.frame.minY, lines.firstMatch.frame.minY)
     }
