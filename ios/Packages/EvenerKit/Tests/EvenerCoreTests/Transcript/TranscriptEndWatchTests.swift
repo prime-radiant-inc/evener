@@ -311,9 +311,10 @@ struct TranscriptEndFollowerTests {
     @Test mutating func aReturnEndsWithTheLeaveItFollowed() {
         opened.move(to: 3248, content: 4122)
         opened.move(to: 3713.333, content: 4122)
-        // The reader leaves by finger; the earlier place means nothing now.
-        opened.follower.scrolls()
-        opened.move(to: 3248, content: 4122, motion: .reader)
+        // The app stops following with no move for the follower to see,
+        // so only the return can have ended the earlier leave.
+        opened.isFollowing = false
+        opened.move(to: 3248, content: 4122)
         opened.move(to: 3713.333, content: 4628)
         #expect(!opened.isFollowing)
     }
