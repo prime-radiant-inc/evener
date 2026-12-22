@@ -20,11 +20,17 @@ const edit = await tools.edit_file({
 });
 const test = await tools.shell({ command: "npm test", intent: "Run the package tests" });
 let failures = [];
-if (test.exit_code !== 0) {
-  if (test.artifactRef) failures = (await artifacts.search(test.artifactRef, "FAIL|Error", { limit: 20, contextLines: 2 })).matches;
-  else failures = lines(test.stdout).slice(-20);
+let pendingCheck = null;
+if (test.status === "running" && test.job_id) {
+  // A promoted foreground wait has no final exit code yet: keep its job id and
+  // report the check as pending instead of reading the bounded preview.
+  pendingCheck = { status: test.status, job_id: test.job_id };
+} else if (test.exit_code !== 0) {
+  const ref = test.transcript_ref || test.artifactRef;
+  if (ref) failures = (await artifacts.search(ref, "FAIL|Error", { limit: 20, contextLines: 2 })).matches;
+  else failures = lines(test.stdout || test.output || "").slice(-20);
 }
-const summary = { target, source_chars: source.content.length, edited: edit.text, exit_code: test.exit_code, failures };
+const summary = { target, source_chars: source.content.length, edited: edit.text, status: test.status, exit_code: test.exit_code, job_id: test.job_id, pending_check: pendingCheck, failures };
 store("last_code_run", summary); // survives the next turn and compaction
 return summary;
 ```
@@ -71,9 +77,36 @@ const results = pick.files.map((file, i) => {
 });
 
 // A blocking child is one await; after it settles, agents.send resumes that child later.
-const verifier = await agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Verify the audit findings.", intent: "Verify audit findings" });
-const followUp = await agents.send(verifier.delegate_id, "Run the suggested test and report the result.", { intent: "Run suggested verification" });
-return { results, verifier: verifier.status, follow_up: followUp.status };
+const verifySchema = {
+  type: "object",
+  properties: {
+    findings: { type: "array", items: { type: "string" } },
+    suggested_test: { type: "string" },
+    verdict: { type: "string", enum: ["confirmed", "refuted", "mixed"] },
+  },
+  required: ["findings", "suggested_test", "verdict"],
+  additionalProperties: false,
+};
+const verifier = await agents.run({
+  agent_type: "subagent",
+  isolation: "worktree",
+  delegation_allowance: 0,
+  tools: ["read_file", "grep", "glob", "run_code"],
+  schema: verifySchema,
+  prompt: `Verify these audit findings against the code. Findings and suggested tests:\n${JSON.stringify(results)}\nConfirm or refute each finding with exact file/line evidence, then name the single suggested test that best checks the highest-risk finding.`,
+  intent: "Verify audit findings",
+});
+const suggestedTest = verifier.data?.suggested_test || "the highest-risk suggested test";
+const followUp = await agents.send(
+  verifier.delegate_id,
+  `Run the suggested test "${suggestedTest}" and report pass/fail with the exact failure output.`,
+  { intent: "Run suggested verification" }
+);
+return {
+  results,
+  verifier: { status: verifier.status, text: verifier.text, findings: verifier.data?.findings, verdict: verifier.data?.verdict },
+  follow_up: { status: followUp.status, text: followUp.text },
+};
 ```
 
 ## 1. Large MCP / multi-file fan-out and filtering

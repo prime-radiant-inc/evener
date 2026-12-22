@@ -62,12 +62,16 @@ if (headRes.exit_code !== 0) {
   return { ok: false, step: "git_head", exit_code: headRes.exit_code, tail: lines(headRes.stdout).slice(-20) };
 }
 const head = headRes.stdout.trim();
+const diffRes = await tools.shell({ command: "git diff HEAD~5..HEAD", intent: "Read the merged diff for the release audit" });
+if (diffRes.exit_code !== 0) {
+  return { ok: false, step: "diff", exit_code: diffRes.exit_code, tail: lines(diffRes.stdout).slice(-20) };
+}
 const audit = await checkpoint(`release:audit:${head}`, async () => {
   const res = await agents.run({
     agent_type: "subagent",
     delegation_allowance: 0,
-    tools: ["read_file", "grep", "glob", "shell", "run_code"],
-    prompt: "Audit exported API changes against HEAD~5 and return breaking changes.",
+    tools: ["read_file", "grep", "glob", "run_code"],
+    prompt: `Audit exported API changes in this merged diff and return breaking changes:\n${diffRes.stdout}`,
     intent: "Audit exported API compatibility",
     phase: "audit",
   });
@@ -136,7 +140,7 @@ for (let wave = 1; wave <= MAX_WAVES; wave++) {
   const res = await agents.run({
     agent_type: "subagent",
     delegation_allowance: 0,
-    tools: ["read_file", "grep", "glob", "shell", "run_code"],
+    tools: ["read_file", "grep", "glob", "run_code"],
     phase: `hunt-wave-${wave}`,
     prompt: `Find bugs in ${scopedFiles.join(", ")}. Skip already-seen IDs: ${[...seenIds].join(", ")}.`,
     schema: findingsSchema,
@@ -199,14 +203,16 @@ if (impl.status !== "completed" || !impl.structured_valid || !impl.data || impl.
   return { ok: false, step: "implement", status: impl.status, delegate_id: impl.delegate_id, data: impl.data, text: impl.text };
 }
 
+const change = await tools.shell({ command: "git diff -- pkg/client", intent: "Read the pkg/client diff for review" });
+
 for (let round = 1; round <= 2; round++) {
   const review = await agents.run({
     agent_type: "subagent",
     delegation_allowance: 0,
-    tools: ["read_file", "grep", "glob", "shell", "run_code"],
+    tools: ["read_file", "grep", "glob", "run_code"],
     phase: `review-${round}`,
     schema: reviewSchema,
-    prompt: `Review the pkg/client changes for correctness and edge cases.\nImplementer report: ${JSON.stringify(impl.data)}`,
+    prompt: `Review the pkg/client changes for correctness and edge cases.\nDiff:\n${change.output}\nImplementer report: ${JSON.stringify(impl.data)}`,
     intent: `Review pkg/client fix (round ${round})`,
   });
   if (review.status !== "completed" || !review.structured_valid || !review.data) {

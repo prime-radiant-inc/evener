@@ -225,13 +225,13 @@ Choose the simplest topology that matches the problem:
 Best for auditing 3+ independent subsystems or testing competing root-cause hypotheses without polluting root context.
 - Role selection (matters for tree-wide token cost):
   - **`agent_type: "explorer"`** (Hybrid mode: direct read/search/shell tools upfront with zero code-mode launch preload, plus deferred `run_code` on demand): low-effort scout for boundary/symbol lookups and workspace scouting; not the analytical requirement auditor.
-  - **Analytical read-only audit:** use `agent_type: "subagent"` with `delegation_allowance: 0` and a write-free `tools` list (e.g. `["read_file", "grep", "glob", "shell", "run_code"]`, or shell-less `["read_file", "grep", "glob", "run_code"]`); this activates the read-only floor when available.
+  - **Analytical read-only audit:** use `agent_type: "subagent"` with `delegation_allowance: 0` and the shell-less write-free `tools` list `["read_file", "grep", "glob", "run_code"]`; this activates the read-only floor when available. Include `shell` only when a confirmed enforcing read-only OS sandbox is active; otherwise omit it and pass the merged `git diff <base>..HEAD` in the prompt.
 - Contract: pass a strict `schema` so every lane returns uniform JSON in `res.data`, and keep the child brief scoped to exact target paths.
 - Resilience: wrap in `Promise.allSettled` so completed lanes are preserved if one lane times out or fails.
 
 ### Topology B: Mixed read-only audits + parallel worktree writers
 Best when auditing several packages while implementing fixes in 2+ independent packages concurrently.
-- **Read-only lanes:** use `agent_type: "subagent"` with `delegation_allowance: 0` and a write-free `tools` list for analytical audits; use `agent_type: "explorer"` for low-effort scouting/lookups.
+- **Read-only lanes:** use `agent_type: "subagent"` with `delegation_allowance: 0` and the shell-less write-free `tools` list for analytical audits; use `agent_type: "explorer"` for low-effort scouting/lookups.
 - **Hard requirement for writers:** in a git repo, every concurrent writer subagent (`agent_type: "subagent"`) MUST set `isolation: "worktree"`, even when packages live in disjoint directories. Concurrent writers in the same checkout collide on the git index, shared build artifacts, and `go test ./...`.
 - Each writer commits inside its isolated worktree and returns `{ worktree, branch_or_commit, test_exit, summary }`.
 - In the next step (after `Promise.allSettled` resolves), the root cell inspects each writer's diff/commit and merges or cherry-picks verified commits cleanly.
@@ -268,7 +268,7 @@ const settled = await Promise.allSettled([
     agents.run({
       agent_type: "subagent",
       delegation_allowance: 0,
-      tools: ["read_file", "grep", "glob", "shell", "run_code"],
+      tools: ["read_file", "grep", "glob", "run_code"],
       prompt: `Inspect ${pkg} for resource leaks (unclosed files, unstopped tickers, leaked goroutines or contexts). Stay within ${pkg} and return exact file, line, resource, and mechanism.`,
       schema: leakSchema,
       intent: `Audit ${pkg} for resource leaks`,
