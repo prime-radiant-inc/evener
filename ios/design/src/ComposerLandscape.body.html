@@ -1,0 +1,163 @@
+<!-- title: Typing in landscape | width: 1876 | height: 2492 | dark: no -->
+<div class="sheet L" style="width: {W}px; height: {H}px">
+<h1 class="T">Typing in landscape</h1>
+<p class="lede">Build this with boards 17 and 28. In landscape the keyboard leaves 178 pt, and today the toolbar and the heading take 130 of them. Answering a question, you can't see the question, most of your answer, or Next. <b>While you type in landscape, the toolbar and the heading step aside, for a message and for an answer. An answer keeps its question above it and Next or Send beside it.</b> Portrait does not change, and nor does landscape with the keyboard away.</p>
+<div class="pans" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>The toolbar and the heading step aside while you type</b>, at every text size. Why: folding only the heading leaves 100 pt, and the question card needs 119 at the default size and 165 at size 3.</li>
+<li><b>They come back as soon as the keyboard goes</b>, however it goes: you drag the conversation or the card down, Next opens a question you haven't started typing in, you send, or you turn the phone upright.</li>
+<li><b>The card shows three things while you type:</b> the question, your answer, and Next or Send. The options, the question's short label, its reason and "If unanswered" come back with the toolbar. Why: today the options sit between the question and the field, so only one of the two can show.</li>
+<li><b>Next and Send sit beside the answer</b>, not under it. They are the same buttons and do the same thing. Why: the screen is wide and short.</li>
+</ul>
+<p class="w"><b>The cost:</b> Back, Session details and Find are away while you type in landscape. Drag down to put the keyboard away and they are there.</p>
+</div>
+<div class="pan">
+<p class="h">What gives way, in order</p>
+<ol class="ul" style="margin:0">
+<li><b>The toolbar and the heading.</b></li>
+<li><b>The rest of the card</b>, as on the left. These two are fixed, so nothing jumps as you type.</li>
+<li><b>More lines of the answer.</b> It starts at one line and grows only into room that is left, up to today's four. Past that it scrolls inside the field, and the line with the cursor always shows.</li>
+<li><b>The line with "Question" and its two arrows.</b></li>
+<li><b>The question's second line and later.</b> It is cut at its end. VoiceOver still reads all of it.</li>
+<li><b>The status capsule</b>, last, and only within board 28's limits: at an accessibility size, with the keyboard up, when it does not fit.</li>
+</ol>
+<p class="w"><b>Never:</b> one line of the question, one line of the answer, and Next or Send.</p>
+<p class="w">Items 4 and 5 are settled when the keyboard comes up, so the question never loses a line to your answer.</p>
+<p class="w">At accessibility sizes the words on Next and Send stop growing where Steer does today, and touch and hold shows them large. Every target stays 44 pt or more.</p>
+</div>
+<div class="pan">
+<p class="h">The room, in points</p>
+<table class="tk">
+<thead><tr><th scope="col"></th><th scope="col">Default</th><th scope="col">Size 3</th></tr></thead>
+<tbody>
+<tr><th scope="row">18 Pro, above the keyboard</th><td>178</td><td>178</td></tr>
+<tr><th scope="row">Under today's heading</th><td>48</td><td>none</td></tr>
+<tr><th scope="row">Under the toolbar alone</th><td>100</td><td>100</td></tr>
+<tr><th scope="row">Question card, at its least</th><td>119</td><td>165</td></tr>
+<tr><th scope="row">Question card, as drawn</th><td>169</td><td>165</td></tr>
+<tr><th scope="row">Message box, one line</th><td>91</td><td>117</td></tr>
+<tr><th scope="row">Status capsule, one line</th><td>50</td><td>64</td></tr>
+</tbody>
+</table>
+<p class="w">Card heights include the 16 pt the conversation keeps below its last item. In landscape while typing, the card's own padding is 12, and 8 at accessibility sizes, instead of 16.</p>
+<p class="w">The default column's first three rows are read off the capture. <b>Size 3 is worked out, not measured:</b> it assumes the same keyboard height. An iPhone SE should leave about 174, by my estimate, so what is drawn here also fits there.</p>
+</div>
+<div class="pan">
+<p class="h">A message and an answer</p>
+<ul class="ul">
+<li><b>The same rule</b> takes the toolbar and the heading away and brings them back.</li>
+<li><b>The one difference:</b> a message has no question to keep in sight, so the room above the box goes to the status capsule and the conversation.</li>
+<li><b>The box keeps its landscape rules.</b> At size 3, one line of text. At the default size, up to today's three, as many whole lines as fit. The model and effort stay on the controls line.</li>
+<li><b>A note on a chosen option</b> is typed in the same layout, with the note's field in the answer's place.</li>
+</ul>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li><code>QuestionDock.swift</code>, <code>ConversationTitle.swift</code>, <code>ConversationChrome.swift</code>, <code>TranscriptView.swift</code>.</li>
+<li>All three must hold: the window's height is compact, the on-screen keyboard is up, and it is up for the message box or a field in the question card. Find keeps its own layout, and a hardware keyboard changes nothing.</li>
+<li>On a Duo whose toolbar is the side rail, the rail stays: it takes no height.</li>
+<li>Keep the answer's field the same view when the card changes shape, or it drops the keyboard.</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc" style="width:874px">
+<p class="h">Answering a question, today</p>
+<p class="m">Captured 2026-12-22, iPhone 18 Pro, default size</p>
+<div class="cap" style="width:874px;height:402px" role="img" aria-label="Today in landscape: the toolbar and heading fill the top, a cut-off piece of the answer field shows, and Next is hidden behind the keyboard's suggestions"><img src="@@u-l02@@" style="width:874px;height:402px" alt=""></div>
+<ul class="ul">
+<li>The question is out of sight, the field is cut, and Next is under the keyboard's suggestions.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">Answering a question</p>
+<p class="m">Proposed, iPhone 18 Pro, default size</p>
+<div class="ph sp" style="width:874px;height:402px;padding:0;display:flex;flex-direction:column">
+<div style="height:178px;flex:none;padding:0 78px 16px;display:flex;flex-direction:column;justify-content:flex-end">
+<div class="card" style="width:640px;padding:12px 16px;gap:0;border:0;box-shadow:0 0 0 1px var(--hair)">
+<div class="row" style="height:20px;gap:0"><p class="st"><span class="dot"></span><span class="amb">Question</span></p><span class="gap"></span><span style="display:flex;align-items:center;margin:-12px -12px -12px 0"><button aria-label="Previous question, not available" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;opacity:.3"><i class="cv" style="width:8px;height:8px;border-color:var(--ink);border-width:2px 2px 0 0;transform:rotate(225deg);margin:0"></i></button><span class="m">1 of 2</span><button aria-label="Next question" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center"><i class="cv" style="width:8px;height:8px;border-color:var(--ink);border-width:2px 2px 0 0;margin:0"></i></button></span></div>
+<p class="p" style="margin-top:6px">What should the rate limit key on?</p>
+<div class="row" style="margin-top:8px;gap:8px;align-items:flex-end">
+<p class="fld" style="flex:1;min-width:0;padding:11px 16px;font:17px/23.5px var(--sf);color:var(--ink);background:var(--inset)">Per customer account, with a smaller limit for<br>each key so one script can't use it all up<i style="display:inline-block;width:2px;height:21px;border-radius:1px;background:var(--accent);vertical-align:-4px;margin-left:1px"></i></p>
+<button class="btn go">Next question</button>
+</div>
+</div>
+</div>
+@@kbl@@
+</div>
+<ul class="ul">
+<li>The question, two lines of the answer and Next all show. On the last question the button reads Send answers.</li>
+<li>This question has a second paragraph, a link. It steps aside with the options, because it does not fit.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">After Next, the keyboard goes and everything is back</p>
+<p class="m">Captured 2026-12-22, iPhone 18 Pro, default size. No change from this board</p>
+<div class="cap" style="width:874px;height:402px" role="img" aria-label="In landscape with the keyboard away: the toolbar, the heading, and the second question with its options"><img src="@@u-l03@@" style="width:874px;height:402px" alt=""></div>
+<ul class="ul">
+<li>The second question opens at its top with its options, and there is nothing to type yet.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">Answering a question at size 3</p>
+<p class="m">Proposed, iPhone 18 Pro, accessibility size 3</p>
+<div class="ph sp" style="width:874px;height:402px;padding:0;display:flex;flex-direction:column">
+<div style="height:178px;flex:none;padding:0 78px 16px;display:flex;flex-direction:column;justify-content:flex-end">
+<div class="card" style="width:718px;padding:8px 16px;gap:0;border:0;box-shadow:0 0 0 1px var(--hair)">
+<p class="p c1" style="font-size:40px;line-height:60px;white-space:nowrap">What should the rate limit key on?</p>
+<div class="row" style="margin-top:6px;gap:8px;align-items:center">
+<p class="fld" style="flex:1;min-width:0;padding:6px 16px;font:40px/55px var(--sf);color:var(--ink);background:var(--inset);white-space:nowrap;overflow:hidden">Per customer account<i style="display:inline-block;width:3px;height:44px;border-radius:2px;background:var(--accent);vertical-align:-8px;margin-left:2px"></i></p>
+<button class="btn go" style="height:50px;border-radius:25px;font:600 23px/28px var(--sf)">Next question</button>
+</div>
+</div>
+</div>
+@@kbl@@
+</div>
+<ul class="ul">
+<li>One line of each, at full size. The "Question" line is away, so its arrows are too; Next still goes on, and the arrows come back when the keyboard goes.</li>
+<li>A longer question is cut at the end of this line. Put the keyboard away to read the rest.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">Writing a message while a turn runs</p>
+<p class="m">Proposed, iPhone 18 Pro, default size</p>
+<div class="ph sp" style="width:874px;height:402px;padding:0;display:flex;flex-direction:column">
+<div style="height:178px;flex:none;display:flex;flex-direction:column">
+<div style="height:50px;flex:none;padding:5px 78px 0"><button class="pill"><span class="ring"></span>1 agent running<i class="cv"></i></button></div>
+<div style="flex:1;min-height:0"></div>
+<div style="padding:4px 74px 8px;flex:none">
+<div class="cmp tall" style="padding:0">
+<p style="font:17px/22px var(--sf);color:var(--ink);padding:11px 16px 2px;white-space:nowrap">Run the race tests again, then update the changelog. If the dispatcher test still fails,<br>stop there and tell me what it printed<i style="display:inline-block;width:2px;height:20px;border-radius:1px;background:var(--accent);vertical-align:-4px;margin-left:1px"></i></p>
+<div style="display:flex;align-items:center;height:44px;padding-right:5px;font:15px/20px var(--sf);color:var(--ink2);white-space:nowrap"><button aria-label="Add to message" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex:none">@@ic-plus@@</button><span class="gap"></span><span class="cx" role="img" aria-label="Context used" style="margin-right:4px"></span><button aria-label="Model, meridian-large-2" style="height:44px;padding-right:10px;display:flex;align-items:center">meridian-large-2@@ud@@</button><button aria-label="Effort, High" style="height:44px;min-width:44px;padding-right:10px;display:flex;align-items:center">High@@ud@@</button><button class="btn" style="padding:0 14px;font-size:15px;margin-right:6px">Steer</button><span class="disc" style="margin-left:0" role="img" aria-label="Queue"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7h9M14 12h7M4 17h17M7 5v6M4 8h6"/></svg></span></div>
+</div>
+</div>
+</div>
+@@kbl@@
+</div>
+<ul class="ul">
+<li>The status capsule stays, as board 28 says it must at this size, and two lines of the message fit under it. With no status, three do.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">Writing a message at size 3</p>
+<p class="m">Proposed, iPhone 18 Pro, accessibility size 3</p>
+<div class="ph sp" style="width:874px;height:402px;padding:0;display:flex;flex-direction:column">
+<div style="height:178px;flex:none;display:flex;flex-direction:column">
+<div style="flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:0 78px"><p class="p fadetop" style="font-size:40px;line-height:60px">Still running.</p></div>
+<div style="padding:4px 74px 8px;flex:none">
+<div class="cmp tall" style="padding:0">
+<p style="font:40px/48px var(--sf);color:var(--ink);padding:11px 16px 2px;white-space:nowrap;overflow:hidden">again, then update the changelog<i style="display:inline-block;width:3px;height:44px;border-radius:2px;background:var(--accent);vertical-align:-8px;margin-left:2px"></i></p>
+<div style="display:flex;align-items:center;height:44px;padding-right:5px;font:36px/43px var(--sf);color:var(--ink2);white-space:nowrap"><button aria-label="Add to message" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex:none">@@ic-plus@@</button><button aria-label="Model, meridian-large-2" style="display:flex;align-items:center;gap:8px;height:44px;padding:0 16px 0 4px"><span class="cx" style="width:31px;height:31px;border-width:5px"></span>meridian-large-2@@axud@@</button><button aria-label="Effort, High" style="display:flex;align-items:center;gap:6px;height:44px">High@@axud@@</button><span class="gap"></span><button class="btn" style="padding:0 14px;font-size:21px;margin-right:6px">Steer</button><span class="disc" style="margin-left:0" role="img" aria-label="Queue"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7h9M14 12h7M4 17h17M7 5v6M4 8h6"/></svg></span></div>
+</div>
+</div>
+</div>
+@@kbl@@
+</div>
+<ul class="ul">
+<li>One line of the message, the one with the cursor, and one of the conversation, which is what you drag to put the keyboard away.</li>
+<li>The status capsule needs 64 and 61 are left, so here it steps aside under board 28's limits.</li>
+</ul>
+</section>
+</div>
+</div>
