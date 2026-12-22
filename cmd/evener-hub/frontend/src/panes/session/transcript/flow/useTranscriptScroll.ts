@@ -297,10 +297,8 @@ export interface UseTranscriptScrollResult {
   isReaderScrolledUp: () => boolean;
   /** True until a page brings the reader older content they can see. */
   isSeekingOlder: () => boolean;
-  /** The guarded older-page request an upward input at an already-at-top port
-   * makes. The chord itself cannot move the port, so useTranscriptScrollKeys
-   * forwards its top-boundary chords through this demand. */
-  requestOlderAtTop: () => void;
+  /** A clamped step at the top has no scroll event to carry its direction. */
+  pageAtTop: (direction: -1 | 1) => void;
   /** Capture the top stable row immediately before changing view mode. */
   captureViewAnchor: () => void;
   /** Finish a pending restore after VirtualList reports new measurements. */
@@ -409,11 +407,14 @@ export function useTranscriptScroll({
   }, []);
   // A short page can be at both ends. Keep the reader's direction after an
   // older page arrives, but only seek past pages the current detail hides.
-  const scrollbackRef = useRef<"idle" | "seeking" | "reading">("idle");
+  const scrollbackRef = useRef<"idle" | "seeking" | "reading" | "returning">("idle");
   const markReaderScrolledUp = useCallback(() => {
     scrollbackRef.current = "seeking";
   }, []);
-  const isReaderScrolledUp = useCallback(() => scrollbackRef.current !== "idle", []);
+  const isReaderScrolledUp = useCallback(
+    () => scrollbackRef.current === "seeking" || scrollbackRef.current === "reading",
+    [],
+  );
   const isSeekingOlder = useCallback(() => scrollbackRef.current === "seeking", []);
   const pendingInitialEndRef = useRef<string | null>(null);
   // The session whose opening placement has been chosen. A transcript that
@@ -463,7 +464,6 @@ export function useTranscriptScroll({
   const {
     pointerDraggingRef,
     middleButtonHeldRef,
-    lastTouchYRef,
     markGesture,
     forgetPendingMarker,
     markNativeKey,
@@ -622,7 +622,7 @@ export function useTranscriptScroll({
     if (direction === 1) {
       // Release a short page to the same measured-end check as a scroll.
       if (isReaderScrolledUp()) {
-        scrollbackRef.current = "idle";
+        scrollbackRef.current = "returning";
         recheckViewport();
       }
       return;
@@ -1013,15 +1013,24 @@ export function useTranscriptScroll({
   const restoreViewAnchorAfterMeasurement = useCallback(
     (layout?: CommittedVirtualListLayout) => {
       restorePendingViewAnchor(layout);
-      if (layout) {
-        resumeOpening(layout);
-        if (layout.isCurrent() && errorAnchorIndexRef.current !== null) {
-          const port = listRef.current?.getScrollElement();
-          if (port) reconcileErrorAnchor(port);
+      if (!layout) return;
+      resumeOpening(layout);
+      if (!layout.isCurrent()) return;
+      const port = listRef.current?.getScrollElement();
+      if (!port) return;
+      // A short return can reach the live end without changing scrollTop.
+      if (scrollbackRef.current === "returning" && !hasNewerRef.current) {
+        scrollbackRef.current = "idle";
+        if (!heldRef.current && !pendingViewAnchorRef.current && isAtBottom(measure(port))) {
+          wasAtBottomRef.current = true;
+          endFollowIntentRef.current = true;
+          setAwayFromBottom(false);
+          clearNewContent();
         }
       }
+      if (errorAnchorIndexRef.current !== null) reconcileErrorAnchor(port);
     },
-    [restorePendingViewAnchor, resumeOpening, listRef, reconcileErrorAnchor],
+    [restorePendingViewAnchor, resumeOpening, listRef, measure, clearNewContent, reconcileErrorAnchor],
   );
 
   // Mount / (re)attach. Guarded by initializedRef so the one-time restore-
@@ -1076,7 +1085,7 @@ export function useTranscriptScroll({
       forgetPendingMarker();
       pointerDraggingRef.current = false;
       middleButtonHeldRef.current = false;
-      lastTouchYRef.current = null;
+      endTouch();
     }
     prevHasContentRef.current = hasContent;
 
@@ -1753,7 +1762,7 @@ export function useTranscriptScroll({
       if (firstItemMoved && !moved) {
         // The old leading row was evicted, not pushed down by an older page.
         // The list's anchor correction is not a fresh upward scroll.
-        scrollbackRef.current = "idle";
+        if (isReaderScrolledUp()) scrollbackRef.current = "idle";
         lastScrollGeometryRef.current = measure(el);
       } else if (isSeekingOlder() && moved?.position && comparePositions(firstRenderedPosition, moved.position) < 0) {
         // A prepend satisfied this gesture. Resizing or settling its page key
@@ -1861,6 +1870,7 @@ export function useTranscriptScroll({
     firstItemKey,
     firstRenderedPosition,
     isSeekingOlder,
+    isReaderScrolledUp,
     failedTurns,
     listRef,
     measure,
@@ -1884,10 +1894,7 @@ export function useTranscriptScroll({
     markReaderScrolledUp,
     isReaderScrolledUp,
     isSeekingOlder,
-    // The request an upward input at an already-at-top port makes: the port
-    // cannot move, so no scroll event carries the demand. useTranscriptScrollKeys
-    // forwards its own top-boundary chords through this same guarded request.
-    requestOlderAtTop: () => pageAtTopRef.current?.(-1),
+    pageAtTop: pageAtTopRef.current,
     pillVisible,
     // needs-you is gated on VISIBILITY, not on a nonzero count: an awaiting
     // flip that lands after the reader scrolled away (no new items at all)

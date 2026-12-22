@@ -43,6 +43,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFindInSession } from "../panes/session/find/useFindInSession";
 import { LoadOlderRow } from "../panes/session/transcript/flow/LoadOlderRow";
 import { useTranscriptScroll } from "../panes/session/transcript/flow/useTranscriptScroll";
+import { useTranscriptScrollKeys } from "../panes/session/transcript/flow/useTranscriptScrollKeys";
 import { captureElementView } from "../panes/session/transcript/flow/viewAnchor";
 import { TranscriptBody, visiblePosition } from "../panes/session/transcript/TranscriptBody";
 import { installTranscriptGeometry } from "../panes/session/transcript/transcriptReadingGeometryTestUtils";
@@ -50,7 +51,7 @@ import { retainedTranscriptReadView } from "../panes/session/transcript/transcri
 import { transcriptRowsForProjection } from "../panes/session/transcript/transcriptRows";
 import { useTranscript } from "../panes/session/transcript/useTranscript";
 import { conversationPaneLifetime } from "../shell/paneLifetime";
-import type { OpenPaneRecord } from "../shell/workspace";
+import { type OpenPaneRecord, workspaceStore } from "../shell/workspace";
 import { connectFakeClient, connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
 import type { VirtualListHandle } from "../widgets";
@@ -1020,6 +1021,7 @@ describe("cached outline open", () => {
       rowHeights: Array(pageSize * 2 + 1).fill(100),
     }));
     let transcript!: ReturnType<typeof useTranscript>;
+    let flow!: ReturnType<typeof useTranscriptScroll>;
     let olderLoads = 0;
     // Bound an oscillating regression without hiding the first unwanted read.
     const cappedLoadOlder = (...args: Parameters<typeof transcript.loadOlder>) => {
@@ -1035,7 +1037,7 @@ describe("cached outline open", () => {
     function Reader() {
       const { model, hasOlder, olderPageKey, loadingOlder, olderReadInFlight, olderError, readerActive } = transcript;
       const rows = model ? transcriptRowsForProjection(projectThread(model, config)) : [];
-      const flow = useTranscriptScroll({
+      flow = useTranscriptScroll({
         viewId: "scrollback",
         ref: REF,
         model,
@@ -1046,6 +1048,14 @@ describe("cached outline open", () => {
         returnToLive: transcript.returnToLive,
         renderedRowCount: rows.length ? rows.length + 1 : 0,
         firstRenderedPosition: visiblePosition(rows, 0, "first"),
+      });
+      useTranscriptScrollKeys({
+        paneId: "scrollback",
+        listRef,
+        jumpToBottom: flow.jumpToBottom,
+        markGesture: flow.markGesture,
+        markReaderScrolledUp: flow.markReaderScrolledUp,
+        pageAtTop: flow.pageAtTop,
       });
       if (!model) return null;
       return createElement(TranscriptBody, {
@@ -1091,6 +1101,9 @@ describe("cached outline open", () => {
       geometry,
       shown,
       mount,
+      get flow() {
+        return flow;
+      },
       get transcript() {
         return transcript;
       },
@@ -1139,6 +1152,8 @@ describe("cached outline open", () => {
         { before: { entry: 5, item: 0 } },
       ]);
       expect(reader.transcript.hasNewer).toBe(true);
+      expect(reader.flow.isFollowingBottom()).toBe(false);
+      expect(reader.flow.pillVisible).toBe(true);
       expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
       await act(async () => {
         fireEvent.wheel(port, { deltaY: 100 });
@@ -1147,6 +1162,8 @@ describe("cached outline open", () => {
       await act(async () => geometry.notify());
       await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
       expect(shown().at(-1)).toBe(keys[79]);
+      expect(reader.flow.isFollowingBottom()).toBe(true);
+      expect(reader.flow.pillVisible).toBe(false);
     } finally {
       cleanup();
       geometry.restore();
@@ -1168,6 +1185,52 @@ describe("cached outline open", () => {
       expect(shown()).toEqual(keys.slice(20, 60));
       expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
       fireEvent.wheel(port, { deltaY: -100 });
+      await waitFor(() => expect(shown()).toEqual(keys.slice(0, 40)));
+    } finally {
+      cleanup();
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it.each([false, true])("returns from a short page with the focused down shortcut (shift: %s)", async (shiftKey) => {
+    const reader = await mountPagingReader(20, { from: 21, to: 79 });
+    const { keys, geometry, shown } = reader;
+    const { focusedPaneId } = workspaceStore.getState();
+    try {
+      workspaceStore.setState({ focusedPaneId: "scrollback" });
+      const port = await reader.mount();
+      fireEvent.keyDown(port, { key: "ArrowUp", altKey: true });
+      await waitFor(() => expect(shown()).toEqual(keys.slice(20, 60)));
+      await act(async () => geometry.notify());
+      expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
+      fireEvent.keyDown(port, { key: "ArrowDown", altKey: true, shiftKey });
+      await waitFor(() => expect(reader.transcript.hasNewer).toBe(false));
+      expect(shown().at(-1)).toBe(keys[79]);
+    } finally {
+      cleanup();
+      workspaceStore.setState({ focusedPaneId });
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("keeps a single touch drag on its first readable page until the next drag", async () => {
+    const reader = await mountPagingReader(20, { from: 21, to: 79 });
+    const { keys, geometry, shown } = reader;
+    try {
+      const port = await reader.mount();
+      fireEvent.touchStart(port, { touches: [{ clientY: 10 }] });
+      fireEvent.touchMove(port, { touches: [{ clientY: 60 }] });
+      await waitFor(() => expect(shown()).toEqual(keys.slice(20, 60)));
+      await act(async () => geometry.notify());
+      expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
+      fireEvent.touchMove(port, { touches: [{ clientY: 110 }] });
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+      expect(shown()).toEqual(keys.slice(20, 60));
+      fireEvent.touchEnd(port);
+      fireEvent.touchStart(port, { touches: [{ clientY: 10 }] });
+      fireEvent.touchMove(port, { touches: [{ clientY: 60 }] });
       await waitFor(() => expect(shown()).toEqual(keys.slice(0, 40)));
     } finally {
       cleanup();

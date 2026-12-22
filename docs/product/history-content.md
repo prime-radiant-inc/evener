@@ -609,6 +609,9 @@ top, an upward gesture can still trade newer rows for older ones. A short page
 also measures at the bottom, but that measurement cannot reverse the gesture.
 One gesture can cross pages hidden by the current detail level. As soon as
 an older item appears, the pane waits for the reader to scroll again.
+A continuous touch drag counts once until the finger lifts or reverses.
+Wheel, touch and keyboard steps can page forward even if the pane cannot
+scroll. Following resumes when the live window measures at the bottom.
 The reader tracks the first recorded item to tell which way the window moved.
 A notice above that item can disappear when the pane leaves the live end.
 

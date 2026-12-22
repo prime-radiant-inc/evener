@@ -73,7 +73,7 @@ export function mountReaderScene(
       listRef,
       jumpToBottom: flow.jumpToBottom,
       markGesture: flow.markGesture,
-      requestOlder: flow.requestOlderAtTop,
+      pageAtTop: flow.pageAtTop,
       onPositioningCommand: view.supersedePositioning,
     });
     const registration = useTranscriptViewRegistration({

@@ -60,11 +60,8 @@ export interface UseTranscriptScrollKeysOptions {
    * listener never sees the movement that says the reader went up into
    * history. Called only for a chord that moves UP. */
   markReaderScrolledUp?: () => void;
-  /** useTranscriptScroll's guarded older-page request (requestOlderAtTop).
-   * An upward chord on a port already at its top cannot move it, so no scroll
-   * event will carry the reader's demand for history; the chord forwards it
-   * the same way wheel, touch, and native keys already do. */
-  requestOlder?: () => void;
+  /** At a short port both up and down can be clamped at zero. */
+  pageAtTop?: (direction: -1 | 1) => void;
   onPositioningCommand?: () => void;
 }
 
@@ -91,7 +88,7 @@ export function useTranscriptScrollKeys({
   jumpToBottom,
   markGesture,
   markReaderScrolledUp,
-  requestOlder,
+  pageAtTop,
   onPositioningCommand,
 }: UseTranscriptScrollKeysOptions): void {
   const isMobile = useIsMobile();
@@ -104,8 +101,8 @@ export function useTranscriptScrollKeys({
   markGestureRef.current = markGesture;
   const markReaderScrolledUpRef = useRef(markReaderScrolledUp);
   markReaderScrolledUpRef.current = markReaderScrolledUp;
-  const requestOlderRef = useRef(requestOlder);
-  requestOlderRef.current = requestOlder;
+  const pageAtTopRef = useRef(pageAtTop);
+  pageAtTopRef.current = pageAtTop;
   const positioningCommandRef = useRef(onPositioningCommand);
   positioningCommandRef.current = onPositioningCommand;
 
@@ -115,46 +112,23 @@ export function useTranscriptScrollKeys({
     const registry = keybindingsRegistry.getState();
     const focused = () => workspaceStore.getState().focusedPaneId === paneId;
     const scrollElement = () => listRef.current?.getScrollElement() ?? null;
+    const step = (direction: -1 | 1, unit: "line" | "page") => {
+      if (!focused()) return false;
+      const el = scrollElement();
+      if (!el) return false;
+      const beforeOffset = el.scrollTop;
+      const distance = unit === "line" ? TRANSCRIPT_LINE_SCROLL_PX : el.clientHeight * TRANSCRIPT_PAGE_SCROLL_RATIO;
+      if (scrollPortBy(el, direction * distance)) {
+        markGestureRef.current(true, beforeOffset);
+        if (direction === -1) markReaderScrolledUpRef.current?.();
+      } else if (beforeOffset <= 0) pageAtTopRef.current?.(direction);
+      return true;
+    };
     const unregister = [
-      registry.registerAction(ACTIONS.transcriptLineUp, () => {
-        if (!focused()) return false;
-        const el = scrollElement();
-        if (!el) return false;
-        const beforeOffset = el.scrollTop;
-        if (scrollPortBy(el, -TRANSCRIPT_LINE_SCROLL_PX)) {
-          markGestureRef.current(true, beforeOffset);
-          markReaderScrolledUpRef.current?.();
-        } else if (beforeOffset <= 0) requestOlderRef.current?.();
-        return true;
-      }),
-      registry.registerAction(ACTIONS.transcriptLineDown, () => {
-        if (!focused()) return false;
-        const el = scrollElement();
-        if (!el) return false;
-        const beforeOffset = el.scrollTop;
-        if (scrollPortBy(el, TRANSCRIPT_LINE_SCROLL_PX)) markGestureRef.current(true, beforeOffset);
-        return true;
-      }),
-      registry.registerAction(ACTIONS.transcriptPageUp, () => {
-        if (!focused()) return false;
-        const el = scrollElement();
-        if (!el) return false;
-        const beforeOffset = el.scrollTop;
-        if (scrollPortBy(el, -el.clientHeight * TRANSCRIPT_PAGE_SCROLL_RATIO)) {
-          markGestureRef.current(true, beforeOffset);
-          markReaderScrolledUpRef.current?.();
-        } else if (beforeOffset <= 0) requestOlderRef.current?.();
-        return true;
-      }),
-      registry.registerAction(ACTIONS.transcriptPageDown, () => {
-        if (!focused()) return false;
-        const el = scrollElement();
-        if (!el) return false;
-        const beforeOffset = el.scrollTop;
-        if (scrollPortBy(el, el.clientHeight * TRANSCRIPT_PAGE_SCROLL_RATIO))
-          markGestureRef.current(true, beforeOffset);
-        return true;
-      }),
+      registry.registerAction(ACTIONS.transcriptLineUp, () => step(-1, "line")),
+      registry.registerAction(ACTIONS.transcriptLineDown, () => step(1, "line")),
+      registry.registerAction(ACTIONS.transcriptPageUp, () => step(-1, "page")),
+      registry.registerAction(ACTIONS.transcriptPageDown, () => step(1, "page")),
       registry.registerAction(ACTIONS.transcriptScrollTop, () => {
         if (!focused()) return false;
         const list = listRef.current;
@@ -166,7 +140,7 @@ export function useTranscriptScrollKeys({
         list.scrollToIndex(0, { align: "start" });
         // Already at the top: the placement moves nothing, so the chord asks
         // for the older page itself.
-        if (el !== null && beforeOffset <= 0) requestOlderRef.current?.();
+        if (el !== null && beforeOffset <= 0) pageAtTopRef.current?.(-1);
         return true;
       }),
       registry.registerAction(ACTIONS.transcriptScrollBottom, () => {

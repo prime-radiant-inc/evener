@@ -5998,7 +5998,7 @@ describe("gated upward lookahead", () => {
       );
 
       act(() => {
-        result.current.requestOlderAtTop();
+        result.current.pageAtTop(-1);
       });
 
       // The restore is still painting its rows: the demand waits.
