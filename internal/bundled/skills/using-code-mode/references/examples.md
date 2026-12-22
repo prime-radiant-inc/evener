@@ -106,10 +106,13 @@ const refinement = await agents.send(
   "Refine the highest-risk finding: cite exact file/line evidence and name one concrete next check. Do not run commands.",
   { intent: "Refine highest-risk finding" }
 );
+const refined = refinement.status === "completed" && refinement.structured_valid && refinement.data
+  ? { status: refinement.status, findings: refinement.data.findings, verdict: refinement.data.verdict, text: refinement.text }
+  : { status: refinement.status, structured_valid: refinement.structured_valid, text: refinement.text };
 return {
   results,
   verifier: { status: verifier.status, findings: verifier.data.findings, verdict: verifier.data.verdict, text: verifier.text },
-  refinement: { status: refinement.status, text: refinement.text },
+  refinement: refined,
 };
 ```
 
