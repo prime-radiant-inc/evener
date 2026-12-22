@@ -14,6 +14,16 @@ struct ShowMoreWindowTests {
         #expect(EntryWindow(compact: false, depth: 0, expanded: false, more: 1).visible(50) == 32)
     }
 
+    @Test func whatACollectionLeavesOutIsWhatItDoesNotList() {
+        let preview = EntryWindow(compact: true, depth: 0, expanded: false, more: 0)
+        #expect(preview.hidden(3) == 0)
+        #expect(preview.hidden(5) == 2)
+        let nested = EntryWindow(compact: true, depth: 1, expanded: false, more: 0)
+        #expect(nested.hidden(1) == 0)
+        #expect(nested.hidden(2) == 1)
+        #expect(EntryWindow(compact: false, depth: 0, expanded: false, more: 1).hidden(50) == 18)
+    }
+
     @Test func eachPlaceInAPreviewHasItsOwnKey() {
         // A field `a` holding a field `b`, and a field named `a/b`, as file
         // paths used as keys make.

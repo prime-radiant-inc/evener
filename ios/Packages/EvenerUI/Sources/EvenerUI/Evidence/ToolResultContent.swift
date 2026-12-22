@@ -105,6 +105,9 @@ struct EntryWindow {
 
     /// How many of `count` entries are listed.
     func visible(_ count: Int) -> Int { min(count, compact ? (depth == 0 ? 3 : 1) : 12 + 20 * more) }
+
+    /// How many of `count` entries are left out.
+    func hidden(_ count: Int) -> Int { count - visible(count) }
 }
 
 /// Recorded messages, structured values and resources from a tool. Each
@@ -306,8 +309,9 @@ struct ToolValueContent: View {
         } else {
             VStack(alignment: .leading, spacing: compact ? 4 : 9) {
                 rows()
-                if count > visible(count), !compact {
-                    Button("Show more (\(count - visible(count)) remaining)") { showMore.grow() }
+                let hidden = window.hidden(count)
+                if hidden > 0, !compact {
+                    Button("Show more (\(hidden) remaining)") { showMore.grow() }
                         .accessibilityIdentifier("tool.showMore")
                 }
             }
