@@ -99,12 +99,16 @@ struct EntryWindow {
     let expanded: Bool
     /// How many times "Show more" was tapped.
     let more: Int
+    /// The collection is a list that holds no object or list.
+    var isPlainList = false
 
     /// A nested collection stands as its count until its items are shown.
     var collapsed: Bool { depth >= (compact ? 2 : 3) && !expanded }
 
     /// How many of `count` entries are listed.
-    func visible(_ count: Int) -> Int { min(count, compact ? (depth == 0 ? 3 : 1) : 12 + 20 * more) }
+    func visible(_ count: Int) -> Int {
+        min(count, compact ? (depth == 0 || isPlainList ? 3 : 1) : 12 + 20 * more)
+    }
 
     /// How many of `count` entries are left out.
     func hidden(_ count: Int) -> Int { count - visible(count) }
@@ -113,14 +117,24 @@ struct EntryWindow {
 extension EntryWindow {
     /// The window on `value`, which sits inside `depth` other collections.
     init(of value: JSONValue, compact: Bool, depth: Int, expanded: Bool = false, more: Int = 0) {
-        self.init(compact: compact, depth: depth, expanded: expanded, more: more)
+        self.init(compact: compact, depth: depth, expanded: expanded, more: more, isPlainList: Self.isPlainList(value))
+    }
+
+    private static func isPlainList(_ value: JSONValue) -> Bool {
+        guard case .array(let items) = value else { return false }
+        return items.allSatisfy { item in
+            switch item {
+            case .array, .object: false
+            default: true
+            }
+        }
     }
 }
 
-/// How many entries a compact value leaves out, by what they are. An
-/// object's identifiers are not counted beside its other fields.
+/// How much a compact preview leaves out, by what it is. An object's
+/// identifiers are not counted beside its other fields.
 enum PreviewLeftOut: Equatable {
-    case items(Int), fields(Int)
+    case items(Int), fields(Int), results(Int)
 
     /// nil when `value`, inside `depth` other collections, lists all it
     /// holds or stands as its count.
@@ -140,7 +154,31 @@ enum PreviewLeftOut: Equatable {
 
     private var count: Int {
         switch self {
-        case .items(let count), .fields(let count): count
+        case .items(let count), .fields(let count), .results(let count): count
+        }
+    }
+}
+
+/// The line that ends a compact preview which leaves something out. The
+/// whole of it is on the call's Full details.
+private struct PreviewLeftOutLine: View {
+    let leftOut: PreviewLeftOut
+
+    var body: some View {
+        words
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+            .accessibilityIdentifier("tool.more")
+    }
+
+    private var words: Text {
+        switch leftOut {
+        case .items(let count):
+            Text("^[\(count) more item](inflect: true)", comment: "On an opened tool call: how many of a list's items its preview leaves out.")
+        case .fields(let count):
+            Text("^[\(count) more field](inflect: true)", comment: "On an opened tool call: how many of an object's fields its preview leaves out.")
+        case .results(let count):
+            Text("^[\(count) more result](inflect: true)", comment: "On an opened tool call: how many of the call's results its preview leaves out.")
         }
     }
 }
@@ -203,9 +241,13 @@ struct ToolResultContent: View {
                     }.textStyle(.supporting)
                 }
             }
-            if count < parts.count, !compact {
-                Button("Show more results") { showMore.grow() }
-                    .accessibilityIdentifier("tool.showMore")
+            if count < parts.count {
+                if compact {
+                    PreviewLeftOutLine(leftOut: .results(parts.count - count))
+                } else {
+                    Button("Show more results") { showMore.grow() }
+                        .accessibilityIdentifier("tool.showMore")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -350,14 +392,11 @@ struct ToolValueContent: View {
             VStack(alignment: .leading, spacing: compact ? 4 : 9) {
                 rows()
                 let hidden = window.hidden(count)
-                if hidden > 0 {
-                    if compact {
-                        Text("\(hidden) more").textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-                            .accessibilityIdentifier("tool.more")
-                    } else {
-                        Button("Show more (\(hidden) remaining)") { showMore.grow() }
-                            .accessibilityIdentifier("tool.showMore")
-                    }
+                if compact {
+                    if let leftOut = PreviewLeftOut(of: value, depth: depth) { PreviewLeftOutLine(leftOut: leftOut) }
+                } else if hidden > 0 {
+                    Button("Show more (\(hidden) remaining)") { showMore.grow() }
+                        .accessibilityIdentifier("tool.showMore")
                 }
             }
         }
