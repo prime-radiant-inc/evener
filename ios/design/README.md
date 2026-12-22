@@ -289,7 +289,7 @@ Vertical rhythm in the transcript (board 2):
 | Row and row | 0 | Slots touch; the slot's own 12 + 12 is the air. |
 | Prose and a row | 4 (`xs`) | With the slot's padding it reads as 16. |
 | What a row opens | Starts 4 under the line, ends 12 above the next slot | The opened part belongs to its line. |
-| Turn and turn | 24 (`xl`) | Above a person's message, a time marker, or a new turn's prose. Between two rows it is a gap of 12 between their slots, so a new turn's first row has its words 36 from the words above, where rows of one turn are 24 apart. |
+| Turn and turn | 24 (`xl`) | Above a person's message, a time marker, or a new turn's prose, measured from words to words: a row on one side supplies 12 of it with its slot. Between two rows it is a gap of 12 between their slots, so a new turn's first row has its words 36 from the words above, where rows of one turn are 24 apart. |
 | A change of day, the unread divider | 32 (`xxl`) | The only larger break. |
 
 Markers (board 4): a time has 24 above and 8 below; a
@@ -715,6 +715,7 @@ the same change.
 | A failed agent start shows at Chat (boards 4 and 12) | Chat hides `delegate`, failed or not (`TranscriptProjector.swift`) |
 | With Tool intent and Tool calls off, a failed call is drawn as at Intent (board 12) | It also shows its call's line under the intent |
 | A Find query with a space matches a line break drawn as a space (board 18) | `TranscriptMatch` searches the words as recorded |
+| A long code block that holds a match stays in one piece, with the found line under it (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
 | A turn's first row starts 12 pt lower than a row of the same turn (boards 2 and 12) | A count line under an aside of the turn before, such as that turn's own count line, gets no gap (`.besideRow` in `TranscriptBlocks.swift`) |
 | Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | The button floats over the transcript's end (`ConversationDock`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |

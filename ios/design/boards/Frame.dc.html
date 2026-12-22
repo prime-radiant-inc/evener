@@ -212,7 +212,7 @@ body{margin:0}
 .tk.wr tbody th{white-space:normal;width:48%}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1800px; height: 3825px">
+<div class="sheet L" style="width: 1800px; height: 3842px">
 <h1 class="T" data-light-only>Conversation frame</h1>
 <p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). The frame is what stays put around a conversation: the toolbar, the heading, the liveness line, the controls that float over the transcript, and Find. The rows inside are round one's and are not reopened here. <b>The frame keeps its parts and its behaviour.</b> The changes give the transcript more room and stop the frame covering or cutting it.</p>
 <div class="pans lo">
@@ -433,11 +433,11 @@ body{margin:0}
 <ul class="ul">
 <li><b>Nothing is repeated under a block that shows the words.</b> The word stays marked where it sits, its block stays on wash, and both go when you read on, as today.</li>
 <li><b>Its line rests in clear view.</b> If the heading, the composer or a floating button would cover the line, the transcript moves it to the middle of the room, as a Board search hit does. If it is already clear, nothing moves. This holds anywhere in a block of any length.</li>
-<li><b>What Find opened folds back as it was.</b> If that hides the match, the row that holds it stays in view where the match was, and nothing stands in for the words (board 12).</li>
+<li><b>What Find opened or showed goes back as it was,</b> and nothing stands in for the words (board 12). If a fold hides them, the row that holds them stays in view where the match was. If the transcript's level hides the whole row, such as a thought at Chat, the row goes again and the page stays where it was reading, at the nearest row still shown.</li>
 </ul>
 <div class="pr" style="padding-top:8px">
 <ul class="ul" style="width:402px;flex:none">
-<li><b>The words stand apart only when the block hides them:</b> a code block cut to its first lines, or a line of code or a table that runs off the side. A long code block's own Show all is not opened by Find, so its line still stands under the block, as it does while Find is open.</li>
+<li><b>The words stand apart only when the block hides them:</b> a code block cut to its first lines, or a line of code or a table that runs off the side. Find does not open a long code block's own Show all. The block stays in one piece with the found line under it, both while Find is open and after.</li>
 <li>Then the whole line shows under the block, on the block's side and in the block's own face, with the word marked. Never one word alone.</li>
 </ul>
 <div class="ph sp" style="padding-top:16px">
@@ -450,7 +450,7 @@ body{margin:0}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3825}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3842}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};
