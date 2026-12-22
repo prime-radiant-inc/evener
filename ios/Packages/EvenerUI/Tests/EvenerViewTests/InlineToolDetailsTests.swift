@@ -93,6 +93,17 @@ struct InlineToolDetailsTests {
         #expect(try height(result(["one", "two", "three", "four", "five"])) == height(cut))
     }
 
+    /// The entries past the third are not drawn, so a preview cut to three
+    /// is taller than one that holds just three only by the line that says so.
+    @Test(arguments: [
+        (fits: #"{"a":1,"b":2,"c":3}"#, cut: #"{"a":1,"b":2,"c":3,"d":4}"#),
+        (fits: #"{"counts":[1,2,3]}"#, cut: #"{"counts":[1,2,3,4]}"#),
+    ])
+    func onlyAPreviewThatLeavesEntriesOutDrawsALineForThem(_ output: (fits: String, cut: String)) throws {
+        let fits = try height(call("project__lookup", output: output.fits))
+        #expect(try height(call("project__lookup", output: output.cut)) > fits)
+    }
+
     @Test func anExpandedCallShowsTheStructuredResultOnce() {
         let item = call(
             "project__lookup", arguments: #"{"intent":"Read the record","key":"a","query":{"scope":"local"}}"#,

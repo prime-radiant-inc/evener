@@ -27,43 +27,52 @@ struct ShowMoreWindowTests {
     }
 
     @Test func aPreviewCountsTheFieldsItLeavesOutButNotTheIdentifiers() {
+        func hidden(_ fields: [String: JSONValue]) -> Int {
+            EntryWindow(of: .object(fields), compact: true, depth: 0).hidden(ToolValueContent.listedKeys(fields).count)
+        }
         let fields: [String: JSONValue] = ["status": "done", "reason": "exit", "count": 4, "nested": true, "limit": 5]
-        #expect(PreviewLeftOut(of: .object(fields), depth: 0) == .fields(2))
-        let identified = fields.merging(["job_id": "job_1", "watch_id": "watch_1"]) { first, _ in first }
-        #expect(PreviewLeftOut(of: .object(identified), depth: 0) == .fields(2))
-        #expect(PreviewLeftOut(of: ["status": "done", "job_id": "job_1"], depth: 0) == nil)
+        #expect(hidden(fields) == 2)
+        #expect(hidden(fields.merging(["job_id": "job_1", "watch_id": "watch_1"]) { first, _ in first }) == 2)
+        #expect(hidden(["status": "done", "job_id": "job_1"]) == 0)
         // An object of nothing but identifiers lists them.
-        #expect(PreviewLeftOut(
-            of: ["id": "a", "job_id": "b", "work_id": "c", "watch_id": "d"], depth: 0) == .fields(1))
+        #expect(hidden(["id": "a", "job_id": "b", "work_id": "c", "watch_id": "d"]) == 1)
     }
 
     @Test func aNestedListOfPlainValuesPreviewsAsManyAsTheTopLevel() {
         let plain: JSONValue = ["text", 2, 2.5, true, nil]
         #expect(EntryWindow(of: plain, compact: true, depth: 0).visible(5) == 3)
-        #expect(EntryWindow(of: plain, compact: true, depth: 1).visible(5) == 3)
-        #expect(PreviewLeftOut(of: plain, depth: 1) == .items(2))
-        #expect(PreviewLeftOut(of: ["shell", "delegate"], depth: 1) == nil)
-        #expect(PreviewLeftOut(of: ["a", "b", "c"], depth: 1) == nil)
+        let nested = EntryWindow(of: plain, compact: true, depth: 1)
+        #expect(!nested.collapsed)
+        #expect(nested.visible(5) == 3)
+        #expect(nested.hidden(5) == 2)
+        #expect(EntryWindow(of: ["shell", "delegate"], compact: true, depth: 1).hidden(2) == 0)
+        #expect(EntryWindow(of: ["a", "b", "c"], compact: true, depth: 1).hidden(3) == 0)
         // An object or a list among them, wherever it stands, keeps it at one.
         for holder: JSONValue in [["a", "b", "c", ["key": "value"]], ["a", "b", "c", ["d"]]] {
-            #expect(EntryWindow(of: holder, compact: true, depth: 1).visible(4) == 1)
-            #expect(PreviewLeftOut(of: holder, depth: 1) == .items(3))
+            let window = EntryWindow(of: holder, compact: true, depth: 1)
+            #expect(window.visible(4) == 1)
+            #expect(window.hidden(4) == 3)
         }
-        // So does a nested object, whatever its fields hold.
-        let object: JSONValue = ["a": 1, "b": 2, "c": 3]
-        #expect(EntryWindow(of: object, compact: true, depth: 1).visible(3) == 1)
-        #expect(PreviewLeftOut(of: object, depth: 1) == .fields(2))
+        // A nested object shows one too, whatever its fields hold.
+        let fields: [String: JSONValue] = ["a": 1, "b": 2, "c": 3]
+        let object = EntryWindow(of: .object(fields), compact: true, depth: 1)
+        #expect(!object.collapsed)
+        #expect(object.visible(3) == 1)
+        #expect(object.hidden(ToolValueContent.listedKeys(fields).count) == 2)
         // Full details lists as many as it does of any collection.
         #expect(EntryWindow(of: plain, compact: false, depth: 1).visible(50) == 12)
     }
 
     @Test func aPreviewCountsTheObjectsANestedListLeavesOut() {
         let row: JSONValue = ["title": "Vet", "status": "done", "count": 2]
-        #expect(PreviewLeftOut(of: .array([row, row, row]), depth: 1) == .items(2))
-        #expect(PreviewLeftOut(of: .array([row, "plain"]), depth: 1) == .items(1))
-        #expect(PreviewLeftOut(of: .array([row, row, row]), depth: 0) == nil)
+        let rows: JSONValue = .array([row, row, row])
+        let nested = EntryWindow(of: rows, compact: true, depth: 1)
+        #expect(!nested.collapsed)
+        #expect(nested.hidden(3) == 2)
+        #expect(EntryWindow(of: .array([row, "plain"]), compact: true, depth: 1).hidden(2) == 1)
+        #expect(EntryWindow(of: rows, compact: true, depth: 0).hidden(3) == 0)
         // A deeper collection stands as its count, which says it all.
-        #expect(PreviewLeftOut(of: .array([row, row, row]), depth: 2) == nil)
+        #expect(EntryWindow(of: rows, compact: true, depth: 2).collapsed)
     }
 
     @Test func eachPlaceInAPreviewHasItsOwnKey() {
