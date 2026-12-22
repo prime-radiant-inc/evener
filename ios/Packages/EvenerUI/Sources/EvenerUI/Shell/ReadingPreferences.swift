@@ -11,9 +11,10 @@ struct ReadingPreferences: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
 
     func body(content: Content) -> some View {
-        let offset = settings?.textSize.offset ?? 0
-        let text = size(offset: offset)
-        let code = size(offset: offset + (settings?.codeSize.offset ?? 0))
+        let sizes = Self.sizes(
+            system: systemSize, text: settings?.textSize ?? .system, code: settings?.codeSize ?? .followText)
+        let text = sizes.text
+        let code = sizes.code
         content
             .dynamicTypeSize(text.category)
             .environment(\.readingTextScale, text.scale)
@@ -38,12 +39,20 @@ struct ReadingPreferences: ViewModifier {
         systemSize = DynamicTypeSize(UIApplication.shared.preferredContentSizeCategory) ?? .large
     }
 
-    private func size(offset: Int) -> (category: DynamicTypeSize, scale: CGFloat) {
+    typealias Size = (category: DynamicTypeSize, scale: CGFloat)
+
+    /// The sizes text and code are drawn at for a person whose system size
+    /// is `system` and who chose `text` and `code` in the app.
+    static func sizes(system: DynamicTypeSize, text: AppTextSize, code: AppCodeSize) -> (text: Size, code: Size) {
+        (size(system: system, offset: text.offset), size(system: system, offset: text.offset + code.offset))
+    }
+
+    private static func size(system: DynamicTypeSize, offset: Int) -> Size {
         let sizes = DynamicTypeSize.allCases
-        guard let base = sizes.firstIndex(of: systemSize) else { return (systemSize, 1) }
+        guard let base = sizes.firstIndex(of: system) else { return (system, 1) }
         let index = base + offset
         let category = sizes[min(max(0, index), sizes.count - 1)]
-        if systemSize.isAccessibilitySize { return (max(systemSize, category), 1) }
+        if system.isAccessibilitySize { return (max(system, category), 1) }
         // UIKit has no category below extra small. Offer two further reading sizes
         // while leaving the system controls and their hit targets at that category.
         return (category, index >= 0 ? 1 : index == -1 ? 0.90 : 0.80)
