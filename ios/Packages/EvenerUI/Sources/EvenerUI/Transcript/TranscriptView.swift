@@ -257,7 +257,8 @@ private struct TranscriptPage: View {
                 // end, with the end on screen, is at the end to the eye.
                 if hasApproval || (presentation.find == nil && !presentation.showingLocatedHistory) {
                     JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval,
-                                 approvalInSight: approvalInSight) {
+                                 approvalInSight: approvalInSight,
+                                 questionInSight: visibleBlocks.contains(TranscriptPage.questionID)) {
                         if hasApproval {
                             showApproval()
                         } else if activeQuestion != nil {
@@ -1066,6 +1067,8 @@ private struct JumpToLatest: View {
     let hasApproval: Bool
     /// Any of the approval card is on screen.
     let approvalInSight: Bool
+    /// Any of the question's card is on screen.
+    let questionInSight: Bool
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1074,9 +1077,9 @@ private struct JumpToLatest: View {
     var body: some View {
         let findingOrReadingHistory = presentation.find != nil || presentation.showingLocatedHistory
         let away = !presentation.isFollowing && !endInSight
-        // A card on screen needs no way to it, and the control would sit
-        // over its buttons.
-        let shown = hasApproval ? !approvalInSight && (findingOrReadingHistory || away) : away
+        // A card on screen, approval or question, needs no way to it, and
+        // the control would sit over its buttons.
+        let shown = hasApproval ? !approvalInSight && (findingOrReadingHistory || away) : away && !questionInSight
         ZStack {
             if shown {
                 control

@@ -607,17 +607,17 @@ final class DockTests: EvenerUITestCase {
             forDuration: 0.05, thenDragTo: point(0.5, 0.8), withVelocity: .slow, thenHoldForDuration: 0.12)
         // How far the list coasts after that varies, and the last drag needs
         // the room below the option.
-        backToTheEnd()
-        waitUntilStill(target, "the option came to rest")
+        backToTheEnd(showing: target)
         let end = point(0.5, 2.5)
         XCTAssertTrue(app.windows.firstMatch.frame.contains(end.screenPoint))
         point(0.5, 0.5).press(forDuration: 0.05, thenDragTo: end)
     }
 
-    /// Returns to the live end, if a drag scrolled away from it.
-    private func backToTheEnd() {
-        let jump = element("transcript.jumpToLatest")
-        if jump.exists { jump.tap() }
+    /// Returns to the live end, where a drag down may have scrolled away
+    /// from it, and waits for `target` to come to rest there.
+    private func backToTheEnd(showing target: XCUIElement) {
+        element("transcript").swipeUp()
+        waitUntilStill(target, "the option came to rest")
     }
 
     func testDraggingAcrossTheOptionsChoosesAndSendsNothing() {
@@ -627,8 +627,8 @@ final class DockTests: EvenerUITestCase {
         let options = (0..<2).map { element("dock.question.option.\($0)") }
         let chosenBefore = options.map(\.isSelected)
         for (index, option) in options.enumerated().reversed() {
-            backToTheEnd()
-            drag(across: waitFor(option))
+            backToTheEnd(showing: waitFor(option))
+            drag(across: option)
             shot("dock-question-dragged-\(index)")
         }
         shot("dock-question-dragged")
