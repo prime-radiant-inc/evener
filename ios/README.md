@@ -352,7 +352,8 @@ line of a thought that has preview words is those words alone, and the
 count waits for the opened line; a thought with no preview words keeps the
 word Thought and its count. The preview words are the hub's preview when it
 sends one, else the last line of the thought that has words, read as plain
-text; while the thought is still being written, its opening words.
+text. A thought still being written has no words of its own to show unless
+recorded thinking is on, as in **Full**; there it shows its opening words.
 
 What the agent did, and what the system notes about it, is a row at least a
 tap target tall. Rows share one edge for their words, a step in from the
