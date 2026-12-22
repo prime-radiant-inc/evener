@@ -32,9 +32,9 @@ struct ErrorEventRowTests {
     }
 
     private func image(_ view: some View) throws -> UIImage {
-        try #require(ImageRenderer(content: view
+        try drawnPicture(of: view
             .frame(width: 360, alignment: .leading)
-            .environment(\.dynamicTypeSize, .large)).uiImage)
+            .environment(\.dynamicTypeSize, .large))
     }
 
     /// The error's row as the transcript draws it.
