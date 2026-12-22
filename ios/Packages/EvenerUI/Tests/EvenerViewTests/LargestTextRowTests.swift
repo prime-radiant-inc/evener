@@ -7,7 +7,8 @@ import UIKit
 
 /// Rows at the largest text size the app draws: a row wraps to three lines
 /// before it cuts, a fold chevron follows the last word, a count line wraps
-/// by whole parts, and a patch's file line is the file's name alone.
+/// by whole parts, a folded thought leaves its count for its opened line, and
+/// a patch's file line is the file's name alone.
 @MainActor
 struct LargestTextRowTests {
     /// The width a row's words get on a phone: the screen less the mark
@@ -68,8 +69,12 @@ struct LargestTextRowTests {
         return (0..<image.width).filter { column in pixels.contains { $0[column] > 0 } }
     }
 
+    private func opening(_ count: Int) -> String {
+        Array(repeating: "word", count: count).joined(separator: " ")
+    }
+
     private func words(_ count: Int) -> Text {
-        Text(verbatim: Array(repeating: "word", count: count).joined(separator: " "))
+        Text(verbatim: opening(count))
     }
 
     @Test func aFoldedRowWrapsToThreeLinesThenCuts() {
@@ -222,6 +227,90 @@ struct LargestTextRowTests {
         for width in [widths[0], (widths[0] + widths[1]) / 2, widths[1]] {
             #expect(height(step(isOpen: false), width: width) == height(step(isOpen: true), width: width))
         }
+    }
+
+    /// A thought whose opening words are `preview`, and whose body is `text`.
+    private func thought(
+        _ preview: String?, text: String = "", characters: Int = 4_000, duration: TimeInterval? = nil, isOpen: Bool = false
+    ) -> some View {
+        ThoughtLine(
+            text: text, preview: preview, characterCount: characters, duration: duration, isOpen: isOpen, toggle: {})
+    }
+
+    /// `line` in the row a thought's line stands in.
+    private func thoughtRow(_ line: some View, opens: Bool = true) -> some View {
+        Button(action: {}) {
+            RowSlot { line }
+        }
+        .buttonStyle(.plain)
+        .disabled(!opens)
+    }
+
+    /// The fold line of a thought's opening words and nothing else.
+    private func openingLine(_ count: Int) -> some View {
+        FoldLine(words: words(count).italic(), style: .rowAside, isOpen: false)
+    }
+
+    @Test func aFoldedThoughtIsAsTallAsItsOpeningWordsUpToThreeLines() {
+        let line = height(openingLine(1))
+        // One word, its count and its time together are longer than a line.
+        let one = height(thought(opening(1), duration: 90))
+        let long = height(thought(opening(40)))
+        #expect(one == height(thoughtRow(openingLine(1))))
+        #expect(long == height(thought(opening(80))))
+        // Two lines more than a row of one line.
+        #expect(long - one > line * 1.5)
+        #expect(long - one < line * 2.5)
+    }
+
+    @Test(arguments: [2, 40])
+    func aFoldedThoughtIsTheFoldLineOfItsOpeningWordsAlone(count: Int) throws {
+        let alone = try rendered(thoughtRow(openingLine(count)))
+        #expect(try rendered(thought(opening(count))) == alone)
+        // However long the thought is, and however long it took.
+        #expect(try rendered(thought(opening(count), characters: 400_000, duration: 90)) == alone)
+    }
+
+    @Test func atTheDefaultSizeAFoldedThoughtIsOneLineWithItsCount() throws {
+        #expect(height(thought(opening(40)), size: .large) == height(thought(opening(1)), size: .large))
+        #expect(try rendered(thought(opening(40)), size: .large)
+            != rendered(thought(opening(40), characters: 400_000), size: .large))
+        let counted = FoldLine.text(
+            MachineryWords.thought(
+                preview: opening(2), tokens: approximateTokenCount(characters: 4_000), duration: 90, readingScale: 1),
+            isOpen: false)
+        #expect(try rendered(thought(opening(2), duration: 90), size: .large)
+            == rendered(thoughtRow(counted.lineLimit(1).fixedSize()), size: .large))
+    }
+
+    @Test func aThoughtWithNoWordsYetKeepsItsCount() throws {
+        let counted = FoldLine.text(
+            MachineryWords.thought(tokens: approximateTokenCount(characters: 4_000), duration: 90),
+            isOpen: false, folds: false)
+        #expect(try rendered(thought(nil, duration: 90)) == rendered(thoughtRow(counted, opens: false)))
+    }
+
+    /// Whether `row` starts with exactly `line`, whatever it opened below.
+    /// What a row opens starts inside the space under its line, so that
+    /// space is not compared.
+    private func starts(_ row: some View, with line: some View) throws -> Bool {
+        let whole = try image(row)
+        let first = try image(line)
+        try #require(whole.height >= first.height)
+        let area = CGRect(x: 0, y: 0, width: first.width, height: first.height - Int(Metrics.rowLineInset))
+        return try alpha(whole, area) == alpha(first, area)
+    }
+
+    @Test func anOpenThoughtKeepsItsCountOnItsLine() throws {
+        let tokens = approximateTokenCount(characters: 4_000)
+        let counted = FoldLine.text(MachineryWords.thought(tokens: tokens, duration: 90), isOpen: true)
+        #expect(try starts(thought(opening(2), text: opening(40), duration: 90, isOpen: true), with: thoughtRow(counted)))
+        // While its body loads, the line still holds its opening words.
+        let loading = FoldLine.text(
+            MachineryWords.thought(preview: opening(2), tokens: tokens, duration: 90, readingScale: 1), isOpen: true)
+        #expect(try starts(
+            thought(opening(2), duration: 90, isOpen: true),
+            with: thoughtRow(loading.fixedSize(horizontal: false, vertical: true))))
     }
 
     /// The preview of a patch that deletes the file at `path`, or adds it

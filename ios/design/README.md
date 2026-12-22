@@ -692,8 +692,8 @@ the same change.
 | A message to a job is a link row, like one to an agent (board 4) | `AgentLink` covers `delegate` and `delegate_send` only. A call of the retired `job_send_message` is a step that shows its arguments |
 | A started agent's row and a message's row name the agent (board 4). No board draws an agent with no name | A launch need not name its agent. The row then says "Started an agent" or "Message to an agent" and still goes to it: `AgentLink.name` is nil when neither the call nor the loaded Agents list holds a name, and neither an id nor a description is shown as one |
 | A started agent's row and a message's row go to the agent (board 4). No board draws a menu on them | Touch and hold offers one item, "Full details", which goes to the call's evidence page (`AgentLinkRow`); VoiceOver has it as an action. The page holds what the row leaves out: a launch's prompt, a message's images and reply |
-| At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows, except a thought row, does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
-| At accessibility sizes a folded thought's opening words wrap to three lines, and its token count waits for the opened line (board 13) | At every size a folded thought's preview is cut short to fit one line with the token count, and the line wraps only where the shortest cut does not fit (`ThoughtLine.line` in `Transcript/MachineryLines.swift`). The change follows in its own pull request |
+| At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
+| At accessibility sizes a folded thought's words are cut at a word (board 13) | The system cuts them at the end of the third line, which can be inside a word, as it cuts a step's intent (`ThoughtLine.line` and `FoldLine` in `Transcript/MachineryLines.swift`) |
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | An opened notice's words can be selected, and touch and hold copies the whole notice, as on a sent message (board 3) | A long notice that opens in its own line (`NoticeWords.wholeText`) carries `messageMenu` (`MessageBubbles.swift`) on its fold `Button` in `FoldedNotice` (`NoticeViews.swift`), folded or open: Copy takes the whole notice wherever it is drawn. Its words are selected through the menu's Select text sheet, not in the line, which stays one button; the sheet is offered only where `ConversationView` supplies `messageQuotes`, so in a read-only transcript of another agent (`PushedView`, `AppShell.swift`) the menu has Copy and Share only, as on a sent message there. A notice whose body opens beneath its caption sets `textSelection(.enabled)` on that body and has no `messageMenu`: touch and hold selects a word of the body, and nothing copies the whole notice |
@@ -751,8 +751,10 @@ constant, `ReadingPreferences.largestSize`
 - A fold chevron is part of the text run, so it follows the last word onto
   whatever line that is. A link chevron stays at the trailing edge, on the
   first line.
-- A folded thought shows its first words, cut at a word so the chevron is
-  never truncated away, and leaves its token count for the opened line.
+- A folded thought that has preview words shows them, wrapped and cut as a
+  step's intent is, with the chevron after them, and leaves its token count
+  for the opened line. One with no preview words keeps the word Thought and
+  its count.
 - Status marks and tool glyphs grow to 20 pt and stop, so the mark column is
   28 and the work edge 44. The voice edge stays 16, and the rail one
   hairline. In code: `MarkColumn` caps at 28 and 20, `StatusMark` at 20,
