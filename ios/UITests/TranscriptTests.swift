@@ -2812,7 +2812,7 @@ final class TranscriptTests: EvenerUITestCase {
         // line is 1.38 times its letters, and its bubble adds 20 points.
         let line = UIFont.preferredFont(forTextStyle: .body).pointSize * 1.38
         let height = room + (roomInFind - room) / 3
-        let count = Int(((height - 20) / line).rounded(.up))
+        let count = Int(((height - 20) / line).rounded())
         let needle = "Record the verification marker"
         let lines = (1..<count).map { "Stage \($0)" } + [needle]
         type(lines.joined(separator: "\n"), into: "dock.field")
@@ -2838,8 +2838,10 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(field)
         let matchIsInView: @MainActor () -> Bool = {
             let frame = passage.frame
-            return heading.exists && editor.exists && passage.isHittable
-                && frame.minY >= heading.frame.maxY && frame.maxY <= editor.frame.minY
+            // XCTest fails the test if asked whether an element with no point
+            // on screen can be tapped, so the frames are compared first.
+            return heading.exists && editor.exists
+                && frame.minY >= heading.frame.maxY && frame.maxY <= editor.frame.minY && passage.isHittable
         }
         waitUntil("the match is between the heading and the composer after closing Find", matchIsInView)
         shot("find-message-closed", wholeScreen: true)
