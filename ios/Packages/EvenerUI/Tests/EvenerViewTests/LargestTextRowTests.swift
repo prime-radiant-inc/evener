@@ -253,7 +253,8 @@ struct LargestTextRowTests {
 
     @Test func aFoldedThoughtIsAsTallAsItsOpeningWordsUpToThreeLines() {
         let line = height(openingLine(1))
-        let one = height(thought(opening(1)))
+        // One word, its count and its time together are longer than a line.
+        let one = height(thought(opening(1), duration: 90))
         let long = height(thought(opening(40)))
         #expect(one == height(thoughtRow(openingLine(1))))
         #expect(long == height(thought(opening(80))))
