@@ -1,15 +1,17 @@
+import SwiftUI
 import Testing
 import UIKit
+@testable import EvenerUI
 
 @MainActor
 struct ShareWindowTests {
     @Test func textStopsGrowingAtTheAppsLargestSize() throws {
-        let ordinary = try statusPointSize(at: .large)
-        let capped = try statusPointSize(at: .accessibilityExtraLarge)
-        let largest = try statusPointSize(at: .accessibilityExtraExtraExtraLarge)
+        let largestInTheApp = UITraitCollection(
+            preferredContentSizeCategory: UIContentSizeCategory(ReadingPreferences.largestSize))
+        let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: largestInTheApp)
 
-        #expect(capped > ordinary)
-        #expect(largest <= capped)
+        #expect(try statusPointSize(at: .large) < body.pointSize)
+        #expect(try statusPointSize(at: .accessibilityExtraExtraExtraLarge) == body.pointSize)
     }
 
     /// The size of the status text on a device set to `category`.
