@@ -178,7 +178,7 @@ struct PairingDebugScreen: View {
                 guard let credential = try? HubCredential(address: sample.address, token: "sample"),
                       let added = try? await hubs.add(credential)
                 else { continue }
-                try? await hubs.rename(added.hub.id, to: sample.name)
+                try? await hubs.rename(added.hub, to: sample.name)
             }
             if let first = hubs.hubs.first(where: { $0.name == "Studio" }) { hubs.activate(first.id) }
         }

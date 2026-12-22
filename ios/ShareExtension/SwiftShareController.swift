@@ -25,6 +25,9 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        // Text stops growing where the app's does: `ReadingPreferences.largestSize`,
+        // which the extension does not link.
+        view.maximumContentSizeCategory = .accessibilityExtraLarge
         status.text = "Saving to Evener…"
         status.font = .preferredFont(forTextStyle: .body)
         status.adjustsFontForContentSizeCategory = true
