@@ -796,7 +796,10 @@ extension TranscriptRow {
             }
             fields.append(item.error)
             var seen = Set<String>()
-            return fields.compactMap { $0 }.filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: "\n")
+            // The intent reads as its row draws it. Fields are compared as
+            // recorded first, so an argument that repeats it stays left out.
+            return fields.compactMap { $0 }.filter { !$0.isEmpty && seen.insert($0).inserted }
+                .map { $0 == activity.intent ? $0.onOneLine : $0 }.joined(separator: "\n")
         case .notice(let notice):
             guard let fragments = notice.notifications else {
                 var fields = [notice.text, notice.hint]

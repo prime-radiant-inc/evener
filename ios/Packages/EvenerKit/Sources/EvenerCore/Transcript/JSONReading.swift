@@ -85,4 +85,12 @@ extension String {
 
     /// Nil when the text is blank.
     var nonBlank: String? { trimmed.isEmpty ? nil : self }
+
+    /// The text as one run of words: a line break, with any whitespace around
+    /// it, is one space.
+    public var onOneLine: String {
+        // Find reads every row's words on each key, and few hold a break.
+        guard contains(where: \.isNewline) else { return self }
+        return replacing(#/\s*\R\s*/#, with: " ")
+    }
 }
