@@ -940,6 +940,91 @@ func TestQuietYieldLeavesUnstoppedDelegateAbandonmentUnarmed(t *testing.T) {
 	}
 }
 
+// A quiet yield enters the drain unarmed because the root is waiting on
+// managed work. When a later notification turn accepts a terminal communicate,
+// the root has declared the work over: the drain must arm its abandonment
+// reference then, or a still-open unstopped delegate holds the drain open
+// forever instead of reaching its two grace windows.
+func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
+	f := newWedgedDelegateFixture(t, "dlg_quiet_terminal")
+	f.root.mu.Lock()
+	f.root.comm.roundQuiet = true
+	f.root.mu.Unlock()
+
+	// One queued notification drives the post-yield turn. The injected process
+	// stands in for that turn: it consumes the notification and accepts the
+	// terminal communicate the model's reply would have accepted.
+	f.root.pendingJobNotifsMu.Lock()
+	f.root.pendingJobNotifs = append(f.root.pendingJobNotifs, jobNotification{
+		Kind:   jobNotificationKindTerminal,
+		JobID:  "job_quiet_terminal",
+		Status: "completed",
+	})
+	f.root.pendingJobNotifsMu.Unlock()
+	turnRan := make(chan struct{}, 1)
+	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		f.root.pendingJobNotifsMu.Lock()
+		f.root.pendingJobNotifs = nil
+		f.root.pendingJobNotifsMu.Unlock()
+		f.root.acceptTerminalCommunicate()
+		select {
+		case turnRan <- struct{}{}:
+		default:
+		}
+		return "terminal reply", nil
+	}
+
+	type drainOutcome struct {
+		res string
+		err error
+	}
+	recheck := make(chan time.Time, 16)
+	outcome := make(chan drainOutcome, 1)
+	go func() {
+		res, err := f.root.drainJobTreeWith(tripwireCtx(t), recheck, func(context.Context) error { return nil }, process)
+		outcome <- drainOutcome{res: res, err: err}
+	}()
+
+	select {
+	case <-turnRan:
+	case out := <-outcome:
+		t.Fatalf("drain returned before the terminal turn ran: res=%q err=%v", out.res, out.err)
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatal("drain never ran the queued notification turn")
+	}
+
+	expectAbandoned := func(out drainOutcome) {
+		t.Helper()
+		if out.err != nil {
+			t.Fatalf("drain returned error: %v", out.err)
+		}
+		if !f.root.childDrainAbandoned(f.child.ID()) {
+			t.Fatal("drain returned without recording the unstopped delegate's abandonment")
+		}
+	}
+	// Each tick advances the session clock past a full grace window. The first
+	// pass after the terminal turn arms the reference; later ticks complete the
+	// two-window policy and let the drain return.
+	for i := 0; i < 30; i++ {
+		f.clk.Advance(DrainStallTimeout + time.Second)
+		select {
+		case recheck <- f.clk.Now():
+		case out := <-outcome:
+			expectAbandoned(out)
+			return
+		case <-time.After(stallHandshakeTimeout):
+			t.Fatalf("drain loop did not accept recheck tick %d", i)
+		}
+		select {
+		case out := <-outcome:
+			expectAbandoned(out)
+			return
+		default:
+		}
+	}
+	t.Fatal("drain kept waiting on an unstopped delegate after the accepted terminal reply")
+}
+
 func TestDelegateAbandonedByDrainExplicitStopStillWorksWithoutDrainReference(t *testing.T) {
 	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	open := delegateSnapshot{currentRunOpen: true, pendingStopAt: base}

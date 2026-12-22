@@ -1386,6 +1386,16 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		if woke {
 			quietPasses = 0
 		}
+		// A quiet yield enters the drain unarmed because the root is waiting on
+		// managed work, not declaring it over. A later notification turn can
+		// accept a terminal communicate, and from that point the root HAS
+		// declared the work over: arm the reference once so an unstopped
+		// delegate reaches its grace windows instead of holding the drain open
+		// forever. An explicit stop still measures from its durable request
+		// time; this only supplies the absent-request reference.
+		if drainStartedAt.IsZero() && s.hasAcceptedTerminalCommunicate() {
+			drainStartedAt = s.sclock().Now()
+		}
 		// Take this pass's abandonment verdict BEFORE the kick below, so a
 		// child this pass gives up on is not also driven by this same pass.
 		// One snapshot per session per pass serves every reader after it.
