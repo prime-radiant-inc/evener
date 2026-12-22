@@ -65,7 +65,7 @@ struct NotificationFindPassageTests {
         let session = try #require(app.hub).open(DemoHub.ref(of: .working))
         defer { session.release() }
 
-        func rendered(_ timestamp: Date?) -> Data? {
+        func rendered(_ timestamp: Date?) throws -> Data? {
             var source = block
             source.timestamp = timestamp
             let view = NotificationFindRows(
@@ -75,13 +75,11 @@ struct NotificationFindPassageTests {
                 .environment(\.transcriptTimeReveal, 88)
                 .frame(width: 360)
                 .background(Color.white)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 1
-            return renderer.uiImage.flatMap(pixels)
+            return pixels(try drawnPicture(of: view))
         }
 
-        let withoutTime = try #require(rendered(nil))
-        let withTime = try #require(rendered(Date(timeIntervalSince1970: 1_700_000_000)))
+        let withoutTime = try #require(try rendered(nil))
+        let withTime = try #require(try rendered(Date(timeIntervalSince1970: 1_700_000_000)))
         #expect(withTime != withoutTime)
     }
 
@@ -123,9 +121,7 @@ struct NotificationFindPassageTests {
                 .environment(\.transcriptTimeReveal, 88)
                 .frame(width: 360)
                 .background(Color.white)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 1
-            return try #require(renderer.uiImage)
+            return try drawnPicture(of: view)
         }
 
         let withoutTime = try rendered(nil)

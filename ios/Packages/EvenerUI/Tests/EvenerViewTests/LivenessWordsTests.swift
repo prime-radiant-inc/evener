@@ -13,11 +13,6 @@ private func bitmapBytes(of image: UIImage, blank: Bool = false) -> Data {
     }
 }
 
-@MainActor
-private func renderedImage(_ content: some View) throws -> UIImage {
-    try #require(ImageRenderer(content: content).uiImage)
-}
-
 @Suite struct LivenessWordsTests {
     private func row(_ reason: BoardReason, state: BoardState = .working) -> BoardRow {
         BoardRow(
@@ -52,7 +47,7 @@ private func renderedImage(_ content: some View) throws -> UIImage {
         // Localized Text values can have different storage for the same rendered retry.
         // Two blank renders would compare equal, so each must differ from a blank one.
         func rendered(_ text: Text, sourceLocation: SourceLocation = #_sourceLocation) throws -> Data {
-            let image = try renderedImage(text)
+            let image = try drawnPicture(of: text)
             #expect(bitmapBytes(of: image) != bitmapBytes(of: image, blank: true), sourceLocation: sourceLocation)
             return bitmapBytes(of: image)
         }
@@ -72,7 +67,7 @@ private func renderedImage(_ content: some View) throws -> UIImage {
             func render(width: CGFloat, silence: Duration) throws -> UIImage {
                 let words = try #require(LivenessWords(board: row(.stuck(silence: silence)), live: retry))
                 let view = LivenessLabel(words: words).frame(width: width).dynamicTypeSize(size)
-                return try renderedImage(view)
+                return try drawnPicture(of: view)
             }
             let compact = try render(width: 320, silence: .seconds(720))
             let wide = try render(width: 600, silence: .seconds(720))

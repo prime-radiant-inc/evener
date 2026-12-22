@@ -47,7 +47,7 @@ struct StepIntentTests {
             .frame(width: 360)
             .environment(app)
             .environment(\.dynamicTypeSize, size)
-        return try #require(ImageRenderer(content: row).uiImage)
+        return try drawnPicture(of: row)
     }
 
     @Test(arguments: [false, true], [false, true])

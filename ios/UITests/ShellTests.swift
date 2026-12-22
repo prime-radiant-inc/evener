@@ -107,14 +107,14 @@ final class ShellTests: EvenerUITestCase {
         shot("conversation-needs-you-advance", wholeScreen: true)
     }
 
-    func testNeedsYouRowsStayTappableWhileTheSessionStreams() {
+    func testNeedsYouRowsStayTappableWhileTheSessionStreams() throws {
         launch("-demo", "busy", "-session", "working")
         waitFor("conversation.needsYou").press(forDuration: 1.2)
         let rows = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
         waitUntil("the queue lists every session that needs the person") { rows.count == 6 }
         let row = rows.element(boundBy: 1)
-        checkStaysTappableWhileStreaming(row)
+        try checkStaysTappableWhileStreaming(row)
         row.tap()
         waitUntilGone(rows.firstMatch)
         waitFor("transcript.retry")

@@ -320,13 +320,34 @@ class EvenerUITestCase: XCTestCase {
     /// is streaming, and checks that every look could have been a tap. A menu
     /// that is replaced takes no tap until the new one has faded in, so a
     /// look that finds the item out of reach is a tap that would be lost.
-    /// Call it as soon as the menu opens: the demo's turn lasts some seconds.
+    ///
+    /// The looks prove nothing unless the session changed under the open menu,
+    /// so the check fails when the conversation says the same after them as
+    /// before. Call it as soon as the menu opens: the demo's turn lasts some
+    /// seconds, and the session rests between turns.
     func checkStaysTappableWhileStreaming(
         _ item: XCUIElement, file: StaticString = #filePath, line: UInt = #line
-    ) {
+    ) throws {
+        let before = try streamedContent()
+        XCTAssertFalse(before.isEmpty, "the conversation cannot be read under the menu", file: file, line: line)
         let looks = (0..<60).map { _ in item.isHittable }
+        let after = try streamedContent()
         XCTAssertEqual(
             looks.filter { !$0 }.count, 0, "looks that found the item out of reach", file: file, line: line)
+        XCTAssertTrue(
+            before != after, "the session did not change while the menu was open, so the looks proved nothing",
+            file: file, line: line)
+    }
+
+    /// What the transcript's rows and calls say now, in order: what a turn
+    /// adds to as it streams, and nothing that changes with the clock alone.
+    private func streamedContent() throws -> [String] {
+        func content(of element: any XCUIElementSnapshot) -> [String] {
+            let isStreamed = ["transcript.row.", "transcript.call."].contains { element.identifier.hasPrefix($0) }
+            return (isStreamed ? [element.identifier + " " + element.label] : [])
+                + element.children.flatMap(content)
+        }
+        return try content(of: element("transcript").snapshot())
     }
 
     // MARK: Screenshots
