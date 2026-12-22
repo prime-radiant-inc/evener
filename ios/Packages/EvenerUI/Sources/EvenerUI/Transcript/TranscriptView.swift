@@ -166,6 +166,7 @@ private struct TranscriptPage: View {
     // transcript on every point of a finger scroll.
     private final class ReadingWindow {
         var watch: TranscriptEndWatch?
+        var follower = TranscriptEndFollower()
         /// The approval card is what the reader is looking at.
         var atApproval = false
         /// Where the person's scroll began, until it comes to rest.
@@ -453,10 +454,12 @@ private struct TranscriptPage: View {
                 case .interacting, .decelerating: .reader
                 default: .other
                 }
-                switch new.following(from: old, isFollowing: presentation.isFollowing, motion: motion) {
+                switch readingWindow.follower.following(from: old, to: new, isFollowing: presentation.isFollowing, motion: motion) {
                 case .follow: presentation.reachedEnd()
                 case .leave: presentation.leftEnd()
-                case .bringBackEnd: pinToEnd()
+                case .bringBackEnd:
+                    presentation.reachedEnd()
+                    pinToEnd()
                 case .keep: break
                 }
             }
@@ -477,6 +480,7 @@ private struct TranscriptPage: View {
             }
             .onScrollPhaseChange { previous, phase in
                 self.phase = phase
+                if phase != .idle { readingWindow.follower.scrolls() }
                 if phase == .interacting {
                     presentation.cancelBoardHit()
                     if readingWindow.scrollStart == nil { readingWindow.scrollStart = readingWindow.watch }

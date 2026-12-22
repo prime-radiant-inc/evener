@@ -1923,6 +1923,29 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-opened-at-end")
     }
 
+    /// At the largest text size the list measures rows far from the height it
+    /// guessed, and moves by itself while it does. Which change comes first
+    /// varies from launch to launch, so the conversation is opened six times.
+    func testAWorkingConversationOpensAtTheLiveEndAtTheLargestTextSize() {
+        for opening in 0..<6 {
+            launch("-demo", "-session", "working", "-UIPreferredContentSizeCategoryName",
+                   UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue)
+            waitFor("transcript")
+            // Rows go on arriving after the list has measured the ones it
+            // opened with. At the end the watch's match shows; away from
+            // it, the way back says that something arrived.
+            let match = element("transcript.watch.match")
+            let newBelow = element("transcript.newBelow")
+            waitUntil("opening \(opening): later rows arrived") { match.exists || newBelow.exists }
+            shot("largest-text-opened-\(opening)", wholeScreen: true)
+            XCTAssertFalse(newBelow.exists, "opening \(opening): away from the live end")
+            XCTAssertFalse(element("transcript.jumpToLatest").exists, "opening \(opening): away from the live end")
+            let message = element("transcript.row.user")
+            XCTAssertFalse(message.exists && message.frame.intersects(readableArea()),
+                           "opening \(opening): the first message is on screen")
+        }
+    }
+
     func testAThoughtOpensInPlaceAndFoldsAgain() throws {
         // The working session's first thought is Markdown: a lead paragraph
         // and a list of three items. Full opens thoughts.
