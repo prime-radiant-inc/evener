@@ -229,7 +229,7 @@ struct LargestTextRowTests {
         }
     }
 
-    /// A thought whose opening words are `preview`, and whose body is `text`.
+    /// A thought whose preview words are `preview`, and whose body is `text`.
     private func thought(
         _ preview: String?, text: String = "", characters: Int = 4_000, duration: TimeInterval? = nil, isOpen: Bool = false
     ) -> some View {
@@ -246,7 +246,7 @@ struct LargestTextRowTests {
         .disabled(!opens)
     }
 
-    /// The fold line of a thought's opening words and nothing else.
+    /// The fold line of a thought's preview words and nothing else.
     private func openingLine(_ count: Int) -> some View {
         FoldLine(words: words(count).italic(), style: .rowAside, isOpen: false)
     }
@@ -305,7 +305,7 @@ struct LargestTextRowTests {
         let tokens = approximateTokenCount(characters: 4_000)
         let counted = FoldLine.text(MachineryWords.thought(tokens: tokens, duration: 90), isOpen: true)
         #expect(try starts(thought(opening(2), text: opening(40), duration: 90, isOpen: true), with: thoughtRow(counted)))
-        // While its body loads, the line still holds its opening words.
+        // While its body loads, the line still holds its preview words.
         let loading = FoldLine.text(
             MachineryWords.thought(preview: opening(2), tokens: tokens, duration: 90, readingScale: 1), isOpen: true)
         #expect(try starts(

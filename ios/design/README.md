@@ -554,10 +554,12 @@ a read-only transcript of another agent the menu is Copy and Share only
 The taps are: a stretch's count line opens to its intents; an intent opens
 its tool call and body together; the "Full details" row opens the evidence
 page. The intent row is the step's one fold control, and a file's name
-opens the working file. A thought folded shows its opening words in italic
+opens the working file. A thought folded shows the hub's preview, else its
+last line with words, in italic
 New York with its estimated token count ("· ~20 tokens"). Opened, or
-before its body has loaded, its line reads "Thought · ~20 tokens", so the
-opening words are not shown twice.
+before its body has loaded, its line reads "Thought · ~20 tokens", so no
+words are shown twice. A thought still being written shows its opening words
+where recorded thinking is on, and otherwise that same line without words.
 
 A fold on another page ("Arguments", "Result details", "1 finished agent")
 takes the same chevron after the words, at the text edge.

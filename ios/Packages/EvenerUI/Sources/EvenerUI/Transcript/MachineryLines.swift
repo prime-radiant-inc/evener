@@ -593,6 +593,7 @@ struct ThoughtLine: View, Equatable {
     let preview: String?
     let characterCount: Int?
     let duration: TimeInterval?
+    var isStreaming = false
     let isOpen: Bool
     let toggle: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
@@ -602,13 +603,14 @@ struct ThoughtLine: View, Equatable {
 
     nonisolated static func == (lhs: ThoughtLine, rhs: ThoughtLine) -> Bool {
         lhs.text == rhs.text && lhs.preview == rhs.preview && lhs.characterCount == rhs.characterCount
-            && lhs.duration == rhs.duration
+            && lhs.duration == rhs.duration && lhs.isStreaming == rhs.isStreaming
             && lhs.isOpen == rhs.isOpen
     }
 
     var body: some View {
         let facts = ThoughtLineFacts(
-            text: text, preview: preview, characterCount: characterCount, isOpen: isOpen)
+            text: text, preview: preview, characterCount: characterCount, isStreaming: isStreaming,
+            isOpen: isOpen)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
                 RowSlot { line(facts) }

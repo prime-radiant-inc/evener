@@ -111,6 +111,17 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(settled?.thought == "a much longer joined summary")
     }
 
+    @Test func onlyTheThoughtBeingWrittenIsMarkedStreaming() throws {
+        func thought(followedBy later: [ItemModel]) -> Activity? {
+            let turn = makeTurn(
+                [makeItem("t", "reasoning", text: "Weighing.", status: "inProgress")] + later, status: "inProgress")
+            return activity(TranscriptTimelineCache().timeline(turns: [turn], verbosity: .full).first)
+        }
+        #expect(thought(followedBy: [])?.isStreamingThought == true)
+        let reply = makeItem("a", "agentMessage", text: "Done", status: "inProgress")
+        #expect(thought(followedBy: [reply])?.isStreamingThought == false)
+    }
+
     @Test func anOutlinedThoughtsPreviewIsNotItsOpenedBodyText() {
         let rows = timeline([makeItem("t", "reasoning") {
             $0.bodyOmitted = true
