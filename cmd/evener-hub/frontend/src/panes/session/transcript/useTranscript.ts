@@ -26,7 +26,7 @@ import {
   restoreOutlinePage,
   shouldPrefetchOlderOutline,
 } from "../../../stores/outlineTranscriptSync";
-import { threadsStore, useThreadsStore } from "../../../stores/threads";
+import { threadsStore, useConversationModel, useThreadsStore } from "../../../stores/threads";
 import type { TranscriptReaderPage as ReaderPage, TranscriptReadView } from "./transcriptReadView";
 
 export interface UseTranscriptResult {
@@ -270,7 +270,7 @@ function useTranscriptInternal(
   const view =
     typeof reader === "object" && reader !== null && !typedReader ? (reader as TranscriptReadView) : undefined;
   const viewId = typeof reader === "string" ? reader : (reader?.id ?? ref);
-  const tail = useThreadsStore((s) => s.threads.get(ref));
+  const tail = useConversationModel(ref);
   const hubPageKey = useThreadsStore(() => olderTranscriptPageKey(ref));
   const readerSession = readerOutlineSession(ref);
   const session = readerSession?.paused ? undefined : readerSession;

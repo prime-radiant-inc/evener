@@ -58,6 +58,7 @@ import {
   threadsStore,
   transientRefusalRetryPending,
   updateRecoveryMutation,
+  useConversationModel,
   useEditableQueuedMutationEntries,
   useThreadsStore,
 } from "../../../../stores/threads";
@@ -637,7 +638,7 @@ export function pendingTurnEntries(ref: string, method?: PendingMethod): Pending
 }
 
 export function useAwaitingFirstFrameSend(ref: string): boolean {
-  const model = useThreadsStore((state) => state.threads.get(ref));
+  const model = useConversationModel(ref);
   return useMemo(() => awaitingFirstFrameSend(model), [model]);
 }
 

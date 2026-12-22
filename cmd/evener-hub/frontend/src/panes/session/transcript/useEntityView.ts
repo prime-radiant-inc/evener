@@ -4,6 +4,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { usePaneDocument } from "../../../shell/paneDocument";
 import { useVisibleInterval } from "../../../shell/useVisibleInterval";
 import { useSessionActivity } from "../../../stores/sessionActivity";
+import { useThreadsStore } from "../../../stores/threads";
 import { type ObserveJobStatus, sessionEntityViews } from "../../../transcriptDisplay/entityViews";
 
 function combineActivitySnapshots(
@@ -45,11 +46,18 @@ function useNextPage(
   }, [rows, resource, loadMore]);
 }
 
-export function useEntityView(sessionRef: string, model: ThreadModel) {
+export function useEntityView(sessionRef: string, model: ThreadModel, live = false) {
   const jobsActivity = useSessionActivity(sessionRef, "session", "jobs");
   const delegatesActivity = useSessionActivity(sessionRef, "subtree", "delegates");
-  const watchKey = watchFoldKey(model.turns);
+  const watchKey = useMemo(() => watchFoldKey(model.turns), [model.turns]);
   const modelSessionId = (model.imageSessionId || model.threadId || "").trim();
+  // A held page owns its turns. Only the same live session can supply newer delegates.
+  const delegates = useThreadsStore((state) => {
+    const current = live ? state.threads.get(sessionRef) : undefined;
+    return current && (current.imageSessionId || current.threadId || "").trim() === modelSessionId
+      ? current.delegates
+      : model.delegates;
+  });
   const snapshot = useMemo(
     () => combineActivitySnapshots(jobsActivity.snapshot, delegatesActivity.snapshot, modelSessionId),
     [jobsActivity.snapshot, delegatesActivity.snapshot, modelSessionId],
@@ -59,13 +67,18 @@ export function useEntityView(sessionRef: string, model: ThreadModel) {
       ? snapshot.context.ref
       : sessionRef;
 
-  // watchKey represents every watch-fold input; prose-only turns changes must
-  // not rebuild the shared map, while watch payload enrichment must.
+  // Watch evidence belongs to the page, independently of live delegates and jobs.
+  // Prose-only changes preserve the map; enriched watch payloads replace it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: watchKey covers the watch-relevant subset of model.turns
-  const entities = useMemo(
-    () => sessionEntityViews({ sessionRef: ownerRef, snapshot, delegates: model.delegates, turns: model.turns }),
-    [ownerRef, snapshot, model.delegates, watchKey],
+  const watches = useMemo(
+    () => sessionEntityViews({ sessionRef: ownerRef, snapshot: null, turns: model.turns }),
+    [ownerRef, watchKey],
   );
+  const entities = useMemo(() => {
+    const current = sessionEntityViews({ sessionRef: ownerRef, snapshot, delegates });
+    for (const [id, watch] of watches) current.set(id, watch);
+    return current;
+  }, [ownerRef, snapshot, delegates, watches]);
 
   const requestMoreDelegates = useNextPage(snapshot, "delegates", delegatesActivity.loadMore);
   const requestMoreJobs = useNextPage(snapshot, "jobs", jobsActivity.loadMore);

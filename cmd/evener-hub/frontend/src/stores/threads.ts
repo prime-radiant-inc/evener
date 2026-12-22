@@ -6943,6 +6943,11 @@ function settleResumeOnlyOffShutdown(previous: ThreadModel, updated: ThreadModel
   return invalidateResumeOnlyForReconnect(updated);
 }
 
+// A delegate frame changes only delegates, jobsUpdatedAt and lastFrameAt.
+// The reader and composer share the same conversation snapshot across a run
+// of these frames. Keep one base per live model, never a chain of revisions.
+const conversationSnapshots = new WeakMap<ThreadModel, ThreadModel>();
+
 function foldCanonicalNotification(
   model: ThreadModel,
   notification: AnyNotification,
@@ -6953,6 +6958,9 @@ function foldCanonicalNotification(
   const display = isEntryTranscriptBackgroundOnly(model.ref) ? "onRead" : "immediate";
   const folded = applyNotification(model, notification, now, display);
   const updated = settleResumeOnlyOffShutdown(previous, folded, endedRefs);
+  if (notification.method === "evener/delegate/updated" && updated !== model) {
+    conversationSnapshots.set(updated, conversationSnapshots.get(model) ?? model);
+  }
   return { model: updated, endedResumeOnly: endedRefs.includes(model.ref) };
 }
 
@@ -9891,6 +9899,14 @@ export function useThreadsStore<T>(selector?: (state: ThreadsStoreState) => T): 
   // `selector = identity` JS default param, so both arms run identically).
   // biome-ignore lint/correctness/useHookAtTopLevel: same hook both arms, JS default param not a real conditional - see stores/connection.ts
   return selector ? useStore(threadPresentation, selector) : useStore(threadPresentation);
+}
+
+// Activity and liveness consumers subscribe directly to the current thread.
+export function useConversationModel(ref: string): ThreadModel | undefined {
+  return useThreadsStore((state) => {
+    const model = state.threads.get(ref);
+    return model && (conversationSnapshots.get(model) ?? model);
+  });
 }
 
 /**

@@ -83,8 +83,8 @@ function applyResync<M extends ThreadModel>(model: M, params: ThreadResyncParams
 }
 
 // Pending projections read the thread's queue, status, mutations and delivery
-// identities. A model gets its own key unless a displayed text append proves
-// those inputs unchanged. Neither the key nor a spread copy retains a model.
+// identities. Text appends and delegate updates leave those inputs unchanged.
+// Neither the key nor a spread copy retains a model.
 const pendingProjectionKeys = new WeakMap<ThreadModel, object>();
 
 export function pendingProjectionKey(model: ThreadModel): object {
@@ -276,9 +276,9 @@ export function applyNotification<M extends ThreadModel>(
   const appended = n.method === "overlay/delta" && folded.overlay !== base.overlay;
   const next =
     defer && (appended || (base !== model && folded.turns === base.turns)) ? deferDeltaDisplay(folded) : folded;
-  if (appended && n.params.field === "text") {
-    const kind = model.overlay?.[n.params.key]?.kind;
-    if (kind === "stream" || kind === "preview") pendingProjectionKeys.set(next, pendingProjectionKey(model));
+  const textKind = appended && n.params.field === "text" ? model.overlay?.[n.params.key]?.kind : undefined;
+  if (textKind === "stream" || textKind === "preview" || n.method === "evener/delegate/updated") {
+    pendingProjectionKeys.set(next, pendingProjectionKey(model));
   }
   if (!next.modelRetry || !notificationTargetsThread(n, model)) return publicModel<M>(next);
   // A pending retry is sticky (design doc Component 1): it survives deltas
@@ -662,7 +662,6 @@ function applyNotificationToThread<M extends ThreadModel>(
     case "evener/delegate/updated": {
       if (!notificationTargetsThread(n, model)) return model;
       const delegates = upsertStableDelegate(model.delegates ?? [], n.params.delegate);
-      if (delegates === model.delegates) return { ...model, jobsUpdatedAt: now, lastFrameAt: now };
       return { ...model, delegates, jobsUpdatedAt: now, lastFrameAt: now };
     }
 
