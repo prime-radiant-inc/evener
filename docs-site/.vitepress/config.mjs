@@ -101,7 +101,7 @@ export default defineConfig({
           : "",
     },
     footer: {
-      message: "Open-source coding agent by Prime Radiant. Documentation tracks main.",
+      message: "Coding agent by Prime Radiant. Documentation tracks main.",
       copyright: "evener.org · Markdown exports and llms.txt included",
     },
   },

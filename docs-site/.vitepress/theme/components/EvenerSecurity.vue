@@ -9,20 +9,20 @@ const sandboxModes = [
   {
     mode: "Workspace write",
     writes: "Allowed inside workspace & scratch; system/home protected",
-    network: "Controlled by sandbox policy",
+    network: "Enabled by default; disable with --sandbox-net off or browser setting",
     when: "Everyday coding tasks — lets the agent edit and test inside the repo while blocking edits elsewhere.",
   },
   {
     mode: "Read-only",
     writes: "Workspace edits blocked",
-    network: "Controlled by sandbox policy",
+    network: "Enabled by default; disable with --sandbox-net off or browser setting",
     when: "Code review, audits, and architecture exploration.",
   },
   {
     mode: "Restricted",
     writes: "Tightest filesystem and command boundary",
-    network: "Denied",
-    when: "Unfamiliar codebases or defense-in-depth automation.",
+    network: "Enabled by default; disable with --sandbox-net off or browser setting",
+    when: "Unfamiliar codebases or defense-in-depth automation (pair with tool egress disabled).",
   },
 ];
 </script>
@@ -52,9 +52,12 @@ const sandboxModes = [
         <h2 class="ev-h2">Four access modes, plus a host-wide sandbox floor.</h2>
         <p class="ev-lead">
           Select the least access a task needs in <strong>New session → Access</strong> or
-          <code>--sandbox</code>. Setting <code>sandbox</code> in the host's global
-          <code>launch.toml</code> enforces a floor that per-launch overrides and project files
-          cannot weaken.
+          <code>--sandbox</code>, and turn off tool network egress separately with the browser
+          network setting or <code>--sandbox-net off</code> (egress is enabled by default).
+          Setting <code>sandbox</code> in the host's global <code>launch.toml</code> enforces a
+          host floor that explicit native <code>thread/start</code> <code>launchOverrides.sandbox</code>
+          requests cannot weaken; see <a class="ev-link" href="/docs/configuration.html">Configuration</a>
+          for how launch layers merge.
         </p>
 
         <div class="ev-table-wrap">
@@ -122,12 +125,15 @@ const sandboxModes = [
           </div>
 
           <div class="ev-card">
-            <h3 class="ev-h3">Encrypted self-hosted device pairing</h3>
+            <h3 class="ev-h3">Self-hosted device pairing</h3>
             <p class="ev-body">
-              Pairing an iPhone or Playdate uses short-lived (10-minute) invitations, an
-              8-group operator comparison code (<code>SHA-512</code>), and an
+              <strong>Settings → Clients</strong> offers two self-hosted paths with no cloud
+              relay: a default direct QR/link carrying a reusable hub sign-in credential (valid
+              until you rotate the hub token), and an optional short-lived (10-minute) invitation
+              flow with an 8-group operator comparison code (<code>SHA-512</code>) and
               <code>X25519</code> / <code>XSalsa20-Poly1305</code> encrypted
-              <code>EVP1</code> envelope — with zero cloud relay or third-party account.
+              <code>EVP1</code> credential delivery. Subsequent AppWire traffic relies on HTTPS
+              or a protected network such as Tailscale.
             </p>
             <div class="ev-card-footer">
               <a class="ev-link" href="/docs/device-pairing.html">Device pairing spec →</a>

@@ -10,9 +10,10 @@ const cliShot = "/assets/docs/assets/tutorials/receipt/cli/verified.png";
         <p class="ev-eyebrow">Surfaces · One hub over AppWire v7</p>
         <h1 class="ev-h1">Every client speaks to the same live sessions.</h1>
         <p class="ev-lead">
-          Your hub and session daemons run on your development machines. Connect from the
-          browser workspace at your desk, the native Swift iPhone client away from your keyboard,
-          the CLI in scripts and CI, or a Playdate over Tailscale.
+          Your hub and session daemons run on your development machines. Follow and steer live
+          sessions from the browser workspace at your desk, the native Swift iPhone client away
+          from your keyboard, or a Playdate over Tailscale — and script one-shot or resumed
+          tasks from the noninteractive CLI.
         </p>
         <div class="ev-actions">
           <a class="ev-btn ev-btn-primary" href="/install.html">Install Evener</a>
@@ -200,10 +201,11 @@ const cliShot = "/assets/docs/assets/tutorials/receipt/cli/verified.png";
             <p class="ev-eyebrow" style="margin-bottom: 4px;">Build your own client</p>
             <h2 class="ev-h2" style="font-size: 1.55rem;">AppWire v7 &amp; TypeScript SDK</h2>
             <p class="ev-body">
-              Every first-party surface speaks the same documented JSON-RPC protocol
-              (<code>evener-appwire-v7</code>) over WebSocket or stdio (<code>evener hub attach
-              --stdio</code>). Connect custom dashboards, editors, or automation bots using the
-              reference protocol and shared TypeScript client.
+              Every live surface speaks the same documented JSON-RPC protocol
+              (<code>evener-appwire-v7</code>) over WebSocket, and custom terminal or editor
+              clients can connect over stdio with <code>evener hub attach --stdio</code>. Build
+              custom dashboards or automation bots using the reference protocol and shared
+              TypeScript client.
             </p>
             <div class="ev-actions" style="margin-top: 10px;">
               <a class="ev-btn ev-btn-secondary" href="/docs/integrations.html">Build an integration</a>

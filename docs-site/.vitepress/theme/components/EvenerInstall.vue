@@ -75,8 +75,10 @@ const steps = [
             <h3 class="ev-h3">Connect your iPhone</h3>
             <p class="ev-body">
               Install the native Swift iPhone app via TestFlight or Xcode, make sure your hub is
-              reachable over your LAN or tailnet (not <code>127.0.0.1</code>), and pair using
-              <strong>Settings → Clients</strong> via QR, link, or sound.
+              reachable over HTTPS or a protected network such as Tailscale (not
+              <code>127.0.0.1</code>), and pair from <strong>Settings → Clients</strong> using
+              either the default reusable QR/link (valid until token rotation) or a 10-minute
+              verified QR/sound invitation.
             </p>
             <div class="ev-card-footer">
               <a class="ev-link" href="/docs/native-app.html">Native app setup →</a>

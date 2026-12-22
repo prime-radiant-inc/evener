@@ -9,15 +9,18 @@ test("evener.org landing page, install switcher, screenshot tabs, and product pa
   await page.goto("/");
   await expect(page.locator("h1")).toBeVisible();
 
-  // Interactive install command switcher
+  // Interactive install command switcher separates prepare/review from run
   const install = page.getByTestId("install-widget");
   await expect(install).toBeVisible();
   const installTabs = install.getByRole("tab");
   await expect(installTabs).toHaveCount(3);
   await expect(installTabs.nth(0)).toHaveAttribute("aria-selected", "true");
+  await expect(install.getByTestId("install-prepare")).toContainText("less evener-install.sh");
+  await expect(install.getByTestId("install-prepare")).not.toContainText("sh evener-install.sh");
+  await expect(install.getByTestId("install-run")).toContainText("EVENER_INSTALL_VERSION=snapshot");
   await installTabs.nth(1).click();
   await expect(installTabs.nth(1)).toHaveAttribute("aria-selected", "true");
-  await expect(install.locator("pre code")).toContainText("EVENER_INSTALL_VERSION=latest");
+  await expect(install.getByTestId("install-run")).toContainText("EVENER_INSTALL_VERSION=latest");
 
   // Interactive UI showcase tabs load real captured images
   const showcase = page.getByTestId("showcase-window");
@@ -28,8 +31,9 @@ test("evener.org landing page, install switcher, screenshot tabs, and product pa
   await expect(showcaseTabs).toHaveCount(4);
   await showcaseTabs.nth(0).click();
   await expect(shotImg).not.toHaveAttribute("src", initialSrc);
-  const loaded = await shotImg.evaluate((el) => el.complete && el.naturalWidth > 0);
-  expect(loaded).toBe(true);
+  await expect
+    .poll(() => shotImg.evaluate((el) => el.complete && el.naturalWidth > 0))
+    .toBe(true);
 
   // Navigate across all product pages with zero page errors and zero overflow
   for (const route of ["/surfaces.html", "/capabilities.html", "/install.html", "/security.html"]) {

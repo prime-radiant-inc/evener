@@ -169,13 +169,14 @@ const capabilities = [
           <div>
             <p class="ev-eyebrow">
               <span class="ev-dot ev-dot-alive" aria-hidden="true"></span>
-              Local-first · Open source · Linux &amp; macOS
+              Local-first · Linux &amp; macOS
             </p>
             <h1 class="ev-h1">A coding agent you can steer, verify, and trust.</h1>
             <p class="ev-lead">
               Evener runs on your computer or remote hosts — reading files, running commands,
               editing code in isolated Git worktrees, and recording every step. Follow and steer
-              the same sessions from your browser, native iPhone app, or CLI.
+              live sessions from your browser or native iPhone app, or run one-shot and resumed
+              tasks from the noninteractive CLI.
             </p>
             <div class="ev-actions">
               <a class="ev-btn ev-btn-primary" href="/docs/getting-started.html">
