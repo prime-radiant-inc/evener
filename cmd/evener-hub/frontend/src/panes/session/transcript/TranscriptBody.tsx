@@ -25,6 +25,7 @@ import {
   disclosureScopeForSession,
   expandDetailsByDefault,
   TranscriptRenderProvider,
+  type TranscriptRenderProviderProps,
   thinkingOpenByDefault,
 } from "../../../transcriptDisplay/renderContext";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../widgets";
@@ -377,6 +378,13 @@ function rowTurnId(row: TranscriptBodyRow): string | undefined {
   }
 }
 
+// Activity refreshes update entity consumers without rebuilding the list passed
+// as children. The list observes actual changes to row size independently.
+function TranscriptActivityProvider(props: TranscriptRenderProviderProps & { thread: ThreadModel }) {
+  const { ownerRef, ...entities } = useEntityView(props.sessionRef ?? props.thread.ref, props.thread);
+  return <TranscriptRenderProvider {...props} {...entities} entityOwnerRef={ownerRef} />;
+}
+
 export function TranscriptBody({
   model,
   config,
@@ -413,12 +421,6 @@ export function TranscriptBody({
     preparedView !== undefined && (hydrator === undefined || preparedView.hydrationRevision === hydrationRevision);
   const hydratedModel = useHydratedThreadModel(model, preparedHydrated ? undefined : hydrator) ?? model;
   const boundaryPosition = onVisiblePosition && outlineBounds(hydratedModel.history?.turns ?? hydratedModel.turns).last;
-  const {
-    entities,
-    ownerRef: entityOwnerRef,
-    requestMoreDelegates,
-    observeJobStatus,
-  } = useEntityView(sessionRef ?? model.ref, hydratedModel);
   const projection = useMemo(
     () => (preparedHydrated ? preparedView.projection : projectThread(hydratedModel, config)),
     [preparedHydrated, preparedView, hydratedModel, config],
@@ -914,7 +916,7 @@ export function TranscriptBody({
   }
 
   return (
-    <TranscriptRenderProvider
+    <TranscriptActivityProvider
       config={config}
       projection={projection}
       eligibleDisclosureIds={eligibleDisclosureIds}
@@ -924,12 +926,8 @@ export function TranscriptBody({
       disclosureScope={disclosureScope}
       thread={hydratedModel}
       sourcePaneId={sourcePaneId}
-      entities={entities}
-      entityOwnerRef={entityOwnerRef}
-      requestMoreDelegates={requestMoreDelegates}
-      observeJobStatus={observeJobStatus}
     >
       <BodyHydrationProvider hydrator={hydrator}>{content}</BodyHydrationProvider>
-    </TranscriptRenderProvider>
+    </TranscriptActivityProvider>
   );
 }

@@ -1,9 +1,10 @@
 import { makeTranscriptDisplayConfig, type ThreadModel } from "@evener/appwire-client";
+import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import {
   subagentResumedDelegatesResponse,
   subagentWireStep,
 } from "@evener/appwire-client/testing/subagentWireFixtures";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { conversationOpenParentRef, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
@@ -12,6 +13,7 @@ import {
   activityClient,
   activityContext,
   activityDelegate,
+  activityRef,
   activitySummary,
 } from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
@@ -20,6 +22,7 @@ import { conversationContextIncludes } from "./openTranscript";
 import { TranscriptBody } from "./TranscriptBody";
 import { seedCurrentDelegate } from "./tools/currentDelegate.testFixture";
 import { currentDelegate, resetSubagentModuleStoreForTests } from "./tools/subagentModuleStore";
+import { installTranscriptGeometry } from "./transcriptReadingGeometryTestUtils";
 import { useEntityView } from "./useEntityView";
 
 function SelectedSnapshot({ model }: { model: ThreadModel }) {
@@ -37,6 +40,58 @@ afterEach(() => {
   resetThreadsStoreForTests();
   resetDisclosureStoreForTests();
   resetWorkspaceStoreForTests();
+});
+
+test("inline delegate activity updates without remeasuring an unchanged transcript", async ({ onTestFinished }) => {
+  const geometry = installTranscriptGeometry(() => ({ width: 700, viewportHeight: 500, rowHeights: [80, 0] }));
+  onTestFinished(() => geometry.restore());
+  const client = activityClient();
+  let delegate = activityDelegate({ delegateId: "dlg_work" });
+  const model = seedCurrentDelegate(activityRef, delegate.delegateId, "running", undefined, {
+    transcriptRef: delegate.childRef,
+  });
+  const receipt = {
+    ...subagentWireStep("call_delegate_1"),
+    output: JSON.stringify({ delegate_id: delegate.delegateId, transcript_ref: delegate.childRef, status: "running" }),
+  };
+  model.turns = [{ id: receipt.turnId, status: "completed", items: [receipt] }];
+  client.on("evener/thread/delegates/list", () => ({
+    context: activityContext(),
+    scope: "subtree",
+    delegates: [delegate],
+    page: { complete: true, issues: [] },
+  }));
+  connectionStore.setState({ client, state: "ready" });
+  let measurements = 0;
+  render(
+    <TranscriptBody
+      model={model}
+      config={makeTranscriptDisplayConfig({ kind: "preset", level: "tools" })}
+      surface="live"
+      sessionRef={model.ref}
+      disclosureScope="live:delegate"
+      onMeasurementsChange={() => measurements++}
+    />,
+  );
+  await act(async () => geometry.notify());
+  const status = () => screen.getByTestId("delegate-status-word").getAttribute("data-kind");
+  expect(status()).toBe("running");
+  expect(measurements).toBeGreaterThan(0);
+  measurements = 0;
+  const target = { ref: activityRef, threadId: "owner" };
+  client.on("evener/thread/activity/read", ({ scope }) => {
+    const summary = activitySummary(activityRef, scope);
+    summary.jobs.active = 1;
+    return summary;
+  });
+  await act(async () => client.emitNotification(activityChangedNotification(target, ["summary"])));
+  expect(sessionActivitySnapshot(client, activityRef, "session")?.summary?.jobs.active).toBe(1);
+  expect.soft(measurements).toBe(0);
+  measurements = 0;
+  delegate = { ...delegate, status: "completed", outcome: "done", terminal: true, projectionRevision: 2 };
+  await act(async () => client.emitNotification(activityChangedNotification(target, ["delegates"])));
+  expect(status()).toBe("done");
+  expect(measurements).toBe(0);
 });
 
 test.each([
