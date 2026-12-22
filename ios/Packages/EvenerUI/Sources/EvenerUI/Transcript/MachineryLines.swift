@@ -405,7 +405,7 @@ struct ActionGroupLine: View {
                     identifier: signal == .working ? "transcript.actionGroup.working" : "transcript.actionGroup.failed")
             }
             Button(action: toggle) {
-                RowSlot { CountLineWords(tally: tally, isOpen: isOpen) }
+                RowSlot { FoldLine(words: Self.count(tally), failure: Self.failed(tally), isOpen: isOpen) }
             }
             .buttonStyle(.plain)
             // One element however its words wrap.
@@ -413,7 +413,7 @@ struct ActionGroupLine: View {
                 ? Text(
                     "^[\(tally.count) action](inflect: true), \(tally.failed) failed",
                     comment: "VoiceOver label of an action group's count line when some of its actions failed. The variables are how many actions it holds and how many of them failed.")
-                : CountLineWords.count(tally))
+                : Self.count(tally))
             .accessibilityValue(foldedValue(isOpen))
             .accessibilityIdentifier("transcript.actionGroup")
         }
@@ -424,19 +424,6 @@ struct ActionGroupLine: View {
     private var signal: Signal? {
         if tally.isRunning { return .working }
         return tally.failed > 0 ? .failed : nil
-    }
-}
-
-/// A count line's words and its chevron: how many actions, then how many
-/// failed, after a dot. At accessibility sizes the line wraps by whole
-/// parts: when both do not fit one line, the failed part starts the next
-/// line, with no dot, and the chevron follows it.
-struct CountLineWords: View {
-    let tally: ActionTally
-    let isOpen: Bool
-
-    var body: some View {
-        FoldLine(words: Self.count(tally), failure: Self.failed(tally), isOpen: isOpen)
     }
 
     /// How many actions the stretch holds.
@@ -475,10 +462,11 @@ struct FoldLine: View {
     var failure: Text?
     var style = TextStyle.row
     let isOpen: Bool
-    /// At accessibility sizes, the most lines the words keep while folded.
-    var foldedLines = 3
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.readingTextScale) private var readingScale
+
+    /// At accessibility sizes, the most lines the words keep while folded.
+    private static let foldedLines = 3
 
     /// The space between a row's words and what follows them.
     private static let spacing: CGFloat = 5
@@ -497,7 +485,7 @@ struct FoldLine: View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     words.textStyle(style)
-                        .lineLimit(isOpen ? nil : foldedLines)
+                        .lineLimit(isOpen ? nil : Self.foldedLines)
                         .foregroundStyle(Theme.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Self.text(failure.foregroundStyle(Signal.failed.ink), isOpen: isOpen)
@@ -509,11 +497,11 @@ struct FoldLine: View {
             // Unseen, the whole run held to its lines sets the room the row
             // takes. The run shows whole when it fits that room, and cut,
             // with the failure and the chevron after the cut, when not.
-            whole.lineLimit(foldedLines).hidden().accessibilityHidden(true)
+            whole.lineLimit(Self.foldedLines).hidden().accessibilityHidden(true)
                 .overlay(alignment: .topLeading) {
                     ViewThatFits(in: .vertical) {
                         whole
-                        cut(lines: foldedLines)
+                        cut(lines: Self.foldedLines)
                     }
                 }
         } else {

@@ -149,9 +149,9 @@ struct LargestTextRowTests {
         let tally = ActionTally(count: 5, failed: 2, isRunning: false)
         let wide: CGFloat = 2000
         let line = ActionGroupLine(tally: tally, isOpen: false, toggle: {})
-        let count = CountLineWords.count(tally)
+        let count = ActionGroupLine.count(tally)
         #expect(height(line, width: wide) == height(RowSlot { count.textStyle(.row) }, width: wide))
-        let failed = try #require(CountLineWords.failed(tally))
+        let failed = try #require(ActionGroupLine.failed(tally))
         /// The count line's row and its failed mark around `words`.
         func row(_ words: some View) -> some View {
             ZStack(alignment: .topLeading) {
