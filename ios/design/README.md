@@ -732,7 +732,6 @@ constant that is not a `Radius` step):
 | `EvenerDesign/Gallery/GalleryFrameRecorder.swift` | 14 | block, 12 |
 | `EvenerDesign/Gallery/GalleryParts.swift` | 12 and 8 | block for the 12 |
 | `EvenerDesign/Gallery/GallerySamples.swift` | 21 | |
-| `EvenerUI/Board/BoardSessionRow.swift` | 14 | block, 12 |
 | `EvenerUI/Composer/AttachmentChips.swift` | 12 | chip, 8 |
 | `EvenerUI/Composer/ComposerBar.swift` (the Steer control) | 17 | capsule: board 15 makes Steer a 44 pt quiet button |
 | `EvenerUI/Evidence/EvidenceImages.swift` | 12 | block |
