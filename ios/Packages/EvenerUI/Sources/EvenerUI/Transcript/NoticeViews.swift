@@ -501,6 +501,7 @@ struct FailedTurnCard: View {
     /// Whether Retry shows, and whether it can be pressed; nil hides it.
     let retry: RetryEligibility?
     let onRetry: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let words = TurnFailureWords(error)
@@ -525,15 +526,16 @@ struct FailedTurnCard: View {
             }
         } actions: {
             if retry == .allowed || retry == .pendingInputOwned || retry == .pendingNotReady {
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    Button(action: onRetry) {
-                        Text("Retry", comment: "Button on the card of a failed turn: asks the agent to continue.")
-                    }
-                    .buttonStyle(.ink)
-                    .disabled(retry != .allowed)
-                    .accessibilityIdentifier("transcript.retry")
+                // At the trailing edge, and the card's width at the
+                // accessibility sizes.
+                Button(action: onRetry) {
+                    Text("Retry", comment: "Button on the card of a failed turn: asks the agent to continue.")
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
                 }
+                .buttonStyle(.ink)
+                .disabled(retry != .allowed)
+                .accessibilityIdentifier("transcript.retry")
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .accessibilityElement(children: .contain)
