@@ -24,7 +24,7 @@ exit: 0
 $ evener --list-sessions
 cwd: daily-workspace
 stdout:
-035ItvMarnVCIMvs4PcuKi  fake/fake-test-model  -                     2026-12-22 04:03:06   turns=2
+035JIJEZEwbYB9n7HpiYd8  fake/fake-test-model  -                     2026-12-22 20:36:45   turns=2
 
 stderr:
 

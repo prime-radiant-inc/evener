@@ -8,7 +8,7 @@ Code Mode is especially effective when a task involves:
 
 - **High data reduction:** Filtering large logs, test outputs, or multi-file search results in JavaScript or through `artifacts.*` before returning a compact summary to the conversation.
 - **High fan-out batching:** Probing many files, endpoints, or matrix checks inside one turn instead of many sequential model round trips.
-- **Stateful multi-stage workflows:** Keeping parsed data, failure ledgers, checkpoints, and helper functions in top-level JavaScript bindings that survive across turns and context compaction.
+- **Stateful multi-stage workflows:** Keeping parsed data, failure ledgers, and checkpoints in top-level JavaScript bindings that survive across turns (with structured-cloneable data restored across worker replacement and context compaction).
 - **Programmatic orchestration:** Combining deterministic control flow (`pipeline`, `scheduleDAG`, `checkpoint`) with schema-validated sub-LM calls (`llm.query`, `llm.map`) and worktree-isolated subagents (`agents.run`, `agents.spawn`, `agents.send`).
 
 For small surgical edits or single interactive debugging steps, direct tools (`read_file`, `edit_file`, `apply_patch`, `shell`) remain simpler and avoid string-escaping overhead.
@@ -31,7 +31,7 @@ When Code Mode is active, Evener can auto-disclose its bundled guide skills when
 
 ## What runs inside `run_code`
 
-`run_code` executes plain ES2020 async JavaScript inside a persistent QuickJS worker process (`evener _code-worker`). Top-level `await`, `return`, `const`/`let`/`var` bindings, and function definitions stay alive across turns in the same session.
+`run_code` executes plain ES2020 async JavaScript inside a persistent QuickJS worker process (`evener _code-worker`). Top-level `await`, `return`, `const`/`let`/`var` bindings, and function definitions stay alive across turns while the worker remains warm. Structured-cloneable data bindings can survive worker replacement and context compaction, while functions and closures live only in the warm worker.
 
 Inside a cell, the runtime exposes:
 

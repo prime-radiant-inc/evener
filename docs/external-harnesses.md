@@ -99,7 +99,7 @@ children = ["pi"]
 
 ## Diagnose launch failures
 
-When a harness fails to start or resume, Evener records a structured diagnostic (without leaking secrets or raw vendor noise into wire errors) and surfaces it in **Settings → Agent setup → External harnesses**, on **New session** / **Resume harness**, and inside a thread whose harness exited unexpectedly. Expand the diagnostic and use **Copy diagnostics** to copy the full report.
+When a harness fails during an actual start or resume launch attempt, Evener records a per-profile structured diagnostic (without leaking secrets or raw vendor noise into wire errors) and surfaces it in **Settings → Agent setup → External harnesses**, on **New session** / **Resume harness**, and inside a thread whose harness exited unexpectedly. Pre-launch refusals (such as sandbox admission refusing to spawn the worker) appear on the **New session** or **Resume harness** action without writing a new per-profile failure record in Settings. Expand any diagnostic and use **Copy diagnostics** to copy the full report.
 
 On the workspace host, run these read-only checks under the account that runs the hub:
 

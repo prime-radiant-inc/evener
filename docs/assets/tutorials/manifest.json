@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "sourceRevision": "a4cd8241f77856c6851de1e4eb8bd1d8d5b3f388",
-  "sourceTreeDigest": "a38f284186c452addc45dfcc7a53c8ef132b9bda57244ea4221e683f08a047b0",
+  "sourceRevision": "7089716faf84a8c7f5b30f0a47b714957b5e956d",
+  "sourceTreeDigest": "6b1510ba3341de882454ba9a18b527d27ddd0be070b6d08d49187a438f97e214",
   "toolVersions": {
     "node": "v22.23.3",
     "go": "go version go1.27.4 linux/amd64",
@@ -232,7 +232,7 @@
       "checkpoint": "action",
       "representation": "web-screenshot",
       "file": "receipt/web/action.png",
-      "sha256": "1c590dc6094d7753d34a0748eadd4d42dadc4c3ad46509d4612e3cdad8270104",
+      "sha256": "d80224d26f0d94e94f892594c9b20e4bf38a6356bc2904542a769111b299708e",
       "dimensions": {
         "width": 1280,
         "height": 900
@@ -259,7 +259,7 @@
       "checkpoint": "verified",
       "representation": "web-screenshot",
       "file": "receipt/web/verified.png",
-      "sha256": "c153f760d464ee1b1093d14232b10c766a8c5b8eb40e1e08d3ba7e04b9798e42",
+      "sha256": "1331829486c8aef0fa1fe131a1e77aadb5ef838d4692c44259d8f47d8c3da7d8",
       "dimensions": {
         "width": 1280,
         "height": 900
@@ -373,7 +373,7 @@
       "checkpoint": "action",
       "representation": "rendered-command-transcript",
       "file": "daily/cli/action.png",
-      "sha256": "0e4bb44439267327d83410fb8147af0d4f53e4c8d08f4be7632c45cf75b6ed79",
+      "sha256": "5348f35fdf6e4807d9bc01a61528f6a2443785ba5dc430a2f58ed4f478224c89",
       "dimensions": {
         "width": 1200,
         "height": 1800
@@ -387,7 +387,7 @@
       "result": "passed",
       "text": {
         "file": "daily/cli/action.txt",
-        "sha256": "7d8cdc3b0a0d922ace9379a0fe18de73f916fe1a2972712fb931729042ddd789"
+        "sha256": "cfd49a81506be60e2afed91dbe35c206613409af460692965853b41b6000e4af"
       }
     },
     {
@@ -396,7 +396,7 @@
       "checkpoint": "verified",
       "representation": "rendered-command-transcript",
       "file": "daily/cli/verified.png",
-      "sha256": "28b3f45f73dcfd0aebf3f9be6b6be3f69f99ebe47e01effa669ff94ec7053eaf",
+      "sha256": "7b98b13a195fb73cb9d10999dfc2668e07de376eaa3f541c78572f26bbaba13b",
       "dimensions": {
         "width": 1200,
         "height": 1800
@@ -410,7 +410,7 @@
       "result": "passed",
       "text": {
         "file": "daily/cli/verified.txt",
-        "sha256": "67b872bee6df682d8433c814a009239ab74efa29e7e2887bdec0458b9dffb0e7"
+        "sha256": "7c9e3ce641ba7ea26a69ce228ef4b792e976daab945bd55d48d1fb732baebf24"
       }
     },
     {
@@ -461,7 +461,7 @@
       "checkpoint": "verified",
       "representation": "web-screenshot",
       "file": "daily/web/verified.png",
-      "sha256": "325048cbfaf88ff0f8a8eccc9f0d018cc0c42a17af2aca1bda8b5b21cec70bf1",
+      "sha256": "bb5e635e5736a441f25dcf8d50e40cdff380276a94cfb49377a0bbe0759f0c31",
       "dimensions": {
         "width": 1280,
         "height": 900
@@ -557,7 +557,7 @@
       "checkpoint": "entry",
       "representation": "web-screenshot",
       "file": "configuration/web/entry.png",
-      "sha256": "459177a0ecfce63d0c54636b7d7d81f3b7ca22ce9ee24469c13f16bf79058e34",
+      "sha256": "bf47703528941810074c9ca3a2e55a5e48e96ef851d444c0a1b6c7e09c093d2b",
       "dimensions": {
         "width": 1280,
         "height": 900
@@ -576,7 +576,7 @@
       "checkpoint": "action",
       "representation": "web-screenshot",
       "file": "configuration/web/action.png",
-      "sha256": "c26401dd02e54f0212de5c6f46caedb4deb64d094a102a41a5f0f31a935a1f93",
+      "sha256": "f8b3a10751edbbc3f3d66331b8949ca40a03785803a89dc31da741623567ea7a",
       "dimensions": {
         "width": 1280,
         "height": 900
@@ -599,7 +599,7 @@
       "checkpoint": "verified",
       "representation": "web-screenshot",
       "file": "configuration/web/verified.png",
-      "sha256": "fe6a074e4b60ec2ccf45a22468d58dc5916881877816b110db995270796d1840",
+      "sha256": "8a8588e8086ccf50c5a724aa92fd7688f50dc379cb5acb997e71bd313583a069",
       "dimensions": {
         "width": 1280,
         "height": 900
@@ -641,7 +641,7 @@
       "checkpoint": "action",
       "representation": "rendered-command-transcript",
       "file": "extensions/cli/action.png",
-      "sha256": "a630cf4e2df366d70b67ed012caee5fae6f40e5022376f6cd8740cd91d4fbd94",
+      "sha256": "9f471becea70b2da2f81f834bd5ce87c4129228a12171ec7210e2002a01eadcf",
       "dimensions": {
         "width": 1200,
         "height": 1800
@@ -655,7 +655,7 @@
       "result": "passed",
       "text": {
         "file": "extensions/cli/action.txt",
-        "sha256": "8d4cb9197adfa054c84c7681795d546d213f71c71db20d377770938c7e8af349"
+        "sha256": "afe0f72aa5c18c7b9cd7b41821a4e614d54721a27b7e2cc1930052fc4c8aaeec"
       }
     },
     {
@@ -664,7 +664,7 @@
       "checkpoint": "verified",
       "representation": "rendered-command-transcript",
       "file": "extensions/cli/verified.png",
-      "sha256": "206ad08d704905adbb18354fd4207d2dc4a24d427c975c6e4f495c09c6444773",
+      "sha256": "8175c5f6a7bb732633839e9b4247e2264de48d5ffb2fde1dec8e5326709a6c78",
       "dimensions": {
         "width": 1200,
         "height": 1800
@@ -678,7 +678,7 @@
       "result": "passed",
       "text": {
         "file": "extensions/cli/verified.txt",
-        "sha256": "28360e6b2449aca28658c245f49dbd3f813289eb292657a5a9ac93a1aec28cc7"
+        "sha256": "a55df951f2678dc4d58e3984a1dbad73d3048e4e8ea5a56fbccb054176d74977"
       }
     },
     {
@@ -706,7 +706,7 @@
       "checkpoint": "action",
       "representation": "web-screenshot",
       "file": "extensions/web/action.png",
-      "sha256": "bb79d2f7e249a59cf969c02e0fd5c2794e7931c7ecce997a8f8a13021a0b2f0c",
+      "sha256": "f3d78f20552a82c0a51456aaa373c3325636a5c2d3b8d07eaa36598813ea565b",
       "dimensions": {
         "width": 1280,
         "height": 900
@@ -725,7 +725,7 @@
       "checkpoint": "verified",
       "representation": "web-screenshot",
       "file": "extensions/web/verified.png",
-      "sha256": "4eb51b196d7f64b04267f284e87865a42faa29f3a8568a9f7e9ef0b5f299c404",
+      "sha256": "629f01fbad70b05d11c1413dc71909eacbaeafed452bce973a1a8d9474c12f13",
       "dimensions": {
         "width": 1280,
         "height": 900

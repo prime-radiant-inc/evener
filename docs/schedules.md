@@ -78,7 +78,7 @@ The hub checks scheduled jobs every 5 seconds. Each job has at most one active r
 - **Pending question:** If the target session is waiting on a human answer (`ask_user` or awaiting answer), the scheduler leaves the question open, parks the scheduled fire as `queued_behind_ask`, and waits until the target is idle (or `grace` expires).
 - **Busy target:** If the target has queued input, pending approvals, or unincorporated mutations, the scheduler waits inside `grace` (`target_busy`) without interrupting human input. If the target has a plain active turn with no pending human decision or queued input, the scheduler interrupts that turn and delivers the scheduled prompt once the turn settles.
 - **Run timeout (`max_run`):** If a scheduled turn runs longer than `max_run`, the hub interrupts it.
-- **Fail-streak pause:** Five consecutive `failed` or `interrupted` runs pause the job automatically (`paused_by = "fail_streak"` in `state.json`). A successful run resets the streak to zero. To clear a fail-streak pause, click **Enable** on `/schedules` or run a Manager `schedule` `update` that explicitly sets `enabled = true` (which clears the pause and streak and rebases the schedule to now without backfilling paused slots); hand-editing `enabled = true` in `<id>.toml` alone leaves `paused_by = "fail_streak"` in place.
+- **Fail-streak pause:** Five consecutive `failed` or `interrupted` runs pause the job automatically (`paused_by = "fail_streak"` in `state.json`). A successful run resets the streak to zero. To clear a fail-streak pause, click **Enable** on `/schedules`, or use a Manager `schedule` `get` followed by a full `update` that resubmits all editable fields with `job.enabled = true` (which clears the pause and streak and rebases the schedule to now without backfilling paused slots); hand-editing `enabled = true` in `<id>.toml` alone leaves `paused_by = "fail_streak"` in place.
 - **Outcome notices:** Each scheduled slot records a `delivered` or `blocked` notice visible on `/schedules` without hijacking your sidebar's **Needs you** attention queue.
 
 ## Manage schedules in the browser or from a Manager
@@ -95,7 +95,7 @@ The `/schedules` page is for inspection and operational controls; edit definitio
 
 ### Manager `schedule` tool
 
-A [Manager session](automation.md#manager-sessions) has the `schedule` tool with seven actions: `list`, `get`, `create`, `update`, `delete`, `run_now`, and `runs`. Manager sessions cannot set or weaken `sandbox` on scheduled jobs; when a job's operator-authored TOML explicitly sets `sandbox = "off"`, Manager updates to its `prompt`, `cwd`, `model`, `effort`, or `sticky`/`fresh` target mode are refused — edit `<id>.toml` directly instead.
+A [Manager session](automation.md#manager-sessions) has the `schedule` tool with seven actions: `list`, `get`, `create`, `update`, `delete`, `run_now`, and `runs`. `update` replaces the entire job definition rather than patching individual fields: retrieve the current definition with `get` first and resubmit every desired editable value (omitting optional settings such as `grace`, `max_run`, or `keep_runs` resets them, and sending only `enabled` fails validation). Manager sessions cannot set or weaken `sandbox` on scheduled jobs; when a job's operator-authored TOML explicitly sets `sandbox = "off"`, Manager updates to its `prompt`, `cwd`, `model`, `effort`, or `sticky`/`fresh` target mode are refused — edit `<id>.toml` directly instead.
 
 ## Diagnose schedules
 

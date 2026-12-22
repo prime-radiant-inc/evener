@@ -1,13 +1,13 @@
 Rendered command transcript
 Streams are recorded separately, not interleaved.
 
-$ evener --model fake/fake-test-model --timeout 2m --max-rounds 8 --sandbox off --resume 035ItvMarnVCIMvs4PcuKi 'Continue by writing continued.json with nonce c9f65e71 and a receipts array containing that nonce once.'
+$ evener --model fake/fake-test-model --timeout 2m --max-rounds 8 --sandbox off --resume 035JIJEZEwbYB9n7HpiYd8 'Continue by writing continued.json with nonce c9f65e71 and a receipts array containing that nonce once.'
 cwd: daily-workspace
 stdout:
 Wrote continued.json. Review its receipt before continuing.
 
 stderr:
-[resumed] session 035ItvMarnVCIMvs4PcuKi with model override fake/fake-test-model (was fake/fake-test-model)
+[resumed] session 035JIJEZEwbYB9n7HpiYd8 with model override fake/fake-test-model (was fake/fake-test-model)
 [model] fake-test-model (fake)
 [prompt] transcript:system_prompt (6141B)
 [warning:context_window_assumed] context window unknown for fake/fake-test-model; compaction budgets against an assumed 128000-token window; declare context_window in the provider's model row to use the real window
