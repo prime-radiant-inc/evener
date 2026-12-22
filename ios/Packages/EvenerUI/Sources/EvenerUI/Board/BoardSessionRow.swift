@@ -168,42 +168,53 @@ struct BoardSessionRowLabel: View, Equatable {
     }
 
     private func content(settledAt: Date?, now: Date) -> some View {
-        // At the accessibility sizes a line holds a few words, so nothing
-        // is cut short and the trailing fact moves under the text.
+        // At the accessibility sizes a line holds a few words, so the title
+        // has its line to itself, and the age and the pulse join the row's
+        // last line.
         let roomy = dynamicTypeSize.isAccessibilitySize
+        let age = settledAt.map { BoardWords.age(of: $0, now: now) }
+        let place = isNested || isNeedsYou || row.project.isEmpty ? nil : Text(verbatim: row.project)
         return MarkedRow {
             mark
         } content: {
-            VStack(alignment: .leading, spacing: 3) {
-                BoardAdaptiveRow(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: roomy ? Space.xs : Space.xxs) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                     title
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if row.signal == .working {
-                        PulseTrace(levels: PulseLevels.levels(forCounts: row.pulse ?? [], ticks: BoardPulse.ticks))
-                            .opacity(row.pulse == nil ? 0 : 1)
-                    } else if let settledAt {
-                        BoardWords.age(of: settledAt, now: now)
-                            .textStyle(.caption)
-                            .foregroundStyle(Theme.inkTertiary)
+                    if !roomy {
+                        if row.signal == .working {
+                            pulse
+                        } else if let age {
+                            fact(age)
+                        }
                     }
                 }
-                if let line = isNeedsYou ? row.needsYouLine : row.secondLine() {
+                // A Needs-you row's last line is the one under its title.
+                if let line = isNeedsYou ? row.needsYouLine(age: roomy ? age : nil) : row.secondLine() {
                     line
                         .textStyle(.supporting)
                         .foregroundStyle(lineInk)
-                        .lineLimit(roomy ? nil : 2)
+                        .lineLimit(lineLimit(roomy: roomy))
                 }
                 if row.summary.manager {
-                    Label("Manager", systemImage: "person.2")
+                    Text("Manager")
                         .textStyle(.caption)
                         .foregroundStyle(Theme.inkSecondary)
                 }
-                if !isNested, !isNeedsYou, !row.project.isEmpty {
-                    Label(row.project, systemImage: "folder")
-                        .labelStyle(.titleAndIcon)
-                        .textStyle(.caption)
-                        .foregroundStyle(Theme.inkSecondary)
-                        .lineLimit(roomy ? nil : 1)
+                if roomy {
+                    let facts = BoardWords.joined([place, isNeedsYou ? nil : age])
+                    if facts != nil || row.signal == .working {
+                        HStack(spacing: Space.m) {
+                            if let facts {
+                                fact(facts)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            if row.signal == .working { pulse }
+                        }
+                    }
+                } else if let place {
+                    fact(place)
+                        .lineLimit(1)
                 }
             }
         }
@@ -221,7 +232,30 @@ struct BoardSessionRowLabel: View, Equatable {
             .textStyle(.rowTitle)
             .fontWeight(isEmphasized ? .semibold : .regular)
             .foregroundStyle(Theme.ink)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+            .lineLimit(2)
+    }
+
+    private var pulse: some View {
+        PulseTrace(levels: PulseLevels.levels(forCounts: row.pulse ?? [], ticks: BoardPulse.ticks))
+            .opacity(row.pulse == nil ? 0 : 1)
+    }
+
+    /// The age and the project, said quietly.
+    private func fact(_ text: Text) -> some View {
+        text
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+    }
+
+    /// What a session is doing takes one line, cut at its end, and the preview
+    /// of its last reply two. A Needs-you line wraps at the accessibility
+    /// sizes, where it also carries the age.
+    private func lineLimit(roomy: Bool) -> Int? {
+        if isNeedsYou { return roomy ? nil : 1 }
+        switch row.state {
+        case .idle, .shutDown: return 2
+        default: return 1
+        }
     }
 
     @ViewBuilder private var mark: some View {

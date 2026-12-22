@@ -33,6 +33,16 @@ enum BoardWords {
         return Text(date, format: spoken ? .dateTime.day().month(.wide) : .dateTime.day().month(.abbreviated))
     }
 
+    /// The facts a row shows on one line, a dot between each; nil when there
+    /// are none.
+    static func joined(_ facts: [Text?]) -> Text? {
+        let present = facts.compactMap(\.self)
+        guard let first = present.first else { return nil }
+        return present.dropFirst().reduce(first) { line, fact in
+            Text("\(line) · \(fact)", comment: "Two facts on one line of a Board row, such as its project and its age.")
+        }
+    }
+
     /// The instant a usage limit lifts: the time, with the weekday when it is
     /// not today.
     static func instant(_ date: Date) -> String {
@@ -118,16 +128,12 @@ extension BoardRow {
     }
 
     /// The line under a Needs-you row's title: the state word in its
-    /// signal's ink, then the project. The question's words and what an
-    /// approval is for stay off it: they are read where they are answered.
-    var needsYouLine: Text? {
-        let place = project.isEmpty ? nil : Text(verbatim: project)
-        guard let word = state.word else { return place }
-        let marked = word.fontWeight(.semibold).foregroundStyle(state.signal?.ink ?? Theme.inkSecondary)
-        guard let place else { return marked }
-        return Text(
-            "\(marked) · \(place)",
-            comment: "A Needs-you row's second line: the session's state word, then its project.")
+    /// signal's ink, then the project, then the age when the line carries it.
+    /// The question's words and what an approval is for stay off it: they are
+    /// read where they are answered.
+    func needsYouLine(age: Text?) -> Text? {
+        let marked = state.word.map { $0.fontWeight(.semibold).foregroundStyle(state.signal?.ink ?? Theme.inkSecondary) }
+        return BoardWords.joined([marked, project.isEmpty ? nil : Text(verbatim: project), age])
     }
 
     /// A Needs-you row for VoiceOver: the name, the state, the project, and
