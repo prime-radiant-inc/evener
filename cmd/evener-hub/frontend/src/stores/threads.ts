@@ -10037,7 +10037,8 @@ export function resetThreadsStoreForTests(): void {
 // state it needs to gate writes and to ask for an authoritative repair.
 function installOutlineCacheHooks(): void {
   setOutlineWriteSuppressionReader(outlineWritesSuppressed);
-  setOutlineCommitListener(({ ref, storedAuthority, olderCursor, oldest }, prefetchedCursor) => {
+  setOutlineCommitListener((session, prefetchedCursor, windowCursor) => {
+    const { ref, storedAuthority, olderCursor, oldest, outlineComplete } = session;
     const trim = (model: ThreadModel | undefined, limit: number) => {
       const history = model?.history;
       if (
@@ -10056,14 +10057,21 @@ function installOutlineCacheHooks(): void {
         return;
       }
       if (history.length !== storedAuthority.snapshotLength) return;
+      const saved = historyFallback(model.servingFacts);
+      // A full read can win the race with a wider local page. Only advance
+      // that window's cursor once the page is durably part of this same cut.
+      const advanced =
+        !saved &&
+        windowCursor !== undefined &&
+        model.olderCursor === windowCursor &&
+        windowCursor !== olderCursor &&
+        (outlineComplete || olderCursor !== undefined)
+          ? withOlderFrontier(model, olderCursor)
+          : undefined;
       // The saved prefix has no copy on disk for a reader to page back to.
-      const turns = limitOutlineTurns(
-        history.turns,
-        limit,
-        "newest",
-        historyFallback(model.servingFacts) ? oldest : undefined,
-      );
-      if (turns !== history.turns) return withDisplay(model, { ...history, turns }, model.overlay ?? {});
+      const turns = limitOutlineTurns(history.turns, limit, "newest", saved ? oldest : undefined);
+      if (turns !== history.turns) return withDisplay(advanced ?? model, { ...history, turns }, model.overlay ?? {});
+      return advanced;
     };
     const state = threadsStore.getState();
     const thread = trim(state.threads.get(ref), TRANSCRIPT_ITEM_PAGE_SIZE);

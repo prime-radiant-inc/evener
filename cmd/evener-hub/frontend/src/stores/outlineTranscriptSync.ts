@@ -502,7 +502,7 @@ export function settleOutlineWritesForTests(): Promise<void> {
 type CacheAccess = "display" | "storage";
 let suppressionReader: (ref: string, access?: CacheAccess) => boolean = () => false;
 let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
-let onCommitted: ((session: OutlineSession, prefetchedCursor?: string) => void) | undefined;
+let onCommitted: ((session: OutlineSession, prefetchedCursor?: string, windowCursor?: string) => void) | undefined;
 let archivedReader: (ref: string) => boolean | undefined = () => undefined;
 
 function sharedAdmission(): EntryWriteAdmission {
@@ -533,7 +533,7 @@ export function setOutlineCommitListener(listener: NonNullable<typeof onCommitte
   onCommitted = listener;
 }
 
-function publishCommitted(session: OutlineSession, write: OutlineCacheWrite): void {
+function publishCommitted(session: OutlineSession, write: OutlineCacheWrite, windowCursor?: string): void {
   if (localOutlineSession(session.ref) !== session) return;
   session.oldest ??= earliestPosition(write.items.map((row) => row.item));
   if (session.readers.size) {
@@ -546,7 +546,8 @@ function publishCommitted(session: OutlineSession, write: OutlineCacheWrite): vo
           };
     for (const reader of session.readers) reader(changes);
   }
-  if (session.pending.items.size === 0 && session.pending.turns.size === 0) onCommitted?.(session);
+  if (session.pending.items.size === 0 && session.pending.turns.size === 0)
+    onCommitted?.(session, undefined, windowCursor);
 }
 
 export interface OutlineOpen {
@@ -1436,7 +1437,7 @@ async function commitOutlineReadNow(
       session.prefetchedOlder.clear();
     }
     session.paused = false;
-    publishCommitted(session, write);
+    publishCommitted(session, write, keepsPaging ? input.response.olderCursor : undefined);
   } else if (outcome !== "session-missing" && outcome !== "source-authority" && outcome !== "ignored") {
     pauseOutlineSession(session, input.client, outcome);
   }
