@@ -276,6 +276,18 @@ final class DockRoomTests: EvenerUITestCase {
         shot("room-largest-approval-allowed")
     }
 
+    func testTheNextApprovalOpensAtItsOperationAtTheLargestTextSize() {
+        launchAtLargestText("approval", demo: "approval-testing")
+        waitFor("transcript.approval")
+        let deny = element("transcript.approval.deny")
+        scrollToControl(deny, in: waitFor("transcript"))
+        deny.tap()
+        waitFor(element("transcript.approval.details", holding: "invoice.proto"))
+        let operation = element("transcript.approval.operation")
+        waitUntil("the next approval opens at its operation") { operation.exists && self.inSight(operation) }
+        shot("room-largest-next-approval")
+    }
+
     private func scrollToControl(
         _ control: XCUIElement, in transcript: XCUIElement, upperY: Double = 0.44, lowerY: Double = 0.84
     ) {

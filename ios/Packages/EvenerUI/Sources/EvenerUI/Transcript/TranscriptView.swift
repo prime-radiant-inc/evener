@@ -120,12 +120,16 @@ private struct TranscriptWaiting: View {
 struct CardSight: Equatable {
     /// Any of the card is on screen.
     var showing = false
+    /// The card is what the reader is looking at: at least half of what
+    /// could show of it does.
+    var lookedAt = false
 
     init() {}
 
     init(card: CGRect, in viewport: CGRect) {
         let height = card.intersection(viewport).height
         showing = height > 0
+        lookedAt = showing && height >= min(card.height, viewport.height) / 2
     }
 }
 
@@ -162,6 +166,8 @@ private struct TranscriptPage: View {
     // transcript on every point of a finger scroll.
     private final class ReadingWindow {
         var watch: TranscriptEndWatch?
+        /// The approval card is what the reader is looking at.
+        var atApproval = false
         /// Where the person's scroll began, until it comes to rest.
         var scrollStart: TranscriptEndWatch?
         var top: CGFloat { watch?.readableTop ?? 0 }
@@ -221,6 +227,14 @@ private struct TranscriptPage: View {
                 } else if !pending, opening == TranscriptList.approvalID {
                     goToEnd(animated: false)
                 }
+            }
+            // The next request takes the card's place, where the reader's
+            // offset shows its middle: a reader at the card goes to its
+            // start.
+            .onChange(of: scope.approvals.pending.first?.escalationId) { previous, next in
+                guard previous != nil, next != nil, hasApproval, presentation.find == nil,
+                      !presentation.showingLocatedHistory, readingWindow.atApproval else { return }
+                showApproval()
             }
             // Open each question on its prompt, including when Next is
             // tapped at the bottom of a card taller than the viewport.
@@ -339,6 +353,7 @@ private struct TranscriptPage: View {
                                    approvalDecided: hasApproval ? decisionMade : nil,
                                    approvalSighted: { sight in
                                        approvalInSight = sight.showing
+                                       readingWindow.atApproval = sight.lookedAt
                                    },
                                    questionAnswered: activeQuestion != nil ? decisionMade : nil,
                                    focusAnswer: { goToEnd(animated: false) }, openImage: { viewing = $0 },
