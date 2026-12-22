@@ -2347,33 +2347,31 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-sent-from-a-place")
     }
 
-    func testTheWayBackSitsAtTheTrailingEdgeAboveTheTriageButton() {
+    func testTheWayBackIsCentredOnTheTriageButtonsRow() {
         openLongConversation()
         let transcript = element("transcript")
         transcript.swipeDown()
         transcript.swipeDown()
         let pill = waitFor("transcript.jumpToLatest")
-        XCTAssertGreaterThan(pill.frame.midX, transcript.frame.midX, "the way back is on the trailing side")
         // The long conversation's dock holds the floating triage button
-        // over its transcript, at the same trailing edge. Beside a rail the
-        // button is in the rail, outside the reading column, and shares
-        // nothing with the way back.
+        // over its transcript, at the trailing edge of the way back's row.
+        // Beside a rail the button is in the rail, outside the reading
+        // column, and shares nothing with the way back.
         let triage = waitFor("conversation.needsYou")
         XCTAssertEqual(
             app.descendants(matching: .any).matching(identifier: "conversation.needsYou").count, 1,
             "exactly one triage control exists")
         let composer = waitFor("dock.composer")
-        let send = waitFor("dock.send")
         let overview = waitFor("conversation.overview")
         let find = waitFor("conversation.find")
         let besideRail = abs(overview.frame.midX - find.frame.midX) <= 8
             && abs(overview.frame.minY - find.frame.minY) > 20
         if besideRail {
             // The rail carries the triage button in its column, on whichever
-            // edge it sits. The way back stays at the reading edge, clear of
-            // the rail.
+            // edge it sits. The way back is centred in the reading column,
+            // which the composer spans, clear of the rail.
             XCTAssertLessThanOrEqual(abs(triage.frame.midX - find.frame.midX), 8, "the triage button is in the rail")
-            XCTAssertLessThanOrEqual(abs(pill.frame.maxX - send.frame.maxX), 8, "the way back stays at the reading edge")
+            XCTAssertEqual(pill.frame.midX, composer.frame.midX, accuracy: 1, "the way back is centred")
             XCTAssertFalse(pill.frame.intersects(triage.frame))
             if triage.frame.midX > transcript.frame.midX {
                 XCTAssertGreaterThanOrEqual(
@@ -2391,10 +2389,11 @@ final class TranscriptTests: EvenerUITestCase {
                     triage.frame.maxX, composer.frame.minX, "the triage button is outside the reading edge")
             }
         } else {
-            XCTAssertLessThanOrEqual(abs(pill.frame.maxX - triage.frame.maxX), 8, "the two share one edge")
-            XCTAssertFalse(pill.frame.intersects(triage.frame))
-            XCTAssertLessThanOrEqual(pill.frame.maxY, triage.frame.minY, "the way back stacks above the triage button")
-            XCTAssertGreaterThan(pill.frame.maxY, triage.frame.minY - 20)
+            XCTAssertEqual(pill.frame.midX, transcript.frame.midX, accuracy: 1, "the way back is centred")
+            XCTAssertEqual(pill.frame.midY, triage.frame.midY, accuracy: 1, "the two share one row")
+            XCTAssertLessThan(pill.frame.maxX, triage.frame.minX, "the triage button is past the way back")
+            XCTAssertLessThanOrEqual(
+                abs(triage.frame.maxX - composer.frame.maxX), 8, "the triage button is at the trailing edge")
         }
         shot("transcript-way-back")
     }

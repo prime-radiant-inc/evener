@@ -118,7 +118,7 @@ struct LivenessLabel: View {
                 .truncationMode(.tail)
             if words.destination != nil {
                 Image(systemName: "chevron.forward")
-                    .font(.caption2.weight(.semibold))
+                    .textStyle(.mark)
                     .foregroundStyle(Theme.inkTertiary)
             }
         }
