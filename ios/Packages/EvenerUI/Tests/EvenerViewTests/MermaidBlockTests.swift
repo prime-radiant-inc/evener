@@ -92,10 +92,17 @@ import UIKit
             controller?.view.layoutIfNeeded()
         }
 
+        /// Lets the blocks' tasks and the page move on. Running the run loop
+        /// alone gives the main actor no turn to resume a task.
+        func turn() async throws {
+            try await Task.sleep(for: .milliseconds(10))
+            pump()
+        }
+
         func scroll(to offset: CGFloat) async throws {
             let scroll = try #require(controller.flatMap { Self.scrollView(in: $0.view) })
             scroll.contentOffset.y = offset
-            for _ in 0..<20 { pump() }
+            for _ in 0..<20 { try await turn() }
         }
 
         private static func scrollView(in view: UIView) -> UIScrollView? {
@@ -111,14 +118,18 @@ import UIKit
             return picture.image
         }
 
-        /// Waits for the picture of `code` to be drawn and on the page.
+        /// Waits for the picture of `code` to be drawn and on the page: the
+        /// block shows it some turns after the renderer remembers it. A page
+        /// with much other text is that tall before it does, so a few more
+        /// turns follow.
         func settle(_ code: String, indent: CGFloat = 0) async throws {
-            for _ in 0..<1000 where drawnImage(of: code, indent: indent) == nil {
-                try await Task.sleep(for: .milliseconds(10))
-                pump()
+            var drawnHeight: CGFloat? { drawnImage(of: code, indent: indent)?.size.height }
+            for _ in 0..<1000 where drawnHeight.map({ page.height < $0 }) ?? true {
+                try await turn()
             }
-            #expect(drawnImage(of: code, indent: indent) != nil)
-            for _ in 0..<20 { pump() }
+            let height = try #require(drawnHeight, "never drawn")
+            #expect(page.height >= height, "drawn, and not on the page")
+            for _ in 0..<20 { try await turn() }
         }
     }
 
@@ -133,9 +144,8 @@ import UIKit
         try await hosted.scroll(to: 3000)
         NotificationCenter.default.post(
             name: UIApplication.didReceiveMemoryWarningNotification, object: UIApplication.shared)
-        for _ in 0..<100 where image != nil {
-            try await Task.sleep(for: .milliseconds(10))
-            hosted.pump()
+        for _ in 0..<1000 where image != nil {
+            try await hosted.turn()
         }
         #expect(image == nil, "the row off screen still holds its picture")
         #expect(hosted.page.height == drawnHeight)
@@ -170,8 +180,7 @@ import UIKit
         let edited = "flowchart TD\n    A --> B"
         try await hosted.show(edited)
         for _ in 0..<1000 where hosted.page.height >= drawnHeight / 2 && hosted.drawnImage(of: edited) == nil {
-            try await Task.sleep(for: .milliseconds(10))
-            hosted.pump()
+            try await hosted.turn()
         }
         #expect(hosted.drawnImage(of: edited) == nil)
         #expect(hosted.page.height < drawnHeight / 2)
