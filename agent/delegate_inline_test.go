@@ -1661,6 +1661,12 @@ func TestInlineDelegate_SendTimeoutStopsFollowUpGeneration(t *testing.T) {
 	fixture := newInlineBlockedFollowUp(t, outerCallID, cellID)
 	observed := make(chan inlineWaitObservation, 1)
 	fixture.root.cfg.testOnly.delegateInlineWaitReady = func(waitCtx context.Context, duration time.Duration) {
+		select {
+		case <-fixture.childBlocked:
+		// TRIPWIRE: the scripted in-process child starts immediately once launched; 10s only fires on hang.
+		case <-time.After(10 * time.Second):
+			t.Fatal("follow-up generation did not reach the scripted provider before the wait began")
+		}
 		_, deadline := waitCtx.Deadline()
 		observed <- inlineWaitObservation{duration: duration, deadline: deadline}
 	}

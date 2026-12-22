@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -268,24 +269,28 @@ func TestStopAfterSamplingFencesTheSuccessorClaim(t *testing.T) {
 		Input:            []appwire.InputItem{{Type: "text", Text: "claimed after the Stop sampled"}},
 	}
 
-	var successorID string
+	var (
+		interruptSampledOnce sync.Once
+		successorID          string
+	)
 	sess.cfg.testOnly.interruptSampled = func() {
-		sess.cfg.testOnly.interruptSampled = nil
-		sess.completeExecution(schema.TurnCompleted)
-		if err := sess.completeClientMutationTurn(claimedRunning.ClientMutationID); err != nil {
-			t.Errorf("completeClientMutationTurn(running) in the sampled window: %v", err)
-			return
-		}
-		if _, err := sess.AcceptClientMutationStart(successor); err != nil {
-			t.Errorf("AcceptClientMutationStart(successor) in the sampled window: %v", err)
-			return
-		}
-		claimed, ok, err := sess.claimClientMutationStart()
-		if err != nil || !ok {
-			t.Errorf("claimClientMutationStart(successor) in the sampled window: claimed=%#v ok=%v err=%v", claimed, ok, err)
-			return
-		}
-		successorID = claimed.StableTurnID
+		interruptSampledOnce.Do(func() {
+			sess.completeExecution(schema.TurnCompleted)
+			if err := sess.completeClientMutationTurn(claimedRunning.ClientMutationID); err != nil {
+				t.Errorf("completeClientMutationTurn(running) in the sampled window: %v", err)
+				return
+			}
+			if _, err := sess.AcceptClientMutationStart(successor); err != nil {
+				t.Errorf("AcceptClientMutationStart(successor) in the sampled window: %v", err)
+				return
+			}
+			claimed, ok, err := sess.claimClientMutationStart()
+			if err != nil || !ok {
+				t.Errorf("claimClientMutationStart(successor) in the sampled window: claimed=%#v ok=%v err=%v", claimed, ok, err)
+				return
+			}
+			successorID = claimed.StableTurnID
+		})
 	}
 	interrupt := appwire.TurnInterruptParams{
 		ClientMutationID: "interrupt-after-sampling",
@@ -334,12 +339,14 @@ func TestStopDuringContinuationAdmissionKeepsTheReservedStart(t *testing.T) {
 	sess.mu.Lock()
 	sess.state = SessionProcessing
 	sess.mu.Unlock()
+	var interruptSampledOnce sync.Once
 	sess.cfg.testOnly.interruptSampled = func() {
-		sess.cfg.testOnly.interruptSampled = nil
-		// The continuation starts before the fence is reserved, but its id was
-		// not in the sample. The fence must still leave the accepted start
-		// alone: it never ran, and the cancellation ends the continuation.
-		sess.beginExecution("")
+		interruptSampledOnce.Do(func() {
+			// The continuation starts before the fence is reserved, but its id was
+			// not in the sample. The fence must still leave the accepted start
+			// alone: it never ran, and the cancellation ends the continuation.
+			sess.beginExecution("")
+		})
 	}
 	interrupt := appwire.TurnInterruptParams{
 		ClientMutationID: "interrupt-during-continuation-admission",
@@ -404,11 +411,13 @@ func TestStopAtCommunicateBoundaryKeepsTheReservedStart(t *testing.T) {
 	if _, err := sess.AcceptClientMutationStart(reserved); err != nil {
 		t.Fatalf("AcceptClientMutationStart(reserved): %v", err)
 	}
+	var boundaryOnce sync.Once
 	sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
-		s.cfg.testOnly.afterCommunicateBoundary = nil
-		_, interruptErr = s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-			ClientMutationID: "interrupt-at-communicate-boundary",
-		}, nil)
+		boundaryOnce.Do(func() {
+			_, interruptErr = s.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
+				ClientMutationID: "interrupt-at-communicate-boundary",
+			}, nil)
+		})
 	}
 	if _, err := sess.ProcessInputKind(context.Background(), "keep going", nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind(EntryContinuation): %v", err)

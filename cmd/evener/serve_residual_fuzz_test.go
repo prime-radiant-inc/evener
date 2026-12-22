@@ -138,7 +138,7 @@ func exerciseResidualCallbacks(t *testing.T, s *residualServeServer, sessionID s
 	_, _ = s.notesHumanSet("outer-1", "note")
 	_, _ = s.urlsRemove("outer-1", "u1")
 	s.cancelQueuedEntry(t, sessionID, "residual-cancel", receiptEntry)
-	if left, _ := s.envelopeSource.ClientMutationProjection(); left.Depth != 1 {
+	if left, _, _ := s.envelopeSource.ClientMutationProjectionSnapshot(); left.Depth != 1 {
 		t.Fatalf("queue depth after cancelling the receipt's entry = %d", left.Depth)
 	}
 	// The image-bearing entry the receipt did not name is what the first drain
@@ -149,7 +149,7 @@ func exerciseResidualCallbacks(t *testing.T, s *residualServeServer, sessionID s
 	// each method keeps the residual sweep's coverage of the live producers.
 	_, _ = s.envelopeSource.ContextStatus()
 	_ = s.envelopeSource.DetailedStatus()
-	_, _ = s.envelopeSource.ClientMutationProjection()
+	_, _, _ = s.envelopeSource.ClientMutationProjectionSnapshot()
 	_ = s.envelopeSource.TaskAggregate()
 	_, _, _ = s.envelopeSource.WorkMetrics()
 	_, _ = s.envelopeSource.FailedToolCalls()
@@ -197,7 +197,7 @@ func (s *residualServeServer) cancelQueuedEntry(t *testing.T, sessionID, clientM
 // serve loop, so no other writer moves the queue between the read and the drain.
 func (s *residualServeServer) drainQueuedInput(t *testing.T, sessionID, clientMutationID string, input []appwire.InputItem) {
 	t.Helper()
-	queue, _ := s.envelopeSource.ClientMutationProjection()
+	queue, _, _ := s.envelopeSource.ClientMutationProjectionSnapshot()
 	drained, err := s.turns.Drain(appwire.TurnDrainAsSteerParams{
 		ClientMutationID: clientMutationID, ExpectedInstanceID: sessionID,
 		ExpectedQueueRevision: queue.Revision, Input: input,

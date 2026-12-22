@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -389,18 +390,20 @@ func TestClaimDuringInterruptFenceLeavesTheFollowUpPending(t *testing.T) {
 	fenceSet := make(chan struct{})
 	releaseCancel := make(chan struct{})
 	stopDone := make(chan error, 1)
+	var claimOnce sync.Once
 	restored.cfg.testOnly.clientMutationStartClaiming = func() {
-		restored.cfg.testOnly.clientMutationStartClaiming = nil
-		go func() {
-			_, stopErr := restored.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
-				ClientMutationID: "cm-stop",
-			}, func() {
-				close(fenceSet)
-				<-releaseCancel
-			})
-			stopDone <- stopErr
-		}()
-		<-fenceSet
+		claimOnce.Do(func() {
+			go func() {
+				_, stopErr := restored.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
+					ClientMutationID: "cm-stop",
+				}, func() {
+					close(fenceSet)
+					<-releaseCancel
+				})
+				stopDone <- stopErr
+			}()
+			<-fenceSet
+		})
 	}
 
 	claimed, ok, err := restored.claimClientMutationStart()
@@ -624,9 +627,11 @@ func TestFailedRecoveredTurnGivesItsClaimBackSoTheFollowUpCannotJumpAhead(t *tes
 	// turn is claimed and running. The announce seam is that instant -- the claim
 	// has committed and the turn is about to run.
 	var followUp appwire.TurnStartResponse
+	var announceOnce sync.Once
 	restored.cfg.testOnly.clientMutationStartAnnounced = func() {
-		restored.cfg.testOnly.clientMutationStartAnnounced = nil
-		followUp = acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
+		announceOnce.Do(func() {
+			followUp = acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
+		})
 	}
 	restored.cfg.testOnly.failTurnBeforeRecording = func() error { return errors.New("pre-turn failure") }
 	_, processed, runErr := restored.ProcessClientMutationStart(t.Context(), func(string, ClientMutationStartPhase) {})
@@ -727,13 +732,15 @@ func TestFailedGiveBackDoesNotSpendTheOneShotRetry(t *testing.T) {
 	restored, inheritedTurnID, deadMutationID := recoveredTurnSession(t)
 
 	var followUp appwire.TurnStartResponse
+	var announceOnce sync.Once
 	restored.cfg.testOnly.clientMutationStartAnnounced = func() {
-		restored.cfg.testOnly.clientMutationStartAnnounced = nil
-		followUp = acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
-		restored.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
-			restored.clientMutations.faults.BeforeEffectSnapshotRename = nil
-			return errors.New("store write failed")
-		}
+		announceOnce.Do(func() {
+			followUp = acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
+			restored.clientMutations.faults.BeforeEffectSnapshotRename = func() error {
+				restored.clientMutations.faults.BeforeEffectSnapshotRename = nil
+				return errors.New("store write failed")
+			}
+		})
 	}
 	restored.cfg.testOnly.failTurnBeforeRecording = func() error { return errors.New("pre-turn failure") }
 
@@ -784,15 +791,17 @@ func TestRecordedRecoveredTurnIsNotHandedBackEvenWhenTheMarkWriteFailed(t *testi
 	t.Parallel()
 	restored, inheritedTurnID, deadMutationID := recoveredTurnSession(t)
 
+	var announceOnce sync.Once
 	restored.cfg.testOnly.clientMutationStartAnnounced = func() {
-		restored.cfg.testOnly.clientMutationStartAnnounced = nil
-		// The entry lands; the mark write is the step that failed.
-		turn := schema.NewTurn(schema.TurnUserInput, llm.User("the prompt that died mid-turn"))
-		turn.ClientMutationID = deadMutationID
-		turn.StableTurnID = inheritedTurnID
-		if err := restored.appendUserInputTurnRefusingPoison(turn); err != nil {
-			t.Errorf("append the recovered turn's user entry: %v", err)
-		}
+		announceOnce.Do(func() {
+			// The entry lands; the mark write is the step that failed.
+			turn := schema.NewTurn(schema.TurnUserInput, llm.User("the prompt that died mid-turn"))
+			turn.ClientMutationID = deadMutationID
+			turn.StableTurnID = inheritedTurnID
+			if err := restored.appendUserInputTurnRefusingPoison(turn); err != nil {
+				t.Errorf("append the recovered turn's user entry: %v", err)
+			}
+		})
 	}
 	restored.cfg.testOnly.failTurnBeforeRecording = func() error { return errors.New("run failed after the entry landed") }
 
@@ -837,9 +846,11 @@ func TestFailedRecoveredTurnGivesItsClaimBackOnlyOnce(t *testing.T) {
 	restored, inheritedTurnID, deadMutationID := recoveredTurnSession(t)
 
 	var followUp appwire.TurnStartResponse
+	var announceOnce sync.Once
 	restored.cfg.testOnly.clientMutationStartAnnounced = func() {
-		restored.cfg.testOnly.clientMutationStartAnnounced = nil
-		followUp = acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
+		announceOnce.Do(func() {
+			followUp = acceptFollowUp(t, restored, "cm-follow-up", "the follow-up")
+		})
 	}
 	restored.cfg.testOnly.failTurnBeforeRecording = func() error { return errors.New("pre-turn failure") }
 

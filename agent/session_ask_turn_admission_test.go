@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,20 +34,24 @@ func TestAskAnswerStartAdmittedWhileAskTurnUnwinds(t *testing.T) {
 		t.Fatalf("AcceptClientMutationStart(ask-turn): %v", err)
 	}
 
-	var answer appwire.TurnStartResponse
-	var answerErr error
-	var secondErr error
+	var (
+		boundaryOnce sync.Once
+		answer       appwire.TurnStartResponse
+		answerErr    error
+		secondErr    error
+	)
 	activeAtBoundary := ""
 	sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
-		s.cfg.testOnly.afterCommunicateBoundary = nil
-		activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
-		answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
-			ClientMutationID: "answer-turn",
-			Input:            []appwire.InputItem{{Type: "text", Text: "Postgres"}},
-		})
-		_, secondErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
-			ClientMutationID: "second-answer-turn",
-			Input:            []appwire.InputItem{{Type: "text", Text: "SQLite"}},
+		boundaryOnce.Do(func() {
+			activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
+			answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
+				ClientMutationID: "answer-turn",
+				Input:            []appwire.InputItem{{Type: "text", Text: "Postgres"}},
+			})
+			_, secondErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
+				ClientMutationID: "second-answer-turn",
+				Input:            []appwire.InputItem{{Type: "text", Text: "SQLite"}},
+			})
 		})
 	}
 	if _, ran, err := sess.ProcessClientMutationStart(tripwireCtx(t), nil); err != nil || !ran {
@@ -99,18 +104,22 @@ func TestAskAnswerStartAdmittedDuringMintedContinuationUnwind(t *testing.T) {
 	sess.ConsumeEventsLossless(func(events.SessionEvent) {}, func() {})
 	sess.getOrCreateGoalStore().Set("keep going", time.Now())
 
-	var mintedID string
-	var answer appwire.TurnStartResponse
-	var answerErr error
+	var (
+		boundaryOnce sync.Once
+		mintedID     string
+		answer       appwire.TurnStartResponse
+		answerErr    error
+	)
 	var activeAtBoundary string
 	sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
-		s.cfg.testOnly.afterCommunicateBoundary = nil
-		activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
-		answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
-			ClientMutationID: "continuation-answer",
-			Input:            []appwire.InputItem{{Type: "text", Text: "yes"}},
+		boundaryOnce.Do(func() {
+			activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
+			answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
+				ClientMutationID: "continuation-answer",
+				Input:            []appwire.InputItem{{Type: "text", Text: "yes"}},
+			})
+			mintedID = s.clientMutations.snapshot().ActiveTurnID
 		})
-		mintedID = s.clientMutations.snapshot().ActiveTurnID
 	}
 	if _, err := sess.ProcessInputKind(tripwireCtx(t), "continue", nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind(EntryContinuation): %v", err)
@@ -204,27 +213,31 @@ func TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds(t *testing.T) {
 		t.Fatalf("AcceptClientMutationStart(await-turn): %v", err)
 	}
 
-	var answer appwire.TurnStartResponse
-	var answerErr error
-	var secondErr error
+	var (
+		boundaryOnce sync.Once
+		answer       appwire.TurnStartResponse
+		answerErr    error
+		secondErr    error
+	)
 	var activeAtBoundary string
 	sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
-		s.cfg.testOnly.afterCommunicateBoundary = nil
-		awaiting, turnID := s.AwaitingAnswerState()
-		if !awaiting || turnID == "" {
-			t.Errorf("AwaitingAnswerState() = (%v, %q), want awaiting with a turn id", awaiting, turnID)
-		}
-		activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
-		if activeAtBoundary != start.Turn.ID {
-			t.Errorf("ActiveTurnID at the awaited boundary = %q, want the paused turn %q", activeAtBoundary, start.Turn.ID)
-		}
-		answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
-			ClientMutationID: "await-answer",
-			Input:            []appwire.InputItem{{Type: "text", Text: "Postgres"}},
-		})
-		_, secondErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
-			ClientMutationID: "second-await-answer",
-			Input:            []appwire.InputItem{{Type: "text", Text: "SQLite"}},
+		boundaryOnce.Do(func() {
+			awaiting, turnID := s.AwaitingAnswerState()
+			if !awaiting || turnID == "" {
+				t.Errorf("AwaitingAnswerState() = (%v, %q), want awaiting with a turn id", awaiting, turnID)
+			}
+			activeAtBoundary = s.clientMutations.snapshot().ActiveTurnID
+			if activeAtBoundary != start.Turn.ID {
+				t.Errorf("ActiveTurnID at the awaited boundary = %q, want the paused turn %q", activeAtBoundary, start.Turn.ID)
+			}
+			answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
+				ClientMutationID: "await-answer",
+				Input:            []appwire.InputItem{{Type: "text", Text: "Postgres"}},
+			})
+			_, secondErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
+				ClientMutationID: "second-await-answer",
+				Input:            []appwire.InputItem{{Type: "text", Text: "SQLite"}},
+			})
 		})
 	}
 	if _, ran, err := sess.ProcessClientMutationStart(tripwireCtx(t), nil); err != nil || !ran {

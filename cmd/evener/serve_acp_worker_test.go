@@ -127,3 +127,64 @@ func TestACPWorkerInterruptWhenIdleReturnsConflict(t *testing.T) {
 		t.Fatalf("replay idle interrupt err = %v, want CodeConflict WireError", replayErr)
 	}
 }
+
+func TestACPWorkerInterruptCompletesAfterCanceledRequestContext(t *testing.T) {
+	t.Parallel()
+	w := newTestACPWorker(t)
+	w.child = new(acpclient.Session)
+	if _, err := w.input.AcceptTurnStart(appwire.TurnStartParams{
+		ClientMutationID:   "start-cancelled-stop",
+		ExpectedInstanceID: w.id,
+		Input:              []appwire.InputItem{{Type: "text", Text: "long work"}},
+	}, acpHumanActor(), false); err != nil {
+		t.Fatalf("AcceptTurnStart: %v", err)
+	}
+	claim, ok, err := w.input.ClaimNextTurn()
+	if err != nil || !ok {
+		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v", claim, ok, err)
+	}
+	if err := w.input.IncorporateClaim(claim); err != nil {
+		t.Fatalf("IncorporateClaim: %v", err)
+	}
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	w.mu.Lock()
+	w.active = &acpRun{id: claim.TurnID, claim: claim, done: done, stop: stop}
+	w.mu.Unlock()
+	settleErr := make(chan error, 1)
+	go func() {
+		<-stop
+		err := w.input.CompleteTurn(claim, "interrupted")
+		w.mu.Lock()
+		w.active = nil
+		w.mu.Unlock()
+		close(done)
+		settleErr <- err
+	}()
+
+	requestCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	params := appwire.TurnInterruptParams{
+		ClientMutationID:   "stop-cancelled-context",
+		ExpectedInstanceID: w.id,
+	}
+	first, err := w.interrupt(requestCtx, params)
+	if err != nil {
+		t.Fatalf("interrupt with canceled request context: %v", err)
+	}
+	if first.Receipt.Disposition != appwire.MutationDispositionApplied || first.Receipt.TurnID != claim.TurnID {
+		t.Fatalf("first Stop receipt = %+v, want applied on %s", first.Receipt, claim.TurnID)
+	}
+	if err := <-settleErr; err != nil {
+		t.Fatalf("CompleteTurn from cancel: %v", err)
+	}
+
+	replay, err := w.interrupt(context.Background(), params)
+	if err != nil {
+		t.Fatalf("replayed interrupt: %v", err)
+	}
+	if replay.Receipt.Disposition != appwire.MutationDispositionReplayed || replay.Receipt.TurnID != claim.TurnID {
+		t.Fatalf("replayed Stop receipt = %+v, want replayed for %s", replay.Receipt, claim.TurnID)
+	}
+}

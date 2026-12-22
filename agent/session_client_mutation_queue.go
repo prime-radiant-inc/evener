@@ -38,10 +38,20 @@ type clientMutationTranscriptItems struct {
 // ClientMutationProjection returns the reconstructible retry-safe queue and
 // pending-input view from one durable mutation-store generation.
 func (s *Session) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
+	queue, pending, _ := s.ClientMutationProjectionSnapshot()
+	return queue, pending
+}
+
+// ClientMutationProjectionSnapshot returns the queue and pending-input view
+// together with the mutation-store revision it was read at, from one committed
+// snapshot.
+func (s *Session) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
 	if s == nil || s.clientMutations == nil {
-		return appwire.QueueState{}, nil
+		return appwire.QueueState{}, nil, 0
 	}
-	return clientMutationProjection(s.clientMutations.snapshot())
+	snapshot := s.clientMutations.snapshot()
+	queue, pending := clientMutationProjection(snapshot)
+	return queue, pending, snapshot.ConversationRevision
 }
 
 // clientMutationProjection projects one committed client-mutation generation

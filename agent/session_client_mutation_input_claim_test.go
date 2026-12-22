@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -307,7 +306,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 	}
 
 	var cancelErr error
-	stop, err := store.InterruptTurn(context.Background(), appwire.TurnInterruptParams{
+	stop, err := store.InterruptTurn(appwire.TurnInterruptParams{
 		ClientMutationID:   "stop-1",
 		ExpectedInstanceID: headlessSessionID,
 	}, HeadlessInterruptSample{
@@ -334,7 +333,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 		t.Fatalf("claim while parked ok=%t err=%v, want none", ok, err)
 	}
 
-	replay, err := store.InterruptTurn(context.Background(), appwire.TurnInterruptParams{
+	replay, err := store.InterruptTurn(appwire.TurnInterruptParams{
 		ClientMutationID:   "stop-1",
 		ExpectedInstanceID: headlessSessionID,
 	}, HeadlessInterruptSample{})
@@ -376,7 +375,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 		t.Fatalf("CompleteTurn fresh: %v", err)
 	}
 
-	if _, err := store.InterruptTurn(context.Background(), appwire.TurnInterruptParams{
+	if _, err := store.InterruptTurn(appwire.TurnInterruptParams{
 		ClientMutationID:   "stop-idle",
 		ExpectedInstanceID: headlessSessionID,
 	}, HeadlessInterruptSample{}); err == nil {
@@ -384,7 +383,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 	} else {
 		requireWireCode(t, err, appwire.CodeConflict)
 	}
-	if _, err := store.InterruptTurn(context.Background(), appwire.TurnInterruptParams{
+	if _, err := store.InterruptTurn(appwire.TurnInterruptParams{
 		ClientMutationID:   "stop-idle",
 		ExpectedInstanceID: headlessSessionID,
 	}, HeadlessInterruptSample{}); err == nil {

@@ -302,7 +302,7 @@ type Server struct {
 	// clientMutationProjection samples the input queue and pending mutations
 	// for an owner with no native session (an ACP worker). It supplies only the
 	// queue facet; every other facet stays with the event carriers.
-	clientMutationProjection func() (appwire.QueueState, []appwire.PendingMutation)
+	clientMutationProjection func() (appwire.QueueState, []appwire.PendingMutation, uint64)
 	// clientConversationProvenance samples the materialized input provenance
 	// for an owner with no native session (an ACP worker).
 	clientConversationProvenance func() *appwire.ConversationProvenanceState

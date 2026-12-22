@@ -288,9 +288,12 @@ func TestSessionStart_ContinueFalseDoesNotLeakPastAFailedAdmission(t *testing.T)
 	// Fail exactly the first input, before its user turn is recorded. The seam
 	// is the pre-incorporation failure a SessionStart stop can be recorded
 	// across; nil in production.
+	var refused atomic.Bool
 	sess.cfg.testOnly.failTurnBeforeRecording = func() error {
-		sess.cfg.testOnly.failTurnBeforeRecording = nil
-		return errors.New("first prompt refused")
+		if refused.CompareAndSwap(false, true) {
+			return errors.New("first prompt refused")
+		}
+		return nil
 	}
 	warnings := collectWarnings(sess)
 

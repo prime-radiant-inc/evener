@@ -74,7 +74,9 @@ type EnvelopeSampling interface {
 	// instant.
 	ContextStatus() (ContextMetrics, float64)
 	DetailedStatus() DetailedStatus
-	ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation)
+	// ClientMutationProjectionSnapshot returns the queue and pending-input view
+	// with the mutation-store revision it was read at, from one committed snapshot.
+	ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64)
 	ConversationProvenance() *appwire.ConversationProvenanceState
 	PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState)
 	// AwaitingAnswerState reports a pause on a free-form human answer and the

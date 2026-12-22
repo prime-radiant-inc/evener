@@ -133,8 +133,8 @@ func (s wireProbeEnvelopeSource) ContextStatus() (server.ContextMetrics, float64
 }
 func (s wireProbeEnvelopeSource) LatestExecutionTurnID() string         { return "" }
 func (s wireProbeEnvelopeSource) DetailedStatus() server.DetailedStatus { return s.detailed }
-func (s wireProbeEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
-	return appwire.QueueState{}, nil
+func (s wireProbeEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	return appwire.QueueState{}, nil, 0
 }
 func (s wireProbeEnvelopeSource) TaskAggregate() *appwire.TaskAggregate { return s.tasks }
 func (s wireProbeEnvelopeSource) WorkMetrics() (int64, *appwire.EvenerUsage, int64) {

@@ -225,8 +225,8 @@ func (s sessionTaskEnvelopeSource) AwaitingAnswerState() (bool, string) {
 func (s sessionTaskEnvelopeSource) RestingFailure() *appwire.ThreadFailure {
 	return nil
 }
-func (s sessionTaskEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
-	return appwire.QueueState{}, nil
+func (s sessionTaskEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	return appwire.QueueState{}, nil, 0
 }
 
 // TaskAggregate is the shape wired by cmd/evener/serve.go: a load failure is

@@ -34,9 +34,12 @@ import (
 // two overlapping refreshes of one facet can commit in the opposite order to
 // their samples and leave the older value installed. That loss is bounded, not
 // permanent: the next event touching the facet corrects it and TURN_ENDED
-// re-samples everything. A live subscriber never sees it either, because the
-// notification stream carries the truth. The exposure is a cold thread/read
-// landing inside the window.
+// re-samples everything. The exception is the queue/pending facet: its sample
+// carries the mutation-store revision it was read at from the same committed
+// snapshot, which fences out an older sample so a retired pending mutation
+// cannot be restored after the turn settled. A live subscriber never sees it
+// either, because the notification stream carries the truth. The exposure is a
+// cold thread/read landing inside the window.
 //
 // Slices and pointers stored here are owned by the envelope once written.
 // refreshFacets always stores a freshly sampled value and never mutates one in
@@ -50,7 +53,11 @@ type threadEnvelope struct {
 	Detailed               *DetailedStatus
 	Queue                  appwire.QueueState
 	PendingMutations       []appwire.PendingMutation
-	Tasks                  *appwire.TaskAggregate
+	// queueSampleRevision is the mutation-store revision the installed
+	// queue/pending sample was read at from one snapshot. Older samples are
+	// dropped so a delayed refresh cannot restore a retired pending mutation.
+	queueSampleRevision uint64
+	Tasks               *appwire.TaskAggregate
 	// TaskStoreOwnerSessionID is projection routing state. It never enters
 	// EvenerThread or any other public AppWire shape.
 	TaskStoreOwnerSessionID string
@@ -168,7 +175,7 @@ type ThreadEnvelopeSource interface {
 	// instant.
 	ContextStatus() (ContextMetrics, float64)
 	DetailedStatus() DetailedStatus
-	ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation)
+	ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64)
 	TaskAggregate() *appwire.TaskAggregate
 	WorkMetrics() (workMillis int64, usage *appwire.EvenerUsage, activeTurnStartedAt int64)
 	FailedToolCalls() (count int, measured bool)
@@ -366,16 +373,19 @@ func (s *Server) SetThreadEnvelopeSource(src ThreadEnvelopeSource) {
 	s.appEnvelope.PendingAsk = nil
 	s.appEnvelope.AwaitingAnswer = false
 	s.appEnvelope.AwaitingAnswerTurnID = ""
+	s.appEnvelope.resetQueueSampleFence()
 	s.mu.Unlock()
 }
 
 // SetClientMutationProjectionFunc installs a queue/pending-input sampler for an
 // owner with no native session, such as an ACP worker. The envelope samples it
-// when no full ThreadEnvelopeSource is installed.
-func (s *Server) SetClientMutationProjectionFunc(fn func() (appwire.QueueState, []appwire.PendingMutation)) {
+// when no full ThreadEnvelopeSource is installed; the revision is read from the
+// same mutation-store snapshot as the projection.
+func (s *Server) SetClientMutationProjectionFunc(fn func() (appwire.QueueState, []appwire.PendingMutation, uint64)) {
 	s.mu.Lock()
 	s.clientMutationProjection = fn
 	s.appEnvelopeSourceGeneration++
+	s.appEnvelope.resetQueueSampleFence()
 	s.mu.Unlock()
 }
 
@@ -386,6 +396,12 @@ func (s *Server) SetClientConversationProvenanceFunc(fn func() *appwire.Conversa
 	s.clientConversationProvenance = fn
 	s.appEnvelopeSourceGeneration++
 	s.mu.Unlock()
+}
+
+// resetQueueSampleFence clears the queue/pending sample watermark so a newly
+// installed source or sampler is accepted from any mutation-store revision.
+func (e *threadEnvelope) resetQueueSampleFence() {
+	e.queueSampleRevision = 0
 }
 
 // RefreshThreadEnvelope re-samples every facet for the root's pre-bridge seed.
@@ -472,18 +488,18 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		detailed := src.DetailedStatus()
 		next.Detailed = &detailed
 	}
-	if facets&facetQueue != 0 {
-		if src != nil {
-			next.Queue, next.PendingMutations = src.ClientMutationProjection()
-		} else if projectionFn != nil {
-			next.Queue, next.PendingMutations = projectionFn()
-		}
-	}
 	if facets&(facetQueue|facetContext) != 0 {
 		if provenance, ok := src.(conversationProvenanceSource); ok {
 			next.ConversationProvenance = provenance.ConversationProvenance()
 		} else if src == nil && provenanceFn != nil {
 			next.ConversationProvenance = provenanceFn()
+		}
+	}
+	if facets&facetQueue != 0 {
+		if src != nil {
+			next.Queue, next.PendingMutations, next.queueSampleRevision = src.ClientMutationProjectionSnapshot()
+		} else if projectionFn != nil {
+			next.Queue, next.PendingMutations, next.queueSampleRevision = projectionFn()
 		}
 	}
 	if facets&facetTasks != 0 {
@@ -603,7 +619,7 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		s.appEnvelope.assign(assignFacets, next, cwdStale, notesStale, urlsStale)
 	}
 	s.mu.Unlock()
-	s.commitConversationProvenance(threadID, sourceID, ref, next.ConversationProvenance)
+	s.commitConversationProvenance(threadID, sourceID, ref, sourceGeneration, next.ConversationProvenance)
 }
 
 // assign copies exactly the named facets out of next. notesStale and urlsStale
@@ -632,8 +648,12 @@ func (e *threadEnvelope) assign(facets envelopeFacet, next threadEnvelope, cwdSt
 		e.Detailed = next.Detailed
 	}
 	if facets&facetQueue != 0 {
-		e.Queue = next.Queue
-		e.PendingMutations = next.PendingMutations
+		// The mutation-store revision orders concurrent queue/pending samples.
+		if next.queueSampleRevision >= e.queueSampleRevision {
+			e.Queue = next.Queue
+			e.PendingMutations = next.PendingMutations
+			e.queueSampleRevision = next.queueSampleRevision
+		}
 	}
 	if facets&facetTasks != 0 {
 		e.Tasks = next.Tasks

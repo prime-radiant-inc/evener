@@ -11,7 +11,7 @@ type conversationProvenanceSource interface {
 	ConversationProvenance() *appwire.ConversationProvenanceState
 }
 
-func (s *Server) commitConversationProvenance(threadID, sourceID, ref string, next *appwire.ConversationProvenanceState) {
+func (s *Server) commitConversationProvenance(threadID, sourceID, ref string, sourceGeneration uint64, next *appwire.ConversationProvenanceState) {
 	if next == nil {
 		return
 	}
@@ -19,7 +19,7 @@ func (s *Server) commitConversationProvenance(threadID, sourceID, ref string, ne
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.appThreadID != threadID || s.appSourceID != sourceID {
+		if s.appThreadID != threadID || s.appSourceID != sourceID || s.appEnvelopeSourceGeneration != sourceGeneration {
 			return nil
 		}
 		if h := s.appHistories.get(threadID); h != nil {

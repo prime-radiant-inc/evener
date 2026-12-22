@@ -6,11 +6,13 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 // feedBridge runs BridgeEvent over evs and returns when it has drained them.
@@ -1048,9 +1050,9 @@ func (c *countingThreadEnvelopeSource) PendingEscalations() []appwire.SandboxEsc
 	c.hit()
 	return nil
 }
-func (c *countingThreadEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
+func (c *countingThreadEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
 	c.hit()
-	return appwire.QueueState{}, nil
+	return appwire.QueueState{}, nil, 0
 }
 
 // TestClearingTheGoalClearsItOnTheWire pins the successful callback's structured
@@ -1360,5 +1362,193 @@ func TestEveryMutationHandlerPublishesItsQueueChange(t *testing.T) {
 					got, tc.method, tc.mutationID)
 			}
 		})
+	}
+}
+
+type staleQueueEnvelopeSource struct {
+	stubThreadEnvelopeSource
+	queueRevision uint64
+	parkOnQueue   func()
+}
+
+func (s *staleQueueEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	queue := s.queue
+	pending := append([]appwire.PendingMutation(nil), s.pendingMutations...)
+	revision := s.queueRevision
+	if park := s.parkOnQueue; park != nil {
+		s.parkOnQueue = nil
+		park()
+	}
+	return queue, pending, revision
+}
+
+// TestStaleQueueSampleCannotRestoreRetiredPendingMutation pins the queue
+// facet's ordering fence against the real mutation store: incorporating an
+// accepted start advances ConversationRevision without changing
+// QueueState.Revision, so a delayed sample must be ordered by the former.
+func TestStaleQueueSampleCannotRestoreRetiredPendingMutation(t *testing.T) {
+	adapter := &gatedTurnServerAdapter{name: "openai", started: make(chan struct{})}
+	sess := newMutationReplaySessionWithAdapter(t, adapter)
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", sess.ID())
+	baseSource := sessionQueueEnvelopeSource{sess: sess}
+	src := &pausingSessionQueueEnvelopeSource{sessionQueueEnvelopeSource: baseSource}
+	srv.SetThreadEnvelopeSource(src)
+	srv.RefreshThreadEnvelope()
+
+	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID:   "start-settled",
+		ExpectedInstanceID: sess.ID(),
+		Input:              []appwire.InputItem{{Type: "text", Text: "settle me"}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	oldQueue, oldPending := sess.ClientMutationProjection()
+	if len(oldPending) != 1 {
+		t.Fatalf("pending before incorporation = %+v, want the accepted start", oldPending)
+	}
+
+	parked := make(chan struct{})
+	release := make(chan struct{})
+	staleDone := make(chan struct{})
+	src.mu.Lock()
+	src.park = func() {
+		close(parked)
+		<-release
+	}
+	src.mu.Unlock()
+	go func() {
+		defer close(staleDone)
+		srv.refreshFacets(facetQueue)
+	}()
+	<-parked
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	processDone := make(chan struct{})
+	go func() {
+		defer close(processDone)
+		_, _, _ = sess.ProcessClientMutationStart(ctx, nil)
+	}()
+	select {
+	case <-adapter.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("turn did not reach its provider after incorporation")
+	}
+	newQueue, newPending := sess.ClientMutationProjection()
+	if len(newPending) != 0 {
+		t.Fatalf("pending after incorporation = %+v, want none", newPending)
+	}
+	if newQueue.Revision != oldQueue.Revision {
+		t.Fatalf("QueueState.Revision moved %d -> %d; incorporating a start must not advance it", oldQueue.Revision, newQueue.Revision)
+	}
+
+	srv.refreshFacets(facetQueue)
+	close(release)
+	<-staleDone
+
+	thread := readThreadOverWire(t, srv, "local:"+sess.ID())
+	if len(thread.Evener.PendingMutations) != 0 {
+		t.Fatalf("pendingMutations = %+v after a newer refresh, want none: a stale sample restored a retired start", thread.Evener.PendingMutations)
+	}
+	cancel()
+	<-processDone
+}
+
+type gatedTurnServerAdapter struct {
+	name    string
+	started chan struct{}
+}
+
+func (a *gatedTurnServerAdapter) Name() string { return a.name }
+
+func (a *gatedTurnServerAdapter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if len(req.Tools) == 0 {
+		return llm.Response{Message: llm.Message{
+			Role:    llm.RoleAssistant,
+			Content: []llm.ContentPart{{Kind: llm.ContentText, Text: `{"name":"gated"}`}},
+		}}, nil
+	}
+	close(a.started)
+	<-ctx.Done()
+	return llm.Response{}, ctx.Err()
+}
+
+func (*gatedTurnServerAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+
+type pausingSessionQueueEnvelopeSource struct {
+	sessionQueueEnvelopeSource
+	mu   sync.Mutex
+	park func()
+}
+
+func (s *pausingSessionQueueEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	queue, pending, revision := s.sessionQueueEnvelopeSource.ClientMutationProjectionSnapshot()
+	s.mu.Lock()
+	park := s.park
+	s.park = nil
+	s.mu.Unlock()
+	if park != nil {
+		park()
+	}
+	return queue, pending, revision
+}
+
+func TestEnvelopeSourceReplacementResetsQueueSampleFence(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "thread")
+	old := &staleQueueEnvelopeSource{queueRevision: 100}
+	old.queue = appwire.QueueState{Revision: 100}
+	old.pendingMutations = []appwire.PendingMutation{{
+		ClientMutationID: "old-pending", Method: appwire.MethodTurnStart,
+		ExecutionState: "accepted", TurnID: "turn_old", ProjectionState: appwire.MutationProjectionPending,
+	}}
+	srv.SetThreadEnvelopeSource(old)
+	srv.RefreshThreadEnvelope()
+	if got := readThreadOverWire(t, srv, "local:thread").Evener.PendingMutations; len(got) != 1 {
+		t.Fatalf("seeded pending mutations = %+v, want the old source's pending start", got)
+	}
+
+	srv.SetThreadEnvelopeSource(&staleQueueEnvelopeSource{})
+	srv.RefreshThreadEnvelope()
+	thread := readThreadOverWire(t, srv, "local:thread")
+	if len(thread.Evener.PendingMutations) != 0 {
+		t.Fatalf("pendingMutations = %+v after source replacement, want none: the old source's watermark rejected the replacement's sample", thread.Evener.PendingMutations)
+	}
+}
+
+func TestIdentityReplacementDropsStaleQueueSample(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "thread")
+	src := &staleQueueEnvelopeSource{queueRevision: 1}
+	src.queue = appwire.QueueState{Revision: 1}
+	src.pendingMutations = []appwire.PendingMutation{{
+		ClientMutationID: "old-pending", Method: appwire.MethodTurnStart,
+		ExecutionState: "accepted", TurnID: "turn_old", ProjectionState: appwire.MutationProjectionPending,
+	}}
+	srv.SetThreadEnvelopeSource(src)
+	srv.RefreshThreadEnvelope()
+
+	parked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	src.parkOnQueue = func() {
+		close(parked)
+		<-release
+	}
+	go func() {
+		defer close(done)
+		srv.refreshFacets(facetQueue)
+	}()
+	<-parked
+	setAppIdentity(t, srv, "local", "thread")
+	close(release)
+	<-done
+
+	thread := readThreadOverWire(t, srv, "local:thread")
+	if len(thread.Evener.PendingMutations) != 0 {
+		t.Fatalf("pendingMutations = %+v after identity replacement, want none: a sample from the retired identity landed", thread.Evener.PendingMutations)
 	}
 }
