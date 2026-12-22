@@ -115,9 +115,33 @@ if (verifierReady && permitted) {
   const command = permittedTests[testId];
   const run = await tools.shell({ command, intent: "Run the verifier's permitted test" });
   if (run.status === "running") {
-    // Do not ask the verifier to judge a clipped preview. The job outlives
-    // this cell; a later turn must resume the same verifier with the terminal
-    // tools.shell result via agents.send before interpreting it.
+    // Do not ask the verifier to judge a clipped preview. A one-shot drain
+    // stops an unwatched job, so watch it and persist the pending verifier.
+    const jobId = run.job_id || (run.transcript_ref?.startsWith("job:") ? run.transcript_ref.slice(4) : null);
+    const watch = jobId
+      ? await tools.job_watch({
+          operation: "create",
+          source: jobId,
+          progress_interval_ms: 120000,
+          note: `Verifier test ${testId} for ${verifier.delegate_id} is still running; report progress and terminal evidence.`,
+        })
+      : null;
+    const pendingKey = `verification_pending:${verifier.delegate_id}`;
+    const pending = {
+      store_key: pendingKey,
+      reason: "the permitted test was promoted to a running job",
+      job_id: jobId,
+      watch_id: watch?.watch_id ?? null,
+      verifier_delegate_id: verifier.delegate_id,
+      next_turn: jobId
+        ? "Yield quietly with communicate({ next: \"log_quietly_and_end_turn\" }) so the one-shot drain waits for the watched job. On the terminal notification, use tools.job_status({ job_id }) for the exit code and the retained transcript/output for the text, then resume this verifier with agents.send(verifier_delegate_id, terminalEvidence)."
+        : "No job id was available, so no watch was registered. Report the check as pending and surface the missing job id; do not claim the job is being watched.",
+    };
+    store(pendingKey, pending);
+    // Next outer turn (communicate is forbidden inside run_code): load the
+    // pending record, yield via communicate next=log_quietly_and_end_turn, then
+    // on the terminal notification gather job_status + retained output text and
+    // resume the same verifier with agents.send(verifier_delegate_id, terminalEvidence).
     return {
       results,
       verification: {
@@ -125,7 +149,7 @@ if (verifierReady && permitted) {
           test: testId,
           command,
           status: "pending",
-          job_id: run.job_id ?? null,
+          job_id: jobId,
           transcript_ref: run.transcript_ref || run.artifactRef || null,
         },
         verifier: {
@@ -135,10 +159,7 @@ if (verifierReady && permitted) {
           findings: verifier.data?.findings,
           verdict: verifier.data?.verdict,
         },
-        pending: {
-          reason: "the permitted test was promoted to a running job",
-          resume: "Once the job completes, a later turn must resume this verifier with the terminal tools.shell result via agents.send.",
-        },
+        pending,
       },
     };
   }
