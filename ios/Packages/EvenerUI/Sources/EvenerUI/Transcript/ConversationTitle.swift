@@ -16,15 +16,32 @@ private struct ConversationTitle: ViewModifier {
     /// Whether the transcript has scrolled the heading out of its way. The
     /// transcript sets it from the person's reading direction.
     @State private var hidden = false
+    /// Whether the transcript has content scrolled up under the heading. The
+    /// transcript sets it from its scroll geometry.
+    @State private var contentUnderHeading = false
+    /// How far below the heading the transcript reaches full strength.
+    private static let fadeHeight: CGFloat = 30
 
     func body(content: Content) -> some View {
+        let headingShown = showsHeading(readingBack: hidden, finding: scope.presentation.find != nil)
+        // At rest at its top the first row stands clear of the fade, and the
+        // transcript's own bar for located history must not be veiled by it.
+        let showsFade = headingShown && contentUnderHeading
+            && !scope.presentation.showingLocatedHistory && !scope.presentation.isSeekingBoardHit
         content
             .environment(\.conversationHeadingHidden, $hidden)
-            .navigationTitle(Text(verbatim: scope.title))
-            .toolbar(removing: .title)
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .environment(\.transcriptUnderHeading, $contentUnderHeading)
+            // The bar's inline title stands in for the heading, and only then.
+            .navigationTitle(name)
+            .toolbar(removing: headingShown ? .title : nil)
+            // Under the bar's inline title the transcript fades as it does under
+            // any system bar. The large heading is too tall for that effect to
+            // keep its words clear, so it stands on paper and the transcript
+            // fades in below it.
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .safeAreaBar(edge: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if !hidden {
+                    if headingShown {
                         heading
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
@@ -33,7 +50,18 @@ private struct ConversationTitle: ViewModifier {
                             .padding(.horizontal, Metrics.pageMargin)
                     }
                 }
-                .background(Theme.paper)
+                .background(headingShown ? Theme.paper : Color.clear, ignoresSafeAreaEdges: .all)
+                .overlay(alignment: .bottom) {
+                    if showsFade {
+                        LinearGradient(
+                            colors: [Theme.paper, Theme.paper.opacity(0)], startPoint: .top, endPoint: .bottom
+                        )
+                        .frame(height: Self.fadeHeight)
+                        .offset(y: Self.fadeHeight)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
             }
             .sheet(isPresented: $showingIdentity) {
                 NavigationStack {
@@ -62,20 +90,31 @@ private struct ConversationTitle: ViewModifier {
             }
     }
 
+    /// Whether anything is known yet that the conversation could be called by.
+    private var isNamed: Bool {
+        !ownName.isEmpty || scope.boardRow != nil || scope.thread.model != nil
+    }
+
+    /// An agent goes by its alias, a session by its title.
+    private var ownName: String { scope.delegateIdentity?.alias ?? scope.title }
+
+    /// What both the heading and the inline title call the conversation.
+    private var name: Text {
+        if !ownName.isEmpty { return Text(verbatim: ownName) }
+        guard isNamed else { return Text(verbatim: "") }
+        return scope.boardRow?.titleText ?? Text("Untitled session")
+    }
+
     @ViewBuilder private var heading: some View {
         let identity = scope.delegateIdentity
-        let name = identity?.alias ?? scope.title
-        if !name.isEmpty || scope.boardRow != nil || scope.thread.model != nil {
-            let titleText = name.isEmpty
-                ? scope.boardRow?.titleText ?? Text("Untitled session")
-                : Text(verbatim: name)
+        if isNamed {
             VStack(alignment: .leading, spacing: 3) {
                 if let identity {
                     Button {
                         showingIdentity = true
                     } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            title(titleText)
+                            title(name)
                             Image(systemName: "chevron.down")
                                 .font(.caption2)
                                 .accessibilityHidden(true)
@@ -93,7 +132,7 @@ private struct ConversationTitle: ViewModifier {
                         .lineLimit(1)
                         .accessibilityIdentifier("conversation.parent")
                 } else {
-                    title(titleText)
+                    title(name)
                         .accessibilityIdentifier("conversation.title")
                 }
                 metadata(project: identity == nil ? project : nil)
@@ -148,11 +187,19 @@ private struct ConversationTitle: ViewModifier {
     }
 }
 
+/// The large heading shows at the live end with Find closed. The bar's inline
+/// title shows exactly when it does not.
+func showsHeading(readingBack: Bool, finding: Bool) -> Bool {
+    !readingBack && !finding
+}
+
 extension EnvironmentValues {
     /// Whether the transcript has scrolled the session's heading out of the
     /// way while the person reads earlier messages. Transcripts outside a
     /// conversation with a heading leave it false.
     @Entry var conversationHeadingHidden: Binding<Bool> = .constant(false)
+    /// Whether content has scrolled up under the session's heading.
+    @Entry var transcriptUnderHeading: Binding<Bool> = .constant(false)
     /// Horizontal travel shared by the visible blocks, zero at rest.
     @Entry var transcriptTimeReveal: CGFloat = 0
 }

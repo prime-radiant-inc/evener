@@ -14,4 +14,11 @@ import Testing
         #expect(desiredHeadingHidden(forFingerVelocity: CGSize(width: 0, height: 250)) == true)
         #expect(desiredHeadingHidden(forFingerVelocity: CGSize(width: 0, height: -250)) == false)
     }
+
+    @Test func theHeadingShowsOnlyAtTheLiveEndWithFindClosed() {
+        #expect(showsHeading(readingBack: false, finding: false))
+        #expect(!showsHeading(readingBack: true, finding: false))
+        #expect(!showsHeading(readingBack: false, finding: true))
+        #expect(!showsHeading(readingBack: true, finding: true))
+    }
 }

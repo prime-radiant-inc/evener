@@ -278,6 +278,12 @@ class EvenerUITestCase: XCTestCase {
         (element ?? app).typeKey(key, modifierFlags: modifiers)
     }
 
+    /// The bar's inline title, if it reads `name`: the title has no
+    /// identifier of its own, so a test reads the name off the heading.
+    func inlineTitle(reading name: String) -> XCUIElement {
+        app.navigationBars.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
     // MARK: Screenshots
 
     /// Saves what the app shows now as `<name>.png` in the directory

@@ -8,6 +8,7 @@ In a conversation, the title has room to wrap above the transcript. The header
 shows the project when known, or the parent conversation for a delegate.
 Scroll toward earlier messages to hide the heading and make room to read.
 Scroll back toward the latest messages to bring it back.
+While the heading is away, and while Find is open, the bar shows the name.
 The current activity stays at the top, even when the title scrolls away.
 It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.

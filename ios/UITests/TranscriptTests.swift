@@ -2417,7 +2417,11 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(element("find.field").value as? String, "maxAttempts", "a key was dropped")
         let memberPassage = waitFor("find.passage")
         waitUntilStill(memberPassage, "the passage came to rest")
-        let calls = onScreen(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call."))
+        // The matched call's row may stand above the Find bar: its edge counts
+        // wherever it is.
+        let calls = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call."))
+            .allElementsBoundByIndex.filter(\.exists)
         let matched = try XCTUnwrap(
             calls.filter { $0.frame.maxY <= memberPassage.frame.minY + 1 }.max { $0.frame.minY < $1.frame.minY },
             "no call above the passage")
@@ -2604,11 +2608,8 @@ final class TranscriptTests: EvenerUITestCase {
         let closeFind = waitFor("find.done")
         waitUntil("the match fits in the readable transcript") {
             let frame = passage.frame
-            let header = self.element("conversation.heading")
-            let top = max(transcript.frame.minY, header.frame.maxY)
             let findControls = field.frame.union(closeFind.frame)
-            return passage.isHittable && frame.minY >= top && frame.maxY <= transcript.frame.maxY
-                && !frame.intersects(findControls)
+            return passage.isHittable && frame.minY >= findControls.maxY && frame.maxY <= transcript.frame.maxY
         }
         shot("find-paragraph-largest-text", wholeScreen: true)
         closeFind.tap()
@@ -2617,7 +2618,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntil("the exact match remains in view after closing Find") {
             let frame = passage.frame
             let header = self.element("conversation.heading")
-            return passage.isHittable && frame.minY >= max(header.frame.maxY, transcript.frame.minY)
+            return header.exists && passage.isHittable && frame.minY >= max(header.frame.maxY, transcript.frame.minY)
                 && frame.maxY <= editor.frame.minY
         }
     }
@@ -3003,6 +3004,30 @@ final class TranscriptTests: EvenerUITestCase {
         shot("heading-ends-page-up")
     }
 
+    /// The large heading and the bar's inline title take turns: the heading at
+    /// the live end with Find closed, the title otherwise.
+    func testTheHeadingFoldsToTheInlineTitleForFindAndReadingBack() {
+        openLongConversation()
+        let heading = waitFor("conversation.heading")
+        let barName = inlineTitle(reading: waitFor("conversation.title").label)
+        XCTAssertFalse(barName.exists, "the bar names the conversation above its heading")
+
+        tap("conversation.find")
+        waitFor("find.field")
+        waitFor(barName)
+        waitUntilGone(heading)
+        shot("heading-folded-find")
+
+        tap("find.done")
+        waitFor(heading)
+        waitUntilGone(barName)
+
+        drag(element("transcript"), by: 260)
+        waitFor(barName)
+        waitUntilGone(heading)
+        shot("heading-folded-reading")
+    }
+
     /// Drags the transcript `dy` points vertically, slowly enough that the
     /// list is following the finger rather than coasting.
     private func drag(_ transcript: XCUIElement, by dy: CGFloat) {
@@ -3020,8 +3045,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// A search moves the transcript itself. That is not the person reading
-    /// earlier messages, so the heading stays where it is.
-    func testTheSessionHeadingStaysWhileFindMovesTheTranscript() {
+    /// earlier messages, so closing Find brings the heading back.
+    func testFindsJumpsDoNotPutTheSessionHeadingAway() {
         openLongConversation()
         waitFor("conversation.heading")
         tap("conversation.find")
@@ -3032,6 +3057,7 @@ final class TranscriptTests: EvenerUITestCase {
 
         tap("find.next")
         waitUntil("the search moves to another match") { count.label != first }
+        tap("find.done")
         let heading = waitFor("conversation.heading")
         XCTAssertGreaterThan(heading.frame.height, 0, "a search jump put the heading away")
     }
@@ -3057,14 +3083,13 @@ final class TranscriptTests: EvenerUITestCase {
         let passage = waitFor("find.passage")
         waitUntilStill(passage, "the search settles on the last message")
         shot("find-end-hidden-heading")
-        XCTAssertTrue(!heading.exists || heading.frame.height == 0,
-                      "a search at the end revealed the heading the person scrolled away")
-
         // The search really moved the transcript: closing it leaves the end
         // in view, with no way back to the latest message.
         tap("find.done")
         waitUntilGone(element("find.field"))
         waitUntilGone(jumpToLatest)
+        XCTAssertTrue(!heading.exists || heading.frame.height == 0,
+                      "a search at the end revealed the heading the person scrolled away")
     }
 
     // MARK: A saved copy
