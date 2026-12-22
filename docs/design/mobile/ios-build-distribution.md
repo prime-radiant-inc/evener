@@ -18,6 +18,10 @@ root, run `ios/scripts/test-kit.sh` and `ios/scripts/ui-test.sh` for local
 qualification. The [iOS development guide](../../../ios/README.md) covers
 device builds and simulator setup.
 
+The workflow runs as two jobs side by side: `kit-and-archive` (distribution
+controls, design boards, core tests, hub pairing and the archive) and
+`simulator-tests`. The `qualification` job passes only when both succeed.
+
 The [nightly Board workflow](../../../.github/workflows/ios-board-nightly.yml)
 runs the full `BoardTests` class on a fresh iPhone Duo at 10:23 UTC. Pushes,
 pull requests and merge queue builds keep the share and open-and-send smoke
