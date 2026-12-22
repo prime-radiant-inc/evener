@@ -553,9 +553,11 @@ resets what is open.
 
 A long notice has the sent message's menu on touch and hold, folded or
 opened: Quote in reply, Select text…, Copy, Share. Copy takes the whole
-notice, and Select text… opens the sheet where any range can be picked. In
-a read-only transcript of another agent the menu is Copy and Share only
-(board 3). A tap still folds and opens it.
+notice, and Select text… opens the sheet where any range can be picked
+(board 3). In a read-only transcript of another agent, notices and messages
+offer Select text…, Copy and Share, and neither the menu nor the sheet has
+Quote in reply: there is no draft to quote into. A tap still folds and opens
+the notice.
 
 The taps are: a stretch's count line opens to its intents; an intent opens
 its tool call and body together; the "Full details" row opens the evidence
