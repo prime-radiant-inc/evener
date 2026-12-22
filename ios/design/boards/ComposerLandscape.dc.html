@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Typing in landscape</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--sel:#B1C2FF;--desk:#E9ECF1;--glass:rgba(255,255,255,.82)}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--sel:#454C74;--desk:#060607;--glass:rgba(37,41,49,.86)}
+.D [data-today],.D [data-light-only],.D .lo{display:none}
+.sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
+.sheet *{box-sizing:border-box}
+.sheet :where(p,h1,h2,ul){margin:0}
+.sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
+.T{font:700 34px/40px var(--ny)}
+.lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
+.lede b{color:var(--ink);font-weight:600}
+.h{font:600 15px/20px var(--sf);color:var(--ink)}
+.w{font:13px/18px var(--sf);color:var(--ink2)}
+.w b,.ul b{color:var(--ink);font-weight:600}
+.w code,.ul code,.tk code,.lede code{font:12px/18px var(--mono);color:var(--ink)}
+.m{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.pans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;align-items:start}
+.pans.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pan{background:var(--paper);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.ul{padding-left:16px;display:flex;flex-direction:column;gap:6px;font:13px/18px var(--sf);color:var(--ink2)}
+.pick{display:inline-block;padding:0 6px;border-radius:8px;background:var(--accent);color:var(--onaccent);font:600 11px/16px var(--sf);vertical-align:1px}
+.scs{display:flex;flex-wrap:wrap;gap:44px 32px;align-items:flex-start}
+.sc{display:flex;flex-direction:column;gap:10px}
+.lb,.pr{display:flex;gap:24px;align-items:flex-start}
+.lb .m{width:402px}
+.sc>.ul{max-width:828px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
+.none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
+.tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
+.tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
+.tk thead th{border-top:0;color:var(--ink3);padding-top:0}
+.tk tbody th{color:var(--ink);font-weight:600;white-space:nowrap}
+
+.ph{width:402px;flex:none;position:relative;overflow:hidden;background:var(--paper);color:var(--ink);padding:0 16px 16px;font:15px/20px var(--sf)}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tb{display:flex;align-items:center;gap:8px;height:60px}
+.gap{flex:1}
+.tt{flex:1;min-width:0;text-align:center;font:600 17px/22px var(--sf);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .gb,.gp{height:44px;border-radius:22px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);display:flex;align-items:center;justify-content:center;flex:none;color:var(--ink)}
+.sheet .gb{width:44px}
+.gp{padding:0 4px}
+.sheet .gp button{width:40px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--link)}
+.sheet .gb.new{background:var(--accent);color:var(--onaccent);box-shadow:none}
+.sheet .gb.wd{width:auto;padding:0 16px;gap:8px;font:600 15px/20px var(--sf)}
+.mh{font:700 34px/41px var(--ny);display:flex;align-items:center;gap:10px;padding:2px 0 10px}
+.dn::after{content:"";width:9px;height:9px;border:solid var(--ink2);border-width:0 2.4px 2.4px 0;transform:rotate(45deg);margin-top:-6px}
+.ct{font:700 22px/27px var(--ny)}
+.ct.dn{display:flex;align-items:center;gap:8px}
+.ct.dn::after{width:7px;height:7px;border-width:0 2px 2px 0;margin-top:-4px}
+.sh{font:600 20px/25px var(--ny);padding:24px 0 4px}
+.strip{display:flex;gap:22px;border-block:1px solid var(--hair);padding:8px 0;white-space:nowrap}
+.strip span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}.strip b{display:flex;align-items:center;font:600 17px/22px var(--sf);color:var(--ink)}
+.strip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim);margin-right:6px}
+
+.lr{position:relative;display:flex;flex-direction:column;gap:2px;min-height:44px;padding:12px 0 12px 20px;justify-content:center}
+.lr+.lr::before,.hr::before{content:"";position:absolute;left:20px;right:0;top:0;height:1px;background:var(--hair)}
+.l1{display:flex;align-items:flex-start;gap:10px}
+.ti{flex:1;min-width:0;font:17px/22px var(--sf);color:var(--ink)}
+.hv{font-weight:600}
+.l1 .m{flex:none;padding-top:3px}
+.l2{font:15px/20px var(--sf);color:var(--ink2)}
+.l3{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.nest{margin-left:16px}
+.dim .ti{color:var(--ink3)}
+.lr>.ic,.r>.ic{position:absolute;left:-2px;top:15px;width:16px;height:16px;color:var(--ink3)}
+.dot,.dia,.ring,.un,.half,.open,.done{position:absolute;left:1px;top:18px;width:11px;height:11px;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:19px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.ring{border:1.8px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green);transform:rotate(40deg)}
+.un{left:2.5px;top:19.5px;width:8px;height:8px;background:var(--ink)}
+.open,.half,.done{left:0;top:17px;width:13px;height:13px;border:1.6px solid var(--ink2)}
+.half{background:linear-gradient(90deg,var(--ink2) 50%,transparent 50%)}
+.done{background:var(--ink2)}
+.st .dot,.st .dia,.st .ring,.ll .dot,.ll .dia,.ll .ring{position:static;flex:none}
+.pt{display:flex;align-items:flex-end;gap:3px;height:20px;flex:none;margin-top:1px}
+.pt i{width:3px;height:3px;border-radius:1.5px;background:var(--green)}
+.pt .z{background:var(--ink3);opacity:.6}
+
+.p{font:17px/25.5px var(--ny);color:var(--ink)}
+.a{font:15px/21px var(--ny);color:var(--ink2)}
+.s{font:15px/20px var(--sf);color:var(--ink2)}
+.c{font:13px/19.5px var(--mono);color:var(--ink)}
+.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;font:15px/20px var(--sf);color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.k{flex:none}
+.n{color:var(--ink)}
+.i{font:italic 15px/20px var(--ny)}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}
+.l::after{margin-left:auto;margin-right:3px}
+.out::after{content:"";flex:none;margin-left:auto;margin-right:2px;width:8px;height:8px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;background:linear-gradient(to top right,transparent calc(50% - .8px),var(--ink3) calc(50% - .8px),var(--ink3) calc(50% + .8px),transparent calc(50% + .8px))}
+.ud{width:8px;height:14px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-left:3px}
+.bub{margin-left:auto;width:fit-content;max-width:310px;padding:10px 14px;border-radius:20px;background:#4F5BF5;color:#fff;font:17px/23.5px var(--sf)}
+.red{color:var(--redink)}
+.amb{color:var(--amberink)}
+.hl{background:var(--sel);border-radius:4px;padding:1px 0}
+.hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
+.st .m{margin-left:auto;font-weight:400}
+.rt{font:600 17px/22px var(--sf);color:var(--ink)}
+.row{display:flex;align-items:center;gap:12px}
+.end{justify-content:flex-end}
+.sheet .btn{height:44px;padding:0 20px;border-radius:22px;background:var(--wash);color:var(--ink);font:600 17px/22px var(--sf);flex:none;display:flex;align-items:center;gap:8px}
+.sheet .btn.go{background:var(--accent);color:var(--onaccent)}
+.sheet .btn.sq{width:44px;padding:0;justify-content:center}
+.sheet .opt{display:flex;align-items:flex-start;gap:12px;min-height:44px;padding:11px 12px;border-radius:12px;background:var(--wash);font:500 17px/22px var(--sf);color:var(--ink);width:100%}
+.opt i{flex:none;width:20px;height:20px;margin-top:1px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.opt i.on{background:var(--accent);box-shadow:inset 0 0 0 5px var(--accent),inset 0 0 0 20px var(--onaccent)}
+.fld{min-height:44px;padding:11px 12px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--edge);font:17px/22px var(--sf);color:var(--ink3)}
+.dock{display:flex;flex-direction:column;gap:8px;padding-top:8px}
+.flo{display:flex;align-items:center;justify-content:flex-end;height:44px;position:relative}
+.flo .mid{position:absolute;left:50%;transform:translateX(-50%)}
+.cmp{display:flex;align-items:center;gap:10px;min-height:44px;border-radius:22px;padding:0 5px 0 12px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);font:17px/22px var(--sf);color:var(--ink3)}
+.cmp.tall{flex-direction:column;align-items:stretch;gap:0;padding:0 5px 5px 12px}
+.cmp .tx{color:var(--ink);padding:11px 4px 6px}
+.cmp .ft{display:flex;align-items:center;gap:8px;min-height:34px;font:15px/20px var(--sf);color:var(--ink2)}
+.cmp .ic{color:var(--ink)}
+.disc{width:34px;height:34px;border-radius:17px;background:var(--accent);color:var(--onaccent);display:flex;align-items:center;justify-content:center;flex:none;margin-left:auto}
+.cmp .disc .ic{color:var(--onaccent);width:18px;height:18px}
+.disc.off{opacity:.35}
+.cx{width:16px;height:16px;border-radius:50%;border:2px solid var(--wash);border-top-color:var(--accent);flex:none}
+.chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px 0 8px;border-radius:8px;background:var(--wash);font:13px/18px var(--mono);color:var(--ink)}
+.chip .ic{width:14px;height:14px;color:var(--ink3)}
+.thumb{width:56px;height:56px;border-radius:8px;background:linear-gradient(135deg,var(--wash),var(--edge));flex:none}
+.lab{font:600 13px/18px var(--sf);color:var(--ink2);padding:16px 0 6px}
+.b{background:var(--inset);border-radius:12px;padding:10px 12px;overflow:hidden}
+.b .c{white-space:pre-wrap;word-break:break-word}
+.bh{display:flex;align-items:center;gap:8px;padding-bottom:8px;color:var(--ink3)}
+.bh .c{color:var(--ink2);flex:1;min-width:0}
+.bh .ic{width:16px;height:16px}
+.dl{margin:0 -12px;padding:0 12px}
+.da{background:var(--add)}
+.dd{background:var(--del)}
+.ll{display:flex;align-items:center;gap:8px;min-height:44px;font:15px/20px var(--sf);color:var(--ink2)}
+.kv{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:11px 0;font:15px/20px var(--sf);color:var(--ink2)}
+.kv .v{color:var(--ink);text-align:right;min-width:0}
+.gauge{height:4px;border-radius:2px;background:var(--wash);overflow:hidden}
+.gauge i{display:block;height:4px;width:8%;background:var(--ink2);border-radius:2px}
+.tog{width:51px;height:31px;border-radius:16px;background:var(--accent);position:relative;flex:none}
+.tog::after{content:"";position:absolute;right:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--edge);margin:6px auto 0}
+.sw{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.sw div{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.sw i{display:block;width:96px;height:60px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)}
+
+.ax .ti{font-size:40px;line-height:48px}
+.ax .l2{font-size:36px;line-height:43px}
+.ax .l3,.ax .m{font-size:33px;line-height:40px}
+.ax .mh{font-size:48px;line-height:57px}
+.ax .sh{font-size:43px;line-height:51px;padding-top:28px}
+.ax .lr{padding-left:28px;gap:4px}
+.ax .lr+.lr::before{left:28px}
+.ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:26px}
+.ax .dia{width:16px;height:16px;left:2px;top:28px;border-radius:3px}
+.ax .ring{border-width:3px}
+.ax .st{font-size:36px;line-height:43px;gap:14px}
+.ax .rt{font-size:40px;line-height:48px}
+.ax .s{font-size:36px;line-height:43px}
+.sheet .ax .btn{height:auto;min-height:72px;padding:12px 28px;border-radius:36px;font-size:40px;line-height:48px;justify-content:center;text-align:center;width:100%;flex-wrap:wrap}
+.ax .card{padding:20px;gap:12px}
+.ax .strip{font-size:33px;line-height:40px;min-height:60px}
+.l2 b{font-weight:600}
+.c2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cv{display:inline-block;flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin:0 2px 1px 6px}
+.cv.op{transform:rotate(135deg);margin-bottom:3px}
+.big{font:17px/22px var(--sf)}
+.sheet .pl{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--ink2);margin:-12px -10px -12px 0;flex:none}
+.stk{display:flex;gap:26px;border-block:1px solid var(--hair);padding:8px 0;width:370px}
+.stk span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}
+.stk b{font:700 20px/24px var(--ny);color:var(--ink)}
+.fold{position:absolute;left:0;right:0;top:812px;height:0;border-top:1px dashed var(--edge);z-index:2}
+.fold::after{content:"bottom of the screen";position:absolute;right:8px;top:-17px;font:11px/14px var(--sf);color:var(--ink3);background:var(--paper);padding:0 4px;border-radius:4px}
+.sheet .chip button{display:flex;color:var(--ink3)}
+.sheet .pill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:17px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 4px 12px rgba(0,0,0,.06);font:15px/20px var(--sf);color:var(--ink)}
+.pill .ring,.pill .dot,.pill .dia{position:static;flex:none}
+.pill .ic{width:16px;height:16px;color:var(--ink3)}
+.fadetop{-webkit-mask-image:linear-gradient(transparent,#000 30px);mask-image:linear-gradient(transparent,#000 30px)}
+.r>.dot,.r>.ring{top:17px}
+.r>.dia{top:18px}
+.blk{background:var(--wash);border-radius:12px;margin:0 -8px;padding:8px}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ax .ti{flex:none}
+.ax .pt{zoom:1.6}
+.ax .cv{width:10px;height:10px;border-width:2.6px 2.6px 0 0}
+.ax.ph{padding-bottom:24px}
+.tile{display:flex;flex-direction:column;gap:8px}
+.tile>div:first-child{height:96px;display:flex;align-items:center;justify-content:center;padding:12px}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px}
+.rad{display:flex;gap:20px;align-items:flex-end}
+.rad div{display:flex;flex-direction:column;gap:6px}
+.rad i{display:block;width:88px;height:56px;background:var(--raised);box-shadow:0 0 0 1px var(--edge)}
+.sheet .pill{max-width:100%;white-space:nowrap}
+.ou{width:12px;height:12px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin:5px 2px 0 auto}
+.kv.hr::before{left:0}
+.tk.wr tbody th{white-space:normal;width:48%}
+</style>
+</helmet>
+<div class="sheet L" style="width: 1876px; height: 2492px">
+<h1 class="T">Typing in landscape</h1>
+<p class="lede">Build this with boards 17 and 28. In landscape the keyboard leaves 178 pt, and today the toolbar and the heading take 130 of them. Answering a question, you can't see the question, most of your answer, or Next. <b>While you type in landscape, the toolbar and the heading step aside, for a message and for an answer. An answer keeps its question above it and Next or Send beside it.</b> Portrait does not change, and nor does landscape with the keyboard away.</p>
+<div class="pans" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>The toolbar and the heading step aside while you type</b>, at every text size. Why: folding only the heading leaves 100 pt, and the question card needs 119 at the default size and 165 at size 3.</li>
+<li><b>They come back as soon as the keyboard goes</b>, however it goes: you drag the conversation or the card down, Next opens a question you haven't started typing in, you send, or you turn the phone upright.</li>
+<li><b>The card shows three things while you type:</b> the question, your answer, and Next or Send. The options, the question's short label, its reason and "If unanswered" come back with the toolbar. Why: today the options sit between the question and the field, so only one of the two can show.</li>
+<li><b>Next and Send sit beside the answer</b>, not under it. They are the same buttons and do the same thing. Why: the screen is wide and short.</li>
+</ul>
+<p class="w"><b>The cost:</b> Back, Session details and Find are away while you type in landscape. Drag down to put the keyboard away and they are there.</p>
+</div>
+<div class="pan">
+<p class="h">What gives way, in order</p>
+<ol class="ul" style="margin:0">
+<li><b>The toolbar and the heading.</b></li>
+<li><b>The rest of the card</b>, as on the left. These two are fixed, so nothing jumps as you type.</li>
+<li><b>More lines of the answer.</b> It starts at one line and grows only into room that is left, up to today's four. Past that it scrolls inside the field, and the line with the cursor always shows.</li>
+<li><b>The line with "Question" and its two arrows.</b></li>
+<li><b>The question's second line and later.</b> It is cut at its end. VoiceOver still reads all of it.</li>
+<li><b>The status capsule</b>, last, and only within board 28's limits: at an accessibility size, with the keyboard up, when it does not fit.</li>
+</ol>
+<p class="w"><b>Never:</b> one line of the question, one line of the answer, and Next or Send.</p>
+<p class="w">Items 4 and 5 are settled when the keyboard comes up, so the question never loses a line to your answer.</p>
+<p class="w">At accessibility sizes the words on Next and Send stop growing where Steer does today, and touch and hold shows them large. Every target stays 44 pt or more.</p>
+</div>
+<div class="pan">
+<p class="h">The room, in points</p>
+<table class="tk">
+<thead><tr><th scope="col"></th><th scope="col">Default</th><th scope="col">Size 3</th></tr></thead>
+<tbody>
+<tr><th scope="row">18 Pro, above the keyboard</th><td>178</td><td>178</td></tr>
+<tr><th scope="row">Under today's heading</th><td>48</td><td>none</td></tr>
+<tr><th scope="row">Under the toolbar alone</th><td>100</td><td>100</td></tr>
+<tr><th scope="row">Question card, at its least</th><td>119</td><td>165</td></tr>
+<tr><th scope="row">Question card, as drawn</th><td>169</td><td>165</td></tr>
+<tr><th scope="row">Message box, one line</th><td>91</td><td>117</td></tr>
+<tr><th scope="row">Status capsule, one line</th><td>50</td><td>64</td></tr>
+</tbody>
+</table>
+<p class="w">Card heights include the 16 pt the conversation keeps below its last item. In landscape while typing, the card's own padding is 12, and 8 at accessibility sizes, instead of 16.</p>
+<p class="w">The default column's first three rows are read off the capture. <b>Size 3 is worked out, not measured:</b> it assumes the same keyboard height. An iPhone SE should leave about 174, by my estimate, so what is drawn here also fits there.</p>
+</div>
+<div class="pan">
+<p class="h">A message and an answer</p>
+<ul class="ul">
+<li><b>The same rule</b> takes the toolbar and the heading away and brings them back.</li>
+<li><b>The one difference:</b> a message has no question to keep in sight, so the room above the box goes to the status capsule and the conversation.</li>
+<li><b>The box keeps its landscape rules.</b> At size 3, one line of text. At the default size, up to today's three, as many whole lines as fit. The model and effort stay on the controls line.</li>
+<li><b>A note on a chosen option</b> is typed in the same layout, with the note's field in the answer's place.</li>
+</ul>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li><code>QuestionDock.swift</code>, <code>ConversationTitle.swift</code>, <code>ConversationChrome.swift</code>, <code>TranscriptView.swift</code>.</li>
+<li>All three must hold: the window's height is compact, the on-screen keyboard is up, and it is up for the message box or a field in the question card. Find keeps its own layout, and a hardware keyboard changes nothing.</li>
+<li>On a Duo whose toolbar is the side rail, the rail stays: it takes no height.</li>
+<li>Keep the answer's field the same view when the card changes shape, or it drops the keyboard.</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc" style="width:874px">
+<p class="h">Answering a question, today</p>
+<p class="m">Captured 2026-12-22, iPhone 18 Pro, default size</p>
+<div class="cap" style="width:874px;height:402px" role="img" aria-label="Today in landscape: the toolbar and heading fill the top, a cut-off piece of the answer field shows, and Next is hidden behind the keyboard's suggestions"><img src="/_blob/60891e566409d063073a3c1203446fe4" style="width:874px;height:402px" alt=""></div>
+<ul class="ul">
+<li>The question is out of sight, the field is cut, and Next is under the keyboard's suggestions.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">Answering a question</p>
+<p class="m">Proposed, iPhone 18 Pro, default size</p>
+<div class="ph sp" style="width:874px;height:402px;padding:0;display:flex;flex-direction:column">
+<div style="height:178px;flex:none;padding:0 78px 16px;display:flex;flex-direction:column;justify-content:flex-end">
+<div class="card" style="width:640px;padding:12px 16px;gap:0;border:0;box-shadow:0 0 0 1px var(--hair)">
+<div class="row" style="height:20px;gap:0"><p class="st"><span class="dot"></span><span class="amb">Question</span></p><span class="gap"></span><span style="display:flex;align-items:center;margin:-12px -12px -12px 0"><button aria-label="Previous question, not available" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;opacity:.3"><i class="cv" style="width:8px;height:8px;border-color:var(--ink);border-width:2px 2px 0 0;transform:rotate(225deg);margin:0"></i></button><span class="m">1 of 2</span><button aria-label="Next question" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center"><i class="cv" style="width:8px;height:8px;border-color:var(--ink);border-width:2px 2px 0 0;margin:0"></i></button></span></div>
+<p class="p" style="margin-top:6px">What should the rate limit key on?</p>
+<div class="row" style="margin-top:8px;gap:8px;align-items:flex-end">
+<p class="fld" style="flex:1;min-width:0;padding:11px 16px;font:17px/23.5px var(--sf);color:var(--ink);background:var(--inset)">Per customer account, with a smaller limit for<br>each key so one script can't use it all up<i style="display:inline-block;width:2px;height:21px;border-radius:1px;background:var(--accent);vertical-align:-4px;margin-left:1px"></i></p>
+<button class="btn go">Next question</button>
+</div>
+</div>
+</div>
+<div class="m" role="img" aria-label="The keyboard" style="height:224px;flex:none;background:var(--wash);border-radius:22px 22px 0 0;display:flex;align-items:center;justify-content:center">Keyboard with its suggestions, 224 pt</div>
+</div>
+<ul class="ul">
+<li>The question, two lines of the answer and Next all show. On the last question the button reads Send answers.</li>
+<li>This question has a second paragraph, a link. It steps aside with the options, because it does not fit.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">After Next, the keyboard goes and everything is back</p>
+<p class="m">Captured 2026-12-22, iPhone 18 Pro, default size. No change from this board</p>
+<div class="cap" style="width:874px;height:402px" role="img" aria-label="In landscape with the keyboard away: the toolbar, the heading, and the second question with its options"><img src="/_blob/43dc7840de4e0ec317126a85ec5ac843" style="width:874px;height:402px" alt=""></div>
+<ul class="ul">
+<li>The second question opens at its top with its options, and there is nothing to type yet.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">Answering a question at size 3</p>
+<p class="m">Proposed, iPhone 18 Pro, accessibility size 3</p>
+<div class="ph sp" style="width:874px;height:402px;padding:0;display:flex;flex-direction:column">
+<div style="height:178px;flex:none;padding:0 78px 16px;display:flex;flex-direction:column;justify-content:flex-end">
+<div class="card" style="width:718px;padding:8px 16px;gap:0;border:0;box-shadow:0 0 0 1px var(--hair)">
+<p class="p c1" style="font-size:40px;line-height:60px;white-space:nowrap">What should the rate limit key on?</p>
+<div class="row" style="margin-top:6px;gap:8px;align-items:center">
+<p class="fld" style="flex:1;min-width:0;padding:6px 16px;font:40px/55px var(--sf);color:var(--ink);background:var(--inset);white-space:nowrap;overflow:hidden">Per customer account<i style="display:inline-block;width:3px;height:44px;border-radius:2px;background:var(--accent);vertical-align:-8px;margin-left:2px"></i></p>
+<button class="btn go" style="height:50px;border-radius:25px;font:600 23px/28px var(--sf)">Next question</button>
+</div>
+</div>
+</div>
+<div class="m" role="img" aria-label="The keyboard" style="height:224px;flex:none;background:var(--wash);border-radius:22px 22px 0 0;display:flex;align-items:center;justify-content:center">Keyboard with its suggestions, 224 pt</div>
+</div>
+<ul class="ul">
+<li>One line of each, at full size. The "Question" line is away, so its arrows are too; Next still goes on, and the arrows come back when the keyboard goes.</li>
+<li>A longer question is cut at the end of this line. Put the keyboard away to read the rest.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">Writing a message while a turn runs</p>
+<p class="m">Proposed, iPhone 18 Pro, default size</p>
+<div class="ph sp" style="width:874px;height:402px;padding:0;display:flex;flex-direction:column">
+<div style="height:178px;flex:none;display:flex;flex-direction:column">
+<div style="height:50px;flex:none;padding:5px 78px 0"><button class="pill"><span class="ring"></span>1 agent running<i class="cv"></i></button></div>
+<div style="flex:1;min-height:0"></div>
+<div style="padding:4px 74px 8px;flex:none">
+<div class="cmp tall" style="padding:0">
+<p style="font:17px/22px var(--sf);color:var(--ink);padding:11px 16px 2px;white-space:nowrap">Run the race tests again, then update the changelog. If the dispatcher test still fails,<br>stop there and tell me what it printed<i style="display:inline-block;width:2px;height:20px;border-radius:1px;background:var(--accent);vertical-align:-4px;margin-left:1px"></i></p>
+<div style="display:flex;align-items:center;height:44px;padding-right:5px;font:15px/20px var(--sf);color:var(--ink2);white-space:nowrap"><button aria-label="Add to message" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex:none"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><span class="gap"></span><span class="cx" role="img" aria-label="Context used" style="margin-right:4px"></span><button aria-label="Model, meridian-large-2" style="height:44px;padding-right:10px;display:flex;align-items:center">meridian-large-2<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button><button aria-label="Effort, High" style="height:44px;min-width:44px;padding-right:10px;display:flex;align-items:center">High<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button><button class="btn" style="padding:0 14px;font-size:15px;margin-right:6px">Steer</button><span class="disc" style="margin-left:0" role="img" aria-label="Queue"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7h9M14 12h7M4 17h17M7 5v6M4 8h6"/></svg></span></div>
+</div>
+</div>
+</div>
+<div class="m" role="img" aria-label="The keyboard" style="height:224px;flex:none;background:var(--wash);border-radius:22px 22px 0 0;display:flex;align-items:center;justify-content:center">Keyboard with its suggestions, 224 pt</div>
+</div>
+<ul class="ul">
+<li>The status capsule stays, as board 28 says it must at this size, and two lines of the message fit under it. With no status, three do.</li>
+</ul>
+</section>
+<section class="sc" style="width:874px">
+<p class="h">Writing a message at size 3</p>
+<p class="m">Proposed, iPhone 18 Pro, accessibility size 3</p>
+<div class="ph sp" style="width:874px;height:402px;padding:0;display:flex;flex-direction:column">
+<div style="height:178px;flex:none;display:flex;flex-direction:column">
+<div style="flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:0 78px"><p class="p fadetop" style="font-size:40px;line-height:60px">Still running.</p></div>
+<div style="padding:4px 74px 8px;flex:none">
+<div class="cmp tall" style="padding:0">
+<p style="font:40px/48px var(--sf);color:var(--ink);padding:11px 16px 2px;white-space:nowrap;overflow:hidden">again, then update the changelog<i style="display:inline-block;width:3px;height:44px;border-radius:2px;background:var(--accent);vertical-align:-8px;margin-left:2px"></i></p>
+<div style="display:flex;align-items:center;height:44px;padding-right:5px;font:36px/43px var(--sf);color:var(--ink2);white-space:nowrap"><button aria-label="Add to message" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex:none"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button aria-label="Model, meridian-large-2" style="display:flex;align-items:center;gap:8px;height:44px;padding:0 16px 0 4px"><span class="cx" style="width:31px;height:31px;border-width:5px"></span>meridian-large-2<svg class="ud" style="width:13px;height:23px;margin:0" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button><button aria-label="Effort, High" style="display:flex;align-items:center;gap:6px;height:44px">High<svg class="ud" style="width:13px;height:23px;margin:0" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button><span class="gap"></span><button class="btn" style="padding:0 14px;font-size:21px;margin-right:6px">Steer</button><span class="disc" style="margin-left:0" role="img" aria-label="Queue"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7h9M14 12h7M4 17h17M7 5v6M4 8h6"/></svg></span></div>
+</div>
+</div>
+</div>
+<div class="m" role="img" aria-label="The keyboard" style="height:224px;flex:none;background:var(--wash);border-radius:22px 22px 0 0;display:flex;align-items:center;justify-content:center">Keyboard with its suggestions, 224 pt</div>
+</div>
+<ul class="ul">
+<li>One line of the message, the one with the cursor, and one of the conversation, which is what you drag to put the keyboard away.</li>
+<li>The status capsule needs 64 and 61 are left, so here it steps aside under board 28's limits.</li>
+</ul>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1876,"height":2492}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The message box at the largest text size, dark</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--sel:#B1C2FF;--desk:#E9ECF1;--glass:rgba(255,255,255,.82)}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--sel:#454C74;--desk:#060607;--glass:rgba(37,41,49,.86)}
+.D [data-today],.D [data-light-only],.D .lo{display:none}
+.sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
+.sheet *{box-sizing:border-box}
+.sheet :where(p,h1,h2,ul){margin:0}
+.sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
+.T{font:700 34px/40px var(--ny)}
+.lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
+.lede b{color:var(--ink);font-weight:600}
+.h{font:600 15px/20px var(--sf);color:var(--ink)}
+.w{font:13px/18px var(--sf);color:var(--ink2)}
+.w b,.ul b{color:var(--ink);font-weight:600}
+.w code,.ul code,.tk code,.lede code{font:12px/18px var(--mono);color:var(--ink)}
+.m{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.pans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;align-items:start}
+.pans.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pan{background:var(--paper);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.ul{padding-left:16px;display:flex;flex-direction:column;gap:6px;font:13px/18px var(--sf);color:var(--ink2)}
+.pick{display:inline-block;padding:0 6px;border-radius:8px;background:var(--accent);color:var(--onaccent);font:600 11px/16px var(--sf);vertical-align:1px}
+.scs{display:flex;flex-wrap:wrap;gap:44px 32px;align-items:flex-start}
+.sc{display:flex;flex-direction:column;gap:10px}
+.lb,.pr{display:flex;gap:24px;align-items:flex-start}
+.lb .m{width:402px}
+.sc>.ul{max-width:828px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
+.none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
+.tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
+.tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
+.tk thead th{border-top:0;color:var(--ink3);padding-top:0}
+.tk tbody th{color:var(--ink);font-weight:600;white-space:nowrap}
+
+.ph{width:402px;flex:none;position:relative;overflow:hidden;background:var(--paper);color:var(--ink);padding:0 16px 16px;font:15px/20px var(--sf)}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tb{display:flex;align-items:center;gap:8px;height:60px}
+.gap{flex:1}
+.tt{flex:1;min-width:0;text-align:center;font:600 17px/22px var(--sf);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .gb,.gp{height:44px;border-radius:22px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);display:flex;align-items:center;justify-content:center;flex:none;color:var(--ink)}
+.sheet .gb{width:44px}
+.gp{padding:0 4px}
+.sheet .gp button{width:40px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--link)}
+.sheet .gb.new{background:var(--accent);color:var(--onaccent);box-shadow:none}
+.sheet .gb.wd{width:auto;padding:0 16px;gap:8px;font:600 15px/20px var(--sf)}
+.mh{font:700 34px/41px var(--ny);display:flex;align-items:center;gap:10px;padding:2px 0 10px}
+.dn::after{content:"";width:9px;height:9px;border:solid var(--ink2);border-width:0 2.4px 2.4px 0;transform:rotate(45deg);margin-top:-6px}
+.ct{font:700 22px/27px var(--ny)}
+.ct.dn{display:flex;align-items:center;gap:8px}
+.ct.dn::after{width:7px;height:7px;border-width:0 2px 2px 0;margin-top:-4px}
+.sh{font:600 20px/25px var(--ny);padding:24px 0 4px}
+.strip{display:flex;gap:22px;border-block:1px solid var(--hair);padding:8px 0;white-space:nowrap}
+.strip span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}.strip b{display:flex;align-items:center;font:600 17px/22px var(--sf);color:var(--ink)}
+.strip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim);margin-right:6px}
+
+.lr{position:relative;display:flex;flex-direction:column;gap:2px;min-height:44px;padding:12px 0 12px 20px;justify-content:center}
+.lr+.lr::before,.hr::before{content:"";position:absolute;left:20px;right:0;top:0;height:1px;background:var(--hair)}
+.l1{display:flex;align-items:flex-start;gap:10px}
+.ti{flex:1;min-width:0;font:17px/22px var(--sf);color:var(--ink)}
+.hv{font-weight:600}
+.l1 .m{flex:none;padding-top:3px}
+.l2{font:15px/20px var(--sf);color:var(--ink2)}
+.l3{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.nest{margin-left:16px}
+.dim .ti{color:var(--ink3)}
+.lr>.ic,.r>.ic{position:absolute;left:-2px;top:15px;width:16px;height:16px;color:var(--ink3)}
+.dot,.dia,.ring,.un,.half,.open,.done{position:absolute;left:1px;top:18px;width:11px;height:11px;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:19px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.ring{border:1.8px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green);transform:rotate(40deg)}
+.un{left:2.5px;top:19.5px;width:8px;height:8px;background:var(--ink)}
+.open,.half,.done{left:0;top:17px;width:13px;height:13px;border:1.6px solid var(--ink2)}
+.half{background:linear-gradient(90deg,var(--ink2) 50%,transparent 50%)}
+.done{background:var(--ink2)}
+.st .dot,.st .dia,.st .ring,.ll .dot,.ll .dia,.ll .ring{position:static;flex:none}
+.pt{display:flex;align-items:flex-end;gap:3px;height:20px;flex:none;margin-top:1px}
+.pt i{width:3px;height:3px;border-radius:1.5px;background:var(--green)}
+.pt .z{background:var(--ink3);opacity:.6}
+
+.p{font:17px/25.5px var(--ny);color:var(--ink)}
+.a{font:15px/21px var(--ny);color:var(--ink2)}
+.s{font:15px/20px var(--sf);color:var(--ink2)}
+.c{font:13px/19.5px var(--mono);color:var(--ink)}
+.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;font:15px/20px var(--sf);color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.k{flex:none}
+.n{color:var(--ink)}
+.i{font:italic 15px/20px var(--ny)}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}
+.l::after{margin-left:auto;margin-right:3px}
+.out::after{content:"";flex:none;margin-left:auto;margin-right:2px;width:8px;height:8px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;background:linear-gradient(to top right,transparent calc(50% - .8px),var(--ink3) calc(50% - .8px),var(--ink3) calc(50% + .8px),transparent calc(50% + .8px))}
+.ud{width:8px;height:14px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-left:3px}
+.bub{margin-left:auto;width:fit-content;max-width:310px;padding:10px 14px;border-radius:20px;background:#4F5BF5;color:#fff;font:17px/23.5px var(--sf)}
+.red{color:var(--redink)}
+.amb{color:var(--amberink)}
+.hl{background:var(--sel);border-radius:4px;padding:1px 0}
+.hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
+.st .m{margin-left:auto;font-weight:400}
+.rt{font:600 17px/22px var(--sf);color:var(--ink)}
+.row{display:flex;align-items:center;gap:12px}
+.end{justify-content:flex-end}
+.sheet .btn{height:44px;padding:0 20px;border-radius:22px;background:var(--wash);color:var(--ink);font:600 17px/22px var(--sf);flex:none;display:flex;align-items:center;gap:8px}
+.sheet .btn.go{background:var(--accent);color:var(--onaccent)}
+.sheet .btn.sq{width:44px;padding:0;justify-content:center}
+.sheet .opt{display:flex;align-items:flex-start;gap:12px;min-height:44px;padding:11px 12px;border-radius:12px;background:var(--wash);font:500 17px/22px var(--sf);color:var(--ink);width:100%}
+.opt i{flex:none;width:20px;height:20px;margin-top:1px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.opt i.on{background:var(--accent);box-shadow:inset 0 0 0 5px var(--accent),inset 0 0 0 20px var(--onaccent)}
+.fld{min-height:44px;padding:11px 12px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--edge);font:17px/22px var(--sf);color:var(--ink3)}
+.dock{display:flex;flex-direction:column;gap:8px;padding-top:8px}
+.flo{display:flex;align-items:center;justify-content:flex-end;height:44px;position:relative}
+.flo .mid{position:absolute;left:50%;transform:translateX(-50%)}
+.cmp{display:flex;align-items:center;gap:10px;min-height:44px;border-radius:22px;padding:0 5px 0 12px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);font:17px/22px var(--sf);color:var(--ink3)}
+.cmp.tall{flex-direction:column;align-items:stretch;gap:0;padding:0 5px 5px 12px}
+.cmp .tx{color:var(--ink);padding:11px 4px 6px}
+.cmp .ft{display:flex;align-items:center;gap:8px;min-height:34px;font:15px/20px var(--sf);color:var(--ink2)}
+.cmp .ic{color:var(--ink)}
+.disc{width:34px;height:34px;border-radius:17px;background:var(--accent);color:var(--onaccent);display:flex;align-items:center;justify-content:center;flex:none;margin-left:auto}
+.cmp .disc .ic{color:var(--onaccent);width:18px;height:18px}
+.disc.off{opacity:.35}
+.cx{width:16px;height:16px;border-radius:50%;border:2px solid var(--wash);border-top-color:var(--accent);flex:none}
+.chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px 0 8px;border-radius:8px;background:var(--wash);font:13px/18px var(--mono);color:var(--ink)}
+.chip .ic{width:14px;height:14px;color:var(--ink3)}
+.thumb{width:56px;height:56px;border-radius:8px;background:linear-gradient(135deg,var(--wash),var(--edge));flex:none}
+.lab{font:600 13px/18px var(--sf);color:var(--ink2);padding:16px 0 6px}
+.b{background:var(--inset);border-radius:12px;padding:10px 12px;overflow:hidden}
+.b .c{white-space:pre-wrap;word-break:break-word}
+.bh{display:flex;align-items:center;gap:8px;padding-bottom:8px;color:var(--ink3)}
+.bh .c{color:var(--ink2);flex:1;min-width:0}
+.bh .ic{width:16px;height:16px}
+.dl{margin:0 -12px;padding:0 12px}
+.da{background:var(--add)}
+.dd{background:var(--del)}
+.ll{display:flex;align-items:center;gap:8px;min-height:44px;font:15px/20px var(--sf);color:var(--ink2)}
+.kv{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:11px 0;font:15px/20px var(--sf);color:var(--ink2)}
+.kv .v{color:var(--ink);text-align:right;min-width:0}
+.gauge{height:4px;border-radius:2px;background:var(--wash);overflow:hidden}
+.gauge i{display:block;height:4px;width:8%;background:var(--ink2);border-radius:2px}
+.tog{width:51px;height:31px;border-radius:16px;background:var(--accent);position:relative;flex:none}
+.tog::after{content:"";position:absolute;right:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--edge);margin:6px auto 0}
+.sw{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.sw div{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.sw i{display:block;width:96px;height:60px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)}
+
+.ax .ti{font-size:40px;line-height:48px}
+.ax .l2{font-size:36px;line-height:43px}
+.ax .l3,.ax .m{font-size:33px;line-height:40px}
+.ax .mh{font-size:48px;line-height:57px}
+.ax .sh{font-size:43px;line-height:51px;padding-top:28px}
+.ax .lr{padding-left:28px;gap:4px}
+.ax .lr+.lr::before{left:28px}
+.ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:26px}
+.ax .dia{width:16px;height:16px;left:2px;top:28px;border-radius:3px}
+.ax .ring{border-width:3px}
+.ax .st{font-size:36px;line-height:43px;gap:14px}
+.ax .rt{font-size:40px;line-height:48px}
+.ax .s{font-size:36px;line-height:43px}
+.sheet .ax .btn{height:auto;min-height:72px;padding:12px 28px;border-radius:36px;font-size:40px;line-height:48px;justify-content:center;text-align:center;width:100%;flex-wrap:wrap}
+.ax .card{padding:20px;gap:12px}
+.ax .strip{font-size:33px;line-height:40px;min-height:60px}
+.l2 b{font-weight:600}
+.c2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cv{display:inline-block;flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin:0 2px 1px 6px}
+.cv.op{transform:rotate(135deg);margin-bottom:3px}
+.big{font:17px/22px var(--sf)}
+.sheet .pl{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--ink2);margin:-12px -10px -12px 0;flex:none}
+.stk{display:flex;gap:26px;border-block:1px solid var(--hair);padding:8px 0;width:370px}
+.stk span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}
+.stk b{font:700 20px/24px var(--ny);color:var(--ink)}
+.fold{position:absolute;left:0;right:0;top:812px;height:0;border-top:1px dashed var(--edge);z-index:2}
+.fold::after{content:"bottom of the screen";position:absolute;right:8px;top:-17px;font:11px/14px var(--sf);color:var(--ink3);background:var(--paper);padding:0 4px;border-radius:4px}
+.sheet .chip button{display:flex;color:var(--ink3)}
+.sheet .pill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:17px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 4px 12px rgba(0,0,0,.06);font:15px/20px var(--sf);color:var(--ink)}
+.pill .ring,.pill .dot,.pill .dia{position:static;flex:none}
+.pill .ic{width:16px;height:16px;color:var(--ink3)}
+.fadetop{-webkit-mask-image:linear-gradient(transparent,#000 30px);mask-image:linear-gradient(transparent,#000 30px)}
+.r>.dot,.r>.ring{top:17px}
+.r>.dia{top:18px}
+.blk{background:var(--wash);border-radius:12px;margin:0 -8px;padding:8px}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ax .ti{flex:none}
+.ax .pt{zoom:1.6}
+.ax .cv{width:10px;height:10px;border-width:2.6px 2.6px 0 0}
+.ax.ph{padding-bottom:24px}
+.tile{display:flex;flex-direction:column;gap:8px}
+.tile>div:first-child{height:96px;display:flex;align-items:center;justify-content:center;padding:12px}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px}
+.rad{display:flex;gap:20px;align-items:flex-end}
+.rad div{display:flex;flex-direction:column;gap:6px}
+.rad i{display:block;width:88px;height:56px;background:var(--raised);box-shadow:0 0 0 1px var(--edge)}
+.sheet .pill{max-width:100%;white-space:nowrap}
+.ou{width:12px;height:12px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin:5px 2px 0 auto}
+.kv.hr::before{left:0}
+.tk.wr tbody th{white-space:normal;width:48%}
+</style>
+</helmet>
+<div class="sheet D" style="width: 1740px; height: 1100px">
+<h1 class="T" data-dark-only>The message box at the largest text size, dark</h1>
+<div class="pans lo" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>The model has a line of its own</b>, the full width of the box. Why: beside Steer it broke into "meridian" and "-large-2".</li>
+<li><b>Effort sits beside the + button</b>, on the line with Steer and Send. Why: the controls take two lines instead of three.</li>
+<li><b>The model and effort stay on one line each.</b> A long model name is cut in the middle, so its version still shows; effort is cut at its end. VoiceOver reads all of it, and so does the sheet a tap opens.</li>
+<li><b>The box stops growing before it reaches the header.</b> It shows as many whole lines as fit, from two up to today's limit of three (four at accessibility sizes 1 and 2). Past that the text scrolls inside the box, and the line with the cursor always shows.</li>
+<li><b>The heading folds into the toolbar while you type</b>, as it does while Find is open. Why: at this size it takes about 160 pt. It comes back when the keyboard goes. An agent's name in it is a button; it is away for that time, as it is when you read back.</li>
+<li><b>Attachments are 44 pt tall</b>, one line of text. Today they grow to 96. They still scroll sideways.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">What gives way, in order</p>
+<ol class="ul" style="margin:0">
+<li><b>The conversation.</b> It scrolls behind; drag it down to put the keyboard away.</li>
+<li><b>Queued messages above the box.</b> The card steps aside when a few lines of it no longer fit, and returns when they do. That is today's rule.</li>
+<li><b>The heading and the attachments</b>, as on the left. These two are fixed at these sizes, so nothing jumps as you type.</li>
+<li><b>The third line of the message.</b></li>
+<li><b>The model line</b>, only when two lines of the message still do not fit. It returns when they do, or when the keyboard goes away. The model can also be changed from Session info.</li>
+<li><b>The attachment row</b>, only when that is still not enough, as with a warning above the box too.</li>
+<li><b>The status capsule</b>, last, within the limits on the right.</li>
+</ol>
+<p class="w"><b>Never:</b> two lines of the message, and the line with +, effort, Steer or Stop, and Send.</p>
+<p class="h" style="padding-top:8px">The other states</p>
+<ul class="ul">
+<li><b>A running turn.</b> Stop shows only while the box is empty; Steer joins Send once there is text. Both are on the controls line, so neither changes the height.</li>
+<li><b>Landscape.</b> One line of text, as today, and the model and effort share the controls line. The toolbar steps aside with the heading there; board 30 draws it.</li>
+<li><b>The / and @ list</b> is inside the box, so it shares this room: as many rows as fit above one line of the message, at least one. Today it always takes two or more.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">The room, in points</p>
+<table class="tk">
+<thead><tr><th scope="col"></th><th scope="col">SE, 375 × 667</th><th scope="col">18 Pro, 402 × 874</th></tr></thead>
+<tbody>
+<tr><th scope="row">Toolbar to keyboard</th><td>333</td><td>430</td></tr>
+<tr><th scope="row">Status, one line</th><td>64</td><td>64</td></tr>
+<tr><th scope="row">Left for the dock</th><td>269</td><td>366</td></tr>
+<tr><th scope="row">Box, three lines</th><td>257</td><td>257</td></tr>
+<tr><th scope="row">With attachments</th><td>267, two lines</td><td>315, three lines</td></tr>
+<tr><th scope="row">Today: box, room</th><td>291, 110</td><td>291, 207</td></tr>
+</tbody>
+</table>
+<p class="w">A line is 48. Around the text the box needs 113: two control lines of 44, 13 of padding inside and 12 outside. Attachments add 58. Today the heading takes about 159 more, so the box is far taller than its room.</p>
+<p class="w">The 18 Pro column is measured from the capture. <b>The SE column is worked out, not measured:</b> it assumes a 54 pt toolbar and a 260 pt keyboard. The SE is the smallest iPhone that iOS 27 runs on.</p>
+</div>
+<div class="pan">
+<p class="h">Limits on what steps aside</p>
+<ul class="ul">
+<li><b>The status capsule steps aside only when all three are true:</b> the text is at an accessibility size, the keyboard is up, and the capsule does not fit beside the box after everything else in the list has given way. Anywhere it fits, it stays. Expect it in landscape (board 30): the 18 Pro has 178 pt above the keyboard, and one line of text with the controls and the capsule needs 181.</li>
+<li><b>It comes back as soon as the keyboard goes away</b>, in its usual place. That includes "May be stuck". Nothing stands in for it meanwhile, and VoiceOver does not announce the change, as today.</li>
+<li><b>The model line and the agent's name in the heading</b> step aside only while the keyboard is up, at accessibility sizes, as this board says. Both come back when it goes away. "Waiting for your reply" sits under the heading and goes with it.</li>
+<li><b>Nothing outside that list steps aside.</b> A question or an approval takes the place of the box, as today, so it is never hidden by typing.</li>
+</ul>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li><code>ComposerBar.swift</code>, <code>ComposerModelEffort.swift</code>, <code>AttachmentChips.swift</code>, <code>ConversationDock.swift</code> and, for the heading, <code>ConversationTitle.swift</code>.</li>
+<li>The dock already knows its room, <code>dockRoom.height</code>. The box ignores it: it is fixed at its own height and overflows upward. Work the line count out from the room.</li>
+<li>Every target stays 44 pt. A photo's remove control covers its whole 44 pt thumbnail, which does nothing else.</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc">
+<p class="h">Typing while a turn runs</p>
+<div class="lb lo"><p class="m">Today, captured 2026-12-22 at size 3</p><p class="m">Proposed</p></div>
+<div class="pr">
+<div class="ph sp" style="height:874px;padding:62px 0 0;display:flex;flex-direction:column">
+<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Add a retry budget to the webhook sender</p><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<div style="padding:0 16px 6px;flex:none"><button class="pill" style="height:58px;padding:0 14px;gap:10px;border-radius:29px;font:36px/43px var(--sf)"><span class="ring" style="width:20px;height:20px;border-width:3px"></span>1 agent running<i class="cv" style="width:10px;height:10px;border-width:2.6px 2.6px 0 0"></i></button></div>
+<div style="flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:0 16px"><p class="p fadetop" style="font-size:40px;line-height:60px">Still running.</p></div>
+<div style="padding:4px 12px 8px;flex:none">
+<div class="cmp tall" style="padding:0">
+<p style="font:40px/48px var(--sf);color:var(--ink);padding:11px 16px 2px;white-space:nowrap">Run the race tests<br>again. Then update<br>the changelog<i style="display:inline-block;width:3px;height:44px;border-radius:2px;background:var(--accent);vertical-align:-8px;margin-left:2px"></i></p>
+<button aria-label="Model, meridian-large-2" style="display:flex;align-items:center;gap:8px;height:44px;padding:0 12px 0 16px;font:36px/43px var(--sf);color:var(--ink2);white-space:nowrap"><span class="cx" style="width:31px;height:31px;border-width:5px"></span>meridian-large-2<svg class="ud" style="width:13px;height:23px;margin:0" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button>
+<div style="display:flex;align-items:center;height:44px;padding-right:5px;font:36px/43px var(--sf);color:var(--ink2);white-space:nowrap"><button aria-label="Add to message" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex:none"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button aria-label="Effort, High" style="display:flex;align-items:center;gap:6px;height:44px">High<svg class="ud" style="width:13px;height:23px;margin:0" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button><span class="gap"></span><button class="btn" style="padding:0 14px;font-size:21px;margin-right:6px">Steer</button><span class="disc" style="margin-left:0" role="img" aria-label="Queue"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7h9M14 12h7M4 17h17M7 5v6M4 8h6"/></svg></span></div>
+</div>
+</div>
+<div class="m" role="img" aria-label="The keyboard" style="height:328px;flex:none;background:var(--wash);border-radius:22px 22px 0 0;display:flex;align-items:center;justify-content:center">Keyboard, 328 pt</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Three lines of the message instead of one, and a line of the conversation above it. The name is in the toolbar.</li>
+</ul>
+</section>
+<section class="sc" style="width:375px">
+<p class="h">The smallest phone, three lines</p>
+<p class="m">Proposed, iPhone SE</p>
+<div class="ph sp" style="width:375px;height:667px;padding:20px 0 0;display:flex;flex-direction:column">
+<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Add a retry budget to the webhook sender</p><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<div style="padding:0 16px 6px;flex:none"><button class="pill" style="height:58px;padding:0 14px;gap:10px;border-radius:29px;font:36px/43px var(--sf)"><span class="ring" style="width:20px;height:20px;border-width:3px"></span>1 agent running<i class="cv" style="width:10px;height:10px;border-width:2.6px 2.6px 0 0"></i></button></div>
+<div style="flex:1;min-height:0"></div>
+<div style="padding:4px 12px 8px;flex:none">
+<div class="cmp tall" style="padding:0">
+<p style="font:40px/48px var(--sf);color:var(--ink);padding:11px 16px 2px;white-space:nowrap">Run the race tests<br>again. Then update<br>the changelog<i style="display:inline-block;width:3px;height:44px;border-radius:2px;background:var(--accent);vertical-align:-8px;margin-left:2px"></i></p>
+<button aria-label="Model, meridian-large-2" style="display:flex;align-items:center;gap:8px;height:44px;padding:0 12px 0 16px;font:36px/43px var(--sf);color:var(--ink2);white-space:nowrap"><span class="cx" style="width:31px;height:31px;border-width:5px"></span>meridian-large-2<svg class="ud" style="width:13px;height:23px;margin:0" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button>
+<div style="display:flex;align-items:center;height:44px;padding-right:5px;font:36px/43px var(--sf);color:var(--ink2);white-space:nowrap"><button aria-label="Add to message" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex:none"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button aria-label="Effort, High" style="display:flex;align-items:center;gap:6px;height:44px">High<svg class="ud" style="width:13px;height:23px;margin:0" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button><span class="gap"></span><button class="btn" style="padding:0 14px;font-size:21px;margin-right:6px">Steer</button><span class="disc" style="margin-left:0" role="img" aria-label="Queue"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7h9M14 12h7M4 17h17M7 5v6M4 8h6"/></svg></span></div>
+</div>
+</div>
+<div class="m" role="img" aria-label="The keyboard" style="height:260px;flex:none;background:var(--wash);border-radius:22px 22px 0 0;display:flex;align-items:center;justify-content:center">Keyboard, 260 pt</div>
+</div>
+<ul class="ul lo">
+<li>It all fits, with nothing of the conversation showing until the keyboard goes.</li>
+</ul>
+</section>
+<section class="sc" style="width:375px">
+<p class="h">Attachments and a long model name</p>
+<p class="m">Proposed, iPhone SE</p>
+<div class="ph sp" style="width:375px;height:667px;padding:20px 0 0;display:flex;flex-direction:column">
+<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Add a retry budget to the webhook sender</p><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<div style="padding:0 16px 6px;flex:none"><button class="pill" style="height:58px;padding:0 14px;gap:10px;border-radius:29px;font:36px/43px var(--sf)"><span class="ring" style="width:20px;height:20px;border-width:3px"></span>1 agent running<i class="cv" style="width:10px;height:10px;border-width:2.6px 2.6px 0 0"></i></button></div>
+<div style="flex:1;min-height:0"></div>
+<div style="padding:4px 12px 8px;flex:none">
+<div class="cmp tall" style="padding:0;overflow:hidden">
+<div style="display:flex;gap:8px;padding:17px 0 0 16px"><span class="thumb" role="img" aria-label="Attached photo" style="width:44px;height:44px;position:relative"><svg style="position:absolute;right:-6px;top:-6px;width:24px;height:24px" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="var(--ink)"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7" stroke="var(--paper)" stroke-width="2.2" stroke-linecap="round"/></svg></span><span class="chip" style="height:44px;font:33px/40px var(--mono);padding:0 10px;flex:none;gap:8px">replay.go<button aria-label="Remove replay.go"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span><span class="chip" style="height:44px;font:33px/40px var(--mono);padding:0 10px;flex:none">receiver.log</span></div>
+<p style="font:40px/48px var(--sf);color:var(--ink);padding:8px 16px 2px;white-space:nowrap">Does this trace<br>match replay.go?<i style="display:inline-block;width:3px;height:44px;border-radius:2px;background:var(--accent);vertical-align:-8px;margin-left:2px"></i></p>
+<button aria-label="Model, meridian-large-2-preview-0611" style="display:flex;align-items:center;gap:8px;height:44px;padding:0 12px 0 16px;font:36px/43px var(--sf);color:var(--ink2);white-space:nowrap"><span class="cx" style="width:31px;height:31px;border-width:5px"></span>meridian…w-0611<svg class="ud" style="width:13px;height:23px;margin:0" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button>
+<div style="display:flex;align-items:center;height:44px;padding-right:5px;font:36px/43px var(--sf);color:var(--ink2);white-space:nowrap"><button aria-label="Add to message" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex:none"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button aria-label="Effort, High" style="display:flex;align-items:center;gap:6px;height:44px">High<svg class="ud" style="width:13px;height:23px;margin:0" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button><span class="gap"></span><button class="btn" style="padding:0 14px;font-size:21px;margin-right:6px">Steer</button><span class="disc" style="margin-left:0" role="img" aria-label="Queue"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7h9M14 12h7M4 17h17M7 5v6M4 8h6"/></svg></span></div>
+</div>
+</div>
+<div class="m" role="img" aria-label="The keyboard" style="height:260px;flex:none;background:var(--wash);border-radius:22px 22px 0 0;display:flex;align-items:center;justify-content:center">Keyboard, 260 pt</div>
+</div>
+<ul class="ul lo">
+<li>Attachments take the third line. The third attachment is reached by scrolling the row sideways.</li>
+</ul>
+</section>
+<section class="sc" style="width:375px">
+<p class="h">When two lines would not fit</p>
+<p class="m">Proposed, iPhone SE</p>
+<div class="ph sp" style="width:375px;height:667px;padding:20px 0 0;display:flex;flex-direction:column">
+<div class="tb" style="height:54px;padding:0 16px;flex:none"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><p class="tt">Add a retry budget to the webhook sender</p><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<div style="padding:0 16px 6px;flex:none"><button class="pill" style="height:100px;padding:0 14px;gap:10px;border-radius:29px;font:36px/43px var(--sf);white-space:normal"><span class="ring" style="width:20px;height:20px;border-width:3px"></span><span class="c2" style="text-align:left">Run the dispatcher tests under the race detector</span><i class="cv" style="width:10px;height:10px;border-width:2.6px 2.6px 0 0"></i></button></div>
+<div style="flex:1;min-height:0"></div>
+<div style="padding:4px 12px 8px;flex:none">
+<div class="cmp tall" style="padding:0;overflow:hidden">
+<div style="display:flex;gap:8px;padding:17px 0 0 16px"><span class="chip" style="height:44px;font:33px/40px var(--mono);padding:0 10px;flex:none;gap:8px">replay.go<button aria-label="Remove replay.go"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span></div>
+<p style="font:40px/48px var(--sf);color:var(--ink);padding:8px 16px 2px;white-space:nowrap">Does this trace<br>match replay.go?<i style="display:inline-block;width:3px;height:44px;border-radius:2px;background:var(--accent);vertical-align:-8px;margin-left:2px"></i></p>
+<div style="display:flex;align-items:center;height:44px;padding-right:5px;font:36px/43px var(--sf);color:var(--ink2);white-space:nowrap"><button aria-label="Add to message" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;flex:none"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><button aria-label="Effort, High" style="display:flex;align-items:center;gap:6px;height:44px">High<svg class="ud" style="width:13px;height:23px;margin:0" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></button><span class="gap"></span><button class="btn" style="padding:0 14px;font-size:21px;margin-right:6px">Steer</button><span class="disc" style="margin-left:0" role="img" aria-label="Queue"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7h9M14 12h7M4 17h17M7 5v6M4 8h6"/></svg></span></div>
+</div>
+</div>
+<div class="m" role="img" aria-label="The keyboard" style="height:260px;flex:none;background:var(--wash);border-radius:22px 22px 0 0;display:flex;align-items:center;justify-content:center">Keyboard, 260 pt</div>
+</div>
+<ul class="ul lo">
+<li>The status takes two lines, so the model line steps out. Effort, Steer and Send stay.</li>
+</ul>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1740,"height":1100}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
