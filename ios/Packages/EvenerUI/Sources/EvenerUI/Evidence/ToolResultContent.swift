@@ -110,6 +110,34 @@ struct EntryWindow {
     func hidden(_ count: Int) -> Int { count - visible(count) }
 }
 
+/// How many entries a compact value leaves out, by what they are. An
+/// object's identifiers are not counted beside its other fields.
+enum PreviewLeftOut: Equatable {
+    case items(Int), fields(Int)
+
+    /// nil when `value`, inside `depth` other collections, lists all it
+    /// holds or stands as its count.
+    init?(of value: JSONValue, depth: Int) {
+        let window = EntryWindow(compact: true, depth: depth, expanded: false, more: 0)
+        guard !window.collapsed else { return nil }
+        switch value {
+        case .array(let items):
+            self = .items(window.hidden(items.count))
+        case .object(let fields):
+            self = .fields(window.hidden(ToolValueContent.listedKeys(fields).count))
+        default:
+            return nil
+        }
+        guard count > 0 else { return nil }
+    }
+
+    private var count: Int {
+        switch self {
+        case .items(let count), .fields(let count): count
+        }
+    }
+}
+
 /// Recorded messages, structured values and resources from a tool. Each
 /// part keeps its own reading order and uses the surrounding session's links.
 struct ToolResultContent: View {
@@ -210,17 +238,15 @@ struct ToolValueContent: View {
         case .object(let fields):
             if fields.isEmpty { Text("No fields").textStyle(.supporting) }
             else {
-                let keys = Self.orderedKeys(fields)
-                let context = keys.filter { Self.identityKeys.contains($0) }
-                let primary = keys.filter { !Self.identityKeys.contains($0) }
-                let shown = primary.isEmpty ? keys : primary
+                let shown = Self.listedKeys(fields)
+                let context = shown.count == fields.count ? [] : fields.keys.filter { Self.identityKeys.contains($0) }.sorted()
                 collection(count: shown.count) {
                     ForEach(shown.prefix(visible(shown.count)), id: \.self) { key in
                         if let child = fields[key] {
                             property(key, child)
                         }
                     }
-                    if !compact, !primary.isEmpty, !context.isEmpty {
+                    if !compact, !context.isEmpty {
                         DisclosureGroup("Identifiers") {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(context, id: \.self) { key in
@@ -283,6 +309,13 @@ struct ToolValueContent: View {
     private static func orderedKeys(_ fields: [String: JSONValue]) -> [String] {
         let first = (titleKeys + ["prompt", "message", "status", "reason"]).filter { fields[$0] != nil }
         return first + fields.keys.filter { !first.contains($0) }.sorted()
+    }
+
+    /// The fields an object lists: its identifiers only when it has no others.
+    static func listedKeys(_ fields: [String: JSONValue]) -> [String] {
+        let keys = orderedKeys(fields)
+        let primary = keys.filter { !identityKeys.contains($0) }
+        return primary.isEmpty ? keys : primary
     }
 
     @ViewBuilder private func record(title: String, heading: String, fields: [String: JSONValue]) -> some View {

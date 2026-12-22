@@ -24,6 +24,26 @@ struct ShowMoreWindowTests {
         #expect(EntryWindow(compact: false, depth: 0, expanded: false, more: 1).hidden(50) == 18)
     }
 
+    @Test func aPreviewCountsTheFieldsItLeavesOutButNotTheIdentifiers() {
+        let fields: [String: JSONValue] = ["status": "done", "reason": "exit", "count": 4, "nested": true, "limit": 5]
+        #expect(PreviewLeftOut(of: .object(fields), depth: 0) == .fields(2))
+        let identified = fields.merging(["job_id": "job_1", "watch_id": "watch_1"]) { first, _ in first }
+        #expect(PreviewLeftOut(of: .object(identified), depth: 0) == .fields(2))
+        #expect(PreviewLeftOut(of: ["status": "done", "job_id": "job_1"], depth: 0) == nil)
+        // An object of nothing but identifiers lists them.
+        #expect(PreviewLeftOut(
+            of: ["id": "a", "job_id": "b", "work_id": "c", "watch_id": "d"], depth: 0) == .fields(1))
+    }
+
+    @Test func aPreviewCountsTheObjectsANestedListLeavesOut() {
+        let row: JSONValue = ["title": "Vet", "status": "done", "count": 2]
+        #expect(PreviewLeftOut(of: .array([row, row, row]), depth: 1) == .items(2))
+        #expect(PreviewLeftOut(of: .array([row, "plain"]), depth: 1) == .items(1))
+        #expect(PreviewLeftOut(of: .array([row, row, row]), depth: 0) == nil)
+        // A deeper collection stands as its count, which says it all.
+        #expect(PreviewLeftOut(of: .array([row, row, row]), depth: 2) == nil)
+    }
+
     @Test func eachPlaceInAPreviewHasItsOwnKey() {
         // A field `a` holding a field `b`, and a field named `a/b`, as file
         // paths used as keys make.
