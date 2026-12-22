@@ -9,18 +9,29 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../../mutationReceiptTestUtils";
 import "../../../../testing/cloneableBlob";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
+import { IndexedDBTranscriptCachePort } from "../../../../stores/indexedDBTranscriptCache";
 import { setMutationClientIdentityForTests } from "../../../../stores/mutationClientIdentity";
 import type { MutationOutboxRecord } from "../../../../stores/mutationOutbox";
 import { MutationOutboxIndexedDB } from "../../../../stores/mutationOutboxIndexedDB";
+import {
+  flushLiveWrite,
+  outlineSessionForTests,
+  setTranscriptCachePortForTests,
+  settleOutlineWritesForTests,
+  TRANSCRIPT_ITEM_PAGE_SIZE,
+} from "../../../../stores/outlineTranscriptSync";
 import { holdIndexedDBEvent, holdNextWriteTransaction } from "../../../../stores/testing/stalledIndexedDB";
 import {
+  acquireBackgroundThread,
   consumedQueueEntriesFor,
   hasBlockedUnknown,
   resetThreadsStoreForTests,
   setMutationStorageForTests,
   threadsStore,
 } from "../../../../stores/threads";
-import { mutationReceipt } from "../../../../stores/threadsSessionActionsTestUtils";
+import { mutationReceipt, readResponse } from "../../../../stores/threadsSessionActionsTestUtils";
+import { connectReadyFakeClient } from "../../../../testing/connectionTestUtils";
+import { ALL_CAPABILITIES, emitHistoryUpdated } from "../../../../threadTestUtils";
 import { useColdStartSkeleton } from "../../coldStart";
 import { readComposerDraft, writeComposerDraft } from "../draft";
 import { composerAvailability } from "../submissionAvailability";
@@ -1165,6 +1176,70 @@ test("authoritative pendingMutations reconstruct accepted steering without a bro
       source: "authoritative",
     }),
   ]);
+});
+
+test("a background delivery stays out of pending messages after the live tail rolls past it", async () => {
+  const ref = "local:steering";
+  const turnId = "turn_1";
+  setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB }));
+  const fake = connectReadyFakeClient((client) => {
+    const init = client.initializeResult;
+    if (!init) throw new Error("missing ready handshake");
+    client.scriptHandshake({ ...init, features: { ...init.features, historyOutlineV1: true, threadTurnsList: true } });
+    client.on("thread/read", () =>
+      readResponse(ref, {
+        status: { type: "active" },
+        evener: {
+          ref,
+          activeTurnId: turnId,
+          capabilities: ALL_CAPABILITIES,
+          queue: { revision: 2, depth: 0, ids: [] },
+          pendingMutations: ["delivered", "waiting"].map((clientMutationId) => ({
+            clientMutationId,
+            method: "turn/promoteQueuedAsSteer",
+            input: [{ type: "text", text: "same" }],
+            queueEntryIds: [`queue_${clientMutationId}`],
+            executionState: "accepted",
+            projectionState: "pending",
+          })),
+        },
+      }),
+    );
+  });
+  const background = acquireBackgroundThread(ref);
+  try {
+    await background.ready;
+    await settleOutlineWritesForTests();
+    const initial = renderHook(() => usePendingMessages(ref));
+    expect(initial.result.current.map((row) => row.id)).toEqual(["delivered", "waiting"]);
+    initial.unmount();
+    const items = Array.from({ length: TRANSCRIPT_ITEM_PAGE_SIZE + 1 }, (_, entry) => ({
+      id: `item_${entry}`,
+      turnId,
+      transcriptKey: `key_${entry}`,
+      position: { entry, item: 0 },
+      version: 1,
+      status: "completed",
+      ...(entry === 0
+        ? { type: "steering", source: "user", clientMutationId: "delivered", text: "same" }
+        : { type: "agentMessage", text: `reply_${entry}` }),
+    }));
+    emitHistoryUpdated(fake, ref, `thr_${ref}`, {
+      snapshot: { incarnation: "inc-1", length: items.length },
+      turns: [{ id: turnId, version: 1, status: "inProgress", itemsView: "full" }],
+      items,
+    });
+    const session = outlineSessionForTests(ref);
+    if (!session) throw new Error("missing outline session");
+    await flushLiveWrite(session);
+    const tail = threadsStore.getState().threads.get(ref)?.turns[0]?.items;
+    expect(tail?.map((item) => item.id)).toEqual(items.slice(1).map((item) => item.id));
+    const pending = renderHook(() => usePendingMessages(ref));
+    expect(pending.result.current.map((row) => row.id)).toEqual(["waiting"]);
+  } finally {
+    cleanup();
+    await background.release();
+  }
 });
 
 test("an applied pending receipt settles transport without dropping optimistic send or cold-start state", async () => {
