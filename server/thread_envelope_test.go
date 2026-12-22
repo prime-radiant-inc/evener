@@ -1391,7 +1391,8 @@ func TestStaleQueueSampleCannotRestoreRetiredPendingMutation(t *testing.T) {
 	sess := newMutationReplaySessionWithAdapter(t, adapter)
 	srv := NewServer(ServerConfig{})
 	setAppIdentity(t, srv, "local", sess.ID())
-	src := &pausingSessionQueueEnvelopeSource{sessionQueueEnvelopeSource: sessionQueueEnvelopeSource{sess: sess}}
+	baseSource := sessionQueueEnvelopeSource{sess: sess}
+	src := &pausingSessionQueueEnvelopeSource{sessionQueueEnvelopeSource: baseSource}
 	srv.SetThreadEnvelopeSource(src)
 	srv.RefreshThreadEnvelope()
 
