@@ -68,7 +68,7 @@ func holdFatalDelegateBeforeAnnouncement(t *testing.T, steps []func(llm.Request)
 	}
 	select {
 	case <-held:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a finalize goroutine; 30s only fires on a genuine hang.
+	case <-time.After(stallHandshakeTimeout): // TRIPWIRE: real signal from a finalize goroutine; only a genuine hang reaches the stall bound.
 		t.Fatal("fatal delegate never reached the pre-announcement hook")
 	}
 	childMu.Lock()
@@ -172,7 +172,7 @@ func TestFatalDelegateAnnouncementWakesQuietRoot(t *testing.T) {
 		if got.output != "root handled fatal child" {
 			t.Fatalf("drain output = %q, want the root notification-turn response", got.output)
 		}
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from the deliver/wake path; 30s only fires on a genuine hang.
+	case <-time.After(stallHandshakeTimeout): // TRIPWIRE: real signal from the deliver/wake path; only a genuine hang reaches the stall bound.
 		t.Fatal("quiet root drain did not wake for the fatal delegate terminal result")
 	}
 	if got := len(held.adapter.Requests()); got != 2 {

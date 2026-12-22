@@ -19,11 +19,11 @@ const edit = await tools.edit_file({
   intent: "Enable bail in the target config",
 });
 const test = await tools.shell({ command: "npm test", intent: "Run the package tests" });
-const failures = test.exit_code === 0
-  ? []
-  : test.artifactRef
-    ? (await artifacts.search(test.artifactRef, "FAIL|Error", { limit: 20, contextLines: 2 })).matches
-    : lines(test.stdout).slice(-20);
+let failures = [];
+if (test.exit_code !== 0) {
+  if (test.artifactRef) failures = (await artifacts.search(test.artifactRef, "FAIL|Error", { limit: 20, contextLines: 2 })).matches;
+  else failures = lines(test.stdout).slice(-20);
+}
 const summary = { target, source_chars: source.content.length, edited: edit.text, exit_code: test.exit_code, failures };
 store("last_code_run", summary); // survives the next turn and compaction
 return summary;
@@ -54,7 +54,8 @@ const pick = await llm.query(
 const handles = await Promise.all(
   pick.files.map((file) =>
     agents.spawn({
-      agent_type: "explorer",
+      agent_type: "subagent",
+      delegation_allowance: 0,
       prompt: `Audit ${file} and return concrete findings plus one suggested test.`,
       tools: ["read_file", "grep", "glob"],
       intent: `Audit ${file}`,
@@ -195,7 +196,8 @@ const auditSchema = {
 const [reader, fixer] = await parallel([
   () =>
     agents.spawn({
-      agent_type: "explorer",
+      agent_type: "subagent",
+      delegation_allowance: 0,
       prompt: "Audit error handling in agent/session_tools.go and return findings.",
       tools: ["read_file", "grep", "glob"],
       schema: auditSchema,
