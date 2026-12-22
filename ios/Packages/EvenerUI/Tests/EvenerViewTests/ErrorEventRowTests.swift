@@ -19,10 +19,10 @@ struct ErrorEventRowTests {
         "one line\nand another",
     ]
 
-    /// The notice the transcript's rows make of an error event.
-    private func error(_ text: String) throws -> Notice {
-        var item = ItemModel(id: "error", turnId: "turn", type: "systemMessage")
-        item.eventKind = .error
+    /// The notice the transcript's rows make of an event of `kind`.
+    private func notice(_ text: String, kind: ThreadItemEventKind) throws -> Notice {
+        var item = ItemModel(id: "event", turnId: "turn", type: "systemMessage")
+        item.eventKind = kind
         item.text = text
         let rows = TranscriptRows.timeline(turns: [TurnModel(id: "turn", status: "completed", items: [item])])
         return try #require(rows.compactMap { row -> Notice? in
@@ -37,8 +37,8 @@ struct ErrorEventRowTests {
             .environment(\.dynamicTypeSize, .large))
     }
 
-    /// The error's row as the transcript draws it.
-    private func row(_ text: String, isOpen: Bool) throws -> UIImage {
+    /// The row the transcript draws for an event of `kind`.
+    private func row(_ text: String, isOpen: Bool, kind: ThreadItemEventKind = .error) throws -> UIImage {
         let app = AppModel(dependencies: AppDependencies(
             credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
             persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
@@ -48,7 +48,8 @@ struct ErrorEventRowTests {
         let session = try #require(app.hub).open(DemoHub.ref(of: .working))
         defer { session.release() }
         return try image(NoticeView(
-            notice: try error(text), isOpen: isOpen, toggle: {}, openNotifications: [], toggleNotification: { _ in },
+            notice: try notice(text, kind: kind), isOpen: isOpen, toggle: {}, openNotifications: [],
+            toggleNotification: { _ in },
             scope: session.scope, openDelegate: { _ in }, openJob: { _ in })
             .environment(app))
     }
@@ -76,6 +77,15 @@ struct ErrorEventRowTests {
     func aLongErrorIsAFoldLineWithTheFailedMarkAndInk(text: String, isOpen: Bool) throws {
         #expect(try row(text, isOpen: isOpen).pngData()
             == failedRow(FoldLine(words: ink(text), isOpen: isOpen)).pngData())
+    }
+
+    /// A loop or a turn limit is a concern and no failure: however long, all
+    /// its words show and it has nothing to open.
+    @Test(arguments: [ThreadItemEventKind.loopDetection, .turnLimit])
+    func aLongConcernShowsAllItsWords(kind: ThreadItemEventKind) throws {
+        let whole = try row(Self.long[0], isOpen: false, kind: kind)
+        #expect(try whole.size.height > row(Self.short, isOpen: false, kind: kind).size.height)
+        #expect(try whole.pngData() == row(Self.long[0], isOpen: true, kind: kind).pngData())
     }
 
     @Test(arguments: [false, true])
