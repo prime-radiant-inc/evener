@@ -86,22 +86,6 @@ func TestWatchSendDeliveryPublishesOneNoticeAfterItIsCounted(t *testing.T) {
 	}
 }
 
-func TestWatchSendSettleWithoutLiveConfigPublishesOneNotice(t *testing.T) {
-	t.Parallel()
-	fixture := newWatchNoticeFixture(t)
-	jm := fixture.sourceJM
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "delivery"})
-	state := fixture.requireOnePending(t).state
-	takeWatchNotices(fixture)
-
-	if err := jm.settleWatchSendDelivered(nil, state); err != nil {
-		t.Fatalf("settle: %v", err)
-	}
-	if got := takeWatchNotices(fixture); got != 1 {
-		t.Fatalf("watches notices = %d, want 1", got)
-	}
-}
-
 // A caller frame settled in memory, because the journal keeps refusing its
 // delivered record, still publishes its count.
 func TestWatchSendSettledInMemoryOnlyPublishesOneNotice(t *testing.T) {
