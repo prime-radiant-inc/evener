@@ -7,10 +7,12 @@ public enum PassagePlacement {
     /// the room between the bars cannot show every line at once, so a scroll
     /// to the block can leave the passage out of sight.
     ///
-    /// While the transcript holds the reader at the passage (`isHeld`), the
-    /// room there is now decides, however the bars and the keyboard change
-    /// it. Once the reader scrolls on their own, the passage stays as it
-    /// stood (`stoodApart`), so nothing moves under their finger.
+    /// While the passage is held (`isHeld`), the room there is now decides,
+    /// however the bars and the keyboard change it. A passage is held for as
+    /// long as Find is open on it or it is a Board search hit, wherever the
+    /// reader scrolls. With Find closed and no Board hit shown, the reader's
+    /// own scroll ends the hold, and the passage stays as it stood
+    /// (`stoodApart`), so its layout does not change under their finger.
     public static func standsApart(blockHeight: CGFloat?, room: CGFloat?, isHeld: Bool, stoodApart: Bool) -> Bool {
         guard isHeld else { return stoodApart }
         guard let blockHeight, let room else { return false }
