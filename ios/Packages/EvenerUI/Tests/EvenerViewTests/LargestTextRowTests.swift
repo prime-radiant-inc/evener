@@ -187,21 +187,37 @@ struct LargestTextRowTests {
         }
     }
 
-    /// A patch's preview that holds one file's line.
-    private func fileLine(_ path: String, _ kind: CallPreviewLines.Line.Kind) -> some View {
-        CallPreviewLinesView(
-            preview: CallPreviewLines([path]) { CallPreviewLines.Line(kind: kind, text: AttributedString($0)) },
-            identifier: "preview")
+    /// The preview of a patch that deletes the file at `path`, or adds it
+    /// with one line in it.
+    private func patchPreview(_ path: String, deletes: Bool) throws -> some View {
+        let change = deletes ? "*** Delete File: \(path)" : "*** Add File: \(path)\n+x"
+        var item = ItemModel(id: "call", turnId: "turn", type: "commandExecution")
+        item.toolName = "apply_patch"
+        item.argumentsJSON = String(
+            decoding: try JSONEncoder().encode(["patch": "*** Begin Patch\n\(change)\n*** End Patch\n"]), as: UTF8.self)
+        item.output = "Applied patch:\n\(deletes ? "D" : "A") \(path)\n"
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        return CallPreviewLinesView(preview: try #require(details.preview), identifier: details.previewIdentifier)
     }
 
-    @Test(arguments: [CallPreviewLines.Line.Kind.file, .deletedFile])
-    func aPatchsFileLineIsTheFilesNameAloneWrapped(kind: CallPreviewLines.Line.Kind) throws {
+    @Test(arguments: [false, true])
+    func aPatchsFileLineIsTheFilesNameAloneWrapped(deletes: Bool) throws {
         // The same name under different folders reads the same.
-        #expect(try rendered(fileLine("internal/deadletter/replay_test.go", kind))
-            == rendered(fileLine("cmd/harbor/replay_test.go", kind)))
+        #expect(try rendered(patchPreview("internal/deadletter/replay_test.go", deletes: deletes))
+            == rendered(patchPreview("cmd/harbor/replay_test.go", deletes: deletes)))
         // A name longer than a line wraps rather than being cut.
         let name = String(repeating: "x", count: 40) + ".go"
-        #expect(height(fileLine("a/" + name, kind)) > height(fileLine("a/x.go", kind)))
+        #expect(try height(patchPreview("a/" + name, deletes: deletes))
+            > height(patchPreview("a/x.go", deletes: deletes)))
+    }
+
+    /// A preview holds the first 320 characters of a line of code, and a
+    /// file's path whole, so the name at its end shows.
+    @Test(arguments: [false, true])
+    func aPatchsFileLineIsTheFilesNameHoweverLongItsPath(deletes: Bool) throws {
+        let folders = String(repeating: "folder/", count: 60)
+        #expect(try rendered(patchPreview(folders + "replay_test.go", deletes: deletes))
+            == rendered(patchPreview("cmd/replay_test.go", deletes: deletes)))
     }
 
     @Test func aDeletedFilesLineKeepsItsMarkAheadOfTheName() throws {
@@ -209,8 +225,7 @@ struct LargestTextRowTests {
         let bare = try image(Text(verbatim: mark).textStyle(.code).foregroundStyle(Theme.inkSecondary))
         let width = try #require(inkedColumns(bare).last) + 1
         let area = CGRect(x: 0, y: 0, width: width, height: bare.height)
-        let deleted = try image(fileLine("a/x.go", .deletedFile))
-        #expect(try alpha(deleted, area) == alpha(bare, area))
-        #expect(try alpha(image(fileLine("a/x.go", .file)), area) != alpha(bare, area))
+        #expect(try alpha(image(patchPreview("a/x.go", deletes: true)), area) == alpha(bare, area))
+        #expect(try alpha(image(patchPreview("a/x.go", deletes: false)), area) != alpha(bare, area))
     }
 }

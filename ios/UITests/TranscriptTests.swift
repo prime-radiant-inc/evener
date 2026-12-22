@@ -1602,6 +1602,36 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertGreaterThan(withFacts, bare + 10, "the facts share the words' line at the largest size")
     }
 
+    /// At the largest size a patch's file line shows the file's name alone,
+    /// and touch and hold on it copies the file's whole path. The test
+    /// runner may not read the app's pasteboard, so the path is pasted into
+    /// the message field, over a clipboard that starts with something else.
+    func testAtTheLargestSizeAPatchsFileLineCopiesItsWholePath() {
+        launch("-demo", "-session", "long", "-sheet", "settings",
+               "-clipboardURL", "https://evener.example/before",
+               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue)
+        setTranscriptVerbosity("activity")
+        let transcript = waitFor("transcript")
+        let patch = first("transcript.call.apply_patch.")
+        for _ in 0..<90 where !patch.exists { transcript.swipeDown() }
+        let call = revealRecordedCall("apply_patch")
+        let path = "internal/deadletter/replay_test.go"
+        let line = call.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'transcript.preview.line' AND label == %@", path)).firstMatch
+        visibleTranscriptAction(waitFor(line), named: "the patch's file line")
+        waitUntilStill(line, "the opened patch is in place")
+        shot("patch-file-line-largest-size")
+        line.press(forDuration: 1.2)
+        let copy = waitFor("overview.copy")
+        shot("patch-file-line-menu-largest-size")
+        copy.tap()
+        waitUntilGone(copy)
+        tap("dock.add")
+        tap("dock.add.paste")
+        let field = waitFor("dock.field")
+        waitUntil("the message field holds the file's path") { field.value as? String == path }
+    }
+
     func testADetailsRowsFactsGoUnderItsWordsWhenOneLineCannotHoldThem() {
         // The largest size short of the accessibility sizes, where the
         // command's three facts do not fit beside the words.
