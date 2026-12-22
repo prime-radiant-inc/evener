@@ -335,6 +335,9 @@ public final class SessionActivityStore {
                 online = true
                 connectionReady()
             } else if !online {
+                // A walk that found no connection ended at once: a new
+                // generation starts it again.
+                generation += 1
                 online = true
                 connectionReady()
             }
