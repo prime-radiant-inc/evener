@@ -71,20 +71,24 @@ struct SessionMarkdownText: View {
     let source: String
     let style: TextStyle
     var findWords = ""
+    /// The one match marked once Find has closed.
+    let keptMatch: TranscriptMatch?
     let linkInk: Color
     @Environment(\.markdownLinks) private var links
 
-    init(_ source: String, style: TextStyle = .message, findWords: String = "", linkInk: Color = Theme.accentInk) {
+    init(_ source: String, style: TextStyle = .message, findWords: String = "", keptMatch: TranscriptMatch? = nil,
+         linkInk: Color = Theme.accentInk) {
         self.source = source
         self.style = style
         self.findWords = findWords
+        self.keptMatch = keptMatch
         self.linkInk = linkInk
     }
 
     var body: some View {
         // Marked before links resolve: a bare id's title replaces text that
         // Find's matches are located in.
-        var text = links(Self.marked(source, findWords: findWords))
+        var text = links(Self.marked(source, findWords: findWords, keptMatch: keptMatch))
         for run in text.runs where run.link != nil {
             text[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: linkInk)
         }
@@ -94,13 +98,13 @@ struct SessionMarkdownText: View {
             .textSelection(.enabled)
     }
 
-    /// The rendered source with each of Find's matches in it, on `onFill` in
-    /// `accentFill` ink. A sent message marks every match alike. A match the
+    /// The rendered source with `keptMatch`, or else each of Find's matches,
+    /// on `onFill` in `accentFill` ink. A sent message marks them alike. A match the
     /// rendered text does not show, such as one in a link's address, marks
     /// nothing.
-    static func marked(_ source: String, findWords: String) -> AttributedString {
-        var text = MarkdownLinks.inline(source, tracksSource: !findWords.isEmpty)
-        let matches = TranscriptMatch.occurrences(of: findWords, in: source, block: "")
+    static func marked(_ source: String, findWords: String, keptMatch: TranscriptMatch? = nil) -> AttributedString {
+        let matches = keptMatch.map { [$0] } ?? TranscriptMatch.occurrences(of: findWords, in: source, block: "")
+        var text = MarkdownLinks.inline(source, tracksSource: !matches.isEmpty)
         for case let range? in TranscriptMatch.inlineRanges(of: matches, in: text, markdownSource: source) {
             text[range].swiftUI.backgroundColor = Theme.onFill
             text[range].swiftUI.foregroundColor = Theme.accentFill

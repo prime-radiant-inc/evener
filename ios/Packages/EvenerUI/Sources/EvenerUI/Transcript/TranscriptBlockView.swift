@@ -42,6 +42,7 @@ struct TranscriptBlockView: View, Equatable {
     /// closed or empty.
     let findWords: String
     var matchedProse: MarkdownRow?
+    var keptMatch: TranscriptMatch?
     var noticeFragmentRange: Range<Int>? = nil
     let scope: SessionScope
     let shelf: TranscriptImageShelf
@@ -56,7 +57,7 @@ struct TranscriptBlockView: View, Equatable {
 
     nonisolated static func == (lhs: TranscriptBlockView, rhs: TranscriptBlockView) -> Bool {
         lhs.block == rhs.block && lhs.isFound == rhs.isFound && lhs.findWords == rhs.findWords
-            && lhs.matchedProse == rhs.matchedProse
+            && lhs.matchedProse == rhs.matchedProse && lhs.keptMatch == rhs.keptMatch
             && lhs.noticeFragmentRange == rhs.noticeFragmentRange
             && lhs.scope === rhs.scope
     }
@@ -142,7 +143,7 @@ struct TranscriptBlockView: View, Equatable {
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            PersonBubble(message: message, findWords: findWords, scope: scope, sourceItemKey: row.transcriptKey)
+            PersonBubble(message: message, findWords: findWords, keptMatch: keptMatch, scope: scope, sourceItemKey: row.transcriptKey)
                 .equatable()
         case .note(let text):
             NoteLine(text: text)

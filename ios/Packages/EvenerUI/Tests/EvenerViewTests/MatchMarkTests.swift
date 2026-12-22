@@ -78,8 +78,8 @@ struct MatchMarkTests {
     }
 
     /// The words a sent message marks, each in the reversed colours.
-    private func markedWords(_ source: String, finding words: String) -> [String] {
-        let text = SessionMarkdownText.marked(source, findWords: words)
+    private func markedWords(_ source: String, finding words: String, keptMatch: TranscriptMatch? = nil) -> [String] {
+        let text = SessionMarkdownText.marked(source, findWords: words, keptMatch: keptMatch)
         var words: [String] = []
         for run in text.runs {
             guard let ground: Color = run.swiftUI.backgroundColor else { continue }
@@ -92,6 +92,14 @@ struct MatchMarkTests {
 
     @Test func aSentMessageMarksEveryMatchFindCounts() {
         #expect(markedWords("ledger first, Ledger second", finding: "ledger") == ["ledger", "Ledger"])
+    }
+
+    /// Find has closed, or a search on the Board led here: there are no words,
+    /// only the one match.
+    @Test func aSentMessageKeepsTheMarkOfTheOneMatchLeftWithoutWords() throws {
+        let source = "ledger first, Ledger second"
+        let second = try #require(TranscriptMatch.occurrences(of: "ledger", in: source, block: "message").last)
+        #expect(markedWords(source, finding: "", keptMatch: second) == ["Ledger"])
     }
 
     @Test func aSentMessageMarksNothingThatFindDoesNotCount() {
