@@ -100,6 +100,7 @@ import {
   transcriptRowsForProjection,
   transcriptSeenDividerRowIndex,
   transcriptSourceTurnRowIndexesForRows,
+  visiblePosition,
 } from "./transcript/TranscriptBody";
 import { TranscriptDetailControl } from "./transcript/TranscriptDetailControl";
 import { SnapshotSession } from "./transcript/tools/SnapshotWorkspace";
@@ -580,6 +581,7 @@ function LiveConversationBody({
     cancelOlder,
     viewKey: configFingerprint(displayConfig),
     anchorEntries,
+    firstRenderedPosition: visiblePosition(renderRows, 0, "first"),
     settlement,
     // The synthetic rows are real virtual rows, so every end-targeted scroll
     // path must count them or it lands short: the trailing row when present,
@@ -695,7 +697,7 @@ function LiveConversationBody({
     jumpToBottom: jumpToLatest,
     markGesture: flow.markGesture,
     markReaderScrolledUp: flow.markReaderScrolledUp,
-    requestOlder: flow.requestOlderAtTop,
+    pageAtBoundary: flow.pageAtBoundary,
     onPositioningCommand: seat.readView?.supersedePositioning,
   });
 
@@ -814,7 +816,7 @@ function LiveConversationBody({
               error={newerFailure?.error ?? olderError}
               pageKey={olderPageKey ?? null}
               readerActive={readerActive}
-              readerScrolledUp={flow.isReaderScrolledUp}
+              seekingOlder={flow.isSeekingOlder}
               scrollElement={() => virtualListRef.current?.getScrollElement() ?? null}
             />
           )
@@ -834,6 +836,7 @@ function LiveConversationBody({
         attentionOverlay={attentionOverlay}
         onOverlayHeightChange={handleOverlayHeightChange}
         listRef={virtualListRef}
+        readerScrolledUp={flow.isReaderScrolledUp}
         onVisiblePosition={paneVisible ? onVisiblePosition : undefined}
         onMeasurementsChange={flow.restoreViewAnchorAfterMeasurement}
         trailingContent={showColdStartSkeleton && <ColdStartSkeleton />}

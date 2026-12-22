@@ -212,14 +212,17 @@ for the background queue.
    available. See [cache recovery](history-content.md#browser-transcript-cache).
 5. **Extend or expand.** Each pane pages through IndexedDB first, including
    offline, keeping up to two adjacent 1,000-item chunks. Missing ranges share
-   [HistoryPaging](../../appwire-client/typescript/historyPaging.ts). A stored
+   [HistoryPaging](../../appwire-client/typescript/historyPaging.ts). Prefetch
+   and a reader asking for the same page share the outstanding request. A stored
    hub page advances the shared cursor without moving other panes. Restoring
    the reading line after a page change does not count as scrolling in either
    direction. Older lookahead resumes on upward input, and newer lookahead
-   resumes when the reading line moves forward. At the bottom, the reader
-   keeps paging forward through rows hidden by the display settings. Reads use
-   a cursor or supported position read. A stale cursor refreshes the latest
-   window. [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
+   resumes when the reading line moves forward. Automatic fill uses only the
+   space left in the live window. When a short pane shows both ends, an upward
+   gesture pages back through hidden rows. Returning to the bottom pages
+   forward through hidden rows. Reads use a cursor or a supported position.
+   A stale cursor refreshes the latest window.
+   [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
    protect detail; failed reads leave summaries available for another attempt.
