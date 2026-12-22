@@ -1429,8 +1429,8 @@ final class TranscriptTests: EvenerUITestCase {
             && mark.minX >= line.minX - 0.5 && mark.maxX <= line.minX + Self.markColumn + 0.5
     }
 
-    /// At the largest size a count line that wraps is still one button with
-    /// one label, so VoiceOver reads it once.
+    /// At the largest size a count line that wraps is still one button, over
+    /// both its lines, and its label holds both of its numbers.
     func testAWrappedCountLineIsOneElementAtTheLargestTextSize() throws {
         launch("-demo", "transcript-rows", "-session", "transcript-rows",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
@@ -1448,14 +1448,25 @@ final class TranscriptTests: EvenerUITestCase {
         // failed count do not fit one line at this size.
         let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
         shot("count-line-largest")
-        let letters = UIFont.preferredFont(
-            forTextStyle: .subheadline, compatibleWith: UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)).pointSize
-        let oneLine = letters * 4 / 3 + (Self.rowSlot - 20)
-        XCTAssertGreaterThan(header.frame.height, oneLine + letters, "the count line does not wrap")
+        // XCTest lists what a button draws, even a part hidden from
+        // VoiceOver, so these are the drawn lines, not VoiceOver's stops.
+        let parts = header.staticTexts.allElementsBoundByIndex
+        XCTAssertEqual(parts.count, 2, "the count line does not draw its count and its failed count apart")
+        let count = try XCTUnwrap(parts.first)
+        let failed = try XCTUnwrap(parts.last)
+        XCTAssertGreaterThanOrEqual(failed.frame.minY, count.frame.maxY - 0.5, "the count line does not wrap")
+
         XCTAssertEqual(header.elementType, .button)
-        XCTAssertFalse(header.label.isEmpty)
-        XCTAssertEqual(header.descendants(matching: .staticText).count, 0)
-        XCTAssertEqual(header.descendants(matching: .button).count, 0)
+        let line = header.frame
+        XCTAssertEqual(
+            onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup'")).filter { $0.frame.intersects(line) }.count, 1,
+            "the wrapped count line is more than one button")
+        for part in [count, failed] {
+            XCTAssertTrue(line.contains(part.frame), "the button \(line) does not cover its part \(part.frame)")
+            let number = part.label.filter(\.isNumber)
+            XCTAssertFalse(number.isEmpty, "a part of the count line has no number")
+            XCTAssertTrue(header.label.contains(number), "the count line is read without its \(number)")
+        }
     }
 
     func testAClosedStretchShowsItsFailureOnItsCountLine() throws {
