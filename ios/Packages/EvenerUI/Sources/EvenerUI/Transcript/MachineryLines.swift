@@ -585,7 +585,7 @@ struct FoldMark {
     var image: Image { Image(systemName: isOpen ? "chevron.down" : "chevron.forward") }
 }
 
-/// A thought, folded to one line that opens to its text.
+/// A thought, folded to a line that opens to its text.
 struct ThoughtLine: View, Equatable {
     let text: String
     /// The hub's preview and character count for the thought, kept while its
@@ -595,6 +595,7 @@ struct ThoughtLine: View, Equatable {
     let duration: TimeInterval?
     let isOpen: Bool
     let toggle: () -> Void
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.readingTextScale) private var readingScale
     /// Parsed while the line is still folded, so it opens already set.
     @State private var content = MarkdownContent()
@@ -643,9 +644,13 @@ struct ThoughtLine: View, Equatable {
     /// The thought's preview words, its size and the chevron as one line
     /// of text; open, the plain word stands for the words its body shows.
     /// Long preview words are cut short so the size stays on the line;
-    /// where even the shortest cut does not fit, the line wraps.
+    /// where even the shortest cut does not fit, the line wraps. Folded at
+    /// accessibility sizes, the preview words wrap as a step's intent does,
+    /// and the size and the time are left for the opened line.
     @ViewBuilder private func line(_ facts: ThoughtLineFacts) -> some View {
-        if let preview = facts.preview {
+        if textSize.isAccessibilitySize, !isOpen, let preview = facts.preview {
+            FoldLine(words: Text(verbatim: preview).italic(), style: .rowAside, isOpen: isOpen)
+        } else if let preview = facts.preview {
             let words = { (length: Int) in
                 MachineryWords.thought(
                     preview: Self.cut(preview, to: length), tokens: facts.tokens, duration: duration,
