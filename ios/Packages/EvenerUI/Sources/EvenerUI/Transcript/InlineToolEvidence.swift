@@ -180,9 +180,9 @@ struct CallPreviewLinesView: View {
 
     /// At accessibility sizes a path's middle would leave a few letters of
     /// it, so a file's line is the file's name alone, wrapped wherever a
-    /// line ends.
+    /// line ends, after its mark if the patch deletes the file.
     private func namesFileAlone(_ line: CallPreviewLines.Line) -> Bool {
-        line.kind == .file && textSize.isAccessibilitySize
+        line.kind.namesFile && textSize.isAccessibilitySize
     }
 
     private func shown(_ line: CallPreviewLines.Line) -> AttributedString {
