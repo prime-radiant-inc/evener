@@ -692,7 +692,8 @@ the same change.
 | A message to a job is a link row, like one to an agent (board 4) | `AgentLink` covers `delegate` and `delegate_send` only. A call of the retired `job_send_message` is a step that shows its arguments |
 | A started agent's row and a message's row name the agent (board 4). No board draws an agent with no name | A launch need not name its agent. The row then says "Started an agent" or "Message to an agent" and still goes to it: `AgentLink.name` is nil when neither the call nor the loaded Agents list holds a name, and neither an id nor a description is shown as one |
 | A started agent's row and a message's row go to the agent (board 4). No board draws a menu on them | Touch and hold offers one item, "Full details", which goes to the call's evidence page (`AgentLinkRow`); VoiceOver has it as an action. The page holds what the row leaves out: a launch's prompt, a message's images and reply |
-| At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
+| At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows, except a thought row, does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
+| At accessibility sizes a folded thought's opening words wrap to three lines, and its token count waits for the opened line (board 13) | At every size a folded thought's preview is cut short to fit one line with the token count, and the line wraps only where the shortest cut does not fit (`ThoughtLine.line` in `Transcript/MachineryLines.swift`). The change follows in its own pull request |
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | An opened notice's words can be selected, and touch and hold copies the whole notice, as on a sent message (board 3) | A long notice that opens in its own line (`NoticeWords.wholeText`) carries `messageMenu` (`MessageBubbles.swift`) on its fold `Button` in `FoldedNotice` (`NoticeViews.swift`), folded or open: Copy takes the whole notice wherever it is drawn. Its words are selected through the menu's Select text sheet, not in the line, which stays one button; the sheet is offered only where `ConversationView` supplies `messageQuotes`, so in a read-only transcript of another agent (`PushedView`, `AppShell.swift`) the menu has Copy and Share only, as on a sent message there. A notice whose body opens beneath its caption sets `textSelection(.enabled)` on that body and has no `messageMenu`: touch and hold selects a word of the body, and nothing copies the whole notice |
@@ -752,8 +753,9 @@ case in the type. What changes is layout.
   hairline. In code: `MarkColumn` caps at 28 and 20, `StatusMark` at 20,
   and `Metrics.rowLineInset` stays 12.
 - Previews keep their line counts: an agent's words three lines, an output
-  line one. On the Board, the line of what a session is doing stays one
-  line and is cut, and a Recent preview keeps two (board 21).
+  line one. So under a notification row that goes somewhere, a job's output
+  is one line and a concern two. On the Board, the line of what a session is
+  doing stays one line and is cut, and a Recent preview keeps two (board 21).
 - In a card, buttons stack full width with the primary first, and a path
   breaks at a slash or a dot, never inside a word.
 - On the Board, a row gives its width to its title. The age and the pulse
