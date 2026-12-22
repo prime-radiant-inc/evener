@@ -552,17 +552,21 @@ metadata. They reopen in position order without implying that the turn has
 finished.
 
 Confirmation of a validated snapshot preserves older pages on disk, plus any
-visible scrollback and its cursor. A compatible saved-index fallback adds to
-that view even if the online fence check timed out. An authoritative replacement
-or a different incarnation starts a fresh outline on a cold open. A terminal
-history error over a readable preview leaves the conversation on screen and
-ends its automatic retry.
+visible scrollback and its cursor. If a full read arrives before the browser
+finds a wider cached range for the same snapshot, the reader adopts the wider
+range's cursor or completion once the cache confirms it. A compatible saved-index
+fallback adds to that view even if the online fence check timed out. An
+authoritative replacement or a different incarnation starts a fresh outline on
+a cold open. A terminal history error over a readable preview leaves the
+conversation on screen and ends its automatic retry.
 A delta whose predecessor rows are missing
 pauses the session and requests a repair read instead of writing a gap. The
-reader's older-page midpoint prefetches the next outline chunk. An authoritative
-page goes into the cache. A saved fallback waits in memory for demand and leaves
-the live snapshot and cursor intact. Each pane reaches the oldest cached row
-before it shows the saved prefix, so it can still page through the middle.
+reader's older-page midpoint prefetches the next outline chunk. The outline
+session shares a matching in-flight read with a reader asking for that chunk.
+An authoritative page goes into the cache. A saved fallback waits in memory
+for demand and leaves the live snapshot and cursor intact. Each pane reaches
+the oldest cached row before it shows the saved prefix, so it can still page
+through the middle.
 Only the pane asking for older rows trades newer rows for saved history.
 Other panes keep any saved rows that fit, so a live append preserves the
 reading line. Each pane can scroll back through that history in memory and
@@ -595,11 +599,14 @@ store beneath them: a null scheduling key or a hidden control makes genuine
 cached bodies unreachable. The store's tagged scheduling key
 (`olderTranscriptPageKey`) never goes onto the wire. A settled page that adds
 no height, its rows hidden by the active detail level, moves no observed
-geometry, so the load-older control re-decides its short-page predicate from
-the advanced scheduling key instead of waiting for a resize that never comes.
-That re-decision waits for an active reader, the pane's document visible and
-its view and reader readable, the same state that gates paging activation, so
-a mounted pane whose reader is away adds no demand for a page nobody can see.
+geometry, so the load-older control checks the new key instead of waiting for
+a resize that never comes. It only checks when the document is visible and
+the view and reader are active, the same conditions that enable paging.
+
+Automatic fill stops when the pane can scroll or the two chunks are full.
+It keeps the live ending, even when only part of the next page fits. At the
+top, an upward gesture can still trade newer rows for older ones. A short page
+also measures at the bottom, but that measurement cannot reverse the gesture.
 
 `BodyHydrator` owns the session's resident bodies in RAM and is the one layer
 the transcript, Find and the command palette share. Its budget is 200 items
