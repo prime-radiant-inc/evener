@@ -93,19 +93,35 @@ const verifier = await agents.run({
   delegation_allowance: 0,
   tools: ["read_file", "grep", "glob", "run_code"],
   schema: verifySchema,
-  prompt: `Verify these audit findings against the code. Findings and suggested tests:\n${JSON.stringify(results)}\nConfirm or refute each finding with exact file/line evidence, then name the single suggested test that best checks the highest-risk finding.`,
+  prompt: `Verify these audit findings against the code. Findings and suggested tests:\n${JSON.stringify(results)}\nConfirm or refute each finding with exact file/line evidence, then return the single best suggested test as a runnable shell command in suggested_test.`,
   intent: "Verify audit findings",
 });
-const suggestedTest = verifier.data?.suggested_test || "the highest-risk suggested test";
+const suggestedTest = verifier.data?.suggested_test?.trim();
+let observed = { command: suggestedTest || null, status: "pending", exit_code: null, output_tail: [], transcript_ref: null };
+if (suggestedTest) {
+  const run = await tools.shell({ command: suggestedTest, intent: "Run the verifier's suggested test" });
+  observed = {
+    command: suggestedTest,
+    status: run.status,
+    exit_code: run.exit_code ?? null,
+    output_tail: lines(run.stdout || run.output || "").slice(-40),
+    transcript_ref: run.transcript_ref || run.artifactRef || null,
+  };
+}
 const followUp = await agents.send(
   verifier.delegate_id,
-  `Run the suggested test "${suggestedTest}" and report pass/fail with the exact failure output.`,
-  { intent: "Run suggested verification" }
+  observed.status === "pending"
+    ? "No runnable test command was selected. Explain what remains unverified without running anything."
+    : `I ran your suggested test with tools.shell. Interpret this observed result and state whether each finding is confirmed:\n${JSON.stringify(observed)}`,
+  { intent: "Interpret observed verification result" }
 );
 return {
   results,
-  verifier: { status: verifier.status, text: verifier.text, findings: verifier.data?.findings, verdict: verifier.data?.verdict },
-  follow_up: { status: followUp.status, text: followUp.text },
+  verification: {
+    observed,
+    verifier: { status: verifier.status, text: verifier.text, findings: verifier.data?.findings, verdict: verifier.data?.verdict },
+    follow_up: { status: followUp.status, text: followUp.text },
+  },
 };
 ```
 
