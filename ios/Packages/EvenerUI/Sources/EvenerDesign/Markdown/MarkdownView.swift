@@ -15,25 +15,41 @@ public struct MarkdownView: View {
     private let compactHeadings: Bool
     private let maximumRows: Int?
     private let quiet: Bool
+    private let lazily: Bool
 
     /// - Parameter quiet: Sets the Markdown as an agent's thought, quieter
     ///   than its reply: its text and list markers a size under prose and
     ///   every heading at that size, in secondary ink. Code, tables and
     ///   diffs keep the faces and surfaces they have in a reply.
-    public init(_ content: MarkdownContent, compactHeadings: Bool = false, maximumRows: Int? = nil, quiet: Bool = false) {
+    /// - Parameter lazily: Builds each row as it scrolls into view, for a
+    ///   view that is a scrolling page's whole document. Never inside a lazy
+    ///   list, whose guesses at row heights a second lazy stack worsens.
+    public init(
+        _ content: MarkdownContent, compactHeadings: Bool = false, maximumRows: Int? = nil, quiet: Bool = false,
+        lazily: Bool = false
+    ) {
         self.content = content
         self.compactHeadings = compactHeadings
         self.maximumRows = maximumRows
         self.quiet = quiet
+        self.lazily = lazily
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            MarkdownRows(content, maximumRows: maximumRows)
+        Group {
+            if lazily {
+                LazyVStack(alignment: .leading, spacing: 0) { rows }
+            } else {
+                VStack(alignment: .leading, spacing: 0) { rows }
+            }
         }
         .environment(\.compactMarkdownHeadings, compactHeadings)
         .environment(\.quietMarkdown, quiet)
         .transformEnvironment(\.markdownInk) { if quiet { $0 = Theme.inkSecondary } }
+    }
+
+    private var rows: MarkdownRows {
+        MarkdownRows(content, maximumRows: maximumRows)
     }
 }
 

@@ -4,15 +4,15 @@ import UIKit
 
 extension EnvironmentValues {
     /// Whether a fenced `mermaid` block is drawn as a diagram. Markdown set
-    /// anywhere else, such as a file preview that builds every block at once,
-    /// shows it as source.
+    /// anywhere else shows it as source.
     @Entry var drawsMermaidDiagrams = false
 }
 
 extension View {
     /// Draws the `mermaid` blocks of the Markdown in this view as diagrams.
-    /// For a lazy list of an agent's replies, whose blocks are built only
-    /// when they come on screen.
+    /// For a scrolling view whose blocks are built only when they come on
+    /// screen, as a diagram is drawn when its block is built: a lazy list of
+    /// replies, or a `MarkdownView` that builds its rows lazily.
     public func drawsMermaidDiagrams() -> some View {
         environment(\.drawsMermaidDiagrams, true)
     }

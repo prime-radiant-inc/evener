@@ -86,6 +86,9 @@ the call and presents the complete set in transcript order. A later turn can ask
 another question using the same provider call ID.
 Open the recorded question in the transcript to reread its prompt and choices.
 
+A Markdown file's preview draws its mermaid diagrams as they scroll into view,
+as a reply does.
+
 **Settings → Appearance** controls the Board, conversations, session details,
 hub settings and editors on this iPhone. Choose System, Light or Dark. Text
 size follows iPhone Dynamic Type by default. Adjust it for Evener, or size
