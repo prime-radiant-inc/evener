@@ -32,28 +32,101 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
 
     /// The exact visible occurrence, using Markdown source positions when rendering removes syntax.
     public func inlineRange(in text: AttributedString, markdownSource: String? = nil) -> Range<AttributedString.Index>? {
+        Self.inlineRanges(of: [self], in: text, markdownSource: markdownSource)[0]
+    }
+
+    /// `inlineRange` for each of `matches`, reading `text` once however many there are.
+    public static func inlineRanges(
+        of matches: [Self], in text: AttributedString, markdownSource: String? = nil
+    ) -> [Range<AttributedString.Index>?] {
+        guard !matches.isEmpty else { return [] }
         let rendered = String(text.characters)
-        let source = markdownSource ?? rendered
-        let start = passageStart + before.utf16.count
-        let end = start + matched.utf16.count
-        guard end <= source.utf16.count else { return nil }
-        let lower = String.Index(utf16Offset: start, in: source)
-        let upper = String.Index(utf16Offset: end, in: source)
-        guard source[lower..<upper] == matched else { return nil }
-        if source != rendered {
-            for (position, run) in text.runs[\.markdownSourcePosition] {
-                guard let position, let span = Range<String.Index>(position, in: source),
-                      span.lowerBound <= lower, upper <= span.upperBound,
-                      text[run].characters.elementsEqual(source[span]) else { continue }
-                let first = text.characters.index(run.lowerBound, offsetBy: source[span.lowerBound..<lower].count)
-                let last = text.characters.index(first, offsetBy: matched.count)
+        // `MarkdownLinks.inline` reads CRLF as LF, so its source positions do
+        // too: matches move back by the returns dropped before them.
+        let original = markdownSource ?? rendered
+        let returns = markdownSource == nil ? [] : original.ranges(of: "\r\n").map { $0.lowerBound.utf16Offset(in: original) }
+        let source = returns.isEmpty ? original : original.replacingOccurrences(of: "\r\n", with: "\n")
+        let shown = source == rendered ? nil : ShownCharacters(text, source: source)
+        return matches.map { match in
+            var start = match.passageStart + match.before.utf16.count
+            start -= returns.prefix { $0 < start }.count
+            let end = start + match.matched.utf16.count
+            guard end <= source.utf16.count else { return nil }
+            let lower = String.Index(utf16Offset: start, in: source)
+            let upper = String.Index(utf16Offset: end, in: source)
+            guard source[lower..<upper] == match.matched else { return nil }
+            guard let shown else {
+                guard let first = AttributedString.Index(lower, within: text),
+                      let last = AttributedString.Index(upper, within: text) else { return nil }
                 return first..<last
             }
-            return nil
+            guard let range = shown.range(from: lower, to: upper, count: match.matched.count),
+                  String(text[range].characters) == match.matched else { return nil }
+            return range
         }
-        guard let first = AttributedString.Index(lower, within: text),
-              let last = AttributedString.Index(upper, within: text) else { return nil }
-        return first..<last
+    }
+
+    /// Where the source spells each rendered character. A run's source and its
+    /// text differ by escapes, entities, line endings and the padding of code;
+    /// a run stops being mapped at any other difference.
+    private struct ShownCharacters {
+        private var characters:
+            [(shown: Range<AttributedString.Index>, sourceStart: String.Index, sourceEnd: String.Index)] = []
+        private var starts: [String.Index: Int] = [:]
+
+        init(_ text: AttributedString, source: String) {
+            for (position, run) in text.runs[\.markdownSourcePosition] {
+                guard let position, let span = Range<String.Index>(position, in: source) else { continue }
+                let isCode = text[run].runs.first?.inlinePresentationIntent?.contains(.code) == true
+                var at = span.lowerBound
+                // Code is shown without the line endings or spaces that only
+                // fence it, so its text starts one character into its source.
+                if isCode {
+                    let code = source[span]
+                    let isFence = { (character: Character?) in character == " " || character?.isNewline == true }
+                    if isFence(code.first), isFence(code.last), !code.allSatisfy(isFence) {
+                        at = source.index(after: at)
+                    }
+                }
+                var index = run.lowerBound
+                mapping: while index < run.upperBound, at < source.endIndex {
+                    var start = at
+                    var end = source.index(after: at)
+                    var spelled = String(source[at])
+                    if !isCode, source[at] == "\\", end < source.endIndex, source[end].isASCII,
+                       source[end].isPunctuation || source[end].isSymbol, source[end] == text.characters[index] {
+                        start = end
+                        end = source.index(after: end)
+                        spelled = String(source[start])
+                    } else if !isCode, source[at] == "&", let semicolon = source[at...].prefix(34).firstIndex(of: ";"),
+                              source[end..<semicolon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "#") }) {
+                        let entity = String(source[at...semicolon])
+                        if let decoded = try? AttributedString(markdown: entity), String(decoded.characters) != entity {
+                            end = source.index(after: semicolon)
+                            spelled = String(decoded.characters)
+                        }
+                    }
+                    for character in spelled {
+                        let shown = text.characters[index]
+                        guard shown == character || character.isNewline && shown == " " else { break mapping }
+                        let next = text.characters.index(after: index)
+                        starts[start] = starts[start] ?? characters.count
+                        characters.append((index..<next, start, end))
+                        index = next
+                        if index == run.upperBound { break }
+                    }
+                    at = end
+                }
+            }
+        }
+
+        func range(from lower: String.Index, to upper: String.Index, count: Int) -> Range<AttributedString.Index>? {
+            guard count > 0, let first = starts[lower], first + count <= characters.count else { return nil }
+            // A match may end inside what spells its last character, as `&` does in `&amp;`.
+            let last = characters[first + count - 1]
+            guard last.sourceStart < upper, upper <= last.sourceEnd else { return nil }
+            return characters[first].shown.lowerBound..<last.shown.upperBound
+        }
     }
 
     /// The surrounding source for a tall Markdown block. The active passage
@@ -113,7 +186,9 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
         }
     }
 
-    static func occurrences(of query: String, in text: String, block: String) -> [Self] {
+    /// Every match of `query` in `text`, in order and without overlaps,
+    /// ignoring case and accents, as Find counts them in a block's text.
+    public static func occurrences(of query: String, in text: String, block: String) -> [Self] {
         occurrences(of: query, in: text, block: block, fields: [])
     }
 

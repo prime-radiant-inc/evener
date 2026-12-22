@@ -236,6 +236,49 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(text[plain].runs.first?.link == nil)
     }
 
+    /// Each match of `words` in a sent message, as the few rendered
+    /// characters before it and the characters its range holds.
+    private func shown(_ words: String, in source: String) -> [String?] {
+        let text = MarkdownLinks.inline(source, tracksSource: true)
+        return TranscriptMatch.occurrences(of: words, in: source, block: "message").map { match in
+            match.inlineRange(in: text, markdownSource: source).map {
+                String(String(text.characters[..<$0.lowerBound]).suffix(4)) + "|" + String(text[$0].characters)
+            }
+        }
+    }
+
+    @Test(arguments: [
+        ("one ledger\ntwo ledger", ["one |ledger", "two |ledger"]),
+        ("ledger 2 \\* 3 ledger", ["|ledger", "* 3 |ledger"]),
+        ("ledger\n2 \\\\ 3\nledger", ["|ledger", "\\ 3\n|ledger"]),
+        ("ledger, fish &amp; chips, ledger", ["|ledger", "ps, |ledger"]),
+        ("&#x41; &nbsp;ledger &copy; ledger", ["A \u{A0}|ledger", "r \u{A9} |ledger"]),
+        ("fish &amp; chips\r\none **ledger**\r\ntwo ledger", ["one |ledger", "two |ledger"]),
+        ("`a\nledger` then ledger", ["`a |ledger", "hen |ledger"].map { $0.replacingOccurrences(of: "`", with: "") }),
+        ("R&D; 2 &nope; ledger", ["pe; |ledger"]),
+        ("**2 \\* ledger** and `\\* ledger`", ["2 * |ledger", " \\* |ledger"]),
+    ])
+    func sentMatchesStayMarkedWhereTheSourceAndTheShownTextDiffer(source: String, expected: [String]) {
+        #expect(shown("ledger", in: source) == expected)
+    }
+
+    /// Code loses the line endings or spaces that only fence it.
+    @Test(arguments: [
+        ("npm", "Run:\n```\nnpm test\nnpm build\n```", ["un: |npm", "est |npm"]),
+        ("npm", "` npm ` then npm", ["|npm", "hen |npm"]),
+        ("npm", "Run:\n```\nnpm test\n```\nthen npm", ["un: |npm", "hen |npm"]),
+        ("foo", "AT&T foo &amp; bar", ["T&T |foo"]),
+    ])
+    func matchesStayMarkedPastFencesAndBareAmpersands(words: String, source: String, expected: [String]) {
+        let marked = shown(words, in: source).map { $0?.replacingOccurrences(of: "\n", with: " ") }
+        #expect(marked == expected)
+    }
+
+    @Test func anEntityIsMarkedAsTheCharacterItShowsAndNotByItsName() {
+        #expect(shown("&", in: "fish &amp; chips") == ["ish |&"])
+        #expect(shown("amp", in: "fish &amp; chips, amp") == [nil, "ps, |amp"])
+    }
+
     @Test func aFoldedNoticesCommentaryAndCanonicalToolChangesKeepTheirOwnSearchTargets() async throws {
         let notice = makeItem("quiet", "systemMessage", text: "Yield") {
             $0.eventKind = .quietYield

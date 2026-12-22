@@ -71,40 +71,39 @@ struct SessionMarkdownText: View {
     let source: String
     let style: TextStyle
     var findWords = ""
-    let findMatch: TranscriptMatch?
     let linkInk: Color
     @Environment(\.markdownLinks) private var links
 
-    init(_ source: String, style: TextStyle = .message, findWords: String = "", findMatch: TranscriptMatch? = nil, linkInk: Color = Theme.accentInk) {
+    init(_ source: String, style: TextStyle = .message, findWords: String = "", linkInk: Color = Theme.accentInk) {
         self.source = source
         self.style = style
         self.findWords = findWords
-        self.findMatch = findMatch
         self.linkInk = linkInk
     }
 
     var body: some View {
-        var text = links(MarkdownLinks.inline(source, tracksSource: findMatch != nil))
+        // Marked before links resolve: a bare id's title replaces text that
+        // Find's matches are located in.
+        var text = links(Self.marked(source, findWords: findWords))
         for run in text.runs where run.link != nil {
             text[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: linkInk)
         }
-        text = Self.marked(text, source: source, findMatch: findMatch, findWords: findWords)
         return Text(text)
             .textStyle(style)
             .tint(linkInk)
             .textSelection(.enabled)
     }
 
-    /// A sent message marks every match alike, on `onFill` in `accentFill`
-    /// ink; the current one is found by the Markdown runs, which marking the
-    /// others splits, so it goes first.
-    static func marked(_ text: AttributedString, source: String, findMatch: TranscriptMatch?, findWords: String) -> AttributedString {
-        var text = text
-        if let findMatch, let marked = text.marking(findMatch, markdownSource: source, ground: Theme.onFill, ink: Theme.accentFill) {
-            text = marked
-        }
-        if !findWords.isEmpty {
-            text = text.marking(findWords, ground: Theme.onFill, ink: Theme.accentFill)
+    /// The rendered source with each of Find's matches in it, on `onFill` in
+    /// `accentFill` ink. A sent message marks every match alike. A match the
+    /// rendered text does not show, such as one in a link's address, marks
+    /// nothing.
+    static func marked(_ source: String, findWords: String) -> AttributedString {
+        var text = MarkdownLinks.inline(source, tracksSource: !findWords.isEmpty)
+        let matches = TranscriptMatch.occurrences(of: findWords, in: source, block: "")
+        for case let range? in TranscriptMatch.inlineRanges(of: matches, in: text, markdownSource: source) {
+            text[range].swiftUI.backgroundColor = Theme.onFill
+            text[range].swiftUI.foregroundColor = Theme.accentFill
         }
         return text
     }
