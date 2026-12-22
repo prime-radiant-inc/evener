@@ -14,22 +14,22 @@ that client's behavior.
 An invitation carries a Hub locator and a random short-lived secret. It carries
 neither the Hub's durable credential nor Tailscale credentials. A Playdate hears
 it as sound; clients can also read the same invitation bytes from a QR code.
-The Hub's **Clients** settings show **This hub** with the reusable sign-in link, offer **Pair a phone** for the native app's
-direct credential QR and **Pair using sound** for devices listening for an
+The Hub's **Clients** settings show **This hub** with the reusable sign-in link, **Install Evener** for browser PWA installation, **Pair a phone** for the native app's
+direct credential QR, and **Pair using sound** for devices listening for an
 invitation. Sound setup shows the playback controls and device claims without
 another QR code. **Use another Hub address** opens manual QR invitation setup
 with an editable address when the phone needs a different destination. If
 discovery fails, **Enter Hub address** opens the same recovery flow. QR
 invitations use the same comparison and approval flow as sound. The Web UI
 requires no camera, microphone, or secure-context browser API, so both choices
-work on HTTP over a tailnet. In the Swift iPhone app, **Settings → Pair another
-client** issues the same invitation as a QR code, shareable text or setup sound.
+work on HTTP over a tailnet. In the Swift iPhone app, **Settings → Current hub → Pair another
+client** issues the same invitation as a QR code, shareable text (**Share invitation**), or setup sound (**Play setup sound**), and approves a matching claim with **Codes match · Approve device**.
 Open **Direct sign-in link** for the reusable credential QR or system share sheet.
 
 After receiving the invitation, the client generates an ephemeral X25519 key.
 It independently computes and displays the comparison code below, then claims
 the invitation at the advertised Hub. The authenticated web and Swift clients list claims and
-requires the operator to choose the one whose code matches the device. **No
+require the operator to choose the one whose code matches the device. **No
 credential is released before approval.** Approval selects one public key for
 the invitation and cannot be moved to another key. A different device needs a
 new invitation. A party hearing the sound can submit a competing claim, but
@@ -186,8 +186,10 @@ response for their own result.
 
 ## Invitation bytes (EVI1)
 
-Integers are unsigned. The invitation is bounded by the acoustic modem's 1152
-byte maximum. Strings are ASCII, without NUL terminators.
+Integers are unsigned. The `EVI1` payload maximum is 548 bytes (valid encodings
+are 38–292 bytes for a 1–255-byte host and `/rpc`), distinct from the acoustic
+modem and `EVP1` envelope maximum of 1152 bytes. Strings are ASCII, without NUL
+terminators.
 
 | Offset | Length | Meaning |
 | --- | --- | --- |

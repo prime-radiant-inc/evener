@@ -1,21 +1,21 @@
 Rendered command transcript
 Streams are recorded separately, not interleaved.
 
-$ evener --model fake/fake-test-model --timeout 2m --max-rounds 8 --sandbox off --resume 034jWjI05FkpB71idpl729 'Continue by writing continued.json with nonce c9f65e71 and a receipts array containing that nonce once.'
+$ evener --model fake/fake-test-model --timeout 2m --max-rounds 8 --sandbox off --resume 035ItvMarnVCIMvs4PcuKi 'Continue by writing continued.json with nonce c9f65e71 and a receipts array containing that nonce once.'
 cwd: daily-workspace
 stdout:
 Wrote continued.json. Review its receipt before continuing.
 
 stderr:
-[resumed] session 034jWjI05FkpB71idpl729 with model override fake/fake-test-model (was fake/fake-test-model)
+[resumed] session 035ItvMarnVCIMvs4PcuKi with model override fake/fake-test-model (was fake/fake-test-model)
 [model] fake-test-model (fake)
-[prompt] embedded:prompts/system.md.tmpl (26228B)
-[prompt] agent:default (0B)
+[prompt] transcript:system_prompt (6141B)
+[warning:context_window_assumed] context window unknown for fake/fake-test-model; compaction budgets against an assumed 128000-token window; declare context_window in the provider's model row to use the real window
 [usage] in=1 out=1 total=2
 [tool] shell {"command":"python3 -c 'import json,pathlib; p=pathlib.Path(\"continued.json\"); d=json.loads(p.r...
 [tool] shell: done
 [usage] in=1 out=1 total=2
-[tool] communicate {"end_turn":true,"message":"Wrote continued.json. Review its receipt before continuing.","output"...
+[tool] communicate {"content":"Wrote continued.json. Review its receipt before continuing.","next":"send_and_end_tur...
 [communicate:end_turn] Wrote continued.json. Review its receipt before continuing.
 [tool] communicate: done
 

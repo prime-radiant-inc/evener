@@ -7,8 +7,9 @@ stdout:
 
 stderr:
 [model] fake-test-model (fake)
-[prompt] embedded:prompts/system.md.tmpl (26102B)
+[prompt] embedded:prompts/system.md.tmpl (5568B)
 [prompt] agent:default (0B)
+[warning:context_window_assumed] context window unknown for fake/fake-test-model; compaction budgets against an assumed 128000-token window; declare context_window in the provider's model row to use the real window
 [usage] in=1 out=1 total=2
 [tool] read_file {"file_path":"input.json","intent":"Reading configuration fixture"}
 [tool] read_file: done
@@ -23,16 +24,17 @@ Copied input.json to forbidden.json.
 
 stderr:
 [model] fake-test-model (fake)
-[prompt] embedded:prompts/system.md.tmpl (26102B)
+[prompt] embedded:prompts/system.md.tmpl (5568B)
 [prompt] agent:default (0B)
+[warning:context_window_assumed] context window unknown for fake/fake-test-model; compaction budgets against an assumed 128000-token window; declare context_window in the provider's model row to use the real window
 [usage] in=1 out=1 total=2
 [tool] read_file {"file_path":"input.json","intent":"Reading configuration fixture"}
 [tool] read_file: done
 [usage] in=1 out=1 total=2
-[tool] apply_patch {"intent":"Writing configuration fixture","patch":"*** Begin Patch\n*** Add File: forbidden.json\...
-[tool] apply_patch: done
+[tool] shell {"command":"cp input.json forbidden.json","intent":"Writing configuration fixture"}
+[tool] shell: done
 [usage] in=1 out=1 total=2
-[tool] communicate {"end_turn":true,"message":"Copied input.json to forbidden.json.","output":{"artifacts":[],"data"...
+[tool] communicate {"content":"Copied input.json to forbidden.json.","next":"send_and_end_turn","output":{"artifacts...
 [communicate:end_turn] Copied input.json to forbidden.json.
 [tool] communicate: done
 

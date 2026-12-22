@@ -2,9 +2,9 @@
 
 Memory lets Evener carry useful preferences and project decisions into later sessions. It is selected knowledge, not a transcript of everything you said, and it is not authority to act against your current request.
 
-Evener stores each topic in a file called a **memory page**. It generates an **index**, a list of page paths and short descriptions, to help the agent find relevant topics.
+Evener stores each topic in a Markdown file called a **memory page** with a `when` frontmatter line stating when a future session needs it, plus auto-stamped `updated` and `by` fields. It generates a read-only `MEMORY.md` **index** of page paths and `when` cues to help the agent find relevant topics.
 
-Use memory for context that a later session needs but cannot reliably infer from the code. Keep task status in the conversation or task list, and keep credentials out of both.
+Use memory for context that a later session needs but cannot reliably infer from the code. Keep task status in the conversation or task list, and keep credentials out of both. Interactive root sessions preload memory tools automatically, and opted-in [external ACP harnesses](external-harnesses.md#opt-a-harness-into-evener-mcp-tools-and-delegation) can read and write the same host memory over Evener's MCP bridge.
 
 ## Choose the right scope
 
@@ -45,9 +45,22 @@ The importer now reads headers by name. Update the project memory to
 remove the old column-order constraint and record the new reason.
 ```
 
-Evener supplies bounded personal and project indexes to the model. Topic pages are read when needed; every page is not loaded into every request. The `MEMORY.md` index is generated from each page's metadata: fields in its header that describe the topic. Editing a generated index is not how you update a topic's source content.
+Evener supplies bounded personal and project indexes to the model. Topic pages are read when needed; every page is not loaded into every request. The `MEMORY.md` index is generated from each page's `when` frontmatter line (alongside auto-stamped `updated` and `by` metadata). `memory_write` updates topic pages using `when` and `content` and refuses direct edits to `MEMORY.md`.
 
-The transcript may show **Refreshed my memory** when the session receives updated index information. That row records an observation; it does not mean the agent reread every topic page or verified every claim. Current evidence should override an obsolete note.
+At the **Tools** transcript detail level and above, the transcript may show a collapsed **Refreshed my memory** row (with a separate **Source** fold) when the session receives initial index context or delta updates on later turns. It does not appear in **Chat** or **Intent** presets. That row records an observation; it does not mean the agent reread every topic page or verified every claim. Current evidence should override an obsolete note.
+
+## Garden and reorganize memory
+
+When memory pages accumulate or grow large (over 4 KiB), invoke the bundled **`gardening-memory`** skill (`/gardening-memory` in the composer, or ask the agent to run it). It guides the agent to merge duplicates, prune stale facts, split oversized pages, and tighten `when` cues without dropping active decisions. The skill is available only in sessions that can write memory (it is hidden from delegates and memory-disabled sessions).
+
+## Opt out of memory for a session
+
+If you want a session to neither read nor write memory (for example, clean benchmarks or sensitive throwaway work), disable memory at launch:
+
+- **CLI:** pass `--disable-memory` to one-shot `evener` or `evener serve`.
+- **Web and iPhone:** turn off **Memory** (`memory_enabled`) in launch defaults or **New session → Advanced**.
+
+Disabling memory removes memory tools, omits memory index injection and guidance, and hides `gardening-memory`. Opt-out is sticky across resume and compaction: resuming an existing session can turn memory off, but cannot re-enable memory on a session started without it.
 
 ## Forget a note
 

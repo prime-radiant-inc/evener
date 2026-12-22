@@ -7,10 +7,13 @@ Use launch settings to choose how a new session runs, provider settings to choos
 | Change | Where to make it | Scope and when it takes effect |
 | --- | --- | --- |
 | Model, reasoning, sandbox, limits, extra extension paths | Settings → Agent setup → Session defaults, project settings, or New session overrides | Next launch, not an edit to a running session |
+| Custom agents and subagent definitions | Settings → Agent setup → Agents | Next launch or delegate spawn |
+| External ACP harnesses | Settings → Agent setup → External harnesses | Next session started on that harness; see [External harnesses](external-harnesses.md) |
 | Provider endpoint, protocol, model facts | Provider connection editor or `providers.toml` | Hub reloads valid external edits, new processes load their own registry |
 | API key or OAuth sign-in | Connect provider or provider settings | Named instance on the selected host |
 | Hub listener, discovery paths, indexing | `hub.toml` and hub startup flags | Restart the hub |
 | Installed plugins and their default enablement | Extensions → Plugins | New sessions, existing sessions keep their resolved plugin set |
+| MCP servers and MCP OAuth sign-in | Settings → Extensions → MCP servers | New sessions connect with the saved config and OAuth tokens |
 | Shell environment | Shell or service supervisor that starts Evener | New process, not an already-running hub |
 
 For a single CLI invocation, use [CLI flags](cli.md#one-shot-options). The layered `launch.toml` resolver described here belongs to hub launches; do not assume a direct CLI invocation reads those files.
@@ -98,7 +101,7 @@ provider journey, see [first-provider verification](getting-started.md#first-pro
 
 ## Locate the files
 
-`<config-root>` means `${XDG_CONFIG_HOME:-$HOME/.config}/evener`. `<state-root>` means `${XDG_STATE_HOME:-$HOME/.local/state}/evener`. Set XDG variables in the environment of the host process, not in your browser.
+`<config-root>` means `${XDG_CONFIG_HOME:-$HOME/.config}/evener`. `<state-root>` means `${XDG_STATE_HOME:-$HOME/.local/state}/evener`. Set XDG variables in the environment of the host process, not in your browser. `EVENER_LAUNCH_CONFIG_ROOT` overrides the root for user launch configuration (`launch.toml` and per-project launch metadata) with tri-state semantics: unset selects the default config root, set and empty disables the user launch layer, and an absolute path overrides the root; relative paths are refused, and the hub forwards the resolved root to spawned daemons.
 
 | File | Purpose |
 | --- | --- |
@@ -108,7 +111,10 @@ provider journey, see [first-provider verification](getting-started.md#first-pro
 | `<cwd>/.evener/launch.local.toml` | Private project launch overrides, keep out of Git |
 | `<config-root>/providers.toml` | Provider instances and model overrides |
 | `<config-root>/credentials.toml` | Literal credentials keyed by instance |
-| `<state-root>/auth/<instance>.json` | OAuth records |
+| `<state-root>/auth/<instance>.json` | OpenAI Codex OAuth records |
+| `<state-root>/auth/github-copilot/<instance>.json` | GitHub Copilot OAuth records |
+| `<state-root>/mcp-oauth/` | Host-local MCP OAuth credentials and client registrations |
+| `<state-root>/acp-harnesses.toml` and `<state-root>/acp-harnesses-managed.toml` | ACP external harness registry and hub-managed harness metadata |
 | `<config-root>/mcp.json` and `<git-root>/.evener/mcp.json` | MCP server configuration, separate from launch merging |
 
 The launch resolver uses the selected working directory, not an upward search for `.evener/launch.toml`. Linked worktrees share canonical project identity for metadata, but their cwd-local launch files remain distinct. The old `<config-root>/projects/<id>/launch.toml` is a read-only fallback when `launch.local.toml` is absent; saving the project layer writes the new location.
@@ -138,12 +144,21 @@ Later layers override earlier ones where the field's merge rule permits it. An u
 | `skills_dirs`, `plugin_dirs`, `mcp_configs`, `mcps` | Append in layer order, without deduplication |
 | `model_fallbacks` | Replace the whole list; `[]` clears it |
 | `enabled_plugins` | Per-launch only, replace selection; omitted uses defaults, `[]` selects none |
+| `non_interactive` | Per-launch only; adds headless-mode guidance for unattended runs |
+| `commit_provenance` | Global and per-launch only; project and repo layers produce a diagnostic |
 | `[env]` | Merge by key, later value wins |
 | System prompt mode and payload | A new mode replaces the associated file/text source |
 | Legacy `system_prompt_append` | Uses the first file, warns if more were supplied |
 | `app_replay_size` | Global only; other layers produce a diagnostic |
 
-Duplicate inline MCP names produce a merge diagnostic, but do not fail launch validation on that basis. The runtime resolves duplicate server names with the later definition winning. Use distinct names unless you intend that replacement. Launch environment keys containing `API_KEY`, `_KEY`, `TOKEN`, `SECRET`, `PASSWORD`, or `CREDENTIAL` (case-insensitive) are refused. This is a guardrail, not a secret detector. Never hide a key under another name to bypass it.
+**Host sandbox floor:** When the host's global `launch.toml` sets a non-off `sandbox` mode, native `thread/start` requests cannot weaken it through `launchOverrides.sandbox`; a weaker per-launch override is refused while an equal or tighter mode is accepted.
+
+Duplicate inline MCP names produce a merge diagnostic, but do not fail launch validation on that basis. The runtime resolves duplicate server names with the later definition winning. Use distinct names unless you intend that replacement. Launch environment keys containing `API_KEY`, `_KEY`, `TOKEN`, `SECRET`, `PASSWORD`, or `CREDENTIAL` (case-insensitive) are refused. This is a guardrail, not a secret detector. Never hide a key under another name to bypass it. Additional `[env]` restrictions protect host-owned and endpoint-resolution paths:
+
+- `EVENER_MCP_OAUTH_STORE_ROOT` is refused in every launch layer.
+- `GITHUB_COPILOT_BASE_URL` and `EVENER_PROVIDERS_CONFIG` are refused in the project layer (`.evener/launch.local.toml`).
+- Provider endpoint-resolution environment variables are stripped from the project layer at spawn so a checkout-controlled file cannot redirect model endpoints; global, trusted repo, and per-launch values still apply.
+- `EVENER_HUB_STATE_ROOT` and `EVENER_MCP_OAUTH_STORE_ROOT` are hub-stamped last over both launch `[env]` and the parent process environment.
 
 After file merging, unset model, reasoning effort, and Responses continuation settings may fall back to `EVENER_MODEL`, `EVENER_REASONING_EFFORT`, and `EVENER_OPENAI_RESPONSES_CONTINUATION`. Configured values win over those fallbacks. `hub.toml` supplies the `api_log` floor, below explicit launch values. Other defaults come from the launch schema and the spawned runtime.
 

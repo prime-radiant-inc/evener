@@ -63,7 +63,17 @@ retain their loaded inventory; do not delete files they may still read.
 ## Install from a marketplace
 
 A marketplace is a catalog of plugins. Adding a catalog does not install every
-entry. Choose a source you have reviewed. In the following shell commands,
+entry. On first run in a fresh plugin store, Evener seeds two default
+marketplaces as metadata pointers:
+
+- `claude-plugins-official` → `anthropics/claude-plugins-official`
+- `superpowers-marketplace` → `obra/superpowers-marketplace`
+
+Seeded marketplaces are not cloned on startup; each is cloned lazily on first
+browse or install. Once you explicitly remove a seeded marketplace, Evener never
+re-seeds it.
+
+Choose any additional source you have reviewed. In the following shell commands,
 replace `OWNER/REPOSITORY`, `MARKETPLACE`, and `PLUGIN` with the real source and
 names returned by list and browse; these are placeholders, not bundled names.
 Put options before positional arguments.
@@ -71,23 +81,25 @@ Put options before positional arguments.
 ```bash
 evener plugin marketplace add --yes OWNER/REPOSITORY
 evener plugin marketplace add --ref BRANCH_OR_TAG --yes OWNER/REPOSITORY
-evener plugin marketplace list
-evener plugin marketplace browse MARKETPLACE
+evener plugin marketplace add --replace [--ref BRANCH_OR_TAG] --yes OWNER/REPOSITORY
+evener plugin marketplace list [--json]
+evener plugin marketplace browse [--json] MARKETPLACE
 evener plugin install --yes PLUGIN@MARKETPLACE
-evener plugin list
-evener plugin list --effective
+evener plugin list [--json]
+evener plugin list --effective [--json]
 ```
 
 `--yes` confirms trust without prompting. Do not use it for an unreviewed source.
-A marketplace source may be a supported repository URL, `owner/repo`, or a local
-path. For a repository URL or `owner/repo`, `--ref BRANCH_OR_TAG` checks out that
-branch or tag; a branch follows its tip when the marketplace refreshes, while a
-tag stays at the commit it names. Name the branch or tag itself: a fully
-qualified ref such as `refs/heads/main` is rejected. The hub's Add marketplace
-form and the mobile Add marketplace sheet offer the same optional Branch or tag
-field. Installed state lives under `$XDG_CONFIG_HOME/evener/plugins/`, with
-`~/.config/evener/plugins/` as the fallback. Use the CLI rather than editing the
-registry or cache directly.
+`--replace` replaces the registered source of an existing marketplace with the
+same name. A marketplace source may be a supported repository URL, `owner/repo`,
+or a local path. For a repository URL or `owner/repo`, `--ref BRANCH_OR_TAG`
+checks out that branch or tag; a branch follows its tip when the marketplace
+refreshes, while a tag stays at the commit it names. Name the branch or tag
+itself: a fully qualified ref such as `refs/heads/main` is rejected. The hub's
+Add marketplace form and the mobile Add marketplace sheet offer the same
+optional Branch or tag field. Installed state lives under
+`$XDG_CONFIG_HOME/evener/plugins/`, with `~/.config/evener/plugins/` as the
+fallback. Use the CLI rather than editing the registry or cache directly.
 
 Verify both installation (`plugin list`) and launch selection (`plugin list
 --effective`). A plugin can be installed but disabled. Use:
@@ -136,6 +148,28 @@ Externally edited directory sources remain live directories, not managed snapsho
 MARKETPLACE` removes a marketplace explicitly. Deleted selections are not
 recovered by this retention rule.
 
+## Manage plugins in Settings
+
+In the web hub, open **Settings → Extensions → Plugins** to manage plugins on
+the selected host. The pane uses the host picker (`HostPicker`) and a
+two-segment workspace:
+
+- **`Plugins (N)`** — lists plugins grouped by marketplace with a search input
+  (`Filter plugins and marketplaces…`) and a **`+ Add marketplace`** control for
+  registering a repository URL, `owner/repo`, or local path (with an optional
+  branch or tag). Each marketplace header has a **`Manage`** control to rename
+  or edit the marketplace source, **Refresh** its catalog, or **Remove** the
+  marketplace (already-installed plugins survive marketplace removal in an
+  orphan group so you can still inspect, toggle, or uninstall them). Within each
+  group, installed plugins appear as flat rows above a collapsible catalog
+  disclosure for uninstalled entries. Selecting any plugin opens its detail
+  sheet (`PluginDetailSheet`): catalog entries offer **Install**; installed
+  plugins show a **Contents** breakdown (skills, commands, agents, hooks, MCP
+  servers) along with **Enabled by default**, **Auto-upgrade**, **Upgrade**, and
+  **Remove** controls.
+- **`Directories`** — edits the selected host's `plugin_dirs` list directly,
+  independently of marketplace catalog reads.
+
 ## Git metadata and managed content
 
 Managed installs publish only plugin content. A fetched or copied source is
@@ -144,8 +178,10 @@ the copied tree skips `.git` entries and refuses a symlink into Git metadata,
 and the prepared tree is audited before it enters `cache`. A copied tree
 publishes a symlink to a file as a copy of that file and a symlink to a
 directory as a link with the same target, as a fetched clone publishes it; a
-symlink to anything else, or to nothing, fails the copy. Bundled publication
-audits its embedded payload the same way. A copied `directory` source (no SHA)
+symlink to anything else, or to nothing, fails the copy. FIFOs and other
+non-regular special files are refused during managed publication copy (and
+metadata reads open regular files non-blockingly so a substituted FIFO cannot
+block publication). Bundled publication audits its embedded payload the same way. A copied `directory` source (no SHA)
 publishes a fresh revision on reinstall rather than reusing a single directory.
 A copied source that selects a Git administration directory is refused before
 copy, as is a relative or git-subdir path containing `.git`; in-place
@@ -190,14 +226,16 @@ evener --enabled-plugins=evener-feedback --model provider/model "..."
 
 | Command | Purpose |
 | --- | --- |
+| `evener plugin marketplace list [--json]` | List registered marketplaces (optionally as JSON). |
+| `evener plugin marketplace browse [--json] MARKETPLACE` | Browse a marketplace catalog (optionally as JSON). |
 | `evener plugin marketplace refresh MARKETPLACE` | Refresh the catalog before browsing new entries. |
-| `evener plugin list --json` | Inspect installed state as JSON. |
+| `evener plugin list [--effective] [--json]` | Inspect installed state or effective launch selection (optionally as JSON). |
 | `evener plugin upgrade --all` | Explicitly upgrade all installed plugins, regardless of auto-upgrade opt-in. |
 | `evener plugin auto-upgrade PLUGIN@MARKETPLACE` | Opt a plugin into automatic upgrades. Review the source before allowing future code updates. |
 | `evener plugin auto-upgrade --off PLUGIN@MARKETPLACE` | Disable that opt-in. |
-| `evener plugin check-now` | Run one upgrade pass for opted-in plugins. |
-| `evener plugin doctor` | Diagnose the store without repairing it. |
-| `evener plugin gc` | Remove leftover marketplace clones without deleting published plugin revisions. |
+| `evener plugin check-now [--json]` | Run one upgrade pass for opted-in plugins (optionally as JSON). |
+| `evener plugin doctor [--json]` | Diagnose the store without repairing it (optionally as JSON). |
+| `evener plugin gc [--json]` | Remove leftover marketplace clones without deleting published plugin revisions (optionally as JSON). |
 
 ## Package format reference
 
@@ -243,14 +281,18 @@ and returns a report; a parent response that merely describes a review is not
 proof. See [job control](job-control.md) for delegate lifetime and inspection.
 
 Roles require `name` and `description`; the Markdown body supplies instructions.
-Optional `model`, `color`, `tools`, and `skills` metadata describe the role.
-`tools` accepts a list of strings (`[Read, Grep]`), a comma-separated string
-(`Read, Grep`), a single tool name (`Read`), or the scalar `all`.
-Use `tools: all` for all tools available to the child. The parser rejects scalar
-`*`, `all` or `*` inside a list or comma-separated sequence, and non-string entries.
-Claude-style tool names map to Evener names. Tool selection cannot expand the
-parent's effective policy. `skills` names skills to preload; preloads have the
-frozen delegate/permanent-prompt lifetime, not ordinary skill activation history.
+Optional `model` (default `"inherit"`), `color` (default `"blue"`), `tools`,
+`skills`, and `tasks` metadata describe the role. `tools` accepts a list of
+strings (`[Read, Grep]`), a comma-separated string (`Read, Grep`), a single tool
+name (`Read`), or the scalar `all`. Use `tools: all` for all tools available to
+the child. The parser rejects scalar `*`, `all` or `*` inside a list or
+comma-separated sequence, and non-string entries. Claude-style tool names map to
+Evener names. Tool selection cannot expand the parent's effective policy.
+`skills` accepts a list of strings or a comma-separated string naming skills to
+preload; preloads have the frozen delegate/permanent-prompt lifetime, not
+ordinary skill activation history. `tasks` accepts a list of default workflow
+task template objects (supporting `title`, `prompt`, and optional
+`reasoning_effort`, `type`, and `insert` fields).
 
 Edit or remove the role file and start a new session to change discovery. Already
 created delegates keep their role configuration. To remove the whole example,

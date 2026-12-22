@@ -185,6 +185,15 @@ unset, the corresponding defaults are under `$HOME/.local/state` and
   under `hub_state_root`.
 - `${XDG_STATE_HOME:-$HOME/.local/state}/evener/auth-token` is the hub's
   capability token (see Trust Boundary).
+- `<hub_state_root>/schedules/` stores hub-owned scheduled job definitions
+  (`<id>.toml`) and run state. See [Scheduled jobs](schedules.md).
+- `<hub_state_root>/acp-harnesses.toml` and
+  `<hub_state_root>/harness-diagnostics/` hold the host's external ACP harness
+  profile configuration and per-profile launch failure diagnostics. See
+  [External harnesses](external-harnesses.md).
+- `<hub_state_root>/attached-hosts/state.json` records remote hosts that reached
+  attached state so the hub can reconnect them automatically at startup. See
+  [Remote hub operations](evener-hub-remote-operations.md).
 - `${XDG_CONFIG_HOME:-$HOME/.config}/evener/skills` and
   `${XDG_CONFIG_HOME:-$HOME/.config}/evener/plugins` are user extension roots
   created by Evener startup.
@@ -236,6 +245,7 @@ mkdir -p "$(dirname "$hub_config")"
 cat > "$hub_config" <<EOF
 addr = "127.0.0.1:9180"
 # Optional reverse-proxy origin for pairing: public_url = "https://evener.example.com"
+# Optional advisory project roots on this machine: roots = ["/srv/projects"]
 hub_state_root = "$hub_state_root"
 run_dir = "$hub_state_root/run"
 state_glob = "$hub_state_root/projects/*"
@@ -287,8 +297,11 @@ Only *proven* inactivity counts: an active turn, accepted input, a running shell
 job, an outstanding delegate, a pending question, or an active goal resets the
 full interval. A directly launched `evener serve` is resident by default and
 takes the same value through `--daemon-idle-timeout`. A `hub.toml` change applies
-to daemons spawned or resumed afterward, never to one already running. An
-omitted field and an explicit `0s` are different: only `0s` disables retirement.
+to daemons spawned or resumed afterward, never to one already running. Archiving
+a session shortens its running compatible daemon's idle timeout to 1 minute
+(even when `daemon_idle_timeout = "0s"`), and unarchiving restores the hub's
+configured timeout. An omitted field and an explicit `0s` are different: only
+`0s` disables retirement.
 
 If a session appears to stop on its own after an idle period, this is the
 expected behavior rather than a failure; sending a message resumes it. See
@@ -311,6 +324,7 @@ field is absent.
 | `host_min_free_space_bytes` | 512 MiB | Free space each state root needs before the hub reports itself healthy. |
 | `host_tombstone_retention` | `"168h"` | How long a removed host's tombstone is retained before pruning. |
 | `navigation_cache_bytes` | 64 MiB | Byte budget for the navigation delta history kept for clients holding an older base; a representation the budget cannot hold is not retained, so the client's next read returns a full snapshot. |
+| `roots` | unset | Advisory project root directories on the hub's own machine (same shape as `[[hosts]].roots`), reported in `ServerInfo` alongside remote host roots. |
 | `public_url` | unset | HTTP(S) origin advertised for pairing and browser login; otherwise use the observed browser origin for pairing and the bound listener for startup login. |
 
 Write every duration as a TOML string, such as `"30s"` or `"1h"`. A bare integer
@@ -327,6 +341,8 @@ operation-store limits, teardown-repair timing) is a built-in default and is not
 configurable. A `hub.toml` that still sets a retired key (one of the `host_*`
 retention or pruning keys, or `status_poll_interval`) starts normally, ignores
 the value, and logs a warning naming the key on every boot while it is present.
+By contrast, `codex_sources` and `codex_launches` are explicitly refused in
+`hub.toml` and prevent startup until removed.
 
 ## Launch configuration
 
@@ -478,7 +494,8 @@ Run the restart as the service user with the unit's config path and
 state-root environment, including `XDG_STATE_HOME` when `hub_state_root` is
 implicit: `evener hub restart --config /etc/evener/hub.toml`. Use the same
 config path and environment to rediscover. A private-network-only bind has no
-published loopback origin; use Restart hub in Settings → Hub → Updates.
+published loopback origin; use **Restart hub** in **Settings → System → Hub**
+(**Settings → Hub**), under **Updates**.
 
 systemd's default `KillMode=control-group` signals every process in the unit's
 cgroup. Hub-spawned session daemons start in their own session
@@ -527,9 +544,10 @@ startup waits for the lock instead of failing immediately.
 
 ### Updating the hub from Settings
 
-Settings → Hub → Updates displays the running build, the selected channel's
-latest build (with GitHub commit/release links, a compare link, and date
-stamps), and any differing binary already staged on disk in one card:
+**Settings → System → Hub** (or **Settings → Hub**) groups **Updates** and
+**Resident daemons** as sub-sections. The **Updates** card shows the running
+build, the selected channel's latest build, and any differing binary already
+staged on disk:
 
 - **Update and restart** downloads and installs the selected channel's archive
   with the same code as `evener upgrade`, then automatically runs
@@ -541,8 +559,11 @@ stamps), and any differing binary already staged on disk in one card:
   exclusive `flock` on `.install.lock` in the managed bin directory
   serializes concurrent installs, each binary is staged under a temporary
   name, and a commit failure rolls back to the captured pre-install binaries
-  and entrypoint links. When a hub reports in-place restart unsupported, the
-  button degrades to **Install update** without restarting.
+  and entrypoint links. When in-place restart is supported, **Install without
+  restarting** is offered alongside **Update and restart** to stage the binary
+  on disk without restarting immediately; when a hub reports in-place restart
+  unsupported, the primary button degrades to **Install update** without
+  restarting.
 - **Restart hub** (or **Restart to apply** when a different binary is already
   staged on disk) execs the binary at the hub's launch path in place: same PID,
   arguments, working directory, environment, and stdio. Before answering, the
@@ -551,6 +572,12 @@ stamps), and any differing binary already staged on disk in one card:
   `hub.lock` flock and listener are released by the exec and re-acquired by
   the new process. A root-owned installation without a writable lock file is
   restarted with the final digest check alone.
+- **Review `<offer>` instead** appears as a collapsed disclosure when a staged
+  update is waiting for restart, letting you inspect or install the channel
+  offer instead of restarting into the staged binary.
+- **Build details** is a collapsed disclosure carrying the Running, On disk, and
+  Release/Snapshot build ledger, GitHub commit and release links, date stamps,
+  and a compare link.
 - A restart is confirmed by process incarnation (`/api/health` `started_at`),
   not by version. A rebuild at the same commit still reloads the page.
 - Transient check, install, and restart errors surface as system toasts so the
@@ -866,7 +893,7 @@ A live functional check can incur provider charges: authorize the browser, choos
 
 ## Upgrading and migrating safely
 
-The documentation site tracks main. Release builds can lag it; snapshot builds follow ongoing development. Record the current version and installation prefix before changing channels. The installation guide owns download procedures; Settings → Hub → Updates owns an installed hub's update flow above.
+The documentation site tracks main. Release builds can lag it; snapshot builds follow ongoing development. Record the current version and installation prefix before changing channels. The installation guide owns download procedures; **Settings → System → Hub** (**Settings → Hub**, **Updates** sub-section) owns an installed hub's update flow above.
 
 **Before shutting down an older daemon:** saved session trees containing legacy
 delegate lifecycle or legacy delegate-addressed watch state resume with that

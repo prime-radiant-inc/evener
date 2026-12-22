@@ -82,6 +82,8 @@ Resolution order for the base URL:
      `https://proxy/ollama/v1`) is preserved verbatim
 3. Otherwise the default `http://localhost:11434/v1` is used.
 
+Both `OLLAMA_BASE_URL` and `OLLAMA_HOST` reject URLs containing userinfo (`user:pass@host`), query strings, fragments, non-`http`/`https` schemes, or invalid ports. For authenticated proxies, pass the token via `OLLAMA_API_KEY` instead of embedding credentials in the URL.
+
 ## Examples
 
 ### Local default

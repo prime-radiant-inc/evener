@@ -108,8 +108,8 @@ immutable session property: an existing session cannot gain or lose it.
 
 From a client, the web form's **Start as Manager** switch (under Advanced
 options) sends that parameter with the launch. From a shell, `evener serve
---manager` starts the daemon session with the same property. A one-shot `evener
-run` session has no hub connection, so it has no Manager mode.
+--manager` starts the daemon session with the same property. A one-shot `evener`
+invocation has no hub connection, so it has no Manager mode.
 
 The session saves the bit in its metadata. Resume, process restart and Clear
 preserve it. Fresh roots and forks do not inherit it; a new Manager requires an
@@ -131,6 +131,11 @@ other Managers. A Manager hosted on another machine uses that machine's hub,
 not the controller through which someone viewed or started it. See
 [remote Manager and input support](evener-hub-remote-operations.md#remote-manager-and-input-support)
 for routing and capability limits.
+
+Managers also receive the `schedule` tool (`list`, `get`, `create`, `update`,
+`delete`, `run_now`, and `runs`) to inspect, author, trigger, and audit
+hub-owned recurring jobs on their hub. See [Scheduled jobs](#scheduled-jobs) and
+[Scheduled jobs reference](schedules.md).
 
 ### Watch the top-level roster
 
@@ -419,3 +424,15 @@ delegated controls are unchanged.
 `session_control` accepts `{"action":"rename","arguments":{"ref":"local:WORKSPACE_ID","name":"Research"}}`. The action is a closed set: `approval`, `resume`, `fork`, `clear`, `model`, `vision_model`, `reasoning_effort`, `compact`, `drain_queue`, `promote_queued`, `cancel_queued`, `rename`, `goal`, `human_notes`, `remove_url`, `archive`, `delete`, `pin`, `unpin`, and `seen`. Each uses the matching existing AppWire parameters. Supply only one typed payload; archive requires `kind:"session"` and its `archived` boolean also unarchives. `seen` requires one to 500 session marks, each with exactly one of `seenThrough` and `unread`. Queue editing cancels the selected entry and lets you recompose with `delegate_send`; it does not add queued input. Pinning by section name can create a section. Only ended or confirmed-crashed local sessions can be deleted.
 
 To stop human-style work, call `job_stop` with `{"hub":{"mode":"interrupt","arguments":{"ref":"local:WORKSPACE_ID","clientMutationId":"UNIQUE_ID","expectedInstanceId":"INSTANCE_ID"}}}`. Modes `delegate`, `shutdown`, and `force_stop` take their corresponding `DelegateStopParams`, `ThreadShutdownParams`, and `ThreadForceStopParams` fields in `arguments`. Three target scopes stay separate: `delegate` uses a `dlg_` ID and stops **one run**, leaving its child delegates alive; `owned_delegate` takes `{ref,delegateId,maxWaitMs?}` with a `dlg_` ID and stops the **owned subtree**, returning `already_stopped` when it has settled; `job` takes `{ref,jobId,includeChildren?,maxWaitMs?}` with a `job_` ID and stops **that shell job**, plus only its **immediate** shell children when `includeChildren` is true. These flags match human `job_stop`; they do not make `delegate` recursive or clear watches. A descendant ref is checked against its actual job or delegate owner before the stop reaches the root daemon; later reads or input still address the descendant's original ref. Force-stop still uses the human verified-daemon owner and must not become an unchecked remote kill. The authenticated binding identifies the Manager; no tool argument can select a caller or an RPC method.
+
+## Scheduled jobs
+
+For recurring unattended work that should run on a cron schedule without keeping
+an external `cron` or CI job wired to a one-shot CLI invocation, use hub-owned
+scheduled jobs. Manage them in the web UI at `/schedules` (or from a Manager
+session through the `schedule` tool). Each schedule is stored as a TOML file at
+`<hub_state_root>/schedules/<id>.toml`, and the hub launches or continues the
+configured session on each due fire. Inspect schedule health, next fire times,
+overdue or stuck runs, and TOML errors offline with `evener doctor schedules`.
+See [Scheduled jobs](schedules.md) for cron syntax, timezone handling, session
+reuse modes, and run history.

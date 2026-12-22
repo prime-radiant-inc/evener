@@ -143,11 +143,7 @@ directory, task draft, provider, and model all belong to this launch form:
    cannot support a list check, **Continue without verification** is an
    unverified route, not a pass.
 
-For a custom endpoint, choose **Show all providers**, then **OpenAI-compatible
-endpoint** and **Configure provider**. Enter a connection **Name** and the server's
-**Base URL**, then choose **Create**. Continue with the API-key field and **Save
-and check** above. Use the endpoint's documented API base URL, not its website
-address; confirm that you trust that destination before sending it a credential.
+For a custom endpoint, choose **Custom endpoint** from the popular list (or under **Show all providers**). Enter a connection **Name**, the server's **Endpoint URL**, and an optional **API key**, then select **Save and test**. Use the endpoint's documented API base URL, not its website address; confirm that you trust that destination before sending it a credential.
 
 The default credential file is `~/.config/evener/credentials.toml` (under
 `XDG_CONFIG_HOME` when set). Evener writes it with owner-only permissions. Do not
@@ -176,17 +172,16 @@ billing, or live model behavior. Native verification remains deferred.
 
 ## Review the task and permissions, then Start
 
-Before selecting **Start**, confirm the directory, task, and chosen model are
-still the ones you intended. Review **Effective access** under the task card. It reports
-the resolved launch setting, including an Advanced sandbox override when one is
-set. Use **Change** to reach the control that owns that value.
+Before selecting **Start**, confirm the directory, task, and chosen model (and optional **Reasoning effort** selector) are still the ones you intended. You can also attach files, insert `@` file mentions, or pick slash commands and skills right inside the prompt card. Under **Advanced**, you can optionally select an [external harness](external-harnesses.md), turn on **Start as Manager**, or turn off **Memory** for the session.
+
+Review **Access** under the task card (**Access mode** inside it). It reports the resolved launch setting, including an Advanced sandbox override when one is set; when an override is active, use **Change in Advanced** to reach the control that owns that value.
 
 Task instructions and permissions are different controls. A sentence such as
 “work only in this directory” tells the model what you want; it does not restrict
 the tools. **Full access** has no sandbox restriction. **Read-only** prevents
 workspace changes. **Workspace write** permits changes inside the workspace.
 **Restricted** applies the tightest filesystem and command access. Use the least
-access the task needs, and treat the displayed Effective access value as the
+access the task needs, and treat the displayed Access mode value as the
 launch result rather than inferring access from the task's wording.
 
 Use a task shaped like this, replacing every placeholder with facts from your
@@ -268,9 +263,9 @@ FAIL: zero quantity: expected 100, got 1049
 The checker uses only Python's standard library and makes no model request.
 Read `check.py`: its expected answers are fixed examples, not values calculated
 by the function under test. Complete the provider setup above if you have not
-already connected a provider. In **New session**, open **Working directory**,
+already connected a provider. In **New session**, open **Directory** (**Working directory** on mobile),
 enter the printed absolute path in **Path**, press Enter, and choose **Use this
-folder**. Choose your model, review **Effective access**, select **Workspace
+folder**. Choose your model, open **Access**, select **Workspace
 write**, and give this task:
 
 ```text

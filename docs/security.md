@@ -34,20 +34,23 @@ token. Canceling an invitation or changing the token file alone is insufficient.
 
 ## Choose a sandbox
 
-Use `read-only` for review, `workspace-write` for code changes, or `restricted` to narrow reads as well. Pair a non-off mode with network off when tools do not need network access. Check the startup report for the backend and actual policy. See [Sandboxing](sandboxing.md) for platform limits, secret-path masking, cache behavior, and the degraded read-only delegate exception.
+Use `read-only` for review, `workspace-write` for code changes, or `restricted` to narrow reads as well. Pair a non-off mode with network off when tools do not need network access. Check the startup report for the backend and actual policy. Setting a non-off `sandbox` in the host's global `launch.toml` establishes a hub floor that native `thread/start` `launchOverrides.sandbox` cannot weaken. See [Sandboxing](sandboxing.md) for platform limits, secret-path masking, cache behavior, and the degraded read-only delegate exception.
 
 **`read-only` and `workspace-write` mask Evener's default credential paths.**
 The standard denylist masks Evener's config root, and every sandboxed mode also
 masks the credential-bearing paths under its state root
 (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`): the hub's `auth-token`, OAuth
-records under `auth/`, and secrets in `run/`. They are unreadable by file tools
+records under `auth/`, secrets in `run/`, and MCP OAuth credentials under
+`mcp-oauth/`. They are unreadable by file tools
 and spawned processes, including through a symlink to the state root. The rest
 of the state root stays accessible, since managed delegate worktrees live under
-it. A standalone session masks only its own state root, so a `hub_state_root`
+it. A standalone session masks only its own state root (including
+`<state-dir>/mcp-oauth` when `--state-dir` is used), so a `hub_state_root`
 elsewhere is outside this mask; a hub-spawned session also masks the
-hub-selected root's `auth-token`, `auth/`, and `run/`. `run_dir` is independent
-of both and can place rendezvous credentials outside either mask. OAuth
-records follow the registry's XDG-derived state root
+hub-selected root's `auth-token`, `auth/`, `run/`, and `mcp-oauth/`, along with
+the hub-stamped `EVENER_MCP_OAUTH_STORE_ROOT`. `run_dir` is independent
+of both and can place rendezvous credentials outside either mask. Provider and
+MCP OAuth records follow the host's XDG-derived state root
 (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), not `hub_state_root`. Check
 the effective policy for those paths. Other files outside the masked paths
 remain readable in these modes. `--sandbox-net off` does not stop file-tool
@@ -64,6 +67,8 @@ The default config root is `${XDG_CONFIG_HOME:-$HOME/.config}/evener`; the defau
 | Provider, launch, hub, extension configuration | Config root | Preserve authored settings and referenced files |
 | API keys | `credentials.toml` in config root | Encrypt backups and restrict readers |
 | OAuth records | State root `auth/` | Sensitive refresh credentials, may need fresh sign-in on restore |
+| MCP OAuth credentials | State root `mcp-oauth/` | Mode `0600` OAuth tokens and client registrations; treat as secrets and encrypt backups |
+| ACP external harnesses | State root `acp-harnesses.toml` and `acp-harnesses-managed.toml` | Configured external harness definitions and hub-managed harness metadata |
 | Hub capability | State root `auth-token` | A copied token grants access, treat backup as a credential |
 | Saved sessions and project state | State root `projects/` | Preserve full project buckets, not just rendered transcripts |
 | Personal/project memory | Under the owning host's state root | Include it if you expect restored sessions to retain memory |

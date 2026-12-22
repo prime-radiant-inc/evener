@@ -18,7 +18,8 @@ endpoint, replace the key, test again); a row being edited becomes that row
 with an input and inline Save/Cancel. There is no step rail, wizard mode, or
 separate management card, and the full editor is a disclosure on the card
 itself — **All connection settings**, holding protocol, surface, template
-variables, API key env, and credential header — not a navigation to another
+variables, API key env, credential header, and (for `oauth-openai-codex`
+connections) **Codex client version** — not a navigation to another
 pane. The same shared grid and field builder
 ([`ConnectionFacts.tsx`](../cmd/evener-hub/frontend/src/panes/settings/sections/credentials/ConnectionFacts.tsx))
 also renders the settings sheet's connection section, so the connect dialog
@@ -75,7 +76,7 @@ clearing, and OAuth sections; those belong to the sheet, not the card.
 The task, working-directory, and attachment drafts stay in New session while the
 provider dialog opens, fails, retries, and closes. Check them again before
 Start. A successful credential save survives a later model-list failure; the
-dialog retries the read by itself, and a manual **Retry check** remains
+dialog retries the read by itself, and a manual **Test again** remains
 available. Cancel retires that flow's retries and does not start a session.
 
 **Subscriptions are not API keys.** Claude, ChatGPT, Gemini, and GitHub Copilot
@@ -98,7 +99,8 @@ account and provider terms.
   those inputs on the card, labelled by their environment-variable names (for
   example `GOOGLE_VERTEX_PROJECT` and `GOOGLE_VERTEX_LOCATION`); fill them so the
   created instance carries the values its request headers need. **All connection
-  settings** holds protocol, surface, API key env, and credential header. Vertex
+  settings** holds protocol, surface, API key env, credential header, and (for
+  `oauth-openai-codex` connections) **Codex client version**. Vertex
   can use credential JSON or existing Application Default Credentials; follow the
   selected provider's access instructions rather than substituting an API key.
 - **Local/custom endpoints:** start the server on a host reachable from the
@@ -179,8 +181,10 @@ the check and there is no unverified route; signing in again, or with an
 account whose plan offers a supported model, restores the connection.
 
 **Change provider** returns to discovery; it does not carry your secret to a
-different provider. **Cancel** returns to the originating screen without choosing
-a model or starting a session. Cancelling a sign-in retires that dialog's UI
+different provider, and it is hidden while adding a new connection. **Cancel**
+returns to the originating screen without choosing a model or starting a
+session; once access is saved, the button label changes to **Close, access
+stays saved**. Cancelling a sign-in retires that dialog's UI
 ownership: a late authorized result is ignored rather than completing the
 dismissed flow — it runs no automatic check, reopens no dialog, and adopts
 no model. The retirement is a UI boundary, not a server-side cancellation: an

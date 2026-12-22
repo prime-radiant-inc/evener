@@ -39,7 +39,7 @@ Bare `evener` in an interactive terminal lists the top-level commands and points
 | 2 | One-shot flag parsing and certain early option-validation failures. Subcommands can use their own usage exits. |
 | 128 + signal | A repeated SIGINT/SIGTERM forces exit. The first signal requests graceful cancellation and session close. |
 
-Hub, doctor and migrate propagate their own nonzero exit codes. Do not interpret every nonzero code as the same failure. On one-shot failure, the final result is not printed; preserve stderr and inspect saved state before retrying.
+Hub, doctor, migrate, and harness propagate their own nonzero exit codes (for example, `evener harness check` exits `1` on check failure and `2` on a usage error). Do not interpret every nonzero code as the same failure. On one-shot failure, the final result is not printed; preserve stderr and inspect saved state before retrying.
 
 `--output-schema` takes an **inline JSON Schema**, not a filename. It replaces the schema of the result tool's `output` field; it is not a global JSON logging switch. Validate the actual stdout and the resulting artifacts. Root results and delegate terminal messages have different semantics: see [Subagent runtime contracts](subagent-runtime-contracts.md#delegate-report-preservation).
 
@@ -68,25 +68,28 @@ Each command owns its flags. Run `evener COMMAND --help` before scripting a subc
 | Command | Use |
 | --- | --- |
 | `serve` | Run one session's HTTP/AppWire daemon. Default address: `127.0.0.1:9131`. |
-| `hub` | Run the web orchestrator and route client requests to sessions. Includes `attach` for a stdio bridge. |
+| `hub` | Run the web orchestrator and route client requests to sessions. Subcommands: `attach`, `endpoint`, `login-url`, and `restart`. |
 | `launch-check` | Validate a provider/model launch contract before starting work. |
 | `models` | `list`, `inspect`, `refresh`: inspect the model registry. |
 | `providers` | `list`, `probe`, `add`: inspect or author provider instances. A probe can contact a provider. |
 | `openai` | `login`, `logout`, `status`: manage OpenAI OAuth credentials. |
+| `github-copilot` | `login`, `logout`, `status`: manage GitHub Copilot subscription login. |
+| `mcp` | `status`, `login`, `logout`: manage MCP server OAuth sign-in and stored credentials. |
+| `harness` | `check <id> [--json]`: test that an ACP harness opens a session. See [External harnesses](external-harnesses.md). |
 | `plugin` | Manage marketplaces and plugins. See [Plugins](plugins.md). |
-| `doctor` | Read-only forensic inspection of sessions, jobs and watches. |
+| `doctor` | Read-only forensic inspection of sessions, jobs, watches, schedules, and harnesses. |
 | `migrate` | Migrate stored user data. Back up state before a migration. |
 | `upgrade` | Upgrade installed binaries. Review the target before changing a working installation. |
 | `install` | Install on a remote macOS or Linux host over SSH. |
 
-For client startup and authentication, see [Integrations](integrations.md). `serve` also accepts daemon-specific options such as `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable) and `--daemon-idle-timeout` (default 0, automatic retirement disabled). A graceful supervisor SIGTERM preserves an in-flight durable turn for boot-resume recovery; an explicit Stop still finalizes the turn as interrupted. It does not accept every one-shot option, including `--timeout` or `--ask-responder`.
+For client startup and authentication, see [Integrations](integrations.md). `serve` also accepts daemon-specific options such as `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, automatic retirement disabled), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, and `--plugin-root`. A graceful supervisor SIGTERM preserves an in-flight durable turn for boot-resume recovery; an explicit Stop still finalizes the turn as interrupted. It does not accept every one-shot option, including `--timeout` or `--ask-responder`.
 
 `serve --manager` starts this session as a Manager of the sessions its hub can
 reach. It is a start-time property, not a setting: the daemon persists it with
 the session, and nothing turns it off. The same flag is what the hub passes for
-a session launched with the web form's Start as Manager switch; `evener run`
-has no Manager mode because a one-shot run session has no hub connection to
-manage through.
+a session launched with the web form's Start as Manager switch; a one-shot
+`evener` invocation has no Manager mode because a one-shot session has no hub
+connection to manage through.
 
 ## Upgrade binaries
 
@@ -142,8 +145,9 @@ evener doctor tree 'proj:PROJECT_ID:SESSION_ID'
 
 Use `--state-dir PATH` to inspect another state root. Without it, Doctor uses
 `EVENER_STATE_DIR`, then `XDG_STATE_HOME`, then `~/.local/state`. Use the same
-root for discovery and subsequent reads. `sessions`, `turnids`, `audit`, and
-`plugins` do not take a session selector. Run `evener doctor SUBCOMMAND -h` for
+root for discovery and subsequent reads. `sessions`, `turnids`, `audit`,
+`plugins`, `schedules`, `lifecycle`, and `harnesses` do not take a session
+selector (`harnesses` also takes no `--state-dir`). Run `evener doctor SUBCOMMAND -h` for
 that command's flags. Transcripts and API logs can contain secrets and private
 task content; review them before sharing.
 
@@ -163,13 +167,16 @@ task content; review them before sharing.
 | `turnids` | Sweeps every session for reserved turn IDs minted inside the transcript's entry-index namespace. |
 | `audit` | Runs a named runbook's checks over `--sessions` or `--since`, emitting deduplicated findings. |
 | `plugins` | Plugin-store health: registry and disk drift, marketplace health, component validity, auto-upgrade sanity. |
+| `schedules` | Scheduled-jobs health: next fire, overdue/stuck runs, missing/drifted sessions, TOML and state errors (`--hub-config`, `--schedules-dir`, `--state-dir`, `--json`). |
+| `lifecycle` | Declared runtime state machines: states, classes, terminality, and legal transitions (`--json`). |
+| `harnesses` | ACP harness launch readiness and latest launch failure for the host state root (`--harness`, `--json`; takes no session selector or `--state-dir`; exits `1` if any registered profile cannot launch). |
 
 User-facing recovery steps for the common cases are in
 [Troubleshooting](troubleshooting.md#inspect-a-saved-session).
 
 ## One-shot options
 
-The following reference follows `newRunFlagSet` in [`cmd/evener/main.go`](../cmd/evener/main.go). An omitted string option is resolved by its subsystem; there is no universal configuration precedence. See [Configuration](configuration.md) for persisted settings.
+The following reference follows `newRunFlagSet` in [`cmd/evener/main.go`](../cmd/evener/main.go) and shared launch flags in [`cmd/evener/launch_flags.go`](../cmd/evener/launch_flags.go). An omitted string option is resolved by its subsystem; there is no universal configuration precedence. See [Configuration](configuration.md) for persisted settings.
 
 **Parser default** is the value the flag parser supplies when you omit an option,
 not necessarily the value the session uses. For a new one-shot session:
@@ -239,6 +246,10 @@ runtime meaning across flags.
 | `--sandbox-net` | `"on"` | sandbox network egress on\|off (default on; only applies with a non-off --sandbox mode) |
 | `--commit-provenance` | `""` | record Evener session details in commit messages the model writes: `coauthor` or `off` (default coauthor) |
 | `--api-log` | `"off"` | durable API request logging on\|off (default off; on records every provider request and response to `<state-dir>/sessions/<id>.api.jsonl`) |
+| `--preload-tool` | `omitted` | extra tool name to preload in full at session start (repeatable) |
+| `--code-mode` | `false` | enable sandboxed `run_code` JavaScript workspace execution (see [Code mode](code-mode.md)) |
+| `--tool-mode` | `""` | tool surface mode for code mode: `hybrid`\|`code_mode_only`\|`direct` (default: `hybrid`; `code_mode_only` enables `--code-mode`) |
+| `--code-llm-model` | `""` | default model for `run_code` `llm.query`/`llm.map` calls (`provider/model` or bare `model`) |
 | `--timeout` | `0` | overall one-shot run timeout (0 disables; rate-limit retries use their finite fallback) |
 | `--ask-responder` | `""` | Command run through sh -c to answer ask_user, questions JSON on stdin and reply on stdout. Enables interactive behavior, with at most three responder rounds per input. |
 
@@ -246,4 +257,4 @@ Negative numeric parser defaults defer to runtime defaults described above. Bool
 
 `--ask-responder` executes a shell command and can disclose questions to it. The command must validate its input, protect secrets and fail closed when it cannot answer. Do not use an unconditional approval script.
 
-Sources: [`main.go`](../cmd/evener/main.go), [`run.go`](../cmd/evener/run.go), [`serve.go`](../cmd/evener/serve.go), and [`cliprompt`](../cmd/evener/internal/cliprompt/cliprompt.go).
+Sources: [`main.go`](../cmd/evener/main.go), [`launch_flags.go`](../cmd/evener/launch_flags.go), [`run.go`](../cmd/evener/run.go), [`serve.go`](../cmd/evener/serve.go), [`evener-doctor/main.go`](../cmd/evener-doctor/main.go), and [`cliprompt`](../cmd/evener/internal/cliprompt/cliprompt.go).
