@@ -1329,7 +1329,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilStill(transcript, "the transcript is at rest")
         // Read back from the end: the first notice that opens is the long one.
         // At this size the conversation's header covers the transcript's
-        // upper half, so the notice is taken only where its line starts
+        // upper third, so the notice is taken only where its line starts
         // below the header, high enough for a tap to reach it, and the drags
         // start under the header.
         let heading = element("conversation.heading")
