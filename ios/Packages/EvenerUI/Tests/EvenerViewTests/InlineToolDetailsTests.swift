@@ -35,7 +35,8 @@ struct InlineToolDetailsTests {
         return item
     }
 
-    @Test func expandedMessagesAndNotesGrowPastTheGenericPreview() throws {
+    /// How tall an opened call's preview is drawn.
+    private func height(_ item: ItemModel) throws -> CGFloat {
         let app = AppModel(dependencies: AppDependencies(
             credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
             persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
@@ -45,16 +46,16 @@ struct InlineToolDetailsTests {
         let session = try #require(app.hub).open(DemoHub.ref(of: .working))
         defer { session.release() }
 
-        func height(_ item: ItemModel) throws -> CGFloat {
-            let activity = try completedActivity(item)
-            let details = InlineToolDetails(
-                activity.item, summary: activity.summary, intent: activity.intent,
-                completed: activity.state == .completed, scope: session.scope)
-            let view = VStack { InlineToolPreview(activity: activity, details: details, scope: session.scope) }
-                .frame(width: 280).environment(app)
-            return try #require(ImageRenderer(content: view).uiImage).size.height
-        }
+        let activity = try completedActivity(item)
+        let details = InlineToolDetails(
+            activity.item, summary: activity.summary, intent: activity.intent,
+            completed: activity.state == .completed, scope: session.scope)
+        let view = VStack { InlineToolPreview(activity: activity, details: details, scope: session.scope) }
+            .frame(width: 280).environment(app)
+        return try #require(ImageRenderer(content: view).uiImage).size.height
+    }
 
+    @Test func expandedMessagesAndNotesGrowPastTheGenericPreview() throws {
         var send = ItemModel(id: "send", turnId: "turn", type: "commandExecution")
         send.toolName = "delegate_send"
         send.argumentsJSON = #"{"to":"local:w","input_mode":"queue","input":[{"type":"text","text":"m"},{"type":"file","name":"a.txt"}]}"#

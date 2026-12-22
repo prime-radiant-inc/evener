@@ -110,6 +110,13 @@ struct EntryWindow {
     func hidden(_ count: Int) -> Int { count - visible(count) }
 }
 
+extension EntryWindow {
+    /// The window on `value`, which sits inside `depth` other collections.
+    init(of value: JSONValue, compact: Bool, depth: Int, expanded: Bool = false, more: Int = 0) {
+        self.init(compact: compact, depth: depth, expanded: expanded, more: more)
+    }
+}
+
 /// How many entries a compact value leaves out, by what they are. An
 /// object's identifiers are not counted beside its other fields.
 enum PreviewLeftOut: Equatable {
@@ -117,8 +124,8 @@ enum PreviewLeftOut: Equatable {
 
     /// nil when `value`, inside `depth` other collections, lists all it
     /// holds or stands as its count.
-    init?(of value: JSONValue, depth: Int) {
-        let window = EntryWindow(compact: true, depth: depth, expanded: false, more: 0)
+    @MainActor init?(of value: JSONValue, depth: Int) {
+        let window = EntryWindow(of: value, compact: true, depth: depth)
         guard !window.collapsed else { return nil }
         switch value {
         case .array(let items):
@@ -292,7 +299,7 @@ struct ToolValueContent: View {
     }
 
     private var window: EntryWindow {
-        EntryWindow(compact: compact, depth: depth, expanded: showAll.count > 0, more: showMore.count)
+        EntryWindow(of: value, compact: compact, depth: depth, expanded: showAll.count > 0, more: showMore.count)
     }
 
     private func visible(_ count: Int) -> Int { window.visible(count) }

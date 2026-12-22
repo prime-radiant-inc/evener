@@ -1,8 +1,10 @@
+import AppWireTypes
 import Testing
 @testable import EvenerUI
 
 /// How much of a tool's content Full details and an opened call's preview
 /// show before and after each Show more.
+@MainActor
 struct ShowMoreWindowTests {
     @Test func eachShowMoreAddsItsOwnStep() {
         #expect(ShowMoreWindow.parts(after: 0) == 20)
