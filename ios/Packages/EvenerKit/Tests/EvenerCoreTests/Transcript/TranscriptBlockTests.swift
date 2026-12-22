@@ -1315,6 +1315,25 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(failedRow(grouped, id: "x") == nil && failedRow(grouped, id: "y") == nil)
     }
 
+    @Test func atChatAnAgentStartThatFailedIsTheRowIntentShows() async throws {
+        let turn = makeTurn([tool("a"), tool("start", "delegate", failed: true), tool("b"), tool("c")])
+
+        let chat = await arrange([turn], verbosity: .chat)
+        // It stands between two stretches and neither counts it.
+        #expect(shape(chat) == ["actions:1:closed", "activity", "actions:2:closed"])
+        let start = try #require(failedRow(chat, id: "start"))
+        let intent = try #require(failedRow(await arrange([turn], verbosity: .intent), id: "start"))
+        #expect(start.content == intent.content)
+    }
+
+    @Test(arguments: ["completed", "inProgress"])
+    func atChatAHiddenAgentStartLeavesItsStretchWhole(_ status: String) async throws {
+        var start = tool("start", "delegate")
+        start.status = status
+        let blocks = await arrange([makeTurn([tool("a"), start, tool("b")])], verbosity: .chat)
+        #expect(shape(blocks) == ["actions:2:closed"])
+    }
+
     @Test func standaloneToolRowsFollowTheirPresetDetail() async throws {
         let delegate = tool("delegate", "delegate")
         for (level, opens) in [
