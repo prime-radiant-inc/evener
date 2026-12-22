@@ -171,6 +171,38 @@ struct BackgroundRefreshTests {
         #expect(harness.app.hub === hub)
     }
 
+    @Test func aHubNotInUseIsSavedUnderTheNameItSends() async throws {
+        let paired = try ["a.test", "b.test"].map { host in
+            try SavedHub(
+                name: host, credential: HubCredential(address: "https://\(host)", token: "t"), namedByPerson: false)
+        }
+        let wires = [paired[0].id: scriptedHub(), paired[1].id: scriptedHub(initialize: initializeAnswer(hubName: "Attic"))]
+        var dependencies = AppDependencies(
+            credentials: InMemoryHubCredentialStore(hubs: paired),
+            keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]), persistence: InMemoryPersistence(),
+            http: RecordingHTTPClient(), client: ClientInfo(name: "evener-ios-tests", version: "1"),
+            clock: SystemSessionClock())
+        dependencies.connect = { saved, client in
+            let wire = try #require(wires[saved.id])
+            return try HubSession(hub: saved, client: client, dial: wire.dialer, http: RecordingHTTPClient())
+        }
+        let app = AppModel(dependencies: dependencies)
+        await app.start()
+        await app.sceneChanged(to: .background)
+        let hub = try #require(app.hub)
+        defer { hub.shutDown() }
+
+        let run = Task { await app.refreshInBackground() }
+        try await settled("the other hub's name is saved") {
+            app.hubs.hubs.first { $0.id == paired[1].id }?.name == "Attic"
+        }
+        // Neither hub answers its Board, so the run is still waiting on them.
+        run.cancel()
+        await run.value
+        #expect(app.hub === hub)
+        #expect(hub.hub.id == paired[0].id)
+    }
+
     @Test func anUnreachableHubCostsNoMoreThanItsBoundAndRaisesNothing() async throws {
         let clock = ManualClock()
         let notes = RecordingNotifications()

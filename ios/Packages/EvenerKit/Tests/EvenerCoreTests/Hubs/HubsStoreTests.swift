@@ -206,6 +206,26 @@ struct HubsStoreTests {
 
         try await store.adoptName("", for: added.hub.id)
         #expect(store.activeHub?.name == "studio.example")
+
+        // A name with nothing to see in it is no name either.
+        try await store.adoptName("Cellar", for: added.hub.id)
+        try await store.adoptName("\u{FEFF}", for: added.hub.id)
+        #expect(store.activeHub?.name == "studio.example")
+    }
+
+    @Test func onlyARenameThatChangesTheNameOutlastsTheHubs() async throws {
+        let store = try await Device.used().launch()
+        await store.load()
+        let added = try await store.add(credential("https://studio.example"))
+        try await store.adoptName("Attic", for: added.hub.id)
+
+        try await store.rename(added.hub.id, to: " Attic ")
+        try await store.adoptName("Cellar", for: added.hub.id)
+        #expect(store.activeHub?.name == "Cellar")
+
+        try await store.rename(added.hub.id, to: "Studio")
+        try await store.adoptName("Attic", for: added.hub.id)
+        #expect(store.activeHub?.name == "Studio")
     }
 
     @Test func aLongNameFromTheHubIsCut() async throws {
@@ -223,14 +243,13 @@ struct HubsStoreTests {
         let store = device.launch()
         await store.load()
         let added = try await store.add(credential("https://studio.example"))
-        // Typing the address itself is still the person's choice.
-        try await store.rename(added.hub.id, to: "studio.example")
+        try await store.rename(added.hub.id, to: "Studio")
 
         try await store.adoptName("Attic", for: added.hub.id)
         _ = try await store.add(credential("https://studio.example", token: "rotated"))
         try await store.adoptName("Attic", for: added.hub.id)
 
-        #expect(store.activeHub?.name == "studio.example")
+        #expect(store.activeHub?.name == "Studio")
     }
 
     @Test func onlyHubsThatShareANameAreToldApartByAddress() async throws {
