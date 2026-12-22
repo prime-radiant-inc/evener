@@ -166,6 +166,27 @@ struct LargestTextRowTests {
         #expect(try rendered(line, width: wide) != rendered(undotted, width: wide))
     }
 
+    /// The two chevrons differ in width, so there are widths where the row
+    /// fits one line with only one of them.
+    @Test func aFailedStepKeepsItsLinesWhenItOpensAtAWidthOnlyOneChevronFits() throws {
+        func step(isOpen: Bool) -> some View {
+            FoldLine(words: words(2), failure: failure, style: .rowAside, isOpen: isOpen)
+        }
+        // Text and spaces before the chevron are the same in both, so one
+        // chevron's width over the other's is the whole difference.
+        func lineWidth(isOpen: Bool) -> CGFloat {
+            let dotted = Text("· \(failure)").font(TextStyle.row.font)
+            let line = FoldLine.text(Text("\(words(2)) \(dotted)"), style: .rowAside, isOpen: isOpen)
+            return UIHostingController(rootView: line.environment(\.dynamicTypeSize, .accessibility5))
+                .sizeThatFits(in: CGSize(width: 2000, height: CGFloat.greatestFiniteMagnitude)).width
+        }
+        let widths = [lineWidth(isOpen: false), lineWidth(isOpen: true)].sorted()
+        try #require(widths[0] < widths[1])
+        for width in [widths[0], (widths[0] + widths[1]) / 2, widths[1]] {
+            #expect(height(step(isOpen: false), width: width) == height(step(isOpen: true), width: width))
+        }
+    }
+
     /// A patch's preview that holds one file's line.
     private func fileLine(_ path: String, _ kind: CallPreviewLines.Line.Kind) -> some View {
         CallPreviewLinesView(
