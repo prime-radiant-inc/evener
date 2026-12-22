@@ -330,6 +330,18 @@ export function useReaderGestures({
     },
     [listRef, markGesture, measure, markReaderScrolledUp],
   );
+  // A prepend can make a clamped pane scrollable mid-drag. The boundary
+  // step and the ensuing scroll events still belong to the same finger.
+  const claimTouchPage = useCallback((direction: -1 | 1) => {
+    const touch = touchRef.current;
+    if (!touch) return true;
+    if (touch.paged === direction) return false;
+    touch.paged = direction;
+    return true;
+  }, []);
+  const markUpwardScroll = useCallback(() => {
+    if (claimTouchPage(-1)) markReaderScrolledUp();
+  }, [claimTouchPage, markReaderScrolledUp]);
   const startTouch = useCallback((event: TouchEvent) => {
     const touch = event.touches[0];
     touchRef.current = touch ? { y: touch.clientY } : null;
@@ -351,17 +363,14 @@ export function useReaderGestures({
       if (!port || event.currentTarget !== port) return;
       const metrics = measure(port);
       if (pagingInputAtBoundary(port, metrics, lastScrollGeometryRef.current, event.target, direction)) {
-        // One drag requests one readable page until the finger reverses.
-        if (touch.paged === direction) return;
-        touch.paged = direction;
-        pageAtBoundaryRef.current?.(direction);
+        if (claimTouchPage(direction)) pageAtBoundaryRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, metrics, event.target, direction)) return;
       markGesture();
       readerScrollInput.set(port, direction);
     },
-    [listRef, markGesture, measure, startTouch],
+    [claimTouchPage, listRef, markGesture, measure, startTouch],
   );
   // A finished touch has to clear the recorded Y, or the "no recorded start"
   // guard above is true exactly once per mount and every later outside-start
@@ -425,6 +434,7 @@ export function useReaderGestures({
     forgetPendingMarker,
     markNativeKey,
     markWheel,
+    markUpwardScroll,
     startTouch,
     continueTouch,
     endTouch,

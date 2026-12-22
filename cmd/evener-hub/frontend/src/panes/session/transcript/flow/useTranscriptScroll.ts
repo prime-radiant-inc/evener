@@ -469,6 +469,7 @@ export function useTranscriptScroll({
     forgetPendingMarker,
     markNativeKey,
     markWheel,
+    markUpwardScroll,
     startTouch,
     continueTouch,
     endTouch,
@@ -1274,9 +1275,9 @@ export function useTranscriptScroll({
         }
         readerCallbacksRef.current.onReaderMovement?.(beforeOffset);
         readerGestureRef.current = { beforeOffset: m.scrollTop, admitted: true };
-        // A reader who moved the transcript UP is reading history, and the
-        // lookahead band below may fetch them the next page.
-        if (m.scrollTop < beforeOffset) markReaderScrolledUp();
+        // Movement within the live-end tolerance clears lookahead below, so
+        // it must not spend the drag's page before the reader leaves the end.
+        if (!atBottom && m.scrollTop < beforeOffset) markUpwardScroll();
       }
       lastScrollGeometryRef.current = m;
       // A reader's own movement replaces an END target the virtualizer is still
@@ -1381,13 +1382,13 @@ export function useTranscriptScroll({
             // own is placing the reader: a jump, a held place or a pending
             // anchor moves the port too, and that is not history they scrolled
             // into.
-            if (layoutCurrent && !heldRef.current && pendingViewAnchorRef.current === null) markReaderScrolledUp();
+            if (layoutCurrent && !heldRef.current && pendingViewAnchorRef.current === null) markUpwardScroll();
           }
         } else if (readerBackward) {
           // The same reading while a reflow is uncommitted.
           endFollowIntentRef.current = false;
           if (!heldRef.current && pendingViewAnchorRef.current === null && !openingPendingRef.current)
-            markReaderScrolledUp();
+            markUpwardScroll();
         }
       }
       setAwayFromBottom(!wasAtBottomRef.current);
@@ -1619,6 +1620,7 @@ export function useTranscriptScroll({
     isReaderScrolledUp,
     markNativeKey,
     markWheel,
+    markUpwardScroll,
     startTouch,
     continueTouch,
     endTouch,
@@ -1771,11 +1773,13 @@ export function useTranscriptScroll({
       // happened" and a turn-index count would treat the newly arrived items
       // as history even though they are the prepend itself.
       const moved = prevFirstItemKey === undefined ? undefined : itemsBefore(currentModel.turns, prevFirstItemKey);
-      if (firstItemMoved && !moved) {
+      const lostLeadingItem = firstItemMoved && !moved;
+      // Replacing either edge can move the anchor farther than the net height
+      // change. Measure reader travel from the adjusted window in both directions.
+      if (lostLeadingItem || hasNewerRef.current) lastScrollGeometryRef.current = measure(el);
+      if (lostLeadingItem) {
         // The old leading row was evicted, not pushed down by an older page.
-        // The list's anchor correction is not a fresh upward scroll.
         if (isReaderScrolledUp()) scrollbackRef.current = "idle";
-        lastScrollGeometryRef.current = measure(el);
       } else if (isSeekingOlder() && moved?.position && comparePositions(firstRenderedPosition, moved.position) < 0) {
         // A prepend satisfied this gesture. Resizing or settling its page key
         // must not trade the newly readable rows for yet another page.

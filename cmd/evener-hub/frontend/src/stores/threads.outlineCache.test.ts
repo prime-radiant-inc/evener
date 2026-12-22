@@ -1040,11 +1040,13 @@ describe("cached outline open", () => {
     let transcript!: ReturnType<typeof useTranscript>;
     let flow!: ReturnType<typeof useTranscriptScroll>;
     let olderLoads = 0;
+    let olderRead = Promise.resolve();
     // Bound an oscillating regression without hiding the first unwanted read.
     const cappedLoadOlder = (...args: Parameters<typeof transcript.loadOlder>) => {
       olderLoads += 1;
       if (olderLoads > 8) return Promise.resolve();
-      return transcript.loadOlder(...args);
+      olderRead = transcript.loadOlder(...args);
+      return olderRead;
     };
     const cappedLoadOlderReportingError = (...args: Parameters<typeof transcript.loadOlderReportingError>) => {
       olderLoads += 1;
@@ -1126,6 +1128,9 @@ describe("cached outline open", () => {
       },
       get olderLoads() {
         return olderLoads;
+      },
+      get olderRead() {
+        return olderRead;
       },
     };
   }
@@ -1232,6 +1237,10 @@ describe("cached outline open", () => {
         fireEvent.wheel(port, { deltaY: -100 });
         await waitFor(() => expect(shown()[0]).toBe(keys[20]));
         await act(async () => geometry.notify());
+        // Let the measurement's anchor write and its scroll event land before
+        // asking for a forward page from the measured end.
+        await act(async () => frames.release());
+        await act(async () => frames.release());
         await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
         expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: 40, item: 0 } }]);
         expect(shown()).toEqual(keys.slice(20, 60));
@@ -1278,29 +1287,68 @@ describe("cached outline open", () => {
     }
   });
 
-  it("keeps a single touch drag on its first readable page until the next drag", async () => {
-    const reader = await mountPagingReader(20, { from: 21, to: 79 });
-    const { keys, geometry, shown } = reader;
-    try {
-      const port = await reader.mount();
-      fireEvent.touchStart(port, { touches: [{ clientY: 10 }] });
-      fireEvent.touchMove(port, { touches: [{ clientY: 60 }] });
-      await waitFor(() => expect(shown()).toEqual(keys.slice(20, 60)));
-      await act(async () => geometry.notify());
-      expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
-      fireEvent.touchMove(port, { touches: [{ clientY: 110 }] });
-      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
-      expect(shown()).toEqual(keys.slice(20, 60));
-      fireEvent.touchEnd(port);
-      fireEvent.touchStart(port, { touches: [{ clientY: 10 }] });
-      fireEvent.touchMove(port, { touches: [{ clientY: 60 }] });
-      await waitFor(() => expect(shown()).toEqual(keys.slice(0, 40)));
-    } finally {
-      cleanup();
-      geometry.restore();
-      releaseCachedThreadPreview(REF);
-    }
-  });
+  it.each([
+    { from: 21, viewportHeight: 350, initialOffset: 0, scrollable: false },
+    { from: 46, viewportHeight: 800, initialOffset: 0, scrollable: true },
+    { from: 46, viewportHeight: 700, initialOffset: 100, scrollable: true },
+  ])(
+    "keeps a single touch drag on its first readable page until the next drag: %o",
+    async ({ from, viewportHeight, initialOffset, scrollable }) => {
+      const reader = await mountPagingReader(20, { from, to: 79 }, viewportHeight);
+      const { keys, geometry, shown } = reader;
+      // Keep the virtualizer's scroll-end timer on the same clock as the
+      // held frames. A slow IndexedDB read does not end the simulated drag.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const frames = holdReaderFrames();
+      try {
+        const disk = currentTranscriptCachePort();
+        if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+        const reads = vi.spyOn(disk, "readOutlineWindow");
+        const port = await reader.mount();
+        await act(async () => geometry.notify());
+        expect(port.scrollTop).toBe(initialOffset);
+        let y = 10;
+        const move = async (distance: number) => {
+          y += distance;
+          fireEvent.touchMove(port, { touches: [{ clientY: y }] });
+          port.scrollTop -= distance;
+          await act(async () => {
+            frames.release();
+            await reader.olderRead;
+          });
+        };
+        fireEvent.touchStart(port, { touches: [{ clientY: y }] });
+        if (initialOffset) {
+          // A small first move is still inside the live bottom tolerance.
+          await move(2);
+          expect(port.scrollTop).toBe(initialOffset - 2);
+          expect(reads).not.toHaveBeenCalled();
+        }
+        await move(50);
+        expect(shown()).toEqual(keys.slice(20, 60));
+        await act(async () => geometry.notify());
+        await act(async () => geometry.notify());
+        expect(port.scrollHeight > port.clientHeight).toBe(scrollable);
+        const top = port.scrollTop;
+        if (scrollable) expect(top).toBeGreaterThan(100);
+        await move(50);
+        expect(reader.transcript.loadingOlder).toBe(false);
+        expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: 40, item: 0 } }]);
+        expect(shown()).toEqual(keys.slice(20, 60));
+        if (scrollable) expect(port.scrollTop).toBeLessThan(top);
+        fireEvent.touchEnd(port);
+        fireEvent.touchStart(port, { touches: [{ clientY: y }] });
+        await move(50);
+        expect(shown()).toEqual(keys.slice(0, 40));
+      } finally {
+        cleanup();
+        frames.restore();
+        vi.useRealTimers();
+        geometry.restore();
+        releaseCachedThreadPreview(REF);
+      }
+    },
+  );
 
   it("stays at the live end when underfill grows into a scrollable transcript", async () => {
     const reader = await mountPagingReader(25, { from: 36, to: 79 });
