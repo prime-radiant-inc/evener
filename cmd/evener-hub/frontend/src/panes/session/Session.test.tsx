@@ -1,5 +1,10 @@
 import "../../testing/cloneableBlob";
 import { MAX_FILE_BYTES, type ThreadReadResponse } from "@evener/appwire-client";
+import {
+  subagentCallItems,
+  subagentResumedFinishedNotification,
+  subagentResumedOpenNotification,
+} from "@evener/appwire-client/testing/subagentWireFixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -13,11 +18,16 @@ import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import * as StatusBarModule from "../../shell/statusbar/StatusBar";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
-import { resetConnectionStoreForTests } from "../../stores/connection";
+import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { sessionActivitySnapshot } from "../../stores/sessionActivity";
-import { activityDelegate, activitySummary } from "../../stores/sessionActivityTestUtils";
+import {
+  activityClient,
+  activityDelegate,
+  activitySummary,
+  activityThread,
+} from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { getToasts } from "../../widgets/toast/store";
@@ -41,13 +51,13 @@ import { CommittedSession as Session } from "./testing/CommittedSession";
 import { selectEditorText } from "./testing/editor";
 import { installControlledImageEncoding } from "./testing/imageEncoding";
 import { captureTranscriptView } from "./transcript/flow/transcriptViewRegistry";
-import { installTranscriptGeometry } from "./transcript/transcriptReadingGeometryTestUtils";
+import { holdReaderFrames, installTranscriptGeometry } from "./transcript/transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "./transcript/transcriptReadView";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
-import { readResponse, stubSessionSlots } from "./sessionTestUtils";
+import { FAKE_CLOCK_ONLY, readResponse, stubSessionSlots } from "./sessionTestUtils";
 
 stubSessionSlots();
 
@@ -106,6 +116,78 @@ afterEach(() => {
   if (offsetHeightDescriptor) {
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
   }
+});
+
+test("direct delegate updates keep the live card current without scanning unchanged rows", async ({
+  onTestFinished,
+}) => {
+  vi.restoreAllMocks();
+  vi.useFakeTimers(FAKE_CLOCK_ONLY);
+  const rowHeights = [80, 0];
+  const geometry = installTranscriptGeometry(() => ({ width: 700, viewportHeight: 500, rowHeights }));
+  const frames = holdReaderFrames();
+  onTestFinished(() => {
+    frames.restore();
+    geometry.restore();
+    stubSessionSlots();
+  });
+  const ref = "local:root";
+  const client = activityClient();
+  const items = subagentCallItems().filter((item) => item.callId === "call_delegate_1");
+  for (const item of items) {
+    if (item.output) {
+      item.output = JSON.stringify({
+        delegate_id: "dlg_reported",
+        transcript_ref: "local:child-dlg_reported",
+        status: "running",
+      });
+    }
+  }
+  client.on("thread/read", ({ ref: target }) => {
+    if (target !== ref) return activityThread(target);
+    return readResponse(ref, {
+      id: "root",
+      sessionId: "root",
+      turns: [{ id: "turn_1", status: "completed", itemsView: "full", items }],
+    });
+  });
+  connectionStore.getState().connect(client);
+  render(
+    <ClientProvider client={client}>
+      <Session params={{ ref }} paneId="live" focused />
+    </ClientProvider>,
+  );
+  await screen.findByTestId("delegate-status-word");
+  await settleActivityDiscovery(ref);
+  await act(async () => client.emitNotification(subagentResumedOpenNotification()));
+  await flushPendingTurnsProjectionForTests();
+  await act(async () => geometry.notify());
+  await act(async () => frames.release());
+  await act(async () => frames.release());
+  const status = () => screen.getByTestId("delegate-status-word").getAttribute("data-kind");
+  expect(status()).toBe("running");
+  const port = screen.getByTestId("transcript-virtual-list").firstElementChild;
+  const sizer = port?.firstElementChild;
+  if (!sizer) throw new Error("Expected a mounted transcript");
+  const scans = vi.spyOn(sizer, "querySelectorAll");
+  onTestFinished(() => scans.mockRestore());
+  const cadence = within(screen.getByTestId("pane-cadence-slot"));
+  const ticks = () => cadence.getByTestId("cadence-trace").querySelectorAll("rect").length;
+  const previous = ticks();
+  await act(async () => client.emitNotification(subagentResumedFinishedNotification()));
+  expect(status()).toBe("done");
+  expect(ticks()).toBe(previous + 1);
+  expect.soft(scans.mock.calls.length).toBe(0);
+  scans.mockClear();
+  await act(async () => client.emitNotification(subagentResumedOpenNotification()));
+  expect(status()).toBe("done");
+  expect(ticks()).toBe(previous + 2);
+  expect.soft(scans.mock.calls.length).toBe(0);
+  scans.mockClear();
+  rowHeights[0] = 180;
+  await act(async () => geometry.notify());
+  expect(scans.mock.calls.length).toBeGreaterThan(0);
+  expect(port?.scrollHeight).toBe(180);
 });
 
 test("the real Session binds its committed pane source across a view remount", async ({ onTestFinished }) => {

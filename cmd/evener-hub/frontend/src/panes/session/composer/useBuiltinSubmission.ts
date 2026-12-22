@@ -13,11 +13,13 @@ export function useBuiltinSubmission(source: ComposerSourceState, paneId?: strin
   const ref = source.ref;
   const toasts = useToasts();
   const actions = useComposerActions(source);
-  const model = useThreadsStore((s) => s.threads.get(ref));
-  const sessionBuiltins =
-    model && !hasForeignHarness(model)
-      ? sessionBuiltinCommands({ sessionRef: ref, onPage: "session", sessionPaneId: paneId ?? null })
-      : [];
+  const hasBuiltins = useThreadsStore((s) => {
+    const model = s.threads.get(ref);
+    return !!model && !hasForeignHarness(model);
+  });
+  const sessionBuiltins = hasBuiltins
+    ? sessionBuiltinCommands({ sessionRef: ref, onPage: "session", sessionPaneId: paneId ?? null })
+    : [];
 
   async function run(match: BuiltinMatch<ScopedCommand>): Promise<void> {
     // Re-read the recovery fence at the press, before a command can mint durable intent.

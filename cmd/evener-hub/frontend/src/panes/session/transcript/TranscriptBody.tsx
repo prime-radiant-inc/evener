@@ -381,7 +381,11 @@ function rowTurnId(row: TranscriptBodyRow): string | undefined {
 // Activity refreshes update entity consumers without rebuilding the list passed
 // as children. The list observes actual changes to row size independently.
 function TranscriptActivityProvider(props: TranscriptRenderProviderProps & { thread: ThreadModel }) {
-  const { ownerRef, ...entities } = useEntityView(props.sessionRef ?? props.thread.ref, props.thread);
+  const { ownerRef, ...entities } = useEntityView(
+    props.sessionRef ?? props.thread.ref,
+    props.thread,
+    props.surface === "live",
+  );
   return <TranscriptRenderProvider {...props} {...entities} entityOwnerRef={ownerRef} />;
 }
 

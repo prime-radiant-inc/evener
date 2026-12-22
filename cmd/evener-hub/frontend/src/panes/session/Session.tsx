@@ -92,10 +92,9 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   const lifetime = pane ? conversationPaneLifetime(pane) : null;
   const composerSource = lifetime?.composer ?? null;
   const readView = lifetime ? retainedTranscriptReadView(lifetime, ref, "session") : null;
-  // A plain model read for the pane's own chrome (the repo location in the
-  // status bar, the header title); hydration and retention belong to the
-  // conversation body's claim.
-  const model = useThreadsStore((state) => state.threads.get(ref));
+  // Hydration and retention belong to the conversation body's claim.
+  const name = useThreadsStore((state) => state.threads.get(ref)?.name);
+  const cwd = useThreadsStore((state) => state.threads.get(ref)?.cwd);
   const deletedRef = useThreadsStore((state) => state.deletedRefs.has(ref));
   // #4343: a ref whose latest read answered the hub's transcriptIndexRebuilding
   // discriminant is being repaired in the background, not stalled: the
@@ -109,7 +108,7 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   // tree store title, else the raw ref. Never the raw ref while the deleted
   // state is showing: the ref is the one thing about a gone session that
   // means nothing to a person reading the pane's own header.
-  const title = deletedRef ? "Session deleted" : (resolveThreadName(ref, model?.name, navigation) ?? ref);
+  const title = deletedRef ? "Session deleted" : (resolveThreadName(ref, name, navigation) ?? ref);
 
   // Closing follows Settings.tsx's own handleClose seam exactly: navigate()
   // to "/" FIRST, then closePane. AppShell reconciles the CURRENT pathname
@@ -122,7 +121,7 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
     workspaceStore.getState().closePane(paneId);
   }
 
-  const footerCwd = !deletedRef && model ? model.cwd : null;
+  const footerCwd = deletedRef ? null : (cwd ?? null);
   const edgeFooter = useMemo(() => {
     // The phone layout keeps one bottom surface, the composer: the activity
     // counts live in the top bar's Overview sheet, and the working-directory

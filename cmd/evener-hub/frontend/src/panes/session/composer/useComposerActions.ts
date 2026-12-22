@@ -16,6 +16,7 @@ import {
   hasQueuedNonSend,
   type InputAttachment,
   threadsStore,
+  useConversationModel,
   useThreadsStore,
 } from "../../../stores/threads";
 import { useToasts } from "../../../widgets";
@@ -80,7 +81,7 @@ type BusyAction = "submit" | "steer" | "interrupt" | "drain" | null;
 /** Shared actions retain source ownership and the thread store's mutation policy. */
 export function useComposerActions(source: ComposerSourceState, externalBusy = false) {
   const ref = source.ref;
-  const model = useThreadsStore((s) => s.threads.get(ref));
+  const model = useConversationModel(ref);
   const recoveryRequired = useThreadsStore((s) => s.restartBlockingObligations.has(ref));
   // Delivery-uncertain rows do NOT fence Send here: they clear the resume-only
   // fold's uncertainMessages clause (isResumeOnly, read from

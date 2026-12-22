@@ -13,6 +13,7 @@
 
 import type { Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { subagentResumedOpenNotification } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { IDBDatabase, IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -254,7 +255,7 @@ test("a press that lands before the process dies leaves exactly one recoverable 
 });
 
 test.each([false, true])(
-  "streamed reply text leaves pending history and storage untouched (pending row: %s)",
+  "streamed text and delegate updates leave pending history and storage untouched (pending row: %s)",
   async (hasPendingRow) => {
     const ref = "ref_a";
     const key = "stream:r1/0:agentMessage";
@@ -373,6 +374,15 @@ test.each([false, true])(
     renders = 0;
     const oneChunk = await arm(key, 1);
     const tenChunks = await arm(key, 10);
+    const update = subagentResumedOpenNotification();
+    if (update.method !== "evener/delegate/updated") throw new Error("Expected a delegate update");
+    act(() => fake.emitNotification({ ...update, params: { ...update.params, ref, threadId: "thread_a" } }));
+    await flushPendingTurnsProjectionForTests();
+    expect(threadsStore.getState().threads.get(ref)?.delegates?.[0]?.delegateId).toBe(
+      update.params.delegate.delegateId,
+    );
+    expect(reads).not.toHaveBeenCalled();
+    expect(tx).not.toHaveBeenCalled();
     expect(historyReads).toBe(0);
     expect(renders).toBe(0);
     expect(displayedTurn("turn_0")).toBe(old);

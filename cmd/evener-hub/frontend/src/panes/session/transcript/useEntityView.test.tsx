@@ -1,6 +1,7 @@
 import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
 import { findEntityView } from "@evener/appwire-client";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
+import { subagentResumedFinishedNotification } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
@@ -12,6 +13,7 @@ import {
   activityJob,
   activitySummary,
 } from "../../../stores/sessionActivityTestUtils";
+import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
 import { useEntityView } from "./useEntityView";
 
 const SESSION_REF = "local:s";
@@ -54,6 +56,42 @@ beforeEach(() => resetConnectionStoreForTests());
 afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
+  resetThreadsStoreForTests();
+});
+
+test("live delegates update without rereading a held page's watch evidence", async () => {
+  const client = activityClient();
+  connectionStore.getState().connect(client);
+  await threadsStore.getState().ensureThread(SESSION_REF);
+  const items = [prose("earlier"), watchItem()];
+  let reads = 0;
+  const page = thread(
+    [
+      {
+        ...turn(items),
+        get items() {
+          reads++;
+          return items;
+        },
+      },
+    ],
+    { threadId: "owner" },
+  );
+  const { result } = renderHook(() => useEntityView(SESSION_REF, page, true));
+  await waitFor(() => expect(sessionActivitySnapshot(client, SESSION_REF, "subtree")?.delegates.complete).toBe(true));
+  const watch = () => findEntityView(result.current.entities, "watch", "watch_x", SESSION_REF);
+  expect(watch()?.kind).toBe("watch");
+  expect(reads).toBeGreaterThan(0);
+  reads = 0;
+  const update = subagentResumedFinishedNotification();
+  if (update.method !== "evener/delegate/updated") throw new Error("Expected a delegate update");
+  const { delegate } = update.params;
+  act(() => client.emitNotification({ ...update, params: { delegate, ref: SESSION_REF, threadId: "owner" } }));
+  expect(findEntityView(result.current.entities, "delegate", delegate.delegateId, SESSION_REF)).toMatchObject({
+    stable: { terminal: true },
+  });
+  expect(watch()?.kind).toBe("watch");
+  expect(reads).toBe(0);
 });
 
 test("prose-only turn replacement preserves the derived map identity", () => {

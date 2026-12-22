@@ -47,6 +47,7 @@ import { getWiredClient } from "../../stores/wiredClient";
 import {
   Button,
   Cadence,
+  type CadenceState,
   EmptyState,
   InlineNotice,
   useToasts,
@@ -360,7 +361,6 @@ function LiveConversationBody({
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(ref));
   const isMobile = useIsMobile();
 
-  const frameTimes = useThreadsStore((s) => s.frameTimes.get(ref) ?? EMPTY_FRAME_TIMES);
   const now = useNowTick(NOW_TICK_MS);
   // While any question batch is pending, the answering surface is the
   // transcript's trailing row below (scrollable content, not the footer).
@@ -758,13 +758,13 @@ function LiveConversationBody({
   const recoveryOwnerRef = ownerHandoffRef(model, mutationStateAuthoritative);
 
   const cadence = (
-    <Cadence
+    <ConversationCadence
+      sessionRef={ref}
       state={cadenceStateFor(model.status.type, {
         askPending: model.askPending,
         approvalPending,
         awaitingAnswer: model.awaitingAnswer,
       })}
-      frameTimes={frameTimes}
       now={now}
     />
   );
@@ -896,19 +896,7 @@ function LiveConversationBody({
   const footer = (
     <div className={styles.footer} ref={footerRef}>
       <div className={styles.measure}>
-        <LivenessLine
-          lastFrameAt={model.lastFrameAt}
-          now={now}
-          active={model.status.type === "active"}
-          sessionRef={ref}
-          // runningTurnId is the live-updated field; falls back to
-          // activeTurnId for a thread that has not hydrated through the v6
-          // path.
-          turnId={model.runningTurnId ?? model.activeTurnId}
-          retry={model.modelRetry}
-          primaryModel={model.model}
-        />
-        <ConversationRecoveryNotices sessionRef={ref} />
+        <ConversationStatus sessionRef={ref} now={now} />
         {acpPermission && (
           <ACPPermissionCard key={`${ref}:${acpPermission.requestId}`} sessionRef={ref} card={acpPermission} />
         )}
@@ -959,13 +947,27 @@ function LiveConversationBody({
   );
 }
 
-function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
+function ConversationCadence({ sessionRef, state, now }: { sessionRef: string; state: CadenceState; now: number }) {
+  const frameTimes = useThreadsStore((s) => s.frameTimes.get(sessionRef) ?? EMPTY_FRAME_TIMES);
+  return <Cadence state={state} frameTimes={frameTimes} now={now} />;
+}
+
+function ConversationStatus({ sessionRef, now }: { sessionRef: string; now: number }) {
   const model = useThreadsStore((state) => state.threads.get(sessionRef));
   const reconciliationFailed = useThreadsStore((state) => state.mutationReconciliationFailures.has(sessionRef));
   if (!model) return null;
   const reconnectHarness = needsHarnessReconnect(model);
   return (
     <>
+      <LivenessLine
+        lastFrameAt={model.lastFrameAt}
+        now={now}
+        active={model.status.type === "active"}
+        sessionRef={sessionRef}
+        turnId={model.runningTurnId ?? model.activeTurnId}
+        retry={model.modelRetry}
+        primaryModel={model.model}
+      />
       {model.status.type === "restartRequired" && <RestartRequiredNotice />}
       {reconnectHarness && (
         <HarnessReconnect key={sessionRef} sessionRef={sessionRef} savedFailure={model.harnessFailure} />
