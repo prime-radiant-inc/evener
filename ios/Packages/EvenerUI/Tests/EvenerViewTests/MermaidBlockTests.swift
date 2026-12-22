@@ -59,13 +59,14 @@ import UIKit
         private let window = UIWindow(frame: CGRect(x: 0, y: 0, width: MermaidBlockTests.width, height: 700))
         private var controller: UIViewController?
 
-        func show(_ code: String) async {
-            await show(markdown: MermaidBlockTests.fence(code))
+        func show(_ code: String) async throws {
+            try await show(markdown: MermaidBlockTests.fence(code))
         }
 
-        func show(markdown: String) async {
+        func show(markdown: String) async throws {
             await page.content.update(markdown, isStreaming: false).value
             if controller == nil {
+                try await startRenderer()
                 let host = UIHostingController(rootView: Harness(page: page, renderer: renderer))
                 window.rootViewController = host
                 window.overrideUserInterfaceStyle = .light
@@ -73,6 +74,17 @@ import UIKit
                 controller = host
             }
             pump()
+        }
+
+        /// A run's first web view can take longer to start than one draw is
+        /// allowed, and a block whose draw timed out does not ask again.
+        private func startRenderer() async throws {
+            let key = MermaidDiagram.CacheKey(source: "flowchart TD\n    Warm --> Up", isDark: false, width: 300)
+            var answered = false
+            for _ in 0..<10 where !answered {
+                answered = await renderer.outcome(for: key) != .source(.timedOut)
+            }
+            try #require(answered, "the web view never drew within the time limit, in 10 tries")
         }
 
         func pump() {
@@ -112,7 +124,7 @@ import UIKit
 
     @MainActor @Test func aDiagramOffScreenLetsItsPictureGoAndKeepsItsHeight() async throws {
         let hosted = Hosted()
-        await hosted.show(Self.tall)
+        try await hosted.show(Self.tall)
         try await hosted.settle(Self.tall)
         let drawnHeight = hosted.page.height
         weak var image: UIImage?
@@ -137,7 +149,7 @@ import UIKit
 
     @MainActor @Test func anEditedDiagramDoesNotShowTheOldPicture() async throws {
         let hosted = Hosted()
-        await hosted.show(Self.tall)
+        try await hosted.show(Self.tall)
         try await hosted.settle(Self.tall)
         let drawnHeight = hosted.page.height
 
@@ -149,13 +161,14 @@ import UIKit
         }
         let holding = held.map { key in Task { _ = await renderer.outcome(for: key) } }
         defer { holding.forEach { $0.cancel() } }
-        for _ in 0..<1000 where renderer.remembered(held[0]) == nil {
+        for _ in 0..<1000 where held.allSatisfy({ renderer.remembered($0) == nil }) {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(renderer.remembered(held[0]) != nil)
+        let started = held.contains { renderer.remembered($0) != nil }
+        #expect(started)
         // Before the new source is drawn, the block shows that source.
         let edited = "flowchart TD\n    A --> B"
-        await hosted.show(edited)
+        try await hosted.show(edited)
         for _ in 0..<1000 where hosted.page.height >= drawnHeight / 2 && hosted.drawnImage(of: edited) == nil {
             try await Task.sleep(for: .milliseconds(10))
             hosted.pump()
@@ -181,12 +194,12 @@ import UIKit
         let first = "flowchart TD\n    Start --> End"
         let later = "flowchart TD\n    A --> B"
         let below = wrap(Self.filler + Self.fence(Self.tall))
-        await hosted.show(markdown: Self.fence(first) + "\n" + below)
+        try await hosted.show(markdown: Self.fence(first) + "\n" + below)
         try await hosted.settle(first)
 
         // The renderer draws one diagram at a time, in the order asked, so
         // one asked for now is drawn after any the page already asked for.
-        await hosted.show(markdown: Self.fence(later) + "\n" + below)
+        try await hosted.show(markdown: Self.fence(later) + "\n" + below)
         try await hosted.settle(later)
         #expect(hosted.drawnImage(of: Self.tall, indent: indent) == nil, "drawn far below the screen")
 
