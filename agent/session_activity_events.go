@@ -167,8 +167,5 @@ func (jm *jobManager) noteAcceptedWatchEvents(batch []jobstore.Event) {
 			}
 			jm.noteWatchActivity(receiver)
 		}
-		if event.Kind == jobstore.EventWatchSendDelivered && event.WatchSend != nil {
-			jm.noteWatchActivity(event.WatchSend.ReceiverSessionID)
-		}
 	}
 }
