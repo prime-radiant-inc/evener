@@ -14,6 +14,7 @@ import type {
   ThreadItem,
   ThreadModel,
   ThreadReadResponse,
+  ThreadTurnsListResponse,
   Turn,
   TurnModel,
 } from "@evener/appwire-client";
@@ -1788,6 +1789,116 @@ describe("cached outline open", () => {
       unmount();
       threadsStore.getState().releaseThread(REF);
     }
+  });
+
+  it("shares an outstanding older outline page with the reader", async () => {
+    resetThreadsStoreForTests();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+    setTranscriptCachePortForTests(disk);
+    const writes = vi.spyOn(disk, "putOutline");
+    const page = { bootGeneration: "1", epoch: 1, snapshot: { incarnation: INCARNATION, length: 40 } };
+    const pending = deferred<void>();
+    const requestsForCursor: string[] = [];
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({ response: { olderCursor: "earlier" }, turns: turnsFromRows([outlineRow(2)]) }),
+      );
+      client.on("thread/turns/list", async ({ cursor }) => {
+        if (cursor === "earlier") return { ...page, data: turnsFromRows([outlineRow(1)]), nextCursor: "first" };
+        requestsForCursor.push(String(cursor));
+        await pending.promise;
+        return { ...page, data: turnsFromRows([outlineRow(0)]) };
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    await threadsStore.getState().loadOlderTurns(REF);
+    expect(requestsForCursor).toEqual(["first"]);
+    const reader = threadsStore.getState().loadOlderTurns(REF);
+    await nextMacrotask();
+    pending.resolve();
+    await reader;
+    await settleOutlineWritesForTests();
+    expect(requestsForCursor).toHaveLength(1);
+    expect(writes.mock.calls.filter(([write]) => write.mode === "prepend")).toHaveLength(2);
+    expect((await disk.readOutlineWindow(HUB, REF, 3)).window?.items.map((row) => row.position.entry)).toEqual([
+      0, 1, 2,
+    ]);
+    expect(threadsStore.getState().threads.get(REF)?.olderCursor).toBeUndefined();
+    expect(liveSession().outlineComplete).toBe(true);
+  });
+
+  it("retries an outstanding older page after a reader and midpoint prefetch share a rejection", async () => {
+    const pending = deferred<ThreadTurnsListResponse>();
+    const client = connectOutlineClient((fake) => {
+      fake.on("thread/read", () =>
+        responseFixture({ response: { olderCursor: "first" }, turns: turnsFromRows([outlineRow(1)]) }),
+      );
+      fake.on("thread/turns/list", () => pending.promise);
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const reader = threadsStore.getState().loadOlderTurns(REF);
+    await nextMacrotask();
+    expect(callsTo(client, "thread/turns/list")).toBe(1);
+    prefetchOlderOutlineAtMidpoint(REF, threadsStore.getState().threads.get(REF)!, { entry: 1, item: 0 });
+    const failure = new Error("read failed");
+    pending.reject(failure);
+    await expect(reader).rejects.toBe(failure);
+    await settleOutlineWritesForTests();
+    expect(callsTo(client, "thread/turns/list")).toBe(1);
+    expect(threadsStore.getState().threads.get(REF)?.olderCursor).toBe("first");
+    const retry = deferred<ThreadTurnsListResponse>();
+    client.on("thread/turns/list", () => retry.promise);
+    const retrying = threadsStore.getState().loadOlderTurns(REF);
+    await nextMacrotask();
+    const prefetch = prefetchOlderOutlineChunk(REF, "first");
+    retry.resolve({
+      data: turnsFromRows([outlineRow(0)]),
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: INCARNATION, length: 40 },
+    });
+    await retrying;
+    expect(await prefetch).toBe("applied");
+    expect(callsTo(client, "thread/turns/list")).toBe(2);
+    expect(
+      threadsStore
+        .getState()
+        .threads.get(REF)
+        ?.turns[0]?.items.map((item) => item.id),
+    ).toEqual(["row_0", "row_1"]);
+  });
+
+  it("retires an outstanding older page when a refresh keeps the same cursor", async () => {
+    const late = deferred<ThreadTurnsListResponse>();
+    const client = connectOutlineClient((fake) => {
+      fake.on("thread/read", ({ requestGeneration }) =>
+        responseFixture({
+          response: { olderCursor: "first", requestGeneration },
+          turns: turnsFromRows([outlineRow(2)]),
+        }),
+      );
+      fake.on("thread/turns/list", () => late.promise);
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const old = prefetchOlderOutlineChunk(REF, "first");
+    await threadsStore.getState().refreshThread(REF);
+    await settleOutlineWritesForTests();
+    const page = { bootGeneration: "1", epoch: 1, snapshot: { incarnation: INCARNATION, length: 40 } };
+    const fresh = deferred<ThreadTurnsListResponse>();
+    client.on("thread/turns/list", () => fresh.promise);
+    const reader = threadsStore.getState().loadOlderTurns(REF);
+    await nextMacrotask();
+    late.resolve({ ...page, data: turnsFromRows([outlineRow(0)]) });
+    const retired = await old;
+    fresh.resolve({ ...page, data: turnsFromRows([outlineRow(1)]) });
+    await reader;
+    await settleOutlineWritesForTests();
+    expect(retired).toBeUndefined();
+    expect(callsTo(client, "thread/turns/list")).toBe(2);
+    expect(liveSession().oldest?.entry).toBe(1);
   });
 
   it("advances the prefetched cursor while a live append is still waiting to commit", async () => {
