@@ -104,6 +104,28 @@ struct InlineToolDetailsTests {
         #expect(try height(call("project__lookup", output: output.cut)) > fits)
     }
 
+    /// A failure that is not all words, as the MCP client records a tool
+    /// error whose text is an object, is cut where a success is.
+    @Test func aFailedResultThatIsNotWordsIsCutAsASuccessIs() throws {
+        func fields(_ count: Int) -> String {
+            "{" + (1...count).map { #""f\#($0)":\#($0)"# }.joined(separator: ",") + "}"
+        }
+        func failure(_ count: Int) -> ItemModel {
+            var item = call("project__lookup")
+            item.error = "[MCP Error] " + fields(count)
+            return item
+        }
+        let failed = details(failure(4))
+        #expect(failed.isError)
+        #expect(failed.preview == nil)
+        #expect(failed.result.count == 1)
+        let cut = try height(failure(4))
+        #expect(try height(failure(3)) < cut)
+        // However many it leaves out, one line says so.
+        #expect(try height(failure(12)) == cut)
+        #expect(try height(call("project__lookup", output: fields(4))) == cut)
+    }
+
     @Test func anExpandedCallShowsTheStructuredResultOnce() {
         let item = call(
             "project__lookup", arguments: #"{"intent":"Read the record","key":"a","query":{"scope":"local"}}"#,
