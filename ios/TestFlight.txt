@@ -12,6 +12,6 @@ If you search agents or jobs while the app is offline, the search now carries on
 
 Text in the window you see when you share something to Evener now stops growing at the same size as text in the app. A note in Appearance settings says where that is.
 
-Known issues: after you close Find, some rows of work can stop responding to taps, and the match you were on can sit behind the message box. While you type an answer to a question in landscape, there is room for only part of the answer, and Next is behind the keyboard. After you show more of a very long tool result, the conversation can go blank until you scroll up. The Needs you button can sit over a failed turn's Retry. At the largest text sizes, the message box can grow up under the heading while you type, and queued messages can cover most of an approval.
+Known issues: at the largest text sizes, a conversation can sometimes be at its beginning, not its latest message, when you close Settings. After you close Find, some rows of work can stop responding to taps, and the match you were on can sit behind the message box. While you type an answer to a question in landscape, there is room for only part of the answer, and Next is behind the keyboard. After you show more of a very long tool result, the conversation can go blank until you scroll up. The Needs you button can sit over a failed turn's Retry. At the largest text sizes, the message box can grow up under the heading while you type, and queued messages can cover most of an approval.
 
 Evener requires iOS 27.1 or later.
