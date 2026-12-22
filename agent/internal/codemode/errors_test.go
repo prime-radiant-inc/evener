@@ -614,10 +614,16 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 
 func TestIsTemplateLiteralEscapeError_QuickJSUnexpectedSyntaxWithBacktick(t *testing.T) {
 	t.Parallel()
-	if !isTemplateLiteralEscapeError("SyntaxError: unexpected syntax at cell:1:313", "const s = `a ${b}`", 1) {
+	if !isTemplateLiteralEscapeError("SyntaxError: unexpected syntax at cell:1:14", "const s = `a ${b}`", 1) {
 		t.Fatal("unexpected-syntax error containing a template literal was not classified as a template escape error")
 	}
 	if isTemplateLiteralEscapeError("SyntaxError: unexpected syntax at cell:1:29", "const x = ;", 1) {
 		t.Fatal("unexpected-syntax error without a template literal was classified as a template escape error")
+	}
+	// A backtick elsewhere on the reported line is not evidence that the
+	// reported syntax error came from template-literal escaping.
+	far := "const s = `ok`; const broken = 1; const stillBroken = ;"
+	if isTemplateLiteralEscapeError("SyntaxError: unexpected syntax at cell:1:55", far, 1) {
+		t.Fatal("unexpected-syntax error far from the line's backtick was classified as a template escape error")
 	}
 }

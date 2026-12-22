@@ -35,6 +35,7 @@ type CellErrorContext struct {
 
 var (
 	cellLinePattern        = regexp.MustCompile(`(?:\(cell:|<eval>:|<input>:|\bline\s+)(\d+)`)
+	cellLocationPattern    = regexp.MustCompile(`cell:(\d+):(\d+)`)
 	ambientNodeGlobalRegex = regexp.MustCompile(`ReferenceError:[^\n]*\b(fs|require|process|fetch|Buffer|__dirname|__filename)\b`)
 	importSyntaxErrorRegex = regexp.MustCompile(`(?:SyntaxError:[^\n]*\b(?:import|export)\b|cannot use import statement|module import)`)
 	rawShellArgRegex       = regexp.MustCompile(`^(?:--[A-Za-z0-9]|-[A-Za-z0-9]|\.\.?/|[A-Za-z0-9/~_'"])`)
@@ -240,8 +241,16 @@ func isTemplateLiteralEscapeError(errMsg, code string, failLine int) bool {
 		strings.Contains(errMsg, "unterminated string literal") {
 		return true
 	}
-	if (strings.Contains(errMsg, "SyntaxError: expecting '}'") || strings.Contains(errMsg, "unexpected syntax")) && strings.Contains(code, "`") {
-		return true
+	if strings.Contains(errMsg, "SyntaxError: expecting '}'") || strings.Contains(errMsg, "unexpected syntax") {
+		if m := cellLocationPattern.FindStringSubmatch(errMsg); m != nil {
+			line, _ := strconv.Atoi(m[1])
+			column, _ := strconv.Atoi(m[2])
+			return templateLiteralEvidenceNear(code, line, column)
+		}
+		if failLine > 0 {
+			return templateLiteralEvidenceNear(code, failLine, 0)
+		}
+		return false
 	}
 	if !strings.Contains(code, "`") {
 		return false
@@ -258,6 +267,28 @@ func isTemplateLiteralEscapeError(errMsg, code string, failLine int) bool {
 		}
 	}
 	return false
+}
+
+// templateLiteralEvidenceNear reports whether the compiler's reported source
+// location sits on a line carrying template-literal syntax. QuickJS reports a
+// column with its syntax errors, so evidence far from that column (another
+// statement on the same line) must not explain the reported failure. A zero
+// column means only a line was available; then the whole line counts as near.
+func templateLiteralEvidenceNear(code string, line, column int) bool {
+	lines := strings.Split(strings.ReplaceAll(code, "\r\n", "\n"), "\n")
+	if line < 1 || line > len(lines) {
+		return false
+	}
+	source := lines[line-1]
+	lo, hi := 0, len(source)
+	if column > 0 {
+		start := min(max(column-1, 0), len(source))
+		const radius = 16
+		lo = max(start-radius, 0)
+		hi = min(start+radius, len(source))
+	}
+	near := source[lo:hi]
+	return strings.Contains(near, "`") || strings.Contains(near, "${")
 }
 
 func formatLimitDiagnostics(ctx CellErrorContext) string {
