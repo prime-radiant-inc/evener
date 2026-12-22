@@ -588,7 +588,7 @@ one row one step deeper.
 |---|---|---|---|
 | Primary | Accent fill, `onAccent` words | It answers something that is waiting: Allow once, Send answer, Retry, New session on an empty Board. One per surface. | `.ink` (`InkButtonStyle`) |
 | Quiet | Wash fill, ink words | Everything else, offers included: Deny, Steer now, Turn on notifications | `.quiet` (`QuietButtonStyle`) |
-| Option | A full-width row on wash at `block` radius | Picking one answer | `.option` (`OptionButtonStyle`, corner 14) |
+| Option | A full-width row on wash at `block` radius | Picking one answer | `.option` (`OptionButtonStyle`, `Radius.block`, 12 at the sides) |
 
 All three are 44 pt high (board 15), and 44 is their least height. Primary
 and quiet are capsules that hug their words, 20 at the sides. At
@@ -683,9 +683,8 @@ the same change.
 | No warning chip and no tint grounds (board 2) | `SignalChip` and `Signal.tint` |
 | Status marks: dot 11, diamond 9 square, ring 11 with 1.8 stroke | `StatusMark` side 13 with proportional shapes (see the marks table) |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
-| Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions, 7 between mark and state word |
+| Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions, 7 between mark and state word. `DockCardHeader` (question, approval and harness permission cards): 7 between mark and state word. `TranscriptApproval` and `AcpPermissionDock`: 12 between parts |
 | One chevron, `TextStyle.mark` | `NeedsYouCard`'s chevron is `.caption` semibold |
-| Option row: 12 inside at the sides, `block` radius | `OptionButtonStyle`: 16 at the sides, corner 14 |
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | A long notice has the sent message's menu on touch and hold, folded or opened (board 3) | Only a notice that opens in its own line gets it: `FoldedNotice` (`Transcript/NoticeViews.swift`) attaches `messageMenu` only when `NoticeWords.wholeText` is set. Two kinds get none. A notice whose long text opens beneath a short caption (a compaction summary, handed-over notes, a refreshed memory, a hook's output) opens a body with `textSelection(.enabled)` and no menu, so nothing copies the whole notice. A notification row's folded words (`NotificationRow` in `NoticeViews.swift` calls `FoldedNotice` without `wholeText`) have no menu either |
@@ -713,7 +712,6 @@ constant that is not a `Radius` step):
 
 | File | Corner | Board step |
 |---|---|---|
-| `EvenerDesign/Buttons.swift` (`OptionButtonStyle`) | 14 | block, 12 |
 | `EvenerDesign/Markdown/BlockSurface.swift` (`BlockSurface.corner`, also used by `MermaidBlockView`) | 12 | block |
 | `EvenerDesign/Layout.swift` (`Metrics.surfaceCorner`, used by `Surfaces.swift`, `DockLayout.swift`, `ConnectionState.swift`, `ComparisonCodeView.swift`, `CodeScanner.swift`) | 22 | surface; board 15 replaces it with `Radius.surface` |
 | `EvenerDesign/Gallery/GalleryConversation.swift` | 17 | |
@@ -723,7 +721,6 @@ constant that is not a `Radius` step):
 | `EvenerUI/Board/BoardSessionRow.swift` | 14 | block, 12 |
 | `EvenerUI/Composer/AttachmentChips.swift` | 12 | chip, 8 |
 | `EvenerUI/Composer/ComposerBar.swift` (the Steer control) | 17 | capsule: board 15 makes Steer a 44 pt quiet button |
-| `EvenerUI/Composer/QuestionDock.swift` | 14 | block, 12 |
 | `EvenerUI/Evidence/EvidenceImages.swift` | 12 | block |
 | `EvenerUI/Shell/CommandPalette.swift` | 12 | block |
 | `EvenerUI/Transcript/MessageBubbles.swift` (`BubbleMetrics.corner`) | 20 | bubble |

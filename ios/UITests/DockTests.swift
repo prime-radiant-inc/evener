@@ -648,6 +648,15 @@ final class DockTests: EvenerUITestCase {
         waitUntilGone(element("dock.question"))
     }
 
+    /// The other answer is one of the choices, so the note on a choice comes
+    /// after it.
+    func testTheNoteFieldFollowsTheOtherAnswer() {
+        launch("-demo", "-session", "question")
+        tap("dock.question.option.0")
+        let note = waitFor("dock.question.note")
+        XCTAssertLessThanOrEqual(element("dock.question.other").frame.maxY, note.frame.minY)
+    }
+
     func testAQuestionIsAnsweredInThePersonsOwnWords() {
         launch("-demo", "-session", "question")
         tap("dock.question.other")
