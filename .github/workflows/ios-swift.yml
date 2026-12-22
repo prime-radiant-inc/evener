@@ -45,7 +45,7 @@ jobs:
             .github/workflows/ios-swift.yml .github/workflows/ios-testflight.yml \
             go.mod go.sum go.work go.work.sum scripts/lib/e2e-lib.sh)"
           if [[ -n "$changes" ]]; then echo changed=true; else echo changed=false; fi >> "$GITHUB_OUTPUT"
-  qualification:
+  kit-and-archive:
     needs: merge-scope
     if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.merge-scope.outputs.changed == 'true') }}
     runs-on: xcode-27
@@ -93,18 +93,51 @@ jobs:
             CODE_SIGNING_ALLOWED=NO archive -archivePath "$RUNNER_TEMP/Evener.xcarchive"
           app="$RUNNER_TEMP/Evener.xcarchive/Products/Applications/Evener.app"
           ios/scripts/check-distribution-bundles.sh "$app"
+      - name: Save failed iPhone kit and archive diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-iphone-kit-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ios/build/logs/test-kit-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+  simulator-tests:
+    needs: merge-scope
+    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.merge-scope.outputs.changed == 'true') }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Select the distribution toolchain
+        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+      - uses: ./.github/actions/ios-swift-project
       - name: Verify incoming files, the views' logic, and sending from a session in the simulator
         run: |
           ios/scripts/test-ci-simulator.sh SwiftSmoke -only-testing:EvenerShareTests \
             -only-testing:EvenerViewTests \
             -only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine
-      - name: Save failed iPhone qualification diagnostics
+      - name: Save failed iPhone simulator diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: swift-iphone-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ios/build/logs/test-kit-*.log
-            ios/build/logs/SwiftSmoke.xcresult
+          name: swift-iphone-simulator-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ios/build/logs/SwiftSmoke.xcresult
           if-no-files-found: ignore
           retention-days: 7
+  qualification:
+    needs: [merge-scope, kit-and-archive, simulator-tests]
+    # always(): a skipped job reports as passing, so a failed or cancelled half
+    # must still reach the check below.
+    if: ${{ always() && (github.event_name != 'merge_group' || needs.merge-scope.outputs.changed == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require both halves
+        env:
+          KIT_AND_ARCHIVE: ${{ needs.kit-and-archive.result }}
+          SIMULATOR_TESTS: ${{ needs.simulator-tests.result }}
+        run: |
+          echo "kit-and-archive: $KIT_AND_ARCHIVE, simulator-tests: $SIMULATOR_TESTS"
+          [[ "$KIT_AND_ARCHIVE" == success && "$SIMULATOR_TESTS" == success ]]
