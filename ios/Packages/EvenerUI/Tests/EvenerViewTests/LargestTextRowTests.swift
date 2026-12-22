@@ -14,17 +14,21 @@ struct LargestTextRowTests {
     /// column and both edges.
     private static let words: CGFloat = 330
 
-    private func rendered(_ view: some View, width: CGFloat = Self.words) throws -> Data {
+    private func rendered(
+        _ view: some View, width: CGFloat = Self.words, size: DynamicTypeSize = .accessibility5
+    ) throws -> Data {
         let content = view
             .frame(width: width, alignment: .leading)
-            .environment(\.dynamicTypeSize, .accessibility5)
+            .environment(\.dynamicTypeSize, size)
         return try #require(ImageRenderer(content: content).uiImage?.pngData())
     }
 
-    private func height(_ view: some View, width: CGFloat = Self.words) -> CGFloat {
+    private func height(
+        _ view: some View, width: CGFloat = Self.words, size: DynamicTypeSize = .accessibility5
+    ) -> CGFloat {
         let content = view
             .frame(width: width, alignment: .leading)
-            .environment(\.dynamicTypeSize, .accessibility5)
+            .environment(\.dynamicTypeSize, size)
         return UIHostingController(rootView: content)
             .sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
     }
@@ -75,6 +79,21 @@ struct LargestTextRowTests {
         #expect(long == longer)
         #expect(long > one * 2.5)
         #expect(long < one * 3.5)
+    }
+
+    @Test func anOpenRowShowsAllItsWords() throws {
+        let folded = height(FoldLine(words: words(40), isOpen: false))
+        let open = height(FoldLine(words: words(40), isOpen: true))
+        #expect(open > folded)
+        #expect(height(FoldLine(words: words(80), isOpen: true)) > open)
+        #expect(try rendered(FoldLine(words: words(40), isOpen: true))
+            == rendered(FoldLine.text(words(40), isOpen: true).fixedSize(horizontal: false, vertical: true)))
+    }
+
+    @Test func atTheDefaultSizeAFoldedRowIsOneLine() {
+        let one = height(FoldLine(words: words(1), isOpen: false), size: .large)
+        #expect(height(FoldLine(words: words(40), isOpen: false), size: .large) == one)
+        #expect(height(FoldLine(words: words(40), failure: failure, isOpen: false), size: .large) == one)
     }
 
     @Test func aFoldedRowsChevronFollowsItsLastWordWhenItIsNotCut() throws {
@@ -218,6 +237,16 @@ struct LargestTextRowTests {
         let folders = String(repeating: "folder/", count: 60)
         #expect(try rendered(patchPreview(folders + "replay_test.go", deletes: deletes))
             == rendered(patchPreview("cmd/replay_test.go", deletes: deletes)))
+    }
+
+    @Test(arguments: [false, true])
+    func atTheDefaultSizeAPatchsFileLineIsItsPathOnOneLine(deletes: Bool) throws {
+        let path = "internal/deadletter/replay_test.go"
+        #expect(try rendered(patchPreview(path, deletes: deletes), size: .large)
+            != rendered(patchPreview("replay_test.go", deletes: deletes), size: .large))
+        let long = String(repeating: "folder/", count: 30) + "replay_test.go"
+        #expect(try height(patchPreview(long, deletes: deletes), size: .large)
+            == height(patchPreview("a.go", deletes: deletes), size: .large))
     }
 
     @Test func aDeletedFilesLineKeepsItsMarkAheadOfTheName() throws {

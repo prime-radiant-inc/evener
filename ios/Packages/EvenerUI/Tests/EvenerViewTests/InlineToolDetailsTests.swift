@@ -307,6 +307,20 @@ struct InlineToolDetailsTests {
         #expect(CallPreviewLines.Line(text: "plain").spoken == "plain")
     }
 
+    /// A preview's line holds the first 320 characters of its words. The
+    /// path a file's line copies, and what VoiceOver reads, are whole.
+    @Test(arguments: ["Add", "Delete"])
+    func aFilesLineKeepsItsWholePathHoweverLong(change: String) throws {
+        let path = String(repeating: "folder/", count: 60) + "replay_test.go"
+        let item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** \#(change) File: \#(path)\n\#(change == "Add" ? #"+x\n"# : "")*** End Patch\n"}"#,
+            output: "Applied.")
+        let line = try #require(details(item).preview?.lines.first)
+        #expect(line.path == path)
+        #expect(line.spoken.hasSuffix(path))
+    }
+
     @Test func anUnnumberedReadShowsItsLinesWithoutInventingLineNumbers() {
         var item = call("read_file", arguments: #"{"file_path":"notes.md"}"#)
         for (output, lines) in [("alpha\nbeta\n", ["alpha", "beta"]), ("+5\tnot a numbered read\n", ["+5\tnot a numbered read"])] {
