@@ -1224,6 +1224,47 @@ final class TranscriptTests: EvenerUITestCase {
         shot("preview-grown-after-returning")
     }
 
+    /// Show more on a long report adds several screens to a call whose row
+    /// starts far above the screen. The transcript still shows the call, and
+    /// the row after it wherever the call ends on screen. Whether the list
+    /// loses the rows varies from launch to launch, so the report is grown
+    /// three times, each in a fresh launch.
+    func testShowMoreOnALongResultKeepsTheTranscriptOnScreen() throws {
+        for growing in 0..<3 {
+            // The docs-move conversation ends with the long link check and
+            // the reply after it.
+            launch("-demo", "transcript-rows", "-session", "local:03d57ca6c08a971992a95c", "-sheet", "settings")
+            setTranscriptVerbosity("intent")
+            let call = revealRecordedCall("docs__check_all_links")
+            let message = first("transcript.toolOutput", in: call)
+            let more = first("tool.showMore", in: call)
+            // The row after the call, once it is on screen.
+            let after = {
+                self.onScreen(NSPredicate(format: "identifier BEGINSWITH %@ AND label != ''", "transcript.row."))
+                    .first { $0.frame.minY >= message.frame.maxY }
+            }
+            // Read on to the end of what the preview shows.
+            let transcript = waitFor("transcript")
+            for _ in 0..<40 where !(more.exists && more.isHittable && after() != nil) {
+                drag(transcript, by: -400)
+            }
+            waitUntilStill(waitFor(more), "the transcript is at rest")
+            let next = try XCTUnwrap(after(), "growing \(growing): no row follows the call on screen").label
+            XCTAssertLessThan(call.frame.minY, -readableArea().height, "growing \(growing): the call starts too near the screen")
+            let before = message.frame.height
+            more.tap()
+            // Unasked while it grows: a query of the screen lays the list
+            // out, which a person's reading does not.
+            Thread.sleep(forTimeInterval: 3)
+            shot("long-result-grown-\(growing)", wholeScreen: true)
+            let area = readableArea()
+            XCTAssertTrue(call.exists && call.frame.intersects(area), "growing \(growing): the call is not on screen")
+            XCTAssertTrue(call.frame.maxY >= area.maxY || row(reading: next) != nil,
+                          "growing \(growing): the row after the call is not on screen")
+            XCTAssertGreaterThan(message.frame.height, before + area.height, "growing \(growing): the result grew by too little")
+        }
+    }
+
     /// The transcript-rows conversation's last turn holds a system notice too
     /// long for one line, then a short one, then an error and a warning. The
     /// long one is a row that folds

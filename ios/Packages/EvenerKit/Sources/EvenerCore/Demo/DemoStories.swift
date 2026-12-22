@@ -862,6 +862,7 @@ extension DemoWorld {
 
                     """),
                     linkCheck,
+                    longLinkCheck,
                 ])],
                 answer: "Fixed 31 links across 12 pages and added redirects for the old paths.")),
             (DemoProjects.ledgerline, "Upgrade the date library", 3_100, true, exchange(
@@ -1009,15 +1010,27 @@ extension DemoWorld {
             """)
     }
 
+    /// A link check whose words run a few lines past what an opened call's
+    /// preview shows before Show more, so one Show more shows all of them
+    /// and the call grows by little.
+    private var linkCheck: DemoTool {
+        failedLinkCheck(name: "docs__check_links", intent: "Check every relative link", brokenOnEachPage: 7)
+    }
+
+    /// A link check whose words run several screens past what an opened
+    /// call's preview shows before Show more, and one Show more shows all of
+    /// them.
+    private var longLinkCheck: DemoTool {
+        failedLinkCheck(name: "docs__check_all_links", intent: "Check the archived pages too", brokenOnEachPage: 10)
+    }
+
     /// An MCP link check that failed with a report of every broken link and
     /// a link to the report's file, as the MCP client records a tool error
-    /// (`[MCP Error]` and the result's content). Its words run a few lines
-    /// past what an opened call's preview shows before Show more, so one
-    /// Show more shows all of them and the call grows by little.
-    private var linkCheck: DemoTool {
+    /// (`[MCP Error]` and the result's content).
+    private func failedLinkCheck(name: String, intent: String, brokenOnEachPage: Int) -> DemoTool {
         let pages = ["quickstart", "signing", "retries", "delivery", "backoff", "events", "receivers", "errors", "limits"]
         let broken = pages.flatMap { page in
-            (1...7).map { index in
+            (1...brokenOnEachPage).map { index in
                 "- `docs/\(page).md` line \(index * 7): the link to `../guides/\(pages[(index + page.count) % pages.count]).md` "
                     + "points into the old guides folder, so the docs build stops there."
             }
@@ -1032,7 +1045,7 @@ extension DemoWorld {
             ],
         ]
         return DemoTool(
-            name: "docs__check_links", arguments: #"{"path":"docs"}"#, intent: "Check every relative link",
+            name: name, arguments: #"{"path":"docs"}"#, intent: intent,
             error: "[MCP Error] " + String(decoding: DemoWire.encode(result), as: UTF8.self))
     }
 
