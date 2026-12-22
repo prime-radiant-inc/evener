@@ -311,10 +311,13 @@ struct BackgroundRefreshTests {
         _ notes: RecordingNotifications, asking: [NavigationSessionSummary] = [], leavingOpen open: String? = nil
     ) async throws -> (wire: BoardHarness, hub: HubScope, persistence: InMemoryPersistence,
                        run: Task<Void, Never>) {
-        // With a conversation left open, its reads wait for the test.
+        // With a conversation left open, its reads wait for the test, and the
+        // connection's own sleepers (its heartbeat sleeps as long as a whole
+        // run may) stay off the clock the test reads.
         let wire = try BoardHarness(
             results: open == nil
-                ? [WireMethod.threadRead.name: "{}", WireMethod.evenerThreadHistoryRead.name: "{}"] : [:])
+                ? [WireMethod.threadRead.name: "{}", WireMethod.evenerThreadHistoryRead.name: "{}"] : [:],
+            connectionClock: open == nil ? nil : ContinuousConnectionClock())
         let persistence = InMemoryPersistence()
         var dependencies = AppDependencies(
             credentials: InMemoryHubCredentialStore(hubs: [wire.session.hub]),
@@ -408,7 +411,13 @@ struct BackgroundRefreshTests {
         let ended = RunEnded(run)
         wire.reply(await wire.read(needsYouKey), NavFixture.response(needsYouKey, sessions: []))
         let deadline = wire.clock.now() + AppModel.backgroundRefreshBudget
-        try await settled("the run waits or ends") { ended.value || wire.clock.hasSleeper(until: deadline) }
+        // A run held only until the Board's cutoff still gets this far, so
+        // that the test using it fails at its own expectations.
+        let cutoff = wire.clock.now() + AppModel.backgroundSettleBound
+        try await settled("the run waits or ends") {
+            ended.value || wire.clock.hasSleeper(until: deadline)
+                || hub.board.needsYouWalked && !hub.board.retained && wire.clock.hasSleeper(until: cutoff)
+        }
         // The refresher sleeps until the same deadline for as long as its
         // pass lasts: only a sleeper left once the pass is over is the wait.
         await settle()
@@ -462,9 +471,14 @@ struct BackgroundRefreshTests {
     }
 
     @Test func aReadThatNeverAnswersHoldsTheRunOnlyUntilItsDeadline() async throws {
-        let (wire, hub, run, _, _) = try await runWaitingOnTheOpenConversation()
-        wire.clock.advance(by: AppModel.backgroundRefreshBudget)
-        await run.value
+        let (wire, hub, _, ended, _) = try await runWaitingOnTheOpenConversation()
+        // The wait is the run's, not the shorter one for the Board.
+        wire.clock.advance(by: AppModel.backgroundSettleBound)
+        await settle()
+        #expect(!ended.value)
+        #expect(!isSuspended(hub.session))
+        wire.clock.advance(by: AppModel.backgroundRefreshBudget - AppModel.backgroundSettleBound)
+        try await settled("the run ends at its deadline") { ended.value }
         try await expectClosed(hub.session)
     }
 
