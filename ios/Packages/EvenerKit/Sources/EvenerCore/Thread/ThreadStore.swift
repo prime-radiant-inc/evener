@@ -95,7 +95,7 @@ public final class ThreadStore {
     /// Request generations issued while the model holds no history.
     @ObservationIgnored private var issuedWithoutHistory: UInt = 0
     @ObservationIgnored private var readFailures = 0
-    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var nextWarningID = 0
     /// Counts connection changes, so a page from before one is dropped.
     @ObservationIgnored private var connectionEpoch = 0
@@ -309,6 +309,10 @@ public final class ThreadStore {
 
     /// Whether a latest-window read is on the wire or about to be.
     public var isReading: Bool { readInFlight }
+
+    /// Whether a read is still to land: one on the wire, or the retry of one
+    /// that failed.
+    var owesRead: Bool { readInFlight || retryTask != nil }
 
     /// Reads the latest window, now or after the read in flight.
     func requestRead() {
