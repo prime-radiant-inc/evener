@@ -2,9 +2,9 @@ Text in the app now stops growing at the third of the iPhone's five accessibilit
 
 The Review approval button now shows only when none of the approval is on screen, so it no longer covers Allow once. When you decide an approval while you are looking at it and another one is waiting, the next one opens at its start instead of partway down. This does not work yet while Find is open. Try it: the next time two approvals are waiting in one conversation, decide the first and check that the second opens at its heading.
 
-In messages you sent, Find now highlights only the words it counts as matches. Before, it could highlight words it never counted. A short message you sent, opened from a search on the Board, also keeps its match highlighted. Try it: send a message that uses the same word in plain text, in bold and as inline code. Open Find, search for that word, and check that all three are highlighted.
+In messages you sent, Find now highlights only the words it counts as matches. Before, it could highlight words it never counted. A short message you sent, opened from a search on the Board, also keeps its match highlighted. Try it: send "git status, then git **status**." as a message, open Find, and search for git status. Find counts one match in that message, and only the first "git status" is highlighted.
 
-While an approval or a question waits for your answer, you cannot edit your queued messages. A line above them now says so. Try it: queue a message while the assistant is working, and look above it when an approval or a question comes up.
+While an approval or a question waits for your answer, you cannot edit your queued messages. A line above them now says so. Try it: while the assistant is working, queue a message with no attachments, and look above it when an approval or a question comes up.
 
 Full details for a step that started an agent now shows the agent's state in sessions with more than 50 agents too. Before, the state could be missing there.
 
