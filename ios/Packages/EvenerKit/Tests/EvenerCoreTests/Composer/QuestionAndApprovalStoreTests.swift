@@ -56,37 +56,49 @@ struct QuestionStoreTests {
         let store = QuestionStore(source: source) { _ in }
         store.reconcile()
         let batch = try #require(store.batches.first)
+        let opened = questionOnShow(in: store)
         store.setResolution(.option(labels: ["No"]), for: askID("c1"))
-        #expect(store.personMoved(from: askID("c1"), to: askID("c2")))
+        let answered = questionOnShow(in: store)
+        #expect(store.personMoved(from: opened, to: answered))
         store.setActive(askID("c1"), in: batch.id)
-        #expect(store.personMoved(from: askID("c2"), to: askID("c1")))
+        let steppedBack = questionOnShow(in: store)
+        #expect(store.personMoved(from: answered, to: steppedBack))
         store.setActive(askID("c2"), in: batch.id)
-        #expect(store.personMoved(from: askID("c1"), to: askID("c2")))
+        #expect(store.personMoved(from: steppedBack, to: questionOnShow(in: store)))
     }
 
     @Test func aQuestionThatArrivesOrLeavesIsNotThePersonsMove() throws {
         source.thread = askingThread([("c1", false), ("c2", false)])
         let store = QuestionStore(source: source) { _ in }
+        let empty = questionOnShow(in: store)
         store.reconcile()
         let batch = try #require(store.batches.first)
-        // The card opens on the first question.
-        #expect(!store.personMoved(from: nil, to: askID("c1")))
+        let opened = questionOnShow(in: store)
+        #expect(opened == askID("c1"))
+        #expect(!store.personMoved(from: empty, to: opened))
+
+        source.thread = askingThread([("c1", false), ("c2", false), ("c3", false)])
+        store.reconcile()
+        #expect(store.questions.count == 3)
+        let afterArrival = questionOnShow(in: store)
+        #expect(afterArrival == opened)
+        #expect(!store.personMoved(from: opened, to: afterArrival))
+
         // The question on show is answered elsewhere, and the first one left
         // takes its place.
         store.setActive(askID("c2"), in: batch.id)
-        source.thread = askingThread([("c1", false)])
-        store.reconcile()
-        #expect(!store.personMoved(from: askID("c2"), to: askID("c1")))
-        // The card comes back on a question the person had stepped to.
+        let stepped = questionOnShow(in: store)
+        #expect(stepped == askID("c2"))
         source.thread = askingThread([("c1", false), ("c3", false)])
         store.reconcile()
-        store.setActive(askID("c3"), in: batch.id)
-        #expect(!store.personMoved(from: nil, to: askID("c3")))
-        #expect(!store.personMoved(from: askID("c3"), to: askID("c3")))
-        // The question before it is gone.
-        source.thread = askingThread([("c3", false)])
-        store.reconcile()
-        #expect(!store.personMoved(from: askID("c1"), to: askID("c3")))
+        let afterRemoval = questionOnShow(in: store)
+        #expect(afterRemoval == askID("c1"))
+        #expect(!store.personMoved(from: stepped, to: afterRemoval))
+    }
+
+    /// The question the card shows of a store's one open batch.
+    private func questionOnShow(in store: QuestionStore) -> AskQuestion.ID? {
+        store.batches.first.flatMap { store.activeKey[$0.id] ?? $0.questions.first?.key }
     }
 
     @Test func sendingComposesTheReplyAndHidesTheQuestionsUntilTheirEchoResolvesThem() throws {

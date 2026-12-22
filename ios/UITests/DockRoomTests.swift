@@ -256,8 +256,13 @@ final class DockRoomTests: EvenerUITestCase {
         let option = waitFor("dock.question.option.1")
         scrollToControl(option, in: element("transcript"))
         XCTAssertFalse(inSight(element("dock.question.previous")), "the card's header never left the screen")
+        // The pill shows only to a reader who is not following the end.
+        waitUntil("the reader is away from the live end") { self.jumpPill != nil }
         option.tap()
         assertThePromptShows(ofSecond: true, shot: "room-chosen-next-question")
+        // The second question is taller than the screen, so its end stays
+        // out of sight and only following again would take the pill away.
+        XCTAssertNotNil(jumpPill, "showing the prompt set the reader following the live end")
     }
 
     func testSteppingBetweenQuestionsRevealsEachPrompt() {
