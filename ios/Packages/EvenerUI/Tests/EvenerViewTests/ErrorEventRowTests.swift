@@ -19,12 +19,16 @@ struct ErrorEventRowTests {
         "one line\nand another",
     ]
 
-    /// The notice the transcript's rows make of an event of `kind`.
+    /// The notice the transcript's rows make of an event of `kind`, with the
+    /// system events shown: a loop or a turn limit is hidden without them.
     private func notice(_ text: String, kind: ThreadItemEventKind) throws -> Notice {
         var item = ItemModel(id: "event", turnId: "turn", type: "systemMessage")
         item.eventKind = kind
         item.text = text
-        let rows = TranscriptRows.timeline(turns: [TurnModel(id: "turn", status: "completed", items: [item])])
+        var verbosity = TranscriptVerbosity.tools
+        verbosity.advanced.systemEvents = true
+        let rows = TranscriptTimelineCache().timeline(
+            turns: [TurnModel(id: "turn", status: "completed", items: [item])], verbosity: verbosity)
         return try #require(rows.compactMap { row -> Notice? in
             guard case .notice(let notice) = row.content else { return nil }
             return notice
