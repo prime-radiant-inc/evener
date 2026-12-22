@@ -156,6 +156,25 @@ struct SessionObjectSearchTests {
         #expect(hub.sent(.evenerThreadJobsList).map(\.cursor) == ["", "page-2", "", "page-2"])
     }
 
+    @Test func theFirstConnectAfterAnOfflineStartRenamesTheWalk() async throws {
+        hub.on(.evenerThreadJobsList) { _ in jobsPage([activityJob("release-1")], next: "page-2") }
+        let store = store(.session)
+        let first = store.observe(.jobs)
+        await eventually { store.jobs.hasMore && !store.jobs.read.loading }
+        first.release()
+
+        hub.isConnected = false
+        let second = store.observe(.jobs)
+        defer { second.release() }
+        let walk = try #require(store.scanID(for: store.jobs))
+        hub.isConnected = true
+        hub.emit(.connected(generation: 1))
+        await eventually { hub.count(.evenerThreadJobsList) == 2 && !store.jobs.read.loading }
+        // The walk that stopped for want of a connection starts again.
+        #expect(store.scanID(for: store.jobs) != walk)
+        #expect(hub.count(.evenerThreadJobsList) == 2)
+    }
+
     @Test func aFailedPageRetainsMatchesAndCompletenessRecoversOnRetry() async {
         hub.on(.evenerThreadJobsList) { params in
             if params.cursor.isEmpty { return jobsPage([activityJob("a")], next: "page-2") }

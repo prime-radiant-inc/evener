@@ -7,6 +7,8 @@ import SwiftUI
 struct TranscriptApproval: View {
     let approvals: ApprovalStore
     let decided: () -> Void
+    /// Told how much of the card the reader can see.
+    let sighted: (CardSight) -> Void
 
     var body: some View {
         let pending = approvals.pending
@@ -18,6 +20,13 @@ struct TranscriptApproval: View {
                 unconfirmed: approvals.unconfirmed,
                 decide: { approve in decide(request, approve: approve) }
             )
+            .onGeometryChange(for: CardSight.self) { proxy in
+                proxy.bounds(of: .scrollView).map {
+                    CardSight(card: CGRect(origin: .zero, size: proxy.size), in: $0)
+                } ?? CardSight()
+            } action: { sighted($0) }
+            .onDisappear { sighted(CardSight()) }
+            // Outside the measurement: the space above the card is not the card.
             .padding(.top, 12)
         }
     }

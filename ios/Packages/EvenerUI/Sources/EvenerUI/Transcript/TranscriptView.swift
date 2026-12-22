@@ -230,11 +230,11 @@ private struct TranscriptPage: View {
             }
             // The next request takes the card's place, where the reader's
             // offset shows its middle: a reader at the card goes to its
-            // start.
+            // start, with Find still open if it was.
             .onChange(of: scope.approvals.pending.first?.escalationId) { previous, next in
-                guard previous != nil, next != nil, hasApproval, presentation.find == nil,
+                guard previous != nil, next != nil, hasApproval,
                       !presentation.showingLocatedHistory, readingWindow.atApproval else { return }
-                showApproval()
+                scrollToApproval()
             }
             // Open each question on its prompt, including when Next is
             // tapped at the bottom of a card taller than the viewport.
@@ -666,9 +666,13 @@ private struct TranscriptPage: View {
     }
 
     private func showApproval() {
-        presentation.cancelBoardHit()
         if presentation.find != nil { presentation.endFind() }
         presentation.leaveLocatedHistory()
+        scrollToApproval()
+    }
+
+    private func scrollToApproval() {
+        presentation.cancelBoardHit()
         presentation.leftEnd()
         setHeadingHidden(false)
         opening = TranscriptList.approvalID
@@ -802,13 +806,7 @@ private struct TranscriptList: View {
                 ForEach(blocks) { block in row(block, words: words) }
             }
             if let approvalDecided, !presentation.showingLocatedHistory {
-                TranscriptApproval(approvals: scope.approvals, decided: approvalDecided)
-                    .onGeometryChange(for: CardSight.self) { proxy in
-                        proxy.bounds(of: .scrollView).map {
-                            CardSight(card: CGRect(origin: .zero, size: proxy.size), in: $0)
-                        } ?? CardSight()
-                    } action: { approvalSighted($0) }
-                    .onDisappear { approvalSighted(CardSight()) }
+                TranscriptApproval(approvals: scope.approvals, decided: approvalDecided, sighted: approvalSighted)
                     // Outermost, so a scroll to the card finds it while the
                     // stack has not made it.
                     .id(Self.approvalID)
