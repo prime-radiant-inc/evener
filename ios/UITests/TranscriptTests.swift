@@ -1453,6 +1453,46 @@ final class TranscriptTests: EvenerUITestCase {
             && mark.minX >= line.minX - 0.5 && mark.maxX <= line.minX + Self.markColumn + 0.5
     }
 
+    /// At the largest size a count line that wraps is still one button, over
+    /// both its lines, and its label holds both of its numbers.
+    func testAWrappedCountLineIsOneElementAtTheLargestTextSize() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        waitFor("transcript")
+        // A tap on the status bar takes the transcript to its start; the
+        // first count line is a screen or two after it at this size.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 10)).tap()
+        waitUntilStill(waitFor("transcript"), "the transcript is at its start")
+        for _ in 0..<12 where onScreen("transcript.actionGroup") == nil {
+            let point = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6))
+            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -200)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        // The conversation's first stretch holds failures, and its count and
+        // failed count do not fit one line at this size.
+        let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
+        shot("count-line-largest")
+        // XCTest lists what a button draws, even a part hidden from
+        // VoiceOver, so these are the drawn lines, not VoiceOver's stops.
+        let parts = header.staticTexts.allElementsBoundByIndex
+        XCTAssertEqual(parts.count, 2, "the count line does not draw its count and its failed count apart")
+        let count = try XCTUnwrap(parts.first)
+        let failed = try XCTUnwrap(parts.last)
+        XCTAssertGreaterThanOrEqual(failed.frame.minY, count.frame.maxY - 0.5, "the count line does not wrap")
+
+        XCTAssertEqual(header.elementType, .button)
+        let line = header.frame
+        XCTAssertEqual(
+            onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup'")).filter { $0.frame.intersects(line) }.count, 1,
+            "the wrapped count line is more than one button")
+        for part in [count, failed] {
+            XCTAssertTrue(line.contains(part.frame), "the button \(line) does not cover its part \(part.frame)")
+            let number = part.label.filter(\.isNumber)
+            XCTAssertFalse(number.isEmpty, "a part of the count line has no number")
+            XCTAssertTrue(header.label.contains(number), "the count line is read without its \(number)")
+        }
+    }
+
     func testAClosedStretchShowsItsFailureOnItsCountLine() throws {
         let header = try openFailingActionGroup("chat")
         shot("failure-on-closed-count-line")
@@ -1601,6 +1641,36 @@ final class TranscriptTests: EvenerUITestCase {
         // The words fill the row's first line at this size, so facts that
         // stood beside them would be cut; under them, they add a line.
         XCTAssertGreaterThan(withFacts, bare + 10, "the facts share the words' line at the largest size")
+    }
+
+    /// At the largest size a patch's file line shows the file's name alone,
+    /// and touch and hold on it copies the file's whole path. The test
+    /// runner may not read the app's pasteboard, so the path is pasted into
+    /// the message field, over a clipboard that starts with something else.
+    func testAtTheLargestSizeAPatchsFileLineCopiesItsWholePath() {
+        launch("-demo", "-session", "long", "-sheet", "settings",
+               "-clipboardURL", "https://evener.example/before",
+               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue)
+        setTranscriptVerbosity("activity")
+        let transcript = waitFor("transcript")
+        let patch = first("transcript.call.apply_patch.")
+        for _ in 0..<90 where !patch.exists { transcript.swipeDown() }
+        let call = revealRecordedCall("apply_patch")
+        let path = "internal/deadletter/replay_test.go"
+        let line = call.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'transcript.preview.line' AND label == %@", path)).firstMatch
+        visibleTranscriptAction(waitFor(line), named: "the patch's file line")
+        waitUntilStill(line, "the opened patch is in place")
+        shot("patch-file-line-largest-size")
+        line.press(forDuration: 1.2)
+        let copy = waitFor("overview.copy")
+        shot("patch-file-line-menu-largest-size")
+        copy.tap()
+        waitUntilGone(copy)
+        tap("dock.add")
+        tap("dock.add.paste")
+        let field = waitFor("dock.field")
+        waitUntil("the message field holds the file's path") { field.value as? String == path }
     }
 
     func testADetailsRowsFactsGoUnderItsWordsWhenOneLineCannotHoldThem() {

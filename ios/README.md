@@ -684,7 +684,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |
 | `overview.note`, `overview.note.count`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
 | `overview.info.name`, `.goal`, `.model`, `.effort`, `.pin`, `.context`, `.directory`, `.technical` | Session info controls and facts |
-| `overview.copy` | Copy in the long-press menu of a fact or the agent's note |
+| `overview.copy` | Copy in the long-press menu of a fact, of the agent's note or, at accessibility sizes, of the line that names a file in a patch's preview |
 | `overview.directory.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | The inspected workspace, folders, recursive search and hidden files |
 | `file.contents`, `file.save`, `file.share`, `file.closeBeside` | Current contents, full-file exports and closing the companion reader |
 | `settings.launchField.browse`, `hostPath.parent`, `hostPath.entry.<name>`, `hostPath.useFolder` | Choosing a configuration path on its host |

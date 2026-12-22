@@ -357,7 +357,9 @@ struct InlineToolDetails {
         // lines, and still previews that line.
         guard !changed.isEmpty else { return nil }
         return CallPreviewLines(changed) { line in
-            CallPreviewLines.Line(kind: line.kind, text: AttributedString(CallPreviewLines.cut(line.text)))
+            CallPreviewLines.Line(
+                kind: line.kind, text: AttributedString(CallPreviewLines.cut(line.text)),
+                path: line.kind.namesFile ? line.text : nil)
         }
     }
 

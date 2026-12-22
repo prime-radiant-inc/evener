@@ -333,6 +333,34 @@ struct InlineToolDetailsTests {
         #expect(CallPreviewLines.Line(text: "plain").spoken == "plain")
     }
 
+    /// A preview's line holds the first 320 characters of its words. The
+    /// path a file's line copies, and what VoiceOver reads, are whole.
+    @Test(arguments: ["Add", "Delete"])
+    func aFilesLineKeepsItsWholePathHoweverLong(change: String) throws {
+        let path = String(repeating: "folder/", count: 60) + "replay_test.go"
+        let item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** \#(change) File: \#(path)\n\#(change == "Add" ? #"+x\n"# : "")*** End Patch\n"}"#,
+            output: "Applied.")
+        let line = try #require(details(item).preview?.lines.first)
+        #expect(line.path == path)
+        #expect(line.spoken.hasSuffix(path))
+    }
+
+    /// The spaces around a header's path are not the path's, so it still
+    /// shortens against the working directory. Spaces inside a name are.
+    @Test(arguments: ["Add", "Delete"])
+    func aFilesLineLeavesOutTheSpacesAroundItsHeadersPath(change: String) throws {
+        let item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** \#(change) File:   /work/app/release notes.md  \n\#(change == "Add" ? #"+x\n"# : "")*** End Patch\n"}"#,
+            output: "Applied.")
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true, cwd: "/work/app")
+        let line = try #require(details.preview?.lines.first)
+        #expect(line.path == "release notes.md")
+        #expect(String(line.text.characters) == "release notes.md")
+    }
+
     @Test func anUnnumberedReadShowsItsLinesWithoutInventingLineNumbers() {
         var item = call("read_file", arguments: #"{"file_path":"notes.md"}"#)
         for (output, lines) in [("alpha\nbeta\n", ["alpha", "beta"]), ("+5\tnot a numbered read\n", ["+5\tnot a numbered read"])] {
