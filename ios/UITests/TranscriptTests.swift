@@ -1862,7 +1862,10 @@ final class TranscriptTests: EvenerUITestCase {
         scrollBack(to: "transcript.step")
         waitFor("transcript.jumpToLatest")
         let records = NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.")
-        guard let visible = onScreen(records).first else { return XCTFail("No tool call on screen") }
+        // A call drawn as a link to an agent has no step to open.
+        guard let visible = onScreen(records).first(where: {
+            element($0.identifier).buttons["transcript.step"].firstMatch.exists
+        }) else { return XCTFail("No tool call on screen is a step") }
         let record = element(visible.identifier)
         let evidence = first("transcript.step.evidence", in: record)
         if !evidence.exists { waitFor(record.buttons["transcript.step"].firstMatch).tap() }
