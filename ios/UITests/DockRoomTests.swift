@@ -190,21 +190,112 @@ final class DockRoomTests: EvenerUITestCase {
         XCTAssertFalse(element("dock.field").exists)
     }
 
+    /// The busy hub's session that asks two questions together: the first
+    /// takes one answer, the second several.
+    private static let twoQuestions = "local:558c4eb324b17d3ac018ca"
+
     func testNextRevealsTheNextQuestionsPromptAtTheLargestTextSize() {
-        // The busy hub's rate-limit session asks two questions together.
-        launchAtLargestText("local:558c4eb324b17d3ac018ca", demo: "busy")
-        let other = waitFor("dock.question.other")
+        launchAtLargestText(Self.twoQuestions, demo: "busy")
+        assertNextRevealsTheNextPrompt(shot: "room-next-question")
+    }
+
+    func testNextRevealsTheNextQuestionsPromptInLandscape() {
+        launch("-demo", "busy", "-session", Self.twoQuestions)
+        turnTheQuestionToLandscape()
+        assertNextRevealsTheNextPrompt(shot: "room-landscape-next-question", wholeScreen: true)
+    }
+
+    func testNextRevealsTheNextQuestionsPromptInLandscapeAtTheLargestTextSize() {
+        launchAtLargestText(Self.twoQuestions, demo: "busy")
+        turnTheQuestionToLandscape()
+        assertNextRevealsTheNextPrompt(shot: "room-landscape-largest-next-question", wholeScreen: true)
+    }
+
+    private func turnTheQuestionToLandscape() {
+        waitFor("dock.question")
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        rotate(to: .landscapeLeft)
+    }
+
+    /// Answers the first of two questions in the person's own words, taps
+    /// Next under the answer, and checks that the second question's prompt
+    /// is in view.
+    private func assertNextRevealsTheNextPrompt(
+        shot name: String, wholeScreen: Bool = false, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let other = waitFor("dock.question.other", file: file, line: line)
         scrollToControl(other, in: element("transcript"))
         other.tap()
-        waitFor("dock.question.otherField").typeText("Per customer")
-        tap("dock.question.continue")
-        let previous = waitFor("dock.question.previous")
-        waitUntil("the second question is active") { previous.isEnabled }
-        waitUntilStill(previous, "the next question came to rest")
-        shot("room-next-question")
-        XCTAssertTrue(inSight(previous) && previous.isHittable)
-        XCTAssertTrue(element("dock.question.text").isHittable)
-        XCTAssertFalse(element("dock.field").exists)
+        waitFor("dock.question.otherField", file: file, line: line).typeText("Per customer")
+        shot("\(name)-typed", wholeScreen: wholeScreen)
+        tap("dock.question.continue", file: file, line: line)
+        assertThePromptShows(ofSecond: true, shot: name, wholeScreen: wholeScreen, file: file, line: line)
+        XCTAssertFalse(element("dock.field").exists, file: file, line: line)
+    }
+
+    /// Waits for the card to show the second question, or the first, and
+    /// checks that its header and prompt are in view.
+    private func assertThePromptShows(
+        ofSecond second: Bool, shot name: String, wholeScreen: Bool = false,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let previous = waitFor("dock.question.previous", file: file, line: line)
+        waitUntil("the card shows the other question", file: file, line: line) { previous.isEnabled == second }
+        waitUntilStill(previous, "the question came to rest", file: file, line: line)
+        shot(name, wholeScreen: wholeScreen)
+        XCTAssertTrue(
+            inSight(previous) && previous.isHittable, "the question's header is out of sight", file: file, line: line)
+        XCTAssertTrue(
+            element("dock.question.text").isHittable, "the question's prompt is out of sight", file: file, line: line)
+    }
+
+    func testChoosingAnAnswerRevealsTheNextQuestionsPrompt() {
+        launchAtLargestText(Self.twoQuestions, demo: "busy")
+        // The second option leaves the card's end below the screen, so the
+        // reader is away from the live end when it is tapped.
+        let option = waitFor("dock.question.option.1")
+        scrollToControl(option, in: element("transcript"))
+        XCTAssertFalse(inSight(element("dock.question.previous")), "the card's header never left the screen")
+        option.tap()
+        assertThePromptShows(ofSecond: true, shot: "room-chosen-next-question")
+    }
+
+    func testSteppingBetweenQuestionsRevealsEachPrompt() {
+        launchAtLargestText(Self.twoQuestions, demo: "busy")
+        let next = waitFor("dock.question.next")
+        waitUntilStill(next, "the question opened on its prompt")
+        lowerTheCardToItsHeader(next)
+        next.tap()
+        assertThePromptShows(ofSecond: true, shot: "room-stepped-forward")
+        assertThePromptIsWhole()
+
+        let previous = element("dock.question.previous")
+        lowerTheCardToItsHeader(previous)
+        previous.tap()
+        assertThePromptShows(ofSecond: false, shot: "room-stepped-back")
+        assertThePromptIsWhole()
+    }
+
+    private func assertThePromptIsWhole(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(inSight(element("dock.question.text")), "the prompt is cut off", file: file, line: line)
+    }
+
+    /// Reads back until the card's header, with `step` in it, is low on the
+    /// screen and its prompt runs off the bottom.
+    private func lowerTheCardToItsHeader(_ step: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let transcript = element("transcript")
+        let prompt = element("dock.question.text")
+        let height = app.windows.firstMatch.frame.height
+        let lowered = { step.isHittable && self.inSightClearOfThePill(step) && !self.inSight(prompt) }
+        for _ in 0..<8 where !lowered() {
+            let distance = min(max(height * 0.84 - step.frame.maxY, -height * 0.35), height * 0.35)
+            let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: distance > 0 ? 0.44 : 0.84))
+            start.press(
+                forDuration: 0.04, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        waitUntilStill(step, "the card came to rest", file: file, line: line)
+        XCTAssertTrue(lowered(), "the card never left only its header in view", file: file, line: line)
     }
 
     func testAnApprovalCanBeDecidedAfterRotation() {

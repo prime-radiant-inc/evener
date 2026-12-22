@@ -51,6 +51,44 @@ struct QuestionStoreTests {
         #expect(store.activeKey[batch.id] == askID("c2"))
     }
 
+    @Test func thePersonMovesTheCardByAnsweringAndBySteppingEitherWay() throws {
+        source.thread = askingThread([("c1", false), ("c2", false)])
+        let store = QuestionStore(source: source) { _ in }
+        store.reconcile()
+        let batch = try #require(store.batches.first)
+        store.setResolution(.option(labels: ["No"]), for: askID("c1"))
+        #expect(store.personMoved(from: askID("c1"), to: askID("c2")))
+        store.setActive(askID("c1"), in: batch.id)
+        #expect(store.personMoved(from: askID("c2"), to: askID("c1")))
+        store.setActive(askID("c2"), in: batch.id)
+        #expect(store.personMoved(from: askID("c1"), to: askID("c2")))
+    }
+
+    @Test func aQuestionThatArrivesOrLeavesIsNotThePersonsMove() throws {
+        source.thread = askingThread([("c1", false), ("c2", false)])
+        let store = QuestionStore(source: source) { _ in }
+        store.reconcile()
+        let batch = try #require(store.batches.first)
+        // The card opens on the first question.
+        #expect(!store.personMoved(from: nil, to: askID("c1")))
+        // The question on show is answered elsewhere, and the first one left
+        // takes its place.
+        store.setActive(askID("c2"), in: batch.id)
+        source.thread = askingThread([("c1", false)])
+        store.reconcile()
+        #expect(!store.personMoved(from: askID("c2"), to: askID("c1")))
+        // The card comes back on a question the person had stepped to.
+        source.thread = askingThread([("c1", false), ("c3", false)])
+        store.reconcile()
+        store.setActive(askID("c3"), in: batch.id)
+        #expect(!store.personMoved(from: nil, to: askID("c3")))
+        #expect(!store.personMoved(from: askID("c3"), to: askID("c3")))
+        // The question before it is gone.
+        source.thread = askingThread([("c3", false)])
+        store.reconcile()
+        #expect(!store.personMoved(from: askID("c1"), to: askID("c3")))
+    }
+
     @Test func sendingComposesTheReplyAndHidesTheQuestionsUntilTheirEchoResolvesThem() throws {
         source.thread = askingThread([("c1", false), ("c2", false)])
         var sent: [String] = []
