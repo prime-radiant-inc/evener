@@ -974,55 +974,65 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 		return "terminal reply", nil
 	}
 
-	type drainOutcome struct {
-		res string
-		err error
-	}
-	recheck := make(chan time.Time, 16)
-	outcome := make(chan drainOutcome, 1)
-	go func() {
-		res, err := f.root.drainJobTreeWith(tripwireCtx(t), recheck, func(context.Context) error { return nil }, process)
-		outcome <- drainOutcome{res: res, err: err}
-	}()
-
+	d := newStallDriverWithProcess(t.Context(), f.root, process)
+	d.releaseKick(t)
 	select {
 	case <-turnRan:
-	case out := <-outcome:
-		t.Fatalf("drain returned before the terminal turn ran: res=%q err=%v", out.res, out.err)
+	case <-d.done:
+		t.Fatal("drain returned before the terminal turn ran")
 	case <-time.After(stallHandshakeTimeout):
 		t.Fatal("drain never ran the queued notification turn")
 	}
 
-	expectAbandoned := func(out drainOutcome) {
-		t.Helper()
-		if out.err != nil {
-			t.Fatalf("drain returned error: %v", out.err)
-		}
-		if !f.root.childDrainAbandoned(f.child.ID()) {
-			t.Fatal("drain returned without recording the unstopped delegate's abandonment")
-		}
-	}
-	// Each tick advances the session clock past a full grace window. The first
-	// pass after the terminal turn arms the reference; later ticks complete the
-	// two-window policy and let the drain return.
-	for i := range 30 {
+	// The notification turn loops immediately, so its next pass arms the drain
+	// reference and blocks at the kick. Release that pass to reach the park the
+	// recheck handshakes below drive.
+	d.releaseKick(t)
+	d.assertParked(t, "the armed drain pass must keep waiting")
+
+	advance := func() {
 		f.clk.Advance(DrainStallTimeout + time.Second)
 		select {
-		case recheck <- f.clk.Now():
-		case out := <-outcome:
-			expectAbandoned(out)
-			return
+		case d.recheck <- f.clk.Now():
+		case <-d.done:
+			t.Fatal("drain returned before completing its grace windows")
 		case <-time.After(stallHandshakeTimeout):
-			t.Fatalf("drain loop did not accept recheck tick %d", i)
+			t.Fatal("drain did not accept a recheck tick")
 		}
-		select {
-		case out := <-outcome:
-			expectAbandoned(out)
-			return
-		default:
-		}
+		d.releaseKick(t)
 	}
-	t.Fatal("drain kept waiting on an unstopped delegate after the accepted terminal reply")
+
+	advance()
+	d.assertParked(t, "the first full grace window must not abandon")
+	if f.root.childDrainAbandoned(f.child.ID()) {
+		t.Fatal("drain abandoned the unstopped delegate after only one grace window")
+	}
+
+	// The second window completes the policy. The drain may return before or
+	// after this final kick, so accept either and then wait for its outcome.
+	f.clk.Advance(DrainStallTimeout + time.Second)
+	select {
+	case d.recheck <- f.clk.Now():
+	case <-d.done:
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatal("drain did not accept the final recheck tick")
+	}
+	select {
+	case <-d.top:
+		d.releaseKickSend(t)
+	case <-d.done:
+	}
+	select {
+	case <-d.done:
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatal("drain kept waiting on an unstopped delegate after the accepted terminal reply")
+	}
+	if d.err != nil {
+		t.Fatalf("drain returned error: %v", d.err)
+	}
+	if !f.root.childDrainAbandoned(f.child.ID()) {
+		t.Fatal("drain returned without recording the unstopped delegate's abandonment")
+	}
 }
 
 func TestDelegateAbandonedByDrainExplicitStopStillWorksWithoutDrainReference(t *testing.T) {

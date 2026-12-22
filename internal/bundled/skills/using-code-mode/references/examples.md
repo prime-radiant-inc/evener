@@ -77,11 +77,16 @@ const results = pick.files.map((file, i) => {
 });
 
 // A blocking child is one await; after it settles, agents.send resumes that child later.
+// The parent owns the executable commands; the read-only verifier only picks an ID.
+const permittedTests = {
+  unit: "go test ./...",
+  vet: "go vet ./...",
+};
 const verifySchema = {
   type: "object",
   properties: {
     findings: { type: "array", items: { type: "string" } },
-    suggested_test: { type: "string" },
+    suggested_test: { type: "string", enum: Object.keys(permittedTests) },
     verdict: { type: "string", enum: ["confirmed", "refuted", "mixed"] },
   },
   required: ["findings", "suggested_test", "verdict"],
@@ -89,19 +94,29 @@ const verifySchema = {
 };
 const verifier = await agents.run({
   agent_type: "subagent",
-  isolation: "worktree",
   delegation_allowance: 0,
   tools: ["read_file", "grep", "glob", "run_code"],
   schema: verifySchema,
-  prompt: `Verify these audit findings against the code. Findings and suggested tests:\n${JSON.stringify(results)}\nConfirm or refute each finding with exact file/line evidence, then return the single best suggested test as a runnable shell command in suggested_test.`,
+  prompt: `Verify these audit findings against the code. Findings and suggested tests:\n${JSON.stringify(results)}\nConfirm or refute each finding with exact file/line evidence, then return the single best permitted test ID (${Object.keys(permittedTests).join(", ")}) in suggested_test.`,
   intent: "Verify audit findings",
 });
-const suggestedTest = verifier.data?.suggested_test?.trim();
-let observed = { command: suggestedTest || null, status: "pending", exit_code: null, output_tail: [], transcript_ref: null };
-if (suggestedTest) {
-  const run = await tools.shell({ command: suggestedTest, intent: "Run the verifier's suggested test" });
+const verifierReady = verifier.status === "completed" && verifier.structured_valid;
+const testId = verifierReady ? verifier.data?.suggested_test : null;
+const permitted = typeof testId === "string" && Object.prototype.hasOwnProperty.call(permittedTests, testId);
+let observed = {
+  test: testId ?? null,
+  command: null,
+  status: verifierReady ? (permitted ? "pending" : "invalid") : "pending",
+  exit_code: null,
+  output_tail: [],
+  transcript_ref: null,
+};
+if (verifierReady && permitted) {
+  const command = permittedTests[testId];
+  const run = await tools.shell({ command, intent: "Run the verifier's permitted test" });
   observed = {
-    command: suggestedTest,
+    test: testId,
+    command,
     status: run.status,
     exit_code: run.exit_code ?? null,
     output_tail: lines(run.stdout || run.output || "").slice(-40),
@@ -111,8 +126,10 @@ if (suggestedTest) {
 const followUp = await agents.send(
   verifier.delegate_id,
   observed.status === "pending"
-    ? "No runnable test command was selected. Explain what remains unverified without running anything."
-    : `I ran your suggested test with tools.shell. Interpret this observed result and state whether each finding is confirmed:\n${JSON.stringify(observed)}`,
+    ? "No observed test result is available. Explain what remains unverified without running anything."
+    : observed.status === "invalid"
+    ? "The suggested test ID was not permitted, so it was not executed. Explain what remains unverified without running anything."
+    : `I ran the permitted test ${observed.test} with tools.shell. Interpret this observed result and state whether each finding is confirmed:\n${JSON.stringify(observed)}`,
   { intent: "Interpret observed verification result" }
 );
 return {

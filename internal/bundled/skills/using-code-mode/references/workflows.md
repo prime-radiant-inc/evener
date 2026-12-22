@@ -78,31 +78,31 @@ if (headRes.exit_code !== 0) {
 }
 const head = headRes.stdout.trim();
 const base = "HEAD~5";
-const filesRes = await tools.shell({ command: `git diff --name-only ${base}..HEAD`, intent: "List files in the merged release diff" });
-if (filesRes.exit_code !== 0) {
-  return { ok: false, step: "diff_files", exit_code: filesRes.exit_code, tail: lines(filesRes.stdout).slice(-20) };
+const diffRes = await tools.shell({
+  command: `git diff --no-ext-diff ${base}..HEAD`,
+  intent: "Read the merged release diff",
+});
+if (diffRes.exit_code !== 0) {
+  return { ok: false, step: "diff", exit_code: diffRes.exit_code, tail: lines(diffRes.stdout).slice(-20) };
 }
-const files = lines(await fullShellOutput(filesRes)).filter(Boolean);
+const diff = await fullShellOutput(diffRes);
 const maxBatchChars = 60000;
 const batches = [];
-for (const file of files) {
-  const diffRes = await tools.shell({
-    command: `git diff --no-ext-diff ${base}..HEAD -- ${JSON.stringify(file)}`,
-    intent: `Read the merged diff for ${file}`,
-  });
-  if (diffRes.exit_code !== 0) {
-    return { ok: false, step: "diff", file, exit_code: diffRes.exit_code, tail: lines(diffRes.stdout).slice(-20) };
-  }
-  const diff = await fullShellOutput(diffRes);
-  // One file larger than maxBatchChars gets its own batch; splitting a hunk would strip audit context.
-  const last = batches[batches.length - 1];
-  if (last && last.text.length + diff.length + 1 <= maxBatchChars) {
-    last.files.push(file);
-    last.text += "\n" + diff;
-  } else {
-    batches.push({ files: [file], text: diff });
+// Split the diff text in JS, never by interpolating repository paths into a shell.
+let batch = { files: [], text: "" };
+for (const section of diff.split(/^(?=diff --git )/m)) {
+  if (!section) continue;
+  const file = /^diff --git a\/.+ b\/(.+)$/m.exec(section)?.[1] || "(unknown file)";
+  for (const part of chunks(section, maxBatchChars, 0)) {
+    if (batch.text && batch.text.length + part.length > maxBatchChars) {
+      batches.push(batch);
+      batch = { files: [], text: "" };
+    }
+    if (!batch.files.includes(file)) batch.files.push(file);
+    batch.text += part;
   }
 }
+if (batch.text) batches.push(batch);
 const audit = await checkpoint(`release:audit:${head}`, async () => {
   const reports = [];
   for (const batch of batches) {
