@@ -3,8 +3,11 @@ package hub
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -707,4 +710,48 @@ func TestPastFallbackOverlappingDaemonsStampsOwnerUnknown(t *testing.T) {
 	stamp := savedHistoryStampFor(t.Context(), hubcore.WebConfig{Roster: roster}, appwire.ThreadReadParams{Ref: "local:" + sessionID}, appwire.SessionUnavailable(threadNotFoundMessagePrefix+sessionID))
 	err := stamp(appwire.TranscriptHistoryFailed(0))
 	requireSavedHistoryFailureStamp(t, err, appwire.UnknownOwnerBootGeneration)
+}
+
+// TestSubscribedReadServesSavedHistoryWhenListedDaemonHasExited pins a read
+// that meets a daemon the roster still lists and that no longer answers. The
+// first failure only says the daemon could not be reached; the recovery that
+// follows establishes that the session has none, so its saved history is the
+// answer.
+func TestSubscribedReadServesSavedHistoryWhenListedDaemonHasExited(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "exited-0000000000")
+	sessionID := buildRPCParentSession(t, stateDir)
+	daemon := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(daemon.Close)
+	runDir := t.TempDir()
+	record, err := rendezvous.Write(runDir, rendezvous.Entry{
+		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, SourceID: "local",
+		Endpoint: "ws" + strings.TrimPrefix(daemon.URL, "http"), SessionID: sessionID, ThreadID: sessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing watches the run directory: only the read can refresh the roster.
+	roster := liveClaimRoster(runDir, fakeProber{sessionID: sessionID, status: appwire.ThreadStatusIdle})
+	roster.Refresh()
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{StateDir: stateDir, Past: newRebuiltPastIndex(t, stateDir), Roster: roster})
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+
+	// The daemon stops after the hub holds its own port, so the hub cannot be
+	// given the port the daemon released.
+	daemon.Close()
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if live := roster.List(); len(live) != 1 {
+		t.Fatalf("fixture does not list the exited daemon: %+v", live)
+	}
+
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: localAppRef(sessionID), IncludeTurns: true, Subscribe: true})
+	if err != nil {
+		t.Fatalf("read of a session whose daemon exited was refused: %v", err)
+	}
+	if read.Thread.Status.Type != appwire.ThreadStatusNotLoaded || read.Thread.Evener.Ref != localAppRef(sessionID) {
+		t.Fatalf("read did not answer the saved session: %+v", read.Thread)
+	}
 }
