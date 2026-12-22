@@ -86,6 +86,8 @@ func (jm *jobManager) settleWatchSendDelivered(cfg *watchConfig, state jobstore.
 
 // completeWatchSendSettle is the in-memory half of a settle: the frame leaves
 // the pending set, its receipt is released, and it counts as delivered.
+// Counting is the one mark a delivery puts on its receiver's watch activity, so
+// a notice never precedes the count a reader would see. The caller flushes.
 func (jm *jobManager) completeWatchSendSettle(cfg *watchConfig, delivered jobstore.WatchSendState) {
 	jm.removePendingWatchSend(cfg, delivered.Key, delivered.UpdateSeq)
 	jm.releaseStableWatchReceipt(delivered.DeliveryID)
@@ -108,8 +110,9 @@ const transcribedWatchSendSettleRetries = 3
 // re-enqueues a pending caller frame, so a journal that keeps refusing the
 // record would otherwise drive an endless run of empty notification turns.
 // After transcribedWatchSendSettleRetries failed retries the frame is settled
-// in memory only and the error is still returned for the caller's warning; the
-// journal keeps it pending, so a restart can show it to the model once more.
+// in memory only and the error is still returned for the caller's warning, whose
+// event publishes the count; the journal keeps the frame pending, so a restart
+// can show it to the model once more.
 func (jm *jobManager) settleTranscribedWatchSend(cfg *watchConfig, state jobstore.WatchSendState) error {
 	err := jm.settleWatchSendDelivered(cfg, state)
 	if err == nil {
