@@ -166,17 +166,30 @@ struct LargestTextRowTests {
         #expect(try rendered(line, width: wide) != rendered(undotted, width: wide))
     }
 
-    @Test func aPatchsFileLineIsTheFilesNameAloneWrapped() throws {
-        func preview(_ path: String) -> some View {
-            CallPreviewLinesView(
-                preview: CallPreviewLines([path]) { CallPreviewLines.Line(kind: .file, text: AttributedString($0)) },
-                identifier: "preview")
-        }
+    /// A patch's preview that holds one file's line.
+    private func fileLine(_ path: String, _ kind: CallPreviewLines.Line.Kind) -> some View {
+        CallPreviewLinesView(
+            preview: CallPreviewLines([path]) { CallPreviewLines.Line(kind: kind, text: AttributedString($0)) },
+            identifier: "preview")
+    }
+
+    @Test(arguments: [CallPreviewLines.Line.Kind.file, .deletedFile])
+    func aPatchsFileLineIsTheFilesNameAloneWrapped(kind: CallPreviewLines.Line.Kind) throws {
         // The same name under different folders reads the same.
-        #expect(try rendered(preview("internal/deadletter/replay_test.go"))
-            == rendered(preview("cmd/harbor/replay_test.go")))
+        #expect(try rendered(fileLine("internal/deadletter/replay_test.go", kind))
+            == rendered(fileLine("cmd/harbor/replay_test.go", kind)))
         // A name longer than a line wraps rather than being cut.
         let name = String(repeating: "x", count: 40) + ".go"
-        #expect(height(preview("a/" + name)) > height(preview("a/x.go")))
+        #expect(height(fileLine("a/" + name, kind)) > height(fileLine("a/x.go", kind)))
+    }
+
+    @Test func aDeletedFilesLineKeepsItsMarkAheadOfTheName() throws {
+        let mark = try #require(CallPreviewLines.Line.Kind.deletedFile.marker)
+        let bare = try image(Text(verbatim: mark).textStyle(.code).foregroundStyle(Theme.inkSecondary))
+        let width = try #require(inkedColumns(bare).last) + 1
+        let area = CGRect(x: 0, y: 0, width: width, height: bare.height)
+        let deleted = try image(fileLine("a/x.go", .deletedFile))
+        #expect(try alpha(deleted, area) == alpha(bare, area))
+        #expect(try alpha(image(fileLine("a/x.go", .file)), area) != alpha(bare, area))
     }
 }
