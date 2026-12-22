@@ -77,19 +77,55 @@ struct MatchMarkTests {
         #expect(painted.runs.allSatisfy { $0.inlinePresentationIntent == nil })
     }
 
-    @Test func inASentMessageEveryMatchIsReversedAndTheCurrentOneIsNotOnTheAccentFill() throws {
-        let source = "ledger first, ledger second"
-        let matches = TranscriptMatch.occurrences(of: "ledger", in: source, block: "message")
-        try #require(matches.count == 2)
-        let rendered = MarkdownLinks.inline(source, tracksSource: true)
-        let text = SessionMarkdownText.marked(rendered, source: source, findMatch: matches[0], findWords: "ledger")
-
-        for match in matches {
-            let range = try #require(match.inlineRange(in: text, markdownSource: source))
-            #expect(text[range].runs.allSatisfy { $0.swiftUI.backgroundColor == Theme.onFill })
-            #expect(text[range].runs.allSatisfy { $0.swiftUI.foregroundColor == Theme.accentFill })
+    /// The words a sent message marks, each in the reversed colours.
+    private func markedWords(_ source: String, finding words: String, keptMatch: TranscriptMatch? = nil) -> [String] {
+        let text = SessionMarkdownText.marked(source, findWords: words, keptMatch: keptMatch)
+        var words: [String] = []
+        for run in text.runs {
+            guard let ground: Color = run.swiftUI.backgroundColor else { continue }
+            #expect(ground == Theme.onFill)
+            #expect(run.swiftUI.foregroundColor == Theme.accentFill)
+            words.append(String(text[run.range].characters))
         }
-        #expect(text.runs.allSatisfy { $0.swiftUI.backgroundColor != Theme.accent })
+        return words
+    }
+
+    @Test func aSentMessageMarksEveryMatchFindCounts() {
+        #expect(markedWords("ledger first, Ledger second", finding: "ledger") == ["ledger", "Ledger"])
+    }
+
+    /// Find has closed, or a search on the Board led here: there are no words,
+    /// only the one match.
+    @Test func aSentMessageKeepsTheMarkOfTheOneMatchLeftWithoutWords() throws {
+        let source = "ledger first, Ledger second"
+        let second = try #require(TranscriptMatch.occurrences(of: "ledger", in: source, block: "message").last)
+        #expect(markedWords(source, finding: "", keptMatch: second) == ["Ledger"])
+    }
+
+    @Test func aSentMessageMarksNothingThatFindDoesNotCount() {
+        #expect(markedWords("use the `config` file", finding: "the config file") == [])
+        #expect(markedWords("git status, then git **status**.", finding: "git status") == ["git status"])
+    }
+
+    @Test func aMatchInALinksAddressMarksNothingAndLaterMatchesAreStillMarked() {
+        #expect(markedWords("[docs](https://example.com/ledger) then ledger", finding: "ledger") == ["ledger"])
+    }
+
+    @Test func aMatchInAParagraphWithAnEscapeOrAnEntityIsMarked() {
+        #expect(markedWords("2 \\* 3 goes in the ledger", finding: "ledger") == ["ledger"])
+        #expect(markedWords("fish &amp; chips in the ledger", finding: "ledger") == ["ledger"])
+    }
+
+    @Test func aMatchBesideABareIDThatReadsAsItsTitleStaysMarked() {
+        let job = "job_02wMz5TxvEMoJEDTDGOTil_000000000123"
+        let marked = SessionMarkdownText.marked("\(job) wrote the ledger", findWords: "ledger")
+        let linked = SessionEntityLink.linkingBareIDs(in: marked, titles: [job: "Nightly rollup"])
+        var grounded: [String] = []
+        for run in linked.runs where run.swiftUI.backgroundColor != nil {
+            grounded.append(String(linked[run.range].characters))
+        }
+        #expect(grounded == ["ledger"])
+        #expect(linked.runs.contains { $0.link?.absoluteString == job })
     }
 
     /// "see ledger words now", with the middle two words carrying `style`.

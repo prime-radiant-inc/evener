@@ -76,6 +76,27 @@ import Testing
         }
     }
 
+    @Test func aShortHandleKeepsFindsMarkOnTheLettersOfTheIDItShows() throws {
+        // The id, what Find marked in it, and what stays marked in the label.
+        for (id, found, stays) in [
+            (watch, "DTDGOTil", "DTDGOTil"), (watch, "watch", "watch"),
+            (job, "job", "job"), (job, "0123", "0123"),
+            (agent, "dlg", ""), (agent, "DTDGOTil", "DTDGOTil"),
+        ] {
+            var text = AttributedString(id)
+            text.inlinePresentationIntent = .stronglyEmphasized
+            let range = try #require(text.range(of: found))
+            text[range][SearchMatchAttribute.self] = true
+            let linked = SessionEntityLink.linkingBareIDs(in: text)
+            let marked = linked.runs.filter { $0[SearchMatchAttribute.self] == true }
+                .map { String(linked[$0.range].characters) }.joined()
+            #expect(marked == stays, "\(found) in \(id)")
+            #expect(linked.runs.allSatisfy {
+                $0.link?.absoluteString == id && $0.inlinePresentationIntent == .stronglyEmphasized
+            })
+        }
+    }
+
     @Test func onlyAnIDWithoutAKnownTitleAsksForTheListsThatNameIt() throws {
         let prose = MarkdownDocument.parse("Job \(job) and \(agent).")
         guard case .paragraph(let text) = prose.blocks.first?.content else { Issue.record(); return }

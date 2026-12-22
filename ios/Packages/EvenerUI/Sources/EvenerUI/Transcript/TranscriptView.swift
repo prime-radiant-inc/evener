@@ -935,7 +935,8 @@ private struct TranscriptList: View {
             guard case .user(let message) = row.content else { return nil }
             let rendered = MarkdownLinks.inline(message.text, tracksSource: true)
             guard match.inlineRange(in: rendered, markdownSource: message.text) != nil else { return nil }
-            return TranscriptBlockView(block: block, isFound: true, findWords: words, matchedMessage: match,
+            return TranscriptBlockView(block: block, isFound: true, findWords: words,
+                                       keptMatch: presentation.find == nil ? match : nil,
                                        scope: scope, shelf: shelf, openImage: openImage)
         default: return nil
         }
