@@ -63,6 +63,9 @@ public enum SessionEntityLink: Hashable, Sendable {
         return (value >> 76) & 15 == 7 && (value >> 62) & 3 == 2
     }
 
+    /// About a line and a half of a reply on a phone.
+    private static let titleLimit = 60
+
     /// Links each bare id. The link reads as the entity's title from `titles`
     /// (keyed by id), or as a short handle when the id has no usable title.
     /// `untitled` runs once for each job or agent id whose title is not in `titles`.
@@ -104,7 +107,7 @@ public enum SessionEntityLink: Hashable, Sendable {
     }
 
     private static func readableLabel(for id: String, title: String?) -> String {
-        if let title = readableTitle(title, id: id) { return title }
+        if let title = readableTitle(title, id: id) { return clip(firstLine(title), titleLimit) }
         let kind = id.prefix { $0 != "_" }
         let tail = kind == "job" ? String(id.split(separator: "_").last ?? "") : String(id.suffix(8))
         return "\(kind == "dlg" ? "agent" : String(kind)) \(tail)"

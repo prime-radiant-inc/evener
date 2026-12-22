@@ -52,6 +52,15 @@ import Testing
         #expect(fallback?.contains(owner) == false)
     }
 
+    @Test func aLongTitleIsCutSoItsLinkStaysShort() {
+        let title = String(repeating: "rerun the whole suite ", count: 12)
+        let linked = SessionEntityLink.linkingBareIDs(in: AttributedString(job), titles: [job: title])
+        let label = String(linked.characters)
+        #expect(label.count < 80)
+        #expect(title.hasPrefix(String(label.dropLast())))
+        #expect(linked.runs.compactMap { $0.link?.absoluteString } == [job])
+    }
+
     /// Find marks part of an id with a ground before links are resolved.
     @Test func anIDMarkedInPartStillReadsAsItsLinkedLabel() throws {
         for part in [0..<4, 10..<16] {
