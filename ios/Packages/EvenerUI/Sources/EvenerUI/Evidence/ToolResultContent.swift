@@ -131,32 +131,9 @@ extension EntryWindow {
     }
 }
 
-/// How much a compact preview leaves out, by what it is. An object's
-/// identifiers are not counted beside its other fields.
-enum PreviewLeftOut: Equatable {
+/// How much a compact preview leaves out, by what it is.
+enum PreviewLeftOut {
     case items(Int), fields(Int), results(Int)
-
-    /// nil when `value`, inside `depth` other collections, lists all it
-    /// holds or stands as its count.
-    @MainActor init?(of value: JSONValue, depth: Int) {
-        let window = EntryWindow(of: value, compact: true, depth: depth)
-        guard !window.collapsed else { return nil }
-        switch value {
-        case .array(let items):
-            self = .items(window.hidden(items.count))
-        case .object(let fields):
-            self = .fields(window.hidden(ToolValueContent.listedKeys(fields).count))
-        default:
-            return nil
-        }
-        guard count > 0 else { return nil }
-    }
-
-    private var count: Int {
-        switch self {
-        case .items(let count), .fields(let count), .results(let count): count
-        }
-    }
 }
 
 /// The line that ends a compact preview which leaves something out. The
@@ -289,8 +266,8 @@ struct ToolValueContent: View {
             else {
                 let shown = Self.listedKeys(fields)
                 let context = shown.count == fields.count ? [] : fields.keys.filter { Self.identityKeys.contains($0) }.sorted()
-                collection(count: shown.count) {
-                    ForEach(shown.prefix(visible(shown.count)), id: \.self) { key in
+                collection(count: shown.count, leftOut: PreviewLeftOut.fields) { visible in
+                    ForEach(shown.prefix(visible), id: \.self) { key in
                         if let child = fields[key] {
                             property(key, child)
                         }
@@ -309,8 +286,8 @@ struct ToolValueContent: View {
             }
         case .array(let items):
             if items.isEmpty { Text("No items").textStyle(.supporting) }
-            else { collection(count: items.count) {
-                ForEach(0..<visible(items.count), id: \.self) { index in
+            else { collection(count: items.count, leftOut: PreviewLeftOut.items) { visible in
+                ForEach(0..<visible, id: \.self) { index in
                     if index > 0 { Divider().accessibilityHidden(true) }
                     if case .object(let fields) = items[index],
                        let heading = Self.titleKeys.first(where: { fields[$0]?.stringValue?.isEmpty == false }),
@@ -339,12 +316,6 @@ struct ToolValueContent: View {
             Text(verbatim: String(number)).textStyle(.supporting).textSelection(.enabled)
         }
     }
-
-    private var window: EntryWindow {
-        EntryWindow(of: value, compact: compact, depth: depth, expanded: showAll.count > 0, more: showMore.count)
-    }
-
-    private func visible(_ count: Int) -> Int { window.visible(count) }
 
     private static let titleKeys = ["title", "name", "subject", "summary", "description", "task", "command"]
     static let identityKeys = LaunchReceiptFields.recordIdentityKeys
@@ -384,19 +355,27 @@ struct ToolValueContent: View {
         }
     }
 
-    @ViewBuilder private func collection(count: Int, @ViewBuilder rows: () -> some View) -> some View {
+    /// A collection of `count` entries: `rows` draws as many of the first as
+    /// it is given, and `leftOut` names the rest in a compact preview.
+    @ViewBuilder private func collection(
+        count: Int, leftOut: (Int) -> PreviewLeftOut, @ViewBuilder rows: (Int) -> some View
+    ) -> some View {
+        let window = EntryWindow(
+            of: value, compact: compact, depth: depth, expanded: showAll.count > 0, more: showMore.count)
         if window.collapsed {
             if compact { Text("\(count) items").textStyle(.caption) }
             else { Button("Show \(count) items") { showAll.grow() }.accessibilityIdentifier("tool.showMore") }
         } else {
             VStack(alignment: .leading, spacing: compact ? 4 : 9) {
-                rows()
+                rows(window.visible(count))
                 let hidden = window.hidden(count)
-                if compact {
-                    if let leftOut = PreviewLeftOut(of: value, depth: depth) { PreviewLeftOutLine(leftOut: leftOut) }
-                } else if hidden > 0 {
-                    Button("Show more (\(hidden) remaining)") { showMore.grow() }
-                        .accessibilityIdentifier("tool.showMore")
+                if hidden > 0 {
+                    if compact {
+                        PreviewLeftOutLine(leftOut: leftOut(hidden))
+                    } else {
+                        Button("Show more (\(hidden) remaining)") { showMore.grow() }
+                            .accessibilityIdentifier("tool.showMore")
+                    }
                 }
             }
         }
