@@ -1290,10 +1290,11 @@ describe("cached outline open", () => {
   it.each([
     { from: 21, viewportHeight: 350, initialOffset: 0, scrollable: false },
     { from: 46, viewportHeight: 800, initialOffset: 0, scrollable: true },
+    { from: 46, viewportHeight: 800, initialOffset: 0, scrollable: true, nativeTakeover: true },
     { from: 46, viewportHeight: 700, initialOffset: 100, scrollable: true },
   ])(
     "keeps a single touch drag on its first readable page until the next drag: %o",
-    async ({ from, viewportHeight, initialOffset, scrollable }) => {
+    async ({ from, viewportHeight, initialOffset, scrollable, nativeTakeover }) => {
       const reader = await mountPagingReader(20, { from, to: 79 }, viewportHeight);
       const { keys, geometry, shown } = reader;
       // Keep the virtualizer's scroll-end timer on the same clock as the
@@ -1331,6 +1332,12 @@ describe("cached outline open", () => {
         expect(port.scrollHeight > port.clientHeight).toBe(scrollable);
         const top = port.scrollTop;
         if (scrollable) expect(top).toBeGreaterThan(100);
+        if (nativeTakeover) {
+          // WebKit cancels the pointer stream when native scrolling takes over.
+          fireEvent.pointerCancel(port, { pointerType: "touch" });
+          fireEvent.pointerLeave(port, { pointerType: "touch" });
+          await move(10);
+        }
         await move(50);
         expect(reader.transcript.loadingOlder).toBe(false);
         expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: 40, item: 0 } }]);
@@ -2349,7 +2356,10 @@ describe("cached outline open", () => {
         expect(cursors).toEqual([]);
         const pinLivePane = () => result.current[1].onVisiblePosition?.(rows[51]?.position, rows[70]?.position);
         if (mode === "prefetch-saved") act(pinLivePane);
-        if (mode.endsWith("quota")) vi.spyOn(disk, "putOutline").mockResolvedValueOnce("skipped");
+        if (mode === "fill-quota") {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          vi.spyOn(disk, "putOutline").mockResolvedValue("skipped");
+        } else if (mode.endsWith("quota")) vi.spyOn(disk, "putOutline").mockResolvedValueOnce("skipped");
         if (mode.startsWith("fill")) {
           // Only one of the five rows fits without losing the live ending.
           liveSession().readerPageSize = 43;
@@ -2357,6 +2367,23 @@ describe("cached outline open", () => {
           expect(shown(0)).toEqual(rows.slice(4).map((row) => row.id));
           expect(result.current[0].hasNewer).toBe(false);
           expect(result.current[0].hasOlder).toBe(true);
+          if (mode === "fill-quota") {
+            const retryWrite = () =>
+              act(async () => {
+                await vi.advanceTimersToNextTimerAsync();
+                await settleOutlineWritesForTests();
+              });
+            await retryWrite();
+            expect(shown(0)).toEqual(rows.slice(4).map((row) => row.id));
+            expect(result.current[0].hasNewer).toBe(false);
+            // An explicit request can trade the ending for the older rows.
+            await act(() => result.current[0].loadOlder());
+            await retryWrite();
+            expect(shown(0)).toEqual(rows.slice(0, 86).map((row) => row.id));
+            expect(result.current[0].hasNewer).toBe(true);
+            expect(liveSession().oldest?.entry).toBe(5);
+            expect(cursors).toEqual(["earlier"]);
+          }
           expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));
           act(() => result.current[0].cancelOlder());
           return;

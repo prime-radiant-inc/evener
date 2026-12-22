@@ -396,7 +396,10 @@ function useTranscriptInternal(
       const base = held ? { ...tail, history: { ...history, turns: held.turns } } : tail;
       const merged = mergeOlderItemPage(base, page.response).history?.turns;
       if (!merged || merged === base.history?.turns) return current;
-      return holdPage(session, viewId, merged, !!held?.hasNewer, held?.requestedOlder ?? "older");
+      // A refused write leaves the same demand pending. Its retry must not
+      // turn an automatic fill into a request to drop the live ending.
+      const requestedOlder = held?.requestedOlder ?? "older";
+      return { ...holdPage(session, viewId, merged, !!held?.hasNewer, requestedOlder), requestedOlder };
     };
     if (paging.hasDemand(viewId) || (!probing && paging.hasDemand(findConsumer))) setPage(prepend);
     if (probing && paging.hasDemand(findConsumer)) setProbe(prepend);

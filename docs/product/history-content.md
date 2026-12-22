@@ -604,13 +604,15 @@ a resize that never comes. It only checks when the document is visible and
 the view and reader are active, the same conditions that enable paging.
 
 Automatic fill stops when the pane can scroll or the two chunks are full.
-It keeps the live ending, even when only part of the next page fits. At the
-top, an upward gesture can still trade newer rows for older ones. One gesture
+It keeps the live ending even when only part of the next page fits or the
+browser keeps refusing the cache write. At the top, an upward gesture can
+still trade newer rows for older ones. One gesture
 can cross pages hidden by the current detail level. As soon as an older item
 or turn error appears, the pane waits for the reader to scroll again.
 Preserving the reading line can put the pane at the bottom of the older page,
 even when the page now scrolls. That placement cannot reverse the gesture.
-A continuous touch drag counts once until the finger lifts or reverses.
+A continuous touch drag counts once until the finger lifts or reverses,
+even when the browser takes over scrolling midway through the drag.
 Wheel, touch and keyboard steps can page forward even if the pane cannot
 scroll. Following resumes when the live window measures at the bottom.
 The reader tracks the first recorded item to tell which way the window moved.

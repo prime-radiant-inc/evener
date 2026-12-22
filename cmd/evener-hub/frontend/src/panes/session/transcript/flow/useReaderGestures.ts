@@ -61,7 +61,7 @@ export function useReaderGestures({
   const gestureClearFrameRef = useRef<number | null>(null);
   const pointerDraggingRef = useRef(false);
   const middleButtonHeldRef = useRef(false);
-  const touchRef = useRef<{ y: number; paged?: -1 | 1 } | null>(null);
+  const touchRef = useRef<{ y: number; paged?: -1 | 1; target: EventTarget | null } | null>(null);
   // Announce that the reader is moving the transcript right now. Cleared on the
   // next animation frame, which is exactly "this frame": a frame's scroll steps
   // run BEFORE its requestAnimationFrame callbacks, so every scroll event the
@@ -229,24 +229,24 @@ export function useReaderGestures({
     },
     [markGesture],
   );
-  // Deliberately NOT filtered by pointerType, unlike the two above: ending a
-  // drag is the under-marking direction, so a stray touch pointerup clearing a
-  // mouse drag costs an unmarked scroll. Ignoring it would keep the drag marked
-  // only until the mouse's own pointerup, its next button-free move, or a
-  // pointerleave - a short window, not a latch, but still the over-marking side
-  // of the trade.
-  const endPointerDrag = useCallback(() => {
-    pointerDraggingRef.current = false;
-    middleButtonHeldRef.current = false;
-    // A touch's recorded start must not outlive its touch. Its start target can
-    // leave the tree mid-gesture (VirtualList unmounts rows as they scroll
-    // away), and touchend then bubbles only through that detached subtree,
-    // never reaching this port - while the pointer end still can, since losing
-    // its capture target hands the event back to hit-testing. A stale Y would
-    // let a later start-less move be marked from a touch that already ended,
-    // and over-marking is the harmful direction (see markGesture's comment).
+  const endTouch = useCallback(function endTouch() {
+    const target = touchRef.current?.target;
+    target?.removeEventListener("touchend", endTouch);
+    target?.removeEventListener("touchcancel", endTouch);
     touchRef.current = null;
   }, []);
+  // Any pointer end can retire a mouse drag. Missing a drag mark is safer
+  // than letting one veto a later measurement correction.
+  const endPointerDrag = useCallback(
+    (event: PointerEvent) => {
+      pointerDraggingRef.current = false;
+      middleButtonHeldRef.current = false;
+      // WebKit cancels the pointer and sends pointerleave when native scrolling
+      // takes over. Only a touch pointerup is evidence of a lifted finger.
+      if (event.type === "pointerup" && event.pointerType === "touch") endTouch();
+    },
+    [endTouch],
+  );
   // The autoscroll state is the only gesture state with no clock and nothing to
   // consume it, so everything that ends it has to be named. A middle press over
   // the transcript can be released anywhere - once focus leaves, the port sees
@@ -270,9 +270,9 @@ export function useReaderGestures({
     middleButtonHeldRef.current = false;
     // Hiding can end a touch whose end events never come back to this port, so
     // the recorded start is a gesture record this path has to bound too.
-    touchRef.current = null;
+    endTouch();
     forgetPendingMarker();
-  }, [forgetPendingMarker]);
+  }, [endTouch, forgetPendingMarker]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ref arguments are stable useRef objects owned by useTranscriptScroll
   const markWheel = useCallback(
     (event: WheelEvent) => {
@@ -342,10 +342,20 @@ export function useReaderGestures({
   const markUpwardScroll = useCallback(() => {
     if (claimTouchPage(-1)) markReaderScrolledUp();
   }, [claimTouchPage, markReaderScrolledUp]);
-  const startTouch = useCallback((event: TouchEvent) => {
-    const touch = event.touches[0];
-    touchRef.current = touch ? { y: touch.clientY } : null;
-  }, []);
+  const startTouch = useCallback(
+    (event: TouchEvent) => {
+      endTouch();
+      const touch = event.touches[0];
+      if (!touch) return;
+      // Virtualization can detach the touched row. Its final event then
+      // bubbles only through that subtree, never reaching the port.
+      const target = event.target === event.currentTarget ? null : event.target;
+      touchRef.current = { y: touch.clientY, target };
+      target?.addEventListener("touchend", endTouch, { passive: true });
+      target?.addEventListener("touchcancel", endTouch, { passive: true });
+    },
+    [endTouch],
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ref arguments are stable useRef objects owned by useTranscriptScroll, and their current values are read at event time
   const continueTouch = useCallback(
     (event: TouchEvent) => {
@@ -372,12 +382,6 @@ export function useReaderGestures({
     },
     [claimTouchPage, listRef, markGesture, measure, startTouch],
   );
-  // A finished touch has to clear the recorded Y, or the "no recorded start"
-  // guard above is true exactly once per mount and every later outside-start
-  // move compares against a stale value.
-  const endTouch = useCallback(() => {
-    touchRef.current = null;
-  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ref arguments are stable useRef objects owned by useTranscriptScroll, and their current values are read at event time
   const markNativeKey = useCallback(
     (event: KeyboardEvent) => {
@@ -422,9 +426,10 @@ export function useReaderGestures({
   );
   useEffect(
     () => () => {
+      endTouch();
       if (gestureClearFrameRef.current !== null) cancelAnimationFrame(gestureClearFrameRef.current);
     },
-    [],
+    [endTouch],
   );
 
   return {

@@ -2282,18 +2282,21 @@ describe("jumpToBottom landing reliability", () => {
     expect(el.scrollTop).toBe(TRUE_BOTTOM_AFTER_GROWTH);
   });
 
-  test("a touch that began outside the port is not marked on its first move, after an earlier touch ended", () => {
-    // The "no recorded start" guard only works while lastTouchY is null, so a
-    // finished touch has to clear it - otherwise the guard is true exactly once
-    // per mount and every later outside-start move compares against a stale Y.
+  test.each([
+    { end: "touchend", detached: false },
+    { end: "touchend", detached: true },
+    { end: "touchcancel", detached: true },
+  ])("a new outside touch does not inherit the previous touch after %o", ({ end, detached }) => {
     const { el, set } = mountAtBottom();
+    const row = el.appendChild(document.createElement("div"));
 
     act(() => {
-      el.dispatchEvent(touchEvent("touchstart", 400));
-      el.dispatchEvent(touchEvent("touchmove", 460));
+      row.dispatchEvent(touchEvent("touchstart", 400));
+      row.dispatchEvent(touchEvent("touchmove", 460));
       // A scroll event that is not a correction consumes that legitimate mark.
       el.dispatchEvent(new Event("scroll"));
-      el.dispatchEvent(touchEvent("touchend", 460));
+      if (detached) row.remove();
+      row.dispatchEvent(touchEvent(end, 460));
     });
 
     act(() => {
