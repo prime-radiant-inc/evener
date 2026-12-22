@@ -175,6 +175,7 @@ import {
   limitOutlineTurns,
   localOutlineSession,
   noteOutlineUnsupported,
+  type OlderOutlinePage,
   OUTLINE_ITEM_LIMIT,
   openCachedOutline,
   outlineDeltaDiscarded,
@@ -185,6 +186,7 @@ import {
   outlineWriteFence,
   pausedOutlineSession,
   prefetchOlderOutlineChunk,
+  readOlderOutlinePage,
   reclaimOutlineBodiesForBackground,
   resetOutlineTranscriptSyncForTests,
   setOutlineCommitListener,
@@ -8961,13 +8963,21 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         }
       }
       let resp: ThreadTurnsListResponse;
+      let page: OlderOutlinePage | undefined;
       try {
-        resp =
-          (local && prefetched) ??
-          (await client.request(
-            "thread/turns/list",
-            savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before),
-          ));
+        const params = savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before);
+        const held = local && prefetched;
+        const read =
+          !held && !gap && capturedCursor && params.itemsView === "outline"
+            ? readOlderOutlinePage(client, ref, capturedCursor, stillOwned)
+            : undefined;
+        if (read) {
+          page = await read;
+          if (!page) return;
+          resp = page.response;
+        } else {
+          resp = held ?? (await client.request("thread/turns/list", params));
+        }
       } catch (error) {
         if (isStaleCursorError(error)) {
           if (!stillOwned()) return;
@@ -8995,7 +9005,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       }
       // The hub page borders the durable range, not necessarily the live tail.
       // Once stored, only the requesting reader walks across that boundary.
-      const stash = stashOlderOutlinePage(ref, resp, capturedCursor).catch(() => undefined);
+      const stash = page?.stash ?? stashOlderOutlinePage(ref, resp, capturedCursor).catch(() => undefined);
       const outcome = local && (await stash);
       const current = threadsStore.getState().threads.get(ref);
       if (!current || !stillOwned() || (local && localOutlineSession(ref) !== local)) return;
