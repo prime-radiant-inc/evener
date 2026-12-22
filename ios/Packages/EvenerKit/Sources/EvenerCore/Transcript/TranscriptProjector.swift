@@ -154,8 +154,10 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
     if item.type == "commandExecution" {
         if interactionToolNames.contains(item.toolName ?? "") { return .critical }
         if verbosity.vector.toolCalls { return .item }
-        if verbosity.vector.toolIntent { return .intent }
-        if hasItemFailure(item) || isActiveItem(item, turnStatus: turn.status) || isTerminalTurn(turn) { return .critical }
+        // With intent and calls both off, a call that failed still shows, as
+        // Intent shows it.
+        if verbosity.vector.toolIntent || hasItemFailure(item) { return .intent }
+        if isActiveItem(item, turnStatus: turn.status) || isTerminalTurn(turn) { return .critical }
         return item.description?.trimmed.nonEmpty == nil ? .critical : .hidden
     }
     if item.type == "reasoning" {
