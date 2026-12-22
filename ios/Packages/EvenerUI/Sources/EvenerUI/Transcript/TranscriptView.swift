@@ -806,13 +806,7 @@ private struct TranscriptList: View {
                 ForEach(blocks) { block in row(block, words: words) }
             }
             if let approvalDecided, !presentation.showingLocatedHistory {
-                TranscriptApproval(approvals: scope.approvals, decided: approvalDecided)
-                    .onGeometryChange(for: CardSight.self) { proxy in
-                        proxy.bounds(of: .scrollView).map {
-                            CardSight(card: CGRect(origin: .zero, size: proxy.size), in: $0)
-                        } ?? CardSight()
-                    } action: { approvalSighted($0) }
-                    .onDisappear { approvalSighted(CardSight()) }
+                TranscriptApproval(approvals: scope.approvals, decided: approvalDecided, sighted: approvalSighted)
                     // Outermost, so a scroll to the card finds it while the
                     // stack has not made it.
                     .id(Self.approvalID)
