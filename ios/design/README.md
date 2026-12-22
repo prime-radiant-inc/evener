@@ -294,8 +294,10 @@ Vertical rhythm in the transcript (board 2):
 
 Markers (board 4): a time has 24 above and 8 below; a
 change of day or the unread line has 32 above; a turn's numbers sit 8 under
-the turn's last line; a bubble's own caption sits 4 under the bubble at the
-trailing edge. Markdown spacing inside a reply is not set by the boards.
+the turn's last line, and the numbers of a turn that shows nothing else have
+a turn's gap above: 12 under the slot of a row, 24 under anything else; a
+bubble's own caption sits 4 under the bubble at the trailing edge. Markdown
+spacing inside a reply is not set by the boards.
 
 ### Radius
 
@@ -714,7 +716,6 @@ the same change.
 | A long error keeps to one line, opens to all its words and has the sent message's menu (board 3) | An error event never folds: `AlertRow` folds only with a title or hint, which it lacks, so all its words show, with no menu |
 | A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
 | A long code block that holds a match stays in one piece: a match in sight is marked where it is, and one the block cuts off or hides at its side has its line under the block (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
-| A turn's first row starts 12 pt lower than a row of the same turn (boards 2 and 12) | A count line under an aside of the turn before, such as that turn's own count line, gets no gap (`.besideRow` in `TranscriptBlocks.swift`) |
 | Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | The button floats over the transcript's end (`ConversationDock`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
 | While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | Neither steps aside; the card keeps its options, with Next or Send under them |

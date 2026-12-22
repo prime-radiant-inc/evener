@@ -13,7 +13,7 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// How a block stands to the one above it. The view turns it into space.
     ///
     /// Small things in a row sit close: an aside under an aside
-    /// `followsAside`. Anything else that begins stands a full gap apart: a
+    /// `followsAside`, close unless it `startsTurn`. Anything else that begins stands a full gap apart: a
     /// reply, a person's message, and the time marker over a person's
     /// message, which starts a new stretch of the conversation. A row's slot
     /// brings space of its own, so beside one an aside is `besideRow` and
@@ -32,7 +32,8 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         /// An aside under another aside.
         case followsAside
         /// An aside under another aside where one of the two is a row, whose
-        /// slot already brings the space between them.
+        /// slot already brings the space between them, unless the block
+        /// `startsTurn`.
         case besideRow
     }
 
