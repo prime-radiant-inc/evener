@@ -57,7 +57,7 @@ struct WorkingFileView: View {
                         case .text(let text, let truncated):
                             if truncated { Text("Showing the first 512 KB. Save the file for the complete contents.").textStyle(.caption) }
                             if isMarkdown && !raw {
-                                MarkdownView(markdown, lazily: true).drawsMermaidDiagrams()
+                                MarkdownView(markdown).drawsMermaidDiagrams()
                             } else {
                                 Text(verbatim: text).textStyle(.code).textSelection(.enabled)
                             }

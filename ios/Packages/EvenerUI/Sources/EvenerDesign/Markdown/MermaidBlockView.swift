@@ -10,9 +10,8 @@ extension EnvironmentValues {
 
 extension View {
     /// Draws the `mermaid` blocks of the Markdown in this view as diagrams.
-    /// For a scrolling view whose blocks are built only when they come on
-    /// screen, as a diagram is drawn when its block is built: a lazy list of
-    /// replies, or a `MarkdownView` that builds its rows lazily.
+    /// A diagram is drawn when it comes near the screen of the scroll view
+    /// around it, wherever it sits in the Markdown, or at once without one.
     public func drawsMermaidDiagrams() -> some View {
         environment(\.drawsMermaidDiagrams, true)
     }
@@ -22,9 +21,10 @@ extension View {
 /// and the source, as any code block shows it, until then and whenever it
 /// cannot be drawn.
 ///
-/// The block asks for its picture when it is built. Once it is well out of
-/// sight it lets the bitmap go and keeps its room, so the renderer's memory
-/// budget bounds what a long page holds and nothing on it moves. A
+/// The block asks for its picture only while it is near the screen, however
+/// early it is built. Once it is well out of sight it lets the bitmap go and
+/// keeps its room, so the renderer's memory budget bounds what a long page
+/// holds and no drawn diagram moves. A
 /// block that ends a reply still streaming, one whose diagram mermaid
 /// rejects, and one that takes longer than the time limit stay source.
 struct MermaidBlockView: View {
@@ -39,8 +39,9 @@ struct MermaidBlockView: View {
     /// The source and size of the last picture drawn: the room it takes while
     /// its bitmap is let go or being drawn again.
     @State private var drawn: (source: String, size: CGSize)?
-    /// Whether the block is on screen or close to it.
-    @State private var isNear = true
+    /// Whether the block is on screen or close to it; nil until its position
+    /// is known.
+    @State private var isNear: Bool?
     @State private var showsSource = false
     @State private var showsFullScreen = false
 
@@ -55,11 +56,12 @@ struct MermaidBlockView: View {
     /// What the picture is asked for, and again when the block comes back.
     private struct Request: Equatable {
         var key: MermaidDiagram.CacheKey?
-        var isNear: Bool
+        var isNear: Bool?
     }
 
     var body: some View {
-        let shown = isNear || showsFullScreen ? key.flatMap(shownPicture) : nil
+        // A picture already drawn shows before the position is known.
+        let shown = isNear != false || showsFullScreen ? key.flatMap(shownPicture) : nil
         Group {
             if let size = shown?.size ?? room {
                 DiagramSurface(
@@ -81,12 +83,11 @@ struct MermaidBlockView: View {
             if !near && !showsFullScreen { picture = nil }
         }
         .task(id: Request(key: key, isNear: isNear)) {
-            // Out of sight, a block draws only what it has no room for yet.
-            guard let key, isNear || drawn?.source != key.source else { return }
+            guard let key, isNear == true else { return }
             let outcome = await renderer.outcome(for: key)
             guard !Task.isCancelled else { return }
             if case .picture(let result) = outcome {
-                (picture, drawn, failed) = (isNear ? result : nil, (key.source, result.size), false)
+                (picture, drawn, failed) = (isNear == true ? result : nil, (key.source, result.size), false)
             } else {
                 (picture, drawn, failed) = (nil, nil, true)
             }

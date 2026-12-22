@@ -15,6 +15,21 @@ import UIKit
             B -- no --> E[Move to dead letters]
         """
 
+    /// What a quote takes from the width of the blocks in it.
+    private static let quoteInset: CGFloat = 16
+    /// Far more text than one screen and a half.
+    private static let filler = (1...60).map { "Paragraph \($0) of the notes.\n\n" }.joined()
+
+    private static func fence(_ code: String) -> String {
+        "```mermaid\n\(code)\n```\n"
+    }
+
+    private static func quoted(_ markdown: String) -> String {
+        markdown.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { "> \($0)" }
+            .joined(separator: "\n")
+    }
+
     @MainActor @Observable fileprivate final class Page {
         let content = MarkdownContent()
         var height: CGFloat = 0
@@ -45,7 +60,11 @@ import UIKit
         private var controller: UIViewController?
 
         func show(_ code: String) async {
-            await page.content.update("```mermaid\n\(code)\n```\n", isStreaming: false).value
+            await show(markdown: MermaidBlockTests.fence(code))
+        }
+
+        func show(markdown: String) async {
+            await page.content.update(markdown, isStreaming: false).value
             if controller == nil {
                 let host = UIHostingController(rootView: Harness(page: page, renderer: renderer))
                 window.rootViewController = host
@@ -72,20 +91,21 @@ import UIKit
             return view.subviews.lazy.compactMap(scrollView(in:)).first
         }
 
-        func drawnImage(of code: String) -> UIImage? {
+        /// `indent` is what the Markdown around the block takes from its width.
+        func drawnImage(of code: String, indent: CGFloat = 0) -> UIImage? {
             let key = MermaidDiagram.CacheKey(
-                source: code, isDark: false, width: MermaidBlockTests.width - 2 * BlockMetrics.inset)
+                source: code, isDark: false, width: MermaidBlockTests.width - indent - 2 * BlockMetrics.inset)
             guard case .picture(let picture)? = renderer.remembered(key) else { return nil }
             return picture.image
         }
 
         /// Waits for the picture of `code` to be drawn and on the page.
-        func settle(_ code: String) async throws {
-            for _ in 0..<1000 where drawnImage(of: code) == nil {
+        func settle(_ code: String, indent: CGFloat = 0) async throws {
+            for _ in 0..<1000 where drawnImage(of: code, indent: indent) == nil {
                 try await Task.sleep(for: .milliseconds(10))
                 pump()
             }
-            #expect(drawnImage(of: code) != nil)
+            #expect(drawnImage(of: code, indent: indent) != nil)
             for _ in 0..<20 { pump() }
         }
     }
@@ -124,5 +144,35 @@ import UIKit
         // Before the new source is drawn, the block shows that source.
         await hosted.show("flowchart TD\n    A --> B")
         #expect(hosted.page.height < drawnHeight / 2)
+    }
+
+    @MainActor @Test func aDiagramFarBelowTheScreenIsDrawnOnlyWhenScrolledTo() async throws {
+        try await expectDrawnOnlyWhenScrolledTo(indent: 0) { $0 }
+    }
+
+    @MainActor @Test func aDiagramFarDownALongQuoteIsDrawnOnlyWhenScrolledTo() async throws {
+        try await expectDrawnOnlyWhenScrolledTo(indent: Self.quoteInset, wrap: Self.quoted)
+    }
+
+    /// `wrap` sets the text and the diagram at its end inside other Markdown,
+    /// which takes `indent` from the diagram's width.
+    @MainActor private func expectDrawnOnlyWhenScrolledTo(
+        indent: CGFloat, wrap: (String) -> String
+    ) async throws {
+        let hosted = Hosted()
+        let first = "flowchart TD\n    Start --> End"
+        let later = "flowchart TD\n    A --> B"
+        let below = wrap(Self.filler + Self.fence(Self.tall))
+        await hosted.show(markdown: Self.fence(first) + "\n" + below)
+        try await hosted.settle(first)
+
+        // The renderer draws one diagram at a time, in the order asked, so
+        // one asked for now is drawn after any the page already asked for.
+        await hosted.show(markdown: Self.fence(later) + "\n" + below)
+        try await hosted.settle(later)
+        #expect(hosted.drawnImage(of: Self.tall, indent: indent) == nil, "drawn far below the screen")
+
+        try await hosted.scroll(to: hosted.page.height - 500)
+        try await hosted.settle(Self.tall, indent: indent)
     }
 }

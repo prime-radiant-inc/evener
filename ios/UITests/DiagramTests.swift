@@ -31,8 +31,6 @@ final class DiagramTests: EvenerUITestCase {
         tap("files.file.retry-flow.md")
         waitFor("file.contents")
         let picture = element("markdown.diagram.picture")
-        // The diagram is screens below, so nothing has drawn it yet.
-        XCTAssertFalse(picture.waitForExistence(timeout: 5), "drawn before it scrolled into view")
         for _ in 0..<12 where !picture.waitForExistence(timeout: 2) {
             // The whole app: every line of the file answers to file.contents,
             // so a swipe on that would only cross the first line.
