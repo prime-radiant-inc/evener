@@ -3,9 +3,33 @@ import EvenerDesign
 import SwiftUI
 import UIKit
 
+/// What a message's menu does with its words. It holds the session and
+/// bindings, which stay the same from one pass of the conversation to the
+/// next, and no closures, which would not: SwiftUI replaces an open menu when
+/// its environment changes, and a menu being replaced drops a tap.
+@MainActor
 struct MessageQuoteActions {
-    let quote: @MainActor (String) -> Void
-    let select: @MainActor (String) -> Void
+    let scope: SessionScope
+    let quoteFocus: Binding<Bool>
+    let selecting: Binding<MessageSelection?>
+    let quoteFailed: Binding<Bool>
+
+    func quote(_ text: String) {
+        do {
+            try scope.composer.appendQuote(text)
+            revealDraft()
+        } catch { quoteFailed.wrappedValue = true }
+    }
+
+    func select(_ source: String) {
+        selecting.wrappedValue = MessageSelection(source: source, scope: scope)
+    }
+
+    func revealDraft() {
+        if scope.presentation.find != nil { scope.presentation.endFind() }
+        scope.presentation.leaveLocatedHistory()
+        quoteFocus.wrappedValue = true
+    }
 }
 
 struct MessageSelection: Identifiable {

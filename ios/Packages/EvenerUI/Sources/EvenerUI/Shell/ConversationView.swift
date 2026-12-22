@@ -53,7 +53,7 @@ struct ConversationView: View {
             ConversationDock(
                 scope: scope, needsYou: needsYou, showsComposer: showsComposer,
                 showsStop: showsStop, showsStopWhenDivided: showsStopWhenDivided,
-                revealDraft: revealDraft, resolved: $resolved)
+                revealDraft: quotes.revealDraft, resolved: $resolved)
         }
         .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
         .task(id: approvals.unconfirmed) {
@@ -66,12 +66,7 @@ struct ConversationView: View {
             }
         }
         .sessionMarkdownLinks(scope: scope)
-        .environment(\.messageQuotes, MessageQuoteActions(quote: { text in
-            do {
-                try scope.composer.appendQuote(text)
-                revealDraft()
-            } catch { quoteFailed = true }
-        }, select: { selecting = MessageSelection(source: $0, scope: scope) }))
+        .environment(\.messageQuotes, quotes)
         .environment(\.quoteFocus, $quoteFocus)
         .onGeometryChange(for: Bool.self) { ConversationRail.sitsBeside($0.safeAreaInsets) } action: { rail in
             duoRail = rail
@@ -80,7 +75,7 @@ struct ConversationView: View {
         .sheet(item: $selecting, onDismiss: {
             if focusAfterSelection {
                 focusAfterSelection = false
-                revealDraft()
+                quotes.revealDraft()
             }
         }) { message in
             QuoteSelectionSheet(source: message.source) { text in
@@ -92,10 +87,8 @@ struct ConversationView: View {
         .alert("Couldn’t save the quote to your draft", isPresented: $quoteFailed) { Button("OK") {} }
     }
 
-    private func revealDraft() {
-        if scope.presentation.find != nil { scope.presentation.endFind() }
-        scope.presentation.leaveLocatedHistory()
-        quoteFocus = true
+    private var quotes: MessageQuoteActions {
+        MessageQuoteActions(scope: scope, quoteFocus: $quoteFocus, selecting: $selecting, quoteFailed: $quoteFailed)
     }
 }
 

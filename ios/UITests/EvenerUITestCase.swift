@@ -316,6 +316,19 @@ class EvenerUITestCase: XCTestCase {
         app.navigationBars.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
     }
 
+    /// Looks sixty times at `item`, in a menu held open over a session that
+    /// is streaming, and checks that every look could have been a tap. A menu
+    /// that is replaced takes no tap until the new one has faded in, so a
+    /// look that finds the item out of reach is a tap that would be lost.
+    /// Call it as soon as the menu opens: the demo's turn lasts some seconds.
+    func checkStaysTappableWhileStreaming(
+        _ item: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let looks = (0..<60).map { _ in item.isHittable }
+        XCTAssertEqual(
+            looks.filter { !$0 }.count, 0, "looks that found the item out of reach", file: file, line: line)
+    }
+
     // MARK: Screenshots
 
     /// Saves what the app shows now as `<name>.png` in the directory
