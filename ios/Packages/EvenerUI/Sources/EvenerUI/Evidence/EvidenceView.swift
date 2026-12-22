@@ -109,6 +109,9 @@ private struct EvidencePage: View, Equatable {
         let rosterRows = scope.delegates.delegates.rows
         let agentState = launched?.state(in: rosterRows)
         let agentStopped = launched?.endedInStop(in: rosterRows) ?? false
+        // The launched agent can be listed past the pages read so far.
+        let agentScan = launched != nil && agentState == nil
+            ? scope.delegates.scanID(for: scope.delegates.delegates) : nil
         let callSubject = CallSubject(summary: summary, evidence: evidence, agent: agents.first,
                                       session: sessionSubjects(roster: rosterRows))
         let content = EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files,
@@ -152,6 +155,11 @@ private struct EvidencePage: View, Equatable {
         .navigationTitle(summary.evidencePageTitle)
         .toolbarTitleDisplayMode(.inline)
         .accessibilityIdentifier("evidence")
+        // Leaving the page or finding the agent stops the walk; a reconnect
+        // starts it again.
+        .task(id: agentScan) {
+            if agentScan != nil { await scope.delegates.loadRemaining(.delegates) }
+        }
         .onAppear {
             if observations.isEmpty { observations = observedCollections.map(observe) }
         }

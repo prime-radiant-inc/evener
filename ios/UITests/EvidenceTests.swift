@@ -52,6 +52,12 @@ final class EvidenceTests: EvenerUITestCase {
         waitFor("evidence")
     }
 
+    func testALaunchShowsTheStateOfAnAgentOnALaterPage() {
+        launch("-demo", "paged-activity", "-session", "working", "-push", "evidence:delegate")
+        waitFor("evidence")
+        waitFor("evidence.state")
+    }
+
     func testAnEditShowsItsDiff() {
         openEvidence("edit_file")
         waitFor("evidence.subject")
