@@ -125,6 +125,8 @@ public struct Activity: Hashable, Sendable {
     /// A thought's text. Nil for the live thought, whose text stays out of
     /// sight while it streams.
     public var thought: String?
+    /// Whether this is the thought the model is writing now.
+    public var isStreamingThought = false
     /// For a reasoning row the projector's round key, so a thought keeps its
     /// row from stream to record; for a tool step its call id.
     public var key: String?
@@ -663,7 +665,11 @@ private func timelineEntries(
         if echoesTurnError(entry.item, turn.error) { continue }
         guard let built = entryRow(entry, turnStatus: turn.status, openAskCalls: openAskCalls, cwd: cwd)
         else { continue }
-        let row = withRowKey(built, item: entry.item, keyed: &keyedRows)
+        var row = withRowKey(built, item: entry.item, keyed: &keyedRows)
+        if entry.item.type == "reasoning", case .activity(var thought) = row.content {
+            thought.isStreamingThought = isLiveCurrentReasoning(entry.item, in: turn)
+            row.content = .activity(thought)
+        }
         let redactedThought: Bool
         if case .critical(true) = entry.kind, entry.item.type == "reasoning" {
             redactedThought = true

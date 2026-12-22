@@ -153,7 +153,8 @@ struct TranscriptBlockView: View, Equatable {
                     text: activity.thought ?? "",
                     preview: activity.item.outlineMeta?.thoughtPreview,
                     characterCount: activity.item.outlineMeta?.thoughtCharCount,
-                    duration: activity.duration, isOpen: isOpen, toggle: toggle)
+                    duration: activity.duration, isStreaming: activity.isStreamingThought,
+                    isOpen: isOpen, toggle: toggle)
                     .equatable()
             } else {
                 // A delegate's start, an answered question, an item of a kind

@@ -345,13 +345,14 @@ opens its recorded results. **Full** includes recorded thinking. A failed
 ordinary call stays in the group as one row, with a red diamond where the
 mark of its kind would be.
 Open the details button on an expanded call to read its complete evidence.
-A folded thought shows its opening words and a rough count of its tokens,
+A folded thought shows one line of its words and a rough count of its tokens,
 estimated from its length; tap it to read the rest, and the line keeps
 only the word Thought and the count. At accessibility text sizes the folded
 line of a thought that has preview words is those words alone, and the
 count waits for the opened line; a thought with no preview words keeps the
 word Thought and its count. The preview words are the hub's preview when it
-sends one, else the first non-empty line of the thought read as plain text.
+sends one, else the last line of the thought that has words, read as plain
+text; while the thought is still being written, its opening words.
 
 What the agent did, and what the system notes about it, is a row at least a
 tap target tall. Rows share one edge for their words, a step in from the
