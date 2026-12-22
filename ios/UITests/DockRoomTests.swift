@@ -290,7 +290,25 @@ final class DockRoomTests: EvenerUITestCase {
     }
 
     private func assertThePromptIsWhole(file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(inSight(element("dock.question.text")), "the prompt is cut off", file: file, line: line)
+        let prompt = element("dock.question.text")
+        var whole = false
+        // A banner can arrive while the prompt comes to rest, and a look
+        // taken under one says nothing about where the prompt was put.
+        repeat {
+            waitOutTheBanner(still: prompt, "the prompt came to rest", file: file, line: line)
+            whole = inSight(prompt)
+        } while element("alert.banner").exists
+        XCTAssertTrue(whole, "the prompt is cut off", file: file, line: line)
+    }
+
+    /// An alert banner takes room at the top for a few seconds and pushes
+    /// the card down, which comes back up when it leaves. Waits for that and
+    /// for `target` to come to rest.
+    private func waitOutTheBanner(
+        still target: XCUIElement, _ what: String, file: StaticString, line: UInt
+    ) {
+        waitUntilGone(element("alert.banner"), file: file, line: line)
+        waitUntilStill(target, what, file: file, line: line)
     }
 
     /// Reads back until the card's header, with `step` in it, is low on the
@@ -301,11 +319,9 @@ final class DockRoomTests: EvenerUITestCase {
         let height = app.windows.firstMatch.frame.height
         let lowered = { step.isHittable && self.inSightClearOfThePill(step) && !self.inSight(prompt) }
         for _ in 0..<8 {
-            // An alert banner takes room at the top for a few seconds, and
-            // the card comes back up when it leaves. A drag that made up for
-            // the banner would leave the card too high.
-            waitUntilGone(element("alert.banner"), file: file, line: line)
-            waitUntilStill(step, "the card came to rest", file: file, line: line)
+            // A drag that made up for the banner would leave the card too
+            // high once it left.
+            waitOutTheBanner(still: step, "the card came to rest", file: file, line: line)
             if lowered() { break }
             let distance = min(max(height * 0.84 - step.frame.maxY, -height * 0.35), height * 0.35)
             let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: distance > 0 ? 0.44 : 0.84))
