@@ -462,8 +462,14 @@ public final class HubScope {
         catchingUp = true
         await session.resume()
         board.resume()
-        if await boardSettles(by: settleBy), !Task.isCancelled {
+        if await settles(by: settleBy, { !self.catchingUp }), !Task.isCancelled {
             _ = await refresher.refresh(until: deadline, holding: false)
+            // The refresher leaves a conversation being read by a view to its
+            // own store, whose read and its retries have until the same
+            // deadline.
+            _ = await settles(by: deadline) {
+                self.scopes.values.allSatisfy { !$0.scope.openedForReading || !$0.scope.thread.owesRead }
+            }
         }
         connectedInBackground = false
         guard paused, !closed else { return }
@@ -477,10 +483,17 @@ public final class HubScope {
         await session.suspend()
     }
 
-    /// Whether a settled Board is taken in before `deadline`.
-    private func boardSettles(by deadline: Duration) async -> Bool {
+    /// Whether `condition` holds before `deadline`; false when cancelled first.
+    private func settles(by deadline: Duration, _ condition: @escaping @MainActor @Sendable () -> Bool) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
-            group.addTask { await self.caughtUp() }
+            group.addTask {
+                do {
+                    try await waitUntil(condition)
+                    return true
+                } catch {
+                    return false
+                }
+            }
             group.addTask { [clock = session.clock] in
                 try? await clock.sleep(until: deadline)
                 return false
@@ -488,16 +501,6 @@ public final class HubScope {
             let settled = await group.next() ?? false
             group.cancelAll()
             return settled
-        }
-    }
-
-    /// Returns true once a settled Board is taken in, false when cancelled first.
-    private func caughtUp() async -> Bool {
-        do {
-            try await waitUntil { !self.catchingUp }
-            return true
-        } catch {
-            return false
         }
     }
 

@@ -27,7 +27,7 @@ final class BoardHarness {
 
     /// A harness for `saved`, a new hub unless given.
     init(navigation: Bool = true, saved: SavedHub? = nil, results: [String: String] = [:], features: String = "{}",
-         http: any HubHTTPClient = RecordingHTTPClient()) throws {
+         http: any HubHTTPClient = RecordingHTTPClient(), connectionClock: (any ConnectionClock)? = nil) throws {
         let serves = Switch(navigation)
         servesNavigation = serves
         let navigationAnswer = #"{"version":1,"generationId":"nav","sequence":0,"readVersions":[3]}"#
@@ -40,7 +40,7 @@ final class BoardHarness {
         })
         session = try HubSession(
             hub: saved ?? savedHub(), client: ClientInfo(name: "evener-ios", version: "0.1.0"), dial: hub.dialer,
-            http: http, clock: clock)
+            http: http, clock: clock, connectionClock: connectionClock)
     }
 
     /// Connects, or reconnects after a drop, and takes the new socket.

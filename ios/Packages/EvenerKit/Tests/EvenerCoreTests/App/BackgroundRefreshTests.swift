@@ -308,11 +308,16 @@ struct BackgroundRefreshTests {
     /// and been answered every Board read but Needs you. Conversation reads
     /// fail at once, so refreshing them never holds the run open.
     private func runOnAScriptedHub(
-        _ notes: RecordingNotifications, asking: [NavigationSessionSummary] = []
+        _ notes: RecordingNotifications, asking: [NavigationSessionSummary] = [], leavingOpen open: String? = nil
     ) async throws -> (wire: BoardHarness, hub: HubScope, persistence: InMemoryPersistence,
                        run: Task<Void, Never>) {
+        // With a conversation left open, its reads wait for the test, and the
+        // connection's own sleepers (its heartbeat sleeps as long as a whole
+        // run may) stay off the clock the test reads.
         let wire = try BoardHarness(
-            results: [WireMethod.threadRead.name: "{}", WireMethod.evenerThreadHistoryRead.name: "{}"])
+            results: open == nil
+                ? [WireMethod.threadRead.name: "{}", WireMethod.evenerThreadHistoryRead.name: "{}"] : [:],
+            connectionClock: open == nil ? nil : ContinuousConnectionClock())
         let persistence = InMemoryPersistence()
         var dependencies = AppDependencies(
             credentials: InMemoryHubCredentialStore(hubs: [wire.session.hub]),
@@ -326,6 +331,12 @@ struct BackgroundRefreshTests {
         try await wire.connect()
         await wire.answerBoot(needsYou: asking)
         try await settled("the hub's record is seeded") { hub.events.causes?.count == asking.count }
+        if let open {
+            app.router.open(open)
+            try await settled("the conversation opens") { hub.conversation != nil }
+            let conversation = try #require(hub.conversation)
+            conversation.beganReading()
+        }
         await app.sceneChanged(to: .background)
 
         let run = Task { await app.refreshInBackground() }
@@ -387,6 +398,87 @@ struct BackgroundRefreshTests {
         #expect(SessionEventTracker(hub: hub.hub.id, persistence: persistence).causes == recorded)
         #expect(notes.posted.isEmpty)
         #expect(notes.withdrawn.isEmpty)
+        try await expectClosed(hub.session)
+    }
+
+    /// A run with a conversation left open whose read is still on the wire,
+    /// and with the Board in: nothing but that read is left to wait for.
+    private func runWaitingOnTheOpenConversation() async throws
+        -> (wire: BoardHarness, hub: HubScope, run: Task<Void, Never>, ended: RunEnded, held: SentFrame?) {
+        let notes = RecordingNotifications()
+        let (wire, hub, _, run) = try await runOnAScriptedHub(notes, leavingOpen: Kit.ref)
+        let held = await wire.next(WireMethod.evenerThreadHistoryRead.name)
+        let ended = RunEnded(run)
+        wire.reply(await wire.read(needsYouKey), NavFixture.response(needsYouKey, sessions: []))
+        let deadline = wire.clock.now() + AppModel.backgroundRefreshBudget
+        // A run held only until the Board's cutoff still gets this far, so
+        // that the test using it fails at its own expectations.
+        let cutoff = wire.clock.now() + AppModel.backgroundSettleBound
+        try await settled("the run waits or ends") {
+            ended.value || wire.clock.hasSleeper(until: deadline)
+                || hub.board.needsYouWalked && !hub.board.retained && wire.clock.hasSleeper(until: cutoff)
+        }
+        // The refresher sleeps until the same deadline for as long as its
+        // pass lasts: only a sleeper left once the pass is over is the wait.
+        await settle()
+        #expect(wire.clock.hasSleeper(until: deadline))
+        #expect(!ended.value)
+        return (wire, hub, run, ended, held)
+    }
+
+    @Test func aRunWaitsForTheReadOfTheConversationLeftOpen() async throws {
+        let (wire, hub, run, _, held) = try await runWaitingOnTheOpenConversation()
+        let conversation = try #require(hub.conversation)
+        #expect(conversation.thread.model == nil)
+        let answer = Kit.read([Kit.turn("turn_1", 1, [Kit.item("turn_1", 0)])])
+        wire.reply(held, answer)
+        // The new connection may owe the store one more read, which the run
+        // waits for too.
+        let rereads = Task {
+            while let next = await wire.next(WireMethod.evenerThreadHistoryRead.name) { wire.reply(next, answer) }
+        }
+        await run.value
+        rereads.cancel()
+        // A connection closed first would have failed the read instead.
+        #expect(conversation.thread.model != nil)
+        try await expectClosed(hub.session)
+    }
+
+    @Test func aRunWaitsForTheRetryOfAFailedReadOfTheConversationLeftOpen() async throws {
+        let (wire, hub, run, ended, held) = try await runWaitingOnTheOpenConversation()
+        let conversation = try #require(hub.conversation)
+        var delay = RetryBackoff.delay(afterFailures: 1)
+        wire.fail(held)
+        try await settled("a retry is scheduled") { wire.clock.hasSleeper(until: wire.clock.now() + delay) }
+        await settle()
+        // The new connection may owe the store one more read, sent at once:
+        // fail that too, so only a retry is left.
+        if conversation.thread.isReading {
+            delay = RetryBackoff.delay(afterFailures: 2)
+            wire.fail(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+            try await settled("a retry is scheduled") { wire.clock.hasSleeper(until: wire.clock.now() + delay) }
+            await settle()
+        }
+        #expect(!conversation.thread.isReading)
+        #expect(!ended.value)
+
+        wire.clock.advance(by: delay)
+        let answer = Kit.read([Kit.turn("turn_1", 1, [Kit.item("turn_1", 0)])])
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name), answer)
+        await run.value
+        #expect(conversation.thread.model != nil)
+        try await expectClosed(hub.session)
+    }
+
+    @Test func aReadThatNeverAnswersHoldsTheRunOnlyUntilItsDeadline() async throws {
+        let (wire, hub, _, ended, _) = try await runWaitingOnTheOpenConversation()
+        // The wait is the run's, not the shorter one for the Board.
+        wire.clock.advance(by: AppModel.backgroundSettleBound)
+        await settle()
+        #expect(!ended.value)
+        #expect(!isSuspended(hub.session))
+        wire.clock.advance(by: AppModel.backgroundRefreshBudget - AppModel.backgroundSettleBound)
+        try await settled("the run ends at its deadline") { ended.value }
         try await expectClosed(hub.session)
     }
 
