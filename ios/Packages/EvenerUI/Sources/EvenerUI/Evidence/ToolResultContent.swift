@@ -310,9 +310,14 @@ struct ToolValueContent: View {
             VStack(alignment: .leading, spacing: compact ? 4 : 9) {
                 rows()
                 let hidden = window.hidden(count)
-                if hidden > 0, !compact {
-                    Button("Show more (\(hidden) remaining)") { showMore.grow() }
-                        .accessibilityIdentifier("tool.showMore")
+                if hidden > 0 {
+                    if compact {
+                        Text("\(hidden) more").textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                            .accessibilityIdentifier("tool.more")
+                    } else {
+                        Button("Show more (\(hidden) remaining)") { showMore.grow() }
+                            .accessibilityIdentifier("tool.showMore")
+                    }
                 }
             }
         }
