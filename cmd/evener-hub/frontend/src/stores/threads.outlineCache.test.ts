@@ -1006,28 +1006,28 @@ describe("cached outline open", () => {
     }
   });
 
-  it("does not reverse a page when restoring the reading line in either direction", async () => {
-    const keys = await seedLocalPages(80);
+  async function mountPagingReader(pageSize: number, hidden?: { from: number; to: number }) {
+    const keys = await seedLocalPages(80, false, new IDBFactory(), [], hidden);
     await previewCachedThread(REF);
-    liveSession().readerPageSize = 20;
+    liveSession().readerPageSize = pageSize;
     const listRef = createRef<VirtualListHandle>();
     const geometry = installTranscriptGeometry(() => ({
       width: 480,
       viewportHeight: 350,
-      rowHeights: Array(41).fill(100),
+      rowHeights: Array(pageSize * 2 + 1).fill(100),
     }));
     let transcript!: ReturnType<typeof useTranscript>;
     let olderLoads = 0;
     // Bound an oscillating regression without hiding the first unwanted read.
-    const cappedLoadOlder = () => {
+    const cappedLoadOlder = (...args: Parameters<typeof transcript.loadOlder>) => {
       olderLoads += 1;
       if (olderLoads > 8) return Promise.resolve();
-      return transcript.loadOlder();
+      return transcript.loadOlder(...args);
     };
-    const cappedLoadOlderReportingError = () => {
+    const cappedLoadOlderReportingError = (...args: Parameters<typeof transcript.loadOlderReportingError>) => {
       olderLoads += 1;
       if (olderLoads > 8) return;
-      transcript.loadOlderReportingError();
+      transcript.loadOlderReportingError(...args);
     };
     function Reader() {
       const flow = useTranscriptScroll({
@@ -1050,6 +1050,7 @@ describe("cached outline open", () => {
         disclosureScope: REF,
         listRef,
         followingBottom: flow.isFollowingBottom,
+        readerScrolledUp: flow.isReaderScrolledUp,
         holdsPlace: flow.holdsPlace,
         onMeasurementsChange: flow.restoreViewAnchorAfterMeasurement,
         onVisiblePosition: transcript.onVisiblePosition,
@@ -1072,16 +1073,91 @@ describe("cached outline open", () => {
       return ready ? createElement(Reader) : null;
     }
     const view = render(createElement(Pane, { ready: false }));
-    try {
-      // The cached tail is rows 40..79. Loading one older page leaves a full
-      // two-chunk window, rows 20..59, with cached history on both sides.
-      await act(() => transcript.loadOlder());
-      const shown = () => transcript.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey)) ?? [];
-      expect(shown()).toEqual(keys.slice(20, 60));
+    const shown = () => transcript.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey)) ?? [];
+    const mount = async () => {
       view.rerender(createElement(Pane, { ready: true }));
       await act(async () => geometry.notify());
       const port = listRef.current?.getScrollElement();
       if (!port) throw new Error("the transcript did not mount");
+      return port;
+    };
+    return {
+      keys,
+      geometry,
+      shown,
+      mount,
+      get transcript() {
+        return transcript;
+      },
+      get olderLoads() {
+        return olderLoads;
+      },
+    };
+  }
+
+  it("keeps the live ending on underfill and lets the reader scroll back past hidden rows", async () => {
+    const reader = await mountPagingReader(25, { from: 4, to: 79 });
+    const { keys, geometry, shown } = reader;
+    try {
+      const disk = currentTranscriptCachePort();
+      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+      const reads = vi.spyOn(disk, "readOutlineWindow");
+      // Forty cached rows leave room for ten, less than one older page.
+      expect(shown()).toEqual(keys.slice(40));
+      const port = await reader.mount();
+      await waitFor(() => expect(shown()[0]).not.toBe(keys[40]));
+      await act(async () => geometry.notify());
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+      expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: 40, item: 0 } }]);
+      expect(shown()).toEqual(keys.slice(30));
+      expect(reader.transcript.hasNewer).toBe(false);
+      await act(async () => {
+        fireEvent.wheel(port, { deltaY: -100 });
+      });
+      await waitFor(() => expect(shown()).toContain(keys[3]));
+      expect(reads.mock.calls.slice(1).map((call) => call[3])).toEqual([
+        { before: { entry: 30, item: 0 } },
+        { before: { entry: 5, item: 0 } },
+      ]);
+      expect(reader.transcript.hasNewer).toBe(true);
+      await act(async () => reader.transcript.returnToLive?.());
+      await act(async () => geometry.notify());
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+      expect(shown().at(-1)).toBe(keys[79]);
+    } finally {
+      cleanup();
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("stays at the live end when underfill grows into a scrollable transcript", async () => {
+    const reader = await mountPagingReader(25, { from: 36, to: 79 });
+    const { keys, geometry, shown } = reader;
+    try {
+      const port = await reader.mount();
+      await waitFor(() => expect(shown()).toContain(keys[35]));
+      await act(async () => geometry.notify());
+      expect(shown().at(-1)).toBe(keys[79]);
+      expect(reader.transcript.hasNewer).toBe(false);
+      expect(port.scrollHeight).toBeGreaterThan(port.clientHeight);
+      expect(port.scrollTop).toBe(port.scrollHeight - port.clientHeight);
+    } finally {
+      cleanup();
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("does not reverse a page when restoring the reading line in either direction", async () => {
+    const reader = await mountPagingReader(20);
+    const { keys, geometry, shown } = reader;
+    try {
+      // The cached tail is rows 40..79. Loading one older page leaves a full
+      // two-chunk window, rows 20..59, with cached history on both sides.
+      await act(() => reader.transcript.loadOlder());
+      expect(shown()).toEqual(keys.slice(20, 60));
+      const port = await reader.mount();
       expect(shown()).toEqual(keys.slice(20, 60));
       const scroll = async (deltaY: number, top: number) => {
         await act(async () => {
@@ -1092,14 +1168,14 @@ describe("cached outline open", () => {
         await act(async () => geometry.notify());
       };
       await scroll(-100, 1600);
-      expect(olderLoads).toBe(0);
+      expect(reader.olderLoads).toBe(0);
       // Scroll forward past the window midpoint (entry 39) while the top still
       // sits in the older chunk, triggering the forward page that trims rows.
       await scroll(100, 1750);
       await waitFor(() => expect(shown()[0]).not.toBe(keys[20]));
       await act(nextMacrotask);
       await act(async () => geometry.notify());
-      expect(olderLoads).toBe(0);
+      expect(reader.olderLoads).toBe(0);
       const { anchorId, anchorOffset } = captureElementView(port);
       const start = keys.indexOf(anchorId ?? "");
       expect(start).toBeGreaterThan(20);
@@ -1113,9 +1189,9 @@ describe("cached outline open", () => {
       const reads = vi.spyOn(disk, "readOutlineWindow");
       await scroll(-100, Math.max(0, port.scrollTop - 100));
       await waitFor(() => expect(shown()[0]).toBe(keys[start - 20]));
-      expect(olderLoads).toBeGreaterThan(0);
+      expect(reader.olderLoads).toBeGreaterThan(0);
       await act(async () => geometry.notify());
-      await waitFor(() => expect(transcript.loadingOlder).toBe(false));
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
       expect(shown()).toEqual(keys.slice(start - 20, start + 20));
       expect(captureElementView(port).anchorId).toBe(keys[start]);
       await scroll(-100, port.scrollTop - 100);
@@ -1890,7 +1966,8 @@ describe("cached outline open", () => {
     }
   });
 
-  it.each(["direct", "prefetch", "quota", "prefetch-quota", "find-quota", "direct-saved", "prefetch-saved"])(
+  const quotaCases = ["quota", "prefetch-quota", "find-quota", "fill-quota"];
+  it.each(["direct", "prefetch", ...quotaCases, "direct-saved", "prefetch-saved", "fill-saved"])(
     "keeps hub backfill out of another pane's live tail (%s)",
     async (mode) => {
       resetThreadsStoreForTests();
@@ -1942,6 +2019,17 @@ describe("cached outline open", () => {
         const pinLivePane = () => result.current[1].onVisiblePosition?.(rows[51]?.position, rows[70]?.position);
         if (mode === "prefetch-saved") act(pinLivePane);
         if (mode.endsWith("quota")) vi.spyOn(disk, "putOutline").mockResolvedValueOnce("skipped");
+        if (mode.startsWith("fill")) {
+          // Only one of the five rows fits without losing the live ending.
+          liveSession().readerPageSize = 43;
+          await act(() => result.current[0].loadOlder("fill"));
+          expect(shown(0)).toEqual(rows.slice(4).map((row) => row.id));
+          expect(result.current[0].hasNewer).toBe(false);
+          expect(result.current[0].hasOlder).toBe(true);
+          expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));
+          act(() => result.current[0].cancelOlder());
+          return;
+        }
         if (mode === "quota") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         await act(async () => {
           if (mode.startsWith("prefetch")) await prefetchOlderOutlineChunk(REF, "earlier");

@@ -36,7 +36,9 @@ export interface UseTranscriptResult {
   // an older idle snapshot with a cursor advanced by an unfinished page.
   olderPageKey: string | null | undefined;
   hasOlder: boolean;
-  loadOlder(): Promise<void>; // thread/turns/list via olderCursor -> prependOlderTurns
+  // Filling a short port can extend the live window, but only scrollback
+  // or Find may trade newer rows for older history.
+  loadOlder(reason?: ReaderPage["requestedOlder"]): Promise<void>;
   loadingOlder: boolean;
   // Whether an older-page read is on the wire right now. Distinct from
   // loadingOlder, which also counts retained demand while a retry is paced or
@@ -48,7 +50,7 @@ export interface UseTranscriptResult {
   // rejection lands in olderError instead of propagating. Both transcript
   // surfaces (the live session pane and the read-only transcript pane) need
   // exactly this, so it lives here rather than being written twice.
-  loadOlderReportingError(): void;
+  loadOlderReportingError(reason?: ReaderPage["requestedOlder"]): void;
   // Whether this pane is an active reader right now: its document is visible
   // and its view and reader are readable, the same state paging activation is
   // gated on below. An automatic affordance uses it to hold its re-check until
@@ -111,15 +113,24 @@ export { resetTranscriptPagingForTests };
 
 // Only the live tail owns temporary previews. The next recorded item can
 // retire one without ever updating its position in a held page.
-function holdPage(session: ReaderPage["session"], viewId: string, turns: TurnModel[], hasNewer: boolean): ReaderPage {
+function holdPage(
+  session: ReaderPage["session"],
+  viewId: string,
+  merged: TurnModel[],
+  hasNewer: boolean,
+  direction?: "older" | "newer" | "fill",
+): ReaderPage {
+  const turns = direction
+    ? limitOutlineTurns(merged, 2 * session.readerPageSize, direction === "older" ? "oldest" : "newest")
+    : merged;
   return {
     session,
     storedAuthority: session.storedAuthority,
     oldestCached: session.oldest,
     viewId,
     turns: withoutEphemeralFlushRows(turns),
-    offEnd: true,
-    hasNewer,
+    offEnd: direction !== "fill",
+    hasNewer: hasNewer || (direction === "older" && turns !== merged),
   };
 }
 
@@ -147,7 +158,7 @@ function mergeReaderChanges(page: ReaderPage, changes: { items: ItemModel[]; tur
   return {
     ...page,
     turns,
-    requestedOlder: prepend ? false : page.requestedOlder,
+    requestedOlder: prepend ? undefined : page.requestedOlder,
     hasNewer: page.hasNewer || (page.offEnd && turns !== merged),
   };
 }
@@ -385,8 +396,7 @@ function useTranscriptInternal(
       const base = held ? { ...tail, history: { ...history, turns: held.turns } } : tail;
       const merged = mergeOlderItemPage(base, page.response).history?.turns;
       if (!merged || merged === base.history?.turns) return current;
-      const turns = limitOutlineTurns(merged, 2 * session.readerPageSize, "oldest");
-      return holdPage(session, viewId, turns, !!held?.hasNewer || turns !== merged);
+      return holdPage(session, viewId, merged, !!held?.hasNewer, held?.requestedOlder ?? "older");
     };
     if (paging.hasDemand(viewId) || (!probing && paging.hasDemand(findConsumer))) setPage(prepend);
     if (probing && paging.hasDemand(findConsumer)) setProbe(prepend);
@@ -483,15 +493,28 @@ function useTranscriptInternal(
     if (pending.current.delete(id)) setReading(pending.current.size > 0);
   }, []);
   const readPage = useCallback(
-    (id: string, direction: "older" | "newer" = "older", sweep = false) => {
+    (id: string, direction: "older" | "newer" | "fill" = "older", sweep = false) => {
       const forward = direction === "newer";
+      const fill = direction === "fill";
       const { model, first, last, localKey, hasNewer, saved } = sweep ? search : display;
       if (!session || !first || !last) return;
+      const limit = 2 * session.readerPageSize;
+      let pageSize = session.readerPageSize;
+      if (fill && model?.history) {
+        // A short port is also at its measured end. Dropping the tail would
+        // immediately page forward and expose the same older boundary again.
+        const count = model.history.turns.reduce((sum, turn) => sum + turn.items.length, 0);
+        if (hasNewer || count >= limit) return Promise.resolve();
+        pageSize = Math.min(pageSize, limit - count);
+      }
       const publish = sweep ? setProbe : setPage;
       if (!forward && !localKey) {
         // Publishing a new window rearms search, even before a reply arrives.
-        if (hubPageKey && model?.history && !(sweep ? searching : held)?.requestedOlder) {
-          publish({ ...holdPage(session, viewId, model.history.turns, hasNewer), requestedOlder: true });
+        if (hubPageKey && model?.history && (sweep ? searching : held)?.requestedOlder !== direction) {
+          publish({
+            ...holdPage(session, viewId, model.history.turns, hasNewer, direction),
+            requestedOlder: direction,
+          });
         }
         return;
       }
@@ -506,7 +529,7 @@ function useTranscriptInternal(
       const request = (
         adjacent
           ? Promise.resolve(adjacent)
-          : readLocalOutlinePage(session, forward ? { after: last } : { before: first })
+          : readLocalOutlinePage(session, forward ? { after: last } : { before: first }, pageSize)
       )
         .then((result) => {
           const history = model?.history;
@@ -517,7 +540,6 @@ function useTranscriptInternal(
             const held = forThisView(current);
             const latest = held && saved ? mergeReaderChanges(held, saved, true) : held;
             const base = latest ? { ...model, history: { ...history, turns: latest.turns } } : model;
-            const limit = 2 * session.readerPageSize;
             let incoming = result.turns;
             if (anchor) {
               // Keep the reading line unless hidden rows already fill both
@@ -532,11 +554,8 @@ function useTranscriptInternal(
             }
             const merged = mergeTranscriptReaderWindow(base, incoming).history?.turns;
             if (!merged) return current;
-            const turns = limitOutlineTurns(merged, limit, forward ? "newest" : "oldest");
-            const newer = forward
-              ? result.more || incoming !== result.turns
-              : (latest?.hasNewer ?? hasNewer) || turns !== merged;
-            return holdPage(session, viewId, turns, newer);
+            const newer = forward ? result.more || incoming !== result.turns : (latest?.hasNewer ?? hasNewer);
+            return holdPage(session, viewId, merged, newer, direction);
           });
         })
         .catch((error) => {
@@ -552,10 +571,10 @@ function useTranscriptInternal(
     [session, readerActive, viewId, search, display, searching, held, forThisView, cancelLocal, newerKey, hubPageKey],
   );
   const loadOlder = useCallback(
-    () =>
+    (reason?: ReaderPage["requestedOlder"]) =>
       reader === null || view?.alive === false || typedReader?.alive === false || localFailure
         ? Promise.resolve()
-        : (readPage(viewId) ?? rememberConsumer(committedEntry(), viewId, view, standalone).request(viewId)),
+        : (readPage(viewId, reason) ?? rememberConsumer(committedEntry(), viewId, view, standalone).request(viewId)),
     [committedEntry, viewId, view, reader, standalone, typedReader, readPage, localFailure],
   );
   const cancelOlder = useCallback(() => {
@@ -626,9 +645,9 @@ function useTranscriptInternal(
     cancelOlder,
     loadingOlder: localKey ? reading : state.loading || (state.pending && state.error === null),
     olderReadInFlight: localKey ? reading : state.loading,
-    loadOlderReportingError: () => {
+    loadOlderReportingError: (reason) => {
       if (reader === null || view?.alive === false || typedReader?.alive === false) return;
-      const local = readPage(viewId);
+      const local = readPage(viewId, reason);
       if (local) {
         void local.catch(() => {});
         return;

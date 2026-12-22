@@ -75,7 +75,7 @@ export interface UseTranscriptScrollOptions {
   /** Live failures can arrive outside the displayed window. */
   tail?: ThreadModel;
   listRef: RefObject<VirtualListHandle | null>;
-  loadOlder: () => Promise<void>;
+  loadOlder: (reason?: "fill") => Promise<void>;
   cancelOlder?: () => void;
   /** Injectable measurement seam - defaults to the real DOM (readScrollMetrics). */
   measure?: (el: HTMLElement) => ScrollMetrics;
@@ -656,7 +656,7 @@ export function useTranscriptScroll({
       // page still fills via shouldAutoLoadOlder.
       if (readerScrolledUpRef.current && isWithinLookahead(metrics) && !contentIsUnmeasured(port))
         loadOlderRef.current().catch(() => {});
-      else if (shouldAutoLoadOlder(port)) loadOlderRef.current().catch(() => {});
+      else if (shouldAutoLoadOlder(port)) loadOlderRef.current("fill").catch(() => {});
     },
     [ref, listRef, measure],
   );

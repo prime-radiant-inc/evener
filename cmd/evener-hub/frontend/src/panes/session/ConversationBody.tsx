@@ -834,6 +834,7 @@ function LiveConversationBody({
         attentionOverlay={attentionOverlay}
         onOverlayHeightChange={handleOverlayHeightChange}
         listRef={virtualListRef}
+        readerScrolledUp={flow.isReaderScrolledUp}
         onVisiblePosition={paneVisible ? onVisiblePosition : undefined}
         onMeasurementsChange={flow.restoreViewAnchorAfterMeasurement}
         trailingContent={showColdStartSkeleton && <ColdStartSkeleton />}

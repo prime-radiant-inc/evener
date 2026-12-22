@@ -48,7 +48,7 @@ import { isWithinLookahead, portGeometryTargets, readScrollMetrics, shouldAutoLo
 export interface LoadOlderRowProps {
   // Fetches the next older page. Called automatically by the geometry check
   // below, and by the retry button after a failure.
-  onLoad: () => void;
+  onLoad: (reason: "older" | "fill") => void;
   // Whether paging still owes the reader a page. This is paging demand, not
   // I/O: it stays true while a retry is paced and after a page settles without
   // advancing the cursor, and the geometry check below must wait for it.
@@ -142,7 +142,7 @@ export function LoadOlderRow({
     const maybeLoad = (): boolean => {
       const el = loadablePort();
       if (el === null || !shouldAutoLoadOlder(el)) return false;
-      onLoadRef.current();
+      onLoadRef.current(readerScrolledUpRef.current?.() ? "older" : "fill");
       return true;
     };
     maybeLoadRef.current = maybeLoad;
@@ -160,7 +160,7 @@ export function LoadOlderRow({
       // local-only opening, whatever the geometry says.
       if (el.hasAttribute("data-opening-hold")) return;
       if (!isWithinLookahead(readScrollMetrics(el))) return;
-      onLoadRef.current();
+      onLoadRef.current("older");
     };
     continueLookaheadRef.current = continueLookahead;
     let observer: ResizeObserver | null = null;
@@ -248,7 +248,11 @@ export function LoadOlderRow({
           <span role="alert" className={CLASS.error}>
             {error}
           </span>
-          <Button variant="link" data-testid="load-older-retry" onClick={onLoad}>
+          <Button
+            variant="link"
+            data-testid="load-older-retry"
+            onClick={() => onLoad(readerScrolledUp?.() ? "older" : "fill")}
+          >
             Retry
           </Button>
         </>
