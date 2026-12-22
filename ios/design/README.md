@@ -875,6 +875,9 @@ The builders and the designer made these calls; most are on no board.
 - A path or command on a call's line never shows a character that is not in
   it.
 - An opened call with no target heads its block with the tool's name alone.
+- An opened call's short preview of structured arguments or results ends
+  with how many items, fields or results it leaves out, in `caption` and
+  tertiary ink. It is not a button.
 - An opened call that returns images shows them in the block's preview slot,
   above the "Full details" row, with loading and tap-to-zoom.
 - At accessibility sizes a path on a call's line is drawn one part per line,
