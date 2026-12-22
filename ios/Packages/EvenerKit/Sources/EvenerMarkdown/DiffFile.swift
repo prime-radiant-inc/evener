@@ -189,7 +189,7 @@ public struct DiffFile: Sendable, Equatable {
                 isDeleted = verb == "Delete"
             } else if line.hasPrefix("*** Move to: ") {
                 renamedFrom = newPath
-                newPath = String(line.dropFirst("*** Move to: ".count))
+                newPath = Self.patchPath(line.dropFirst("*** Move to: ".count))
             } else if line.hasPrefix("diff --git ") {
                 isGit = true
             } else if line.hasPrefix("--- ") {
@@ -235,9 +235,16 @@ public struct DiffFile: Sendable, Equatable {
             guard line.hasPrefix("*** ") else { return nil }
             let rest = line.dropFirst(4)
             for verb in ["Update", "Add", "Delete"] where rest.hasPrefix("\(verb) File: ") {
-                return (rest.prefix(verb.count), String(rest.dropFirst("\(verb) File: ".count)))
+                return (rest.prefix(verb.count), patchPath(rest.dropFirst("\(verb) File: ".count)))
             }
             return nil
+        }
+
+        /// The path a header line of the patch format names after its verb.
+        /// As `apply_patch` reads it, the whitespace around it is not part
+        /// of it.
+        private static func patchPath(_ rest: Substring) -> String {
+            rest.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 }

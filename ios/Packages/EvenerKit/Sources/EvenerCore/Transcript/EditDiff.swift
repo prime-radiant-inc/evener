@@ -124,13 +124,14 @@ func knownPatchStats(_ patch: String) -> DiffStats? {
 }
 
 /// The files a v4a patch touches, in order, each once, from its
-/// "*** Add/Update/Delete File:" headers.
+/// "*** Add/Update/Delete File:" headers. As `apply_patch` reads them, the
+/// whitespace around a path is not part of it.
 func patchFiles(_ patch: String) -> [String] {
     var seen = Set<String>()
     var files: [String] = []
     for line in patch.components(separatedBy: "\n") {
         for prefix in ["*** Add File: ", "*** Update File: ", "*** Delete File: "] where line.hasPrefix(prefix) {
-            let file = String(line.dropFirst(prefix.count))
+            let file = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
             if !file.isEmpty, seen.insert(file).inserted { files.append(file) }
         }
     }
