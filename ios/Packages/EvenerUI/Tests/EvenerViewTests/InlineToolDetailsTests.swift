@@ -79,6 +79,20 @@ struct InlineToolDetailsTests {
         #expect(try height(note) > shortNote)
     }
 
+    @Test func aPreviewCutToTwoResultsHasOneMoreLineThanOneThatFits() throws {
+        // What an MCP tool returns: one block of text for each result.
+        func result(_ words: [String]) -> ItemModel {
+            let blocks = words.map { #"{"type":"text","text":"\#($0)"}"# }.joined(separator: ",")
+            return call("project__lookup", output: #"{"content":[\#(blocks)],"isError":false}"#)
+        }
+        let cut = result(["one", "two", "three"])
+        #expect(details(cut).result.count == 3)
+        let fits = try height(result(["one", "two"]))
+        #expect(try height(cut) > fits)
+        // However many it leaves out, one line says so.
+        #expect(try height(result(["one", "two", "three", "four", "five"])) == height(cut))
+    }
+
     @Test func anExpandedCallShowsTheStructuredResultOnce() {
         let item = call(
             "project__lookup", arguments: #"{"intent":"Read the record","key":"a","query":{"scope":"local"}}"#,

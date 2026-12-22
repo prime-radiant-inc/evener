@@ -37,6 +37,26 @@ struct ShowMoreWindowTests {
             of: ["id": "a", "job_id": "b", "work_id": "c", "watch_id": "d"], depth: 0) == .fields(1))
     }
 
+    @Test func aNestedListOfPlainValuesPreviewsAsManyAsTheTopLevel() {
+        let plain: JSONValue = ["text", 2, 2.5, true, nil]
+        #expect(EntryWindow(of: plain, compact: true, depth: 0).visible(5) == 3)
+        #expect(EntryWindow(of: plain, compact: true, depth: 1).visible(5) == 3)
+        #expect(PreviewLeftOut(of: plain, depth: 1) == .items(2))
+        #expect(PreviewLeftOut(of: ["shell", "delegate"], depth: 1) == nil)
+        #expect(PreviewLeftOut(of: ["a", "b", "c"], depth: 1) == nil)
+        // An object or a list among them, wherever it stands, keeps it at one.
+        for holder: JSONValue in [["a", "b", "c", ["key": "value"]], ["a", "b", "c", ["d"]]] {
+            #expect(EntryWindow(of: holder, compact: true, depth: 1).visible(4) == 1)
+            #expect(PreviewLeftOut(of: holder, depth: 1) == .items(3))
+        }
+        // So does a nested object, whatever its fields hold.
+        let object: JSONValue = ["a": 1, "b": 2, "c": 3]
+        #expect(EntryWindow(of: object, compact: true, depth: 1).visible(3) == 1)
+        #expect(PreviewLeftOut(of: object, depth: 1) == .fields(2))
+        // Full details lists as many as it does of any collection.
+        #expect(EntryWindow(of: plain, compact: false, depth: 1).visible(50) == 12)
+    }
+
     @Test func aPreviewCountsTheObjectsANestedListLeavesOut() {
         let row: JSONValue = ["title": "Vet", "status": "done", "count": 2]
         #expect(PreviewLeftOut(of: .array([row, row, row]), depth: 1) == .items(2))
