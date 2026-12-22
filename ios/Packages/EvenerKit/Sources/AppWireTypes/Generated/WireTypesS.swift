@@ -1573,6 +1573,9 @@ public struct ServerInfo: Codable, Hashable, Sendable {
     public var os: String
     public var arch: String
     public var roots: [String]
+    /// HubName is the name a hub gives itself, for a client to show. Absent
+    /// when it has none.
+    public var hubName: String
 
     public init(
         name: String = "",
@@ -1580,7 +1583,8 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         buildVersion: String = "",
         os: String = "",
         arch: String = "",
-        roots: [String] = []
+        roots: [String] = [],
+        hubName: String = ""
     ) {
         self.name = name
         self.version = version
@@ -1588,6 +1592,7 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         self.os = os
         self.arch = arch
         self.roots = roots
+        self.hubName = hubName
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1597,6 +1602,7 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         case os
         case arch
         case roots
+        case hubName
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1611,6 +1617,7 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         self.os = try container.decodeIfPresent(String.self, forKey: .os) ?? ""
         self.arch = try container.decodeIfPresent(String.self, forKey: .arch) ?? ""
         self.roots = try container.decodeIfPresent([String].self, forKey: .roots) ?? []
+        self.hubName = try container.decodeIfPresent(String.self, forKey: .hubName) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -1628,6 +1635,9 @@ public struct ServerInfo: Codable, Hashable, Sendable {
         }
         if !self.roots.isEmpty {
             try container.encode(self.roots, forKey: .roots)
+        }
+        if !self.hubName.isEmpty {
+            try container.encode(self.hubName, forKey: .hubName)
         }
     }
 }

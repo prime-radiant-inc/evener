@@ -86,6 +86,17 @@ struct PairingFlowTests {
         #expect(world.hub.sent.isEmpty)
     }
 
+    @Test func aPairedHubGoesByTheNameItLaterSends() async throws {
+        let world = try await World()
+
+        world.flow.submit("https://studio.example/auth/s3cret")
+        await eventually { world.flow.step.isOver }
+        let hub = try #require(world.hubs.activeHub)
+        try await world.hubs.adoptName("Attic", for: hub.id)
+
+        #expect(world.flow.currentName(of: hub) == "Attic")
+    }
+
     @Test func aLinkToASavedHubSwitchesToItInsteadOfSavingItAgain() async throws {
         let studio = try SavedHub(name: "Studio", credential: HubCredential(address: "https://studio.example", token: "old"))
         let laptop = try SavedHub(name: "Laptop", credential: HubCredential(address: "https://laptop.example", token: "t"))

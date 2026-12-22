@@ -99,6 +99,7 @@ struct HubTakeover: View {
                             app.hubs.activate(hub.id)
                         } label: {
                             Text(verbatim: hub.name)
+                            Text(verbatim: hub.origin.serialized)
                         }
                     }
                 } label: {

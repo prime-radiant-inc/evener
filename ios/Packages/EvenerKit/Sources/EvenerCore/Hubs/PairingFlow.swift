@@ -141,6 +141,11 @@ public final class PairingFlow {
         self.claim = claim
     }
 
+    /// What a saved hub is called now.
+    public func currentName(of hub: SavedHub) -> String {
+        hubs.hubs.first { $0.id == hub.id }?.name ?? hub.name
+    }
+
     // MARK: Input
 
     /// Takes scanned or pasted text, replacing whatever was underway. Returns

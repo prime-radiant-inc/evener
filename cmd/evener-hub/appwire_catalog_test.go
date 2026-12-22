@@ -117,3 +117,29 @@ func setDiff(want, got []string) (missing, extra []string) {
 	slices.Sort(extra)
 	return missing, extra
 }
+
+// TestHubInitializeNamesTheHub pins that the handshake carries the hub's name,
+// with hub.toml's hub_name ahead of the hostname.
+func TestHubInitializeNamesTheHub(t *testing.T) {
+	for _, tc := range []struct{ setting, want string }{
+		{"", "studio"},
+		{"Attic", "Attic"},
+	} {
+		server := newHubAppServer(hubcore.WebConfig{
+			Past:          hubcore.NewPastIndex(""),
+			HubName:       tc.setting,
+			LocalHostName: "studio.local",
+		}, appsource.NewRegistry())
+		message := server.NewConnection("test").HandleMessage(context.Background(), appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodInitialize, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}))
+		if message.Response == nil {
+			t.Fatalf("initialize response = %#v, want success", message)
+		}
+		response, ok := message.Response.Result.(appwire.InitializeResponse)
+		if !ok {
+			t.Fatalf("initialize result = %T, want appwire.InitializeResponse", message.Response.Result)
+		}
+		if got := response.ServerInfo.HubName; got != tc.want {
+			t.Errorf("hub_name %q: ServerInfo.HubName = %q, want %q", tc.setting, got, tc.want)
+		}
+	}
+}

@@ -50,8 +50,11 @@ type HostConfig struct {
 // Config is the hub's runtime configuration loaded from hub.toml (see
 // DefaultConfigPath).
 type Config struct {
-	Addr        string `toml:"addr"`
-	PublicURL   string `toml:"public_url"`
+	Addr      string `toml:"addr"`
+	PublicURL string `toml:"public_url"`
+	// HubName is what the hub calls itself to clients. Unset or blank means
+	// the computer's hostname (hubDisplayName).
+	HubName     string `toml:"hub_name"`
 	addrPresent bool   `toml:"-"`
 	// removedKnobs names the retired keys the file still sets. They are
 	// ignored; runMain warns about each one at boot.

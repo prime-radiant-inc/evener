@@ -39,8 +39,8 @@ public enum TranscriptImageError: Error, Hashable, Sendable {
 @MainActor
 @Observable
 public final class HubScope {
-    /// The hub this scope was built for.
-    public let hub: SavedHub
+    /// The hub this scope was built for, under its newest saved name.
+    public internal(set) var hub: SavedHub
     /// The hub is the demo that lives in the app.
     public let isDemo: Bool
     public let session: HubSession
@@ -268,6 +268,7 @@ public final class HubScope {
 
     private var context: SessionScopeContext {
         SessionScopeContext(
+            hubName: { [weak self, hub] in self?.hub.name ?? hub.name },
             session: session, display: transcriptDisplay, threads: threads, mutations: mutations, persistence: persistence,
             cache: conversationCache, cacheAccess: cacheAccess,
             reach: { [weak self] in self?.reach ?? .connecting },

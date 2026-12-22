@@ -27,9 +27,10 @@ struct SentFrame {
 }
 
 /// An initialize answer at this app's protocol version.
-func initializeAnswer(features: String = "{}", navigation: String? = nil) -> String {
+func initializeAnswer(features: String = "{}", navigation: String? = nil, hubName: String? = nil) -> String {
+    let hubNameMember = hubName.map { #","hubName":"\#($0)""# } ?? ""
     let navigationMember = navigation.map { #","navigation":\#($0)"# } ?? ""
-    return #"{"serverInfo":{"name":"hub","version":"1"},"protocolVersion":"\#(WireProtocol.version)","sourceId":"src","features":\#(features)\#(navigationMember)}"#
+    return #"{"serverInfo":{"name":"hub","version":"1"\#(hubNameMember)},"protocolVersion":"\#(WireProtocol.version)","sourceId":"src","features":\#(features)\#(navigationMember)}"#
 }
 
 /// A scripted hub that answers every initialize with `answer`, and other

@@ -178,7 +178,7 @@ public final class AppModel {
     /// The app is running on the demo hub.
     public var isExploringDemo: Bool { hub?.isDemo == true }
 
-    /// The name of the hub in use, as the person last named it.
+    /// The saved name of the hub in use, whether the hub or the person gave it.
     public var hubName: String? {
         guard let hub else { return nil }
         return hubs.hubs.first { $0.id == hub.hub.id }?.name ?? hub.hub.name
@@ -298,6 +298,7 @@ public final class AppModel {
             hub: saved, isDemo: false, session: session, persistence: dependencies.persistence,
             settings: settings, conversationCache: conversationCache)
         scope.mutations.store.canWrite = { [hubs, id = saved.id] in hubs.acceptsOutboxWrites(for: id) }
+        followName(of: scope)
         scope.holdsDownloads = downloadsHeld
         scope.eventsChanged = { [weak self] changes, _ in
             guard let self, self.activity != .active else { return }
@@ -379,6 +380,7 @@ public final class AppModel {
         // A rename keeps the connection; another address or token is
         // another hub as far as the connection goes.
         if let hub, hub.hub.id == active.id, hub.hub.origin == active.origin, hub.hub.token == active.token {
+            if hub.hub != active { hub.hub = active }
             return
         }
         connect(to: active)
@@ -457,6 +459,7 @@ public final class AppModel {
             self.sessionEventsChanged(changes, catchingUp: catchingUp, on: next)
         }
         followReach(of: next)
+        followName(of: next)
         // A scope that starts out as the next try of a refused handshake
         // owes another try if this one is refused too.
         reachChanged(of: next)
@@ -466,6 +469,21 @@ public final class AppModel {
         let background = activity == .background
         Task { await next.start(inBackground: background) }
         openPendingTarget()
+    }
+
+    // MARK: The hub's name
+
+    /// The hub says its name in each handshake. The session holds the
+    /// listener until the scope shuts it down.
+    private func followName(of scope: HubScope) {
+        _ = scope.session.listen { [weak self, weak scope] event in
+            guard case .connected = event, let self, let scope,
+                  let info = scope.session.initializeResult?.serverInfo
+            else { return }
+            let id = scope.hub.id
+            // A refused save is tried again at the next handshake.
+            Task { try? await self.hubs.adoptName(info.hubName, for: id) }
+        }
     }
 
     // MARK: A hub that needs an update

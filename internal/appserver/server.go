@@ -400,6 +400,7 @@ func (s *Server) initialize(_ context.Context, params appwire.InitializeParams) 
 			OS:           s.cfg.OS,
 			Arch:         s.cfg.Arch,
 			Roots:        append([]string(nil), s.cfg.Roots...),
+			HubName:      s.cfg.HubName,
 		},
 		ProtocolVersion: appwire.ProtocolVersion,
 		SourceID:        s.cfg.SourceID,

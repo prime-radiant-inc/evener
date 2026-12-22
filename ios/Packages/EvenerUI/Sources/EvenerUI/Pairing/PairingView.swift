@@ -30,7 +30,7 @@ public struct PairingView: View {
 
     public var body: some View {
         PairingPage {
-            PairingStepReading(step: flow.step)
+            PairingStepReading(step: flow.step, currentName: flow.currentName(of:))
         } primary: {
             if offersWaysIn {
                 ScanCodeButton(title: scanTitle) { isScanning = true }
@@ -105,6 +105,8 @@ public struct PairingView: View {
 /// What a pairing screen says for a step of the flow.
 private struct PairingStepReading: View {
     let step: PairingFlow.Step
+    /// A hub that has connected may since have told its own name.
+    let currentName: (SavedHub) -> String
 
     var body: some View {
         switch step {
@@ -118,7 +120,7 @@ private struct PairingStepReading: View {
                 registered: wait.registered,
                 hasTrouble: wait.trouble != nil)
         case .paired(let hub, let alreadySaved):
-            PairedReading(name: hub.name, address: hub.origin.serialized, alreadySaved: alreadySaved)
+            PairedReading(name: currentName(hub), address: hub.origin.serialized, alreadySaved: alreadySaved)
         case .failed(let failure):
             FailureReading(failure: failure)
         }

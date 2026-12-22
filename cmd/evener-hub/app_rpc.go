@@ -1285,6 +1285,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		Version:      Version,
 		BuildVersion: buildinfo.Version(),
 		SourceID:     appwire.LocalSourceID,
+		HubName:      hubDisplayName(cfg.HubName, cfg.LocalHostName),
 		// The hub's own machine: its system and architecture from the running
 		// binary, and its project roots from hub.toml's top-level `roots`, so a
 		// client showing the hub's own machine beside its SSH hosts has the
