@@ -46,7 +46,7 @@ Read-only tool calls submitted concurrently run in parallel; mutating calls exec
 Reads `artifact:<id>`, `job:<job_id>`, `call:<tool_call_id>`, or `"last"` references produced by truncated tool or shell outputs under the session's `read_transcript` policy and hooks.
 
 - `await artifacts.stat(ref)` — Returns `{ ref, bytes, lines }`.
-- `await artifacts.read(ref, opts?)` — Byte-paged read. `opts`: `{ offsetBytes?: number, maxBytes?: number (default 262144, max 524288) }`. Returns `{ data, offsetBytes, bytesRead, totalBytes, eof }`.
+- `await artifacts.read(ref, opts?)` — Byte-paged read. `opts`: `{ offsetBytes?: number, maxBytes?: number (default 262144, max 524288) }`. Returns `{ data, encoding, offsetBytes, bytesRead, totalBytes, eof }`; when `encoding` is `"base64"` (pages with invalid UTF-8), decode `data` before treating it as text.
 - `await artifacts.lines(ref, opts?)` — 1-based line slice. `opts`: `{ startLine?: number, count?: number (default 500, max 5000) }`. Returns `{ lines, startLine, totalLines, eof }`.
 - `await artifacts.search(ref, pattern, opts?)` — RE2 regex search. `opts`: `{ offsetBytes?: number, limit?: number (default 100, max 100), ignoreCase?: boolean, contextLines?: number }`. Returns `{ matches, truncated }`.
 - `await artifacts.list(opts?)` / `await artifacts.last(tool?)` — Look up retained outer tool calls (`opts`: `{ limit? }`).

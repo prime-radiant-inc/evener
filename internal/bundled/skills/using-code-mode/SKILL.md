@@ -60,7 +60,7 @@ When direct tools (`read_file`, `apply_patch`/`edit_file`, `shell`/`exec_command
   - Discovery for MCP and other tools: `await tools.search(query)`, `await tools.describe(name)`, `await tools.list()`.
 - `artifacts.*` (camelCase option keys; refs accept `artifact:<id>`, `job:<job_id>`, `call:<tool_call_id>`, or `"last"`):
   - `artifacts.stat(ref)` -> `{ ref, bytes, lines }`
-  - `artifacts.read(ref, { offsetBytes?, maxBytes? })` -> `{ data, offsetBytes, bytesRead, totalBytes, eof }`
+  - `artifacts.read(ref, { offsetBytes?, maxBytes? })` -> `{ data, encoding, offsetBytes, bytesRead, totalBytes, eof }` (`encoding: "base64"` means decode `data` before reading text)
   - `artifacts.lines(ref, { startLine?, count? })` -> `{ lines, startLine, totalLines, eof }`
   - `artifacts.search(ref, pattern, { offsetBytes?, limit?, ignoreCase?, contextLines? })` -> `{ matches, truncated }`
   - `artifacts.list({ limit? })` / `artifacts.last(tool?)` -> retained outer-call lookups.

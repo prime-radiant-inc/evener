@@ -61,7 +61,10 @@ async function fullShellOutput(res) {
   for (let offset = 0; offset < bytes; ) {
     const page = await artifacts.read(ref, { offsetBytes: offset, maxBytes: 262144 });
     if (page.bytesRead === 0) throw new Error(`artifact read stalled at byte ${offset}`);
-    out += page.data;
+    const pageText = page.encoding === "base64"
+      ? Buffer.from(page.data, "base64").toString("utf8")
+      : page.data;
+    out += pageText;
     offset = page.offsetBytes + page.bytesRead;
   }
   return out;
@@ -219,7 +222,10 @@ async function fullShellOutput(res) {
   for (let offset = 0; offset < bytes; ) {
     const page = await artifacts.read(ref, { offsetBytes: offset, maxBytes: 262144 });
     if (page.bytesRead === 0) throw new Error(`artifact read stalled at byte ${offset}`);
-    out += page.data;
+    const pageText = page.encoding === "base64"
+      ? Buffer.from(page.data, "base64").toString("utf8")
+      : page.data;
+    out += pageText;
     offset = page.offsetBytes + page.bytesRead;
   }
   return out;

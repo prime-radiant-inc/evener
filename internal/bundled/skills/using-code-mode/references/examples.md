@@ -134,14 +134,15 @@ if (verifierReady && permitted) {
       watch_id: watch?.watch_id ?? null,
       verifier_delegate_id: verifier.delegate_id,
       next_turn: jobId
-        ? "Yield quietly with communicate({ next: \"log_quietly_and_end_turn\" }) so the one-shot drain waits for the watched job. On the terminal notification, use tools.job_status({ job_id }) for the exit code and the retained transcript/output for the text, then resume this verifier with agents.send(verifier_delegate_id, terminalEvidence)."
+        ? "Yield quietly with communicate({ content: \"Waiting for the watched verification job.\", next: \"log_quietly_and_end_turn\" }) so the one-shot drain waits for the watched job. On the terminal notification, use tools.job_status({ job_id }) for the exit code and the retained transcript/output for the text, then resume this verifier with agents.send(verifier_delegate_id, terminalEvidence)."
         : "No job id was available, so no watch was registered. Report the check as pending and surface the missing job id; do not claim the job is being watched.",
     };
     store(pendingKey, pending);
     // Next outer turn (communicate is forbidden inside run_code): load the
-    // pending record, yield via communicate next=log_quietly_and_end_turn, then
-    // on the terminal notification gather job_status + retained output text and
-    // resume the same verifier with agents.send(verifier_delegate_id, terminalEvidence).
+    // pending record, yield via communicate with nonempty content and
+    // next=log_quietly_and_end_turn, then on the terminal notification gather
+    // job_status + retained output text and resume the same verifier with
+    // agents.send(verifier_delegate_id, terminalEvidence).
     return {
       results,
       verification: {
