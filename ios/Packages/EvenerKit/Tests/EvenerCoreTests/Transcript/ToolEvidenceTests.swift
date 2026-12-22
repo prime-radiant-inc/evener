@@ -410,6 +410,11 @@ import Testing
         #expect(patchFiles(patch) == ["a.go", "b.go"])
     }
 
+    @Test func patchFilesHaveNoWhitespaceAroundTheirPaths() {
+        let patch = "*** Begin Patch\n*** Update File:  release notes.md \n@@\n-x\n+y\n*** Update File: release notes.md\n@@\n-y\n+z\n*** End Patch"
+        #expect(patchFiles(patch) == ["release notes.md"])
+    }
+
     @Test func commandOutputCarriesItsANSIStyling() {
         let evidence = CommandEvidence(command: "ls", output: ShellOutput(text: "\u{1B}[1mbold\u{1B}[0m"), exitCode: 0)
         #expect(String(evidence.styledOutput.characters) == "bold")
