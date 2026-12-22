@@ -40,6 +40,7 @@ import { threadsStore } from "../../../../stores/threads";
 import type { CommittedVirtualListLayout, VirtualListHandle } from "../../../../widgets";
 import { stableItemKey } from "../stableEntryKey";
 import { isDormantTranscript } from "../transcriptVisibility";
+import { asTurnError } from "../turnFailure";
 import {
   contentGrewBelowViewport,
   contentIsUnmeasured,
@@ -297,8 +298,8 @@ export interface UseTranscriptScrollResult {
   isReaderScrolledUp: () => boolean;
   /** True until a page brings the reader older content they can see. */
   isSeekingOlder: () => boolean;
-  /** A clamped step at the top has no scroll event to carry its direction. */
-  pageAtTop: (direction: -1 | 1) => void;
+  /** A clamped step at either edge has no scroll event to carry its direction. */
+  pageAtBoundary: (direction: -1 | 1) => void;
   /** Capture the top stable row immediately before changing view mode. */
   captureViewAnchor: () => void;
   /** Finish a pending restore after VirtualList reports new measurements. */
@@ -459,7 +460,7 @@ export function useTranscriptScroll({
   // the same effect pass, before the scroll listener is attached, so no handler
   // can ever read the previous session's geometry.
   const lastScrollGeometryRef = useRef<ScrollMetrics>({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
-  const pageAtTopRef = useRef<((direction: -1 | 1) => void) | undefined>(undefined);
+  const pageAtBoundaryRef = useRef<((direction: -1 | 1) => void) | undefined>(undefined);
   const [, recheckViewport] = useReducer((revision: number) => revision + 1, 0);
   const {
     pointerDraggingRef,
@@ -486,7 +487,7 @@ export function useTranscriptScroll({
     pendingViewAnchorRef,
     pendingBottomJumpRef,
     pendingInitialEndRef,
-    pageAtTopRef,
+    pageAtBoundaryRef,
     markReaderScrolledUp,
   });
 
@@ -616,11 +617,11 @@ export function useTranscriptScroll({
   // recorded restore still painting its rows and a port with nothing measured
   // yet must not page now, but the settlement check pages for this demand once
   // placement is committed.
-  pageAtTopRef.current = (direction) => {
+  pageAtBoundaryRef.current = (direction) => {
     const el = listRef.current?.getScrollElement();
     if (!el) return;
     if (direction === 1) {
-      // Release a short page to the same measured-end check as a scroll.
+      // Release the page to the same measured-end check as a scroll.
       if (isReaderScrolledUp()) {
         scrollbackRef.current = "returning";
         recheckViewport();
@@ -1173,6 +1174,16 @@ export function useTranscriptScroll({
       const gestured = gestureFramesLeftRef.current > 0 || middleButtonHeldRef.current;
       const previous = lastScrollGeometryRef.current;
       const heightsHeld = m.scrollHeight === previous.scrollHeight && m.clientHeight === previous.clientHeight;
+      // A prepend or measurement above the reading line can advance the
+      // offset by the growth itself. Only travel beyond it is forward input.
+      if (
+        hasNewerRef.current &&
+        isReaderScrolledUp() &&
+        m.clientHeight === previous.clientHeight &&
+        m.scrollTop - previous.scrollTop > Math.max(0, m.scrollHeight - previous.scrollHeight)
+      ) {
+        scrollbackRef.current = "idle";
+      }
       if (heightsHeld) {
         gestureFramesLeftRef.current = 0;
       } else if (readerGestureRef.current) {
@@ -1605,6 +1616,7 @@ export function useTranscriptScroll({
     clearNewContent,
     reconcileErrorAnchor,
     hasContent,
+    isReaderScrolledUp,
     markNativeKey,
     markWheel,
     startTouch,
@@ -1793,6 +1805,9 @@ export function useTranscriptScroll({
         // stale history instead of (or ahead of) a genuinely new failure.
         for (const t of currentModel.turns.slice(0, prevIndex)) {
           if (isFailedTurn(t)) resolvedFailedTurnIdsRef.current.add(t.id);
+          // A failure end cap is readable even when the projection hides
+          // every item in the turn. It has no item position of its own.
+          if (isSeekingOlder() && asTurnError(t.error)) scrollbackRef.current = "reading";
         }
       }
       // The visible row is anchored by the end-anchored VirtualList
@@ -1894,7 +1909,7 @@ export function useTranscriptScroll({
     markReaderScrolledUp,
     isReaderScrolledUp,
     isSeekingOlder,
-    pageAtTop: pageAtTopRef.current,
+    pageAtBoundary: pageAtBoundaryRef.current,
     pillVisible,
     // needs-you is gated on VISIBILITY, not on a nonzero count: an awaiting
     // flip that lands after the reader scrolled away (no new items at all)

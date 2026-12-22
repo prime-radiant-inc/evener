@@ -5,7 +5,7 @@ import { isAtBottom, type ScrollMetrics } from "./scrollMetrics";
 import {
   DRAG_BUTTON_BITS,
   MIDDLE_BUTTON_BIT,
-  pagingInputAtPortTop,
+  pagingInputAtBoundary,
   verticalInputCanMovePort,
 } from "./scrollPredicates";
 import type { PendingViewAnchor } from "./viewAnchor";
@@ -33,7 +33,7 @@ export interface UseReaderGesturesOptions {
   pendingBottomJumpRef: RefObject<{ element: HTMLElement; scrollHeight: number; clientHeight: number } | null>;
   pendingInitialEndRef: RefObject<string | null>;
   /** Carries paging intent when no scroll event can follow the input. */
-  pageAtTopRef: RefObject<((direction: -1 | 1) => void) | undefined>;
+  pageAtBoundaryRef: RefObject<((direction: -1 | 1) => void) | undefined>;
   /** Arm lookahead when the compositor already applied the upward wheel. */
   markReaderScrolledUp: () => void;
 }
@@ -55,7 +55,7 @@ export function useReaderGestures({
   pendingViewAnchorRef,
   pendingBottomJumpRef,
   pendingInitialEndRef,
-  pageAtTopRef,
+  pageAtBoundaryRef,
   markReaderScrolledUp,
 }: UseReaderGesturesOptions) {
   const gestureClearFrameRef = useRef<number | null>(null);
@@ -298,8 +298,8 @@ export function useReaderGestures({
         previous.scrollTop > 0 &&
         metrics.scrollHeight === previous.scrollHeight &&
         metrics.clientHeight === previous.clientHeight;
-      if (pagingInputAtPortTop(port, metrics, previous, event.target, direction)) {
-        pageAtTopRef.current?.(direction);
+      if (pagingInputAtBoundary(port, metrics, previous, event.target, direction)) {
+        pageAtBoundaryRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, reachedTopBeforeHandler ? previous : metrics, event.target, direction))
@@ -350,11 +350,11 @@ export function useReaderGestures({
       const port = listRef.current?.getScrollElement();
       if (!port || event.currentTarget !== port) return;
       const metrics = measure(port);
-      if (pagingInputAtPortTop(port, metrics, lastScrollGeometryRef.current, event.target, direction)) {
+      if (pagingInputAtBoundary(port, metrics, lastScrollGeometryRef.current, event.target, direction)) {
         // One drag requests one readable page until the finger reverses.
         if (touch.paged === direction) return;
         touch.paged = direction;
-        pageAtTopRef.current?.(direction);
+        pageAtBoundaryRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, metrics, event.target, direction)) return;
@@ -398,8 +398,8 @@ export function useReaderGestures({
       const port = listRef.current?.getScrollElement();
       if (direction === undefined || !port || event.currentTarget !== port) return;
       const metrics = measure(port);
-      if (pagingInputAtPortTop(port, metrics, lastScrollGeometryRef.current, event.target, direction)) {
-        pageAtTopRef.current?.(direction);
+      if (pagingInputAtBoundary(port, metrics, lastScrollGeometryRef.current, event.target, direction)) {
+        pageAtBoundaryRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, metrics, event.target, direction)) return;

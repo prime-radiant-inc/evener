@@ -60,8 +60,8 @@ export interface UseTranscriptScrollKeysOptions {
    * listener never sees the movement that says the reader went up into
    * history. Called only for a chord that moves UP. */
   markReaderScrolledUp?: () => void;
-  /** At a short port both up and down can be clamped at zero. */
-  pageAtTop?: (direction: -1 | 1) => void;
+  /** The focused chord reached a limit without moving the port. */
+  pageAtBoundary?: (direction: -1 | 1) => void;
   onPositioningCommand?: () => void;
 }
 
@@ -88,7 +88,7 @@ export function useTranscriptScrollKeys({
   jumpToBottom,
   markGesture,
   markReaderScrolledUp,
-  pageAtTop,
+  pageAtBoundary,
   onPositioningCommand,
 }: UseTranscriptScrollKeysOptions): void {
   const isMobile = useIsMobile();
@@ -101,8 +101,8 @@ export function useTranscriptScrollKeys({
   markGestureRef.current = markGesture;
   const markReaderScrolledUpRef = useRef(markReaderScrolledUp);
   markReaderScrolledUpRef.current = markReaderScrolledUp;
-  const pageAtTopRef = useRef(pageAtTop);
-  pageAtTopRef.current = pageAtTop;
+  const pageAtBoundaryRef = useRef(pageAtBoundary);
+  pageAtBoundaryRef.current = pageAtBoundary;
   const positioningCommandRef = useRef(onPositioningCommand);
   positioningCommandRef.current = onPositioningCommand;
 
@@ -121,7 +121,7 @@ export function useTranscriptScrollKeys({
       if (scrollPortBy(el, direction * distance)) {
         markGestureRef.current(true, beforeOffset);
         if (direction === -1) markReaderScrolledUpRef.current?.();
-      } else if (beforeOffset <= 0) pageAtTopRef.current?.(direction);
+      } else pageAtBoundaryRef.current?.(direction);
       return true;
     };
     const unregister = [
@@ -140,7 +140,7 @@ export function useTranscriptScrollKeys({
         list.scrollToIndex(0, { align: "start" });
         // Already at the top: the placement moves nothing, so the chord asks
         // for the older page itself.
-        if (el !== null && beforeOffset <= 0) pageAtTopRef.current?.(-1);
+        if (el !== null && beforeOffset <= 0) pageAtBoundaryRef.current?.(-1);
         return true;
       }),
       registry.registerAction(ACTIONS.transcriptScrollBottom, () => {

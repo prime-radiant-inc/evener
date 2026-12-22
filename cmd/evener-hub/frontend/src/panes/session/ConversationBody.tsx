@@ -697,7 +697,7 @@ function LiveConversationBody({
     jumpToBottom: jumpToLatest,
     markGesture: flow.markGesture,
     markReaderScrolledUp: flow.markReaderScrolledUp,
-    pageAtTop: flow.pageAtTop,
+    pageAtBoundary: flow.pageAtBoundary,
     onPositioningCommand: seat.readView?.supersedePositioning,
   });
 

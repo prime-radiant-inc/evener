@@ -46,7 +46,10 @@ import { useTranscriptScroll } from "../panes/session/transcript/flow/useTranscr
 import { useTranscriptScrollKeys } from "../panes/session/transcript/flow/useTranscriptScrollKeys";
 import { captureElementView } from "../panes/session/transcript/flow/viewAnchor";
 import { TranscriptBody, visiblePosition } from "../panes/session/transcript/TranscriptBody";
-import { installTranscriptGeometry } from "../panes/session/transcript/transcriptReadingGeometryTestUtils";
+import {
+  holdReaderFrames,
+  installTranscriptGeometry,
+} from "../panes/session/transcript/transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "../panes/session/transcript/transcriptReadView";
 import { transcriptRowsForProjection } from "../panes/session/transcript/transcriptRows";
 import { useTranscript } from "../panes/session/transcript/useTranscript";
@@ -583,12 +586,14 @@ describe("cached outline open", () => {
     } as const;
   }
 
+  type HiddenRows = { from: number; to: number; failedTurnEnd?: number };
+
   async function seedLocalPages(
     count: number,
     identityOnly = false,
     indexedDB = new IDBFactory(),
     matches: number[] = [],
-    hidden?: { from: number; to: number },
+    hidden?: HiddenRows,
   ) {
     const disk = new IndexedDBTranscriptCachePort({ indexedDB });
     setTranscriptCachePortForTests(disk);
@@ -598,7 +603,8 @@ describe("cached outline open", () => {
       const transcriptKey = `row_${entry}`;
       const text = matches.includes(entry) ? `needle ${entry}` : "hello";
       const type = hidden && entry >= hidden.from && entry < hidden.to ? "reasoning" : "agentMessage";
-      const item = wireItemToModel(itemFixture({ id: transcriptKey, turnId: "turn", position, text, type }));
+      const turnId = entry < (hidden?.failedTurnEnd ?? 0) ? "failed" : "turn";
+      const item = wireItemToModel(itemFixture({ id: transcriptKey, turnId, position, text, type }));
       return { transcriptKey, position, version: 1, item, identityOnly: identityOnly && entry === 0 };
     });
     const outcome = await disk.putOutline({
@@ -609,7 +615,18 @@ describe("cached outline open", () => {
       sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: INCARNATION, snapshotLength: count },
       meta: { ...metaFor(cacheKey, count), oldestOutlinePosition: items[0]?.position },
       items,
-      turns: [{ turnId: "turn", version: 1, metadata: {} as never }],
+      turns: [
+        ...(hidden?.failedTurnEnd
+          ? [
+              {
+                turnId: "failed",
+                version: hidden.failedTurnEnd,
+                metadata: { status: "failed", error: { message: "failure" } },
+              },
+            ]
+          : []),
+        { turnId: "turn", version: 1, metadata: {} as never },
+      ],
     });
     expect(outcome).toBe("applied");
     return items.map((row) => row.transcriptKey);
@@ -1009,7 +1026,7 @@ describe("cached outline open", () => {
     }
   });
 
-  async function mountPagingReader(pageSize: number, hidden?: { from: number; to: number }) {
+  async function mountPagingReader(pageSize: number, hidden?: HiddenRows, viewportHeight = 350) {
     const keys = await seedLocalPages(80, false, new IDBFactory(), [], hidden);
     await previewCachedThread(REF);
     liveSession().readerPageSize = pageSize;
@@ -1017,7 +1034,7 @@ describe("cached outline open", () => {
     const listRef = createRef<VirtualListHandle>();
     const geometry = installTranscriptGeometry(() => ({
       width: 480,
-      viewportHeight: 350,
+      viewportHeight,
       rowHeights: Array(pageSize * 2 + 1).fill(100),
     }));
     let transcript!: ReturnType<typeof useTranscript>;
@@ -1055,7 +1072,7 @@ describe("cached outline open", () => {
         jumpToBottom: flow.jumpToBottom,
         markGesture: flow.markGesture,
         markReaderScrolledUp: flow.markReaderScrolledUp,
-        pageAtTop: flow.pageAtTop,
+        pageAtBoundary: flow.pageAtBoundary,
       });
       if (!model) return null;
       return createElement(TranscriptBody, {
@@ -1171,17 +1188,21 @@ describe("cached outline open", () => {
     }
   });
 
-  it("stops at the first readable older page until the reader scrolls up again", async () => {
-    const reader = await mountPagingReader(20, { from: 21, to: 79 });
+  it.each([
+    { from: 21, to: 79, failedTurnEnd: undefined },
+    { from: 2, to: 79, failedTurnEnd: 40 },
+  ])("stops at the first readable older page until the reader scrolls up again: %o", async (hidden) => {
+    const reader = await mountPagingReader(20, hidden);
     const { keys, geometry, shown } = reader;
     try {
       const port = await reader.mount();
       expect(shown()).toEqual(keys.slice(40));
       fireEvent.wheel(port, { deltaY: -100 });
-      // Row 20 appears, but the pane still fits and has more history above it.
+      // The only new content is row 20 or the failure on the otherwise hidden turn.
       await waitFor(() => expect(shown()).toContain(keys[20]));
       await act(async () => geometry.notify());
       await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+      if (hidden.failedTurnEnd) expect(port.querySelector('[data-testid="turn-failure"]')).not.toBeNull();
       expect(shown()).toEqual(keys.slice(20, 60));
       expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
       fireEvent.wheel(port, { deltaY: -100 });
@@ -1192,6 +1213,48 @@ describe("cached outline open", () => {
       releaseCachedThreadPreview(REF);
     }
   });
+
+  it.each(["wheel", "shortcut", "scroll"])(
+    "holds an older prepend that makes a short page overflow until the reader scrolls down: %s",
+    async (input) => {
+      const reader = await mountPagingReader(20, { from: 41, to: 79 }, 300);
+      const { keys, geometry, shown } = reader;
+      const frames = holdReaderFrames();
+      const { focusedPaneId } = workspaceStore.getState();
+      try {
+        workspaceStore.setState({ focusedPaneId: "scrollback" });
+        const disk = currentTranscriptCachePort();
+        if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+        const reads = vi.spyOn(disk, "readOutlineWindow");
+        const port = await reader.mount();
+        await act(async () => geometry.notify());
+        expect(port.scrollHeight).toBe(port.clientHeight);
+        fireEvent.wheel(port, { deltaY: -100 });
+        await waitFor(() => expect(shown()[0]).toBe(keys[20]));
+        await act(async () => geometry.notify());
+        await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+        expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: 40, item: 0 } }]);
+        expect(shown()).toEqual(keys.slice(20, 60));
+        expect(port.scrollTop).toBeGreaterThan(0);
+        expect(port.scrollTop).toBe(port.scrollHeight - port.clientHeight);
+        if (input === "scroll") {
+          port.scrollTop -= 100;
+          await act(async () => geometry.notify());
+          expect(shown()).toEqual(keys.slice(20, 60));
+          port.scrollTop += 100;
+          await act(async () => geometry.notify());
+        } else if (input === "shortcut") fireEvent.keyDown(port, { key: "ArrowDown", altKey: true });
+        else fireEvent.wheel(port, { deltaY: 100 });
+        await waitFor(() => expect(shown().at(-1)).toBe(keys[79]));
+      } finally {
+        cleanup();
+        workspaceStore.setState({ focusedPaneId });
+        frames.restore();
+        geometry.restore();
+        releaseCachedThreadPreview(REF);
+      }
+    },
+  );
 
   it.each([false, true])("returns from a short page with the focused down shortcut (shift: %s)", async (shiftKey) => {
     const reader = await mountPagingReader(20, { from: 21, to: 79 });

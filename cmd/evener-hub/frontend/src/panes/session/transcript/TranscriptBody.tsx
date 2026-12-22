@@ -531,10 +531,10 @@ export function TranscriptBody({
       // whose rows the display hides can still advance the outline boundary.
       const live = !holdsPlace && followingBottom?.() === true;
       const withoutVisibleRange = live || range === null || range === undefined;
-      // At the top of an underfilled page both ends are visible. An upward
-      // gesture owns that boundary until the reader can move forward again.
+      // Preserving the reading line across a prepend can place the port at
+      // the new page's bottom. Only the reader can reverse direction.
       const metrics = port && readScrollMetrics(port);
-      const readingBack = metrics && metrics.scrollTop <= 0 && readerScrolledUp?.();
+      const readingBack = readerScrolledUp?.();
       const first = withoutVisibleRange ? undefined : visiblePosition(rows, range.startIndex, "first", range.endIndex);
       const last =
         withoutVisibleRange || readingBack
