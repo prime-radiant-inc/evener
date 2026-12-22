@@ -125,6 +125,79 @@ import Testing
         #expect(links[0].agent.target == links[1].agent.target)
     }
 
+    /// A message in flight carries only the agent's id, and a call whose body
+    /// the outline left out only its id and transcript. The session's list of
+    /// agents, once it is loaded, still names both.
+    @Test @MainActor func aCallThatNamesNoAgentTakesTheNameTheAgentsListHolds() async throws {
+        let (harness, scope) = try await conversation(DemoHub.ref(of: .working))
+        defer { withExtendedLifetime(harness) {} }
+        let agents = scope.delegates.observe(.delegates)
+        defer { agents.release() }
+        try await settled("the agents are listed") { scope.delegates.delegates.rows.contains { !$0.name.isEmpty } }
+        let listed = try #require(scope.delegates.delegates.rows.first { !$0.name.isEmpty })
+
+        let sending = try #require(try link(Self.sendInFlight(to: listed.delegateId), in: scope))
+        #expect(sending.name == listed.name)
+        #expect(sending.isRunning)
+        for tool in ["delegate", "delegate_send"] {
+            let outlined = try #require(try link(Self.outlined(tool, listed), in: scope))
+            #expect(outlined.name == listed.name, "\(tool)")
+            #expect(outlined.agent.ref == listed.childRef, "\(tool)")
+        }
+    }
+
+    @Test @MainActor func anAgentTheAgentsListDoesNotNameHasNoName() async throws {
+        let (harness, scope) = try await conversation("local:" + DemoWorld.sessionID(
+            title: "Upgrade the date library", in: DemoProjects.ledgerline))
+        defer { withExtendedLifetime(harness) {} }
+        let agents = scope.delegates.observe(.delegates)
+        defer { agents.release() }
+        try await settled("the agents are listed") { !scope.delegates.delegates.rows.isEmpty }
+        let listed = try #require(scope.delegates.delegates.rows.first { $0.name.isEmpty })
+        // The list titles such an agent by its task, which is no name.
+        try #require(!listed.task.isEmpty)
+        for item in [Self.sendInFlight(to: listed.delegateId), Self.outlined("delegate", listed)] {
+            #expect(try #require(try link(item, in: scope)).name == nil)
+        }
+    }
+
+    /// What an agent was asked to do can stand for it where the conversation
+    /// lists agents, but the row that goes to it never calls it that.
+    @Test func anAgentKnownByItsDescriptionHasNoNameOnItsLink() throws {
+        var thread = ThreadModel(ref: "local:root", threadId: "root", lastFrameAt: .distantPast)
+        thread.delegates = [EvenerDelegateInfo(
+            delegateId: "dlg_02wMz5TxvSettleRace001", ownerSessionId: "root", childRef: "local:child",
+            description: "Find the race")]
+        let item = Self.sendInFlight(to: "dlg_02wMz5TxvSettleRace001")
+        let row = try #require(TranscriptRows.timeline(turns: [makeTurn([item])]).first)
+        guard case .activity(let activity) = row.content else { Issue.record("not a call"); return }
+        let link = try #require(AgentLink(activity, agents: thread.agentResolver.inlineAgents(for: item)))
+        #expect(link.agent.ref == "local:child")
+        #expect(link.name == nil)
+    }
+
+    @MainActor private func link(_ item: ItemModel, in scope: SessionScope) throws -> AgentLink? {
+        scope.agentLink(for: try #require(TranscriptRows.timeline(turns: [makeTurn([item])]).first))
+    }
+
+    private static func sendInFlight(to id: String) -> ItemModel {
+        makeItem("sending", "commandExecution", status: "inProgress") {
+            $0.toolName = "delegate_send"
+            $0.callId = "call_sending"
+            $0.argumentsJSON = #"{"content":"Is drain ordering safe now?","to":"\#(id)"}"#
+        }
+    }
+
+    private static func outlined(_ tool: String, _ agent: SessionDelegate) -> ItemModel {
+        makeItem("outlined-\(tool)", "commandExecution", status: "completed") {
+            $0.toolName = tool
+            $0.callId = "call_outlined_\(tool)"
+            $0.bodyOmitted = true
+            $0.outlineMeta = ThreadItemOutlineMeta(delegate: OutlineDelegateMeta(
+                delegateId: agent.delegateId, transcriptRef: agent.childRef))
+        }
+    }
+
     @Test @MainActor func theWorkingConversationsLaunchAndSendGoToTheirAgents() async throws {
         // At rest the working conversation's turn holds both calls.
         let (harness, hub) = try await AppHarness.exploring(.idle)
