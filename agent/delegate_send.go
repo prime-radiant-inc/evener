@@ -213,22 +213,6 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 			return failed(steerErr)
 		}
 	}
-	var (
-		refundAgentRun func()
-		agentLaunched  bool
-	)
-	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
-		refund, err := budget.ReserveAgentRun()
-		if err != nil {
-			return failed(err)
-		}
-		refundAgentRun = refund
-	}
-	defer func() {
-		if refundAgentRun != nil && !agentLaunched {
-			refundAgentRun()
-		}
-	}()
 	reservation, err := s.reserveStartAfterFinalization(ctx, actor, delegateID)
 	if err != nil {
 		return failed(err)
@@ -479,7 +463,6 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 		committedClaimHeld = false
 	}
 	s.launchSubagentRun(runCtx, sub, runCancel, message, descriptorProvenance(started.descriptor))
-	agentLaunched = true
 	if sendSpec != nil && sendSpec.onCommitted != nil {
 		slotTransferred = true
 		sendSpec.onCommitted(started.descriptor, started.lease.generation, waiter, sub.sess, releaseCodeSlot)

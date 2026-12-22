@@ -24,23 +24,6 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 	}
 	ctx = s.apiLogContext(ctx)
 
-	var admitAttempt singlecall.AttemptAdmitter
-	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
-		admitAttempt = func(isRepair bool) (func(llm.Usage), error) {
-			var err error
-			if isRepair {
-				err = budget.CheckTokens()
-			} else {
-				err = budget.AdmitLLMQuery()
-			}
-			if err != nil {
-				return nil, err
-			}
-			return budget.RecordUsage, nil
-		}
-	}
-
-	req.AdmitAttempt = admitAttempt
 	res := s.auxLLM.Query(ctx, req)
 	if hasSingleCallUsage(res.Usage) {
 		if s.contextMgr != nil {

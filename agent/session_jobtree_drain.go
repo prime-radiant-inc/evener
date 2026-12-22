@@ -430,12 +430,11 @@ func (s *Session) treeHasOutstandingWorkBesidesOwnJobs() (bool, error) {
 	}
 	for _, sub := range s.liveDirectSubagents() {
 		active, child := s.subagentActive(sub)
-		if child != nil && (s.childStopGated(child.id) || s.childFatalRunGated(child.id) || s.childDrainAbandoned(child.id)) {
-			// A deliberately stopped or fatally failed child is never driven —
-			// driveChildrenWithUndeliveredAttention skips all three gates — so its
-			// attention will never be
-			// delivered. Counting it (or its subtree) would hang the drain forever,
-			// so match the drive gate and skip it.
+		if child != nil && (s.childStopGated(child.id) || s.childDrainAbandoned(child.id)) {
+			// A deliberately stopped or drain-abandoned child is never driven —
+			// driveChildrenWithUndeliveredAttention skips both gates — so its
+			// attention will never be delivered. Counting it (or its subtree) would
+			// hang the drain forever, so match the drive gate and skip it.
 			//
 			// The abandoned gate belongs here as much as in
 			// subtreeHasLiveComponent, and #382 item 3 is why: the
@@ -448,13 +447,21 @@ func (s *Session) treeHasOutstandingWorkBesidesOwnJobs() (bool, error) {
 			// other family's work, both dead, forever.
 			continue
 		}
+		if active {
+			return true, nil
+		}
+		if child != nil && s.childFatalRunGated(child.id) {
+			// A fatally failed child is never auto-driven after it settles, so its
+			// own remaining attention cannot be delivered. Its terminal result is
+			// delivered to the parent during finalization, however; active above
+			// (including stillFinalizing) keeps the drain waiting until that
+			// result is announced. Skip it only after the finalize tail releases it.
+			continue
+		}
 		if child != nil && s.childDrainGracePending(child.id) {
 			// Window two is still owed, so this remains outstanding work. Unlike an
 			// abandoned child it must keep the undisposed-shell ladder from exiting
 			// early in a mixed shell/delegate tree.
-			return true, nil
-		}
-		if active {
 			return true, nil
 		}
 		// A delegate whose finish append failed reads quiet on its own run flags
@@ -728,11 +735,14 @@ func (s *Session) subtreeHasLiveComponent() (bool, error) {
 	}
 	for _, sub := range s.liveDirectSubagents() {
 		active, child := s.subagentActive(sub)
-		if child != nil && (s.childStopGated(child.id) || s.childFatalRunGated(child.id) || s.childDrainAbandoned(child.id) || s.childDrainGracePending(child.id)) {
+		if child != nil && (s.childStopGated(child.id) || s.childDrainAbandoned(child.id) || s.childDrainGracePending(child.id)) {
 			continue
 		}
 		if active {
 			return true, nil
+		}
+		if child != nil && s.childFatalRunGated(child.id) {
+			continue
 		}
 		if child != nil {
 			live, err := child.subtreeHasLiveComponent()
@@ -786,6 +796,9 @@ func delegateAbandonedByDrain(row delegateSnapshot, now, drainStartedAt time.Tim
 	}
 	since := row.pendingStopAt
 	if since.IsZero() {
+		if drainStartedAt.IsZero() {
+			return false
+		}
 		since = drainStartedAt
 		if row.latestProductiveActivityAt.After(since) {
 			since = row.latestProductiveActivityAt
@@ -795,6 +808,17 @@ func delegateAbandonedByDrain(row delegateSnapshot, now, drainStartedAt time.Tim
 		return false
 	}
 	return !now.Before(since.Add(DrainStallTimeout))
+}
+
+// drainAbandonmentReference returns the timestamp that arms the drain's
+// one-shot unstopped-delegate abandonment clock. A quiet yield means the root
+// is waiting for managed work, not declaring it over; leave the reference zero
+// so an unstopped delegate is not abandoned while the root waits for it.
+func (s *Session) drainAbandonmentReference(now time.Time) time.Time {
+	if s.quietlyYielded() {
+		return time.Time{}
+	}
+	return now
 }
 
 // markDrainAbandonedDelegates advances the two-window policy across this session
@@ -1272,8 +1296,9 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	// drainStartedAt is the instant the root declared the work over: in a
 	// one-shot run this loop starts the moment the coordinator's terminal
 	// communicate ended its turn. It is the reference delegateAbandonedByDrain
-	// uses for a delegate nobody stopped — see its doc.
-	drainStartedAt := s.sclock().Now()
+	// uses for a delegate nobody stopped — see its doc. A quiet yield waits for
+	// managed work instead of declaring it over, so it leaves this unarmed.
+	drainStartedAt := s.drainAbandonmentReference(s.sclock().Now())
 	// bgAnnounced counts undisposed-background-job announcements per job SET
 	// (sorted ids joined). Keying on the set, not a bool, is what lets a job
 	// started during an announcement turn get its own full escalation instead of
@@ -1360,6 +1385,16 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 		wakePending = false
 		if woke {
 			quietPasses = 0
+		}
+		// A quiet yield enters the drain unarmed because the root is waiting on
+		// managed work, not declaring it over. A later notification turn can
+		// accept a terminal communicate, and from that point the root HAS
+		// declared the work over: arm the reference once so an unstopped
+		// delegate reaches its grace windows instead of holding the drain open
+		// forever. An explicit stop still measures from its durable request
+		// time; this only supplies the absent-request reference.
+		if drainStartedAt.IsZero() && s.hasAcceptedTerminalCommunicate() {
+			drainStartedAt = s.sclock().Now()
 		}
 		// Take this pass's abandonment verdict BEFORE the kick below, so a
 		// child this pass gives up on is not also driven by this same pass.

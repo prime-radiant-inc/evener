@@ -52,6 +52,24 @@ Wrap expensive or multi-phase steps in `await checkpoint(key, fn)`. Checkpoints 
 phase("resumable-release");
 // Always run test gates against the current tree; reserve checkpoint() for expensive
 // read-only analysis or completed stages keyed by commit SHA / semantic identity.
+async function fullShellOutput(res) {
+  if (!res.truncated) return res.stdout || res.output || "";
+  const ref = res.transcript_ref || res.artifactRef;
+  if (!ref) throw new Error("truncated shell output has no transcript_ref or artifactRef");
+  const { bytes } = await artifacts.stat(ref);
+  let out = "";
+  for (let offset = 0; offset < bytes; ) {
+    const page = await artifacts.read(ref, { offsetBytes: offset, maxBytes: 262144 });
+    if (page.bytesRead === 0) throw new Error(`artifact read stalled at byte ${offset}`);
+    const pageText = page.encoding === "base64"
+      ? Buffer.from(page.data, "base64").toString("utf8")
+      : page.data;
+    out += pageText;
+    offset = page.offsetBytes + page.bytesRead;
+  }
+  return out;
+}
+
 const testRun = await tools.shell({ command: "go test ./...", timeout_ms: 120000, intent: "Run full test suite" });
 if (testRun.exit_code !== 0) {
   return { ok: false, step: "test", exit_code: testRun.exit_code, tail: lines(testRun.stdout).slice(-25) };
@@ -62,20 +80,51 @@ if (headRes.exit_code !== 0) {
   return { ok: false, step: "git_head", exit_code: headRes.exit_code, tail: lines(headRes.stdout).slice(-20) };
 }
 const head = headRes.stdout.trim();
-const audit = await checkpoint(`release:audit:${head}`, async () => {
-  const res = await agents.run({
-    agent_type: "explorer",
-    delegation_allowance: 0,
-    prompt: "Audit exported API changes against HEAD~5 and return breaking changes.",
-    intent: "Audit exported API compatibility",
-    phase: "audit",
-  });
-  if (res.status !== "completed") {
-    throw new Error(`release audit ended ${res.status}: ${res.text}`);
-  }
-  return { status: res.status, text: res.text };
+const base = "HEAD~5";
+const diffRes = await tools.shell({
+  command: `git diff --no-ext-diff ${base}..HEAD`,
+  intent: "Read the merged release diff",
 });
-return { ok: true, checkpoints: checkpoint.keys(), audit };
+if (diffRes.exit_code !== 0) {
+  return { ok: false, step: "diff", exit_code: diffRes.exit_code, tail: lines(diffRes.stdout).slice(-20) };
+}
+const diff = await fullShellOutput(diffRes);
+const maxBatchChars = 60000;
+const batches = [];
+// Split the diff text in JS, never by interpolating repository paths into a shell.
+let batch = { files: [], text: "" };
+for (const section of diff.split(/^(?=diff --git )/m)) {
+  if (!section) continue;
+  const file = /^diff --git a\/.+ b\/(.+)$/m.exec(section)?.[1] || "(unknown file)";
+  for (const part of chunks(section, maxBatchChars, 0)) {
+    if (batch.text && batch.text.length + part.length > maxBatchChars) {
+      batches.push(batch);
+      batch = { files: [], text: "" };
+    }
+    if (!batch.files.includes(file)) batch.files.push(file);
+    batch.text += part;
+  }
+}
+if (batch.text) batches.push(batch);
+const audit = await checkpoint(`release:audit:${head}`, async () => {
+  const reports = [];
+  for (const batch of batches) {
+    const res = await agents.run({
+      agent_type: "subagent",
+      delegation_allowance: 0,
+      tools: ["read_file", "grep", "glob", "run_code"],
+      prompt: `Audit exported API changes in this merged diff and return breaking changes.\nFiles: ${batch.files.join(", ")}\n${batch.text}`,
+      intent: "Audit exported API compatibility",
+      phase: "audit",
+    });
+    if (res.status !== "completed") {
+      throw new Error(`release audit of ${batch.files.join(", ")} ended ${res.status}: ${res.text}`);
+    }
+    reports.push({ files: batch.files, status: res.status, text: res.text });
+  }
+  return reports;
+});
+return { ok: true, checkpoints: checkpoint.keys(), batches: batches.length, audit };
 ```
 
 ## 3. Adversarial verification and judge panels
@@ -117,9 +166,9 @@ const verified = await pipeline(
 return { kept: verified.filter((r) => r.ok && r.value.confirmed).map((r) => r.value.finding) };
 ```
 
-## 4. Exhaustive loop-until-dry and budget-guarded convergence
+## 4. Exhaustive loop-until-dry and bounded convergence
 
-Always deduplicate new findings against **all previously seen findings** (both confirmed and rejected) so rejected false positives never cycle forever. Guard every loop on `await workspace.budget()` and log any deliberate top-N cap explicitly so nothing is silently truncated.
+Always deduplicate new findings against **all previously seen findings** (both confirmed and rejected) so rejected false positives never cycle forever. Log any deliberate top-N cap explicitly so nothing is silently truncated.
 
 ```js
 const MAX_WAVES = 4;
@@ -132,14 +181,10 @@ if (allFiles.length > cap) {
 const scopedFiles = allFiles.slice(0, cap);
 
 for (let wave = 1; wave <= MAX_WAVES; wave++) {
-  const b = await workspace.budget();
-  if (b.tokens_remaining < 80000 || b.agent_runs_remaining < 2) {
-    log(`stopping before wave ${wave}: low budget`);
-    break;
-  }
   const res = await agents.run({
-    agent_type: "explorer",
+    agent_type: "subagent",
     delegation_allowance: 0,
+    tools: ["read_file", "grep", "glob", "run_code"],
     phase: `hunt-wave-${wave}`,
     prompt: `Find bugs in ${scopedFiles.join(", ")}. Skip already-seen IDs: ${[...seenIds].join(", ")}.`,
     schema: findingsSchema,
@@ -168,6 +213,24 @@ return { seen: seenIds.size, confirmed_count: confirmed.length, confirmed };
 Separate **controller judgment** (outer LLM: scope, conflict rulings, model tiers) from **bounded per-task execution** inside `run_code`. Keep both implementers and reviewers as strict leaves (`delegation_allowance: 0`), validate structured reports before acting, and resume the warm implementer via `agents.send` when a review returns findings rather than re-explaining context from scratch:
 
 ```js
+async function fullShellOutput(res) {
+  if (!res.truncated) return res.stdout || res.output || "";
+  const ref = res.transcript_ref || res.artifactRef;
+  if (!ref) throw new Error("truncated shell output has no transcript_ref or artifactRef");
+  const { bytes } = await artifacts.stat(ref);
+  let out = "";
+  for (let offset = 0; offset < bytes; ) {
+    const page = await artifacts.read(ref, { offsetBytes: offset, maxBytes: 262144 });
+    if (page.bytesRead === 0) throw new Error(`artifact read stalled at byte ${offset}`);
+    const pageText = page.encoding === "base64"
+      ? Buffer.from(page.data, "base64").toString("utf8")
+      : page.data;
+    out += pageText;
+    offset = page.offsetBytes + page.bytesRead;
+  }
+  return out;
+}
+
 const implSchema = {
   type: "object",
   properties: {
@@ -190,6 +253,11 @@ const reviewSchema = {
 };
 
 phase("implement-and-review");
+const baseRes = await tools.shell({ command: "git rev-parse HEAD", intent: "Record the pre-implementation revision" });
+if (baseRes.exit_code !== 0) {
+  return { ok: false, step: "git_base", exit_code: baseRes.exit_code, tail: lines(baseRes.stdout).slice(-20) };
+}
+const baseRevision = baseRes.stdout.trim();
 let impl = await agents.run({
   agent_type: "subagent",
   delegation_allowance: 0,
@@ -203,13 +271,21 @@ if (impl.status !== "completed" || !impl.structured_valid || !impl.data || impl.
 }
 
 for (let round = 1; round <= 2; round++) {
+  const diffRes = await tools.shell({
+    command: `git add -N -- pkg/client && git diff --no-ext-diff ${baseRevision} -- pkg/client`,
+    intent: `Read the current pkg/client diff for review round ${round}`,
+  });
+  if (diffRes.exit_code !== 0) {
+    return { ok: false, step: "diff", round, exit_code: diffRes.exit_code, tail: lines(diffRes.stdout).slice(-20) };
+  }
+  const change = await fullShellOutput(diffRes);
   const review = await agents.run({
-    agent_type: "explorer",
+    agent_type: "subagent",
     delegation_allowance: 0,
-    tools: ["read_file", "grep", "glob", "list_dir"],
+    tools: ["read_file", "grep", "glob", "run_code"],
     phase: `review-${round}`,
     schema: reviewSchema,
-    prompt: `Review the pkg/client changes for correctness and edge cases.\nImplementer report: ${JSON.stringify(impl.data)}`,
+    prompt: `Review the pkg/client changes for correctness and edge cases.\nDiff:\n${change}\nImplementer report: ${JSON.stringify(impl.data)}`,
     intent: `Review pkg/client fix (round ${round})`,
   });
   if (review.status !== "completed" || !review.structured_valid || !review.data) {

@@ -100,8 +100,10 @@ func (s *Session) hasAcceptedTerminalCommunicate() bool {
 // runs first each pass.
 //
 // It walks the same liveDirectSubagents path as treeHasOutstandingWork,
-// skipping stop-gated, fatally failed, and drain-abandoned children
-// identically: they are never driven, so nothing they hold can convert.
+// skipping stop-gated and drain-abandoned children identically: they are never
+// driven, so nothing they hold can convert. A fatally failed child is still
+// live while it finalizes and announces its terminal result, and is skipped
+// only once that finalize tail has released it.
 func (s *Session) subtreeHasLiveTerminalDrainWork() (bool, error) {
 	if s.jobManager != nil {
 		n, err := s.jobManager.outstandingDrainJobCount()
@@ -121,11 +123,14 @@ func (s *Session) subtreeHasLiveTerminalDrainWork() (bool, error) {
 		// one-shot drain exit before the delegate's result was announced
 		// (issue #3531).
 		active, child := s.subagentActive(sub)
-		if child != nil && (s.childStopGated(child.id) || s.childFatalRunGated(child.id) || s.childDrainAbandoned(child.id)) {
+		if child != nil && (s.childStopGated(child.id) || s.childDrainAbandoned(child.id)) {
 			continue
 		}
 		if active {
 			return true, nil
+		}
+		if child != nil && s.childFatalRunGated(child.id) {
+			continue
 		}
 		if child != nil {
 			live, err := child.subtreeHasLiveTerminalDrainWork()

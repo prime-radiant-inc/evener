@@ -84,8 +84,6 @@ type SessionConfig struct {
 	// by the parent runtime so children share CPU/worker limits without owning
 	// pool-wide teardown.
 	codeWorkerPoolInherited bool
-	rootCodeBudget          *codemode.RootCodeBudget
-	rootCodeBudgetInherited bool
 
 	// MemoryStateRoot is the owning runtime host's binding, never persisted.
 	// An empty state root leaves library sessions without memory access.

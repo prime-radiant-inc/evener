@@ -413,9 +413,10 @@ func earlyCompactThresholdTokens(window int, taskSeam bool) int {
 func earlyCompactDisclosure(usedTokens int, loadedNames []string) string {
 	approxK := (usedTokens + 500) / 1000
 	advice := fmt.Sprintf(
-		"Context has grown to ~%dk tokens. Between tasks or before another large step, "+
-			"you can call `compact_context` to fold older history into a summary checkpoint "+
-			"while keeping exact details in `note_to_self`.",
+		"Context has grown to ~%dk tokens. Before your next tool call or large step, "+
+			"call `compact_context` now to fold older history into a summary checkpoint, "+
+			"keeping exact details in `note_to_self`. Delaying leaves this growing history "+
+			"on every later request.",
 		approxK,
 	)
 	return appendCompactSkillReloadAdvice(advice, loadedNames)

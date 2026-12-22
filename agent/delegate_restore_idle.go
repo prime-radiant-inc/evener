@@ -122,8 +122,6 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		artifactStoreInherited:    true,
 		codeWorkerPool:            s.codeWorkerPool,
 		codeWorkerPoolInherited:   true,
-		rootCodeBudget:            s.rootCodeBudget,
-		rootCodeBudgetInherited:   true,
 		deferRestoreSideEffects:   true,
 		sandboxProvisioned:        true,
 		spawn: spawnConfig{

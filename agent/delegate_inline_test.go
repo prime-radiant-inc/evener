@@ -22,6 +22,8 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -935,6 +937,31 @@ func TestInlineDelegate_ClosedSchemaRejectsExternalRefBeforeSpawn(t *testing.T) 
 	}
 	if snap := root.delegateController.Snapshot(); len(snap.rows) != 0 {
 		t.Fatalf("spawned %d delegate(s) despite invalid schema, want 0", len(snap.rows))
+	}
+}
+
+func TestInlineDelegate_UnavailableSandboxControlReportsCapabilityError(t *testing.T) {
+	t.Parallel()
+	root := newInlineTestSession(t, &inlineBlockingAdapter{}, func(cfg *SessionConfig) {
+		cfg.CodeMode = true
+		cfg.testOnly.sandboxProber = sandboxtest.FakeProber{Facts: sandbox.HostFacts{OS: "linux", Home: t.TempDir()}}
+	})
+
+	_, err := root.codeAgents.Run(context.Background(), context.Background(), "outer-sbx-1", "cell-sbx-1", codemode.BridgeAgentRunRequest{
+		Prompt:  "attempt unavailable sandbox control",
+		Sandbox: "read-only",
+	})
+	if err == nil {
+		t.Fatal("expected unavailable sandbox control to be rejected")
+	}
+	if !strings.Contains(err.Error(), "delegate sandbox controls unavailable in this session: sandbox") {
+		t.Fatalf("err = %v, want actionable unavailable-sandbox capability error", err)
+	}
+	if strings.Contains(err.Error(), "additionalProperties") {
+		t.Fatalf("err = %v, want capability error, not raw schema validation", err)
+	}
+	if snap := root.delegateController.Snapshot(); len(snap.rows) != 0 {
+		t.Fatalf("spawned %d delegate(s) despite unavailable sandbox, want 0", len(snap.rows))
 	}
 }
 

@@ -2281,11 +2281,11 @@ func TestExecuteCell_ResponseTooLargePreservesArtifactRef(t *testing.T) {
 	}
 }
 
-func TestExecuteCell_LLMQueryLimitsBudgetRPCAndEvidence(t *testing.T) {
+func TestExecuteCell_LLMQueryLimitsAndEvidence(t *testing.T) {
 	t.Parallel()
 
 	var (
-		okResp, overPromptResp, overCountResp, budgetResp codemodewire.HostResponsePayload
+		okResp, overPromptResp, overCountResp codemodewire.HostResponsePayload
 	)
 	pool := NewWorkerPool(PoolConfig{
 		MaxActiveCPU:   2,
@@ -2308,7 +2308,6 @@ func TestExecuteCell_LLMQueryLimitsBudgetRPCAndEvidence(t *testing.T) {
 				overPromptResp = call("hc_q0", "llm_query", map[string]any{"prompt": strings.Repeat("x", 25)})
 				okResp = call("hc_q1", "llm_query", map[string]any{"prompt": "hi", "intent": "Greet", "phase": "p1"})
 				overCountResp = call("hc_q2", "llm_query", map[string]any{"prompt": "second"})
-				budgetResp = call("hc_b", "budget", map[string]any{})
 				done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
 				_ = send(done)
 			}), nil
@@ -2316,11 +2315,6 @@ func TestExecuteCell_LLMQueryLimitsBudgetRPCAndEvidence(t *testing.T) {
 	})
 	defer pool.Close()
 
-	budget := NewRootCodeBudget(BudgetConfig{
-		MaxLLMQueries: 10,
-		MaxAgentRuns:  5,
-		MaxTokens:     25_000,
-	})
 	lease, err := pool.Acquire(context.Background(), "sess-llm-limits")
 	if err != nil {
 		t.Fatalf("Acquire: %v", err)
@@ -2333,16 +2327,12 @@ func TestExecuteCell_LLMQueryLimitsBudgetRPCAndEvidence(t *testing.T) {
 		CellGen: 1,
 		Code:    "return 1",
 		Lease:   lease,
-		Budget:  budget,
 		Limits: CellLimits{
 			MaxLLMQueries:     1,
 			MaxLLMPromptChars: 16,
 		},
 		Host: &stubBridgeHost{
 			llmQuery: func(ctx context.Context, req BridgeLLMRequest) BridgeLLMResult {
-				if RootBudgetFromContext(ctx) != budget {
-					return BridgeLLMResult{Err: errors.New("missing RootCodeBudget on cellCtx")}
-				}
 				return BridgeLLMResult{
 					Text:           "hello back",
 					RequestedRoute: "fast",
@@ -2365,16 +2355,6 @@ func TestExecuteCell_LLMQueryLimitsBudgetRPCAndEvidence(t *testing.T) {
 	}
 	if overCountResp.OK || overCountResp.Error == nil || overCountResp.Error.Name != "LimitError" || overCountResp.Error.Code != "max_llm_queries" {
 		t.Fatalf("overCountResp = %+v, want LimitError(max_llm_queries)", overCountResp)
-	}
-	if !budgetResp.OK {
-		t.Fatalf("budgetResp = %+v, want OK", budgetResp)
-	}
-	var snap BudgetSnapshot
-	if err := json.Unmarshal(budgetResp.Result, &snap); err != nil {
-		t.Fatalf("unmarshal budget snapshot: %v", err)
-	}
-	if snap.MaxTokens != 25_000 || snap.MaxLLMQueries != 10 || snap.MaxAgentRuns != 5 {
-		t.Fatalf("budget snapshot = %+v, want MaxTokens=25000 MaxLLMQueries=10 MaxAgentRuns=5", snap)
 	}
 	if len(res.Evidence.LLMCalls) != 1 || res.Evidence.LLMCalls[0].ActualRoute != "openai/gpt-mini" ||
 		res.Evidence.LLMCalls[0].CacheReadTokens != 8 || res.Evidence.LLMCalls[0].TotalTokens != 38 ||

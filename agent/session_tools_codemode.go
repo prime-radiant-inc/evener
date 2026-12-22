@@ -98,47 +98,6 @@ func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) 
 	return codemode.NewWorkerPool(poolCfg), true
 }
 
-func resolveRootCodeBudget(cfg SessionConfig, workerPool *codemode.WorkerPool) *codemode.RootCodeBudget {
-	if cfg.rootCodeBudgetInherited {
-		return cfg.rootCodeBudget
-	}
-	if cfg.rootCodeBudget != nil {
-		return cfg.rootCodeBudget
-	}
-	mode, err := NormalizeToolMode(cfg.ToolMode)
-	if err != nil {
-		mode = ToolModeHybrid
-	}
-	if cfg.CodeMode && mode != ToolModeDirect && workerPool != nil && workerPool.HasSpawnFn() {
-		return codemode.NewRootCodeBudget(codemode.BudgetConfig{})
-	}
-	return nil
-}
-
-// effectiveRootCodeBudget returns the active tree-wide RootCodeBudget from ctx
-// or this session, or nil for ordinary sessions without a code budget (zero overhead).
-func (s *Session) effectiveRootCodeBudget(ctx context.Context) *codemode.RootCodeBudget {
-	if b := codemode.RootBudgetFromContext(ctx); b != nil {
-		return b
-	}
-	if s != nil {
-		return s.rootCodeBudget
-	}
-	return nil
-}
-
-// shouldGateRootCodeBudget reports whether outbound model rounds on s with ctx
-// should hard-refuse when RootCodeBudget is exhausted. Descendant delegates
-// (rootCodeBudgetInherited) and calls carrying an explicit cell budget on ctx
-// are hard-gated; the root session's own outer turns record spend without
-// aborting so the root can always synthesize completed child results.
-func (s *Session) shouldGateRootCodeBudget(ctx context.Context) bool {
-	if s != nil && s.cfg.rootCodeBudgetInherited {
-		return true
-	}
-	return codemode.RootBudgetFromContext(ctx) != nil
-}
-
 // canRunCode reports whether run_code is enabled AND backed by a configured
 // worker spawn capability.
 func (s *Session) canRunCode() bool {
@@ -147,6 +106,8 @@ func (s *Session) canRunCode() bool {
 	}
 	return s.codeWorkerPool != nil && s.codeWorkerPool.HasSpawnFn()
 }
+
+const codeModeOnlyWorkflowGuidance = `Multi-shard work: recon actual code/tests first and record the starting base SHA (git rev-parse HEAD); commit a boundary-only contract (verified existing public signatures, cross-shard data shapes, owned paths, invariants, test commands) before spawning worktree agents. Do not rewrite the user's task into root-authored pseudocode: include the relevant verbatim task requirements in every shard prompt and have shards verify their work against both the contract and the original prompt. Inline delegates are cell-scoped and never notify a later turn: run_code's cell timer pauses while agents.run, h.wait(), and agents.send await a delegate, so pass timeout_ms on the delegate operation itself (for h.wait(), in the agents.spawn(opts) call; agents.send takes it in opts) and integrate every shard before finishing. After merging and passing tests, run one fresh read-only analytical audit with agents.run({agent_type: "subagent", delegation_allowance: 0, tools: ["read_file", "grep", "glob", "run_code"], prompt: "<verbatim task requirements and the merged git diff <base>..HEAD audit request>"}) to check every requirement, edge case, exact literal, event ordering, and signature mismatch against the actual merged diff. Include shell in that tools list only when a confirmed enforcing read-only OS sandbox is active; otherwise omit it and pass the merged git diff in the prompt. The explorer role is a low-effort scout and must not be used for this requirement audit. Fix gaps and rerun the full suite. Never edit test expectations to match code.`
 
 const (
 	runCodeHybridDescription = `Run ES2020 async JS in a persistent QuickJS workspace (no TS/network; confined fs/fs.promises/path/Buffer/process globals/require/import; top-level await/return; structured-cloneable const/let/var survive restore/compaction; tools.*, artifacts.*, llm.query/llm.map, agents.run, agents.spawn, agents.send, phase, log, globalThis.image, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel). Tools: await tools.shell({command,intent}) -> .output/.stdout; artifacts.last(tool?)/artifacts.list() or artifact:/job:/call:/"last". MCP tools (tools.<server>__<tool>) live here: tools.search(q) or tools.list().`
@@ -159,8 +120,9 @@ APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - tools.web_fetch({url,question,intent}) | tools.task_list({add?,update?,intent}) | tools.grep/glob/list_dir | await tools.search(q) -> [{name,summary,...}], describe(n), list(); invoke MCP/other tools as tools.<name>(args)
 - artifacts.stat(ref) | artifacts.read(ref,{offsetBytes?,maxBytes?}) | artifacts.lines(ref,{startLine?,count?}) | artifacts.search(ref,pat,{offsetBytes?,limit?,ignoreCase?,contextLines?}) | artifacts.list({limit?}) | artifacts.last(tool?) — ref accepts artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"; artifacts.last(tool?) and artifacts.list() are outer-call lookups (prior outer turns before switching modes or outer allowed tools), resolving to {bytes,callId,data,ref,tool,truncated} with .stdout aliasing .data for outer shell calls
 - llm.query(prompt,{system?,model?,schema?,max_tokens?,repair?,intent?}) | llm.map(items,buildPrompt,{concurrency?,on_error?,...})
-- helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel, workspace.budget().
-Reach for this on repeated loops (multi-step build/diff/verify harnesses, cross-file scans/rewrites, combinatoric checks) and keep parsed datasets in named top-level [workspace] variables across turns.`
+- agents.run(opts) awaits one delegate; const h = await agents.spawn(opts); await h.wait() in the same cell (spawn handles are cell-scoped; unawaited spawns are torn down at cell exit); agents.send(id,msg) resumes a settled delegate. Scope delegate checks to owned paths; run the full suite once in the root.
+- helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel.
+Reach for this on repeated loops (multi-step build/diff/verify harnesses, cross-file scans/rewrites, combinatoric checks) and keep parsed datasets in named top-level [workspace] variables across turns.` + " " + codeModeOnlyWorkflowGuidance
 )
 
 // defRunCode builds the default (hybrid) tool definition for run_code.
@@ -264,7 +226,6 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		Lease:           lease,
 		Host:            host,
 		Catalog:         s.buildCodeCatalog(),
-		Budget:          s.effectiveRootCodeBudget(outerTurnCtx),
 		Workspace:       ws,
 		Clock:           s.sclock(),
 	})
@@ -274,7 +235,7 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		tornDownAgents = s.codeAgents.TeardownCell(outerTurnCtx, cellID)
 	}
 	if len(tornDownAgents) > 0 {
-		notice := fmt.Sprintf("[torn_down_agents] stopped unawaited agents.spawn handle(s) on cell exit: %s (await handle.wait() inside the same cell or use agents.run(); resume settled delegates via agents.send(id, msg))", strings.Join(tornDownAgents, ", "))
+		notice := fmt.Sprintf("[torn_down_agents] stopped unawaited agents.spawn handle(s) on cell exit: %s (await handle.wait() inside the same cell or use agents.run(); resume settled delegates via agents.send(id, msg); inline delegates never notify a later turn, so inspect worktrees and restart unfinished shards in a new cell before finishing)", strings.Join(tornDownAgents, ", "))
 		for _, out := range []*string{&cellRes.Output, &cellRes.FullOutput} {
 			if *out != "" && !strings.HasSuffix(*out, "\n") {
 				*out += "\n"

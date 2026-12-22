@@ -922,6 +922,134 @@ func TestDrainAbandonmentDoesNotFenceSuccessorGeneration(t *testing.T) {
 	}
 }
 
+func TestQuietYieldLeavesUnstoppedDelegateAbandonmentUnarmed(t *testing.T) {
+	f := newWedgedDelegateFixture(t, "dlg_quiet_wait")
+	f.root.mu.Lock()
+	f.root.comm.roundQuiet = true
+	f.root.mu.Unlock()
+	if !f.root.quietlyYielded() {
+		t.Fatal("root did not enter the quiet-yield boundary")
+	}
+	if ref := f.root.drainAbandonmentReference(f.clk.Now()); !ref.IsZero() {
+		t.Fatalf("quiet yield set drain abandonment reference = %v, want zero", ref)
+	}
+	f.clk.Advance(DrainStallTimeout * 10)
+	f.root.markDrainAbandonedDelegates(f.clk.Now(), time.Time{})
+	if f.root.childDrainAbandoned(f.child.ID()) {
+		t.Fatal("quiet-yielded root abandoned a running unstopped delegate")
+	}
+}
+
+// A quiet yield enters the drain unarmed because the root is waiting on
+// managed work. When a later notification turn accepts a terminal communicate,
+// the root has declared the work over: the drain must arm its abandonment
+// reference then, or a still-open unstopped delegate holds the drain open
+// forever instead of reaching its two grace windows.
+func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
+	f := newWedgedDelegateFixture(t, "dlg_quiet_terminal")
+	f.root.mu.Lock()
+	f.root.comm.roundQuiet = true
+	f.root.mu.Unlock()
+
+	// One queued notification drives the post-yield turn. The injected process
+	// stands in for that turn: it consumes the notification and accepts the
+	// terminal communicate the model's reply would have accepted.
+	f.root.pendingJobNotifsMu.Lock()
+	f.root.pendingJobNotifs = append(f.root.pendingJobNotifs, jobNotification{
+		Kind:   jobNotificationKindTerminal,
+		JobID:  "job_quiet_terminal",
+		Status: "completed",
+	})
+	f.root.pendingJobNotifsMu.Unlock()
+	turnRan := make(chan struct{}, 1)
+	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
+		f.root.pendingJobNotifsMu.Lock()
+		f.root.pendingJobNotifs = nil
+		f.root.pendingJobNotifsMu.Unlock()
+		f.root.acceptTerminalCommunicate()
+		select {
+		case turnRan <- struct{}{}:
+		default:
+		}
+		return "terminal reply", nil
+	}
+
+	d := newStallDriverWithProcess(t.Context(), f.root, process)
+	d.releaseKick(t)
+	select {
+	case <-turnRan:
+	case <-d.done:
+		t.Fatal("drain returned before the terminal turn ran")
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatal("drain never ran the queued notification turn")
+	}
+
+	// The notification turn loops immediately, so its next pass arms the drain
+	// reference and blocks at the kick. Release that pass to reach the park the
+	// recheck handshakes below drive.
+	d.releaseKick(t)
+	d.assertParked(t, "the armed drain pass must keep waiting")
+
+	advance := func() {
+		f.clk.Advance(DrainStallTimeout + time.Second)
+		select {
+		case d.recheck <- f.clk.Now():
+		case <-d.done:
+			t.Fatal("drain returned before completing its grace windows")
+		case <-time.After(stallHandshakeTimeout):
+			t.Fatal("drain did not accept a recheck tick")
+		}
+		d.releaseKick(t)
+	}
+
+	advance()
+	d.assertParked(t, "the first full grace window must not abandon")
+	if f.root.childDrainAbandoned(f.child.ID()) {
+		t.Fatal("drain abandoned the unstopped delegate after only one grace window")
+	}
+
+	// The second window completes the policy. The drain may return before or
+	// after this final kick, so accept either and then wait for its outcome.
+	f.clk.Advance(DrainStallTimeout + time.Second)
+	select {
+	case d.recheck <- f.clk.Now():
+	case <-d.done:
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatal("drain did not accept the final recheck tick")
+	}
+	select {
+	case <-d.top:
+		d.releaseKickSend(t)
+	case <-d.done:
+	}
+	select {
+	case <-d.done:
+	case <-time.After(stallHandshakeTimeout):
+		t.Fatal("drain kept waiting on an unstopped delegate after the accepted terminal reply")
+	}
+	if d.err != nil {
+		t.Fatalf("drain returned error: %v", d.err)
+	}
+	if !f.root.childDrainAbandoned(f.child.ID()) {
+		t.Fatal("drain returned without recording the unstopped delegate's abandonment")
+	}
+}
+
+func TestDelegateAbandonedByDrainExplicitStopStillWorksWithoutDrainReference(t *testing.T) {
+	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	open := delegateSnapshot{currentRunOpen: true, pendingStopAt: base}
+	if !delegateAbandonedByDrain(open, base.Add(DrainStallTimeout), time.Time{}) {
+		t.Fatal("explicit stop did not abandon after the stall window without a drain reference")
+	}
+	if delegateAbandonedByDrain(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
+		t.Fatal("explicit stop abandoned before the stall window")
+	}
+	unstopped := delegateSnapshot{currentRunOpen: true, latestProductiveActivityAt: base}
+	if delegateAbandonedByDrain(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
+		t.Fatal("unstopped delegate abandoned without a terminal drain reference")
+	}
+}
+
 // seedForwardedChildPending records, in the PARENT's job store, a terminal
 // managed job owned by the child and still owing a notification — the drive
 // signal driveChildrenWithUndeliveredAttention settles on a successful handoff.

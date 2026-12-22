@@ -488,7 +488,6 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	cfg.applyDefaults()
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
-	rootBudget := resolveRootCodeBudget(cfg, workerPool)
 
 	owner := cfg.LifetimeContext
 	if owner == nil {
@@ -568,7 +567,6 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		ownsArtifactStore:             ownsArtifactStore,
 		codeWorkerPool:                workerPool,
 		ownsCodeWorkerPool:            ownsCodeWorkerPool,
-		rootCodeBudget:                rootBudget,
 		subscriberCountFn:             cfg.spawn.subscriberCount,
 	}
 	s.codeAgents = newSessionCodeAgentHost(s)
@@ -983,8 +981,6 @@ type RestoreSessionConfig struct {
 	// codeWorkerPoolInherited marks a root-tree code worker pool handed down
 	// by the parent runtime. See SessionConfig.codeWorkerPoolInherited.
 	codeWorkerPoolInherited bool
-	rootCodeBudget          *codemode.RootCodeBudget
-	rootCodeBudgetInherited bool
 }
 
 func loadSessionMetaForRestore(restoreCfg RestoreSessionConfig, stateDir, id string) (schema.SessionMeta, error) {
@@ -1110,8 +1106,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.artifactStoreInherited = restoreCfg.artifactStoreInherited
 	cfg.codeWorkerPool = restoreCfg.codeWorkerPool
 	cfg.codeWorkerPoolInherited = restoreCfg.codeWorkerPoolInherited
-	cfg.rootCodeBudget = restoreCfg.rootCodeBudget
-	cfg.rootCodeBudgetInherited = restoreCfg.rootCodeBudgetInherited
 	if restoreCfg.spawn.parentSessionID != "" {
 		cfg.spawn = restoreCfg.spawn
 	}
@@ -1180,7 +1174,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.applyDefaults()
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
-	rootBudget := resolveRootCodeBudget(cfg, workerPool)
 	defer func() {
 		if !restoreComplete {
 			if ownsArtifactStore {
@@ -1390,7 +1383,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		ownsArtifactStore:           ownsArtifactStore,
 		codeWorkerPool:              workerPool,
 		ownsCodeWorkerPool:          ownsCodeWorkerPool,
-		rootCodeBudget:              rootBudget,
 		subscriberCountFn:           cfg.spawn.subscriberCount,
 	}
 	s.codeAgents = newSessionCodeAgentHost(s)
