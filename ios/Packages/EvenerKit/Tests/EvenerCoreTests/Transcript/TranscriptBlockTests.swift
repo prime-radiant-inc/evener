@@ -1587,6 +1587,29 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(stepBlocks(open).allSatisfy { $0.isOpen })
     }
 
+    @Test func aFailedCallAtCustomWithIntentAndCallsOffIsTheCountedRowIntentShows() async throws {
+        var custom = TranscriptVerbosity.tools
+        custom.content = .init(kind: .custom, custom: .init(toolIntent: false, toolCalls: false))
+        var settled = tool("settled")
+        settled.description = "Read the notes"
+        var failed = tool("failed", "shell", failed: true)
+        failed.description = "Run the checks"
+        let unstated = tool("unstated")
+        let turn = makeTurn([settled, failed, unstated])
+
+        let blocks = await arrange([turn], verbosity: custom)
+
+        // The settled call with an intent stays hidden; the one that states
+        // none stays the bare call.
+        #expect(actionGroup(blocks)?.block.actionTally == ActionTally(count: 2, failed: 1, isRunning: false))
+        #expect(stepBlocks(blocks).map { $0.row.id } == ["unstated"])
+        guard case .activity(let bare)? = stepBlocks(blocks).first?.row.content else { Issue.record(); return }
+        #expect(!bare.intentOnly)
+        let shown = try #require(failedRow(blocks, id: "failed"))
+        let intent = try #require(failedRow(await arrange([turn], verbosity: .intent), id: "failed"))
+        #expect(shown.content == intent.content)
+    }
+
     @Test func imagesFromACallDoNotBecomeExtraActions() async throws {
         var screenshot = tool("shot", "screenshot")
         screenshot.outputImages = [ItemImage(src: "/doc/image?1")]
