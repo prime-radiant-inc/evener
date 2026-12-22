@@ -99,12 +99,65 @@ struct EntryWindow {
     let expanded: Bool
     /// How many times "Show more" was tapped.
     let more: Int
+    /// The collection is a list that holds no object or list.
+    var isPlainList = false
 
     /// A nested collection stands as its count until its items are shown.
     var collapsed: Bool { depth >= (compact ? 2 : 3) && !expanded }
 
     /// How many of `count` entries are listed.
-    func visible(_ count: Int) -> Int { min(count, compact ? (depth == 0 ? 3 : 1) : 12 + 20 * more) }
+    func visible(_ count: Int) -> Int {
+        min(count, compact ? (depth == 0 || isPlainList ? 3 : 1) : 12 + 20 * more)
+    }
+
+    /// How many of `count` entries are left out.
+    func hidden(_ count: Int) -> Int { count - visible(count) }
+}
+
+extension EntryWindow {
+    /// The window on `value`, which sits inside `depth` other collections.
+    init(of value: JSONValue, compact: Bool, depth: Int, expanded: Bool = false, more: Int = 0) {
+        self.init(compact: compact, depth: depth, expanded: expanded, more: more, isPlainList: Self.isPlainList(value))
+    }
+
+    private static func isPlainList(_ value: JSONValue) -> Bool {
+        guard case .array(let items) = value else { return false }
+        return items.allSatisfy { item in
+            switch item {
+            case .array, .object: false
+            default: true
+            }
+        }
+    }
+}
+
+/// How much a compact preview leaves out, by what it is.
+enum PreviewLeftOut {
+    case items(Int), fields(Int), results(Int)
+}
+
+/// The line that ends a compact preview which leaves something out. The
+/// whole of it is on the call's Full details.
+private struct PreviewLeftOutLine: View {
+    let leftOut: PreviewLeftOut
+
+    var body: some View {
+        words
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+            .accessibilityIdentifier("tool.more")
+    }
+
+    private var words: Text {
+        switch leftOut {
+        case .items(let count):
+            Text("^[\(count) more item](inflect: true)", comment: "On an opened tool call: how many of a list's items its preview leaves out.")
+        case .fields(let count):
+            Text("^[\(count) more field](inflect: true)", comment: "On an opened tool call: how many of an object's fields its preview leaves out.")
+        case .results(let count):
+            Text("^[\(count) more result](inflect: true)", comment: "On an opened tool call: how many of the call's results its preview leaves out.")
+        }
+    }
 }
 
 /// Recorded messages, structured values and resources from a tool. Each
@@ -165,9 +218,13 @@ struct ToolResultContent: View {
                     }.textStyle(.supporting)
                 }
             }
-            if count < parts.count, !compact {
-                Button("Show more results") { showMore.grow() }
-                    .accessibilityIdentifier("tool.showMore")
+            if count < parts.count {
+                if compact {
+                    PreviewLeftOutLine(leftOut: .results(parts.count - count))
+                } else {
+                    Button("Show more results") { showMore.grow() }
+                        .accessibilityIdentifier("tool.showMore")
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -207,17 +264,15 @@ struct ToolValueContent: View {
         case .object(let fields):
             if fields.isEmpty { Text("No fields").textStyle(.supporting) }
             else {
-                let keys = Self.orderedKeys(fields)
-                let context = keys.filter { Self.identityKeys.contains($0) }
-                let primary = keys.filter { !Self.identityKeys.contains($0) }
-                let shown = primary.isEmpty ? keys : primary
-                collection(count: shown.count) {
-                    ForEach(shown.prefix(visible(shown.count)), id: \.self) { key in
+                let shown = Self.listedKeys(fields)
+                let context = shown.count == fields.count ? [] : fields.keys.filter { Self.identityKeys.contains($0) }.sorted()
+                collection(count: shown.count, leftOut: PreviewLeftOut.fields) { visible in
+                    ForEach(shown.prefix(visible), id: \.self) { key in
                         if let child = fields[key] {
                             property(key, child)
                         }
                     }
-                    if !compact, !primary.isEmpty, !context.isEmpty {
+                    if !compact, !context.isEmpty {
                         DisclosureGroup("Identifiers") {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(context, id: \.self) { key in
@@ -231,8 +286,8 @@ struct ToolValueContent: View {
             }
         case .array(let items):
             if items.isEmpty { Text("No items").textStyle(.supporting) }
-            else { collection(count: items.count) {
-                ForEach(0..<visible(items.count), id: \.self) { index in
+            else { collection(count: items.count, leftOut: PreviewLeftOut.items) { visible in
+                ForEach(0..<visible, id: \.self) { index in
                     if index > 0 { Divider().accessibilityHidden(true) }
                     if case .object(let fields) = items[index],
                        let heading = Self.titleKeys.first(where: { fields[$0]?.stringValue?.isEmpty == false }),
@@ -262,12 +317,6 @@ struct ToolValueContent: View {
         }
     }
 
-    private var window: EntryWindow {
-        EntryWindow(compact: compact, depth: depth, expanded: showAll.count > 0, more: showMore.count)
-    }
-
-    private func visible(_ count: Int) -> Int { window.visible(count) }
-
     private static let titleKeys = ["title", "name", "subject", "summary", "description", "task", "command"]
     static let identityKeys = LaunchReceiptFields.recordIdentityKeys
 
@@ -280,6 +329,13 @@ struct ToolValueContent: View {
     private static func orderedKeys(_ fields: [String: JSONValue]) -> [String] {
         let first = (titleKeys + ["prompt", "message", "status", "reason"]).filter { fields[$0] != nil }
         return first + fields.keys.filter { !first.contains($0) }.sorted()
+    }
+
+    /// The fields an object lists: its identifiers only when it has no others.
+    static func listedKeys(_ fields: [String: JSONValue]) -> [String] {
+        let keys = orderedKeys(fields)
+        let primary = keys.filter { !identityKeys.contains($0) }
+        return primary.isEmpty ? keys : primary
     }
 
     @ViewBuilder private func record(title: String, heading: String, fields: [String: JSONValue]) -> some View {
@@ -299,16 +355,27 @@ struct ToolValueContent: View {
         }
     }
 
-    @ViewBuilder private func collection(count: Int, @ViewBuilder rows: () -> some View) -> some View {
+    /// A collection of `count` entries: `rows` draws as many of the first as
+    /// it is given, and `leftOut` names the rest in a compact preview.
+    @ViewBuilder private func collection(
+        count: Int, leftOut: (Int) -> PreviewLeftOut, @ViewBuilder rows: (Int) -> some View
+    ) -> some View {
+        let window = EntryWindow(
+            of: value, compact: compact, depth: depth, expanded: showAll.count > 0, more: showMore.count)
         if window.collapsed {
             if compact { Text("\(count) items").textStyle(.caption) }
             else { Button("Show \(count) items") { showAll.grow() }.accessibilityIdentifier("tool.showMore") }
         } else {
             VStack(alignment: .leading, spacing: compact ? 4 : 9) {
-                rows()
-                if count > visible(count), !compact {
-                    Button("Show more (\(count - visible(count)) remaining)") { showMore.grow() }
-                        .accessibilityIdentifier("tool.showMore")
+                rows(window.visible(count))
+                let hidden = window.hidden(count)
+                if hidden > 0 {
+                    if compact {
+                        PreviewLeftOutLine(leftOut: leftOut(hidden))
+                    } else {
+                        Button("Show more (\(hidden) remaining)") { showMore.grow() }
+                            .accessibilityIdentifier("tool.showMore")
+                    }
                 }
             }
         }
