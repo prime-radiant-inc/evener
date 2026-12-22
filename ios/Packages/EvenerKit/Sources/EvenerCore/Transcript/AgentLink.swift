@@ -14,9 +14,9 @@ public struct AgentLink: Equatable, Sendable {
     public let kind: Kind
     /// Where the row goes.
     public let agent: InlineAgent
-    /// What the row calls the agent; nil when only its id is known, which is
-    /// never shown as a name.
-    public var name: String? { agent.knownName }
+    /// What the row calls the agent; nil when the app holds no name for it.
+    /// Neither its id nor its description is shown as a name.
+    public var name: String? { agent.isNamedByDescription ? nil : agent.knownName }
     /// What a message said, as written.
     public let message: String?
     /// The call has not returned: a launch until its receipt, a message

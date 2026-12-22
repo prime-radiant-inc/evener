@@ -8,12 +8,12 @@ public struct InlineAgent: Hashable, Identifiable, Sendable {
         case delegateID(String)
     }
     public let target: Target
+    /// What a list of agents calls it: its name, else its description, else
+    /// its id.
     public let name: String
-    public var id: String {
-        switch target {
-        case .transcript(let ref), .delegateID(let ref): ref
-        }
-    }
+    /// `name` is the agent's description, because the app holds no name for it.
+    var isNamedByDescription = false
+    public var id: String { target.id }
     var ref: String? {
         if case .transcript(let ref) = target { return ref }
         return nil
@@ -23,17 +23,27 @@ public struct InlineAgent: Hashable, Identifiable, Sendable {
     /// not name exactly one entry for it. A delegate id alone can repeat
     /// under two child sessions; a child session cannot.
     public func state(in roster: [SessionDelegate]) -> ActivityRowState? {
-        entry(in: roster).map(subagentState)
+        target.entry(in: roster).map(subagentState)
     }
 
     /// Whether the agent's roster entry (see `state(in:)`) ended in a stop.
     public func endedInStop(in roster: [SessionDelegate]) -> Bool {
-        entry(in: roster).map(EvenerCore.endedInStop) ?? false
+        target.entry(in: roster).map(EvenerCore.endedInStop) ?? false
+    }
+}
+
+extension InlineAgent.Target {
+    var id: String {
+        switch self {
+        case .transcript(let ref), .delegateID(let ref): ref
+        }
     }
 
-    private func entry(in roster: [SessionDelegate]) -> SessionDelegate? {
+    /// The one entry `roster` holds for the agent, or nil when it holds none
+    /// or several.
+    fileprivate func entry(in roster: [SessionDelegate]) -> SessionDelegate? {
         let entries = roster.filter { entry in
-            switch target {
+            switch self {
             case .transcript(let ref): entry.childRef == ref
             case .delegateID(let id): entry.delegateId == id
             }
@@ -65,7 +75,9 @@ public func launchedAgentPageState(call: Activity.State, agent: ActivityRowState
 }
 
 extension SessionScope {
-    private var agentResolver: InlineAgentResolver { InlineAgentResolver(ref: ref, model: thread.model) }
+    private var agentResolver: InlineAgentResolver {
+        InlineAgentResolver(ref: ref, model: thread.model, roster: delegates.delegates.rows)
+    }
 
     /// Ordinary tool steps don't depend on the live delegate projection.
     public func inlineAgents(for row: TranscriptRow) -> [InlineAgent] {
@@ -127,6 +139,9 @@ extension ThreadModel {
 struct InlineAgentResolver {
     let ref: String
     let model: ThreadModel?
+    /// The session's agents as its Agents list holds them, as far as they are
+    /// loaded. They name an agent the record itself does not.
+    var roster: [SessionDelegate] = []
     static let tools: Set<String> = ["delegate", "delegate_send", "job_send_message", "job_status", "job_read_output", "job_list", "job_stop"]
 
     func inlineAgents(for item: ItemModel) -> [InlineAgent] {
@@ -179,24 +194,31 @@ struct InlineAgentResolver {
 
     fileprivate func agent(id: String?, ref explicitRef: String?, name: String?) -> InlineAgent? {
         let source = ref.prefix(while: { $0 != ":" })
-        func target(_ child: String, _ label: String?) -> InlineAgent? {
+        func labelled(_ target: InlineAgent.Target, description: String? = nil) -> InlineAgent {
+            if let known = name?.trimmed.nonBlank ?? target.entry(in: roster)?.name.trimmed.nonBlank {
+                return InlineAgent(target: target, name: known)
+            }
+            guard let description = description?.trimmed.nonBlank else { return InlineAgent(target: target, name: target.id) }
+            return InlineAgent(target: target, name: description, isNamedByDescription: true)
+        }
+        func target(_ child: String, description: String? = nil) -> InlineAgent? {
             guard isValidTranscriptRef(child), child != ref, source != "job",
                   child.prefix(while: { $0 != ":" }) == source else { return nil }
-            return InlineAgent(target: .transcript(child), name: label?.trimmed.nonBlank ?? child)
+            return labelled(.transcript(child), description: description)
         }
-        if let explicitRef = explicitRef?.nonBlank { return target(explicitRef, name) }
+        if let explicitRef = explicitRef?.nonBlank { return target(explicitRef) }
         guard let id = id?.nonBlank, isDelegateID(id) else { return nil }
         var match: InlineAgent?
         for row in model?.delegates ?? [] where row.delegateId == id {
             guard let model, let ref = row.ownedChildRef(of: model),
-                  let child = target(ref, name?.nonBlank ?? row.description) else { continue }
+                  let child = target(ref, description: row.description) else { continue }
             if let match, match.ref != child.ref { return nil }
             match = child
         }
         if let retained = model?.delegateRefs[id] {
             guard retained.count == 1, let child = retained.first, match == nil || match?.ref == child else { return nil }
-            return match ?? target(child, name)
+            return match ?? target(child)
         }
-        return match ?? InlineAgent(target: .delegateID(id), name: name?.trimmed.nonBlank ?? id)
+        return match ?? labelled(.delegateID(id))
     }
 }
