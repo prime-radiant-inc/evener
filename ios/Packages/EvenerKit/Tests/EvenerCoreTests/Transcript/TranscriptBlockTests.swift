@@ -300,6 +300,29 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(Set(hits.map(\.after)) == [" seven", " eight"])
     }
 
+    /// The row draws the intent on one line, each line break as one space.
+    @Test(arguments: ["\n", "\r\n", " \n\n  "])
+    func aSpaceInFindMatchesALineBreakAnIntentDrawsAsASpace(_ lineBreak: String) async throws {
+        let intent = "Read the rules\(lineBreak)for signing"
+        var call = tool("call")
+        call.description = intent
+        let arguments = try JSONEncoder().encode(["file_path": "keys.md", "intent": intent])
+        call.argumentsJSON = String(decoding: arguments, as: UTF8.self)
+        let blocks = await arrange([makeTurn([call])])
+        let row = try #require(stepBlocks(blocks).first?.row)
+        let block = try #require(blocks.first { $0.rowKey == row.key && $0.actionTally == nil })
+
+        #expect(TranscriptMatch.exists(for: "rules for", in: row))
+        let matches = TranscriptMatch.occurrences(of: "rules for", in: block)
+        #expect(matches.map(\.matched) == ["rules for"])
+        let match = try #require(matches.first)
+        #expect(match.before + match.matched + match.after == "Read the rules for signing")
+        let parts = try #require(match.surroundingText(in: block.searchText))
+        #expect(parts.before.isEmpty)
+        // The intent the call's arguments repeat is found once, as it was.
+        #expect(TranscriptMatch.occurrences(of: "signing", in: block).count == 1)
+    }
+
     @Test func findIndexesTheMessageAndRecordedRecipientTogether() async {
         var send = tool("send", "delegate_send")
         send.argumentsJSON = #"{"to":"dlg_1","content":"body-1"}"#
