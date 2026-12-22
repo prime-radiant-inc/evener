@@ -77,7 +77,7 @@ struct ConversationDock: View {
                 // Where the dock owns a half below a fold, the button with no
                 // first row to share cannot float up across the fold: the
                 // scroll's slot holds its line above the composer instead.
-                .frame(minHeight: reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
+                .frame(minHeight: reservesTriageLine ? Metrics.minimumTarget + Self.floatingClearance : 0)
                 // In a short window, permission actions sit beside the
                 // composer. One layout keeps the field's keyboard in place.
                 let essentials =
@@ -128,9 +128,6 @@ struct ConversationDock: View {
                     .offset(y: floatsAboveDock ? -Self.floatingTriageHeight : 0)
             }
         }
-        // The transcript's way back stacks above the button wherever it
-        // floats over the transcript.
-        .preference(key: FloatingTriageHeightKey.self, value: floatsAboveDock ? Self.floatingTriageHeight : 0)
         // No taller than its room allows, so the transcript stays readable
         // above it, unless a decision and the composer need more: those are
         // never pushed out of the room.
@@ -158,7 +155,7 @@ struct ConversationDock: View {
     /// the keyboard up in landscape, puts the decision beside the composer.
     private var essentialHeight: CGFloat {
         essentialsHeight + Self.topInset + Self.bottomInset
-            + (reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
+            + (reservesTriageLine ? Metrics.minimumTarget + Self.floatingClearance : 0)
             + (hasScrollingContent ? leastScrollHeight : 0)
     }
 
@@ -184,7 +181,7 @@ struct ConversationDock: View {
     }
 
     /// How far above the dock's top edge a floating triage button reaches.
-    private static let floatingTriageHeight = Metrics.minimumTarget + triageClearance
+    private static let floatingTriageHeight = Metrics.minimumTarget + floatingClearance
 
     /// The room the dock may take: its share of a room it shares with the
     /// transcript, or what it always keeps, whichever is more, and never
@@ -198,9 +195,10 @@ struct ConversationDock: View {
     private static let bottomInset: CGFloat = 8
     /// The inset the floating triage button carries from the dock's edge.
     private static let triageEdgeInset: CGFloat = 12
-    /// How far the floating triage button clears the composer when no first
-    /// row shares its line.
-    private static let triageClearance: CGFloat = 10
+    /// How far what floats over the transcript clears the dock: the triage
+    /// button when no first row shares its line, and the way back to the live
+    /// end, which shares that line.
+    static let floatingClearance: CGFloat = 10
     /// The trailing edge the floating triage button keeps for itself: its tap
     /// target, the edge inset it carries, and a gap before the content. The
     /// reserve sits inside the dock's outer inset, so the content clears the
@@ -211,19 +209,6 @@ struct ConversationDock: View {
     /// the line the floating triage button shares when there is one, so it
     /// never covers the composer's own actions.
     @State private var firstRowHeight: CGFloat = 0
-}
-
-/// How far above the dock the floating triage button reaches, for the
-/// transcript's way back to stack above it.
-struct FloatingTriageHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-extension EnvironmentValues {
-    /// The height of the floating triage button above the dock, zero while
-    /// it is away or shares the dock's first row.
-    @Entry var floatingTriageHeight: CGFloat = 0
 }
 
 /// Only these values change what the button's menu shows. A Board pulse or

@@ -141,9 +141,6 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
     private let alignsSendWithRail: Bool
     private let transcript: Transcript
     private let dock: Dock
-    /// How far above the dock the floating triage button reaches, which the
-    /// transcript's way back stacks above.
-    @State private var floatingTriageHeight: CGFloat = 0
 
     init(
         showsDock: Bool, holdsOnlyTheQueue: Bool, holdsStopWhenDivided: Bool, alignsSendWithRail: Bool,
@@ -164,7 +161,6 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
             let arrangement = ConversationArrangement(
                 size: proxy.size, folds: proxy.reservedRegions(kind: .division).map(\.frame))
             transcript
-                .environment(\.floatingTriageHeight, floatingTriageHeight)
                 // The dock floats: the transcript fades out under it in
                 // every arrangement, where the system would otherwise keep
                 // the hard edge it draws while the bar is opaque.
@@ -186,7 +182,6 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                             .padding(.bottom, besideRail ? railAdjustment : 0)
                     }
                 }
-                .onPreferenceChange(FloatingTriageHeightKey.self) { floatingTriageHeight = $0 }
         }
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
     }

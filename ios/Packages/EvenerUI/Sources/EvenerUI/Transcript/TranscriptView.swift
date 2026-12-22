@@ -249,11 +249,9 @@ private struct TranscriptPage: View {
                     goToEnd(animated: false)
                 }
             }
-            // The way back to the end floats at the trailing edge, just
-            // above the dock, where lines of prose end short, and past the
-            // reading column where the window is wider than it. It stacks
-            // above the floating triage button when that is out.
-            .overlay(alignment: .bottomTrailing) {
+            // The way back to the end floats centred just above the dock, on
+            // the line the floating triage button takes at the trailing edge.
+            .overlay(alignment: .bottom) {
                 // Away from the end is the transcript's own word for it, and
                 // only while the end is out of sight: a place held near the
                 // end, with the end on screen, is at the end to the eye.
@@ -268,9 +266,6 @@ private struct TranscriptPage: View {
                             goToEnd(animated: true)
                         }
                     }
-                    // The floating triage button's own edge inset, so the
-                    // two share one trailing edge.
-                    .padding(.horizontal, 12)
                 }
             }
             .safeAreaBar(edge: .top, spacing: 0) {
@@ -1075,7 +1070,6 @@ private struct JumpToLatest: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.floatingTriageHeight) private var floatingTriageHeight
 
     var body: some View {
         let findingOrReadingHistory = presentation.find != nil || presentation.showingLocatedHistory
@@ -1089,7 +1083,7 @@ private struct JumpToLatest: View {
                     .transition(.opacity)
             }
         }
-        .padding(.bottom, 10 + floatingTriageHeight)
+        .padding(.bottom, ConversationDock.floatingClearance)
         .animation(reduceMotion ? nil : .default, value: shown)
     }
 
