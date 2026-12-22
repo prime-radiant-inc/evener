@@ -9,10 +9,13 @@ One cell can discover tools, inspect files, make a surgical edit, run a check, r
 ```js
 phase("find-edit-test");
 const matches = await tools.search("edit file", { limit: 3 }); // MCP/registry discovery
-const listing = await tools.glob({ pattern: "lib/**/*.js", intent: "Find source files" });
-const target = listing.paths.find((p) => p.includes("reporter")) ?? listing.paths[0];
-if (!target) return { ok: false, reason: "no matching files", tools: matches };
+const listing = await tools.glob({ pattern: "lib/**/reporter*.js", intent: "Find the reporter fixture" });
+const target = listing.paths[0];
+if (!target) return { ok: false, skipped: true, reason: "missing lib/**/reporter*.js fixture", tools: matches };
 const source = await tools.read_file({ file_path: target, intent: "Read the target source" });
+if (source.content.split("bail: false").length !== 2) {
+  return { ok: false, skipped: true, reason: `expected exactly one "bail: false" in ${target}`, source_chars: source.content.length };
+}
 const edit = await tools.edit_file({
   file_path: target,
   edits: [{ old_string: "bail: false", new_string: "bail: true" }],
@@ -37,7 +40,7 @@ return summary;
 
 ## Basic B: carry state across turns, then dispatch subagents and resume one
 
-Turn 1 leaves structured values in the persistent workspace. Turn 2 reads them back (the top-level binding would also survive; `store`/`load` survives compaction and worker restarts), asks a zero-tool sub-LM to choose targets, then fans out inline delegates in the same cell.
+Turn 1 leaves structured values in the persistent workspace. Turn 2 reads them back (the top-level binding would also survive; `store`/`load` survives compaction and worker restarts), asks a zero-tool sub-LM to choose targets, fans out inline delegates in the same cell, then resumes a settled verifier with a refinement request.
 
 ```js
 // Turn 1: collect and persist a compact worklist
@@ -62,7 +65,7 @@ const handles = await Promise.all(
     agents.spawn({
       agent_type: "subagent",
       delegation_allowance: 0,
-      prompt: `Audit ${file} and return concrete findings plus one suggested test.`,
+      prompt: `Audit ${file} and return concrete findings plus one concrete next check.`,
       tools: ["read_file", "grep", "glob"],
       intent: `Audit ${file}`,
     })
@@ -76,20 +79,14 @@ const results = pick.files.map((file, i) => {
     : { file, status: "failed", error: String(r.reason) };
 });
 
-// A blocking child is one await; after it settles, agents.send resumes that child later.
-// The parent owns the executable commands; the read-only verifier only picks an ID.
-const permittedTests = {
-  unit: "go test ./...",
-  vet: "go vet ./...",
-};
+// The verifier is read-only and shares this checkout; keep it a leaf.
 const verifySchema = {
   type: "object",
   properties: {
     findings: { type: "array", items: { type: "string" } },
-    suggested_test: { type: "string", enum: Object.keys(permittedTests) },
     verdict: { type: "string", enum: ["confirmed", "refuted", "mixed"] },
   },
-  required: ["findings", "suggested_test", "verdict"],
+  required: ["findings", "verdict"],
   additionalProperties: false,
 };
 const verifier = await agents.run({
@@ -97,100 +94,26 @@ const verifier = await agents.run({
   delegation_allowance: 0,
   tools: ["read_file", "grep", "glob", "run_code"],
   schema: verifySchema,
-  prompt: `Verify these audit findings against the code. Findings and suggested tests:\n${JSON.stringify(results)}\nConfirm or refute each finding with exact file/line evidence, then return the single best permitted test ID (${Object.keys(permittedTests).join(", ")}) in suggested_test.`,
+  prompt: `Verify these audit findings against the code:\n${JSON.stringify(results)}\nConfirm or refute each finding with exact file/line evidence.`,
   intent: "Verify audit findings",
 });
-const verifierReady = verifier.status === "completed" && verifier.structured_valid;
-const testId = verifierReady ? verifier.data?.suggested_test : null;
-const permitted = typeof testId === "string" && Object.prototype.hasOwnProperty.call(permittedTests, testId);
-let observed = {
-  test: testId ?? null,
-  command: null,
-  status: verifierReady ? (permitted ? "pending" : "invalid") : "pending",
-  exit_code: null,
-  output_tail: [],
-  transcript_ref: null,
-};
-if (verifierReady && permitted) {
-  const command = permittedTests[testId];
-  const run = await tools.shell({ command, intent: "Run the verifier's permitted test" });
-  if (run.status === "running") {
-    // Do not ask the verifier to judge a clipped preview. A one-shot drain
-    // stops an unwatched job, so watch it and persist the pending verifier.
-    const jobId = run.job_id || (run.transcript_ref?.startsWith("job:") ? run.transcript_ref.slice(4) : null);
-    const watch = jobId
-      ? await tools.job_watch({
-          operation: "create",
-          source: jobId,
-          progress_interval_ms: 120000,
-          note: `Verifier test ${testId} for ${verifier.delegate_id} is still running; report progress and terminal evidence.`,
-        })
-      : null;
-    const pendingKey = `verification_pending:${verifier.delegate_id}`;
-    const pending = {
-      store_key: pendingKey,
-      reason: "the permitted test was promoted to a running job",
-      job_id: jobId,
-      watch_id: watch?.watch_id ?? null,
-      verifier_delegate_id: verifier.delegate_id,
-      next_turn: jobId
-        ? "Yield quietly with communicate({ content: \"Waiting for the watched verification job.\", next: \"log_quietly_and_end_turn\" }) so the one-shot drain waits for the watched job. On the terminal notification, use tools.job_status({ job_id }) for the exit code and the retained transcript/output for the text, then resume this verifier with agents.send(verifier_delegate_id, terminalEvidence)."
-        : "No job id was available, so no watch was registered. Report the check as pending and surface the missing job id; do not claim the job is being watched.",
-    };
-    store(pendingKey, pending);
-    // Next outer turn (communicate is forbidden inside run_code): load the
-    // pending record, yield via communicate with nonempty content and
-    // next=log_quietly_and_end_turn, then on the terminal notification gather
-    // job_status + retained output text and resume the same verifier with
-    // agents.send(verifier_delegate_id, terminalEvidence).
-    return {
-      results,
-      verification: {
-        observed: {
-          test: testId,
-          command,
-          status: "pending",
-          job_id: jobId,
-          transcript_ref: run.transcript_ref || run.artifactRef || null,
-        },
-        verifier: {
-          delegate_id: verifier.delegate_id,
-          status: verifier.status,
-          text: verifier.text,
-          findings: verifier.data?.findings,
-          verdict: verifier.data?.verdict,
-        },
-        pending,
-      },
-    };
-  }
-  observed = {
-    test: testId,
-    command,
-    status: run.status,
-    exit_code: run.exit_code ?? null,
-    output_tail: lines(run.stdout || run.output || "").slice(-40),
-    transcript_ref: run.transcript_ref || run.artifactRef || null,
-  };
+if (verifier.status !== "completed" || !verifier.structured_valid || !verifier.data) {
+  return { results, verifier: { status: verifier.status, text: verifier.text }, refinement: null };
 }
-const followUp = await agents.send(
+// Resume the same settled child to refine the highest-risk finding in place.
+const refinement = await agents.send(
   verifier.delegate_id,
-  observed.status === "pending"
-    ? "No observed test result is available. Explain what remains unverified without running anything."
-    : observed.status === "invalid"
-    ? "The suggested test ID was not permitted, so it was not executed. Explain what remains unverified without running anything."
-    : `I ran the permitted test ${observed.test} with tools.shell. Interpret this observed result and state whether each finding is confirmed:\n${JSON.stringify(observed)}`,
-  { intent: "Interpret observed verification result" }
+  "Refine the highest-risk finding: cite exact file/line evidence and name one concrete next check. Do not run commands.",
+  { intent: "Refine highest-risk finding" }
 );
 return {
   results,
-  verification: {
-    observed,
-    verifier: { status: verifier.status, text: verifier.text, findings: verifier.data?.findings, verdict: verifier.data?.verdict },
-    follow_up: { status: followUp.status, text: followUp.text },
-  },
+  verifier: { status: verifier.status, findings: verifier.data.findings, verdict: verifier.data.verdict, text: verifier.text },
+  refinement: { status: refinement.status, text: refinement.text },
 };
 ```
+
+For a verifier-selected check that needs shell execution or may outlive the cell, load `use_skill(skill_name="running-jobs")` and use the one-shot/background job flow instead of blocking the verifier; Basic B stays read-only.
 
 ## 1. Large MCP / multi-file fan-out and filtering
 
