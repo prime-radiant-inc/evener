@@ -694,7 +694,7 @@ the same change.
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
 | Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions, 7 between mark and state word. `DockCardHeader` (question, approval and harness permission cards): 7 between mark and state word. `TranscriptApproval` and `AcpPermissionDock`: 12 between parts |
 | One chevron, `TextStyle.mark` | `NeedsYouCard`'s chevron is `.caption` semibold |
-| Primary and quiet buttons take the full width at accessibility sizes, approval buttons and Retry stacked | The flat button styles hug their label at every size. `TranscriptApproval` stacks its pair only when it will not fit a line, at the trailing edge |
+| Primary and quiet buttons take the full width at accessibility sizes, approval buttons and Retry stacked | The flat button styles hug their label at every size. `TranscriptApproval` stacks its pair only when it will not fit a line, at the trailing edge, and `FailedTurnCard` keeps Retry at the trailing edge |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | A long notice has the sent message's menu on touch and hold, folded or opened (board 3) | Only a notice that opens in its own line gets it: `FoldedNotice` (`Transcript/NoticeViews.swift`) attaches `messageMenu` only when `NoticeWords.wholeText` is set. Two kinds get none. A notice whose long text opens beneath a short caption (a compaction summary, handed-over notes, a refreshed memory, a hook's output) opens a body with `textSelection(.enabled)` and no menu, so nothing copies the whole notice. A notification row's folded words (`NotificationRow` in `NoticeViews.swift` calls `FoldedNotice` without `wholeText`) have no menu either |
 | An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
@@ -710,12 +710,12 @@ the same change.
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
 | Jump to latest steps aside while a question card is on screen (boards 17 and 18) | Only an approval card does; over a question card it shows while the end is out of sight (`JumpToLatest` in `TranscriptView.swift`) |
-| A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` passes `compact: false`) |
+| A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` cuts a list only for a call that did not fail) |
 | A long error keeps to one line, opens to all its words and has the sent message's menu (board 3) | An error event never folds: `AlertRow` folds only with a title or hint, which it lacks, so all its words show, with no menu |
 | A failed agent start shows at Chat (boards 4 and 12) | Chat hides `delegate`, failed or not (`TranscriptProjector.swift`) |
 | With Tool intent and Tool calls off, a failed call is drawn as at Intent (board 12) | It also shows its call's line under the intent |
 | A Find query with a space matches a line break drawn as a space (board 18) | `TranscriptMatch` searches the words as recorded |
-| A turn's first row starts 12 pt lower than a row of the same turn (boards 2 and 12) | A count line or other aside under one of the turn before gets no gap (`TranscriptBlock.lead`) |
+| A turn's first row starts 12 pt lower than a row of the same turn (boards 2 and 12) | A count line under an aside of the turn before, such as that turn's own count line, gets no gap (`.besideRow` in `TranscriptBlocks.swift`) |
 | Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | The button floats over the transcript's end (`ConversationDock`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
 | While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | Neither steps aside; the card keeps its options, with Next or Send under them |
@@ -753,8 +753,8 @@ mark's diamond, the pulse trace's ticks) are left out.
 The app draws text and code no larger than iOS accessibility size 3: body 40,
 subheadline 36, footnote 33. A person whose iPhone is set to size 4 or 5 sees
 size 3. The cap is one constant, `ReadingPreferences.largestSize`
-(`EvenerUI/Shell/ReadingPreferences.swift`). Boards 13, 21, 28 and 29 draw
-that size. Every role follows its text style, so nothing is a special case in
+(`EvenerUI/Shell/ReadingPreferences.swift`). Boards 13, 21, 27, 28 and 29
+draw that size. Every role follows its text style, so nothing is a special case in
 the type. What changes is layout.
 
 - A row's words wrap to three lines before they truncate. The slot keeps 12
