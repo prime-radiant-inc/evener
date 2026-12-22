@@ -115,6 +115,20 @@ private struct TranscriptWaiting: View {
     }
 }
 
+/// How much of a card a reader can see, in a scroll view showing
+/// `viewport`.
+struct CardSight: Equatable {
+    /// Any of the card is on screen.
+    var showing = false
+
+    init() {}
+
+    init(card: CGRect, in viewport: CGRect) {
+        let height = card.intersection(viewport).height
+        showing = height > 0
+    }
+}
+
 /// The transcript's page: its blocks in one lazy list, the pill that leads
 /// back to the live end, and Find's bar.
 private struct TranscriptPage: View {
@@ -155,6 +169,8 @@ private struct TranscriptPage: View {
     @State private var readingWindow = ReadingWindow()
     @State private var viewportHeight: CGFloat?
     @State private var visibleBlocks: [String] = []
+    /// Any of the approval card is on screen.
+    @State private var approvalInSight = false
     @State private var shelf = TranscriptImageShelf()
     /// The image opened to the full screen.
     @State private var viewing: AttachmentImage?
@@ -224,7 +240,8 @@ private struct TranscriptPage: View {
                 // only while the end is out of sight: a place held near the
                 // end, with the end on screen, is at the end to the eye.
                 if hasApproval || (presentation.find == nil && !presentation.showingLocatedHistory) {
-                    JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval) {
+                    JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval,
+                                 approvalInSight: approvalInSight) {
                         if hasApproval {
                             showApproval()
                         } else if activeQuestion != nil {
@@ -320,6 +337,9 @@ private struct TranscriptPage: View {
                 VStack(alignment: .leading, spacing: 0) {
                     TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
                                    approvalDecided: hasApproval ? decisionMade : nil,
+                                   approvalSighted: { sight in
+                                       approvalInSight = sight.showing
+                                   },
                                    questionAnswered: activeQuestion != nil ? decisionMade : nil,
                                    focusAnswer: { goToEnd(animated: false) }, openImage: { viewing = $0 },
                                    viewportHeight: viewportHeight, revealPassage: { anchor in
@@ -702,6 +722,8 @@ private struct TranscriptList: View {
     let presentation: TranscriptPresentation
     let shelf: TranscriptImageShelf
     let approvalDecided: (() -> Void)?
+    /// Told how much of the approval card the reader can see.
+    let approvalSighted: (CardSight) -> Void
     let questionAnswered: (() -> Void)?
     let focusAnswer: () -> Void
     let openImage: (AttachmentImage) -> Void
@@ -766,6 +788,14 @@ private struct TranscriptList: View {
             }
             if let approvalDecided, !presentation.showingLocatedHistory {
                 TranscriptApproval(approvals: scope.approvals, decided: approvalDecided)
+                    .onGeometryChange(for: CardSight.self) { proxy in
+                        proxy.bounds(of: .scrollView).map {
+                            CardSight(card: CGRect(origin: .zero, size: proxy.size), in: $0)
+                        } ?? CardSight()
+                    } action: { approvalSighted($0) }
+                    .onDisappear { approvalSighted(CardSight()) }
+                    // Outermost, so a scroll to the card finds it while the
+                    // stack has not made it.
                     .id(Self.approvalID)
             }
             // Keep the card in the same stack as the rows above it: a lazy
@@ -1011,6 +1041,8 @@ private struct JumpToLatest: View {
     /// The last of the transcript is on screen.
     let endInSight: Bool
     let hasApproval: Bool
+    /// Any of the approval card is on screen.
+    let approvalInSight: Bool
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1019,7 +1051,10 @@ private struct JumpToLatest: View {
 
     var body: some View {
         let findingOrReadingHistory = presentation.find != nil || presentation.showingLocatedHistory
-        let shown = (hasApproval && findingOrReadingHistory) || (!presentation.isFollowing && !endInSight)
+        let away = !presentation.isFollowing && !endInSight
+        // A card on screen needs no way to it, and the control would sit
+        // over its buttons.
+        let shown = hasApproval ? !approvalInSight && (findingOrReadingHistory || away) : away
         ZStack {
             if shown {
                 control

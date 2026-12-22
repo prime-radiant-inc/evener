@@ -223,12 +223,40 @@ final class DockRoomTests: EvenerUITestCase {
         waitFor("dock.field")
     }
 
+    func testAnApprovalCardOnScreenIsNotCoveredWhileFindIsOpen() {
+        launch("-demo", "-session", "approval")
+        let allow = waitFor("transcript.approval.allow")
+        tap("conversation.find")
+        waitForKeyboard()
+        waitFor("find.field")
+        settle()
+        // The keyboard takes the card's room: bring the card back above it.
+        scrollToControl(allow, in: element("transcript"), upperY: 0.25, lowerY: 0.45)
+        waitUntilStill(allow, "the card came to rest")
+        shot("room-approval-find")
+        XCTAssertFalse(element("transcript.jumpToApproval").exists, "the control sits over the card")
+        XCTAssertTrue(inSightClearOfThePill(allow) && allow.isHittable)
+        XCTAssertTrue(element("transcript.approval.deny").isHittable)
+    }
+
     func testAnApprovalIsDecidedAtTheLargestTextSize() {
         launchAtLargestText("approval")
         waitFor("transcript.approval")
         let transcript = waitFor("transcript")
-        transcript.swipeDown()
-        let review = waitFor("transcript.jumpToApproval")
+        let review = element("transcript.jumpToApproval")
+        XCTAssertFalse(review.exists, "the control sits over the card")
+        // Read back past the card, then further, so the jump starts where
+        // the stack has let the card go. The drags start below the heading.
+        let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.55))
+        let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.9))
+        let readBack = { upper.press(forDuration: 0.04, thenDragTo: lower, withVelocity: .fast, thenHoldForDuration: 0.1) }
+        for _ in 0..<8 where !review.waitForExistence(timeout: 1) {
+            readBack()
+        }
+        waitFor(review)
+        for _ in 0..<3 {
+            readBack()
+        }
         shot("room-largest-approval")
         review.tap()
         let operation = element("transcript.approval.operation")
@@ -236,6 +264,7 @@ final class DockRoomTests: EvenerUITestCase {
         waitUntil("the operation and start of the wrapping target are in view on arrival") {
             operation.isHittable && self.inSight(operation) && target.isHittable
         }
+        waitUntilGone(review)
         shot("room-largest-approval-target")
         let allow = element("transcript.approval.allow")
         scrollToControl(target, in: transcript)
@@ -247,14 +276,16 @@ final class DockRoomTests: EvenerUITestCase {
         shot("room-largest-approval-allowed")
     }
 
-    private func scrollToControl(_ control: XCUIElement, in transcript: XCUIElement) {
+    private func scrollToControl(
+        _ control: XCUIElement, in transcript: XCUIElement, upperY: Double = 0.44, lowerY: Double = 0.84
+    ) {
         for _ in 0..<8 {
             let inReach = control.isHittable
             if inReach && inSightClearOfThePill(control) { break }
             // Cross long lists of options quickly, then use short drags so
             // a wrapping approval target doesn't slide under the top bar.
-            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: inReach ? 0.66 : 0.84))
-            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.44))
+            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: inReach ? min(0.66, lowerY) : lowerY))
+            let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: upperY))
             lower.press(forDuration: 0.04, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.12)
         }
         waitUntil("\(control.identifier) is reachable by scrolling") {
