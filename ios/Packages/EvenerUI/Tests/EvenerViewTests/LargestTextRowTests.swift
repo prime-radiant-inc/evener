@@ -291,11 +291,13 @@ struct LargestTextRowTests {
     }
 
     /// Whether `row` starts with exactly `line`, whatever it opened below.
+    /// What a row opens starts inside the space under its line, so that
+    /// space is not compared.
     private func starts(_ row: some View, with line: some View) throws -> Bool {
         let whole = try image(row)
         let first = try image(line)
         try #require(whole.height >= first.height)
-        let area = CGRect(x: 0, y: 0, width: first.width, height: first.height)
+        let area = CGRect(x: 0, y: 0, width: first.width, height: first.height - Int(Metrics.rowLineInset))
         return try alpha(whole, area) == alpha(first, area)
     }
 
