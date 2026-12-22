@@ -100,7 +100,7 @@ private struct OverviewPage: View {
     var boardRow: NavigationSessionSummary? = nil
     @Environment(AppModel.self) private var app
     @State private var searchText = ""
-    @State private var finishedScan: SessionActivityStore.SearchScanID?
+    @State private var finishedScan: SessionActivityStore.ScanID?
 
     private var query: SessionObjectQuery { SessionObjectQuery(searchText) }
 
@@ -322,7 +322,7 @@ private struct OverviewPage: View {
     }
 
     private func searchPages(
-        _ store: SessionActivityStore, kind: ActivityCollectionKind, scan: SessionActivityStore.SearchScanID?
+        _ store: SessionActivityStore, kind: ActivityCollectionKind, scan: SessionActivityStore.ScanID?
     ) async {
         guard !Task.isCancelled else { return }
         finishedScan = nil

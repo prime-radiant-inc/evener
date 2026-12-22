@@ -124,6 +124,7 @@ struct SessionObjectSearchTests {
         let query = SessionObjectQuery("release")
         let originalContext = try #require(store.jobs.context)
         let originalScan = try #require(store.searchScanID(for: store.jobs, matching: query))
+        let originalWalk = try #require(store.scanID(for: store.jobs))
 
         let search = Task { await store.loadRemaining(.jobs) }
         switch interruption {
@@ -144,11 +145,14 @@ struct SessionObjectSearchTests {
         await eventually { hub.count(.evenerThreadJobsList) == 3 && !store.jobs.read.loading }
         #expect(store.jobs.context == originalContext)
         #expect(store.jobs.rows.map(\.jobId) == ["release-1"])
+        // A walk no query asked for is renamed too, so its view starts it again.
+        #expect(store.scanID(for: store.jobs) != originalWalk)
         if store.searchScanID(for: store.jobs, matching: query) != originalScan {
             await store.loadRemaining(.jobs)
         }
         #expect(store.jobs.complete)
         #expect(store.jobs.rows.map(\.jobId) == ["release-1", "release-2"])
+        #expect(store.scanID(for: store.jobs) == nil)
         #expect(hub.sent(.evenerThreadJobsList).map(\.cursor) == ["", "page-2", "", "page-2"])
     }
 

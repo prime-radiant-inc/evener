@@ -76,7 +76,8 @@ conversation. Native tool evidence links to recorded jobs and watches and
 lets the reader expand the original result after live state changes.
 Evidence for file changes shows the recorded tool receipt after the submitted
 source or diff. An agent launch's evidence reads further pages of the
-session's agents until its agent is listed, so it can show the agent's state.
+session's agents until its agent is listed, so it can show the agent's state,
+and takes that reading up again after a reconnect.
 
 Agents, Jobs and Saved links in iPhone Session details have collection search.
 Agents search their subtree by name, identifier or parent. Jobs search the
