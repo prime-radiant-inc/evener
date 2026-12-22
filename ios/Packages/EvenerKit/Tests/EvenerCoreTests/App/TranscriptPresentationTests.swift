@@ -1037,7 +1037,7 @@ struct TranscriptPresentationTests {
             }
         }
         let calls = [call("delegate", 1), call("delegate_send", 3), call("shell", 5), call("delegate_send", 7, status: "failed")]
-        let (_, hub, handle) = try await indexedSearchConversation(latestTurn: Kit.turn("latest", 31, [
+        let (_, hub, handle) = try await indexedSearchConversation(ref: "local:parent", latestTurn: Kit.turn("latest", 31, [
             calls[0], Kit.item("latest", 2), calls[1], Kit.item("latest", 4), calls[2], Kit.item("latest", 6), calls[3],
             Kit.item("latest", 8),
         ]))
@@ -1050,7 +1050,7 @@ struct TranscriptPresentationTests {
     }
 
     private func indexedSearchConversation(
-        positioned: Bool = false, turnWindows: Bool = false, saved: Bool = false,
+        ref: String = Kit.ref, positioned: Bool = false, turnWindows: Bool = false, saved: Bool = false,
         latestTurn: Turn = Kit.turn("latest", 31, [Kit.item("latest", 30)])
     ) async throws -> (BoardHarness, HubScope, SessionScopeHandle) {
         let wire = try BoardHarness()
@@ -1058,10 +1058,11 @@ struct TranscriptPresentationTests {
         let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
                            settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
         try await wire.connect()
-        let handle = hub.open(Kit.ref)
+        let handle = hub.open(ref)
         let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
         let params = try frame.params(as: ThreadReadParams.self)
         var read = Kit.read([latestTurn], requestGeneration: params.requestGeneration, olderCursor: "page-0")
+        read.thread.evener.ref = ref
         read.thread.evener.capabilities.pageBefore = positioned
         read.thread.evener.capabilities.windowRead = turnWindows
         if saved {
