@@ -218,12 +218,16 @@ struct HubsStoreTests {
         await store.load()
         let added = try await store.add(credential("https://studio.example"))
         try await store.adoptName("Attic", for: added.hub.id)
-
-        try await store.rename(added.hub.id, to: " Attic ")
+        // The hub as a Rename alert showed it, before the next name arrived.
+        let shown = try #require(store.activeHub)
         try await store.adoptName("Cellar", for: added.hub.id)
-        #expect(store.activeHub?.name == "Cellar")
 
-        try await store.rename(added.hub.id, to: "Studio")
+        try await store.rename(shown, to: " Attic ")
+        #expect(store.activeHub?.name == "Cellar")
+        try await store.adoptName("Den", for: added.hub.id)
+        #expect(store.activeHub?.name == "Den")
+
+        try await store.rename(shown, to: "Studio")
         try await store.adoptName("Attic", for: added.hub.id)
         #expect(store.activeHub?.name == "Studio")
     }
@@ -243,7 +247,7 @@ struct HubsStoreTests {
         let store = device.launch()
         await store.load()
         let added = try await store.add(credential("https://studio.example"))
-        try await store.rename(added.hub.id, to: "Studio")
+        try await store.rename(added.hub, to: "Studio")
 
         try await store.adoptName("Attic", for: added.hub.id)
         _ = try await store.add(credential("https://studio.example", token: "rotated"))
@@ -276,7 +280,7 @@ struct HubsStoreTests {
         await store.load()
         store.activate(studio.id)
 
-        try await store.rename(studio.id, to: "  Attic  ")
+        try await store.rename(studio, to: "  Attic  ")
 
         let renamed = try #require(store.hubs.first { $0.id == studio.id })
         #expect(renamed.name == "Attic")
@@ -291,7 +295,7 @@ struct HubsStoreTests {
         let store = try await Device.used(saving: [studio]).launch()
         await store.load()
 
-        await #expect(throws: HubCredentialStoreError.invalidName) { try await store.rename(studio.id, to: "  ") }
+        await #expect(throws: HubCredentialStoreError.invalidName) { try await store.rename(studio, to: "  ") }
         #expect(store.hubs == [studio])
     }
 

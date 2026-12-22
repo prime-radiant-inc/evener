@@ -203,7 +203,7 @@ public struct HubsList: View {
         let name = newName
         Task {
             do throws(HubCredentialStoreError) {
-                try await hubs.rename(hub.id, to: name)
+                try await hubs.rename(hub, to: name)
             } catch .invalidName {
                 // An empty name changes nothing; the hub keeps the one it had.
             } catch {

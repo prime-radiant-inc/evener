@@ -121,17 +121,16 @@ public final class HubsStore {
         return Added(hub: hub, alreadySaved: existing != nil)
     }
 
-    /// Renames a hub. The name is trimmed and must not be empty. The name the
-    /// hub already has is not a choice of the person's, and changes nothing.
-    public func rename(_ id: UUID, to name: String) async throws(HubCredentialStoreError) {
+    /// Renames a hub. The name is trimmed and must not be empty. `shown` is the
+    /// hub as the person saw it when they started: leaving its name as it was
+    /// is not a choice of theirs, and changes nothing, even if the hub has
+    /// since taken another name.
+    public func rename(_ shown: SavedHub, to name: String) async throws(HubCredentialStoreError) {
+        if try SavedHub(name: name, credential: shown.credential).name == shown.name { return }
         await beginTurn()
         defer { endTurn() }
         try await readIfNeeded()
-        if let hub = hubs.first(where: { $0.id == id }),
-           try SavedHub(id: id, name: name, credential: hub.credential, namedByPerson: hub.namedByPerson) == hub {
-            return
-        }
-        _ = try await credentials.rename(id, to: name)
+        _ = try await credentials.rename(shown.id, to: name)
         try await reread()
     }
 
