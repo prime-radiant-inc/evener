@@ -116,22 +116,26 @@ struct KeychainHubQueries {
     }
 }
 
-/// A hub item's data: JSON with the hub's id, name, origin and token.
+/// A hub item's data: JSON with the hub's id, name, origin, token and who
+/// named it.
 enum SavedHubItem {
     private struct Fields: Codable {
         let id: String
         let name: String
         let origin: String
         let token: String
+        let namedByPerson: Bool?
     }
 
     static func encode(_ hub: SavedHub) throws(HubCredentialStoreError) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         do {
-            return try encoder.encode(Fields(id: hub.id.uuidString, name: hub.name, origin: hub.origin.serialized, token: hub.token))
+            return try encoder.encode(Fields(
+                id: hub.id.uuidString, name: hub.name, origin: hub.origin.serialized, token: hub.token,
+                namedByPerson: hub.namedByPerson))
         } catch {
-            preconditionFailure("four strings always encode")
+            preconditionFailure("strings and a boolean always encode")
         }
     }
 
@@ -141,7 +145,10 @@ enum SavedHubItem {
         guard let fields = try? JSONDecoder().decode(Fields.self, from: data),
               fields.id == account, let id = UUID(uuidString: fields.id),
               let origin = try? HubOrigin(fields.origin),
-              let hub = try? SavedHub(id: id, name: fields.name, credential: HubCredential(origin: origin, token: fields.token))
+              let hub = try? SavedHub(
+                  id: id, name: fields.name, credential: HubCredential(origin: origin, token: fields.token),
+                  // An item that does not say was named by the person unless it goes by its host.
+                  namedByPerson: fields.namedByPerson ?? (fields.name != origin.host))
         else { return nil }
         return hub
     }

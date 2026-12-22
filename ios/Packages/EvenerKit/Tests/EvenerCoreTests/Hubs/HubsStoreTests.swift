@@ -189,6 +189,65 @@ struct HubsStoreTests {
         #expect(try await device.credentials.hubs() == [added.hub])
     }
 
+    // MARK: The hub's own name
+
+    @Test func aNameTheHubSendsIsSavedUntilItSendsNone() async throws {
+        let device = try await Device.used()
+        let store = device.launch()
+        await store.load()
+        let added = try await store.add(credential("https://studio.example"))
+
+        try await store.adoptName("  Attic\u{7}\n ", for: added.hub.id)
+        #expect(store.activeHub?.name == "Attic")
+        #expect(try await device.credentials.hubs().map(\.name) == ["Attic"])
+
+        try await store.adoptName("Cellar", for: added.hub.id)
+        #expect(store.activeHub?.name == "Cellar")
+
+        try await store.adoptName("", for: added.hub.id)
+        #expect(store.activeHub?.name == "studio.example")
+    }
+
+    @Test func aLongNameFromTheHubIsCut() async throws {
+        let store = try await Device.used().launch()
+        await store.load()
+        let added = try await store.add(credential("https://studio.example"))
+
+        try await store.adoptName(String(repeating: "a", count: 500), for: added.hub.id)
+
+        #expect(store.activeHub?.name.count == 64)
+    }
+
+    @Test func aNameThePersonTypedOutlastsTheHubs() async throws {
+        let device = try await Device.used()
+        let store = device.launch()
+        await store.load()
+        let added = try await store.add(credential("https://studio.example"))
+        // Typing the address itself is still the person's choice.
+        try await store.rename(added.hub.id, to: "studio.example")
+
+        try await store.adoptName("Attic", for: added.hub.id)
+        _ = try await store.add(credential("https://studio.example", token: "rotated"))
+        try await store.adoptName("Attic", for: added.hub.id)
+
+        #expect(store.activeHub?.name == "studio.example")
+    }
+
+    @Test func onlyHubsThatShareANameAreToldApartByAddress() async throws {
+        let store = try await Device.used().launch()
+        await store.load()
+        let first = try await store.add(credential("https://one.example"))
+        let second = try await store.add(credential("https://two.example"))
+        let third = try await store.add(credential("https://three.example"))
+
+        try await store.adoptName("Attic", for: first.hub.id)
+        try await store.adoptName("Attic", for: second.hub.id)
+
+        let told = store.hubs.reduce(into: [UUID: String]()) { $0[$1.id] = store.addressToTellApart($1) }
+        #expect(told == [first.hub.id: first.hub.origin.serialized, second.hub.id: second.hub.origin.serialized])
+        #expect(told[third.hub.id] == nil)
+    }
+
     // MARK: Renaming
 
     @Test func renamingAHubKeepsItsCredentialAndItsPlaceAsActive() async throws {

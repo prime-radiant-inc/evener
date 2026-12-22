@@ -121,9 +121,18 @@ private func exerciseStore(_ store: some HubCredentialStore) async throws {
     @Test func encodesAHubAsAnItem() throws {
         let hub = try SavedHub(name: "Studio", credential: credential("https://[fd7a:115c:a1e0::1]:9180", token: "s3cret"))
         let data = try SavedHubItem.encode(hub)
-        let fields = try #require(try JSONSerialization.jsonObject(with: data) as? [String: String])
-        #expect(fields == ["id": hub.id.uuidString, "name": "Studio", "origin": "https://[fd7a:115c:a1e0::1]:9180", "token": "s3cret"])
+        let fields = try #require(try JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        #expect(fields == ["id": hub.id.uuidString, "name": "Studio", "origin": "https://[fd7a:115c:a1e0::1]:9180",
+                           "token": "s3cret", "namedByPerson": true])
         #expect(SavedHubItem.decode(data, account: hub.id.uuidString) == hub)
+    }
+
+    // An item that does not say who named it: any name but the host was typed.
+    @Test(arguments: [("hub.example", false), ("Studio", true)])
+    func infersWhoNamedAHub(_ name: String, _ typed: Bool) throws {
+        let id = UUID()
+        let data = Data(#"{"id":"\#(id.uuidString)","name":"\#(name)","origin":"https://hub.example","token":"t"}"#.utf8)
+        #expect(try #require(SavedHubItem.decode(data, account: id.uuidString)).namedByPerson == typed)
     }
 
     @Test func refusesAnItemThatDoesNotDescribeItsHub() throws {

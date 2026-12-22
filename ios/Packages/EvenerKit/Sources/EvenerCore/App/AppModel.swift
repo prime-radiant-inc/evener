@@ -146,6 +146,8 @@ public final class AppModel {
     @ObservationIgnored private var updateRetry: Task<Void, Never>?
     /// How many times in a row the hub in use refused the handshake.
     @ObservationIgnored private var updateRetries = 0
+    /// Stops hearing the name of the hub in use.
+    @ObservationIgnored private var stopFollowingName: (@MainActor () -> Void)?
     /// A notification the person opened, until its hub is in use.
     @ObservationIgnored private var pendingTarget: SessionEventTarget?
     /// The count on the app's icon, as last set.
@@ -379,6 +381,7 @@ public final class AppModel {
         // A rename keeps the connection; another address or token is
         // another hub as far as the connection goes.
         if let hub, hub.hub.id == active.id, hub.hub.origin == active.origin, hub.hub.token == active.token {
+            if hub.hub != active { hub.hub = active }
             return
         }
         connect(to: active)
@@ -436,6 +439,8 @@ public final class AppModel {
             router.reset(keepingShareChooser: transition == .shareDestination)
             updateRetries = 0
         }
+        stopFollowingName?()
+        stopFollowingName = nil
         old?.shutDown()
         hub = next
         guard let next else {
@@ -457,6 +462,7 @@ public final class AppModel {
             self.sessionEventsChanged(changes, catchingUp: catchingUp, on: next)
         }
         followReach(of: next)
+        followName(of: next)
         // A scope that starts out as the next try of a refused handshake
         // owes another try if this one is refused too.
         reachChanged(of: next)
@@ -466,6 +472,20 @@ public final class AppModel {
         let background = activity == .background
         Task { await next.start(inBackground: background) }
         openPendingTarget()
+    }
+
+    // MARK: The hub's name
+
+    /// The hub says its name in each handshake.
+    private func followName(of scope: HubScope) {
+        stopFollowingName = scope.session.listen { [weak self, weak scope] event in
+            guard case .connected = event, let self, let scope,
+                  let info = scope.session.initializeResult?.serverInfo
+            else { return }
+            let id = scope.hub.id
+            // A refused save is tried again at the next handshake.
+            Task { try? await self.hubs.adoptName(info.hubName, for: id) }
+        }
     }
 
     // MARK: A hub that needs an update

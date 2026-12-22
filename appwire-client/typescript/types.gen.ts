@@ -4672,6 +4672,11 @@ export interface ServerInfo {
   os?: string;
   arch?: string;
   roots?: string[];
+  /**
+   * HubName is the name a hub gives itself, for a client to show. Absent
+   * when it has none.
+   */
+  hubName?: string;
 }
 
 export interface SessionActivity {

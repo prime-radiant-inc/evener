@@ -136,7 +136,11 @@ private struct ShareDestinationView: View {
             if app.hubs.hubs.count > 1 {
                 Section {
                     Picker("Hub", selection: Binding(get: { hub.hub.id }, set: { app.chooseShareHub($0) })) {
-                        ForEach(app.hubs.hubs) { Text(verbatim: $0.name).tag($0.id) }
+                        ForEach(app.hubs.hubs) { saved in
+                            // A menu picker shows one line per choice.
+                            Text(verbatim: app.hubs.addressToTellApart(saved).map { "\(saved.name) · \($0)" } ?? saved.name)
+                                .tag(saved.id)
+                        }
                     }
                 }
             }

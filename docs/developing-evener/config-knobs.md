@@ -174,6 +174,7 @@ machine-managed host records are described in [the hub guide](../evener-hub.md).
 |---|---|---|---|
 | `addr` | `"127.0.0.1:9180"` | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` |
 | `public_url` | unset | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` |
+| `hub_name` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
 | `hub_state_root` | computed at startup | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/endpoint.go`, `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` and 1 more |
 | `state_glob` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
 | `run_dir` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
