@@ -21,7 +21,7 @@ struct LargestTextRowTests {
         let content = view
             .frame(width: width, alignment: .leading)
             .environment(\.dynamicTypeSize, size)
-        return try #require(ImageRenderer(content: content).uiImage?.pngData())
+        return try #require(drawnPicture(of: content).pngData())
     }
 
     private func height(
@@ -36,11 +36,10 @@ struct LargestTextRowTests {
 
     /// The view drawn at one pixel a point.
     private func image(_ view: some View, width: CGFloat = Self.words) throws -> CGImage {
-        let renderer = ImageRenderer(content: view
+        let content = view
             .frame(width: width, alignment: .leading)
-            .environment(\.dynamicTypeSize, .largestDrawn))
-        renderer.scale = 1
-        return try #require(renderer.cgImage)
+            .environment(\.dynamicTypeSize, .largestDrawn)
+        return try #require(drawnPicture(of: content).cgImage)
     }
 
     /// The alpha of each pixel of `rect` in `image`, row by row.

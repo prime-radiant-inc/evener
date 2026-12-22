@@ -37,7 +37,7 @@ struct AgentLinkRowTests {
         let row = AgentLinkRow(link: link, symbol: symbol, open: { _ in }, openEvidence: {})
             .frame(width: 320)
             .background(Color.white)
-        let image = try #require(ImageRenderer(content: row).uiImage?.cgImage)
+        let image = try #require(drawnPicture(of: row).cgImage)
         return try #require(image.dataProvider?.data as Data?)
     }
 }
