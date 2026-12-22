@@ -43,7 +43,7 @@ body{margin:0}
 .red{color:var(--redink)}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1920px; height: 2030px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
+<div class="sheet L" style="width: 1920px; height: 2064px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
 
 <div style="display: flex; flex-direction: column; gap: 8px">
 <h1 class="T">State: what stays put</h1>
@@ -66,7 +66,7 @@ body{margin:0}
 <tr><th scope="row">Several notifications arrive together</th><td>They share one fold. Opening one opens all of them.</td><td><b>Each row folds alone.</b></td></tr>
 <tr><th scope="row">A notice is longer than 140 characters</th><td>It turns from a 13 pt caption into a 15 pt fold line behind a generic label such as "System notice".</td><td><b>Length never changes a row's kind.</b> A notice is a row: plain if it fits one line, a fold row if not, with its own first words as the line.</td></tr>
 <tr><th scope="row">You tap "Show more" in an opened step</th><td>The longer preview is view state. It can reset when the row scrolls far away (suspected in the audit).</td><td><b>It stays.</b> Its state moves out of the view, so scrolling cannot reset it.</td></tr>
-<tr><th scope="row">Find is open</th><td>Matching hidden rows appear and folds open, then all of it reverts on close. Group counts can differ meanwhile.</td><td>Find still shows matching rows the level hides and opens folds, then puts all of it back on close. Counts do not change, because thoughts are never counted.</td></tr>
+<tr><th scope="row">Find is open</th><td>Matching hidden rows appear and folds open, then all of it reverts on close. Group counts can differ meanwhile.</td><td>Find still shows matching rows the level hides and opens folds, then puts all of it back on close. If a fold hides the match again, the row that holds it stays in view. If the level hides the whole row, it goes, and the page stays at the nearest row still shown. Nothing stands in for the words (board 18). Counts do not change, because thoughts are never counted.</td></tr>
 <tr><th scope="row">The Chat level</th><td>Hides approval decisions, warnings, errors and quiet notes, though the README says decisions stay.</td><td><b>What is said to you, what needs you and what failed are shown at every level,</b> Chat included. A started agent's row is not shown at Chat, so the work on both sides of it is one stretch there, with one count. A start that failed is shown.</td></tr>
 <tr><th scope="row">Custom has the same switches as Intent</th><td>It lists every call flat, because grouping is tied to the level's name.</td><td><b>Custom follows its switches.</b> A stretch is headed by its count at every level, Custom included. With Tool intent and Tool calls both off, a failed call still shows, drawn as at Intent: its intent, the diamond and "failed".</td></tr>
 <tr><th scope="row">You tap an intent</th><td>The call and its result open together.</td><td><b>The same.</b> One tap opens the call and its body together.</td></tr>
@@ -123,7 +123,7 @@ body{margin:0}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1920,"height":2030}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1920,"height":2064}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};
