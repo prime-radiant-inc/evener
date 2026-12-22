@@ -20,19 +20,22 @@ On iPhone, the Board's pending sandbox approval summary opens the owning
 conversation at its live approval. The live transcript groups the operation,
 its target and scope, and both decision buttons together. If the card exceeds
 the transcript viewport, the jump starts at the operation and the reader
-scrolls to the decision buttons. The composer yields
-while any request is pending and restores its draft once the session has no
-pending requests. Queued-message controls stay available while the editor is
-hidden. The request also takes the place of Stop and of the Needs you
-control, so the card ends the conversation: stopping the turn is Deny, then
-Stop in the composer that returns, which offers Stop while its draft is
-empty. While the hub is out of reach, or the hub reports a remote session's
-owning host away, Deny cannot reach the session, and Stop stays under the
-card as a durable action.
-While Find or indexed history has the reading surface, Stop stays too, and
-so it does where a fold divides the conversation: the dock owns the half
-below the fold, Stop takes nothing from the transcript there, and the
-transcript ends at the fold.
+scrolls to the decision buttons. The control that jumps to a pending approval
+is away while any of its card is on screen. When the next request takes the
+place of one the reader is at, the card is shown from its operation; a reader
+in earlier history stays there, even with an edge of the card showing. A
+reader is at the card while at least half of what could show of it does. The
+composer yields while any request is pending and restores its draft once the
+session has no pending requests. Queued-message controls stay available while
+the editor is hidden. The request also takes the place of Stop and of the
+Needs you control, so the card ends the conversation: stopping the turn is
+Deny, then Stop in the composer that returns, which offers Stop while its
+draft is empty. While the hub is out of reach, or the hub reports a remote
+session's owning host away, Deny cannot reach the session, and Stop stays
+under the card as a durable action. While Find or indexed history has the
+reading surface, Stop stays too, and so it does where a fold divides the
+conversation: the dock owns the half below the fold, Stop takes nothing from
+the transcript there, and the transcript ends at the fold.
 
 Native Board and command-palette search combine session names with the hub's
 indexed transcript hits. Search starts with top-level sessions and includes
