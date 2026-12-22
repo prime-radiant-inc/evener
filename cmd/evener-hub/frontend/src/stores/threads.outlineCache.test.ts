@@ -31,6 +31,7 @@ import {
   pruneBackgroundHistoryBodies,
   WireError,
   wireItemToModel,
+  withDisplay,
 } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -1112,6 +1113,20 @@ describe("cached outline open", () => {
       expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: 40, item: 0 } }]);
       expect(shown()).toEqual(keys.slice(30));
       expect(reader.transcript.hasNewer).toBe(false);
+      // A notice can lead the live display even though its anchor predates
+      // the entire window. It disappears when the reader leaves the tail.
+      const tail = threadsStore.getState().threads.get(REF);
+      if (!tail?.history) throw new Error("missing recorded history");
+      const notice: OverlayItem = {
+        key: "notice",
+        kind: "notice",
+        turnId: "turn",
+        anchor: { entry: 0, item: 0 },
+        item: itemFixture({ id: "notice", turnId: "turn", type: "systemMessage" }),
+      };
+      const live = withDisplay(tail, tail.history, { notice });
+      act(() => putThreadModel(REF, live));
+      expect(shown()).toEqual([notice.key, ...keys.slice(30)]);
       await act(async () => {
         fireEvent.wheel(port, { deltaY: -100 });
       });

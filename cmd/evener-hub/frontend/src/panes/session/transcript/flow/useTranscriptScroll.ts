@@ -543,8 +543,9 @@ export function useTranscriptScroll({
   // above the reader inside turn 0) or move it while the reader's first loaded
   // item stays put (a whole turn inserted above an empty leading turn). The
   // first ITEM's stable identity catches both; firstTurnId alone catches
-  // neither.
-  const firstItemKey = firstItemIdentity(model?.turns ?? []);
+  // neither. Track the recorded edge: a notice can lead the live display
+  // and disappear on scrollback without any recorded row being evicted.
+  const firstItemKey = firstItemIdentity(model?.history?.turns ?? model?.turns ?? []);
   // Content-changed effect trigger (see that effect's own dependency-array
   // comment for why itemCount/firstTurnId alone can't reach a bare-stamp
   // turn failure).

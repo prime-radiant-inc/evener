@@ -607,6 +607,8 @@ Automatic fill stops when the pane can scroll or the two chunks are full.
 It keeps the live ending, even when only part of the next page fits. At the
 top, an upward gesture can still trade newer rows for older ones. A short page
 also measures at the bottom, but that measurement cannot reverse the gesture.
+The reader tracks the first recorded item to tell which way the window moved.
+A notice above that item can disappear when the pane leaves the live end.
 
 `BodyHydrator` owns the session's resident bodies in RAM and is the one layer
 the transcript, Find and the command palette share. Its budget is 200 items
