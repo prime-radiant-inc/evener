@@ -74,7 +74,9 @@ choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
 
 Open a waiting question from the Board to see its formatted prompt, answer
-choices and any reason or fallback the agent provided. The answer field and
+choices and any reason or fallback the agent provided. **Something else…**
+follows the choices, and once you choose one a field for an optional note
+follows it. The answer field and
 Next or Send button scroll with the question in the transcript. The message
 composer stays hidden while the question loads and until the last question
 clears, then returns with your draft. While a question or approval is pending,

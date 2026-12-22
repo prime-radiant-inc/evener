@@ -21,7 +21,7 @@ struct QuestionDock: View {
     var body: some View {
         let store = scope.questions
         if let (batch, active) = store.onShow {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Space.s) {
                 QuestionFields(
                     batch: batch,
                     question: active,
@@ -166,7 +166,7 @@ private struct QuestionFields: View {
     private var count: Int { batch.questions.count }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Space.s) {
             DockCardHeader(
                 signal: .needsYou, state: Text("Question", comment: "State word: the session waits on a question.")
             ) {
@@ -176,8 +176,11 @@ private struct QuestionFields: View {
                         show: { act(.show(key: batch.questions[$0].key)) })
                 }
             }
+            // The stepper's targets reach further below the header than the
+            // gap to the question's text, and must take the touch there.
+            .zIndex(1)
             QuestionText(question: question)
-            VStack(spacing: 8) {
+            VStack(spacing: Space.s) {
                 ForEach(Array(question.options.enumerated()), id: \.offset) { offset, option in
                     QuestionOptionButton(
                         option: option, multiSelect: question.multiSelect, selected: isSelected(option),
@@ -185,15 +188,15 @@ private struct QuestionFields: View {
                     )
                     .accessibilityIdentifier("dock.question.option.\(offset)")
                 }
+                OwnWordsAnswer(
+                    text: freeText, open: writing || freeText != nil, focused: $writingFocused,
+                    write: { act(.write) }, written: { act(.written($0)) })
                 if case .option? = answer?.resolution {
                     TextField("Add a note (optional)", text: Binding(
                         get: { answer?.note ?? "" }, set: { act(.note($0)) }), axis: .vertical)
                         .questionField()
                         .accessibilityIdentifier("dock.question.note")
                 }
-                OwnWordsAnswer(
-                    text: freeText, open: writing || freeText != nil, focused: $writingFocused,
-                    write: { act(.write) }, written: { act(.written($0)) })
             }
         }
     }
@@ -214,7 +217,7 @@ private struct QuestionText: View {
     let question: AskQuestion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.s) {
             if !question.header.isEmpty {
                 Text(verbatim: question.header)
                     .textStyle(.caption)
@@ -315,12 +318,8 @@ private struct QuestionOptionButton: View {
 
     var body: some View {
         Button(action: choose) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                // A filled mark for a chosen answer and an open one
-                // otherwise; round for one answer, square for several.
-                Image(systemName: symbol)
-                    .foregroundStyle(selected ? Theme.accentInk : Theme.inkTertiary)
-                    .accessibilityHidden(true)
+            HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+                OptionMark(multiSelect: multiSelect, selected: selected)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: option.label)
                     if !option.detail.isEmpty {
@@ -339,14 +338,39 @@ private struct QuestionOptionButton: View {
         .buttonStyle(.option)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
+}
 
-    private var symbol: String {
-        switch (multiSelect, selected) {
-        case (false, false): "circle"
-        case (false, true): "checkmark.circle.fill"
-        case (true, false): "square"
-        case (true, true): "checkmark.square.fill"
+/// Whether an option is chosen: a radio for one answer, a square for several.
+/// It grows with the option's words.
+private struct OptionMark: View {
+    let multiSelect: Bool
+    let selected: Bool
+
+    @ScaledMetric(relativeTo: .body) private var scaledSide: CGFloat = 20
+    @Environment(\.readingTextScale) private var readingScale
+
+    var body: some View {
+        let side = scaledSide * readingScale
+        // The radio's measures are for a side of 20.
+        let point = side / 20
+        Group {
+            if multiSelect {
+                Image(systemName: selected ? "checkmark.square.fill" : "square")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(selected ? Theme.accent : Theme.inkSecondary)
+            } else if selected {
+                Circle()
+                    .fill(Theme.accent)
+                    .overlay { Circle().fill(Theme.onAccent).padding(5 * point) }
+            } else {
+                Circle().strokeBorder(Theme.inkSecondary, lineWidth: 1.5 * point)
+            }
         }
+        .frame(width: side, height: side)
+        // Centered on the capitals of the first line of the words beside it.
+        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 * point }
+        .accessibilityHidden(true)
     }
 }
 
@@ -388,12 +412,11 @@ private struct OwnWordsAnswer: View {
 
 private extension View {
     func questionField() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
         return textFieldStyle(.plain)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Space.m)
             .padding(.vertical, 11)
             .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-            .background(Theme.inset, in: shape)
             .overlay { shape.strokeBorder(Theme.edge, lineWidth: 1).allowsHitTesting(false) }
     }
 }
