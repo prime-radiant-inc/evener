@@ -6,10 +6,11 @@ import Foundation
 // hook that exited nonzero, notices in a run, a watch whose note is a whole
 // sentence, a job's ending that starts a turn of its own, a quiet note, a
 // notice too long for one line beside a short one, and a warning with no
-// place in a turn. Only the `transcriptRows` scenario holds it.
+// place in a turn. Beside it, a session most of whose many calls failed.
+// Only the `transcriptRows` scenario holds them.
 
 extension DemoHub {
-    /// The ref of the transcript-rows scenario's session.
+    /// The ref of the transcript-rows scenario's session with the uneven rows.
     public nonisolated static var transcriptRowsRef: String {
         let identity = DemoWorld.transcriptRowsIdentity
         return "\(DemoValue.localSource):\(DemoWorld.sessionID(title: identity.title, in: identity.project))"
@@ -77,6 +78,34 @@ extension DemoWorld {
         // in a turn that went on, and a warning.
         DemoTurnScript(input: .none, rounds: [DemoRound(preface: [longNotice, shortNotice, errorNotice, warningNotice])]),
         ])
+        markSeen(session)
+    }
+
+    /// A conversation with one action group, whose count and failed count
+    /// have two digits each: together they do not fit one line of a phone at
+    /// the largest text size the app draws. Most of its reads fail as
+    /// read_file does on a file that is not there: with the system's error
+    /// (agent/execenv/local_files.go, ReadFileRichAndBytesCtx).
+    func addManyFailuresSession() {
+        let project = DemoProjects.harbor
+        let session = addSession("Collect the receivers' retry notes", in: project, minutesAgo: 500)
+        let documented = ["billing", "orders", "payouts", "shipping"]
+        let undocumented = [
+            "alerts", "carts", "catalog", "coupons", "email", "fraud", "inventory", "ledger", "loyalty", "pricing",
+            "profiles", "push", "refunds", "reports", "returns", "reviews", "search", "sms", "support", "tax",
+        ]
+        let reads = (documented + undocumented).sorted().map { receiver -> DemoTool in
+            let path = "receivers/\(receiver)/retries.md"
+            var read = DemoTools.read(path, "Read the \(receiver) notes", "1\t# Retries\n")
+            if undocumented.contains(receiver) {
+                read.output = ""
+                read.error = "open \(project.workingDir)/\(path): no such file or directory"
+            }
+            return read
+        }
+        addHistory(session, [exchange(
+            "Which receivers have retry notes?", [DemoRound(prose: "Reading them all.", tools: reads)],
+            answer: "Four of the 24 do: billing, orders, payouts and shipping.")])
         markSeen(session)
     }
 

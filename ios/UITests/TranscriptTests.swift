@@ -943,6 +943,11 @@ final class TranscriptTests: EvenerUITestCase {
     private static let markColumn: CGFloat = 20
     private static let rowSlot: CGFloat = 44
 
+    /// The size the app draws text at when the system's is larger:
+    /// `ReadingPreferences.largestSize`, accessibility size 3, which these
+    /// tests cannot import.
+    private static let largestDrawnSize = UIContentSizeCategory.accessibilityExtraLarge
+
     func testAnOpenGroupsRowsTouchOnOneEdge() throws {
         let group = try openThoughtfulActionGroup("intent")
         let lines = machinery(below: group)
@@ -1329,7 +1334,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilStill(transcript, "the transcript is at rest")
         // Read back from the end: the first notice that opens is the long one.
         // At this size the conversation's header covers the transcript's
-        // upper half, so the notice is taken only where its line starts
+        // upper third, so the notice is taken only where its line starts
         // below the header, high enough for a tap to reach it, and the drags
         // start under the header.
         let heading = element("conversation.heading")
@@ -1349,7 +1354,8 @@ final class TranscriptTests: EvenerUITestCase {
         // A row's line is a third taller than its letters, with the slot's
         // inset above and below: 20 points of line in a 44-point slot.
         let letters = UIFont.preferredFont(
-            forTextStyle: .subheadline, compatibleWith: UITraitCollection(preferredContentSizeCategory: size)).pointSize
+            forTextStyle: .subheadline,
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: Self.largestDrawnSize)).pointSize
         let threeLines = 3 * letters * 4 / 3 + (Self.rowSlot - 20)
         let folded = line.frame.height
         shot("notice-long-folded-largest-size")
@@ -1462,11 +1468,13 @@ final class TranscriptTests: EvenerUITestCase {
     /// At the largest size a count line that wraps is still one button, over
     /// both its lines, and its label holds both of its numbers.
     func testAWrappedCountLineIsOneElementAtTheLargestTextSize() throws {
-        launch("-demo", "transcript-rows", "-session", "transcript-rows",
+        // The conversation about receivers' retry notes, whose one stretch
+        // has a count and a failed count of two digits each.
+        launch("-demo", "transcript-rows", "-session", "local:c3cb333efb11588bdc2fd9",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
         waitFor("transcript")
         // A tap on the status bar takes the transcript to its start; the
-        // first count line is a screen or two after it at this size.
+        // count line follows a short message and a short reply.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 10)).tap()
         waitUntilStill(waitFor("transcript"), "the transcript is at its start")
         for _ in 0..<12 where onScreen("transcript.actionGroup") == nil {
@@ -1474,8 +1482,7 @@ final class TranscriptTests: EvenerUITestCase {
             point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -200)),
                         withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        // The conversation's first stretch holds failures, and its count and
-        // failed count do not fit one line at this size.
+        // Its count and failed count do not fit one line at this size.
         let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
         shot("count-line-largest")
         // XCTest lists what a button draws, even a part hidden from

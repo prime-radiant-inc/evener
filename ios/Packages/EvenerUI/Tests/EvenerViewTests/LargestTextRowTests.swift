@@ -5,7 +5,7 @@ import UIKit
 @testable import EvenerCore
 @testable import EvenerUI
 
-/// Rows at the largest accessibility text size: a row wraps to three lines
+/// Rows at the largest text size the app draws: a row wraps to three lines
 /// before it cuts, a fold chevron follows the last word, a count line wraps
 /// by whole parts, and a patch's file line is the file's name alone.
 @MainActor
@@ -15,7 +15,7 @@ struct LargestTextRowTests {
     private static let words: CGFloat = 330
 
     private func rendered(
-        _ view: some View, width: CGFloat = Self.words, size: DynamicTypeSize = .accessibility5
+        _ view: some View, width: CGFloat = Self.words, size: DynamicTypeSize = .largestDrawn
     ) throws -> Data {
         let content = view
             .frame(width: width, alignment: .leading)
@@ -24,7 +24,7 @@ struct LargestTextRowTests {
     }
 
     private func height(
-        _ view: some View, width: CGFloat = Self.words, size: DynamicTypeSize = .accessibility5
+        _ view: some View, width: CGFloat = Self.words, size: DynamicTypeSize = .largestDrawn
     ) -> CGFloat {
         let content = view
             .frame(width: width, alignment: .leading)
@@ -37,7 +37,7 @@ struct LargestTextRowTests {
     private func image(_ view: some View, width: CGFloat = Self.words) throws -> CGImage {
         let renderer = ImageRenderer(content: view
             .frame(width: width, alignment: .leading)
-            .environment(\.dynamicTypeSize, .accessibility5))
+            .environment(\.dynamicTypeSize, .largestDrawn))
         renderer.scale = 1
         return try #require(renderer.cgImage)
     }
@@ -98,7 +98,7 @@ struct LargestTextRowTests {
 
     @Test func aFoldedRowsChevronFollowsItsLastWordWhenItIsNotCut() throws {
         // Two lines' worth: wrapped, and not cut.
-        let wrapped = words(4)
+        let wrapped = words(5)
         #expect(height(FoldLine.text(wrapped, isOpen: false)) > height(FoldLine.text(words(1), isOpen: false)))
         #expect(try rendered(FoldLine(words: wrapped, isOpen: false))
             == rendered(FoldLine.text(wrapped, isOpen: false)))
@@ -130,7 +130,8 @@ struct LargestTextRowTests {
     private static let countLine: CGFloat = 370
 
     @Test func aCountLineThatWrapsStartsItsSecondLineWithTheFailedCount() throws {
-        let tally = ActionTally(count: 5, failed: 2, isRunning: false)
+        // Two digits each, so the two counts do not fit one line.
+        let tally = ActionTally(count: 24, failed: 20, isRunning: false)
         let line = try image(ActionGroupLine(tally: tally, isOpen: false, toggle: {}), width: Self.countLine)
         // The bare number of failures, in the failed ink, on a row alone.
         let number = try image(
@@ -213,7 +214,7 @@ struct LargestTextRowTests {
         func lineWidth(isOpen: Bool) -> CGFloat {
             let dotted = Text("· \(failure)").font(TextStyle.row.font)
             let line = FoldLine.text(Text("\(words(2)) \(dotted)"), style: .rowAside, isOpen: isOpen)
-            return UIHostingController(rootView: line.environment(\.dynamicTypeSize, .accessibility5))
+            return UIHostingController(rootView: line.environment(\.dynamicTypeSize, .largestDrawn))
                 .sizeThatFits(in: CGSize(width: 2000, height: CGFloat.greatestFiniteMagnitude)).width
         }
         let widths = [lineWidth(isOpen: false), lineWidth(isOpen: true)].sorted()

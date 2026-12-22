@@ -50,8 +50,9 @@ struct StepIntentTests {
         return try #require(ImageRenderer(content: row).uiImage)
     }
 
-    @Test(arguments: [DynamicTypeSize.large, .accessibility5], [false, true])
-    func aLineBreakInAnIntentIsDrawnAsOneSpace(size: DynamicTypeSize, isOpen: Bool) throws {
+    @Test(arguments: [false, true], [false, true])
+    func aLineBreakInAnIntentIsDrawnAsOneSpace(atTheLargestSize: Bool, isOpen: Bool) throws {
+        let size: DynamicTypeSize = atTheLargestSize ? .largestDrawn : .large
         #expect(try image(Self.broken, isOpen: isOpen, size: size).pngData()
             == image(Self.plain, isOpen: isOpen, size: size).pngData())
     }
@@ -65,12 +66,12 @@ struct StepIntentTests {
 
     @Test func atTheLargestSizeAFoldedFailedStepKeepsThreeLinesOfABrokenIntent() throws {
         let lines = { (count: Int) in Array(repeating: "word", count: count).joined(separator: "\n") }
-        let long = try image(lines(40), failed: true, size: .accessibility5).size.height
+        let long = try image(lines(40), failed: true, size: .largestDrawn).size.height
         // Five short lines are fewer words than three whole ones hold.
-        #expect(try image(lines(5), failed: true, size: .accessibility5).size.height <= long)
+        #expect(try image(lines(5), failed: true, size: .largestDrawn).size.height <= long)
         // Once cut at three lines, more words take no more room.
-        #expect(try image(lines(80), failed: true, size: .accessibility5).size.height == long)
+        #expect(try image(lines(80), failed: true, size: .largestDrawn).size.height == long)
         #expect(try long == image(Array(repeating: "word", count: 40).joined(separator: " "),
-                                  failed: true, size: .accessibility5).size.height)
+                                  failed: true, size: .largestDrawn).size.height)
     }
 }

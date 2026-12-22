@@ -741,6 +741,11 @@ Boards 13 and 21 draw iOS accessibility size 5: body 53, subheadline 49,
 footnote 44. Every role follows its text style, so nothing is a special
 case in the type. What changes is layout.
 
+The app draws text and code no larger than iOS accessibility size 3, body 40:
+a person whose iPhone is set to size 4 or 5 sees size 3. The cap is one
+constant, `ReadingPreferences.largestSize`
+(`EvenerUI/Shell/ReadingPreferences.swift`).
+
 - A row's words wrap to three lines before they truncate. The slot keeps 12
   above and below, and its height follows the lines.
 - A fold chevron is part of the text run, so it follows the last word onto

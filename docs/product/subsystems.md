@@ -310,7 +310,8 @@ giving structured notes separate current and next steps.
 Appearance, text size, code size and spacing are device preferences shared
 across hubs and screens. Text and code sizes include two compact choices.
 The smallest text choice also sizes native controls, while iOS accessibility
-text sizes remain the minimum. Settings holds this iPhone’s transcript
+text sizes remain the minimum, up to accessibility size 3, the largest the
+app draws. Settings holds this iPhone’s transcript
 verbosity override and the hub’s separate mobile and desktop defaults.
 In Chat and Intent, consecutive ordinary calls share an action count,
 including calls that fail. In Intent the group also lists the thoughts among

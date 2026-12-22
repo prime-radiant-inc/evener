@@ -54,6 +54,15 @@ import Testing
         #expect(failedHook.memberOf == first.id)
     }
 
+    /// The conversation whose count line is too long for one line at the
+    /// largest text size, by the ref the UI tests launch it with.
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func theConversationOfManyFailuresHasOneStretchWithTwoDigitCounts(_ level: TranscriptVerbosity) async throws {
+        let (harness, presentation) = try await transcriptRows(at: level, ref: "local:c3cb333efb11588bdc2fd9")
+        defer { withExtendedLifetime(harness) {} }
+        #expect(presentation.blocks.compactMap(\.actionTally) == [ActionTally(count: 24, failed: 20, isRunning: false)])
+    }
+
     @Test func atChatHookContextAndHandedOverNotesAreNeitherListedNorCounted() async throws {
         let (harness, presentation) = try await transcriptRows(at: .chat)
         defer { withExtendedLifetime(harness) {} }
