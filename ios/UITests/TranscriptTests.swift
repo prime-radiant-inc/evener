@@ -401,6 +401,22 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(later.frame, before)
     }
 
+    /// The hub leaves a long output out of the history it sends, and the row
+    /// being on screen is what asks for it.
+    func testAnOpenedStepLoadsTheOutputTheHistoryLeftOut() {
+        launch("-demo", "-session", "long")
+        let step = element("transcript.step", holding: "Check a replay trace")
+        let transcript = waitFor("transcript")
+        for _ in 0..<16 where !(step.exists && step.isHittable) {
+            transcript.swipeDown()
+        }
+        waitUntilStill(waitFor(step), "the step came to rest")
+        step.tap()
+        // The last line of the command's own output.
+        waitFor(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "replay-checkpoint: signatures verified")).firstMatch)
+        shot("transcript-loaded-output")
+    }
+
     func testTheLongConversationReadsAsAPage() {
         launch("-demo", "-session", "long", "-sheet", "settings")
         setTranscriptVerbosity("full")
