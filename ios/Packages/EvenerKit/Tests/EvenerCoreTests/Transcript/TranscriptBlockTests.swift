@@ -1315,6 +1315,25 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(failedRow(grouped, id: "x") == nil && failedRow(grouped, id: "y") == nil)
     }
 
+    @Test func atChatAnAgentStartThatFailedIsTheRowIntentShows() async throws {
+        let turn = makeTurn([tool("a"), tool("start", "delegate", failed: true), tool("b"), tool("c")])
+
+        let chat = await arrange([turn], verbosity: .chat)
+        // It stands between two stretches and neither counts it.
+        #expect(shape(chat) == ["actions:1:closed", "activity", "actions:2:closed"])
+        let start = try #require(failedRow(chat, id: "start"))
+        let intent = try #require(failedRow(await arrange([turn], verbosity: .intent), id: "start"))
+        #expect(start.content == intent.content)
+    }
+
+    @Test(arguments: ["completed", "inProgress"])
+    func atChatAHiddenAgentStartLeavesItsStretchWhole(_ status: String) async throws {
+        var start = tool("start", "delegate")
+        start.status = status
+        let blocks = await arrange([makeTurn([tool("a"), start, tool("b")])], verbosity: .chat)
+        #expect(shape(blocks) == ["actions:2:closed"])
+    }
+
     @Test func standaloneToolRowsFollowTheirPresetDetail() async throws {
         let delegate = tool("delegate", "delegate")
         for (level, opens) in [
@@ -1566,6 +1585,29 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         custom.content.custom?.expandByDefault = true
         let open = await arrange([makeTurn(calls)], verbosity: custom)
         #expect(stepBlocks(open).allSatisfy { $0.isOpen })
+    }
+
+    @Test func aFailedCallAtCustomWithIntentAndCallsOffIsTheCountedRowIntentShows() async throws {
+        var custom = TranscriptVerbosity.tools
+        custom.content = .init(kind: .custom, custom: .init(toolIntent: false, toolCalls: false))
+        var settled = tool("settled")
+        settled.description = "Read the notes"
+        var failed = tool("failed", "shell", failed: true)
+        failed.description = "Run the checks"
+        let unstated = tool("unstated")
+        let turn = makeTurn([settled, failed, unstated])
+
+        let blocks = await arrange([turn], verbosity: custom)
+
+        // The settled call with an intent stays hidden; the one that states
+        // none stays the bare call.
+        #expect(actionGroup(blocks)?.block.actionTally == ActionTally(count: 2, failed: 1, isRunning: false))
+        #expect(stepBlocks(blocks).map { $0.row.id } == ["unstated"])
+        guard case .activity(let bare)? = stepBlocks(blocks).first?.row.content else { Issue.record(); return }
+        #expect(!bare.intentOnly)
+        let shown = try #require(failedRow(blocks, id: "failed"))
+        let intent = try #require(failedRow(await arrange([turn], verbosity: .intent), id: "failed"))
+        #expect(shown.content == intent.content)
     }
 
     @Test func imagesFromACallDoNotBecomeExtraActions() async throws {

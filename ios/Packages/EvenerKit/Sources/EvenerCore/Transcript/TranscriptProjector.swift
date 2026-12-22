@@ -133,13 +133,15 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
         if item.type == "userMessage" || item.type == "agentMessage" { return .item }
         if item.type == "steering", !isDaemonSteer(item) { return .critical }
         // Chat keeps ordinary actions, behind their stretch's count line,
-        // in the form Intent gives them, a failed one included. A question
-        // or approval keeps its dedicated presentation.
+        // in the form Intent gives them, a failed one included. Starting an
+        // agent shows only when it failed, in that form too. A question or
+        // approval keeps its dedicated presentation.
         if item.type == "commandExecution" {
-            return isOrdinaryToolName(item.toolName) ? .intent : .hidden
+            let failedStart = item.toolName == "delegate" && hasItemFailure(item)
+            return failedStart || isOrdinaryToolName(item.toolName) ? .intent : .hidden
         }
         // A hook that failed stays in its stretch, as at every level. Chat
-        // still hides other failed items, such as a failed non-ordinary call.
+        // still hides other failed items, such as a failed question.
         if item.type == "systemMessage", item.eventKind == .hookCompleted, isNonZeroExit(item.exitCode) {
             return .critical
         }
@@ -152,8 +154,10 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
     if item.type == "commandExecution" {
         if interactionToolNames.contains(item.toolName ?? "") { return .critical }
         if verbosity.vector.toolCalls { return .item }
-        if verbosity.vector.toolIntent { return .intent }
-        if hasItemFailure(item) || isActiveItem(item, turnStatus: turn.status) || isTerminalTurn(turn) { return .critical }
+        // With intent and calls both off, a call that failed still shows, as
+        // Intent shows it.
+        if verbosity.vector.toolIntent || hasItemFailure(item) { return .intent }
+        if isActiveItem(item, turnStatus: turn.status) || isTerminalTurn(turn) { return .critical }
         return item.description?.trimmed.nonEmpty == nil ? .critical : .hidden
     }
     if item.type == "reasoning" {

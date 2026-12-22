@@ -712,8 +712,6 @@ the same change.
 | Jump to latest steps aside while a question card is on screen (boards 17 and 18) | Only an approval card does; over a question card it shows while the end is out of sight (`JumpToLatest` in `TranscriptView.swift`) |
 | A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` cuts a list only for a call that did not fail) |
 | A long error keeps to one line, opens to all its words and has the sent message's menu (board 3) | An error event never folds: `AlertRow` folds only with a title or hint, which it lacks, so all its words show, with no menu |
-| A failed agent start shows at Chat (boards 4 and 12) | Chat hides `delegate`, failed or not (`TranscriptProjector.swift`) |
-| With Tool intent and Tool calls off, a failed call is drawn as at Intent (board 12) | It also shows its call's line under the intent |
 | A Find query with a space matches a line break drawn as a space (board 18) | `TranscriptMatch` searches the words as recorded |
 | A long code block that holds a match stays in one piece: a match in sight is marked where it is, and one the block cuts off or hides at its side has its line under the block (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
 | A turn's first row starts 12 pt lower than a row of the same turn (boards 2 and 12) | A count line under an aside of the turn before, such as that turn's own count line, gets no gap (`.besideRow` in `TranscriptBlocks.swift`) |
@@ -853,8 +851,8 @@ the type. What changes is layout.
   members of their stretch. A failed hook counts as a failure on the count
   line.
 - "Started agent" keeps its own row: it ends the stretch before it, is not
-  counted, and is hidden at Chat. "Message to" is a counted member of its
-  stretch.
+  counted, and is hidden at Chat unless it failed. "Message to" is a counted
+  member of its stretch.
 - There is one standard way to go to a job, a watch or an agent, and it is
   one tap.
 - An opened call with no file or command to name (an MCP tool, a job call,
