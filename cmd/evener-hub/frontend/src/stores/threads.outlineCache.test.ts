@@ -44,7 +44,7 @@ import { useFindInSession } from "../panes/session/find/useFindInSession";
 import { LoadOlderRow } from "../panes/session/transcript/flow/LoadOlderRow";
 import { useTranscriptScroll } from "../panes/session/transcript/flow/useTranscriptScroll";
 import { captureElementView } from "../panes/session/transcript/flow/viewAnchor";
-import { TranscriptBody } from "../panes/session/transcript/TranscriptBody";
+import { TranscriptBody, visiblePosition } from "../panes/session/transcript/TranscriptBody";
 import { installTranscriptGeometry } from "../panes/session/transcript/transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "../panes/session/transcript/transcriptReadView";
 import { transcriptRowsForProjection } from "../panes/session/transcript/transcriptRows";
@@ -1012,6 +1012,7 @@ describe("cached outline open", () => {
     const keys = await seedLocalPages(80, false, new IDBFactory(), [], hidden);
     await previewCachedThread(REF);
     liveSession().readerPageSize = pageSize;
+    const config = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
     const listRef = createRef<VirtualListHandle>();
     const geometry = installTranscriptGeometry(() => ({
       width: 480,
@@ -1032,22 +1033,24 @@ describe("cached outline open", () => {
       transcript.loadOlderReportingError(...args);
     };
     function Reader() {
+      const { model, hasOlder, olderPageKey, loadingOlder, olderReadInFlight, olderError, readerActive } = transcript;
+      const rows = model ? transcriptRowsForProjection(projectThread(model, config)) : [];
       const flow = useTranscriptScroll({
         viewId: "scrollback",
         ref: REF,
-        model: transcript.model,
+        model,
         listRef,
         loadOlder: cappedLoadOlder,
         cancelOlder: transcript.cancelOlder,
         hasNewer: transcript.hasNewer,
         returnToLive: transcript.returnToLive,
-        renderedRowCount: (transcript.model?.turns.reduce((count, turn) => count + turn.items.length, 0) ?? 0) + 1,
+        renderedRowCount: rows.length ? rows.length + 1 : 0,
+        firstRenderedPosition: visiblePosition(rows, 0, "first"),
       });
-      const { model, hasOlder, olderPageKey, loadingOlder, olderReadInFlight, olderError, readerActive } = transcript;
       if (!model) return null;
       return createElement(TranscriptBody, {
         model,
-        config: makeTranscriptDisplayConfig({ kind: "preset", level: "chat" }),
+        config,
         surface: "live",
         disclosureScope: REF,
         listRef,
@@ -1064,7 +1067,7 @@ describe("cached outline open", () => {
               error: olderError,
               pageKey: olderPageKey ?? null,
               readerActive,
-              readerScrolledUp: flow.isReaderScrolledUp,
+              seekingOlder: flow.isSeekingOlder,
               scrollElement: () => listRef.current?.getScrollElement() ?? null,
             })
           : undefined,
@@ -1144,6 +1147,28 @@ describe("cached outline open", () => {
       await act(async () => geometry.notify());
       await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
       expect(shown().at(-1)).toBe(keys[79]);
+    } finally {
+      cleanup();
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("stops at the first readable older page until the reader scrolls up again", async () => {
+    const reader = await mountPagingReader(20, { from: 21, to: 79 });
+    const { keys, geometry, shown } = reader;
+    try {
+      const port = await reader.mount();
+      expect(shown()).toEqual(keys.slice(40));
+      fireEvent.wheel(port, { deltaY: -100 });
+      // Row 20 appears, but the pane still fits and has more history above it.
+      await waitFor(() => expect(shown()).toContain(keys[20]));
+      await act(async () => geometry.notify());
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+      expect(shown()).toEqual(keys.slice(20, 60));
+      expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
+      fireEvent.wheel(port, { deltaY: -100 });
+      await waitFor(() => expect(shown()).toEqual(keys.slice(0, 40)));
     } finally {
       cleanup();
       geometry.restore();

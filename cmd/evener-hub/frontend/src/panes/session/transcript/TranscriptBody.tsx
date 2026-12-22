@@ -135,7 +135,7 @@ function rowEdgeItemPosition(row: TranscriptBodyRow | undefined, edge: RowEdge):
 }
 
 /** The position of the first or last item carried by rows within [from, to]. */
-function visiblePosition(
+export function visiblePosition(
   rows: readonly TranscriptBodyRow[],
   from: number,
   edge: RowEdge,

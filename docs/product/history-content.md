@@ -607,6 +607,8 @@ Automatic fill stops when the pane can scroll or the two chunks are full.
 It keeps the live ending, even when only part of the next page fits. At the
 top, an upward gesture can still trade newer rows for older ones. A short page
 also measures at the bottom, but that measurement cannot reverse the gesture.
+One gesture can cross pages hidden by the current detail level. As soon as
+an older item appears, the pane waits for the reader to scroll again.
 The reader tracks the first recorded item to tell which way the window moved.
 A notice above that item can disappear when the pane leaves the live end.
 

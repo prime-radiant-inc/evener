@@ -33,7 +33,7 @@
 //    can land while a loadOlder request is still in flight, and diffing the
 //    data's own shape stays correct regardless of that interleaving.
 
-import type { ThreadModel, TurnModel } from "@evener/appwire-client";
+import { comparePositions, type ThreadItemPosition, type ThreadModel, type TurnModel } from "@evener/appwire-client";
 import { type RefObject, useCallback, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { threadsStore } from "../../../../stores/threads";
@@ -99,6 +99,8 @@ export interface UseTranscriptScrollOptions {
   measureAnchors?: (el: HTMLElement) => ViewAnchorPosition[];
   /** All entries in the active representation, including those in virtualized-out rows. */
   anchorEntries?: readonly Omit<ViewAnchorPosition, "offset" | "height">[];
+  /** First positioned item the active detail level shows, even if offscreen. */
+  firstRenderedPosition?: ThreadItemPosition;
   /** Resolves a pre-settlement stream anchor id to the recorded item's key. */
   settlement?: AnchorSettlement;
   /** Number of rows in the active transformed representation. */
@@ -215,11 +217,11 @@ function firstItemIdentity(turns: readonly TurnModel[]): string | undefined {
 
 /** Where an item's stable identity sits in `turns`: its turn and how many
  * items precede it. */
-function itemsBefore(turns: readonly TurnModel[], key: string): { turnIndex: number; itemCount: number } | undefined {
+function itemsBefore(turns: readonly TurnModel[], key: string) {
   let itemCount = 0;
   for (const [turnIndex, turn] of turns.entries()) {
     for (const each of turn.items) {
-      if (stableItemKey(each) === key) return { turnIndex, itemCount };
+      if (stableItemKey(each) === key) return { turnIndex, itemCount, position: each.position };
       itemCount += 1;
     }
   }
@@ -291,9 +293,10 @@ export interface UseTranscriptScrollResult {
    * lookahead band; cleared by ref changes, remounts, arriving at the bottom,
    * and the jumps the reader asks for (jumpToBottom, jumpToRow and Find). */
   markReaderScrolledUp: () => void;
-  /** Whether the reader is up in history (see markReaderScrolledUp). The paging
-   * row re-checks its own geometry against this. */
+  /** True while seeking or reading back, even if the entire page fits. */
   isReaderScrolledUp: () => boolean;
+  /** True until a page brings the reader older content they can see. */
+  isSeekingOlder: () => boolean;
   /** The guarded older-page request an upward input at an already-at-top port
    * makes. The chord itself cannot move the port, so useTranscriptScrollKeys
    * forwards its top-boundary chords through this demand. */
@@ -327,6 +330,7 @@ export function useTranscriptScroll({
   measureUnseenLanding = unseenReplyLandingOffset,
   measureAnchors = readAnchorPositions,
   anchorEntries,
+  firstRenderedPosition,
   settlement,
   renderedRowCount: renderedRowCountInput,
   sourceTurnRowIndexes,
@@ -403,16 +407,14 @@ export function useTranscriptScroll({
   const noteWheelAway = useCallback((beforeOffset: number) => {
     wheelAwayOffsetRef.current = beforeOffset;
   }, []);
-  // Whether the reader is up in history. The near-top trigger used to page on
-  // ANY scroll that left scrollTop small, including the mount's own placement
-  // and the virtualizer's measurement corrections, which is how a session open
-  // could page history over the network before the reader touched anything.
-  // The latch says the reader moved up; only then does the lookahead band above
-  // the top authorize a page. It starts false, clears whenever the hook places
-  // the reader somewhere itself (a fresh open, a jump, a remount), and is set
-  // by genuine reader upward movement and by the keyboard chords this hook
-  // cannot see (markReaderScrolledUp).
-  const readerScrolledUpRef = useRef(false);
+  // A short page can be at both ends. Keep the reader's direction after an
+  // older page arrives, but only seek past pages the current detail hides.
+  const scrollbackRef = useRef<"idle" | "seeking" | "reading">("idle");
+  const markReaderScrolledUp = useCallback(() => {
+    scrollbackRef.current = "seeking";
+  }, []);
+  const isReaderScrolledUp = useCallback(() => scrollbackRef.current !== "idle", []);
+  const isSeekingOlder = useCallback(() => scrollbackRef.current === "seeking", []);
   const pendingInitialEndRef = useRef<string | null>(null);
   // The session whose opening placement has been chosen. A transcript that
   // remounts under the same session is not a second open, so it never sends a
@@ -485,7 +487,7 @@ export function useTranscriptScroll({
     pendingBottomJumpRef,
     pendingInitialEndRef,
     pageAtTopRef,
-    readerScrolledUpRef,
+    markReaderScrolledUp,
   });
 
   const firstTurnIdRef = useRef<string | undefined>(undefined);
@@ -619,13 +621,13 @@ export function useTranscriptScroll({
     if (!el) return;
     if (direction === 1) {
       // Release a short page to the same measured-end check as a scroll.
-      if (readerScrolledUpRef.current) {
-        readerScrolledUpRef.current = false;
+      if (isReaderScrolledUp()) {
+        scrollbackRef.current = "idle";
         recheckViewport();
       }
       return;
     }
-    readerScrolledUpRef.current = true;
+    markReaderScrolledUp();
     if (openingPendingRef.current || contentIsUnmeasured(el)) return;
     loadOlderRef.current().catch(() => {});
   };
@@ -664,11 +666,11 @@ export function useTranscriptScroll({
       // Only a reader who is up in history authorizes a page by position; a
       // mounting pane's own placement near the top does not. A genuinely short
       // page still fills via shouldAutoLoadOlder.
-      if (readerScrolledUpRef.current && isWithinLookahead(metrics) && !contentIsUnmeasured(port))
+      if (isSeekingOlder() && isWithinLookahead(metrics) && !contentIsUnmeasured(port))
         loadOlderRef.current().catch(() => {});
       else if (shouldAutoLoadOlder(port)) loadOlderRef.current("fill").catch(() => {});
     },
-    [ref, listRef, measure],
+    [ref, listRef, measure, isSeekingOlder],
   );
 
   // While the recorded opening is pending, hold BOTH paging triggers: stamp the
@@ -754,7 +756,7 @@ export function useTranscriptScroll({
     readerGestureRef.current = undefined;
     // A place the hook placed the reader at is not history they scrolled into:
     // a Find landing inside the lookahead band must not page older turns.
-    readerScrolledUpRef.current = false;
+    scrollbackRef.current = "idle";
     readerCallbacksRef.current.onReaderIntent?.();
     // Wherever the reader is held, it is not the bottom until measured
     // geometry says so.
@@ -786,7 +788,7 @@ export function useTranscriptScroll({
     setPendingViewAnchor(null);
     pendingBottomJumpRef.current = null;
     readerGestureRef.current = undefined;
-    readerScrolledUpRef.current = false;
+    scrollbackRef.current = "idle";
     readerCallbacksRef.current.onReaderIntent?.();
     const anchor = errorAnchorIndexRef.current;
     if (anchor === null) cancelOlder?.();
@@ -1057,7 +1059,7 @@ export function useTranscriptScroll({
       setHeld(false);
       firstTurnIdRef.current = undefined;
       firstItemKeyRef.current = undefined;
-      readerScrolledUpRef.current = false;
+      scrollbackRef.current = "idle";
       baselineItemCountRef.current = 0;
       pendingInitialEndRef.current = null;
       setPendingViewAnchor(null);
@@ -1254,7 +1256,7 @@ export function useTranscriptScroll({
         readerGestureRef.current = { beforeOffset: m.scrollTop, admitted: true };
         // A reader who moved the transcript UP is reading history, and the
         // lookahead band below may fetch them the next page.
-        if (m.scrollTop < beforeOffset) readerScrolledUpRef.current = true;
+        if (m.scrollTop < beforeOffset) markReaderScrolledUp();
       }
       lastScrollGeometryRef.current = m;
       // A reader's own movement replaces an END target the virtualizer is still
@@ -1359,21 +1361,20 @@ export function useTranscriptScroll({
             // own is placing the reader: a jump, a held place or a pending
             // anchor moves the port too, and that is not history they scrolled
             // into.
-            if (layoutCurrent && !heldRef.current && pendingViewAnchorRef.current === null)
-              readerScrolledUpRef.current = true;
+            if (layoutCurrent && !heldRef.current && pendingViewAnchorRef.current === null) markReaderScrolledUp();
           }
         } else if (readerBackward) {
           // The same reading while a reflow is uncommitted.
           endFollowIntentRef.current = false;
           if (!heldRef.current && pendingViewAnchorRef.current === null && !openingPendingRef.current)
-            readerScrolledUpRef.current = true;
+            markReaderScrolledUp();
         }
       }
       setAwayFromBottom(!wasAtBottomRef.current);
       if (wasAtBottomRef.current) {
         clearNewContent();
         // The live end is not history; a fresh scroll up arms it again.
-        readerScrolledUpRef.current = false;
+        scrollbackRef.current = "idle";
       }
       // The error anchor also clears on its own once its failed turn
       // is actually inside the viewport - narrower than clearNewContent above
@@ -1410,7 +1411,7 @@ export function useTranscriptScroll({
       // corrections all leave a small scrollTop without the reader having
       // asked to read back. The lookahead band is the whole test: its 1500px
       // floor already covers the near-top range.
-      if (readerScrolledUpRef.current && isWithinLookahead(m) && !contentIsUnmeasured(el) && !openingPendingRef.current)
+      if (isSeekingOlder() && isWithinLookahead(m) && !contentIsUnmeasured(el) && !openingPendingRef.current)
         loadOlderRef.current().catch(() => {});
     }
 
@@ -1752,8 +1753,12 @@ export function useTranscriptScroll({
       if (firstItemMoved && !moved) {
         // The old leading row was evicted, not pushed down by an older page.
         // The list's anchor correction is not a fresh upward scroll.
-        readerScrolledUpRef.current = false;
+        scrollbackRef.current = "idle";
         lastScrollGeometryRef.current = measure(el);
+      } else if (isSeekingOlder() && moved?.position && comparePositions(firstRenderedPosition, moved.position) < 0) {
+        // A prepend satisfied this gesture. Resizing or settling its page key
+        // must not trade the newly readable rows for yet another page.
+        scrollbackRef.current = "reading";
       }
       const prevIndex = moved?.turnIndex ?? currentModel.turns.findIndex((t) => t.id === prevFirstTurnId);
       if (prevIndex === -1) {
@@ -1854,6 +1859,8 @@ export function useTranscriptScroll({
     itemCount,
     firstTurnId,
     firstItemKey,
+    firstRenderedPosition,
+    isSeekingOlder,
     failedTurns,
     listRef,
     measure,
@@ -1870,17 +1877,13 @@ export function useTranscriptScroll({
   // even in the gap between a content change and the next scroll event.
   const pillVisible = hasNewer || awayFromBottom || pillCount > 0 || errorAnchorTurnId !== undefined;
 
-  const markReaderScrolledUp = useCallback(() => {
-    readerScrolledUpRef.current = true;
-  }, []);
-  const isReaderScrolledUp = useCallback(() => readerScrolledUpRef.current, []);
-
   return {
     pillCount,
     openingAtRow,
     markGesture,
     markReaderScrolledUp,
     isReaderScrolledUp,
+    isSeekingOlder,
     // The request an upward input at an already-at-top port makes: the port
     // cannot move, so no scroll event carries the demand. useTranscriptScrollKeys
     // forwards its own top-boundary chords through this same guarded request.

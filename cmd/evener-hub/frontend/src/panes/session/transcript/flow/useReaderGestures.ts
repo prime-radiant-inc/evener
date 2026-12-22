@@ -34,8 +34,8 @@ export interface UseReaderGesturesOptions {
   pendingInitialEndRef: RefObject<string | null>;
   /** Carries paging intent when no scroll event can follow the input. */
   pageAtTopRef: RefObject<((direction: -1 | 1) => void) | undefined>;
-  /** The lookahead latch: an upward read of history that may page older turns. */
-  readerScrolledUpRef: RefObject<boolean>;
+  /** Arm lookahead when the compositor already applied the upward wheel. */
+  markReaderScrolledUp: () => void;
 }
 
 /**
@@ -56,7 +56,7 @@ export function useReaderGestures({
   pendingBottomJumpRef,
   pendingInitialEndRef,
   pageAtTopRef,
-  readerScrolledUpRef,
+  markReaderScrolledUp,
 }: UseReaderGesturesOptions) {
   const gestureClearFrameRef = useRef<number | null>(null);
   const pointerDraggingRef = useRef(false);
@@ -314,7 +314,7 @@ export function useReaderGestures({
         metrics.scrollHeight === previous.scrollHeight &&
         metrics.clientHeight === previous.clientHeight
       )
-        readerScrolledUpRef.current = true;
+        markReaderScrolledUp();
       // An upward wheel from the end is the reader leaving it, and says so
       // before the browser's own scroll event reaches the listener. Record the
       // position the previous measurement saw, not the live offset: the
@@ -328,7 +328,7 @@ export function useReaderGestures({
         readerCallbacksRef.current.onReaderAway?.(previous.scrollTop);
       markGesture(true, previous.scrollTop);
     },
-    [listRef, markGesture, measure],
+    [listRef, markGesture, measure, markReaderScrolledUp],
   );
   const startTouch = useCallback((event: TouchEvent) => {
     lastTouchYRef.current = event.touches[0]?.clientY ?? null;
