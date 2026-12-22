@@ -1247,7 +1247,7 @@ The provider's own message is always included verbatim alongside the hint.
 
 In a long-lived `evener serve` session, when a model call hits `KindQuotaExceeded` with a future reset time, the call pauses automatically inside the turn until the reset instead of failing the turn immediately. The wait wakes early if you switch models (retrying immediately on the new model while preserving the current turn's user images) or send a steer/message (retrying once with the steer). Stopping or closing the session cancels the wait as an ordinary cancellation.
 
-One-shot CLI runs (`evener` / `evener run` and delegates under them) and any `KindQuotaExceeded` error with no future reset time (including hard zero-quota rejections) never wait and fail fast.
+One-shot CLI runs (`evener [flags] 'prompt'` and delegates under them) and any `KindQuotaExceeded` error with no future reset time (including hard zero-quota rejections) never wait and fail fast.
 
 ## Wire protocols
 

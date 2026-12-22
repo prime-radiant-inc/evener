@@ -34,7 +34,7 @@ packages and test files do not count.
 | `EVENER_HOST_TEMP_BASES` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/sandbox` |
 | `EVENER_HUB_LISTEN_ADDR` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `scripts/ops/deploy-hub-endpoint-test.sh` |
 | `EVENER_HUB_SPAWNED` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
-| `EVENER_HUB_STATE_ROOT` | internal | [sandboxing.md](../sandboxing.md) | `agent/sandbox` |
+| `EVENER_HUB_STATE_ROOT` | internal | [configuration.md](../configuration.md) | `agent/sandbox` |
 | `EVENER_HUB_TOKEN` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `EVENER_HUB_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `cmd/evener-hub/frontend/vite.config.ts` |
 | `EVENER_LAUNCH_CONFIG_ROOT` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub` |
@@ -182,7 +182,7 @@ machine-managed host records are described in [the hub guide](../evener-hub.md).
 | `spawn_timeout` | `30 * time.Second` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
 | `past_results_per_page` | `50` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
 | `navigation_cache_bytes` | `64 << 20` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `roots` | unset | [appwire-protocol.md](../appwire-protocol.md) | `cmd/evener-hub/hub_startup.go` |
+| `roots` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
 | `plugin_auto_upgrade` | `true` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/main_background.go` |
 | `plugin_auto_upgrade_interval` | `12 * time.Hour` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/main_background.go` |
 | `daemon_idle_timeout` | `time.Hour` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |

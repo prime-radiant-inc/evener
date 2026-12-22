@@ -20,13 +20,13 @@ A session working in a Git repository can create, enter, inspect, leave, and cle
 | `unlock` | Releases a direct worktree-isolated delegate's lock without retiring the delegate, so the parent can `switch` in and recover uncommitted work when the delegate cannot be reached. |
 | `dispose` | Retires one finished delegate isolation lane by delegate ID (`dlg_…`): unlocks it, removes the worktree, deletes its branch, and marks the delegate disposed. |
 
-While a session is inside a managed worktree, its file tools are confined to that worktree. The typical workflow is `create` → edit and test → commit → `exit` → review or merge from the main checkout → `remove` (with `delete_branch: true`).
+While a session is inside a managed worktree, its working directory changes to that checkout and any active sandbox re-roots to it. Worktrees separate checkouts and relative paths, while enforced write boundaries come from the session's [sandbox policy](sandboxing.md) (with **Full access**, file and shell tools can still reach the main checkout or sibling checkouts). The typical workflow is `create` → edit and test → commit → `exit` → review or merge from the main checkout → `remove` (with `delete_branch: true`).
 
 ## Delegate worktree isolation
 
 When an agent spawns parallel writers with `delegate` and `isolation: "worktree"`, each delegate receives its own worktree for its entire lifetime:
 
-- The delegate's file and shell tools are confined to its lane so siblings cannot overwrite each other or the main checkout.
+- The delegate starts in its own lane and any active sandbox re-roots to that lane, separating its relative paths and edits from siblings and the main checkout (enforced write confinement comes from the delegate's [sandbox policy](sandboxing.md); with **Full access**, absolute paths or shell commands can still reach other checkouts).
 - Passing an optional `name` (for example `name: "parser-rename"`) names the Git branch cleanly while keeping internal directory, lock, and disposal identity keyed to the `dlg_…` ID. Branch name collisions fail loudly rather than appending a silent suffix.
 - Every delegate result reports the lane's path, branch, commits ahead, and dirty status so the parent can review and merge from the main checkout.
 - A leaf isolated delegate cannot create or switch worktrees; a worktree-isolated coordinator with its own delegation allowance gets a `dispose`-only `manage_worktree` surface to retire its sub-delegates' lanes.

@@ -272,6 +272,6 @@ Owned temporary paths are masked. Native verification is deferred. See the
 
 ![Configuration web action checkpoint](assets/tutorials/configuration/web/action.png)
 
-**Verified.** The session shows a read, a patch to `forbidden.json`, and a report that the input was copied.
+**Verified.** The session shows a read of `input.json`, a shell command copying it to `forbidden.json`, and a report that the input was copied.
 
 ![Configuration web verified checkpoint](assets/tutorials/configuration/web/verified.png)

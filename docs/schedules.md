@@ -14,9 +14,9 @@ Each hub keeps its schedules under `<hub_state_root>/schedules/`:
   state.json    # hub-owned runtime state and bounded run history
 ```
 
-- **`<id>.toml`** holds the job definition. One file per job; the filename stem (`[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}`) is the job's canonical ID. Jobs created through a Manager session receive `sch_`-prefixed IDs.
+- **`<id>.toml`** holds the job definition. One file per job; the filename stem must be lowercase (`[a-z0-9][a-z0-9._-]{0,63}` without `..`) and is the job's canonical ID. Jobs created through a Manager session receive `sch_`-prefixed IDs.
 - **`state.json`** holds hub-owned state: last evaluated slot, consecutive failure streak, fail-streak pause flag, sticky target session reference, active or pending run metadata, and bounded run history and outcome notices.
-- **Next fire is derived on demand** from `<id>.toml`, the last evaluated slot, and the current wall clock. If `state.json` is deleted, jobs keep their definitions and lose only prior run history and sticky session bindings.
+- **Next fire is derived on demand** from `<id>.toml`, the last evaluated slot, and the current wall clock. Deleting `state.json` resets **all** scheduler runtime state — clearing fail-streak pauses, evaluated-slot markers, pending attempts, active-run tracking, sticky bindings, and run history (an enabled paused job can run again and the hub loses tracking for any in-flight scheduled turn) — while your `<id>.toml` definitions and session transcripts survive.
 
 ## Write a job definition
 
@@ -47,10 +47,10 @@ and post the exact failing test names. Do not push or merge changes.
 | `cron` | Yes | — | Standard 5-field Vixie cron or `@hourly`, `@daily`, `@weekly`, `@monthly`. |
 | `timezone` | Yes | — | Explicit IANA timezone (for example `America/Los_Angeles` or `UTC`). |
 | `session` | No | `"sticky"` | `"sticky"`, `"fresh"`, or an explicit session ref (`local:<id>` or `<host>:<id>`). |
-| `cwd` | For `sticky`/`fresh` | — | Working directory for newly created sessions. |
+| `cwd` | For `sticky`/`fresh` | — | Absolute working directory path for newly created sessions. |
 | `model` | For `sticky`/`fresh` | — | Provider-qualified model ID (for example `anthropic/claude-sonnet-4-5`). |
 | `effort` | No | — | Optional reasoning effort for newly created sessions. |
-| `sandbox` | No (operator TOML only) | Launch default | Optional sandbox override for newly created `sticky`/`fresh` sessions. Forbidden on explicit refs and not writable via the Manager `schedule` tool. |
+| `sandbox` | No (operator TOML only) | Launch default | Optional explicit sandbox override (`"off"` or `"read-only"`) for newly created `sticky`/`fresh` sessions; omitting `sandbox` inherits `launch.toml`. Forbidden on explicit refs and not writable via the Manager `schedule` tool. |
 | `prompt` | Yes | — | Prompt sent as a user turn when the job fires. |
 | `grace` | No | `6h` | Maximum lateness (minimum `1m`) before a due slot records `missed`. |
 | `max_run` | No | `45m` | Maximum run duration (minimum `1m`) before the hub interrupts the active turn. |

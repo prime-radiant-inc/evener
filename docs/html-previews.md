@@ -17,7 +17,7 @@ In the browser workspace:
 
 - **Inline preview:** Each published snapshot renders inline at reading width and sizes to its content height up to two viewport heights (taller apps scroll inside the frame).
 - **Document tab:** Select **Open** on the preview header to open that exact snapshot version in a document tab beside the conversation (or full-screen on mobile with **Back**). Re-clicking **Open** focuses the existing tab rather than opening duplicates, and newer revisions never overwrite an open snapshot tab. Closing the tab returns the live app inline at your reading position. You can also drag the tab into a separate window.
-- **Native clients:** Native clients view the saved HTML source as plain text rather than executing interactive frames.
+- **iPhone client:** Interactive snapshot previews and snapshot-source viewing are browser features; on iPhone, `display_html` appears through the generic tool evidence view.
 
 If the owning host temporarily disconnects, an open web transcript retries a failed preview read when the host reconnects or when you reopen the disclosure.
 

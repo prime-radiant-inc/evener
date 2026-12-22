@@ -225,8 +225,10 @@ or through full metadata inspection.
 ### Bundled skills
 
 Evener embeds **9 bundled skills** directly in the binary at the lowest
-discovery precedence, so any project, user, `skills_dirs`, or plugin skill with
-the same name overrides the bundled copy:
+discovery precedence, so any project, user, or `skills_dirs` skill sharing the
+same canonical bare name overrides the bundled copy (a plugin skill with the
+same short name is keyed as `plugin:skill`, so select `/plugin:skill` explicitly
+rather than relying on a bare-name override):
 
 | Bundled skill | Capability requirement | Turn-1 `<skill-catalog>` |
 | --- | --- | --- |

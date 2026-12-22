@@ -89,7 +89,7 @@ tools = true
 children = ["pi"]
 ```
 
-- **`tools = true`** bridges ten Evener tools to the harness over a private local relay (`evener acp-mcp-helper`): `notes_read`, `notes_agent_set`, `urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`, `memory_edit`, `memory_search`, and `memory_delete`. They share the session's whiteboards, saved links, task list, and project/personal [memory](memory.md). Mutations require a live parent turn and log to `<sessionDir>/mcp-memory-audit.jsonl`.
+- **`tools = true`** bridges ten Evener tools to the harness over a private local relay (`evener acp-mcp-helper`): `notes_read`, `notes_agent_set`, `urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`, `memory_edit`, `memory_search`, and `memory_delete`. They share the session's whiteboards, saved links, task list, and project/personal [memory](memory.md). All mutations require a live parent turn; memory mutations (`memory_write`, `memory_edit`, `memory_delete`) are audited in `<sessionDir>/mcp-memory-audit.jsonl`.
 - **`children = [...]`** sets the allowlist of external harness IDs that the root session may launch via `delegate_start`, `delegate_read`, `delegate_send`, and `delegate_stop`. Native `evener` cannot be listed. Each parent session may start at most **4 children** over its lifetime, keep at most **2 concurrent** active runs, and send at most **1 follow-up** (2 generations total) per child. Delegated children receive no MCP servers.
 
 `tools` and `children` are independent: enable either or both. Resuming a session that started without them never grants them retroactively; removing an overlay disables those tools on resume while keeping saved notes, links, tasks, and child reports readable.

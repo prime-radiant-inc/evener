@@ -46,7 +46,7 @@ In interactive sessions with [HTML previews](html-previews.md), the agent can pr
 
 ## Reading Code Mode in the transcript
 
-In the web and iPhone clients, each `run_code` invocation renders as a code cell with a collapsible **`CODE_CALLS`** drawer showing the nested host tool calls, sub-LM queries, and subagent runs executed inside that cell, along with timings, status, and any launched handles.
+In the browser workspace, each `run_code` invocation renders as a structured code cell with a collapsible **`CODE_CALLS`** drawer showing the nested host tool calls, sub-LM queries, and subagent runs executed inside that cell, along with timings, status, and any launched handles. On iPhone, `run_code` appears through the generic tool evidence view.
 
 ## Security and isolation
 

@@ -175,7 +175,7 @@ Owned temporary paths are masked. Native verification is deferred. See the
 
 ### Web checkpoints
 
-**Entry.** The New session form lists `hello-plugin` under configured plugins.
+**Entry.** The New session form shows `1 enabled` on the **Plugins** row for the configured `hello-plugin`.
 
 ![Extensions web entry checkpoint](assets/tutorials/extensions/web/entry.png)
 
