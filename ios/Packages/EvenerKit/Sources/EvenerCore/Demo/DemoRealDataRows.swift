@@ -10,7 +10,7 @@ import Foundation
 // Only the `transcriptRows` scenario holds them.
 
 extension DemoHub {
-    /// The ref of the transcript-rows scenario's session.
+    /// The ref of the transcript-rows scenario's session with the uneven rows.
     public nonisolated static var transcriptRowsRef: String {
         let identity = DemoWorld.transcriptRowsIdentity
         return "\(DemoValue.localSource):\(DemoWorld.sessionID(title: identity.title, in: identity.project))"

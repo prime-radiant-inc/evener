@@ -322,7 +322,8 @@ public enum DemoScenario: Sendable, CaseIterable {
     /// An ended parent with two ended children: a tree delete removes one
     /// child and returns the other child and the parent as skipped.
     case partialDelete
-    /// The idle demo plus one session whose transcript has the uneven rows a
-    /// real hub's has (`DemoHub.transcriptRowsRef`).
+    /// The idle demo plus two sessions: one whose transcript has the uneven
+    /// rows a real hub's has (`DemoHub.transcriptRowsRef`), and one most of
+    /// whose many calls failed.
     case transcriptRows
 }
