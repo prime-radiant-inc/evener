@@ -76,7 +76,8 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     public internal(set) var lead: Lead
     /// Whether the block is its turn's first, under the last block of the
     /// turn before, whatever kinds the two are. A turn's gap stands between
-    /// their words, and the slot of a row among them is part of it.
+    /// the two: a row's slot counts toward it beside words, and two rows
+    /// have a gap between their slots.
     public internal(set) var startsTurn = false
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
