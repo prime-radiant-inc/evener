@@ -807,14 +807,17 @@ extension DemoWorld {
                      2 files changed, 212 insertions(+)
 
                     """),
-                    // A launch that finished without naming its agent: a
-                    // step, as any call.
+                    // A finished launch with no receipt, as when the hub
+                    // empties a call's output to fit a turn window to its
+                    // size. Nothing names its agent, so it is a step.
                     DemoTool(name: "delegate",
                              arguments: DemoToolArguments.delegate(
                                 name: "limiter-bench", prompt: "Benchmark the limiter with 10,000 keys and report its memory."),
                              intent: "Benchmark the limiter"),
-                    // A launch still waiting for its agent: a running step
-                    // until its agent resolves.
+                    // A launch still in progress in a turn that went on, as
+                    // when the hub fails to write a call's result to the
+                    // transcript. Nothing names its agent, so it is a
+                    // running step.
                     DemoTool(name: "delegate",
                              arguments: DemoToolArguments.delegate(
                                 name: "limiter-soak", prompt: "Run the limiter under steady load for an hour and report any drift."),
