@@ -3090,6 +3090,43 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(row.descendants(matching: .any)["transcript.retry"].exists, "the opened older failure offers Retry")
     }
 
+    /// At the live end the floating triage button rests under the failed
+    /// turn's card, close to it, and never on it. Beside a rail the button is
+    /// in the rail, and the card ends as low as any other last block. The text
+    /// is large so the conversation is taller than the screen and its end
+    /// meets the dock.
+    func testTheTriageButtonRestsUnderTheFailedTurnsCard() {
+        launch("-demo", "-session", "failed",
+               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityLarge.rawValue)
+        let card = waitFor("transcript.row.failure")
+        let triage = waitFor("conversation.needsYou")
+        let composer = waitFor("dock.composer")
+        waitUntil("the card rests close above what is under it, clear of the triage button") {
+            let end = card.frame
+            let button = triage.frame
+            let overTheColumn = button.minX < end.maxX && button.maxX > end.minX
+            let room = (overTheColumn ? button : composer.frame).minY - end.maxY
+            return room >= 0 && room < Self.rowSlot
+        }
+        XCTAssertFalse(element("transcript.jumpToLatest").exists, "the conversation is not at its live end")
+        shot("failed-turn-card-over-triage", wholeScreen: true)
+    }
+
+    /// Only the failed turn's card lifts the end: under a reply the
+    /// transcript ends close above the composer, whatever floats there.
+    func testAReplyAtTheEndRestsCloseAboveTheComposer() {
+        openLongConversation()
+        waitFor("conversation.needsYou")
+        let composer = waitFor("dock.composer")
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.row."))
+        waitUntil("the last row rests close above the composer") {
+            guard let end = rows.allElementsBoundByIndex.map(\.frame.maxY).max() else { return false }
+            let room = composer.frame.minY - end
+            return room >= 0 && room < Self.rowSlot
+        }
+    }
+
     // MARK: A delegate's transcript
 
     func testAuthoredMarkdownLinksOpenTheTaskAndConversation() {
