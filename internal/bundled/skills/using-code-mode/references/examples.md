@@ -114,6 +114,34 @@ let observed = {
 if (verifierReady && permitted) {
   const command = permittedTests[testId];
   const run = await tools.shell({ command, intent: "Run the verifier's permitted test" });
+  if (run.status === "running") {
+    // Do not ask the verifier to judge a clipped preview. The job outlives
+    // this cell; a later turn must resume the same verifier with the terminal
+    // tools.shell result via agents.send before interpreting it.
+    return {
+      results,
+      verification: {
+        observed: {
+          test: testId,
+          command,
+          status: "pending",
+          job_id: run.job_id ?? null,
+          transcript_ref: run.transcript_ref || run.artifactRef || null,
+        },
+        verifier: {
+          delegate_id: verifier.delegate_id,
+          status: verifier.status,
+          text: verifier.text,
+          findings: verifier.data?.findings,
+          verdict: verifier.data?.verdict,
+        },
+        pending: {
+          reason: "the permitted test was promoted to a running job",
+          resume: "Once the job completes, a later turn must resume this verifier with the terminal tools.shell result via agents.send.",
+        },
+      },
+    };
+  }
   observed = {
     test: testId,
     command,
