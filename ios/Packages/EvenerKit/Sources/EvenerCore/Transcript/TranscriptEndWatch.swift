@@ -97,3 +97,17 @@ public struct TranscriptEndWatch: Equatable, Sendable {
     /// The end stays in sight while no more than a line of it is hidden.
     static let endMargin: CGFloat = 24
 }
+
+/// Decides following the live end across one change of the screen after
+/// another.
+public struct TranscriptEndFollower: Sendable {
+    public init() {}
+
+    /// The person or an animation is scrolling the list.
+    public mutating func scrolls() {}
+
+    public mutating func following(from old: TranscriptEndWatch, to new: TranscriptEndWatch, isFollowing: Bool,
+                                   motion: TranscriptEndWatch.Motion) -> TranscriptEndWatch.Following {
+        new.following(from: old, isFollowing: isFollowing, motion: motion)
+    }
+}
