@@ -250,7 +250,7 @@ smallest step is 2.
 | s | 8 | Between the parts of a card; between cards in the dock; between a mark and words (board 15) | `Space.s` |
 | m | 12 | Above and below a row's words; between two buttons (board 15) | `Space.m` |
 | l | 16 | The inside of a card, on all four sides (board 15) | `Space.l` |
-| xl | 24 | Above a section title (board 15); above a person's message or a time marker, and between two turns (board 2) | `Space.xl` |
+| xl | 24 | Above a section title (board 15); above a person's message, a time marker, or a new turn's prose (board 2) | `Space.xl` |
 | xxl | 32 | Between an empty state and the next group (board 15); a change of day, the unread divider (board 2) | `Space.xxl` |
 
 Board 2 says every step scales with body text and takes the Compact spacing
@@ -289,7 +289,7 @@ Vertical rhythm in the transcript (board 2):
 | Row and row | 0 | Slots touch; the slot's own 12 + 12 is the air. |
 | Prose and a row | 4 (`xs`) | With the slot's padding it reads as 16. |
 | What a row opens | Starts 4 under the line, ends 12 above the next slot | The opened part belongs to its line. |
-| Turn and turn | 24 (`xl`) | Above a person's message, above a time marker, and between two turns. Measured from words to words, so a row's slot already holds 12 of it: a new turn's first row starts 12 lower than a row of the same turn. |
+| Turn and turn | 24 (`xl`) | Above a person's message, a time marker, or a new turn's prose. Between two rows it is a gap of 12 between their slots, so a new turn's first row has its words 36 from the words above, where rows of one turn are 24 apart. |
 | A change of day, the unread divider | 32 (`xxl`) | The only larger break. |
 
 Markers (board 4): a time has 24 above and 8 below; a
