@@ -2789,6 +2789,72 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
+    /// A message that shows whole while Find is open, and no longer does once
+    /// the heading and the composer are back, still shows its last line's match,
+    /// and shows it again after the phone is turned and turned back.
+    func testClosingFindKeepsAMatchInViewWhenItsMessageNoLongerFits() {
+        openLongConversation()
+        let heading = waitFor("conversation.heading")
+        let editor = waitFor("dock.field")
+        let transcript = waitFor("transcript")
+        let room = editor.frame.minY - heading.frame.maxY
+        tap("conversation.find")
+        let field = waitFor("find.field")
+        let closeFind = waitFor("find.done")
+        waitUntilStill(closeFind, "Find's bar is at rest")
+        let roomInFind = transcript.frame.maxY - field.frame.union(closeFind.frame).maxY
+        XCTAssertGreaterThan(roomInFind, room)
+        closeFind.tap()
+        waitUntilGone(field)
+
+        // The message's height falls between the two, nearer the smaller:
+        // the transcript's frame runs on under the home indicator. A message's
+        // line is 1.38 times its letters, and its bubble adds 20 points.
+        let line = UIFont.preferredFont(forTextStyle: .body).pointSize * 1.38
+        let height = room + (roomInFind - room) / 3
+        let count = Int(((height - 20) / line).rounded())
+        let needle = "Record the verification marker"
+        let lines = (1..<count).map { "Stage \($0)" } + [needle]
+        type(lines.joined(separator: "\n"), into: "dock.field")
+        tap("dock.send")
+        waitFor(element("transcript.row.user", holding: needle))
+        // The answer ends first, so the dock is as tall as it was measured.
+        waitFor("dock.stop")
+        waitUntilGone(element("dock.stop"))
+
+        tap("conversation.find")
+        type("marker", into: "find.field")
+        // Choosing from the results puts the keyboard away with Find open.
+        tap("find.count")
+        waitFor(first("find.result.")).tap()
+        let passage = waitFor("find.passage")
+        waitUntil("the whole message shows with Find open, taller than the room without it") {
+            let frame = passage.frame
+            return frame.height > room && frame.minY >= field.frame.union(closeFind.frame).maxY
+                && frame.maxY <= transcript.frame.maxY
+        }
+        shot("find-message-fits", wholeScreen: true)
+        closeFind.tap()
+        waitUntilGone(field)
+        let matchIsInView: @MainActor () -> Bool = {
+            let frame = passage.frame
+            // XCTest fails the test if asked whether an element with no point
+            // on screen can be tapped, so the frames are compared first.
+            return heading.exists && editor.exists
+                && frame.minY >= heading.frame.maxY && frame.maxY <= editor.frame.minY && passage.isHittable
+        }
+        waitUntil("the match is between the heading and the composer after closing Find", matchIsInView)
+        shot("find-message-closed", wholeScreen: true)
+
+        // A new width discards the message's measured height, so the message
+        // is measured again with Find closed.
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        rotate(to: .landscapeLeft)
+        rotate(to: .portrait)
+        waitUntil("the match is between the heading and the composer after turning and turning back", matchIsInView)
+        shot("find-message-turned-back", wholeScreen: true)
+    }
+
     func testFindRevealsALateMatchInAMultilineSentMessage() {
         openLongConversation()
         let needle = "Record the verification marker"

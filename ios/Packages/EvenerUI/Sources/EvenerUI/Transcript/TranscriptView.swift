@@ -360,11 +360,11 @@ private struct TranscriptPage: View {
                                    },
                                    questionAnswered: activeQuestion != nil ? decisionMade : nil,
                                    focusAnswer: { goToEnd(animated: false) }, openImage: { viewing = $0 },
-                                   viewportHeight: viewportHeight, revealPassage: { anchor in
+                                   viewportHeight: viewportHeight, heldAnchor: opening, revealPassage: { anchor in
                         revealMeasuredPassage(anchor)
                         if presentation.find == nil {
-                            // The indexed anchor may now belong to a new passage view.
-                            scroll.scrollTo(anchor, anchor: .center)
+                            // The anchor may now belong to a new passage view.
+                            scroll.scrollTo(anchor, anchor: openingAlignment(for: anchor))
                         }
                     })
                     Color.clear
@@ -750,10 +750,13 @@ private struct TranscriptList: View {
     let focusAnswer: () -> Void
     let openImage: (AttachmentImage) -> Void
     let viewportHeight: CGFloat?
+    /// The target the transcript holds in place until the person scrolls.
+    let heldAnchor: String?
     let revealPassage: (String) -> Void
     @FocusState private var questionFocused: Bool
     /// A short source can wrap past the readable viewport at large sizes.
     @State private var measuredInline: (anchor: String, height: CGFloat)?
+    /// The passage that stood apart from its block when last held.
     @State private var retainedExcerptAnchor: String?
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
@@ -763,16 +766,21 @@ private struct TranscriptList: View {
 
     static let approvalID = "transcript.activeApproval"
 
+    /// The match Find is on, or the one kept once it closes.
+    private var shownPassage: TranscriptMatch? {
+        if let find = presentation.find { return find.selected }
+        return presentation.readingPassage
+    }
+
     private var activePassageAnchor: String? {
-        if let find = presentation.find { return find.selected?.anchor }
-        guard presentation.boardHitAnchor != nil else { return nil }
-        return presentation.readingPassage?.anchor
+        guard presentation.find != nil || presentation.boardHitAnchor != nil else { return nil }
+        return shownPassage?.anchor
     }
 
     var body: some View {
         let find = presentation.find
         let words = find?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let selected = find == nil ? presentation.readingPassage : find?.selected
+        let selected = shownPassage
         let blocks = presentation.blocks
         let selectedIndex = selected.flatMap { match in blocks.firstIndex { $0.id == match.id.block } }
         let measuresInline = activePassageAnchor != nil
@@ -791,19 +799,18 @@ private struct TranscriptList: View {
                 return block.searchText.count <= 480 ? inlinePassage(block, match: match, words: words) : nil
             }
         }
-        let excerptAnchor: String? = if measuresInline, let viewportHeight, let selected, inline != nil, let measuredInline,
-                                       measuredInline.anchor == selected.anchor, measuredInline.height > viewportHeight {
-            selected.anchor
-        } else { nil }
-        let exactAnchor = measuresInline ? excerptAnchor : retainedExcerptAnchor
-        let passageLayout: String? = if measuresInline, let selected {
-            (excerptAnchor == nil ? "inline-" : "excerpt-") + selected.anchor
-        } else { nil }
+        // Closing Find brings back the heading and the composer, so a passage
+        // still held there is measured against the room they leave.
+        let held = selected.flatMap { measuresInline || $0.anchor == heldAnchor ? $0 : nil }
+        let standsApart = inline != nil && PassagePlacement.standsApart(
+            blockHeight: measuredInline?.anchor == selected?.anchor ? measuredInline?.height : nil,
+            room: viewportHeight, isHeld: held != nil, stoodApart: retainedExcerptAnchor == selected?.anchor)
+        let passageLayout = held.map { (standsApart ? "excerpt-" : "inline-") + $0.anchor }
         LazyVStack(alignment: .leading, spacing: 0) {
             if let selected, let index = selectedIndex {
                 ForEach(blocks[..<index]) { block in row(displayed(block), words: words) }
                 matchedRow(displayed(blocks[index]), match: selected, words: words, finding: find != nil,
-                           inline: inline, useExactAnchor: exactAnchor == selected.anchor, navigating: measuresInline)
+                           inline: inline, useExactAnchor: standsApart, navigating: measuresInline, measuring: held != nil)
                 ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
             } else {
                 ForEach(blocks) { block in row(block, words: words) }
@@ -836,13 +843,13 @@ private struct TranscriptList: View {
         .onChange(of: comfortableSpacing) { measuredInline = nil }
         .onChange(of: presentation.boardHitReveals) { retainedExcerptAnchor = nil }
         .task(id: passageLayout) {
-            guard let selected, activePassageAnchor == selected.anchor else { return }
+            guard let held, shownPassage?.anchor == held.anchor else { return }
             // Closing Find restores the row's controls around the same target.
-            if presentation.find != nil { retainedExcerptAnchor = excerptAnchor }
-            guard let excerptAnchor else { return }
+            retainedExcerptAnchor = standsApart ? held.anchor : nil
+            guard standsApart else { return }
             await Task.yield()
-            guard !Task.isCancelled, activePassageAnchor == excerptAnchor else { return }
-            revealPassage(excerptAnchor)
+            guard !Task.isCancelled, shownPassage?.anchor == held.anchor else { return }
+            revealPassage(held.anchor)
         }
     }
 
@@ -856,7 +863,7 @@ private struct TranscriptList: View {
 
     @ViewBuilder private func matchedRow(
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
-        inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
+        inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool, measuring: Bool
     ) -> some View {
         let passage = FindPassage(result: match, includesContext: !useExactAnchor, isCurrent: true, words: words)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -865,7 +872,7 @@ private struct TranscriptList: View {
             inline
                 .equatable()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if navigating {
+                    if measuring {
                         measuredInline = (match.anchor, height)
                     }
                 }
