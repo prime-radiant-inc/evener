@@ -61,6 +61,13 @@ import Testing
         #expect(linked.runs.compactMap { $0.link?.absoluteString } == [job])
     }
 
+    /// A CRLF is one character to Swift, and ends a line all the same.
+    @Test func aTitleWithACRLFKeepsItsFirstLineOnly() {
+        let linked = SessionEntityLink.linkingBareIDs(
+            in: AttributedString(job), titles: [job: "Run the suite\r\nthen report back"])
+        #expect(String(linked.characters) == "Run the suite")
+    }
+
     /// Find marks part of an id with a ground before links are resolved.
     @Test func anIDMarkedInPartStillReadsAsItsLinkedLabel() throws {
         for part in [0..<4, 10..<16] {
