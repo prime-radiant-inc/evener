@@ -207,7 +207,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// A job list names no file or command, so its opened call shows the
-    /// filter it was called with beside the jobs it found.
+    /// filter it was called with beside the jobs it found. The filter has two
+    /// types and the preview lists one, so the block marks what it left out.
     func testAnOpenedJobListShowsItsFilterAndItsJobs() {
         openFullWorkingTranscript()
         let list = revealRecordedCall("job_list")
@@ -215,6 +216,8 @@ final class TranscriptTests: EvenerUITestCase {
         let arguments = first("transcript.toolInput", in: list)
         XCTAssertTrue(arguments.waitForExistence(timeout: Self.patience), "the opened list does not show its filter")
         XCTAssertTrue(arguments.descendants(matching: .any)["tool.field.type"].firstMatch.exists)
+        XCTAssertEqual(arguments.descendants(matching: .any).matching(identifier: "tool.more").count, 1,
+                       "the filter does not mark the type it leaves out")
         shot("inline-job-list-filter")
     }
 
@@ -849,6 +852,8 @@ final class TranscriptTests: EvenerUITestCase {
         let arguments = first("transcript.toolInput", in: call)
         XCTAssertTrue(arguments.exists, "the opened call does not show its arguments")
         XCTAssertTrue(arguments.descendants(matching: .any)["tool.field.scope"].firstMatch.exists)
+        XCTAssertFalse(arguments.descendants(matching: .any)["tool.more"].firstMatch.exists,
+                       "arguments that all fit are marked as cut")
         shot("failed-call-open-with-arguments")
         XCTAssertLessThan(arguments.frame.minY, lines.firstMatch.frame.minY)
     }
