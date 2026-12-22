@@ -1,14 +1,14 @@
 Your hubs now go by their computers' names instead of network addresses. The hub sends its name, so it has to be updated to 0.3.63 or later first. A name you typed yourself stays as it is. To choose a different name for everyone who uses a hub, set hub_name in its hub.toml. Try it: update a hub, open the app so that it connects, and look under Hubs in Settings.
 
-When you open a Markdown file in the app, its mermaid diagrams are now drawn. Before, you saw only their source. A diagram is drawn when you scroll near it, so a page with many of them uses less memory. Try it: ask the assistant to write a Markdown file with a mermaid diagram in it, then tap the step that wrote it to open it, and tap the file's name.
+When you open a Markdown file in the app, its mermaid diagrams are now drawn. Before, you saw only their source. A diagram is drawn when you scroll near it, so a page with many of them uses less memory. Try it: ask the assistant to write a Markdown file with a mermaid diagram in it. Then tap the list button at the top of the conversation to open Session details, tap Files, and find the file.
 
 When a card asks more than one question, moving to another question now brings its text into view. Before, tapping Next could leave you at the bottom of the next question with the question itself out of sight. This does not work yet while Find is open. Try it: when a card with two or more questions comes up, turn the phone to landscape. On the first question, tap Something else, type an answer, drag up a little until Next shows, and tap it. The next question should start at the top.
 
-A folded thought now shows its last line, which says more than its first. Most already did, but one that had just finished could show something like "Turn 1 results:". At the accessibility text sizes a folded thought shows up to three lines of its words, and its token count and time move to the opened thought. Try it: in Settings, set Transcript verbosity to Intent or Tools. Watch a thought finish, then tap its folded line. The folded line should match the last line of what opens.
+A folded thought now shows its last line, which says more than its first. Most already did, but one that had just finished could show something like "Turn 1 results:". At the accessibility text sizes a folded thought shows up to three lines of its words, and its token count and time move to the opened thought. Try it: in Settings, set Transcript verbosity to Intent or Tools. Watch a thought finish, then tap its folded line. The folded line should be the last line of what opens, cut short if it is long.
 
 When you decide an approval while you are looking at it and another is waiting, the next one now opens at its start with Find open too. The Review approval button also shows again when only the empty space above an approval is on screen.
 
-If you search agents, jobs or watches while the app is offline, the search now carries on once the app connects.
+If you search agents or jobs while the app is offline, the search now carries on once the app connects.
 
 Text in the window you see when you share something to Evener now stops growing at the same size as text in the app. A note in Appearance settings says where that is.
 
