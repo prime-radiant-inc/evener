@@ -100,7 +100,7 @@ struct LargestTextRowTests {
         // Two lines' worth: wrapped, and not cut.
         let wrapped = words(4)
         #expect(height(FoldLine.text(wrapped, isOpen: false)) > height(FoldLine.text(words(1), isOpen: false)))
-        #expect(try rendered(FoldLine(words: wrapped, isOpen: false, foldedLines: 3))
+        #expect(try rendered(FoldLine(words: wrapped, isOpen: false))
             == rendered(FoldLine.text(wrapped, isOpen: false)))
     }
 
@@ -126,27 +126,44 @@ struct LargestTextRowTests {
         #expect(wrapped == one)
     }
 
+    /// A count line's whole width on a phone: the screen less both edges.
+    private static let countLine: CGFloat = 370
+
     @Test func aCountLineThatWrapsStartsItsSecondLineWithTheFailedCount() throws {
         let tally = ActionTally(count: 5, failed: 2, isRunning: false)
-        let line = try image(CountLineWords(tally: tally, isOpen: false))
-        let firstLine = try image(CountLineWords.count(tally).textStyle(.row))
-        #expect(line.height > firstLine.height)
-        // The bare number of failures, in the failed ink, starts the line.
-        let number = try image(Text(verbatim: String(tally.failed)).textStyle(.row).foregroundStyle(Signal.failed.ink))
+        let line = try image(ActionGroupLine(tally: tally, isOpen: false, toggle: {}), width: Self.countLine)
+        // The bare number of failures, in the failed ink, on a row alone.
+        let number = try image(
+            RowSlot { Text(verbatim: String(tally.failed)).textStyle(.row).foregroundStyle(Signal.failed.ink) },
+            width: Self.countLine)
+        let inset = Int(Metrics.rowLineInset)
+        let lineHeight = number.height - 2 * inset
+        try #require(line.height >= number.height + lineHeight)
+        // It starts the count line's second line.
         let width = try #require(inkedColumns(number).last) + 1
-        try #require(line.height >= firstLine.height + number.height)
-        let start = try alpha(line, CGRect(x: 0, y: firstLine.height, width: width, height: number.height))
-        #expect(try start == alpha(number, CGRect(x: 0, y: 0, width: width, height: number.height)))
+        let start = try alpha(line, CGRect(x: 0, y: inset + lineHeight, width: width, height: lineHeight))
+        #expect(try start == alpha(number, CGRect(x: 0, y: inset, width: width, height: lineHeight)))
     }
 
     @Test func aCountLineThatFitsKeepsItsDot() throws {
         let tally = ActionTally(count: 5, failed: 2, isRunning: false)
         let wide: CGFloat = 2000
-        let line = CountLineWords(tally: tally, isOpen: false)
-        #expect(height(line, width: wide) == height(CountLineWords.count(tally).textStyle(.row), width: wide))
-        let failed = try #require(CountLineWords.failed(tally)).foregroundStyle(Signal.failed.ink)
-        let undotted = FoldLine.text(Text("\(CountLineWords.count(tally)) \(failed)"), isOpen: false)
-        #expect(try rendered(line, width: wide) != rendered(undotted, width: wide))
+        let line = ActionGroupLine(tally: tally, isOpen: false, toggle: {})
+        let count = CountLineWords.count(tally)
+        #expect(height(line, width: wide) == height(RowSlot { count.textStyle(.row) }, width: wide))
+        let failed = try #require(CountLineWords.failed(tally))
+        /// The count line's row and its failed mark around `words`.
+        func row(_ words: some View) -> some View {
+            ZStack(alignment: .topLeading) {
+                RowSlotMark(signal: .failed, identifier: "mark")
+                RowSlot { words }
+            }
+        }
+        let drawn = try rendered(line, width: wide)
+        #expect(try drawn == rendered(row(FoldLine(words: count, failure: failed, isOpen: false)), width: wide))
+        // The same row without the dot is another picture.
+        let undotted = Text("\(count) \(failed.foregroundStyle(Signal.failed.ink))")
+        #expect(try drawn != rendered(row(FoldLine.text(undotted, isOpen: false)), width: wide))
     }
 
     /// How a step failed, as the step passes it.
