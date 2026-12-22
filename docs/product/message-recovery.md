@@ -80,6 +80,10 @@ client follows the same rule; identical text alone never joins distinct identiti
 The consuming command owns the row's actions. A retained source recovery or
 blocked outbox copy cannot make an executing promotion or drain editable.
 
+The browser remembers recorded client mutation IDs for the life of the page,
+even while the session's pane is closed. A pending row with a matching ID stays
+hidden after the recorded item leaves the live transcript window.
+
 A **Retry** of a canceled or delivery-uncertain row mints a fresh row at the
 queue's tail and settles the predecessor terminal. The predecessor keeps its
 identity and attempt evidence as the wire's one retained evidence row, so a

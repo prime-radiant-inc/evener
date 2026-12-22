@@ -54,7 +54,6 @@ import {
   subscribeDirectSendAdmission,
   subscribeMutationPersistence,
   subscribeThreadPresentation,
-  type ThreadsStoreState,
   threadsStore,
   transientRefusalRetryPending,
   updateRecoveryMutation,
@@ -543,16 +542,12 @@ export function useRetryPendingState(ref: string): { loaded: boolean; unresolved
 
 // The session's one pending-message stack: every undelivered user message,
 // keyed by clientMutationId, with queue rows and pending executions merged into
-// the same row. A row leaves only when a recorded transcript item with that
-// identity is visible; queue consumption and pendingMutations disappearance
-// update the row, never delete it.
+// the same row. Recorded delivery retires the row even after the item leaves
+// the live window. Queue consumption and pendingMutations disappearance alone
+// never retire it.
 export function usePendingMessages(ref: string): PendingMessage[] {
-  const deliveredIds = useThreadsStore((state) => transcriptIdsFor(state.threads.get(ref)));
   const mutationStateAuthoritative = useThreadsStore((state) => state.mutationAuthorityRefs.has(ref));
   const mutationSnapshotCurrent = useThreadsStore((state) => state.mutationSnapshotRefs.has(ref));
-  useEffect(() => {
-    for (const id of deliveredIds) deliveredHere.add(id);
-  }, [deliveredIds]);
 
   const subscribe = useCallback((onStoreChange: () => void) => subscribePendingInputs(ref, onStoreChange), [ref]);
 
@@ -916,37 +911,32 @@ export function publishOutboxRecordForTests(record: MutationOutboxRecord): void 
   }));
 }
 
-// Reply chunks replace the thread model but leave its queue and admission state alone.
-function pendingInputsChanged(state: ThreadsStoreState, previous: ThreadsStoreState, ref: string): boolean {
-  const thread = state.threads.get(ref);
-  if (thread === undefined) return false;
-  const before = previous.threads.get(ref);
-  if (before === undefined) return true;
-  return (
-    thread.instanceId !== before.instanceId ||
-    thread.threadId !== before.threadId ||
-    thread.queue?.revision !== before.queue?.revision ||
-    // A parked mutation can dispatch once its resume-only fence lifts.
-    thread.resumeOnlyFoldable !== before.resumeOnlyFoldable ||
-    state.mutationAuthorityRefs.has(ref) !== previous.mutationAuthorityRefs.has(ref)
-  );
-}
-
-// The dispatcher needs current queue state even when no composer is mounted.
+// Delivery and dispatch both follow the live thread, even without a mounted composer.
 threadsStore.subscribe((state, previous) => {
+  if (state.threads === previous.threads && state.mutationAuthorityRefs === previous.mutationAuthorityRefs) return;
   // A notification names the refs its own publication rewrote, so a reply
   // chunk costs the sessions it touched rather than every tracked session.
   // Authority can change on its own write, with no notification transition to
   // name it, so that path keeps the map-wide snapshot comparison.
-  const changed = changedThreadRefs(state, previous);
-  if (changed !== undefined) {
-    for (const ref of changed) {
-      if (pendingInputsChanged(state, previous, ref)) void refreshPendingTurnsProjection(ref);
+  for (const ref of changedThreadRefs(state, previous) ?? state.threads.keys()) {
+    const thread = state.threads.get(ref);
+    if (!thread) continue;
+    const before = previous.threads.get(ref);
+    // A committed outline can trim the delivery before the pane reopens.
+    // Reply deltas change the display but leave recorded turns alone.
+    if ((thread.history?.turns ?? thread.turns) !== (before?.history?.turns ?? before?.turns)) {
+      for (const id of transcriptIdsFor(thread)) deliveredHere.add(id);
     }
-    return;
-  }
-  if (state.threads === previous.threads && state.mutationAuthorityRefs === previous.mutationAuthorityRefs) return;
-  for (const ref of state.threads.keys()) {
-    if (pendingInputsChanged(state, previous, ref)) void refreshPendingTurnsProjection(ref);
+    if (
+      !before ||
+      thread.instanceId !== before.instanceId ||
+      thread.threadId !== before.threadId ||
+      thread.queue?.revision !== before.queue?.revision ||
+      // A parked mutation can dispatch once its resume-only fence lifts.
+      thread.resumeOnlyFoldable !== before.resumeOnlyFoldable ||
+      state.mutationAuthorityRefs.has(ref) !== previous.mutationAuthorityRefs.has(ref)
+    ) {
+      void refreshPendingTurnsProjection(ref);
+    }
   }
 });
