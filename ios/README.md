@@ -391,12 +391,14 @@ its amber one and the concerns. A reminder from the system that goes
 nowhere, like the one about quiet jobs, folds like any notice.
 
 A recorded job list preserves the order and status returned by the tool, and
-shows the filter it was called with.
+shows a short preview of the filter it was called with: at most three arguments,
+and only the first entry of each list. The whole filter is on its Full details page.
 Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
 Starting an agent and sending one a message are each one row that names the
-agent, or says only "an agent" when it was given no name. Tap it to open the
+agent, or says only "an agent" when neither the call nor the Agents list, as far
+as it is loaded, has a name for it. Tap it to open the
 agent's conversation. A message's row shows up to three lines of what was
 said. Touch and hold the row for **Full details**: the prompt or the whole
 message, and what the call returned. Until Evener knows which agent a call reached,
