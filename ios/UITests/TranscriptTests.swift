@@ -2085,6 +2085,16 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
+    func testAMessagesMenuStaysTappableWhileTheSessionStreams() throws {
+        launch("-demo", "busy", "-session", "working")
+        waitFor(first("transcript.row."))
+        try XCTUnwrap(onScreen("transcript.row.assistant")).press(forDuration: 1.2)
+        let item = waitFor("transcript.menu.select")
+        checkStaysTappableWhileStreaming(item)
+        item.tap()
+        waitFor("quote.text")
+    }
+
     func testAnImageOpensToTheFullScreen() throws {
         openLongConversation()
         let transcript = waitFor("transcript")
