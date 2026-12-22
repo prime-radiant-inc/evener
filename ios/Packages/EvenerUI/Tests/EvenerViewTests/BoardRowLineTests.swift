@@ -34,14 +34,16 @@ struct BoardRowLineTests {
         Array(repeating: "word", count: count).joined(separator: " ")
     }
 
-    @Test(arguments: [DynamicTypeSize.large, .largestDrawn])
-    func whatASessionIsDoingTakesOneLine(size: DynamicTypeSize) {
+    @Test(arguments: [false, true])
+    func whatASessionIsDoingTakesOneLine(atTheLargestSize: Bool) {
+        let size: DynamicTypeSize = atTheLargestSize ? .largestDrawn : .large
         func working(_ intent: String) -> BoardRow { row(state: "active") { $0.runningJobIntent = intent } }
         #expect(height(working(words(60)), size: size) == height(working("word"), size: size))
     }
 
-    @Test(arguments: [DynamicTypeSize.large, .largestDrawn])
-    func aPreviewOfTheLastReplyTakesTwoLines(size: DynamicTypeSize) {
+    @Test(arguments: [false, true])
+    func aPreviewOfTheLastReplyTakesTwoLines(atTheLargestSize: Bool) {
+        let size: DynamicTypeSize = atTheLargestSize ? .largestDrawn : .large
         func idle(_ message: String) -> BoardRow { row(state: "idle") { $0.lastMessage = message } }
         let one = height(idle("word"), size: size)
         let long = height(idle(words(60)), size: size)
@@ -49,8 +51,9 @@ struct BoardRowLineTests {
         #expect(height(idle(words(120)), size: size) == long)
     }
 
-    @Test(arguments: [DynamicTypeSize.large, .largestDrawn])
-    func aTitleStopsAtTwoLines(size: DynamicTypeSize) {
+    @Test(arguments: [false, true])
+    func aTitleStopsAtTwoLines(atTheLargestSize: Bool) {
+        let size: DynamicTypeSize = atTheLargestSize ? .largestDrawn : .large
         func titled(_ title: String) -> BoardRow { row(state: "idle") { $0.title = title } }
         let one = height(titled("word"), size: size)
         let long = height(titled(words(60)), size: size)
