@@ -85,26 +85,3 @@ func TestWatchSendDeliveryPublishesOneNoticeAfterItIsCounted(t *testing.T) {
 		t.Fatalf("delivery count seen at each notice = %v, want one notice showing 1", counts)
 	}
 }
-
-// A caller frame settled in memory, because the journal keeps refusing its
-// delivered record, still publishes its count.
-func TestWatchSendSettledInMemoryOnlyPublishesOneNotice(t *testing.T) {
-	t.Parallel()
-	fixture := newWatchNoticeFixture(t)
-	jm := fixture.sourceJM
-	cfg := fixture.onlyWatchConfig(t)
-	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "delivery"})
-	state := fixture.requireOnePending(t).state
-	takeWatchNotices(fixture)
-	failAppendN(jm, jobstore.EventWatchSendDelivered, transcribedWatchSendSettleRetries)
-	jm.noteWatchSendTranscribed(state.DeliveryID)
-
-	for range transcribedWatchSendSettleRetries {
-		if err := jm.settleTranscribedWatchSend(cfg, state); err == nil {
-			t.Fatal("settle succeeded despite the refused delivered record")
-		}
-	}
-	if got := takeWatchNotices(fixture); got != 1 {
-		t.Fatalf("watches notices = %d, want 1", got)
-	}
-}

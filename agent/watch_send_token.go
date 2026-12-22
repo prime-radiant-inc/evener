@@ -110,8 +110,9 @@ const transcribedWatchSendSettleRetries = 3
 // re-enqueues a pending caller frame, so a journal that keeps refusing the
 // record would otherwise drive an endless run of empty notification turns.
 // After transcribedWatchSendSettleRetries failed retries the frame is settled
-// in memory only and the error is still returned for the caller's warning; the
-// journal keeps it pending, so a restart can show it to the model once more.
+// in memory only and the error is still returned for the caller's warning, whose
+// event publishes the count; the journal keeps the frame pending, so a restart
+// can show it to the model once more.
 func (jm *jobManager) settleTranscribedWatchSend(cfg *watchConfig, state jobstore.WatchSendState) error {
 	err := jm.settleWatchSendDelivered(cfg, state)
 	if err == nil {
@@ -123,7 +124,6 @@ func (jm *jobManager) settleTranscribedWatchSend(cfg *watchConfig, state jobstor
 	jm.mu.Unlock()
 	if exhausted {
 		jm.completeWatchSendSettle(cfg, state)
-		jm.publishWatchActivity()
 	}
 	return err
 }
