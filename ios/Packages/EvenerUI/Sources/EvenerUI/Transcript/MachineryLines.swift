@@ -487,9 +487,14 @@ struct FoldLine: View {
         if textSize.isAccessibilitySize, let failure {
             // The run is one line, dot and all, when it fits. Otherwise the
             // words take the whole width and the failure starts the line
-            // under them, so no line starts with a dot.
+            // under them, so no line starts with a dot. The run fits only
+            // where it would with either chevron, which differ in width, so
+            // opening the row never moves its failure to another line.
             ViewThatFits(in: .horizontal) {
-                Self.text(run, style: style, isOpen: isOpen)
+                ZStack(alignment: .topLeading) {
+                    Self.text(run, style: style, isOpen: isOpen)
+                    Self.text(run, style: style, isOpen: !isOpen).hidden().accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 0) {
                     words.textStyle(style)
                         .lineLimit(isOpen ? nil : foldedLines)
