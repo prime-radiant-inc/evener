@@ -50,6 +50,8 @@ struct DemoTool {
     var job: DemoJobScript?
     /// What the call returns when the person denies its escalation.
     var deniedError = "The person denied this request."
+    /// A call that has not returned: the hub records it as still in progress.
+    var stillRunning = false
 }
 
 struct DemoEscalation {

@@ -227,6 +227,7 @@ extension TranscriptBlock {
     ///   - opened: whether the person opened (true) or closed (false) each
     ///     disclosure they set. Any other stands at the preset's default.
     ///   - findDisclosures: temporary open or folded state for matching Find results.
+    ///   - heldByFind: the keys of the rows whose words Find matches.
     ///   - dividerTurnId: the first turn not seen to its end, when the seen
     ///     divider shows.
     ///   - pending: what waits to reach the agent.
@@ -239,6 +240,7 @@ extension TranscriptBlock {
         rows: [TranscriptRow],
         opened: [String: Bool] = [:],
         findDisclosures: [String: Bool] = [:],
+        heldByFind: Set<String> = [],
         verbosity: TranscriptVerbosity = .tools,
         dividerTurnId: String? = nil,
         pending: PendingRows? = nil,
@@ -280,7 +282,14 @@ extension TranscriptBlock {
         // The first row of what comes after the row being arranged.
         var upcoming: TranscriptRow?
 
+        func held(_ row: TranscriptRow) -> TranscriptRow {
+            var held = row
+            held.heldByFind = heldByFind.contains(row.key)
+            return held
+        }
+
         func appendStep(_ step: TranscriptRow) {
+            let step = held(step)
             let open = isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)
             if step.isFailedStep {
                 append(step.key, .row(step, isOpen: open), row: step, joins: .other)
@@ -313,7 +322,8 @@ extension TranscriptBlock {
             case .activity(let activity):
                 let opens = activity.family == .reasoning
                     ? verbosity.vector.thinkingOpenByDefault : verbosity.stepDetailsOpenByDefault
-                append(row.key, .row(row, isOpen: isOpen(row.key, byDefault: opens)), row: row, joins: .machinery(row.turnId))
+                append(row.key, .row(held(row), isOpen: isOpen(row.key, byDefault: opens)), row: row,
+                       joins: .machinery(row.turnId))
             case .failure(var failure):
                 // A thought its turn cut short is still a thought.
                 let joins: Group

@@ -109,7 +109,8 @@ struct ImageStrip: View {
             let size: GridItem.Size = images.count == 1 ? .flexible() : .adaptive(minimum: min(height, 140))
             LazyVGrid(columns: [GridItem(size, alignment: .leading)], alignment: .leading, spacing: 8) {
                 ForEach(images) { image in
-                    Thumbnail(image: image, load: shelf.load(for: image.image), height: height, fitsColumn: true, read: read, open: open)
+                    Thumbnail(image: image, load: shelf.load(for: image.image), height: height, fitsColumn: true,
+                              placeholderHeight: several, read: read, open: open)
                 }
             }
         }
@@ -127,8 +128,14 @@ struct ImageStrip: View {
 private struct Thumbnail: View {
     let image: AttachmentImage
     let load: TranscriptImageLoad
+    /// The tallest the image is drawn.
     let height: CGFloat
+    /// Whether the image fits the reading column: a tool's image, framed to
+    /// its own shape, never wider than the column nor taller than `height`.
     var fitsColumn = false
+    /// The height of a column image's place while it loads, so what holds
+    /// it moves at most once, when the image arrives.
+    var placeholderHeight: CGFloat?
     let read: (ItemImage) async throws -> Data
     let open: (AttachmentImage) -> Void
 
@@ -140,13 +147,13 @@ private struct Thumbnail: View {
                 Button {
                     open(image)
                 } label: {
-                    Image(uiImage: thumbnail)
-                        .resizable()
-                        .aspectRatio(thumbnail.size, contentMode: .fit)
-                        .frame(minHeight: fitsColumn ? nil : height, idealHeight: height, maxHeight: height)
+                    picture(thumbnail)
                         .clipShape(shape)
                         .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 1) }
-                        .contentShape(shape)
+                        // An image drawn shorter than a whole target, a very
+                        // wide one, keeps a whole target around it.
+                        .frame(minHeight: Metrics.minimumTarget)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(label)
@@ -157,7 +164,7 @@ private struct Thumbnail: View {
                 // The image's place, quiet until the image fills it.
                 shape
                     .fill(Theme.inset)
-                    .frame(width: fitsColumn ? nil : height * 4 / 3, height: height)
+                    .frame(width: fitsColumn ? nil : height * 4 / 3, height: placeholderHeight ?? height)
                     .accessibilityLabel(label)
                     .accessibilityValue(Text("Loading", comment: "VoiceOver value of an image that is still being read."))
             case .unavailable:
@@ -179,6 +186,18 @@ private struct Thumbnail: View {
         }
         .task(id: image.id) {
             await load.run(reading: read)
+        }
+    }
+
+    @ViewBuilder private func picture(_ thumbnail: UIImage) -> some View {
+        let drawn = Image(uiImage: thumbnail).resizable().aspectRatio(thumbnail.size, contentMode: .fit)
+        if fitsColumn {
+            // As wide as the column allows while no taller than `height`; the
+            // frame then hugs the image, so a wide image gets a short frame.
+            let ratio = thumbnail.size.width / max(thumbnail.size.height, 1)
+            drawn.frame(maxWidth: height * ratio)
+        } else {
+            drawn.frame(minHeight: height, idealHeight: height, maxHeight: height)
         }
     }
 

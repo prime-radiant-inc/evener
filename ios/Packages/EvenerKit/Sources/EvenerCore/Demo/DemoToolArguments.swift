@@ -49,7 +49,7 @@ enum DemoToolArguments {
     }
 
     /// delegate: definitions.go:378-436.
-    static func delegate(name: String, prompt: String) -> String {
+    static func delegate(name: String?, prompt: String) -> String {
         json(Delegate(prompt: prompt, name: name))
     }
 
@@ -121,7 +121,7 @@ enum DemoToolArguments {
 
     private struct Delegate: Encodable {
         let prompt: String
-        let name: String
+        let name: String?
     }
 
     private struct AskUser: Encodable {

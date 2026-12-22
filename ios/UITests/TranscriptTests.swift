@@ -194,45 +194,45 @@ final class TranscriptTests: EvenerUITestCase {
         shot("evidence-whiteboard")
         tap("BackButton")
 
-        let transcript = waitFor("transcript")
-        let recorded = first("transcript.call.delegate_send.")
-        for _ in 0..<6 where !recorded.exists || recorded.frame.minY < readableArea().minY {
-            dragBack(transcript)
-        }
-        let send = revealRecordedCall("delegate_send")
-        let agent = waitFor(first("transcript.go.agent.", in: send))
-        let message = waitFor(first("transcript.outgoingMessage", in: send))
+        // A message to an agent is a row that goes to the agent; its full
+        // record, the agent and what was said, is on its details page.
+        let send = recordedLinkRow("delegate_send")
+        waitFor(first("transcript.go.agent.", in: send))
         shot("inline-agent-message")
-        XCTAssertTrue(message.staticTexts.firstMatch.exists)
-        XCTAssertGreaterThanOrEqual(message.frame.minY, agent.frame.maxY)
-        XCTAssertFalse(first("transcript.toolInput", in: send).exists)
-        waitFor(first("transcript.step.evidence", in: send)).tap()
+        launch("-demo", "idle", "-session", "working", "-push", "evidence:delegate_send")
         waitFor(first("evidence.go.agent."))
         waitFor("evidence.outgoingMessage")
         XCTAssertFalse(element("evidence.output").exists)
         shot("evidence-agent-message")
     }
 
-    func testAMessagesAgentLinkKeepsAWholeTargetUnderTheIntentRow() {
+    /// A job list names no file or command, so its opened call shows the
+    /// filter it was called with beside the jobs it found.
+    func testAnOpenedJobListShowsItsFilterAndItsJobs() {
         openFullWorkingTranscript()
-        let transcript = waitFor("transcript")
-        let recorded = first("transcript.call.delegate_send.")
-        for _ in 0..<6 where !recorded.exists || recorded.frame.minY < readableArea().minY {
-            dragBack(transcript)
-        }
-        let send = revealRecordedCall("delegate_send")
-        let link = waitFor(first("transcript.go.agent.", in: send))
-        waitUntilStill(link, "the opened message is in place")
+        let list = revealRecordedCall("job_list")
+        waitFor(first("transcript.go.agent.", in: list))
+        let arguments = first("transcript.toolInput", in: list)
+        XCTAssertTrue(arguments.waitForExistence(timeout: Self.patience), "the opened list does not show its filter")
+        XCTAssertTrue(arguments.descendants(matching: .any)["tool.field.type"].firstMatch.exists)
+        shot("inline-job-list-filter")
+    }
+
+    func testACallsFileLinkKeepsAWholeTargetUnderTheIntentRow() {
+        openFullWorkingTranscript()
+        let write = revealRecordedCall("write_file")
+        let link = waitFor(first("transcript.step.file.", in: write))
+        waitUntilStill(link, "the opened write is in place")
         // The block starts inside the intent row's own space, and the row
         // takes the touches at the top of the link. The link's target runs
         // on below its frame by as much, so a touch just under the link
-        // still goes to the agent, and leaves the step open.
+        // still opens the file, and leaves the step open.
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: link.frame.midX, dy: link.frame.maxY + 2)).tap()
-        waitFor("conversation.agentIdentity")
+        waitFor("file.contents")
         tap("BackButton")
-        waitFor(first("transcript.go.agent.", in: element(send.identifier)))
-        XCTAssertTrue(first("transcript.step.evidence", in: element(send.identifier)).exists)
+        waitFor(first("transcript.step.file.", in: element(write.identifier)))
+        XCTAssertTrue(first("transcript.step.evidence", in: element(write.identifier)).exists)
     }
 
     func testRecordedWriteFitsTheTranscriptAndOpensItsCompleteEvidence() {
@@ -406,6 +406,8 @@ final class TranscriptTests: EvenerUITestCase {
         // The notice's watch is this session's own, so its details say whom it notifies.
         waitFor("overview.watch.notifies")
         XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)
+        // The hub's record of the watch, not the note its notification carried.
+        XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.note"].exists)
         shot("watch-notice-detail")
         tap("overview.watch.go.job")
         waitFor("jobLog.output")
@@ -2466,6 +2468,44 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
+    /// A launch or a message Find stops on opens as its call, so the words
+    /// it matched show: a launch's prompt, a message's reply, and words
+    /// past what the message's row shows.
+    func testFindShowsTheWordsALaunchOrAMessageMatched() {
+        for level in ["intent", "chat"] {
+            launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+            setTranscriptVerbosity(level)
+            for (words, tool) in [("outbound request", "delegate"), ("background", "delegate_send"),
+                                  ("window takes", "delegate_send")] {
+                tap("conversation.find")
+                type(words, into: "find.field")
+                // What matched shows.
+                let shown = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch
+                XCTAssertTrue(shown.waitForExistence(timeout: Self.patience), "\(words) at \(level)")
+                // The call Find stops on is its step, open.
+                let call = first("transcript.call.\(tool).")
+                XCTAssertTrue(call.buttons["transcript.step"].waitForExistence(timeout: Self.patience),
+                              "\(words) at \(level)")
+                shot("find-\(tool)-\(level)-\(words.split(separator: " ").first ?? "")")
+                // A tap folds or opens it like any step; it stays a step while
+                // it matches.
+                let step = call.buttons["transcript.step"]
+                let before = step.value as? String
+                visibleTranscriptAction(step, named: "transcript.step").tap()
+                let toggled = NSPredicate { _, _ in step.exists && step.value as? String != before }
+                XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: toggled, evaluatedWith: nil)], timeout: Self.patience),
+                               .completed, "\(words) at \(level) after a tap")
+                tap("find.done")
+                waitUntilGone(element("find.field"))
+            }
+            // Once Find lets go, the launch goes to its agent again.
+            if level == "intent" {
+                waitFor(first("transcript.go.agent.", in: recordedLinkRow("delegate")))
+            }
+        }
+    }
+
     func testSearchResultsLandOnEachOccurrenceInOlderToolOutput() {
         openLongConversation()
         tap("conversation.find")
@@ -2869,7 +2909,7 @@ final class TranscriptTests: EvenerUITestCase {
         launch("-demo", "-session", "working")
         let draft = "Return to the retry survey"
         type(draft, into: "dock.field")
-        let agent = waitFor(first("transcript.go.agent.", in: revealRecordedCall("delegate")))
+        let agent = waitFor(first("transcript.go.agent.", in: recordedLinkRow("delegate")))
         let identifier = agent.identifier
         visibleTranscriptAction(identifier).tap()
         waitUntil("the child transcript has replaced the parent") {

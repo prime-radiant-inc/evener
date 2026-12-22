@@ -390,14 +390,20 @@ job it watches are. A failure keeps its red mark, and a report with concerns
 its amber one and the concerns. A reminder from the system that goes
 nowhere, like the one about quiet jobs, folds like any notice.
 
-A recorded job list preserves the order and status returned by the tool.
+A recorded job list preserves the order and status returned by the tool, and
+shows a short preview of the filter it was called with: at most three arguments,
+and only the first entry of each list. The whole filter is on its Full details page.
 Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
-Expand a message to see who it was for, what the agent wrote and any replies.
-Sent images appear inline, files show their names, and remote images stay
-links. Tap a linked recipient to open its conversation. Open full details for
-the arguments and delivery receipt. Expand a whiteboard update to read the
+Starting an agent and sending one a message are each one row that names the
+agent, or says only "an agent" when neither the call nor the Agents list, as far
+as it is loaded, has a name for it. Tap it to open the
+agent's conversation. A message's row shows up to three lines of what was
+said. Touch and hold the row for **Full details**: the prompt or the whole
+message, and what the call returned. Until Evener knows which agent a call reached,
+and when the call failed, the row opens in place like any other step. It also
+does while Find matches its words. Expand a whiteboard update to read the
 saved note, with **Now** and **Next** on separate lines.
 
 Tap a task to read its dependencies, prompt and progress notes, or a watch
@@ -548,7 +554,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 
 | Argument | What it does |
 |---|---|
-| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `steady-bands` (`standard` with the working session's turn held open and the streaming exports session at rest, so the Board's bands never change: one session in Working, one in Waiting, and the Needs you deck above them), `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run, a watch with a long note, a job's ending that starts a turn of its own, a quiet note with commentary, a notice too long for one line beside a short one, an error in a turn that went on, and a warning. In `idle` and the scenarios built on it, the conversation about fixing links after a docs move (`-session local:03d57ca6c08a971992a95c`) holds a failed link check whose report runs longer than an opened call's preview shows, and the conversation about launch time on older devices (`-session local:56cebc86a2563f2e8ba968`) holds a job's ending and a reminder about quiet jobs delivered together. |
+| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `steady-bands` (`standard` with the working session's turn held open and the streaming exports session at rest, so the Board's bands never change: one session in Working, one in Waiting, and the Needs you deck above them), `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run, a watch with a long note, a job's ending that starts a turn of its own, a quiet note with commentary, a notice too long for one line beside a short one, an error in a turn that went on, and a warning. In `idle` and the scenarios built on it, the conversation about fixing links after a docs move (`-session local:03d57ca6c08a971992a95c`) holds a failed link check whose report runs longer than an opened call's preview shows, and the conversation about launch time on older devices (`-session local:56cebc86a2563f2e8ba968`) holds a job's ending and a reminder about quiet jobs delivered together. The conversation about upgrading the date library (`-session local:5f9c70283b5e34b98e44ea`) starts an agent without naming it and messages it. |
 | `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed` (an older failed turn above the one Retry acts on), `long` (a transcript that holds everything a transcript can), `ended` (a stopped top-level session), `diagram` (a reply with a mermaid flowchart that draws), or `brokenDiagram` (a reply with mermaid that does not parse, shown as source). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
@@ -621,6 +627,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript` | The transcript, as a container |
 | `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
+| `transcript.menu.details` | The menu item on the row of a call that started or messaged an agent; opens the call's evidence page |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.quietNote`, `.warning`, `.error`, `.failure`, `.failedTurn`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block; `.failure` is the card of the failed turn Retry can act on, `.failedTurn` the row of an older one |
 | `transcript.row.notice.failedHook` | A notice that a hook failed, a counted failure of its stretch |
 | `transcript.mark.failed`, `transcript.mark.needsYou` | The status mark in the column of an error, a failed hook or an older failed turn, and of a warning |
@@ -631,10 +638,11 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource`, `transcript.toolOutput`, `transcript.preview.line` | The current working file link, changed lines, submitted source and other results in expanded tool steps, and one line of such a glance |
 | `transcript.notification`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; an image; the seen divider; Retry on the card of a failed turn, at every level |
 | `transcript.notifications` | The container of the notifications one steer delivered together |
-| `transcript.go.job`, `transcript.go.watch`, `transcript.go.agent`, each with `.<id>` where the place holds several | A row that goes to a job's log, a watch's details or an agent's transcript: a notification's row (no id) or a row inside a tool call (with the job, watch or agent id); `evidence.go.*` are the same rows on a call's evidence page |
+| `transcript.go.job`, `transcript.go.watch`, `transcript.go.agent`, each with `.<id>` where the place holds several | A row that goes to a job's log, a watch's details or an agent's transcript: a notification's row (no id), the row of a call that started or messaged an agent (with the agent id), or a row inside a tool call (with the job, watch or agent id); `evidence.go.*` are the same rows on a call's evidence page |
 | `transcript.watch.progress`, `.match` | A watch's progress update or output match, in place of `transcript.go.watch` |
 | `transcript.watch.result`, `transcript.agents.more`, `evidence.agents.more` | A recorded watch that opens nothing; the button that shows the rest of a long recorded agent list |
 | `overview.watch.go.job` | The job a watch watches, on the watch's details |
+| `overview.watch.note` | The note a watch's notification carried, on the watch's details while the hub has no record of the watch |
 | `overview.watch.notifies`, `.created`, `.ended` | A watch's facts on its details: whom it notifies (this session; absent if the receiver is any other), when it was created, why it ended |
 | `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |

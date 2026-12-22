@@ -79,12 +79,16 @@ extension DemoWorld {
                                        "status": .string(check.status), "owner_session_id": .string(check.ownerSessionId),
                                        "transcript_ref": .string(check.transcriptRef)])
         roster.insert(shell, at: 1)
-        let list = DemoTool(name: "job_list", arguments: "{}", intent: "Check the survey, vet run, and load test",
+        let list = DemoTool(name: "job_list", arguments: #"{"type":["shell","delegate"]}"#, intent: "Check the survey, vet run, and load test",
                             output: roster.map { ($0["name"]?.stringValue ?? $0["description"]?.stringValue ?? "") + " · " + ($0["status"]?.stringValue ?? "") }
                                 .joined(separator: "\n"),
                             raw: .object(["items": .array(roster), "count": .int(Int64(roster.count)), "total": .int(Int64(roster.count))]))
         let recipient = session.delegates[1].row
-        let message = "Check all **40 endpoints**. Does any receiver use up another receiver’s retry budget?"
+        let message = """
+            Check all **40 endpoints**. Does any receiver use up another receiver’s retry budget? \
+            If one does, quarantine that receiver, note which endpoint ran dry first, and time how long \
+            its window takes to free up again before you start the next run.
+            """
         let send = DemoTool(name: "delegate_send",
                             arguments: String(decoding: DemoWire.encode(["to": recipient.delegateId, "content": message]), as: UTF8.self),
                             intent: "Check that each receiver has its own budget",
@@ -803,7 +807,31 @@ extension DemoWorld {
                      2 files changed, 212 insertions(+)
 
                     """),
-                ])],
+                    // A finished launch with no receipt, as when the hub
+                    // empties a call's output to fit a turn window to its
+                    // size. Nothing names its agent, so it is a step.
+                    DemoTool(name: "delegate",
+                             arguments: DemoToolArguments.delegate(
+                                name: "limiter-bench", prompt: "Benchmark the limiter with 10,000 keys and report its memory."),
+                             intent: "Benchmark the limiter"),
+                    // A launch still in progress in a turn that went on, as
+                    // when the hub fails to write a call's result to the
+                    // transcript. Nothing names its agent, so it is a
+                    // running step.
+                    DemoTool(name: "delegate",
+                             arguments: DemoToolArguments.delegate(
+                                name: "limiter-soak", prompt: "Run the limiter under steady load for an hour and report any drift."),
+                             intent: "Soak test the limiter", stillRunning: true),
+                ]),
+                 // A watch the hub no longer lists; only its notification
+                 // still carries its note.
+                 DemoRound(preface: [Self.watchFire(
+                    jobID: "job_\(DemoIDs.hex(of: "ratelimit-tests", count: 8))",
+                    watchID: "watch_\(DemoIDs.hex(of: "ratelimit-watch", count: 8))",
+                    reason: "output_match: --- FAIL: TestLimiterRefill (0.00s)",
+                    note: "Tell me if the limiter tests fail on the rate-limit branch, with the test that failed")],
+                           prose: "The limiter's refill test failed once, as the watch said."),
+                ],
                 answer: "The limiter is sound. Two notes: the bucket map never shrinks, and the test sleeps instead of using the fake clock.")),
             (DemoProjects.orchard, "Document the rollup schema", 1_500, true, exchange(
                 "Write up the rollup tables' schema for the analytics team.",
@@ -866,6 +894,43 @@ extension DemoWorld {
             session.status = .ended
         }
         addReplyLinksConversation()
+        if let upgrade = sessions[Self.sessionID(title: "Upgrade the date library", in: DemoProjects.ledgerline)] {
+            addUnnamedAgentTurn(to: upgrade)
+        }
+    }
+
+    /// A turn that starts an agent and messages it, where the launch gave the
+    /// agent no name. `name` is optional (agent/internal/tool/definitions.go),
+    /// and then neither the receipt nor the send's result has one, and the
+    /// agent's roster row has no name or description
+    /// (agent/session_tools_delegate.go, session_tools_delegate_send.go).
+    private func addUnnamedAgentTurn(to session: DemoSession) {
+        let task = "Find every date that is parsed without a time zone."
+        let question = "Are any of them in the invoice export?"
+        let reply = "No. The invoice export passes a time zone everywhere."
+        let agent = addDelegate(to: session, name: "", description: "Find dates parsed without a time zone", task: task,
+                                running: false, minutesAgo: 3_080, report: reply)
+        session.delegates[session.delegates.count - 1].row.description = ""
+        addHistory(agent, [exchange(task, [], answer: "Two reports parse a date without one.")])
+        markSeen(agent)
+        let id = session.delegates[session.delegates.count - 1].row.delegateId
+        let send = DemoTool(
+            name: "delegate_send",
+            arguments: String(decoding: DemoWire.encode(["to": id, "content": question]), as: UTF8.self),
+            intent: "Ask about the invoice export", output: "\(reply)\n[delegate_id \(id) · completed]",
+            raw: ["delegate_id": .string(id), "type": "delegate", "action": "completed", "status": "completed",
+                  "running_in_background": false, "transcript_ref": .string(agent.ref), "output": .string(reply),
+                  "truncated": false, "task": .string(task)])
+        addHistory(session, [exchange(
+            "Does anything still parse dates without a time zone?",
+            [
+                DemoRound(prose: "I'll have an agent look.", tools: [
+                    DemoTools.delegate(nil, prompt: task, id: id, child: agent.id, "Find dates without a time zone"),
+                ]),
+                DemoRound(prose: "Two reports do. I'll ask about the export.", tools: [send]),
+            ],
+            answer: "Two reports parse dates without a time zone. The invoice export does not.")], startMinutes: 20)
+        markSeen(session)
     }
 
     /// A read of an image in the launch-time session, as a hub records one:

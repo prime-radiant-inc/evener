@@ -14,7 +14,7 @@ final class AgentNavigationTests: EvenerUITestCase {
         let passage = waitFor(replies.firstMatch).label
         back.tap()
         let prefix = "transcript.go.agent."
-        let launch = first(prefix, in: revealRecordedCall("delegate"))
+        let launch = first(prefix, in: recordedLinkRow("delegate"))
         let ref = String(waitFor(launch).identifier.dropFirst(prefix.count))
         self.launch("-demo", "idle", "-session", ref)
         waitFor(replies.matching(NSPredicate(format: "label == %@", passage)).firstMatch)

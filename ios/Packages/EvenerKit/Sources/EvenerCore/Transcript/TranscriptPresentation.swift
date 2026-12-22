@@ -152,8 +152,8 @@ public final class TranscriptPresentation {
     // MARK: Folds
 
     /// Reading a collapsed tool only needs its outline. Expanded evidence,
-    /// a thought, whose line shows its opening words, and visible
-    /// conversation prose need bodies.
+    /// a thought, whose line shows its opening words, a row that goes to an
+    /// agent, and visible conversation prose need bodies.
     public struct BodyDemand: Hashable, Sendable {
         let position: ThreadItemPosition
         let version: UInt?
@@ -835,19 +835,29 @@ public final class TranscriptPresentation {
                 case .row(let row, let open):
                     switch row.content {
                     // A folded thought's line shows its opening words, which
-                    // only its body has; a folded call shows nothing of its.
-                    case .activity(let activity) where !open && activity.family != .reasoning: break
+                    // only its body has; a folded call shows nothing of its,
+                    // unless it is a row that goes to an agent.
+                    case .activity(let activity) where !open && activity.family != .reasoning:
+                        if goesToAnAgent(row) { viewport[block.id] = body }
                     case .activity, .user, .notice, .note, .failure: viewport[block.id] = body
                     default: break
                     }
                 case .step(let row, let open):
-                    if open, case .activity = row.content { viewport[block.id] = body }
+                    if open || goesToAnAgent(row), case .activity = row.content { viewport[block.id] = body }
                 default: break
                 }
             }
         }
         if unreadBodyPositions != unread { unreadBodyPositions = unread }
         if viewportBodies != viewport { viewportBodies = viewport }
+    }
+
+    /// Whether the row is drawn as a link to its agent (`AgentLink`), which
+    /// never opens, so its own line needs what the call's body says.
+    private func goesToAnAgent(_ row: TranscriptRow) -> Bool {
+        guard !row.heldByFind, case .activity(let activity) = row.content,
+              AgentLink.tools.contains(activity.toolName ?? ""), let model = thread.model else { return false }
+        return AgentLink(activity, agents: model.agentResolver.inlineAgents(for: activity.item)) != nil
     }
 
     private func matches(for query: String) -> [TranscriptMatch] {
@@ -955,10 +965,12 @@ public final class TranscriptPresentation {
         // arrangement on screen stands until it has; its parse arranges again.
         guard replies.values.allSatisfy({ $0.streaming || $0.parsing == 0 }) else { return }
 
+        let found = disclosuresForFind(in: rows)
         let arranged = TranscriptBlock.arrange(
             rows: rows,
             opened: opened,
-            findDisclosures: disclosuresForFind(in: rows),
+            findDisclosures: found.disclosures,
+            heldByFind: found.held,
             verbosity: transcript.verbosity,
             dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
@@ -1042,14 +1054,18 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Find reveals downloaded matches until the person toggles the call for this query.
-    private func disclosuresForFind(in rows: [TranscriptRow]) -> [String: Bool] {
-        guard let find else { return [:] }
+    /// Find reveals downloaded matches until the person toggles the call for
+    /// this query. `held` is every row whose words match, toggled or not:
+    /// Find holds it for as long as it matches.
+    private func disclosuresForFind(in rows: [TranscriptRow]) -> (disclosures: [String: Bool], held: Set<String>) {
+        guard let find else { return ([:], []) }
         let query = find.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return [:] }
+        guard !query.isEmpty else { return ([:], []) }
         var result: [String: Bool] = [:]
+        var held: Set<String> = []
         func reveal(_ row: TranscriptRow, group: String? = nil) {
             guard TranscriptMatch.exists(for: query, in: row) else { return }
+            held.insert(row.key)
             // A row only Find reveals opens no stretch.
             if let group, !row.revealedByFind { result[group] = true }
             guard !find.manuallyToggledCalls.contains(row.key) else { return }
@@ -1091,7 +1107,7 @@ public final class TranscriptPresentation {
         where warning.facts?.opens == true && TranscriptMatch.exists(for: query, in: warning.searchText) {
             result[warning.blockID] = true
         }
-        return result
+        return (result, held)
     }
 
     /// Counts a message of this phone's own that just began to wait: the

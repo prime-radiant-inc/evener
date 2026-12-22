@@ -254,6 +254,9 @@ struct WatchDetail: View {
     var recorded: WatchToolResult? = nil
     /// The job a notification said the watch watches.
     var watchedJob: String? = nil
+    /// The note a notification carried, shown while the hub has no record
+    /// of the watch.
+    var note: String? = nil
 
     var body: some View {
         let collection = scope.activity.watches
@@ -276,6 +279,15 @@ struct WatchDetail: View {
                 WatchDetailRows(row: WatchRow(watch, jobs: scope.activity.jobs.rows, delegates: scope.delegates.delegates.rows),
                                 scope: scope, watchedJob: watchedJob)
             } else {
+                if let note {
+                    Section {
+                        Text(verbatim: note)
+                            .textStyle(.rowTitle)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .accessibilityIdentifier("overview.watch.note")
+                    }
+                    .overviewSection()
+                }
                 if let recorded {
                     Section("Recorded watch") {
                         WatchToolRows(result: recorded, scope: scope, showsDestinations: false)
