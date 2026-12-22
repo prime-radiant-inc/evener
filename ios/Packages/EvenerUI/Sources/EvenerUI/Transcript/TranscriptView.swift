@@ -236,10 +236,13 @@ private struct TranscriptPage: View {
                       !presentation.showingLocatedHistory, readingWindow.atApproval else { return }
                 scrollToApproval()
             }
-            // Open each question on its prompt, including when Next is
-            // tapped at the bottom of a card taller than the viewport.
-            .onChange(of: activeQuestion, initial: true) { _, question in
-                if question != nil, opening == nil, presentation.isFollowing, presentation.find == nil, !presentation.showingLocatedHistory {
+            // Open each question on its prompt. One that arrives leaves a
+            // reader who is away from the end where they are; one the person
+            // moved the card to shows its prompt wherever they are.
+            .onChange(of: activeQuestion, initial: true) { previous, question in
+                if question != nil, opening == nil,
+                   presentation.isFollowing || scope.questions.personMoved(from: previous, to: question),
+                   presentation.find == nil, !presentation.showingLocatedHistory {
                     showQuestion()
                 } else if question == nil, opening == TranscriptPage.questionID {
                     goToEnd(animated: false)
