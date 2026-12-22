@@ -30,35 +30,34 @@ struct BoardRowLineTests {
             .sizeThatFits(in: CGSize(width: Self.width, height: .greatestFiniteMagnitude)).height
     }
 
-    private func words(_ count: Int) -> String {
-        Array(repeating: "word", count: count).joined(separator: " ")
-    }
+    /// More than two lines at every size, within the 200 characters the hub
+    /// sends at most.
+    private static let long = Array(repeating: "word", count: 40).joined(separator: " ")
+    private static let twoLines = "word\nword"
 
     @Test(arguments: [false, true])
     func whatASessionIsDoingTakesOneLine(atTheLargestSize: Bool) {
         let size: DynamicTypeSize = atTheLargestSize ? .largestDrawn : .large
         func working(_ intent: String) -> BoardRow { row(state: "active") { $0.runningJobIntent = intent } }
-        #expect(height(working(words(60)), size: size) == height(working("word"), size: size))
+        #expect(height(working(Self.long), size: size) == height(working("word"), size: size))
     }
 
     @Test(arguments: [false, true])
     func aPreviewOfTheLastReplyTakesTwoLines(atTheLargestSize: Bool) {
         let size: DynamicTypeSize = atTheLargestSize ? .largestDrawn : .large
         func idle(_ message: String) -> BoardRow { row(state: "idle") { $0.lastMessage = message } }
-        let one = height(idle("word"), size: size)
-        let long = height(idle(words(60)), size: size)
-        #expect(long > one)
-        #expect(height(idle(words(120)), size: size) == long)
+        let two = height(idle(Self.twoLines), size: size)
+        #expect(two > height(idle("word"), size: size))
+        #expect(height(idle(Self.long), size: size) == two)
     }
 
     @Test(arguments: [false, true])
     func aTitleStopsAtTwoLines(atTheLargestSize: Bool) {
         let size: DynamicTypeSize = atTheLargestSize ? .largestDrawn : .large
         func titled(_ title: String) -> BoardRow { row(state: "idle") { $0.title = title } }
-        let one = height(titled("word"), size: size)
-        let long = height(titled(words(60)), size: size)
-        #expect(long > one)
-        #expect(height(titled(words(120)), size: size) == long)
+        let two = height(titled(Self.twoLines), size: size)
+        #expect(two > height(titled("word"), size: size))
+        #expect(height(titled(Self.long), size: size) == two)
     }
 
     @Test func atTheLargestSizeTheAgeSharesTheProjectsLine() {
