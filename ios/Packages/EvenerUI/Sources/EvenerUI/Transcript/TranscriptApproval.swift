@@ -133,30 +133,47 @@ private struct ApprovalButtons: View {
     let words: ApprovalWords
     let busy: Bool
     let decide: (Bool) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         // Side by side at the trailing edge, under the thumb; one above the
-        // other when the type is too large for that.
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                Spacer(minLength: 0)
-                deny
-                allow
+        // other when they do not fit, and always at the accessibility sizes,
+        // where each takes the card's width.
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stacked
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        Spacer(minLength: 0)
+                        deny
+                        allow
+                    }
+                    stacked
+                }
             }
-            VStack(alignment: .trailing, spacing: 10) {
-                allow
-                deny
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .disabled(busy)
     }
+
+    private var stacked: some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            allow
+            deny
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    /// How wide a button's words may spread, and the button with them; nil
+    /// hugs the words.
+    private var labelWidth: CGFloat? { dynamicTypeSize.isAccessibilitySize ? .infinity : nil }
 
     private var allow: some View {
         Button {
             decide(true)
         } label: {
             Text("Allow once", comment: "Button that approves one requested operation.")
+                .frame(maxWidth: labelWidth)
         }
         .buttonStyle(.ink)
         .accessibilityHint(words.grant)
@@ -168,6 +185,7 @@ private struct ApprovalButtons: View {
             decide(false)
         } label: {
             Text("Deny", comment: "Button that refuses what the session asked to do.")
+                .frame(maxWidth: labelWidth)
         }
         .buttonStyle(.quiet)
         .accessibilityIdentifier("transcript.approval.deny")

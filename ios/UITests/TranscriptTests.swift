@@ -2090,7 +2090,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor(first("transcript.row."))
         try XCTUnwrap(onScreen("transcript.row.assistant")).press(forDuration: 1.2)
         let item = waitFor("transcript.menu.select")
-        checkStaysTappableWhileStreaming(item)
+        try checkStaysTappableWhileStreaming(item)
         item.tap()
         waitFor("quote.text")
     }
