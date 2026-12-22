@@ -1444,8 +1444,14 @@ final class TranscriptTests: EvenerUITestCase {
             point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -200)),
                         withVelocity: .slow, thenHoldForDuration: 0.2)
         }
+        // The conversation's first stretch holds failures, and its count and
+        // failed count do not fit one line at this size.
         let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
         shot("count-line-largest")
+        let letters = UIFont.preferredFont(
+            forTextStyle: .subheadline, compatibleWith: UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)).pointSize
+        let oneLine = letters * 4 / 3 + (Self.rowSlot - 20)
+        XCTAssertGreaterThan(header.frame.height, oneLine + letters, "the count line does not wrap")
         XCTAssertEqual(header.elementType, .button)
         XCTAssertFalse(header.label.isEmpty)
         XCTAssertEqual(header.descendants(matching: .staticText).count, 0)
