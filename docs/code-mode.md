@@ -27,7 +27,7 @@ evener --code-mode --model provider/model 'Audit every Go package for unchecked 
 | `--tool-mode` | `hybrid` \| `code_mode_only` \| `direct` | Controls which tools are exposed to the model. Default is `hybrid` when `--code-mode` is set; `code_mode_only` enables Code Mode automatically and routes file/shell/search work through `run_code`. |
 | `--code-llm-model` | `provider/model` or bare `model` | Sets the default model for `llm.query` and `llm.map` calls inside `run_code`. |
 
-When Code Mode is active, Evener automatically discloses its bundled `using-code-mode` and `writing-code-workflows` guide skills on first use (see [Skills](skills.md#bundled-skills)).
+When Code Mode is active, Evener can auto-disclose its bundled guide skills when relevant triggers fire: an executed `run_code` cell error can disclose `using-code-mode`, and recorded subagent calls can disclose `writing-code-workflows` (both can also be activated explicitly; see [Skills](skills.md#bundled-skills)).
 
 ## What runs inside `run_code`
 

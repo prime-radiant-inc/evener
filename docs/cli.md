@@ -167,7 +167,7 @@ task content; review them before sharing.
 | `turnids` | Sweeps every session for reserved turn IDs minted inside the transcript's entry-index namespace. |
 | `audit` | Runs a named runbook's checks over `--sessions` or `--since`, emitting deduplicated findings. |
 | `plugins` | Plugin-store health: registry and disk drift, marketplace health, component validity, auto-upgrade sanity. |
-| `schedules` | Scheduled-jobs health: next fire, overdue/stuck runs, missing/drifted sessions, TOML and state errors (`--hub-config`, `--schedules-dir`, `--state-dir`, `--json`). |
+| `schedules` | Scheduled-jobs health: next fire, overdue/stuck runs, missing/drifted sessions, TOML and state errors (`--hub-config` or `--schedules-dir` selects the schedule store; `--state-dir` selects the session lookup root; ignores `EVENER_STATE_DIR`; `--json`). |
 | `lifecycle` | Declared runtime state machines: states, classes, terminality, and legal transitions (`--json`). |
 | `harnesses` | ACP harness launch readiness and latest launch failure for the host state root (`--harness`, `--json`; takes no session selector or `--state-dir`; exits `1` if any registered profile cannot launch). |
 

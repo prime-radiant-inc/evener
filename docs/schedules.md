@@ -50,7 +50,7 @@ and post the exact failing test names. Do not push or merge changes.
 | `cwd` | For `sticky`/`fresh` | — | Absolute working directory path for newly created sessions. |
 | `model` | For `sticky`/`fresh` | — | Provider-qualified model ID (for example `anthropic/claude-sonnet-4-5`). |
 | `effort` | No | — | Optional reasoning effort for newly created sessions. |
-| `sandbox` | No (operator TOML only) | Launch default | Optional explicit sandbox override (`"off"` or `"read-only"`) for newly created `sticky`/`fresh` sessions; omitting `sandbox` inherits `launch.toml`. Forbidden on explicit refs and not writable via the Manager `schedule` tool. |
+| `sandbox` | No (operator TOML only) | Launch default | Optional explicit sandbox override (`"off"` or `"read-only"`) accepted by the TOML parser for newly created `sticky`/`fresh` sessions; omitting `sandbox` inherits the configured `launch.toml` policy. At launch, overrides are still enforced against the [host sandbox floor](configuration.md#merge-rules) (so `sandbox = "off"` is rejected when global `launch.toml` requires a stricter mode). Forbidden on explicit refs and not writable via the Manager `schedule` tool. |
 | `prompt` | Yes | — | Prompt sent as a user turn when the job fires. |
 | `grace` | No | `6h` | Maximum lateness (minimum `1m`) before a due slot records `missed`. |
 | `max_run` | No | `45m` | Maximum run duration (minimum `1m`) before the hub interrupts the active turn. |
@@ -78,7 +78,7 @@ The hub checks scheduled jobs every 5 seconds. Each job has at most one active r
 - **Pending question:** If the target session is waiting on a human answer (`ask_user` or awaiting answer), the scheduler leaves the question open, parks the scheduled fire as `queued_behind_ask`, and waits until the target is idle (or `grace` expires).
 - **Busy target:** If the target has queued input, pending approvals, or unincorporated mutations, the scheduler waits inside `grace` (`target_busy`) without interrupting human input. If the target has a plain active turn with no pending human decision or queued input, the scheduler interrupts that turn and delivers the scheduled prompt once the turn settles.
 - **Run timeout (`max_run`):** If a scheduled turn runs longer than `max_run`, the hub interrupts it.
-- **Fail-streak pause:** Five consecutive `failed` or `interrupted` runs pause the job automatically (`paused_by = "fail_streak"`). A successful run resets the streak to zero. Re-enabling the job clears the pause and streak and rebases the schedule to the current time without backfilling paused slots.
+- **Fail-streak pause:** Five consecutive `failed` or `interrupted` runs pause the job automatically (`paused_by = "fail_streak"` in `state.json`). A successful run resets the streak to zero. To clear a fail-streak pause, click **Enable** on `/schedules` or run a Manager `schedule` `update` that explicitly sets `enabled = true` (which clears the pause and streak and rebases the schedule to now without backfilling paused slots); hand-editing `enabled = true` in `<id>.toml` alone leaves `paused_by = "fail_streak"` in place.
 - **Outcome notices:** Each scheduled slot records a `delivered` or `blocked` notice visible on `/schedules` without hijacking your sidebar's **Needs you** attention queue.
 
 ## Manage schedules in the browser or from a Manager
@@ -95,15 +95,15 @@ The `/schedules` page is for inspection and operational controls; edit definitio
 
 ### Manager `schedule` tool
 
-A [Manager session](automation.md#manager-sessions) has the `schedule` tool with seven actions: `list`, `get`, `create`, `update`, `delete`, `run_now`, and `runs`. Manager sessions cannot set or weaken `sandbox` on scheduled jobs; updates preserve any operator-authored `sandbox` field.
+A [Manager session](automation.md#manager-sessions) has the `schedule` tool with seven actions: `list`, `get`, `create`, `update`, `delete`, `run_now`, and `runs`. Manager sessions cannot set or weaken `sandbox` on scheduled jobs; when a job's operator-authored TOML explicitly sets `sandbox = "off"`, Manager updates to its `prompt`, `cwd`, `model`, `effort`, or `sticky`/`fresh` target mode are refused — edit `<id>.toml` directly instead.
 
 ## Diagnose schedules
 
-Run the read-only health check on the hub host:
+Run the read-only health check on the hub host (pass `--hub-config PATH` when the hub uses a non-default config file, or `--schedules-dir PATH` to point directly at a schedules directory):
 
 ```sh
 evener doctor schedules
-evener doctor schedules --json
+evener doctor schedules --hub-config /path/to/hub.toml --json
 ```
 
-`evener doctor schedules` validates every `.toml` definition and `state.json`, flags syntax or schema errors, reports corrupt or read-only state files, and shows paused or failing jobs. See [CLI reference](cli.md) and [Troubleshooting](troubleshooting.md).
+`evener doctor schedules` validates every `.toml` definition and `state.json`, flags syntax or schema errors, reports corrupt or read-only state files, and shows paused or failing jobs. `--state-dir` selects the session lookup root (distinct from the schedule store selected by `--hub-config` / `--schedules-dir`), and this command ignores `EVENER_STATE_DIR`. See [CLI reference](cli.md) and [Troubleshooting](troubleshooting.md).

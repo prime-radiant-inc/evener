@@ -42,6 +42,9 @@ For a custom ACP harness or a self-managed installation, configure `acp-harnesse
 
 ```toml
 [[harness]]
+id = "opencode"
+
+[[harness]]
 id = "office-claude"
 label = "Office Claude"
 command = "/opt/agents/bin/claude-agent-acp"
@@ -50,7 +53,7 @@ env = ["ANTHROPIC_API_KEY"]
 ```
 
 - `id` cannot be `evener` or `local`. A manual entry with a built-in ID replaces the built-in resolution completely (Evener's managed connector is not used for that row), even if the manual executable is missing.
-- `command` is required for custom IDs; built-in IDs can omit `command` to resolve on the host service `PATH`. When overriding a built-in `command`, include its complete `args` (for example `args = ["acp"]` for OpenCode).
+- When specifying `command`, it **must be an absolute executable path** (bare executable names on `PATH` are rejected). For a built-in ID that should resolve from the host service's `PATH`, omit **both** `command` and `args` as in the `opencode` example above (retaining `args` without `command` is rejected, and a registry validation error drops all ACP entries from discovery). When overriding a built-in `command`, include its complete `args` (for example `args = ["acp"]` for OpenCode).
 - `env` lists host environment variable **names** to forward (never store secrets in `acp-harnesses.toml`). `EVENER_*` variables are always stripped from the harness environment.
 - For a manual Atrium `pi-acp` connector, set `PI_ACP_PI_BIN` to the absolute path of `pi` and `PI_ACP_SUBAGENTS=0` in the host service environment and list both in `env`. Managed Pi sets both automatically.
 
@@ -62,7 +65,7 @@ When the host's global `launch.toml` or project configuration requires Evener's 
 
 ## Start, steer, and resume a harness session
 
-In **New session** (web or iPhone), choose the workspace host, select the harness under **Harness** (inside **Advanced** on web), and pick the working directory. When a harness advertises `model` or `thought_level` select options (such as Claude and Codex), New session exposes them through the model and reasoning-effort controls.
+In **New session** (web or iPhone), choose the workspace host, select the harness under **Harness** (inside **Advanced** on web), and pick the working directory. On the browser launch form, when a harness advertises `model` or `thought_level` select options (such as Claude and Codex), New session exposes them through the model and reasoning-effort controls.
 
 You can also start a harness worker directly from a terminal on that host:
 

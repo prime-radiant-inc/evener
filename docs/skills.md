@@ -238,9 +238,9 @@ rather than relying on a bare-name override):
 | `gardening-memory` | Memory save tools (`memory_write`, `memory_edit`, `memory_delete`) available | Advertised when available |
 | `reading-transcripts` | `read_transcript` or `find_session_transcripts` available | Auto-disclosed on first use |
 | `running-jobs` | `delegate`, `job_watch`, or `job_list` available | Auto-disclosed on first use |
-| `using-code-mode` | `run_code` available (bundled copy only) | Auto-disclosed on first use |
+| `using-code-mode` | `run_code` available (bundled copy only) | Auto-disclosed on executed `run_code` cell error |
 | `using-worktrees` | Full `manage_worktree` tool available | Auto-disclosed on first use |
-| `writing-code-workflows` | `run_code` available (bundled copy only) | Auto-disclosed on first use |
+| `writing-code-workflows` | `run_code` available (bundled copy only) | Auto-disclosed on recorded subagent calls |
 
 - **Capability gating.** When a session does not expose a bundled skill's
   backing tools, that skill is omitted from model and user advertisements, and

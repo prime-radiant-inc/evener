@@ -187,10 +187,11 @@ unset, the corresponding defaults are under `$HOME/.local/state` and
   capability token (see Trust Boundary).
 - `<hub_state_root>/schedules/` stores hub-owned scheduled job definitions
   (`<id>.toml`) and run state. See [Scheduled jobs](schedules.md).
-- `<hub_state_root>/acp-harnesses.toml` and
-  `<hub_state_root>/harness-diagnostics/` hold the host's external ACP harness
-  profile configuration and per-profile launch failure diagnostics. See
-  [External harnesses](external-harnesses.md).
+- `${XDG_STATE_HOME:-$HOME/.local/state}/evener/acp-harnesses.toml` and
+  `${XDG_STATE_HOME:-$HOME/.local/state}/evener/harness-diagnostics/` hold the
+  host's external ACP harness profile configuration and per-profile launch
+  failure diagnostics (under the service user's XDG-derived state root, not
+  `hub_state_root`). See [External harnesses](external-harnesses.md).
 - `<hub_state_root>/attached-hosts/state.json` records remote hosts that reached
   attached state so the hub can reconnect them automatically at startup. See
   [Remote hub operations](evener-hub-remote-operations.md).
