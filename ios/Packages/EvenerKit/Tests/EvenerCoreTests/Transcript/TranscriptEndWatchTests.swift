@@ -50,6 +50,16 @@ struct TranscriptEndWatchTests {
         #expect(watch.reachedEnd(from: start))
     }
 
+    @Test func onlyContentScrolledAboveTheReadablePartCountsAsAboveIt() {
+        let watch = { (top: CGFloat) in
+            TranscriptEndWatch(readableTop: top, viewportHeight: 500, contentHeight: 1590)
+        }
+        #expect(!watch(0).hasContentAbove)
+        #expect(watch(40).hasContentAbove)
+        // Pulled down past the top, nothing is above.
+        #expect(!watch(-30).hasContentAbove)
+    }
+
     @Test func aMoveSmallerThanAnyPixelIsNotAScroll() {
         let moved = { (by: CGFloat) in
             TranscriptEndWatch(readableTop: self.endInSight.readableTop + by, viewportHeight: self.endInSight.viewportHeight,

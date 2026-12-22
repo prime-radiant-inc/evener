@@ -142,6 +142,7 @@ private struct TranscriptPage: View {
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.conversationHeadingHidden) private var headingHidden
+    @Environment(\.transcriptUnderHeading) private var underHeading
     @State private var position: ScrollPosition
     // Keyboard actions read the latest geometry without invalidating the
     // transcript on every point of a finger scroll.
@@ -377,7 +378,7 @@ private struct TranscriptPage: View {
                 // Reveal the title when the reader reaches either end, including
                 // by coasting. A programmatic jump such as Find leaves it alone.
                 if !headingMoving, phase == .interacting || phase == .decelerating {
-                    if new.reachedEnd(from: old) || new.readableTop <= 0.5 {
+                    if new.reachedEnd(from: old) || !new.hasContentAbove {
                         setHeadingHidden(false)
                     } else if phase == .decelerating, old.atEnd, !new.atEnd,
                               old.viewportHeight == new.viewportHeight,
@@ -390,6 +391,7 @@ private struct TranscriptPage: View {
                     }
                 }
                 if viewportHeight != new.viewportHeight { viewportHeight = new.viewportHeight }
+                if underHeading.wrappedValue != new.hasContentAbove { underHeading.wrappedValue = new.hasContentAbove }
                 isAtEnd = new.atEnd
                 if presentation.find != nil {
                     if phase == .interacting || phase == .decelerating { presentation.leftEnd() }

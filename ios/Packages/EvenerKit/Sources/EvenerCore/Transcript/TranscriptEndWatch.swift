@@ -17,6 +17,10 @@ public struct TranscriptEndWatch: Equatable, Sendable {
         self.contentHeight = contentHeight
     }
 
+    /// Content has scrolled above the readable part. Under half a point is
+    /// the rounding of a list at rest at its top.
+    public var hasContentAbove: Bool { readableTop > 0.5 }
+
     /// Where in the content the readable part of the screen ends.
     var readableBottom: CGFloat { readableTop + viewportHeight }
 

@@ -167,12 +167,12 @@ final class ShellTests: EvenerUITestCase {
     func testFindKeepsTheSessionIdentityAndSuspendsSessionNavigation() {
         launch("-demo", "-session", "long")
         waitFor("conversation.needsYou")
+        let name = waitFor("conversation.title").label
         tap("conversation.find")
         waitFor("find.field")
         waitUntilGone(element("conversation.needsYou"))
         XCTAssertFalse(element("conversation.overview").isHittable)
-        waitFor("conversation.title")
-        waitFor("conversation.project")
+        waitFor(inlineTitle(reading: name))
         shot("conversation-focused-find", wholeScreen: true)
 
         tap("find.done")
