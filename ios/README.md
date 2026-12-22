@@ -348,14 +348,16 @@ Open the details button on an expanded call to read its complete evidence.
 A folded thought shows its opening words and a rough count of its tokens,
 estimated from its length; tap it to read the rest, and the line keeps
 only the word Thought and the count. At accessibility text sizes the folded
-line is the opening words alone, and the count waits for the opened line.
+line is the thought's preview words alone, and the count waits for the
+opened line. The preview words are the hub's preview when it sends one, else
+the thought's first non-empty line.
 
 What the agent did, and what the system notes about it, is a row at least a
 tap target tall. Rows share one edge for their words, a step in from the
 replies, and the column ahead of the words holds one mark: the kind of call,
 or a status mark. A row that opens or goes somewhere is one line while it is
 folded, cut at its end; opening it shows all of its words, and at
-accessibility text sizes a folded row's words, a thought's opening words
+accessibility text sizes a folded row's words, a thought's preview words
 among them, wrap to three lines before they are cut. A
 notice with nothing to open shows all of its words. A row whose job, watch or
 agent the app cannot reach keeps a two-line name, and under it an agent's
