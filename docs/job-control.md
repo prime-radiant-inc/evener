@@ -289,6 +289,10 @@ This reference contract is not itself the runtime system prompt, but the followi
   parent only through `communicate`: `next="send_and_continue"` for an update,
   `next="send_and_end_turn"` (default) for its report or a readiness line before
   a watch frame, and `next="log_quietly_and_end_turn"` with a brief one-line wait note when yielding quietly.
+  Interactive root sessions with a human partner also expose a fourth mode,
+  `next="send_and_await_answer"`, which ends the turn and pauses awaiting a
+  free-form answer or partner action (refused in delegates and non-interactive
+  sessions, and it does not accept `output`).
   `delegate_send` rejects `caller`, `job_id`, `transcript_ref`, and
   unsupported runtime aliases.
 - A delegate's `communicate` (`next="send_and_continue"`) is an update its parent receives
@@ -337,7 +341,7 @@ Several tools can wait, but they wait on different things. Pick by intent, and d
 | Learn when a backgrounded job finishes | the automatic terminal notification — nothing to call |
 | Learn when a job's output contains X | `job_watch(operation="create", source=<job_id>, output_match=X)` to be notified |
 | Re-observe progress on a long job | `job_watch(operation="create", source=<job_id>, progress_interval_ms=N)` (returns a non-error terminal catch-up if the concrete shell job already finished) |
-| Wake yourself later | `job_watch(operation="create", after_seconds=N)` or `repeat_seconds=N`, with a `note`; source defaults to `self` |
+| Wake yourself later | `job_watch(operation="create", after_seconds=N)` or `repeat_seconds=N`, with a `note`; source defaults to `self` (persistent sessions only; refused in one-shot CLI runs where the process exits with the turn) |
 | Resume an idle delegate and wait for its answer | `delegate_send(to=<delegate_id>, content=..., max_wait_ms=N)` |
 | Steer a running delegate | `delegate_send(to=<delegate_id>, content=...)` with `max_wait_ms` unset or `0` — returns on delivery; a positive `max_wait_ms` on a still-running delegate is refused as `target_busy`, while one that finishes before admission is started and the wait is honored |
 
@@ -773,9 +777,9 @@ Semantics:
   to the bounded wait. A live steer returns on delivery with `max_wait_ms` unset
   or `0`; a positive value on a still-running delegate is refused as
   `target_busy`, while a delegate that becomes idle before admission is started
-  and the wait is honored. The call-scoped `wait_ignored_reason` field is
-  retained in the result shape for compatibility; `delegate_send` no longer
-  emits it.
+  and the wait is honored. Live `delegate_send` results do not include
+  `wait_ignored_reason`; the field was removed from live results and is only
+  recognized when rendering historical transcripts.
 - `max_wait_ms` applies to concrete delegate targets.
 
 Watch-origin observer completion uses `communicate` (`next="send_and_end_turn"`). A delegate sends a non-terminal update without ending its turn with `communicate` (`next="send_and_continue"`); an update does not replace the observer callback or final result.
@@ -1052,7 +1056,9 @@ identical arguments. To replace a timer, clear its `watch_id` and create another
   periodic progress.
 - Timers use `self` with `after_seconds` (60–86400) or `repeat_seconds`
   (60–3600). Out-of-range values fail rather than clamp; zero or null means
-  absent. Each source job manager may hold at most eight live timers.
+  absent. Timers require a persistent session and are refused in one-shot CLI
+  runs where the process exits with the turn. Each source job manager may hold
+  at most eight live timers.
 - Each source job manager may hold at most 32 live watches in total, including
   timers. Creating a new watch at that cap fails `invalid_request` with
   `too many watches (32 live); clear one first`. Reconfiguring an existing
@@ -1784,6 +1790,12 @@ ordered queue and receiver-transcript attention as the terminal packet.
   arrives during that turn.
 - A root's `communicate` (`next="send_and_continue"`) is unchanged: a checkpoint for its
   human partner.
+- An interactive root session with a human partner also has a fourth
+  `communicate` `next` mode, `send_and_await_answer`. It ends the turn and marks
+  the session as waiting for a free-form human answer or action (keeping an
+  active completion watch open until the partner's reply resolves it). It is
+  refused in delegates and non-interactive sessions, and it does not accept
+  `output`.
 
 When a shell excerpt contains the complete output, the body says
 `Complete output below.` instead of nudging a redundant read. Otherwise it
@@ -1888,12 +1900,15 @@ Rules:
   progressing delegate never fires. The watchdog only reports—it never steers,
   resumes, or stops the delegate.
 - Notification delivery state is internal; there is no `job_ack`.
-- The `send_and_end_turn` warning naming still-running jobs depends on whether the
-  session outlives the turn. Where it does, the warning keeps promising each
-  job reports separately on completion. Where the process exits with the turn
-  (a one-shot `evener` run, and any session it delegates to), it says instead
-  that a job which keeps running is killed at exit rather than reported on
-  later, because promising a later report there is simply false.
+- The `send_and_end_turn` warning naming still-running work lists live
+  direct-child delegates alongside managed shell jobs and detached processes,
+  and depends on whether the session outlives the turn. Where it does,
+  shell-job completion guidance (promising each job reports separately on
+  completion) is emitted only when a managed shell job is listed. Where the
+  process exits with the turn (a one-shot `evener` run, and any session it
+  delegates to), it says instead that work which keeps running is killed at exit
+  rather than reported on later, because promising a later report there is
+  simply false.
 
 Shell terminal delivery keeps its existing durable pending/delivered/consumed
 state and dedupe key. Stable delegate packet delivery is ordered in the

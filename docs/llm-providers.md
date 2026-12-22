@@ -189,6 +189,21 @@ remain byte-for-byte unchanged in both paths. There is no image deletion, remote
 URL fetching, new filesystem read or persistent repair cache. Other protocols,
 remote image URLs and unsupported image formats keep their existing behavior.
 
+### Vision model routing
+
+When a tool result carries media that the active session model does not read natively, Evener can describe it through a vision side-channel. Configure the route at launch with `--vision-model` or at runtime with `thread/vision-model/set`:
+
+- `""` (empty, default) — uses the active session model (skipped when the active session model already receives the tool-result media natively).
+- `off`, `none`, or `disabled` (case-insensitive, slash-free) — disables the vision side-channel.
+- `<model>` — bare model ID resolved against the active instance, following runtime model switches.
+- `<provider>/<model>` — pins both instance and model.
+
+Vision side-channel requests cap reasoning effort at `low` (clamped to the vision route's supported ladder, independent of the session's task reasoning effort).
+
+### Chat Completions native tool-result images
+
+On the `openai-chat` protocol, an uncatalogued model whose `input_modalities` are unknown skips the preemptive vision side-channel and tries delivering tool-result images natively once. If the provider rejects native image input, Evener latches that `(instance, model)` route as native-image-unsupported for the session and falls back to the vision side-channel (when enabled) rather than retrying native image delivery. Raster tool-result images that cannot be wire-encoded — including legacy rasters above 16 megapixels — are omitted from the outbound request copy with a short text note while the transcript keeps the original bytes intact.
+
 ## Document delivery (PDFs)
 
 A `read_file` of a PDF never renders pages into pixels locally: the file's raw
@@ -371,7 +386,7 @@ exists only while its own record exists; no ambient GitHub token substitutes
 for that record, and only a launchable record can become an automatic default.
 A fresh install writes no starter `providers.toml`: the hub and CLI compute
 the same implicit set from the environment and the credentials store, and the
-file is created only on the first write (the hub's instances pane, or `evener
+file is created only on the first write (**Settings → Providers & credentials**, or `evener
 providers add`); every write is dry-parsed first, so a config the registry
 couldn't read back is refused rather than written.
 
@@ -435,13 +450,21 @@ openai/gpt-5.6` work on a machine with no key set.
 | `togetherai` | `TOGETHER_API_KEY` — **not** `TOGETHERAI_API_KEY`; the instance id and the key variable don't match | `TOGETHERAI_BASE_URL` (`https://api.together.ai/v1`) | registry id is `togetherai` (no dash), not `together`; `default_model = moonshotai/Kimi-K3`, `cheap_model = openai/gpt-oss-20b` |
 | `moonshotai` | `MOONSHOT_API_KEY` | `MOONSHOTAI_BASE_URL` (`https://api.moonshot.ai/v1`) | `default_model = kimi-k3`, `cheap_model = kimi-k2.6` |
 | `kimi-for-coding` | `KIMI_API_KEY` (meaning changed at the flag day — see ["Upgrading from the old schema"](llm-provider-config-and-launch.md#upgrading-from-the-old-schema)) | `KIMI_FOR_CODING_BASE_URL` (`https://api.kimi.com/coding/v1`) | anthropic protocol, surface `anthropic`; sends `Headers["User-Agent"] = "claude-cli/2.1.177 (external, cli)"` (Kimi's coding-plan endpoint 403s any other User-Agent); `default_model = k3`, `cheap_model = kimi-for-coding` |
-| `minimax` | `MINIMAX_API_KEY` | `MINIMAX_BASE_URL` (`https://api.minimax.io/anthropic/v1`) | anthropic protocol, surface `anthropic`; `default_model = MiniMax-M3`, `cheap_model = MiniMax-M2.7` |
+| `minimax` | `MINIMAX_API_KEY` | `MINIMAX_BASE_URL` (`https://api.minimax.io/anthropic/v1`) | anthropic protocol, surface `anthropic`; `default_model = MiniMax-M3`, `cheap_model = MiniMax-M3.1-Flash` |
 | `zai-coding-plan` | `ZHIPU_API_KEY` (the same key as `zai`) | `ZAI_CODING_PLAN_BASE_URL` (`https://api.z.ai/api/coding/paas/v4`) | `thinking_format = zai`; `default_model = glm-5.3`, `cheap_model = glm-5.3-flash` |
 | `google-vertex-anthropic` | none — `gcp-adc`, or a credential JSON stored under the instance name (see below) | n/a — host derived from `GOOGLE_VERTEX_LOCATION` | also needs `GOOGLE_VERTEX_PROJECT` to exist at all; surface `anthropic`, family `claude`; `default_model = claude-opus-5`, `cheap_model = claude-haiku-4-5@20251001` |
 | `google-vertex` | none — `gcp-adc`, or a credential JSON stored under the instance name (see below) | n/a — same host derivation | also needs `GOOGLE_VERTEX_PROJECT`; surface `google`; Vertex Interactions API (`POST .../interactions`, Gemini 3.1+/4); `default_model = gemini-3.8-flash`, `cheap_model = gemini-3.5-flash-lite`, `web_search = false` by default |
 | `amazon-bedrock` | `AWS_BEARER_TOKEN_BEDROCK` | n/a — host built from `AWS_REGION` | surface `anthropic`, family `claude`; `default_model = anthropic.claude-opus-5`, `cheap_model = anthropic.claude-haiku-4-5` (unprefixed — see [Cloud transports](#cloud-transports-azure-bedrock-vertex) below) |
 | `azure` | `AZURE_API_KEY` | n/a — needs `AZURE_RESOURCE_NAME` | no curated `default_model` (deployment names are per-tenant) — a bare `azure` reference can't resolve without one, and a real deployment needs its own `providers.toml` row (`alias_of`; see [Cloud transports](#cloud-transports-azure-bedrock-vertex) below). With just the key and resource name set, `azure` still exists as an instance, addressable as `azure/<deployment>` |
 | `ollama` | none required; `auth = optional-bearer`, `OLLAMA_API_KEY` optional | `OLLAMA_HOST` (default `localhost`, normalized by the `ollama-host` rule) or `OLLAMA_BASE_URL` (wins when set) | no curated `default_model` — see [`ollama.md`](ollama.md) for the "never the default" rule; no curated window: a live-only model with no listed window budgets against the assumed window (see [`ollama.md`](ollama.md#context-length)) |
+
+Three protocol-only implicit providers are also defined with `implicit = true` (outside `default_order` and with no curated `default_model`). Each uses `auth = "optional-bearer"`, `surface = "generic"`, and activates automatically whenever its required base-URL variable is set:
+
+| id | protocol | optional key var | required base-URL var |
+|---|---|---|---|
+| `openai-compatible` | `openai-chat` | `OPENAI_COMPATIBLE_API_KEY` | `OPENAI_COMPATIBLE_BASE_URL` |
+| `anthropic-compatible` | `anthropic` | `ANTHROPIC_COMPATIBLE_API_KEY` | `ANTHROPIC_COMPATIBLE_BASE_URL` |
+| `google-compatible` | `google` | `GOOGLE_COMPATIBLE_API_KEY` | `GOOGLE_COMPATIBLE_BASE_URL` |
 
 A handful of other overlay-defined providers exist but are **not** implicit —
 they're usable only through an explicit `providers.toml` entry with
@@ -696,14 +719,14 @@ exposes these per-model overrides and custom model creation inside each connecti
 
 Key mapping: `base`, `inherit_models`, `inherit_models_matching`, `api_key`,
 `api_key_env`, `headers`, `credential_headers`, `surface`, `family`,
-`default_model`, `cheap_model` →
+`default_model`, `cheap_model`, `disabled` →
 `Provider`; `transport`, `base_url`, `host_rule`, `auth`, `auth_header`,
 `endpoint`, `stream_endpoint`, `models_endpoint`, `codex_client_version`, `count_tokens_endpoint`,
 `vars`, `vars_env`, `body` → `Provider.Transport`; `protocol` →
 `Provider.Protocol`; every `Caps` field by its snake_case name at the
 instance level → `Provider.Caps`, or inside
 `[providers.X.models."<id or glob>"]` → `Model.Caps` (plus `alias_of`,
-`wire_id`, `family`, `protocol`, `surface`, `headers`, and the transport keys
+`wire_id`, `family`, `protocol`, `surface`, `headers`, `disabled`, and the transport keys
 there too). A top-level `[models."<glob>"]` table is accepted in both the
 curated overlay and `providers.toml`.
 
@@ -727,9 +750,10 @@ Load rules, enforced with errors that name the instance and key:
   `bearer | optional-bearer | header | none | gcp-adc | oauth-openai-codex |
   oauth-github-copilot`.
 - `fields` keys must be in the resolved protocol's prunable set (a typo
-  guard); `thinking_format`, `thinking_shape`, `max_tokens_field`,
-  `cache_control`, `reasoning_field`, `host_rule`, `image_detail` are
-  validated against their vocabularies (`image_detail` is the wire detail an
+  guard); `thinking_format`, `thinking_shape`, `thinking_display` (`""` or
+  `summarized`), `max_tokens_field`, `cache_control`, `reasoning_field`,
+  `reasoning_summary` (`none`, `auto`, or `detailed`), `host_rule`, and
+  `image_detail` are validated against their vocabularies (`image_detail` is the wire detail an
   image part carries: both builders send the part's own detail, else the row's
   value — defaulting to `high` on the Responses side — and drop the field
   outright for `omit`; the Chat Completions builder additionally maps
@@ -954,7 +978,8 @@ and `google-vertex` speak Google's Interactions API (`POST /interactions` and
   updated to a surviving instance. Never put literal secret key values in
   `providers.toml`; because a custom `base_url` stops `api_key_env`
   inheritance, bind credentials explicitly with `api_key_env` or store them
-  under `<name>` in Settings → Credentials / `evener auth`:
+  under `<name>` in **Settings → Providers & credentials** (for OAuth CLI
+  sign-in on Codex or Copilot, use `evener openai` or `evener github-copilot`):
   1. **Keep a projectless Vertex Express API key** via a custom
      `google-compatible` stanza pointing at Vertex's `v1beta1` Express
      `/interactions` base URL (note `models_endpoint = "-"` carries no inherited
@@ -1025,23 +1050,11 @@ transport with behavior beyond authentication:
   the model verdict to the child. An id the live listing does not name either
   is still a resolve error.
 
-`openai-codex/gpt-6-astra` is available in the curated catalog, including on
-named instances with `base = "openai-codex"`; discovery is not required to
-select it. Its subscription context defaults to 272,000 tokens. Live discovery
-can override that value and the default reasoning effort; the public API's
-larger context window is not the subscription default.
+The curated catalog includes `openai-codex/gpt-6-astra` (`default_effort = "low"`, `max_output_tokens = 128000`), `openai-codex/gpt-6-luna` (`default_effort = "medium"`), `openai-codex/gpt-6.1-sol` (`default_effort = "low"`), and `openai-codex/gpt-6.1-sol-1m` (`alias_of = "gpt-6.1-sol"`, `wire_id = "gpt-6.1-sol"`, `context_window = 872000`), including on named instances with `base = "openai-codex"`; discovery is not required to select them. The `gpt-6*` glob sets a default subscription context of 272,000 tokens (overridden to 872,000 on `gpt-6.1-sol-1m`). Live discovery can override that value and the default reasoning effort; the public API's larger context window is not the subscription default.
 
-Astra uses Responses Lite: the routing header is set, tools and instructions
-are sent as developer input items, and `reasoning.context = "all_turns"`
-preserves reasoning across tool turns. Images use `detail = "original"`.
-`parallel_tool_calls` is false on this route. These settings follow the
-[Codex request builder](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L907).
+The `gpt-6*` rows use Responses Lite: the routing header is set, tools and instructions are sent as developer input items, and `reasoning.context = "all_turns"` preserves reasoning across tool turns. Images use `detail = "original"`. `parallel_tool_calls` is false on this route. These settings follow the [Codex request builder](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L907).
 
-The selectable reasoning efforts are `low`, `medium`, `high`, `xhigh`, and
-`max`; reasoning cannot be disabled. Codex discovery also advertises `ultra`,
-but Evener omits it: it is a
-[Codex delegation preset](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L186),
-not an API effort. Astra does not change the instance's default or cheap model.
+The selectable reasoning efforts are `low`, `medium`, `high`, `xhigh`, and `max`; reasoning cannot be disabled. Codex discovery also advertises `ultra`, but Evener omits it: it is a [Codex delegation preset](https://github.com/openai/codex/blob/459a79eb85400af759e9220c7bafb4429ae07516/codex-rs/core/src/client.rs#L186), not an API effort. These rows do not change the instance's default or cheap model.
 
 ## GitHub Copilot subscriptions
 
@@ -1223,12 +1236,18 @@ layer.
 | Signal | Kind | What the user sees |
 |---|---|---|
 | 413 in any form; codes `context_length_exceeded`/`request_too_large`; a matching 400 message; Anthropic's "prompt is too long" | `KindContextLength` | non-retryable, provider message verbatim |
-| `usage_limit_reached`, `insufficient_quota`, Kimi's quota 403, the 429 "usage limit" phrase | `KindQuotaExceeded` | non-retryable, carries the reset time |
+| HTTP 402 Payment Required; `usage_limit_reached`, `insufficient_quota`, Kimi's quota 403, the 429 "usage limit" phrase; hard zero-quota rejections (`QuotaFailure` with `quotaValue: 0`, `"limit: 0"` alongside `"quota"`, or `"exceeded your current quota"`); `400`/`422` quota or billing messages | `KindQuotaExceeded` | non-retryable; carries the reset time only when the provider supplies one (hard zero-quota and spent-billing errors carry no reset time and fail immediately) |
 | `rate_limit_exceeded` on 429, or any other 429 | `KindRateLimit` | retryable, honors `retry-after`/`x-ratelimit-reset-*` |
 | an error frame delivered on an HTTP 200 stream (flat `error` event, `response.failed`, or a gateway's `{"error": {...}}` wrap of an upstream rejection) | typed by the frame's own status | decoded and classified as if the gateway had returned that status as its response code: retryable when the wrapped status is retryable (a 5xx or statusless wrap), non-retryable when it names a permanent cause; the empty-stream sentinel stays armed for a 200 stream that closes without a single recognized event, which is permanent |
 | an unrecognized/unsupported request parameter | `KindInvalidRequest` | the hint names the fix: if the bad parameter is the max-tokens field's spelling, `Hint: set max_tokens_field = "<the other spelling>"`; if it's a field the row prunes, `Hint: run evener models inspect <ref> and set fields.<name> = false`; otherwise a generic hint to run `inspect` and compare the pruned-field list against the provider's documentation |
 
 The provider's own message is always included verbatim alongside the hint.
+
+### Quota wait
+
+In a long-lived `evener serve` session, when a model call hits `KindQuotaExceeded` with a future reset time, the call pauses automatically inside the turn until the reset instead of failing the turn immediately. The wait wakes early if you switch models (retrying immediately on the new model while preserving the current turn's user images) or send a steer/message (retrying once with the steer). Stopping or closing the session cancels the wait as an ordinary cancellation.
+
+One-shot CLI runs (`evener [flags] 'prompt'` and delegates under them) and any `KindQuotaExceeded` error with no future reset time (including hard zero-quota rejections) never wait and fail fast.
 
 ## Wire protocols
 

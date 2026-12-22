@@ -2,18 +2,41 @@
 
 Breaking changes and migration notes for evener.
 
-## Upgrading the iPhone workspace
+## Upgrading to the Swift iPhone client
 
-Before updating the iPhone app, finish or copy any unsent drafts and pending
-sends you want to keep in the old native editor. The app opens the selected
-hub’s web workspace and uses that workspace’s drafts and queue. It does not
-import or replay the old editor’s work. Saved hub connections and device-wide
-alert preferences carry over.
+The native Swift iPhone client (`0.3.37` and later, iOS 27.1+, AppWire v7) replaces the earlier WebKit-wrapped iPhone app (`0.3.36` and earlier). It does **not** open the hub's web workspace and starts with a **fresh local workspace** — saved hub connections, local drafts, pending sends, and share-inbox items from `0.3.36` or earlier do **not** carry over.
 
-Update the selected hub in **Settings → Hub → Updates** to receive iOS shares,
-open grouped Needs You alerts, and change this iPhone’s alert preferences in
-**Settings → Notifications**. If you share to a hub that still needs the update,
-the app keeps the item on the phone.
+Before upgrading from `0.3.36` or earlier:
+
+1. Finish or copy any unsent drafts and verify pending sends in the older app.
+2. Place or save any pending Share extension items.
+3. Update your hub in **Settings → Hub** (Updates) so it supports AppWire v7 and current iPhone features.
+4. After installing the Swift app, pair your hub(s) again from **Settings → Clients** on the web (see [Native app](docs/native-app.md)).
+
+## External harnesses (ACP): operator-installed agents and Pi connector upgrade
+
+Earlier Evener builds installed vendor agents and a private Node runtime beside managed ACP connectors. Managed directories now hold **Evener's connector only**:
+
+- Install vendor agents (`claude`, `codex`, `pi`, `opencode`, `agy`) and Node (for `codex` and `pi`) on the host service's `PATH`.
+- Pre-upgrade bundled files appear as leftovers in **Settings → Agent setup → External harnesses**. Use **Remove** to clear them (reclaiming roughly 1 GB on hosts that had full bundles) while keeping your enabled selection, saved threads, and your own agent installations.
+- **Pi upgrade from `pi-acp` 0.0.35 or a private-Node bundle:** New launches and resumes are blocked until you stop running Pi sessions on that host, choose **Remove** on the Pi row, and then choose **Install connector** (see [External harnesses](docs/external-harnesses.md)).
+
+## Retired UI surfaces and host settings
+
+- **Test runs retired:** The separate **Test runs** rail section and launch-origin grouping are removed across the hub, web, and native clients. Projects group strictly by active and archived status.
+- **Web "Update hubs" tab removed:** On the web, **Settings → Hosts** no longer has a separate **Update hubs** tab; open the target host's sheet in **Settings → Hosts** and select **Deploy** instead. (On iPhone, **Settings → Current hub → Manage hub → Manage hosts and updates → Update hubs** remains available.)
+- **Legacy SSH upgrade & host heal UI removed:** Ad-hoc SSH repair/heal actions are replaced by structured **Host provisioning** in **Settings → Hosts** and **Settings → Providers & credentials** (**Provision full config…**); see [Remote operations](docs/evener-hub-remote-operations.md).
+- **Separate SSH user field retired:** Web and native host Add/Edit forms combine SSH user and host into one `user@host` address field. Existing hand-edited `hub.toml` entries still display as `user@host`, and setting both `user` and `user@...` in `ssh` is rejected.
+
+## Tool argument renames (scripts, prompts, and Managers)
+
+If you author custom prompts, hooks, or Manager workflows that name tool arguments explicitly:
+
+- `job_status` and `job_stop`: `target` renamed to `job_id`.
+- `memory_write`, `notes_agent_set`, `delegate_send`, and `communicate`: payload argument unified on `content`.
+- `ask_user`: option `detail` renamed to `description`.
+
+Legacy aliases are healed where supported, but update custom prompts and automation recipes to the current parameter names.
 
 ## Before shutting down an older session
 

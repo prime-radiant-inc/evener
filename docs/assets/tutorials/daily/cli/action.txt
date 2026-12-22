@@ -8,13 +8,14 @@ Wrote initial.json. Review its receipt before continuing.
 
 stderr:
 [model] fake-test-model (fake)
-[prompt] embedded:prompts/system.md.tmpl (26214B)
+[prompt] embedded:prompts/system.md.tmpl (6141B)
 [prompt] agent:default (0B)
+[warning:context_window_assumed] context window unknown for fake/fake-test-model; compaction budgets against an assumed 128000-token window; declare context_window in the provider's model row to use the real window
 [usage] in=1 out=1 total=2
 [tool] shell {"command":"python3 -c 'import json,pathlib; p=pathlib.Path(\"initial.json\"); d=json.loads(p.rea...
 [tool] shell: done
 [usage] in=1 out=1 total=2
-[tool] communicate {"end_turn":true,"message":"Wrote initial.json. Review its receipt before continuing.","output":{...
+[tool] communicate {"content":"Wrote initial.json. Review its receipt before continuing.","next":"send_and_end_turn"...
 [communicate:end_turn] Wrote initial.json. Review its receipt before continuing.
 [tool] communicate: done
 
@@ -23,7 +24,7 @@ exit: 0
 $ evener --list-sessions
 cwd: daily-workspace
 stdout:
-034jWjI05FkpB71idpl729  fake-test-model   -                     2026-10-21 02:34:30   turns=2
+035JIJEZEwbYB9n7HpiYd8  fake/fake-test-model  -                     2026-12-22 20:36:45   turns=2
 
 stderr:
 

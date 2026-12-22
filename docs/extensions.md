@@ -12,11 +12,21 @@ contract. A familiar filename does not imply identical behavior.
 | Run code at a session or tool boundary | Hook | [Add a startup hook](hooks.md#add-and-verify-a-startup-hook) |
 | Connect an external service as tools | MCP server | [Connect a local server](mcp.md#connect-a-local-server) |
 | Give a delegate a reusable specialist prompt and tool selection | Plugin agent role | [Add a delegate role](plugins.md#add-a-delegate-role) |
+| Run an external coding agent (such as Claude Code, Codex, or Gemini) inside Evener | External harness (ACP) | [External harnesses](external-harnesses.md) |
 
 A plugin packages extensions; it adds no new execution mechanism. A skill does not create
 a delegate. A hook runs because an event fires, not because the model chooses it.
 An MCP server supplies tools the model can call; connecting it does not prove
 that a tool was called.
+
+Evener ships with **9 bundled skills** embedded in the binary (see
+[Bundled skills](skills.md#bundled-skills)) and **2 optional bundled plugins**
+(`coordinator-workflow` and `evener-feedback`, off by default until enabled; see
+[Bundled plugins](plugins.md#bundled-plugins)). Choose an **external harness
+(ACP)** instead of extending native Evener when you want to run another vendor's
+agent runtime through Evener's session UI and hub: external harnesses do not load
+Evener skills, hooks, or plugins, though they can opt into Evener MCP tools and
+child delegation (see [external harnesses](external-harnesses.md)).
 
 ## Know what you are trusting
 
@@ -25,11 +35,23 @@ Their wording cannot enforce permissions. Plugin commands can run shell commands
 and read files while expanding. Command hooks run processes. MCP stdio servers
 run on the session host; HTTP and SSE servers run wherever their endpoints are
 hosted. Remote services enforce their own permissions and receive tool arguments.
+Remote `http` and `sse` MCP servers without static `Authorization` headers or
+URL userinfo credentials can authenticate via **MCP OAuth** (`evener mcp login`
+or **Settings → Extensions → MCP servers**); OAuth tokens and refresh tokens are
+stored per OS user on the session host under `<Evener state root>/mcp-oauth/`
+with owner-only permissions, masked inside sandboxes, and never sent to the
+browser or model context (see [OAuth sign-in](mcp.md#oauth-sign-in)).
+
+**External harnesses (ACP)** execute outside Evener's sandbox under the external
+agent's own runtime and permission model. They do not load Evener skills, hooks,
+or plugins; opting an external harness into Evener MCP tools or child delegation
+grants that external runtime access to those capabilities.
 
 Review code, requested credentials, and configuration before enabling an
 extension. The session's sandbox and effective tool policy still apply to local
-execution. Installation is not permission to bypass them. See
-[sandboxing](sandboxing.md) before giving a server or plugin access to private data.
+execution in native Evener sessions. Installation is not permission to bypass
+them. See [sandboxing](sandboxing.md) before giving a server or plugin access to
+private data.
 
 ## Check the whole path
 
@@ -73,11 +95,25 @@ the server is not evidence of a tool call. To check the skill, ask Evener to use
 
 ### Use the configured workspace in the web hub
 
-Install files and configure extensions on the host first. The browser does not
-install these examples. Set `EVENER_EXAMPLE_MCP_SERVER` to the compiled server's
-absolute path in the environment that starts the hub. Configure `plugin_dirs`
-and `mcp_configs` in the host's launch defaults, using absolute paths; see
-[configuration](configuration.md). Start a new session in the prepared workspace.
+Manage host-scoped extensions in the web hub under **Settings → Extensions**:
+
+- **Plugins** — browse marketplace catalogs, install, enable or disable by
+  default, toggle auto-upgrade, upgrade, or remove plugins, and edit host
+  `plugin_dirs` under **Directories** (see [Manage plugins in Settings](plugins.md#manage-plugins-in-settings)).
+- **Skill directories** — view the host's skill discovery order and edit
+  `skills_dirs` (see [Skills](skills.md#skills)).
+- **MCP servers** — inspect live server probes, manage OAuth sign-in and
+  sign-out, and edit host **MCP config files** and **Inline MCP servers** (see
+  [Sign in and sign out](mcp.md#sign-in-and-sign-out)).
+
+For the local walkthrough examples, install files on the host first — the
+browser does not copy local example files to disk. Set
+`EVENER_EXAMPLE_MCP_SERVER` to the compiled server's absolute path in the
+environment that starts the hub. Configure `plugin_dirs` (under **Settings →
+Extensions → Plugins → Directories**) and `mcp_configs` (under **Settings →
+Extensions → MCP servers → MCP config files**) or in the host's launch defaults,
+using absolute paths; see [configuration](configuration.md). Start a new session
+in the prepared workspace.
 
 Enter `/summarize-change review-42` as the prompt. In the session composer, send
 `/hello-plugin:hello review-42`. Ask for the skill and echo tool separately, then
@@ -139,7 +175,7 @@ Owned temporary paths are masked. Native verification is deferred. See the
 
 ### Web checkpoints
 
-**Entry.** The New session form lists `hello-plugin` under configured plugins.
+**Entry.** The New session form shows `1 enabled` on the **Plugins** row for the configured `hello-plugin`.
 
 ![Extensions web entry checkpoint](assets/tutorials/extensions/web/entry.png)
 

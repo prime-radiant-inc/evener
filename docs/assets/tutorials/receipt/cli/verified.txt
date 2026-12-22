@@ -12,8 +12,9 @@ Updated receipt.py to multiply prices by quantities. The checker exited zero.
 
 stderr:
 [model] fake-test-model (fake)
-[prompt] embedded:prompts/system.md.tmpl (26300B)
+[prompt] embedded:prompts/system.md.tmpl (6229B)
 [prompt] agent:default (0B)
+[warning:context_window_assumed] context window unknown for fake/fake-test-model; compaction budgets against an assumed 128000-token window; declare context_window in the provider's model row to use the real window
 [usage] in=1 out=1 total=2
 [tool] read_file {"file_path":"README.md","intent":"Reading receipt fixture"}
 [tool] read_file: done
@@ -27,13 +28,13 @@ stderr:
 [tool] shell {"command":"python3 check.py","intent":"Reproducing receipt failure","mode":"foreground"}
 [tool] shell: done
 [usage] in=1 out=1 total=2
-[tool] edit_file {"file_path":"receipt.py","intent":"Fixing quantity multiplication","new_string":"return sum(pric...
+[tool] edit_file {"edits":[{"new_string":"return sum(price_cents * quantity for price_cents, quantity in items)","...
 [tool] edit_file: done
 [usage] in=1 out=1 total=2
 [tool] shell {"command":"python3 check.py","intent":"Checking repair","mode":"foreground"}
 [tool] shell: done
 [usage] in=1 out=1 total=2
-[tool] communicate {"end_turn":true,"message":"Updated receipt.py to multiply prices by quantities. The checker exit...
+[tool] communicate {"content":"Updated receipt.py to multiply prices by quantities. The checker exited zero.","next"...
 [communicate:end_turn] Updated receipt.py to multiply prices by quantities. The checker exited zero.
 [tool] communicate: done
 

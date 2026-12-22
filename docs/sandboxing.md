@@ -35,6 +35,9 @@ Linux and Seatbelt (`sandbox-exec`) on macOS — see [macOS notes](#macos-notes)
 The policy is fixed for the life of the session. Nothing the model does mid-session
 can relax it — the mode, the network decision, and the denylist are set from the
 command line (or a resumed session's persisted config), never from a tool call.
+When the host's global `launch.toml` sets a non-off `sandbox` mode, it also acts
+as a hub floor: native `thread/start` requests cannot weaken it through
+`launchOverrides.sandbox` (only equal or tighter modes are accepted).
 
 Sandboxing is opt-in on purpose. The default stays off so existing workflows are
 unchanged; turn it on when you want a session's blast radius contained.
@@ -433,26 +436,28 @@ file tool nor a spawned process can read them:
 state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) holds the hub's
 `auth-token`, provider OAuth records under `auth/`, secrets in `run/`, and MCP
 OAuth credentials under `mcp-oauth/`. Every sandboxed mode masks those four
-paths in both layers, resolved the way Evener resolves the root, and a
-credential path reached through a symlink is masked at its real location too.
-The rest of the state root stays accessible, because managed delegate worktrees
-live under `projects/`. A standalone session masks only its own state root, so a
-`hub_state_root` elsewhere is outside this mask; a hub-spawned session also
-masks the hub-selected root's `auth-token`, `auth/`, `run/`, and `mcp-oauth/`.
-`run_dir` is independent of both and can place rendezvous credentials outside
-either mask. Provider and MCP OAuth records follow the host's XDG-derived state
-root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), not `hub_state_root`.
-Check the effective policy for those paths.
+paths in both layers, and any credential path reached through a symlink is
+masked at its real location too. A hub-spawned session also masks `auth-token`,
+`auth/`, `run/`, and `mcp-oauth/` under its hub-selected `hub_state_root`: the
+hub stamps `EVENER_HUB_STATE_ROOT` and its pre-overlay MCP OAuth store root
+`EVENER_MCP_OAUTH_STORE_ROOT` into the child environment so both stay masked
+even when a launch layer overrides `XDG_STATE_HOME` or places `hub_state_root`
+elsewhere. Standalone CLI sessions mask their own state root (including
+`<state-dir>/mcp-oauth` when `--state-dir` is used), so a separate
+`hub_state_root` is outside that mask, and `run_dir` is independent of both and
+can place rendezvous credentials outside either mask. Provider and MCP OAuth
+records follow the host's XDG-derived state root, not `hub_state_root`. The rest
+of the state root, including managed delegate worktrees under `projects/`, stays
+subject to the session's normal sandbox grants. Check the effective policy for
+those paths.
 
-A session the hub spawns also masks the hub-owned credential and runtime
-paths under its configured `hub_state_root`: `auth-token`, `auth/`, `run/`, and
-`mcp-oauth/`. The hub passes its resolved hub state root as
-`EVENER_HUB_STATE_ROOT` and its pre-overlay MCP OAuth store root as
-`EVENER_MCP_OAUTH_STORE_ROOT`, so both are masked even when a launch layer
-overrides `XDG_STATE_HOME` or places `hub_state_root` outside the XDG state
-home. Standalone CLI sessions with `--state-dir` likewise mask
-`<state-dir>/mcp-oauth`. The rest of the state root, including managed worktrees
-under `projects/`, stays subject to the session's normal sandbox grants.
+On Linux, bubblewrap only masks paths that exist on disk at spawn time, so
+Evener pre-creates an absent active MCP OAuth store root with owner-only
+permissions before starting the sandbox — preventing a later OAuth login from
+creating a directory readable inside an already-running sandbox — and refuses
+startup if a masked MCP OAuth store root is a broken symlink. Inactive fallback
+store roots are created best-effort when writable and still fail startup on a
+broken symlink.
 
 Masking `/proc` is load-bearing: without it a `read_file("/proc/<evener-pid>/environ")`
 would leak Evener's own environment, including the provider API key. On Linux, masking the
@@ -890,6 +895,19 @@ Three boundary edges are deliberately documented as open rather than claimed clo
   be reached; a broader `/run` mask is deferred because it would also hide
   legitimate runtime state and break DNS/daemons.
 
+## Code Mode worker sandboxing
+
+When Code Mode (`run_code`) runs JavaScript in the hidden `_code-worker`
+subprocess, Evener wraps that worker in a dedicated zero-filesystem,
+zero-network OS sandbox independent of the session's shell policy — bubblewrap
+on Linux (an empty tmpfs root with only the worker binary read-only, plus
+minimal loader library dirs for dynamically linked builds, and `--unshare-net`)
+and Seatbelt (`sandbox-exec`) on macOS. Every filesystem or host action flows
+through the parent session's mediated bridges under the session's own sandbox
+floor. On hosts without an enforcing OS sandbox backend, `_code-worker` falls
+back to running directly with a scrubbed environment. See
+[Code Mode](code-mode.md).
+
 ## macOS notes
 
 The macOS backend is Seatbelt (`/usr/bin/sandbox-exec`), driven from the same policy
@@ -906,7 +924,12 @@ under **both** spellings — its canonical target and its literal name — other
 dotfile-managed `~/.gitconfig` would be denied at the link even with its target
 granted. The literal spelling is an alias, not extra reach: granting a symlink's own
 name alone does not make an ungranted (or masked) target readable through it, which
-is verified against the real kernel. A live parity
+is verified against the real kernel. Per-worktree Git config denies
+(`<common-git-dir>/worktrees/<id>/config` and `config.worktree`) use O(1)
+root-scoped Seatbelt rules seeded from the common Git directory's `worktrees/`
+root rather than enumerating every worktree individually; this protects
+worktrees created mid-session from session start, while any symlink-escaped
+config path keeps its own per-path deny. A live parity
 suite runs the generated profiles under the real `sandbox-exec` when
 `EVENER_SEATBELT_LIVE=1` is set.
 

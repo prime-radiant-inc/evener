@@ -4,31 +4,13 @@ A useful Evener session ends with a result you can inspect, not just a convincin
 
 This guide assumes you have completed [provider setup](getting-started.md#connect-a-provider-in-new-session). The browser instructions use your hub, normally `http://127.0.0.1:9180`. The CLI runs one request at a time and resumes saved sessions explicitly. It does not offer the browser's interactive Send, Steer, and Stop controls.
 
-A session started as a **Manager** can manage sessions reachable through its own hub, including connected hosts and other Managers. It sends text or typed input with `delegate_send` and a source-qualified ref, input mode (`start`, `queue`, or `steer`), client mutation ID and target instance ID. The hub uses the same guarded send and retry path as your browser; a notification cannot answer a pending question. `session_control` takes one action and its typed `arguments`: approval, resume, fork, clear, model, vision model, reasoning effort, compact, drain queue, promote or cancel a queued message, rename, goal, human notes, remove URL, archive or unarchive, delete, pin, unpin, or mark seen or unread. New queued input still belongs to `delegate_send`, not queue editing. `job_stop` uses a `hub` mode for turn interruption, `delegate` (one `dlg_` run; children survive), `owned_delegate` (a `dlg_` subtree, including descendants), `job` (one `job_` shell job; `includeChildren` also stops its immediate shell children, not grandchildren), shutdown, or force-stop. A settled `owned_delegate` answers `already_stopped` without another stop. Ordinary human `job_stop` behavior remains unchanged. Deletion remains limited to ended or confirmed-crashed local sessions.
+A session started as a **Manager** can manage sessions reachable through its own hub, including connected hosts and other Managers. It sends text or typed input with `delegate_send` (using the unified `content` argument) and a source-qualified ref, input mode (`start`, `queue`, or `steer`), client mutation ID and target instance ID. The hub uses the same guarded send and retry path as your browser; a notification cannot answer a pending question. `session_control` takes one action and its typed `arguments`: approval, resume, fork, clear, model, vision model, reasoning effort, compact, drain queue, promote or cancel a queued message, rename, goal, human notes, remove URL, archive or unarchive, delete, pin, unpin, or mark seen or unread. `schedule` manages hub-owned [scheduled jobs](schedules.md) (`list`, `get`, `create`, `update`, `delete`, `run_now`, `runs`). New queued input still belongs to `delegate_send`, not queue editing. For Manager targets, `job_stop` uses its `hub` object (mutually exclusive with top-level `job_id`, which targets ordinary session-local jobs) with `mode` set to turn interruption, `delegate` (one `dlg_` run; children survive), `owned_delegate` (a `dlg_` subtree, including descendants), `job` (one `job_` shell job; `includeChildren` also stops its immediate shell children, not grandchildren), shutdown, or force-stop. A settled `owned_delegate` answers `already_stopped` without another stop. Ordinary human `job_stop` behavior remains unchanged. Deletion remains limited to ended or confirmed-crashed local sessions.
 
-Set `manager: true` in the AppWire `thread/start` parameters to start a Manager.
-Anyone authorized to start a session may set it. This immutable bit lives in
-session metadata and survives resume, process restart and Clear. Fresh roots
-and forks do not inherit it; a new Manager requires an explicit start parameter.
-An absent bit means false, and existing sessions stay ordinary without migration.
+Start a Manager from the UI with **Start as Manager** in **New session → Advanced** (web) or **New session → Options** (iPhone), or by setting `manager: true` in AppWire `thread/start`. Anyone authorized to start a session may set it. This immutable bit lives in session metadata and survives resume, process restart, and Clear. Fresh roots and forks do not inherit it; a new Manager requires an explicit start parameter. An absent bit means false, and existing sessions stay ordinary without migration.
 
-Web **Session Details** and native **Session Info** show a read-only Manager
-indication from `thread.evener.manager`, which the daemon owns and the hub reads.
-A remotely hosted Manager uses its own host's hub. Losing transport does not
-remove its Manager schemas: calls may report unavailable while healthy ordinary
-work continues. See [Manager sessions](automation.md#manager-sessions).
+Web **Overview → About** (`Role: Manager`, plus Manager badges on sidebar rows and hover cards) and iPhone **Session info** / Board rows show a read-only Manager indication from `thread.evener.manager`, which the daemon owns and the hub reads. A remotely hosted Manager uses its own host's hub. Losing transport does not remove its Manager schemas: calls may report unavailable while healthy ordinary work continues. See [Manager sessions](automation.md#manager-sessions).
 
-For an unattended local worker, have the Manager call `delegate` with
-`hub:{cwd,model,watch:{events:["question","approval"],completion:true}}`.
-It creates an independent worker, installs its watch before input, and reports
-creation, watch and input separately. The Manager can read the question or
-approval with `job_status`, answer via `delegate_send` or approve through
-`session_control`, and read accepted terminal history with `read_transcript`.
-This local approval path works without a browser subscriber. For an existing
-remote worker, attach `job_watch` with its source-qualified ref before sending
-input. Remote question/answer/completion uses the shared hub subscription path
-and needs no browser. Worker creation remains local-only; remote sandbox
-approval has not been exercised by a live remote prompt.
+For an unattended worker on the local hub or any reachable remote host, have the Manager call `delegate` with `hub:{host,cwd,model,watch:{events:["question","approval","communicate"],completion:true}}` (omitting `host` defaults to the local host). It creates an independent worker, installs its watch before input, and reports creation, watch, and input separately. The Manager can inspect a worker's pending question or approval with `job_status` using `hub:{ref}`, answer via `delegate_send`, approve through `session_control`, and read accepted terminal history with `read_transcript`. For an existing remote worker, attach `job_watch` with its source-qualified ref before sending input. Question, answer, and completion routing uses the shared hub subscription path and needs no browser subscriber.
 
 ## Try a CLI continuation
 
@@ -92,11 +74,19 @@ For an unfamiliar codebase, start with a question or request a plan before autho
 
 ## Follow the work without reading every line
 
-Use the conversation to see the current result and expand tool calls when you need evidence. A tool call can contain a command, a file edit, or a read; the label alone does not tell you whether a test passed. Read the exit status and output of important checks.
+Use the conversation to see the current result and expand tool calls when you need evidence. A tool call can contain a command, a file edit, or a read; the label alone does not tell you whether a test passed. Read the exit status and output of important checks. At the **Intent** detail level and above, model thinking can appear inside action groups alongside tool rows; [Code Mode](code-mode.md) cells include collapsible **`CODE_CALLS`** drawers, completed delegates show their answers inside their transcript cards, and [HTML previews](html-previews.md) render inline or in a document tab.
 
-Open the session's **Overview** from its **Session actions** menu to inspect **Agents**, **Jobs**, **Watches**, and **Tasks**. The session remains the place to send instructions. A task list is the agent's plan, not proof that the listed work succeeded.
+Open the session's **Overview** sidebar using the right-edge **Show Overview** toggle on desktop (or the header **Overview** icon on mobile; **Overview** also remains in the sidebar row menu) to inspect all six tabs: **About** (editable goal, progress, usage, workspace, session identity, active tools, and launch settings), **Links**, **Agents**, **Jobs**, **Watches**, and **Tasks**. The session remains the place to send instructions. A task list is the agent's plan, not proof that the listed work succeeded.
 
-For several sessions, use the sidebar to return to the one that needs attention. Give parallel sessions distinct goals and avoid asking two agents to edit the same files in a shared checkout.
+### Inspect documents beside the conversation
+
+Clicking a file link in a reply, tool row, or **Overview → Links** opens a contextual document pane beside the conversation. Switch between **Rendered** and **Raw** views or use **Download** to download the whole file from the session's owning host.
+
+### Navigate across sessions and triage Needs you
+
+The sidebar organizes live sessions into four operational bands — **Needs you**, **Working**, **Waiting**, and **Idle** — with live pulse status lines (including **Quiet** / **May be stuck** indicators and latest tool intent) and ordering by **Newest created** or **Recent activity**. Older archived sessions fold by date (**Today**, **Yesterday**, **This week**, **This month**, **Last month**, **Older**), and session search queries both live and past transcripts.
+
+When another session requires an answer, approval, or recovery, use the floating **Next needs you** button or press `Mod+J` (`Cmd+J` on macOS, `Ctrl+J` on Linux) to jump straight to it, with Back/Forward history preserved. Give parallel sessions distinct goals and use [worktrees](worktrees.md) instead of asking two agents to edit the same files in a shared checkout.
 
 ## Send, steer, or stop
 
@@ -110,18 +100,13 @@ Choose the action that matches your intent:
 
 Busy sessions expose Stop and, when supported, Steer. On the web, an empty draft puts Stop in Send's slot at every width; adding text, images or selected skills or commands restores Send. Stop also remains in Session actions. Steer stays beside wide composers and moves to the menu in narrow ones. After Send changes to Stop, the inline Stop waits 500 ms before accepting input to prevent accidental double-taps; menu Stop remains available. Read the pending-message or queue state before resending text, especially after a connection loss.
 
-With a draft, the submit button still says **Send** while the agent is busy; it does not become a separate Queue button. Messages waiting for a later turn appear in **Queued messages** beside the composer. A **Sending** or **Retrying** indicator means delivery is still in progress, not that the agent has already acted on the message.
+With a draft, the submit button still says **Send** while the agent is busy; it does not become a separate Queue button. You can also attach files (**Attach files** → **Choose files**, **Choose images**, or **Take photo**; uploaded files stage under `$EVENER_SCRATCH_DIR/uploads/`), insert atomic `@` file-mention pills, or invoke slash commands and skills in the composer. (On [external ACP harnesses](external-harnesses.md), the composer is text-only and staged attachments must be removed before sending; on a retained child session owned by a parent, the composer displays a parent handoff notice instead.)
+
+Messages waiting for a later turn or still in flight render as provisional rows at the trailing edge of the conversation (with captions such as **Queued for the next turn**, **Sending**, **Waiting to send**, **Retrying**, **Delivers when this step finishes**, **Canceled by Stop**, or **Delivery uncertain**), while the footer shows a compact queue-depth indicator. A **Sending** or **Retrying** indicator means delivery is still in progress, not that the agent has already acted on the message.
 
 For a queued message, use **Remove from queue** to withdraw it before it runs, **Edit message** to bring it back for revision, or **Steer now** to send it into the current work. These controls appear only when the session supports them and may be disabled during recovery. Confirm that removal succeeded; an error means you must not assume the request was withdrawn. Removing a queued message cannot undo work the agent has already started. If a row says **Delivery uncertain**, **Remove from queue** clears it so later messages can move; a Retry asks the hub once more, and a resend under the same identity is safe, while typing the message again is not.
 
-On a failed turn, **Retry** sends a new `continue` message in the same
-conversation in both the browser and native app. The earlier prompt, images,
-transcript and completed work stay in place. Retry leaves your current draft
-and staged images alone, including when delivery is refused. A refused
-continuation stays available through the existing message-recovery controls;
-it does not replace an empty draft. Native keeps Resume and Sign in ahead of
-Retry when those actions are needed. Queued-message and delivery-uncertain
-retries keep their own recovery behavior.
+On a failed turn, **Retry** (labeled **Reconnect & retry** on the browser after a connection or hub interruption) sends a new `continue` message in the same conversation in both the browser and the iPhone app. The earlier prompt, attachments, transcript, and completed work stay in place. Retry leaves your current draft and staged files alone, including when delivery is refused. A refused continuation stays available through the existing message-recovery controls; it does not replace an empty draft. On iPhone, Retry sits on the failed turn's card in the transcript. Queued-message and delivery-uncertain retries keep their own recovery behavior.
 
 Retry appears only on the newest failed turn. Once a newer turn starts, even
 before it shows any item, the older failure keeps its message but loses the
@@ -146,14 +131,15 @@ Steering cannot retract a command that already ran. If the agent is about to tak
 
 ## Answer a question, or approve an action
 
-An agent can pause and ask you something rather than guessing. A question
-appears above the composer as **Answer the agent's questions.**, with up to four
-questions in one batch. Each question offers its options; choose one, choose
-several where the question allows it, or pick its free-text answer. Use **Next
-question** to move through a batch. The button becomes **Send answers** once
-every question in the batch has an answer, so a batch cannot be submitted past a
-question you never saw. When the batch holds one question, **Send answers** is
-available at once, and an unanswered question is sent as skipped.
+An agent can pause and ask you something rather than guessing. A pending question
+renders as the trailing row of the transcript as **Answer the agent's questions.**
+(replacing the composer while pending), with up to four questions in one batch.
+Each question offers its options; choose one, choose several where the question
+allows it, or pick its free-text answer. Use **Next question** to move through a
+batch. The button becomes **Send answers** once every question in the batch has
+an answer, so a batch cannot be submitted past a question you never saw. When the
+batch holds one question, **Send answers** is available at once, and an
+unanswered question is sent as skipped.
 
 Answers travel the same durable path as a normal message. If the connection
 drops while you are answering, let the session recover before resending, and
@@ -168,7 +154,8 @@ cannot approve its own request or later see that decision. A Manager
 session can act for it through `session_control`; that decision is attributed
 to the Manager. Shell and kernel denials, patches, and browse calls stay final,
 as they do without a UI. See [sandbox escalation](sandboxing.md) for exactly
-which denials are eligible.
+which denials are eligible. [External ACP harnesses](external-harnesses.md)
+surface their own vendor permission cards through the same attention path.
 
 A pending question and a pending approval both raise the sidebar's attention
 badge and appear in the session's own attention, so you can leave a session and
@@ -289,8 +276,8 @@ running session does not need to be restarted to pick them up.
 
 | Screen | What it controls | Where it is saved |
 | --- | --- | --- |
-| **Appearance** | Light, dark, or system theme; phone density; font size; transcript width. | That browser |
-| **Conversation display** | How much detail a transcript shows, chosen separately for desktop and mobile: which of reasoning, tool calls, tool intent, and informational rows appear, plus round timings, token counts, estimated cost, system events, and hook exits. | The hub, as its default for every client; a browser can keep its own live view instead |
+| **Appearance** | Light, dark, or system theme; phone density; font size; transcript width; **Session list style** (`Automatic`, `Three lines`, `Compact rows`); **Project session order**. | That browser |
+| **Conversation display** | Transcript detail presets (**Chat**, **Intent**, **Tools**, **Activity**, **Full**, **Custom**) chosen separately for desktop and mobile: reasoning, tool calls, tool intent, informational rows, round timings, token counts, estimated cost, system prompt and prompt-loaded events, hook exits, **Expand visible details by default**, and **Thinking open by default**; plus **Open at unread replies**. | Detail presets save to the hub as the default for every client (a browser can keep its own local view); **Open at unread replies** saves per browser |
 | **Input & shortcuts** | Whether Enter sends or inserts a newline, and the keyboard shortcut for each command. | Enter behavior is per browser; shortcuts save to the hub and sync to every browser paired with it |
 | **Notifications** | Title-bar count, browser-tab indicator, desktop notifications, and sound. Title-bar count is on by default; the other three are opt-in. **Loud for** chooses whether only questions, reply requests, approvals, and errors are loud or everything needing you is. | That browser |
 

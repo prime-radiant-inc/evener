@@ -290,13 +290,16 @@ locked-duration and battery gates remain open.
 Model paths and checksums come from a packaged manifest, not a hardcoded training
 artifact location. The [native module's model-swap procedure](../../mobile-native/modules/evener-voice/README.md#swapping-the-wake-model)
 copies a selected local classifier into the resource bundle without moving or
-rewriting the training lane's artifact. From `mobile-native`, run
-`node modules/evener-voice/ensure-model.mjs --wake-manifest /absolute/custom-wake.json`,
-then remove the `evener-voice` exclusion from `mobile-native/package.json` and
-rebuild through the normal pod/prebuild flow. With no option, postinstall
-selects `wake-models.custom.json` and its paired feature models. CocoaPods bundles
-only the selected models and notices, not unused pretrained ONNX copies.
-`wake-models.pretrained.json` remains an optional CC BY-NC-SA 4.0 Alexa preview.
+rewriting the training lane's artifact. `mobile-native` targets Android and web
+and `mobile-native/package.json` neither autolinks `evener-voice` nor runs
+`ensure-model.mjs` during `postinstall`; `mobile-native/modules/evener-voice/`
+remains in the tree for standalone development with `npm run test:voice-core`.
+From `mobile-native`, run `node modules/evener-voice/ensure-model.mjs` to stage
+`wake-models.custom.json` and its paired feature models, or pass
+`--wake-manifest /absolute/custom-wake.json` to select a local classifier.
+CocoaPods bundles only the selected models and notices, not unused pretrained
+ONNX copies. `wake-models.pretrained.json` remains an optional CC BY-NC-SA 4.0
+Alexa preview.
 
 The real-stack tests in
 [`e2e_voice_arm_provenance_test.go`](../../cmd/evener-hub/e2e_voice_arm_provenance_test.go),

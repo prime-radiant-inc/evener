@@ -25,16 +25,31 @@ A **session** is a conversation with an identity, working context, and retained 
 
 A **turn** is one stretch of agent work responding to input. It may include several model calls and many tool calls before the agent returns an answer or waits. “The agent answered” and “all background work finished” are not always the same event.
 
-The model can receive only a limited amount of text and other input at once. That limit is its **context window**. Evener can **compact** a long conversation, replacing older working context with a summary so the session can continue. Compaction is not a filesystem rollback and is not the same as saving a memory page. Ask the agent to reread a source file when its current contents matter more than an earlier summary.
+The model can receive only a limited amount of text and other input at once. That limit is its **context window**. Evener can **compact** a long conversation (triggering automatically near the configured `compact_at_percent` threshold, default 90%, after a 75% nudge), replacing older working context with a summary while keeping a bounded set of user messages verbatim in model context (trimming very long messages and summarizing older messages once the quote budget fills). The full original wording remains in the saved transcript. Compaction is not a filesystem rollback and is not the same as saving a memory page. Ask the agent to reread a source file when its current contents matter more than an earlier summary.
 
-## Delegates, jobs, and watches
+## Attention and session states
 
-| Term | Meaning | Where to look |
-| --- | --- | --- |
-| Delegate | Another agent session assigned a bounded part of the parent's work | Agents in the session's Overview |
-| Shell job | A command tracked separately from the model's current turn | Jobs and the job's output |
-| Watch | A trigger that notifies an agent about an event, output match, or time | Watches |
-| Task | A planned step tracked by the agent | Tasks |
+Clients group live sessions into four operational states so you know where your attention belongs:
+
+- **Needs you:** The session is waiting on an answer to a question, a sandbox or harness permission approval, or a failed turn that needs recovery.
+- **Working:** The agent is actively streaming, calling tools, or waiting out a provider quota reset.
+- **Waiting:** The active turn ended, but the session still owns an active wake source — a running child delegate, background shell job, or armed watch.
+- **Idle:** No turn or wake source is active.
+
+A quiet screen does not prove that work succeeded or finished. Check **Overview** and your repository before accepting changes.
+
+## Delegates, jobs, watches, and Overview
+
+Each session's **Overview** panel organizes live metadata and background activity into six tabs:
+
+| Tab | What it shows |
+| --- | --- |
+| **About** | Editable goal, progress/activity summary, context usage, workspace and repository facts, session identity, active tools, and launch settings |
+| **Links** | URLs and local file paths collected during the session (with quick open beside the conversation) |
+| **Agents** | Delegates assigned bounded parts of the parent's work |
+| **Jobs** | Shell jobs tracked separately from the model's current turn, with live output inspection |
+| **Watches** | Triggers that wake an agent on an event, output match, or timer |
+| **Tasks** | Planned steps tracked by the agent |
 
 The **parent** is the session that created a delegate. That relationship determines who receives the delegate's report and owns the combined result. A delegate is not a shell job: it can reason and use tools, while a shell job executes a command.
 
@@ -44,9 +59,18 @@ Do not infer success from a quiet screen. A delegate may be waiting, a job may h
 
 The **working directory** is where the session resolves relative file paths and runs commands. The **project identity** groups related sessions and project memory. Linked Git worktrees share their main checkout's project identity even though their files live in separate directories.
 
-A **Git worktree** is a separate checkout of the same repository. Evener can use isolated worktrees for delegated work. This helps separate edits, but it does not merge the result back into your branch automatically in every workflow. A final report should name the path, branch, or commit that contains the deliverable.
+A **Git worktree** is a separate checkout of the same repository. Both root sessions (via `manage_worktree`) and parallel delegates (`isolation: "worktree"`) can work in managed, Git-locked worktrees stored outside the project tree. Worktrees isolate edits, but they do not merge changes back into your main branch automatically. A final report should name the path, branch, or commit that contains the deliverable. See [Worktrees](worktrees.md).
 
 A conversation **fork** creates a separate conversation from a selected point in the original history, so you can try a different request while keeping the original conversation. It does not by itself mean that files have been restored to the fork point. Keep conversation history and Git history distinct when comparing two approaches.
+
+## Harnesses, Code Mode, previews, and schedules
+
+Beyond ordinary native sessions, the hub supports four specialized workflows:
+
+- **[External harnesses (ACP)](external-harnesses.md):** Run vendor harnesses (`claude`, `codex`, `pi`, `opencode`, `antigravity`, or custom ACP v1 adapters) on your workspace host while keeping Evener's browser and iPhone interface, permission routing, and optional MCP tool bridge.
+- **[Code Mode](code-mode.md):** Give a session a persistent, sandboxed JavaScript workspace (`run_code`) to batch tools, filter large retained artifacts, run structured sub-LM queries, and orchestrate parallel subagents.
+- **[HTML previews](html-previews.md):** Publish immutable, single-page interactive HTML snapshots (`display_html`) rendered inside an opaque-origin sandboxed frame in the web transcript.
+- **[Scheduled jobs](schedules.md):** Run recurring cron sessions owned by the hub (`sticky`, `fresh`, or targeting an explicit session) that survive individual session exits and host sleeps.
 
 ## What persists
 

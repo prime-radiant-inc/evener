@@ -175,7 +175,8 @@ never falls back to a cached manual client.
 
 ### Sign in and sign out
 
-Sign in from Settings → MCP servers for the selected host, or from a terminal:
+Sign in from **Settings → Extensions → MCP servers** for the selected host, or
+from a terminal:
 
 ```bash
 evener mcp status
@@ -208,12 +209,17 @@ discovery succeeds.
 
 `evener mcp login` prints `authorize_url=`, `flow_id=`, and `redirect_uri=`,
 flushes them, opens the authorize URL in a browser unless `--no-browser` is
-given, then reads the redirect URL from stdin as one line. There is no
-`--redirect-url` flag: each invocation creates its own random state and PKCE
-verifier, and flows are not persisted across invocations. A supervising process
-can read the printed URL, complete authorization, and write the redirect URL to
-stdin; end of input without a URL fails cleanly. `--client-id` supplies a manual
-client ID and repeatable `--scope` requests scopes. When registration needs user
+given, then prompts `Redirect URL:` and reads the redirect URL from stdin as one
+line. Interactive `Redirect URL:` prompts re-prompt on blank input or
+correctable errors rather than aborting immediately; end of input without a URL
+fails cleanly. There is no `--redirect-url` flag: each invocation creates its
+own random state and PKCE verifier, and flows are not persisted across
+invocations. A supervising process can read the printed URL, complete
+authorization, and write the redirect URL to stdin. `--client-id` supplies a
+manual client ID, prompts for `Client secret:` without echo (press Enter for a
+public client), and is rejected if the server configuration already defines
+`oauth.clientId` (it is permitted when only `clientMetadataUrl` is configured).
+Repeatable `--scope` requests scopes. When registration needs user
 input, login prints `client_required=true` with the continuation, issuer,
 resource, redirect URI, and scopes, prompts for a client ID and optional client
 secret (the secret is read without echo), and binds those manual credentials to
@@ -228,6 +234,9 @@ OAuth client configuration (`clientId` or `clientMetadataUrl`) and selects
 deterministically among compatible records by newest sign-in generation, then
 state rank (`ok`, then `refresh_pending`, then `reauth_required`), then lexical
 issuer order; an expired non-refreshable `ok` token reports `reauth_required`.
+Non-OAuth servers (stdio or static-auth HTTP/SSE) print `oauth=none`; servers
+whose OAuth state cannot be read print `oauth=error` alongside an `error=`
+reason. Server names in status output are URL query-escaped when needed.
 Resolver warnings for malformed server rows, per-probe errors, and unreadable
 token or challenge records degrade only the affected entries (emitting `error=`
 on stdout where applicable and `warning=` on stderr) and flush output rather
@@ -238,7 +247,8 @@ canonical endpoint, its challenge record, and any leftover atomic-write temp
 files for them, leaving cached client registrations in place. It works offline.
 `evener mcp logout --all` also removes every cached client registration, token
 record, challenge record, and leftover atomic-write temp file under the state
-root.
+root. Both commands print `deleted=true` when local state was removed and
+`deleted=false` when nothing was stored.
 Both commands process records individually: valid token records undergo
 best-effort revocation and locked deletion, while corrupt, invalid, or
 loose-permission token, challenge, and client files are removed directly where
@@ -247,22 +257,38 @@ or deletion failure still prints a sanitized error and exits non-zero; a failed
 best-effort revocation prints a sanitized warning after local credentials are
 removed.
 
-Settings → MCP servers shows discovered servers from the selected host, local or
-remote, using the same config-filtered deterministic status selection. An
-OAuth-eligible unsigned row offers Sign in even when its probe reads
-`available`, because a server may allow anonymous initialize and challenge
-`tools/list` or a tool call. A signed-in or refreshing row offers Sign out; a
-`reauth_required` row offers Reconnect; a row with grantable pending required
-scopes offers Grant scopes. Persistent denied scope sets render in a separate
-danger notice without offering Grant scopes. Sign-in opens the authorize URL in
-a new tab and shows a redirect URL paste-back dialog. When the server requires
-client details, the dialog asks
-for a client ID and optional secret and retries with the continuation; secrets
-are never rendered back. A `restart` completion starts a fresh login, reusing
-the client dialog when the fresh attempt also reports `clientRequired`. Sign-out
-passes the row's endpoint fingerprint; a stale row whose name now resolves to a
-different endpoint is refused and refreshed. Login completion broadcasts
+**Settings → Extensions → MCP servers** shows **Discovered servers** from the
+selected host, local or remote, using the same config-filtered deterministic
+status selection. An OAuth-eligible unsigned row offers **Sign in** even when
+its probe reads `available`, because a server may allow anonymous initialize and
+challenge `tools/list` or a tool call. A signed-in or refreshing row offers
+**Sign out**; a `reauth_required` row offers both **Reconnect** and
+**Sign out**. When the host reports corrupt or inconsistent stored OAuth state
+(`oauthNeedsReset`), the row offers **Clear credentials** (when a logout
+endpoint fingerprint is available) and hides **Grant scopes** until cleared.
+Signed-in rows display their **Granted scopes** inline when present; rows with
+grantable pending required scopes offer **Grant scopes**; persistent denied
+scope sets render in a separate danger notice without offering **Grant scopes**.
+Sign-in opens the authorize URL in a new tab and shows a redirect URL paste-back
+dialog. When the server requires client details, the dialog asks for a client ID
+and optional secret and retries with the continuation; secrets are never
+rendered back. A `restart` completion starts a fresh login, reusing the client
+dialog when the fresh attempt also reports `clientRequired`. Sign-out passes the
+row's endpoint fingerprint; a stale row whose name now resolves to a different
+endpoint is refused and refreshed. Login completion broadcasts
 `mcpServer/oauthLogin/completed`, which refreshes that host's overview.
+
+Below **Discovered servers**, **Settings → Extensions → MCP servers** provides
+two editable sections backed by the selected host's global launch layer:
+
+- **MCP config files** — add or remove absolute paths to JSON MCP configuration
+  files (`mcp_configs`).
+- **Inline MCP servers** — add or remove inline stdio server entries using
+  space-separated syntax (`name command args...`), unlike the CLI's
+  colon-separated `--mcp 'name:command args...'` flag.
+
+Saving a change in either section immediately re-probes the host's discovered
+servers.
 
 ### Session behavior and states
 
@@ -342,10 +368,11 @@ States distinguish sign-in needs from transport failures:
   `missing`.
 - OAuth rows use `unsigned`, `signed_in`, `needs_auth`, `reauth_required`, and
   `refreshing`, plus grantable pending required scopes and persistent denied
-  scope sets. `evener mcp status` prints `oauth=`, `pending_scopes=` (grantable
-  scopes only, excluding granted and denied scopes), and `denied_scopes=`
-  (comma-separated sets with `+`-joined scopes within each set), plus `error=`
-  when a single row degrades.
+  scope sets. `evener mcp status` prints `oauth=` (including `none` for
+  non-OAuth servers and `error` when OAuth state is unreadable),
+  `pending_scopes=` (grantable scopes only, excluding granted and denied
+  scopes), and `denied_scopes=` (comma-separated sets with `+`-joined scopes
+  within each set), plus `error=` when a single row degrades.
 
 A 403 insufficient-scope challenge (a Bearer challenge whose `error` is
 `insufficient_scope` or absent, with a `scope` parameter) is never retried

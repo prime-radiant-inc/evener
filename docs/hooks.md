@@ -117,40 +117,6 @@ wrapper):
 The structure is the same either way: each event maps to an array of **matcher
 groups**; each group has a `matcher` and an array of **handlers**.
 
-## Behavior changes in this version
-
-Four changes differ from earlier Evener versions. Each one changes what an
-existing plugin sees.
-
-- **`PostToolUse` fires only for a tool that succeeded.** A tool that ran and
-  failed fires `PostToolUseFailure` instead. A call refused before execution
-  (unknown tool, invalid arguments, tool policy, a `PreToolUse` deny) fires
-  neither. A plugin that relied on `PostToolUse` also seeing failures must add
-  `PostToolUseFailure` (`agent/session_tools.go:1055-1058`; the switch is
-  `case !res.IsError`).
-- **`continue: false` is honored.** At every fired event except five, it stops
-  the action it guards: `PreToolUse` stops the call, the two tool post-hooks end
-  the turn, `Stop` and `SubagentStop` end the turn or run, `UserPromptSubmit` and
-  `SessionStart` keep the prompt from the model, `SubagentStart` stops the
-  launch, and `PostToolBatch` stops the round loop. The `stopReason` reaches the
-  **user** as a warning on all of those except `PreToolUse`, where it becomes the
-  tool call's error result and so reaches the **model**
-  (`agent/session_tools.go:829-843`). It is discarded on
-  `StopFailure`, `Notification`, `PreCompact`, `PostCompact`, and `SessionEnd`,
-  exactly as Claude discards it (`agent/internal/hooks/hookinput.go`,
-  `continueDiscardedEvents`; `agent/internal/hooks/hooks.go`, `applyStopped`;
-  [per-event consumers](#claude-compatibility-caveats)).
-- **`effort` is an object** — `{"level": "high"}` — and the field is absent when
-  no effort is configured. A plugin that expected the old bare string now gets an
-  object, or no field at all
-  (`agent/internal/hooks/hookinput.go`, the `Effort` struct and the `*Effort`
-  field; `agent/session_events.go:639-647`). `CLAUDE_EFFORT` stays the bare
-  level (`agent/internal/hooks/command_runtime.go:242-243`).
-- **Matcher exact mode accepts `,` and spaces.** `Edit, Write` now matches
-  `Edit` or `Write`; before, the comma made it fall through to regex mode and
-  match nothing (`agent/internal/hooks/matcher.go`, `isExactMatcher` and
-  `splitExactMatcher`, lines 62-81).
-
 ## Which events Evener fires
 
 Evener fires **fourteen** events. A hook on any other event name is parsed but
@@ -160,7 +126,7 @@ warnings](#misconfiguration-warnings-loud-not-silent)).
 | Event | When it fires | Matcher target |
 |---|---|---|
 | `SessionStart` | before the first model turn | `startup`, `resume`, `clear`, `compact` |
-| `UserPromptSubmit` | after a user prompt is submitted | (none — the target is empty; use `*` or omit) |
+| `UserPromptSubmit` | after a user prompt is submitted | (none — any configured matcher is ignored) |
 | `PreToolUse` | before a tool runs (before schema validation) | Claude tool name |
 | `PostToolUse` | after a tool runs and succeeds | Claude tool name |
 | `PostToolUseFailure` | after a tool runs and fails | Claude tool name |
@@ -190,9 +156,8 @@ around the call like any other.
 **Other Claude events are reserved, not fired.** Names like `PermissionRequest`,
 `Setup`, `FileChanged`, `TaskCreated`, `DirectoryAdded`, and the rest of the
 Claude vocabulary are *recognized* (Evener knows they are real Claude events) but
-**reserved** — declaring a hook for one parses cleanly and warns that the event
-is not fired yet. The full event vocabulary and the roadmap live in
-[07](subagent-management/07-lifecycle-hooks-claude-compat.md#event-contract).
+**reserved** — declaring a hook for one parses cleanly and warns at load that
+the event is not fired.
 
 **Unknown names are rejected loudly.** A typo like `PreToolUze` is neither an Evener
 event nor a Claude event, so Evener warns that it is likely a typo and the hook
@@ -200,104 +165,81 @@ will never fire.
 
 ### Claude-compatibility caveats
 
-These are the places the fired subset differs from Claude. Each is deliberate
-and each is traced to the code that implements it.
+These are the places the fired subset differs from Claude. Each is a deliberate
+runtime contract:
 
 - **`PreCompact` cannot block compaction.** In Claude, exit 2 (or
   `decision: "block"`) blocks the compaction. In Evener the hook runs mid-fold,
-  where aborting would mean unwinding an in-flight strategy, so `RunPreCompactFor`
-  only parses and aggregates output. Its exit 2 is non-blocking
-  (`agent/internal/hooks/exitcode.go:47-57`; `RunPreCompactFor` in
-  `agent/internal/hooks/hooks.go`). This is the one event whose decision control
-  the design deliberately leaves out. `UserPromptSubmit`'s exit-2 block is also
-  not enforced yet, because its runner has no block path either.
+  where aborting would mean unwinding an in-flight strategy, so Evener only
+  parses and aggregates output and treats exit 2 as non-blocking.
+  `UserPromptSubmit`'s exit-2 block is also not enforced; its failure text is
+  delivered to the model instead.
 - **A nonzero shell exit is success in Evener, so `PostToolUseFailure` does not
-  fire for a failing `bash`.** Evener treats a nonzero shell exit as a success
-  (Jesse's 2026-10-16 ruling, `agent/transcript/failures.go:50-51`), so the shell tool
-  returns `IsError == false` and the call fires `PostToolUse`. Claude fires
-  `PostToolUseFailure` there (`agent/session_tools.go:1047-1052`).
+  fire for a failing `bash`.** Evener treats a nonzero shell exit as a normal
+  tool result rather than a tool execution error, so the shell tool fires
+  `PostToolUse` instead of `PostToolUseFailure` (whereas Claude fires
+  `PostToolUseFailure`).
 - **`Notification`'s only type is the Evener-native `warning`.** Evener emits one
   kind of notification, a model-facing diagnostic warning, so `notification_type`
   and the matcher target are `warning`. Claude's `permission_prompt`,
   `idle_prompt`, and other types never occur, and a matcher naming one never
-  matches (`agent/session_events.go:601-605,614`).
+  matches.
 - **`SessionEnd` sends `clear`, `prompt_input_exit`, and `other`.** `clear` is a
   thread clear that replaced this identity; `prompt_input_exit` is a daemon
   shutdown that found the session provably idle (otherwise it downgrades to
   `other`); every other close sends `other`. `resume` and `logout` are in the
   vocabulary but never sent, because Evener has no boundary that proves them. A
-  **retirement close runs no `SessionEnd` hook at all** (`agent/session_lifecycle.go`
-  `claudeSessionEndReasons`, `sessionEndPromptInputExit`, `idleForPromptExit`,
-  and the `if !retirement` guard around `RunSessionEndFor`).
+  **retirement close runs no `SessionEnd` hook at all**.
 - **The tool result fields are not all the same text.** `PostToolUse.tool_response`
-  (and its `tool_result` alias) is `ExecResult.FullOutput`, the untruncated text
-  the event stream carries. Its two siblings send the model-facing text:
-  `PostToolUseFailure.error` is `ExecResult.Output`, the truncated text the model
-  receives, and `PostToolBatch.tool_calls[].tool_response` is the same truncated
-  text (`agent/session_tools.go:1059-1064`, `agent/session_tool_round.go:147`;
-  `agent/internal/tool/registry.go:301` defines it). This is documented, not
-  unified: `PostToolUse`'s hook sees what actually happened, while the failure
-  and batch hooks see what the model was told. A plugin that needs the two to
-  agree should read `tool_response` from `PostToolUse` only for a successful
-  call, where the truncation difference is the one to expect.
+  (and its `tool_result` alias) carries the untruncated full tool output from
+  the event stream. Its two siblings send the truncated model-facing text:
+  `PostToolUseFailure.error` carries the model-facing error output, and
+  `PostToolBatch.tool_calls[].tool_response` carries the same truncated text.
+  `PostToolUse`'s hook sees what actually happened, while the failure and batch
+  hooks see what the model was told. A plugin that needs the two to agree should
+  read `tool_response` from `PostToolUse` only for a successful call, where the
+  truncation difference is the one to expect.
 - **`terminalSequence` is parsed but has no delivery site.** A hook may return
-  it; Evener carries it and never emits it (`agent/internal/hooks/hooks.go`,
-  the `TerminalSequences` fields, each commented "parsed but currently has no
-  delivery-site consumer").
+  it; Evener carries it and never emits it.
 - **`Stop` and `SubagentStop` omit `background_tasks`, `session_crons`, and
-  `agent_transcript_path`.** Evener has jobs but no cron concept and no
-  per-subagent transcript path an agent-facing hook can read. It omits the
-  fields rather than send a half-truthful list (`agent/internal/hooks/hookinput.go`
-  has no such fields).
+  `agent_transcript_path`.** Evener omits these fields rather than sending
+  partial or fabricated values.
 - **`SubagentStop`'s `stop_hook_active` is always `false`.** The field is present
-  so a hook sees Claude's type rather than an absence
-  (`agent/subagents.go:2660-2667`).
+  so a hook sees Claude's type rather than an absence.
 - **Go RE2, not JavaScript, and the widened exact set applies to every event.**
   Matchers use Go RE2 (see [below](#go-re2-not-javascript-regex)). The `,`/space/
   hyphen exact set has no per-event discriminator, so a `FileChanged` matcher
   (reserved) or a `StopFailure` matcher is exact in Evener where Claude uses its
-  narrower set (`agent/internal/hooks/matcher.go:27-34,62-81`).
+  narrower set.
 - **`PostCompact` fires only for a winning fold that actually compacted.** A
   request-time fold publishes on every model request whether or not a layer
-  folded anything; the hook is gated on `commit.actualCompaction`, which is
-  `stagedCompactionCount() > 0`, and skipped for a fold a newer one superseded
-  (`agent/session_compaction.go:309,812-824`).
+  folded anything; the hook fires only when at least one staged compaction
+  applied, and is skipped for a fold a newer one superseded.
 - **`Stop`'s `stop_hook_active` is per turn.** A Stop hook that blocks sets the
   flag; the next tool call in the turn clears it; a new turn clears it. It never
-  leaks across turns (`agent/session.go:644-649`;
-  `agent/session_tool_round.go:606,623,655`; `agent/session_tools.go:881`;
-  `agent/session_lifecycle.go:2160`).
+  leaks across turns.
 - **`continue: false` stops what each event guards.** The event-to-action map:
   `PreToolUse` stops the call — the tool never runs and `stopReason` becomes the
-  call's error result, so it reaches the **model** (`agent/session_tools.go:829-843`);
-  `PostToolUse` and `PostToolUseFailure` end the turn after the results are
-  persisted (`agent/session_tools.go:1086` records the stop,
-  `agent/session_lifecycle.go:2647-2654` reads it, `:2724-2735` ends the turn);
-  `Stop` ends the turn and its `stopReason` replaces the vetoed reply
-  (`agent/session_tool_round.go:638-651`). Named divergence: the `communicate`
+  call's error result, so it reaches the **model**; `PostToolUse` and
+  `PostToolUseFailure` end the turn after the results are persisted; `Stop` ends
+  the turn and its `stopReason` replaces the vetoed reply (note: a `communicate`
   call has already recorded and announced its reply by then, so a transcript
-  served after the reconnect still shows the vetoed text; the hook's reason
-  becomes the turn's reply and the warning the user sees. Replacing the
-  recorded turn needs a transcript amendment Evener does not have.
-  `SubagentStop` ends the child run
-  (`agent/subagents.go:2682-2697`) so no model turn follows for the hook's own
-  reason — a delegate that owns managed jobs can still be driven by their
-  finalization; `SubagentStart` keeps the child from launching
-  (`agent/subagents.go:1807-1815`); `UserPromptSubmit` and `SessionStart` end the turn
-  before its first model request (`agent/session_lifecycle.go:2339-2348`,
-  `takePromptHookStop` at `:2857`, `takeSessionStartHookStop` at `:2868`, recorded
-  by `agent/session_init.go:2296`); `PostToolBatch` stops the round loop
-  (`agent/session_lifecycle.go:2724`). `StopFailure`, `Notification`,
-  `PreCompact`, `PostCompact`, and `SessionEnd` discard it
-  (`agent/internal/hooks/hookinput.go`, `continueDiscardedEvents`).
+  served after reconnect still shows the vetoed text while the hook's reason
+  becomes the turn's reply and user warning); `SubagentStop` ends the child run
+  so no model turn follows for the hook's own reason (a delegate that owns
+  managed jobs can still be driven by their finalization); `SubagentStart` keeps
+  the child from launching; `UserPromptSubmit` and `SessionStart` end the turn
+  before its first model request; `PostToolBatch` stops the round loop.
+  `StopFailure`, `Notification`, `PreCompact`, `PostCompact`, and `SessionEnd`
+  discard `continue: false`, as Claude discards it.
 - **`SessionStart`'s `compact` matcher target has no production dispatch site.**
-  `startup`, `resume`, and `clear` are dispatched; `compact` is a defined
-  constant (`agent/plugin/hooks.go:58-59`) that nothing sends, so a `compact`-
-  matched `SessionStart` hook never fires. Pre-existing, and unchanged by this
-  version.
-- **`effort` is an object and is absent when unset.** `{"level": "high"}`, not
-  `"high"`; the field is omitted entirely when no effort is configured
-  (`agent/internal/hooks/hookinput.go`, `Effort`; `agent/session_events.go:639-647`).
+  `startup`, `resume`, and `clear` are dispatched; `compact` is recognized in
+  the matcher vocabulary but nothing dispatches it, so a `compact`-matched
+  `SessionStart` hook never fires.
+- **`effort` is an object and is absent when unset.** Input JSON carries
+  `{"level": "high"}`, not `"high"`, and omits the field entirely when no effort
+  is configured. `CLAUDE_EFFORT` in the command environment stays the bare level
+  string.
 
 ### When `PreToolUse` runs (input rewriting)
 
@@ -457,11 +399,10 @@ RE2-compatible.)
 
 ## Handlers
 
-Each matcher group holds an array of **handlers**. Evener runs two handler types
-today: `command` (a process) and `prompt` (an LLM call, Evener-native sugar). The
-`http`, `mcp_tool`, and `agent` types are **reserved** — they parse but are
-skipped with a diagnostic; see
-[07](subagent-management/07-lifecycle-hooks-claude-compat.md#handler-types).
+Each matcher group holds an array of **handlers**. Evener runs two handler types:
+`command` (a process) and `prompt` (an LLM call, Evener-native sugar). The
+`http`, `mcp_tool`, and `agent` types are **reserved** — they parse cleanly and
+are skipped with a load-time diagnostic.
 
 ### Common handler fields
 
@@ -469,14 +410,15 @@ Every handler shares these:
 
 | Field | Status | Meaning |
 |---|---|---|
-| `type` | **required** | `command` or `prompt` today. |
+| `type` | **required** | `command` or `prompt`. |
 | `timeout` | **active** | Seconds. Defaults: `command` 60s, `prompt` 30s. |
-| `if` | parsed, reserved | A permission-rule filter for tool events. Captured but not yet enforced. |
+| `if` | parsed, reserved | A permission-rule filter for tool events. Captured but not enforced. |
 | `statusMessage` | parsed, reserved | User-visible status text while the hook runs. Captured; surfacing reserved. |
-| `once` | parsed, reserved | Run-once semantics (skill-frontmatter scope in Claude). Reserved. |
 
 Reserved fields are preserved for diagnostics and forward-compatibility — they do
-not cause a load error — but they have no runtime effect yet.
+not cause a load error — but they have no runtime effect. Unrecognized keys
+(including `once`, which is not a parsed reserved field in Evener) are ignored
+without causing a load error.
 
 ### The `command` handler
 
@@ -527,6 +469,13 @@ value fails loudly rather than running something you did not ask for.
 
 #### Command environment variables
 
+Before running a command hook, Evener scrubs inherited environment variables
+whose names match `*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, or
+`*CREDENTIAL*` (applying the same secret hygiene as shell tools, whether or not
+a sandbox is active). Any inherited `CLAUDE_EFFORT` is always stripped first and
+re-added only when the session has a configured effort level, so a parent
+process's effort setting cannot leak into hooks.
+
 Evener sets these in the command's environment:
 
 | Variable | Value |
@@ -541,7 +490,11 @@ Evener sets these in the command's environment:
 plugin's files in the path itself, as in the examples above.
 
 Evener does not set `CLAUDE_PLUGIN_DATA`, `CLAUDE_CODE_REMOTE`, or
-`CLAUDE_ENV_FILE` today. Do not depend on them in a hook.
+`CLAUDE_ENV_FILE`. Do not depend on them in a hook.
+
+Each command hook runs in its own process group, and Evener reaps the entire
+process group on exit, timeout, or cancellation so backgrounded descendants
+cannot outlive the hook or hold its stdio pipes open.
 
 ### The `prompt` handler (Evener-native sugar)
 
@@ -594,19 +547,17 @@ Notes:
   migration. Prefer the official `tool_response` and `prompt`; the aliases will
   not necessarily survive forever.
 - `permission_mode` is part of the Claude contract but Evener omits it — it has
-  no permission-mode field to report and does not fabricate one
-  (`agent/session_events.go:652-653`).
+  no permission-mode field to report and does not fabricate one.
 - `agent_id` and `agent_type` appear only inside a subagent. A root session's
   hook sees neither. `agent_type` is `subagent` for an unnamed delegate, or the
-  plugin-scoped catalog key for a plugin agent (`agent/session_events.go:642-651`;
-  `agent/subagents.go:731-735`).
+  plugin-scoped catalog key for a plugin agent.
 
 Event-specific fields, all omitted when absent:
 
 | Event | Fields |
 |---|---|
 | `PostToolUseFailure` | `tool_name`, `tool_input`, `tool_use_id`, `error` (the model-facing text), `is_interrupt` (`false`), `duration_ms` |
-| `PostToolBatch` | `tool_calls`: `[{tool_name, tool_input, tool_use_id, tool_response}]` |
+| `PostToolBatch` | `tool_calls`: `[{tool_name, tool_input, tool_use_id, tool_response, nested_calls?}]`, where each `nested_calls` entry summarizes a settled nested host tool call executed inside an outer `run_code` cell: `{tool_name, tool_use_id?, args_preview?, ok, duration_ms?, error_code?, launched_handle?}` |
 | `StopFailure` | `error` (a Claude error name), `error_details` (status/code when known), `last_assistant_message` (the failure text the conversation shows) |
 | `Stop` | `stop_hook_active`, `last_assistant_message` (the reply the turn is about to deliver) |
 | `SubagentStop` | `stop_hook_active` (always `false`), `last_assistant_message` (the child's last assistant turn, not the delivered report) |
@@ -673,7 +624,7 @@ The output JSON Evener reads (exit 0):
 - `continue` is **honored** on every fired event except five: `continue: false`
   stops the action the event guards. `stopReason` becomes a user-visible warning
   everywhere except `PreToolUse`, where it becomes the tool call's error result
-  and reaches the **model** (`agent/session_tools.go:829-843`). It is discarded on `StopFailure`, `Notification`, `PreCompact`,
+  and reaches the **model**. It is discarded on `StopFailure`, `Notification`, `PreCompact`,
   `PostCompact`, and `SessionEnd`, as Claude discards it. `suppressOutput` is
   still parsed but has no runtime effect.
 - `hookSpecificOutput.additionalContext` is delivered to the **model**, wrapped in
@@ -738,9 +689,6 @@ nonblank stderr, falling back to stdout. The Evener-fired subset:
 | `SessionEnd` | **no block** — the session is ending, so the stderr is captured but not delivered (no following turn) |
 | `Notification` | **no block** — failure text is delivered to the model |
 
-(The full Claude table, including the reserved events, is in
-[07 §Exit-code semantics](subagent-management/07-lifecycle-hooks-claude-compat.md#exit-code-semantics).)
-
 ## Misconfiguration warnings (loud, not silent)
 
 Evener warns **loudly at plugin load** when a hook declaration is broken, so a typo
@@ -780,8 +728,8 @@ transcripts before sharing them.
 
 Check startup warnings for load errors. To verify execution, use the explicit
 warning in [the startup-hook example](#add-and-verify-a-startup-hook). In the
-browser, `/status` opens Overview's About tab with Session, Usage, and Location
-details; it does not show hook tiers or counts.
+browser, `/status` opens Overview's About tab (Goal, Progress, Usage, Timing,
+Workspace, Session, and Launch settings); it does not show hook tiers or counts.
 
 ## Extend the example to tool calls
 
@@ -806,19 +754,3 @@ Evener's execution guarantees. A hook cannot:
 - bypass session cancellation or closed state;
 - push input past final execution policy — validation and policy run on the
   post-hook (`updatedInput`) arguments, not the originals.
-
-## How this is tested
-
-The shipped behavior is covered by `agent/internal/hooks/*_test.go` (matcher,
-exec form, output parsing, exit codes), `agent/plugin/*_test.go` (config parsing
-and diagnostics), the session-level hook/warning tests in `agent/`, and the live
-scenario card `test/scenarios/hooks-claude-compat-matcher.md`, which loads a
-plugin via `--plugin-dir` and exercises the matcher and exec-form behavior.
-
-## See also
-
-- [`subagent-management/07-lifecycle-hooks-claude-compat.md`](subagent-management/07-lifecycle-hooks-claude-compat.md)
-  — the compatibility & roadmap spec: the full Claude event vocabulary, the
-  reserved output schemas, the `http`/`mcp_tool`/`agent` handler types, async
-  semantics, the typed SDK hook shape, the compatibility tiers, and the deferred
-  phases (B–E).

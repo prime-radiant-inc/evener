@@ -370,7 +370,10 @@ Each subprocess loads its own provider registry. The hub forwards configuration 
 
 **The hub does not create a default `providers.toml` at startup.**
 `EVENER_PROVIDERS_CONFIG` is tri-state: unset selects the default path, a path
-selects that file, and an empty value selects no user layer. After a failed
+selects that file, and an empty value selects no user layer. When neither
+`XDG_CONFIG_HOME` nor `HOME` is set (leaving no default config root), the user
+layer is skipped and provider listings stay read-only instead of resolving
+against the process working directory. After a failed
 provider-file load, children receive a private snapshot of the last good user
 layer if the hub retained one; otherwise they receive no user layer. Project
 overrides still apply with their normal precedence. See
@@ -385,16 +388,26 @@ before.
 process** from the same inputs — the environment and the credentials store.
 The hub does not inject the launched instance's key into the child: the subprocess environment carries process-coordination
 vars (`EVENER_HUB_SPAWNED=1`, `EVENER_RUN_DIR`, `EVENER_STATE_DIR`,
-`EVENER_HUB_TOKEN`), the two config-path variables above, and any per-launch
-env overrides (sorted, last-write-wins) — no provider credential. The child
+`EVENER_HUB_TOKEN`), the config-path variables (`EVENER_PROVIDERS_CONFIG`,
+`EVENER_CREDENTIALS_CONFIG`, and tri-state `EVENER_LAUNCH_CONFIG_ROOT`),
+per-launch env overrides (sorted, last-write-wins, with checkout-controlled
+project-layer provider endpoint variables filtered out via
+`ProjectEnvExclusions` so global, trusted repo, and per-launch choices stand
+instead), and hub-stamped sandbox/store roots (`EVENER_HUB_STATE_ROOT` and
+`EVENER_MCP_OAUTH_STORE_ROOT`, applied last over both launch and parent
+environments) — no provider credential. The child
 resolves its own from the registry, the `credentials.toml` named by
 `EVENER_CREDENTIALS_CONFIG`, and its own environment, exactly as the hub
 would for the same instance.
 
-A `providers.toml` load error is a hub **diagnostic**, not a fatal crash:
-the hub starts with implicit instances only, shows the error in the
-instances pane, launches sessions against that implicit set, and refuses
-every instance write until the file is fixed by hand.
+A whole-file `providers.toml` load error (TOML syntax error, unknown top-level
+keys, or pre-registry schema) is a hub **diagnostic**, not a fatal crash:
+the hub starts with implicit instances only, shows the error in **Settings →
+Providers & credentials**, launches sessions against that implicit set, and
+refuses every instance write until the file is fixed by hand. When the file
+parses cleanly as schema 2 but an individual `[providers.<name>]` stanza fails
+validation, only that stanza is isolated so healthy providers remain usable and
+editable.
 
 The spawn credential gate keys on the instance's `Transport.Auth`: `none`
 and `optional-bearer` need nothing; `oauth-openai-codex` is satisfied by the
@@ -466,14 +479,18 @@ header. Both cases were load-time errors in the old schema. Check each instance'
 resolved credential and headers after migration; a successful config load does
 not prove that a request is authenticated.
 
-**`providers.toml` fails to load.** An old-schema file (`[instances.*]`,
-`type`, `api_style`, `quirks`, `compat`) fails to load. The CLI exits with a
-pointer to
+**`providers.toml` fails to load.** A whole-file error — TOML syntax errors,
+unknown top-level keys, or an old-schema file (`[instances.*]`, `type`,
+`api_style`, `quirks`, `compat`) — fails the entire file load. The CLI exits
+with a pointer to
 [`docs/superpowers/specs/2026-08-28-provider-registry-design.md`](superpowers/specs/2026-08-28-provider-registry-design.md);
 the hub starts with implicit instances only, shows the error as a
-diagnostic, launches sessions against the implicit set, and refuses
-instance writes until the file is fixed. Fix it with `evener migrate`, or by
-hand after preserving an exact private copy of the file. Most users need no
+diagnostic in **Settings → Providers & credentials**, launches sessions against
+the implicit set, and refuses instance writes until the file is fixed. By
+contrast, in a valid schema 2 file, an individual broken `[providers.<name>]`
+stanza is isolated so healthy providers stay usable and editable while the
+broken stanza reports its own load error. Fix an old-schema file with
+`evener migrate`, or by hand after preserving an exact private copy of the file. Most users need no
 file at all afterward: implicit providers become available when their required credentials and endpoint variables resolve (see the [provider table](llm-providers.md#the-implicit-provider-list)). `*_BASE_URL` variables cover proxies. Re-create a
 gateway or custom-named instance with `evener providers add … --api-key-env
 NAME` or `--credential-header K=V`; remember an instance with a different
@@ -545,8 +562,8 @@ from a prior `evener openai login --instance work` — produces a startup
 notice until it's removed with `evener openai logout --instance <name>` after confirming that the record is no longer needed.
 
 **`credentials.toml` entries under old names** are ignored and reported by
-`evener providers list`; re-enter them under the new names through the
-hub's credentials pane.
+`evener providers list`; re-enter them under the new names through **Settings →
+Providers & credentials**.
 
 **`[1m]` references.** Only the Sonnet 4.5 and Opus 4.5 rows keep the
 `[1m]` suffix (`claude-sonnet-4-5[1m]`, `claude-sonnet-4-5-20250929[1m]`,

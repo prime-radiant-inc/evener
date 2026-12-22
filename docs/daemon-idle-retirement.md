@@ -38,8 +38,12 @@ rejected before the daemon opens its listener.
 Settings → Hub shows both the Hub default and each daemon's reported *effective*
 timeout, which is what the daemon actually armed. A Hub TOML change affects
 subsequently spawned or resumed daemons; it does not retune a daemon that is
-already running. `0s` means "no timer", never "use the default": an omitted
-field and an explicit `0s` stay distinct.
+already running. One runtime adjustment applies to running compatible daemons:
+archiving a session sends `evener/daemon/idle-timeout/set` to shorten its
+compatible daemon's idle timeout to 1 minute (or keeps the hub default if
+already shorter — even overriding `daemon_idle_timeout = "0s"`), and
+unarchiving restores the hub's configured timeout. `0s` means "no timer", never
+"use the default": an omitted field and an explicit `0s` stay distinct.
 
 The snippets above illustrate the lifecycle flags only. In a reader's
 environment they supplement the normal `evener serve` invocation (which also
@@ -116,18 +120,23 @@ Reads, probes, shutdown and stale background retries never resurrect a daemon.
 The resident section lists one row per *discovered process identity* — not per
 delegate or session alias, and not a machine-wide process scan. Discovery is the
 configured rendezvous scope: a process this Hub cannot see is not a row, and the
-list must not be read as a complete inventory of OS processes. Archived and
-incompatible rows remain visible with explicitly unknown status and
-`CanRetire:false`.
+list must not be read as a complete inventory of OS processes. Incompatible
+(and unprobed or stale) rows remain visible with explicitly unknown status and
+lifecycle and `CanRetire: false`. Compatible archived rows retain their live
+lifecycle (reflecting the shortened archive timeout) while showing
+`Archived: true` and `CanRetire: false`, because archived sessions retire
+automatically on their shortened timeout.
 
 Rows show status, name, exceptional state chips (archived, incompatible, stale
-probe, retiring), PID, uptime, and live retirement or blocker summary. Clicking
-any row opens a detail sheet with the full root reference, start timestamp,
-reported protocol and compatibility, effective timeout, retirement phase and
-deadline, and exact blocker identifiers. Tokens and raw process environments
-are never exposed, and there is no arbitrary-PID targeting: an action addresses
-a rendered identity and rechecks it, so a changed or reused PID refuses the
-stale target instead of stopping a replacement.
+probe, retiring), PID, uptime, and live retirement or blocker summary. Inline
+row-level quick actions expose **Retire** on idle retirable rows and **Force
+stop** on incompatible rows. Clicking any row opens a detail sheet with the
+full root reference, start timestamp, reported protocol and compatibility,
+effective timeout, retirement phase and deadline, exact blocker identifiers,
+and the **Retire now** and **Force stop…** controls. Tokens and raw process
+environments are never exposed, and there is no arbitrary-PID targeting: an
+action addresses a rendered identity and rechecks it, so a changed or reused
+PID refuses the stale target instead of stopping a replacement.
 
 Controls:
 
@@ -155,15 +164,17 @@ Controls:
   deletion or archive can overlap the retire: a force stop cancels it and stops
   the daemon, a deletion skips the still-running session, and a resume or an
   archive leaves the retire to finish.
-- **Force stop** is the explicit destructive operation. It uses the existing
+- **Force stop** (inline on incompatible rows, or **Force stop…** inside the
+  detail sheet) is the explicit destructive operation. It uses the existing
   verified-identity path, requires a confirmation naming the session and
   process and warning that work and watches may be interrupted, and preserves
   the explicit **Resume** requirement — a force-stopped session does not resume
   automatically; the next action must be an explicit resume.
-- **Refresh/retry** follows the existing UI patterns. Polling runs only while
-  the section is mounted and pauses during an in-progress hub restart; refresh
-  and action errors surface as system toasts rather than inline error blocks.
-  Polls reuse discovery snapshots and never count as activity.
+- **Automatic polling:** the resident inventory polls automatically every 2
+  seconds while visible and pauses when hidden or during an in-progress hub
+  restart (there is no manual refresh button). Refresh and action errors
+  surface as system toasts rather than inline error blocks. Polls reuse
+  discovery snapshots and never count as activity.
 
 ## Failures an operator should report
 
@@ -195,8 +206,12 @@ reason (`automatic retirement refused: …` or `automatic retirement failed:
 
 ## Rollout and compatibility
 
-- Already-running daemons are unchanged. The setting applies to daemons spawned
-  or resumed after it changed; an existing process keeps the timeout it armed.
+- Already-running daemons are unchanged by `hub.toml` edits. A config change
+  applies to daemons spawned or resumed after it changed; an existing process
+  keeps the timeout it armed unless archiving or unarchiving its session
+  adjusts it via `evener/daemon/idle-timeout/set` (shortening to 1 minute — or
+  the hub default if shorter — on archive even when `daemon_idle_timeout =
+  "0s"`, and restoring the hub's configured timeout on unarchive).
 - There is no legacy upgrade and no automatic kill. An old binary that does not
   report the current protocol stays visible but cannot be safely retired: an
   operator must explicitly stop the verified process and then explicitly resume

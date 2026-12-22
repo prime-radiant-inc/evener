@@ -14,6 +14,7 @@ A variable listed here does not automatically create an instance. Curated implic
 
 - `EVENER_PROVIDERS_CONFIG` **unset** selects the default providers file; **set to a path** selects that file; **set to an empty string** disables the user provider layer. Empty is not the default path.
 - `EVENER_CREDENTIALS_CONFIG` selects a credential store independently. Without a nonempty override, the store is the providers file's sibling (or the default config-root store).
+- `EVENER_LAUNCH_CONFIG_ROOT` **unset** selects the default config root for `launch.toml` and per-project launch settings; **set and empty** disables the user launch layer; **set to an absolute path** overrides the root. Relative values are refused, and `evener-hub` forwards the resolved root to spawned sessions.
 - `EVENER_STATE_DIR` selects an invocation's project/session directory, not the user state root. Use `XDG_STATE_HOME` to select the state-root base.
 - `EVENER_MODEL`, `EVENER_REASONING_EFFORT`, and `EVENER_OPENAI_RESPONSES_CONTINUATION` are fallbacks. Explicit CLI or hub launch settings win; see [Configuration](configuration.md).
 - `EVENER_OFFLINE=1` suppresses models.dev refresh. It does not block model requests, live endpoint checks, tools, or MCP networking.
@@ -45,6 +46,7 @@ build-llmcall` builds `./llmcall`; run that path or install it separately on you
 | `EVENER_HOST_TEMP_BASES` | no | OS path list of absolute directories that replaces /tmp and /var/tmp as the world-usable host temp bases session temp containers are created in and the startup crashed-scratch sweep walks; each must be a world-writable sticky directory. Set but empty or malformed is refused, never replaced by the defaults. |
 | `EVENER_HUB_LISTEN_ADDR` | no | Hub server listener as host:port; overrides hub.toml addr. |
 | `EVENER_HUB_URL` | no | Hub client HTTP(S) origin for development tooling. |
+| `EVENER_LAUNCH_CONFIG_ROOT` | no | Root of the user launch configuration (launch.toml and per-project launch settings). Unset means the default config root; set and empty means no user layer; a relative value is refused. evener-hub forwards the resolved root to the sessions it spawns. |
 | `EVENER_LOGIN_HEADLESS` | no | Overrides OpenAI login flow detection: 1 for device-code, 0 for browser. |
 | `EVENER_MODEL` | no | Default model as provider/model when --model is omitted. |
 | `EVENER_OFFLINE` | no | Set to 1 to disable models.dev refresh; the provider registry can still use a newer valid local catalog cache. |
@@ -63,7 +65,7 @@ build-llmcall` builds `./llmcall`; run that path or install it separately on you
 | `OPENAI_PROJECT_ID` | no | OpenAI project header for API-key requests. |
 | `ANTHROPIC_API_KEY` | yes | Anthropic API key. |
 | `ANTHROPIC_BASE_URL` | no | Anthropic API base URL override. |
-| `GITHUB_COPILOT_BASE_URL` | no | GitHub Copilot API base URL override (default https://api.githubcopilot.com). |
+| `GITHUB_COPILOT_BASE_URL` | no | GitHub Copilot API base URL override. |
 | `GEMINI_API_KEY` | yes | Google Gemini API key; checked before GOOGLE_API_KEY. |
 | `GOOGLE_API_KEY` | yes | Google Gemini API key fallback. |
 | `GOOGLE_BASE_URL` | no | Google Gemini API base URL override. |
@@ -124,6 +126,7 @@ These are host conventions, not a second Evener configuration file:
 | `XDG_STATE_HOME` | State base, default `$HOME/.local/state`; Evener appends `/evener`. With neither set there is no state root and Evener reports it instead of using a temporary or relative directory |
 | `XDG_CACHE_HOME` | Cache base |
 | `PATH`, `SHELL` | Executable lookup and shell; session command environments can use the resolved login-shell PATH |
+| `LANG`, `TERM`, `USER` | Locale, terminal type, and username inherited by core-only command environments |
 | `GOCACHE`, `GOMODCACHE`, `GOPATH`, `GOENV` | Go tooling and sandbox cache resolution |
 | `GOGC` | Go collector target for Evener's own processes. Unset or empty means Evener's own target of 200; an exported value is honored as it stands and parsed by the Go runtime (`off` disables collection, `100` restores Go's default). |
 | `CARGO_HOME`, `RUSTUP_HOME`, `NVM_DIR`, `PYENV_ROOT` | Toolchain paths inherited by core command environments |

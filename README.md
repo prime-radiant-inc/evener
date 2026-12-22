@@ -1,6 +1,6 @@
 # Evener
 
-Evener is a coding agent that works in your project: it reads files, runs commands, edits code, and checks the result. Use the browser to follow and steer its work, the CLI to run a task from a script, or the iPhone client to reach your hub away from your desk. The hub is the service that connects these interfaces to your sessions.
+Evener is a coding agent that works in your project: it reads files, runs commands, edits code, and checks the result. Use the browser workspace to follow and steer work across local and remote hosts, the CLI to run tasks from scripts, or the native iPhone client to reach your hub away from your desk. The hub connects these clients to native Evener sessions, external ACP harnesses, and recurring scheduled jobs.
 
 **[Get started](docs/getting-started.md)** to install Evener, connect a model provider, and repair a small program with a check you can run yourself.
 
@@ -13,12 +13,18 @@ Start the service with `evener hub`. Its listener (`--addr`, `EVENER_HUB_LISTEN_
 | You want to… | Read |
 | --- | --- |
 | Install and finish a first task | [Get started](docs/getting-started.md) |
-| Steer work, resume a session, or review changes | [Daily work](docs/daily-work.md) |
-| Understand sessions, delegates, jobs, and memory | [How Evener works](docs/concepts.md) |
+| Steer work, triage Needs you, resume, or review changes | [Daily work](docs/daily-work.md) |
+| Understand sessions, delegates, jobs, worktrees, and memory | [How Evener works](docs/concepts.md) |
+| Isolate parallel edits with Git worktrees | [Worktrees](docs/worktrees.md) |
+| Run Claude Code, Codex, Pi, OpenCode, or Antigravity via ACP | [External harnesses](docs/external-harnesses.md) |
+| Batch tools and subagents in sandboxed JavaScript | [Code Mode](docs/code-mode.md) |
+| Build and view interactive single-page HTML snapshots | [HTML previews](docs/html-previews.md) |
 | Choose models and configure access | [Configuration](docs/configuration.md) |
-| Add reusable instructions or tools | [Extend Evener](docs/extensions.md) |
-| Run Evener from a script | [CLI reference](docs/cli.md) |
-| Connect a client | [Integrations](docs/integrations.md) |
+| Add skills, plugins, hooks, or MCP servers (with OAuth) | [Extend Evener](docs/extensions.md) |
+| Run recurring sessions on a cron schedule | [Scheduled jobs](docs/schedules.md) |
+| Run Evener from a script or orchestrate with Managers | [CLI reference](docs/cli.md) and [Automation](docs/automation.md) |
+| Work across remote hosts and provision configuration | [Remote operations](docs/evener-hub-remote-operations.md) |
+| Connect a custom client | [Integrations](docs/integrations.md) |
 | Connect an iPhone | [Native app](docs/native-app.md) |
 | Diagnose a problem | [Troubleshooting](docs/troubleshooting.md) |
 | Upgrade an existing install | [Upgrading](UPGRADING.md) |

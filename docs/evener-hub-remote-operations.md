@@ -186,12 +186,11 @@ Add a host through the hub's host settings, or merge a `[[hosts]]` entry into th
 ```toml
 [[hosts]]
 name = "buildbox"
-ssh = "buildbox.example"
-user = "developer"
+ssh = "developer@buildbox.example"
 roots = ["/srv/projects"]
 ```
 
-Replace these example values with paths and an account on the remote machine. Optional `evener_path`, `config_path`, and `addr` identify a nondefault remote executable, hub config, and listener. `key_path` selects an SSH private-key file; it is a path, never the key contents. The exact fields are defined in [HostConfig](../cmd/evener-hub/config.go).
+Replace these example values with paths and an account on the remote machine. The web and native UIs retired the separate SSH `user` field and store `user@host` directly in `ssh`; a hand-edited `hub.toml` may still set `user` only when `ssh` has no `user@` prefix (specifying both `user` and `user@...` in `ssh` is rejected). Optional `evener_path`, `config_path`, and `addr` identify a nondefault remote executable, hub config, and listener. `key_path` selects an SSH private-key file; it is a path, never the key contents. The exact fields are defined in [HostConfig](../cmd/evener-hub/config.go).
 
 `hub.toml` holds the hosts and your settings. The hub rewrites it in place when a host is added, edited or removed, and comments and formatting are not preserved. The machine records behind those changes (each host's identity and generation, mutation receipts, removal tombstones, and teardown repair) live in the hub's operation store under its state root, so editing `hub.toml` by hand never touches them. A `hub.toml` written by an earlier build that still carries those record sections is moved into the store at the first start, and the original is kept beside it as `hub.toml.pre-records`.
 
@@ -199,7 +198,7 @@ The hub retries a failed operation store open a few times at startup. If it stil
 
 If a store file grants group or other permissions, the refusal names the file and its mode. On the hub machine, run `chmod 600` on that file, then restart the hub. The running hub does not reopen the file. For other open failures, check the hub log before restarting.
 
-A store file too damaged for its history to be carried over is left exactly as it is; once the file is repaired or removed, the next start opens the store and the host records move into it. Records the store holds in a shape this build cannot read (written by a newer build) pause host changes the same way until a build that reads them runs.
+When a corrupt operation store file has an intact custody snapshot, the hub recovers automatically: it quarantines the corrupt file aside, serves a replacement store at the same path rebuilt from the custody records, logs the quarantine, and shows a **Host operation store was quarantined** notice in **Settings → Hub** (listing the set-aside path, store path, custody file, and quarantine epoch). A store file too damaged for custody recovery (without an intact custody snapshot) is left untouched on disk; once the file is repaired or removed, the next start opens the store and the host records move into it. Records the store holds in a shape this build cannot read (written by a newer build) pause host changes the same way until a build that reads them runs.
 
 | Hub startup option | Effect |
 | --- | --- |
@@ -276,7 +275,7 @@ skills and commands. The plan joins that bundle with the host's secret-free
 inventory, so every item shows whether the run would add or update it, is
 already unchanged, conflicts, is skipped, or needs the operator. Start a plan
 with Add & provision in the add-host dialog, Provision on the host sheet, or
-Provision full config… from Credentials settings.
+Provision full config… from **Providers & credentials** settings.
 
 Merging is additive by default. A conflicting item stays unselected until the
 operator opts into overwrite, and a Google credential JSON document always
@@ -298,7 +297,7 @@ operator to deploy the latest build before provisioning.
 
 ## Restart and upgrade safely
 
-To update the controller itself, open **Settings → Hub → Updates** on the web
+To update the controller itself, open **Settings → Hub** (**Updates** sub-section) on the web
 or **Settings → Manage hub → Hub updates** on iPhone. **Restart to apply**
 runs the installed build, identified by its on-disk revision. A release tag
 on the channel offer identifies the build seen at the last check, even when it

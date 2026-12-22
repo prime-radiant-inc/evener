@@ -25,6 +25,30 @@
       "group": "Use Evener"
     },
     {
+      "source": "docs/worktrees.md",
+      "path": "worktrees.md",
+      "title": "Worktrees",
+      "group": "Use Evener"
+    },
+    {
+      "source": "docs/external-harnesses.md",
+      "path": "external-harnesses.md",
+      "title": "External harnesses (ACP)",
+      "group": "Use Evener"
+    },
+    {
+      "source": "docs/code-mode.md",
+      "path": "code-mode.md",
+      "title": "Code Mode",
+      "group": "Use Evener"
+    },
+    {
+      "source": "docs/html-previews.md",
+      "path": "html-previews.md",
+      "title": "HTML previews",
+      "group": "Use Evener"
+    },
+    {
       "source": "docs/native-app.md",
       "path": "native-app.md",
       "title": "Native app",
@@ -121,6 +145,12 @@
       "group": "Automate and integrate"
     },
     {
+      "source": "docs/schedules.md",
+      "path": "schedules.md",
+      "title": "Scheduled jobs",
+      "group": "Automate and integrate"
+    },
+    {
       "source": "docs/integrations.md",
       "path": "integrations.md",
       "title": "Build an integration",
@@ -148,6 +178,12 @@
       "source": "docs/evener-hub.md",
       "path": "evener-hub.md",
       "title": "Run the hub",
+      "group": "Operate and troubleshoot"
+    },
+    {
+      "source": "docs/evener-hub-endpoints.md",
+      "path": "evener-hub-endpoints.md",
+      "title": "Hub endpoints",
       "group": "Operate and troubleshoot"
     },
     {
