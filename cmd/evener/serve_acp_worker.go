@@ -301,7 +301,7 @@ func (w *acpWorker) retireLocked(failedTurn, failedMutation string) {
 	w.setHarnessFailure("The harness could not record this turn. Saved history is available; start a new thread to continue.")
 }
 
-func (w *acpWorker) interrupt(ctx context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
 	w.mu.Lock()
 	if w.store != nil {
 		if _, legacy := w.store.Lookup(p.ClientMutationID); legacy {
@@ -333,7 +333,7 @@ func (w *acpWorker) interrupt(ctx context.Context, p appwire.TurnInterruptParams
 	input := w.input
 	w.mu.Unlock()
 
-	response, err := input.InterruptTurn(ctx, p, sample)
+	response, err := input.InterruptTurn(p, sample)
 	if err != nil {
 		normalized := agent.NormalizeClientMutationError(p.ClientMutationID, err)
 		if acpPersistenceError(normalized) {

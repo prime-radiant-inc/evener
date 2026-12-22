@@ -111,16 +111,8 @@ func (s *scheduleDaemonEnvelopeSource) DetailedStatus() daemonserver.DetailedSta
 	return daemonserver.DetailedStatus{}
 }
 
-func (s *scheduleDaemonEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
-	return s.current().ClientMutationProjection()
-}
-
 func (s *scheduleDaemonEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
 	return s.current().ClientMutationProjectionSnapshot()
-}
-
-func (s *scheduleDaemonEnvelopeSource) ConversationProvenance() *appwire.ConversationProvenanceState {
-	return s.current().ConversationProvenance()
 }
 
 func (s *scheduleDaemonEnvelopeSource) TaskAggregate() *appwire.TaskAggregate { return nil }

@@ -1048,9 +1048,9 @@ func (c *countingThreadEnvelopeSource) PendingEscalations() []appwire.SandboxEsc
 	c.hit()
 	return nil
 }
-func (c *countingThreadEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
+func (c *countingThreadEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
 	c.hit()
-	return appwire.QueueState{}, nil
+	return appwire.QueueState{}, nil, 0
 }
 
 // TestClearingTheGoalClearsItOnTheWire pins the successful callback's structured
@@ -1378,11 +1378,6 @@ func (s *staleQueueEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.Q
 		park()
 	}
 	return queue, pending, revision
-}
-
-func (s *staleQueueEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
-	queue, pending, _ := s.ClientMutationProjectionSnapshot()
-	return queue, pending
 }
 
 // TestStaleQueueSampleCannotRestoreRetiredPendingMutation pins the queue

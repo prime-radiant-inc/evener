@@ -21,8 +21,8 @@ func (s frontierWireSource) ContextStatus() (server.ContextMetrics, float64) {
 	return server.ContextMetrics{}, 0
 }
 func (s frontierWireSource) DetailedStatus() server.DetailedStatus { return server.DetailedStatus{} }
-func (s frontierWireSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
-	return s.s.ClientMutationProjection()
+func (s frontierWireSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	return s.s.ClientMutationProjectionSnapshot()
 }
 func (s frontierWireSource) TaskAggregate() *appwire.TaskAggregate { return nil }
 func (s frontierWireSource) WorkMetrics() (int64, *appwire.EvenerUsage, int64) {

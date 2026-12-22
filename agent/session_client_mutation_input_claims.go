@@ -2,7 +2,6 @@ package agent
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -564,7 +563,6 @@ func (s *HeadlessClientMutationStore) CompleteTurn(claim HeadlessInputClaim, exe
 // steering while its fence is pending, cancels the running prompt through the
 // caller's callback, and finalizes the fence.
 func (s *HeadlessClientMutationStore) InterruptTurn(
-	_ context.Context,
 	params appwire.TurnInterruptParams,
 	sample HeadlessInterruptSample,
 ) (appwire.TurnInterruptResponse, error) {
@@ -627,10 +625,10 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 	return response, err
 }
 
-// finishInterruptMutation completes an admitted Stop regardless of the caller's
-// context. The reservation is durable and its fence blocks the input store;
-// abandoning it on a client disconnect would leave the fence in flight and let
-// a retry take over and report applied instead of replayed.
+// finishInterruptMutation completes an admitted Stop regardless of a client
+// disconnect. The reservation is durable and its fence blocks the input store;
+// abandoning it would leave the fence in flight and let a retry take over and
+// report applied instead of replayed.
 func (s *HeadlessClientMutationStore) finishInterruptMutation(
 	lookup clientMutationLookup,
 	params appwire.TurnInterruptParams,

@@ -307,7 +307,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 	}
 
 	var cancelErr error
-	stop, err := store.InterruptTurn(context.Background(), appwire.TurnInterruptParams{
+	stop, err := store.InterruptTurn(appwire.TurnInterruptParams{
 		ClientMutationID:   "stop-1",
 		ExpectedInstanceID: headlessSessionID,
 	}, HeadlessInterruptSample{
@@ -334,7 +334,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 		t.Fatalf("claim while parked ok=%t err=%v, want none", ok, err)
 	}
 
-	replay, err := store.InterruptTurn(context.Background(), appwire.TurnInterruptParams{
+	replay, err := store.InterruptTurn(appwire.TurnInterruptParams{
 		ClientMutationID:   "stop-1",
 		ExpectedInstanceID: headlessSessionID,
 	}, HeadlessInterruptSample{})
@@ -376,7 +376,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 		t.Fatalf("CompleteTurn fresh: %v", err)
 	}
 
-	if _, err := store.InterruptTurn(context.Background(), appwire.TurnInterruptParams{
+	if _, err := store.InterruptTurn(appwire.TurnInterruptParams{
 		ClientMutationID:   "stop-idle",
 		ExpectedInstanceID: headlessSessionID,
 	}, HeadlessInterruptSample{}); err == nil {
@@ -384,7 +384,7 @@ func TestHeadlessInputInterruptParksAndFreshInputReleases(t *testing.T) {
 	} else {
 		requireWireCode(t, err, appwire.CodeConflict)
 	}
-	if _, err := store.InterruptTurn(context.Background(), appwire.TurnInterruptParams{
+	if _, err := store.InterruptTurn(appwire.TurnInterruptParams{
 		ClientMutationID:   "stop-idle",
 		ExpectedInstanceID: headlessSessionID,
 	}, HeadlessInterruptSample{}); err == nil {
@@ -409,7 +409,7 @@ func TestHeadlessInputInterruptCompletesAfterCallerContextCanceled(t *testing.T)
 		t.Fatalf("IncorporateClaim start: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	_, cancel := context.WithCancel(context.Background())
 	store.store.faults.AfterReservation = func() error {
 		cancel()
 		return nil
@@ -423,7 +423,7 @@ func TestHeadlessInputInterruptCompletesAfterCallerContextCanceled(t *testing.T)
 		ClientMutationID:   "stop-cancelled",
 		ExpectedInstanceID: headlessSessionID,
 	}
-	stop, err := store.InterruptTurn(ctx, stopParams, HeadlessInterruptSample{
+	stop, err := store.InterruptTurn(stopParams, HeadlessInterruptSample{
 		Running:           true,
 		SessionProcessing: true,
 		ExecutionRunning:  true,
@@ -448,7 +448,7 @@ func TestHeadlessInputInterruptCompletesAfterCallerContextCanceled(t *testing.T)
 		t.Fatalf("interrupt fence after disconnect = %+v, want cleared", fence)
 	}
 
-	replay, err := store.InterruptTurn(context.Background(), stopParams, HeadlessInterruptSample{})
+	replay, err := store.InterruptTurn(stopParams, HeadlessInterruptSample{})
 	if err != nil {
 		t.Fatalf("replay InterruptTurn: %v", err)
 	}

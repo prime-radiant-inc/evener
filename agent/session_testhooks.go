@@ -123,8 +123,8 @@ type testConfig struct {
 	// delegateInlineWaitReady observes the exact context and duration supplied to
 	// a stable delegate inline wait. Nil preserves the production wait.
 	delegateInlineWaitReady func(context.Context, time.Duration)
-	// delegateSendBeforeInlineWait observes a stable delegate send after its
-	// child generation has launched and before the inline wait context (and any
+	// delegateSendBeforeInlineWait observes a delegate send's inline wait after
+	// its child generation has launched and before the wait context (and any
 	// opts.timeout_ms deadline) starts. Nil preserves production.
 	delegateSendBeforeInlineWait func()
 	// delegateQuietWatchTickDone observes one quiet-watch hub tick's completed

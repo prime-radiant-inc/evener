@@ -502,9 +502,6 @@ func (runtime delegateRuntime) send(ctx context.Context, delegateID, message str
 	if waiter == nil {
 		return delegateSendOutcome{result: result}
 	}
-	if observe := s.cfg.testOnly.delegateSendBeforeInlineWait; observe != nil {
-		observe()
-	}
 	resolution := runtime.waitInline(ctx, waiter, maxWaitMS)
 	if resolution.fallback || resolution.packet == nil || resolution.commit == nil {
 		result.TimedOut = true
@@ -610,6 +607,9 @@ func descriptorProvenance(descriptor delegatestore.Descriptor) *provenance.Causa
 // positive; with maxWaitMS zero only ctx bounds the wait.
 func (runtime delegateRuntime) waitInline(ctx context.Context, waiter *delegateInlineWaiter, maxWaitMS int) delegateInlineResolution {
 	s := runtime.owner
+	if observe := s.cfg.testOnly.delegateSendBeforeInlineWait; observe != nil {
+		observe()
+	}
 	waitDuration := time.Duration(maxWaitMS) * time.Millisecond
 	waitCtx := ctx
 	if maxWaitMS > 0 {

@@ -90,8 +90,8 @@ func (s *stubThreadEnvelopeSource) SessionMeta() schema.SessionMeta {
 	return meta
 }
 
-func (s *stubThreadEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
-	return s.queue, s.pendingMutations
+func (s *stubThreadEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	return s.queue, s.pendingMutations, 0
 }
 
 func (s *stubThreadEnvelopeSource) WorkMetrics() (int64, *appwire.EvenerUsage, int64) {
@@ -154,8 +154,8 @@ type sessionQueueEnvelopeSource struct {
 	sess *agent.Session
 }
 
-func (s *sessionQueueEnvelopeSource) ClientMutationProjection() (appwire.QueueState, []appwire.PendingMutation) {
-	return s.sess.ClientMutationProjection()
+func (s *sessionQueueEnvelopeSource) ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
+	return s.sess.ClientMutationProjectionSnapshot()
 }
 
 // publishSessionQueueEnvelope installs sess as the queue facet's source and
