@@ -72,11 +72,16 @@ extension DemoScenario {
             guard let session = world.sessions[DemoWorld.sessionID(title: approval.title, in: approval.project)] else {
                 return
             }
-            let text = "Update the billing client changelog."
-            session.queue.append(DemoQueueEntry(
-                id: "queue_\(session.nextQueueNumber)", clientMutationId: "demo-billing-changelog",
-                text: text, input: [InputItem(type: "text", text: text)]))
-            session.nextQueueNumber += 1
+            for (name, text) in [
+                ("changelog", "Update the billing client changelog."),
+                ("totals", "Then check the invoice totals."),
+                ("release", "Add a line to the release notes."),
+            ] {
+                session.queue.append(DemoQueueEntry(
+                    id: "queue_\(session.nextQueueNumber)", clientMutationId: "demo-billing-\(name)",
+                    text: text, input: [InputItem(type: "text", text: text)]))
+                session.nextQueueNumber += 1
+            }
             session.queueRevision += 1
         case .partialDelete:
             world.addPartialDeleteScenario()

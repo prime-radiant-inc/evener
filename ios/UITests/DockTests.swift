@@ -742,6 +742,9 @@ final class DockTests: EvenerUITestCase {
         let queued = waitFor(element("dock.waiting.row", holding: followUp))
         tap("dock.waiting.more")
         XCTAssertFalse(waitFor("dock.waiting.edit").isEnabled)
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "dock.waiting.editWaits").count, 1,
+            "one line says when the queued messages can be edited")
         tap("dock.waiting.remove")
         waitUntilGone(queued)
         XCTAssertTrue(first.exists)
