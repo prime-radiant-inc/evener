@@ -22,7 +22,8 @@ its target and scope, and both decision buttons together. If the card exceeds
 the transcript viewport, the jump starts at the operation and the reader
 scrolls to the decision buttons. The control that jumps to a pending approval
 is away while any of its card is on screen. When the next request takes the
-place of one the reader is at, the card is shown from its operation; a reader
+place of one the reader is at, the card is shown from its operation, and Find
+stays open with its query if it was; a reader
 in earlier history stays there, even with an edge of the card showing. A
 reader is at the card while at least half of what could show of it does. The
 composer yields while any request is pending and restores its draft once the

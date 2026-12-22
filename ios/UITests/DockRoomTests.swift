@@ -288,6 +288,24 @@ final class DockRoomTests: EvenerUITestCase {
         shot("room-largest-next-approval")
     }
 
+    func testTheNextApprovalOpensAtItsOperationWhileFindIsOpen() {
+        launchAtLargestText("approval", demo: "approval-testing")
+        waitFor("transcript.approval")
+        tap("conversation.find")
+        waitForKeyboard()
+        type("billing", into: "find.field")
+        settle()
+        let deny = element("transcript.approval.deny")
+        scrollToControl(deny, in: element("transcript"), upperY: 0.25, lowerY: 0.45)
+        waitUntilStill(deny, "the card came to rest")
+        deny.tap()
+        waitFor(element("transcript.approval.details", holding: "invoice.proto"))
+        let operation = element("transcript.approval.operation")
+        waitUntil("the next approval opens at its operation") { operation.exists && self.inSight(operation) }
+        XCTAssertEqual(element("find.field").value as? String, "billing", "Find kept its query")
+        shot("room-largest-next-approval-find")
+    }
+
     private func scrollToControl(
         _ control: XCUIElement, in transcript: XCUIElement, upperY: Double = 0.44, lowerY: Double = 0.84
     ) {
