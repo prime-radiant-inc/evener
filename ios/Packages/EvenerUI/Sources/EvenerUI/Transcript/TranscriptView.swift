@@ -115,6 +115,24 @@ private struct TranscriptWaiting: View {
     }
 }
 
+/// How much of a card a reader can see, in a scroll view showing
+/// `viewport`.
+struct CardSight: Equatable {
+    /// Any of the card is on screen.
+    var showing = false
+    /// The card is what the reader is looking at: at least half of what
+    /// could show of it does.
+    var lookedAt = false
+
+    init() {}
+
+    init(card: CGRect, in viewport: CGRect) {
+        let height = card.intersection(viewport).height
+        showing = height > 0
+        lookedAt = showing && height >= min(card.height, viewport.height) / 2
+    }
+}
+
 /// The transcript's page: its blocks in one lazy list, the pill that leads
 /// back to the live end, and Find's bar.
 private struct TranscriptPage: View {
@@ -148,6 +166,9 @@ private struct TranscriptPage: View {
     // transcript on every point of a finger scroll.
     private final class ReadingWindow {
         var watch: TranscriptEndWatch?
+        var follower = TranscriptEndFollower()
+        /// The approval card is what the reader is looking at.
+        var atApproval = false
         /// Where the person's scroll began, until it comes to rest.
         var scrollStart: TranscriptEndWatch?
         var top: CGFloat { watch?.readableTop ?? 0 }
@@ -155,6 +176,8 @@ private struct TranscriptPage: View {
     @State private var readingWindow = ReadingWindow()
     @State private var viewportHeight: CGFloat?
     @State private var visibleBlocks: [String] = []
+    /// Any of the approval card is on screen.
+    @State private var approvalInSight = false
     @State private var shelf = TranscriptImageShelf()
     /// The image opened to the full screen.
     @State private var viewing: AttachmentImage?
@@ -206,25 +229,35 @@ private struct TranscriptPage: View {
                     goToEnd(animated: false)
                 }
             }
-            // Open each question on its prompt, including when Next is
-            // tapped at the bottom of a card taller than the viewport.
-            .onChange(of: activeQuestion, initial: true) { _, question in
-                if question != nil, opening == nil, presentation.isFollowing, presentation.find == nil, !presentation.showingLocatedHistory {
+            // The next request takes the card's place, where the reader's
+            // offset shows its middle: a reader at the card goes to its
+            // start, with Find still open if it was.
+            .onChange(of: scope.approvals.pending.first?.escalationId) { previous, next in
+                guard previous != nil, next != nil, hasApproval,
+                      !presentation.showingLocatedHistory, readingWindow.atApproval else { return }
+                scrollToApproval()
+            }
+            // Open each question on its prompt. One that arrives leaves a
+            // reader who is away from the end where they are; one the person
+            // moved the card to shows its prompt wherever they are.
+            .onChange(of: activeQuestion, initial: true) { previous, question in
+                if question != nil, opening == nil,
+                   presentation.isFollowing || scope.questions.personMoved(from: previous, to: question),
+                   presentation.find == nil, !presentation.showingLocatedHistory {
                     showQuestion()
                 } else if question == nil, opening == TranscriptPage.questionID {
                     goToEnd(animated: false)
                 }
             }
-            // The way back to the end floats at the trailing edge, just
-            // above the dock, where lines of prose end short, and past the
-            // reading column where the window is wider than it. It stacks
-            // above the floating triage button when that is out.
-            .overlay(alignment: .bottomTrailing) {
+            // The way back to the end floats centred just above the dock, on
+            // the line the floating triage button takes at the trailing edge.
+            .overlay(alignment: .bottom) {
                 // Away from the end is the transcript's own word for it, and
                 // only while the end is out of sight: a place held near the
                 // end, with the end on screen, is at the end to the eye.
                 if hasApproval || (presentation.find == nil && !presentation.showingLocatedHistory) {
-                    JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval) {
+                    JumpToLatest(presentation: presentation, endInSight: isAtEnd, hasApproval: hasApproval,
+                                 approvalInSight: approvalInSight) {
                         if hasApproval {
                             showApproval()
                         } else if activeQuestion != nil {
@@ -233,9 +266,6 @@ private struct TranscriptPage: View {
                             goToEnd(animated: true)
                         }
                     }
-                    // The floating triage button's own edge inset, so the
-                    // two share one trailing edge.
-                    .padding(.horizontal, 12)
                 }
             }
             .safeAreaBar(edge: .top, spacing: 0) {
@@ -320,13 +350,17 @@ private struct TranscriptPage: View {
                 VStack(alignment: .leading, spacing: 0) {
                     TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
                                    approvalDecided: hasApproval ? decisionMade : nil,
+                                   approvalSighted: { sight in
+                                       approvalInSight = sight.showing
+                                       readingWindow.atApproval = sight.lookedAt
+                                   },
                                    questionAnswered: activeQuestion != nil ? decisionMade : nil,
                                    focusAnswer: { goToEnd(animated: false) }, openImage: { viewing = $0 },
-                                   viewportHeight: viewportHeight, revealPassage: { anchor in
+                                   viewportHeight: viewportHeight, heldAnchor: opening, revealPassage: { anchor in
                         revealMeasuredPassage(anchor)
                         if presentation.find == nil {
-                            // The indexed anchor may now belong to a new passage view.
-                            scroll.scrollTo(anchor, anchor: .center)
+                            // The anchor may now belong to a new passage view.
+                            scroll.scrollTo(anchor, anchor: openingAlignment(for: anchor))
                         }
                     })
                     Color.clear
@@ -415,10 +449,12 @@ private struct TranscriptPage: View {
                 case .interacting, .decelerating: .reader
                 default: .other
                 }
-                switch new.following(from: old, isFollowing: presentation.isFollowing, motion: motion) {
+                switch readingWindow.follower.following(from: old, to: new, isFollowing: presentation.isFollowing, motion: motion) {
                 case .follow: presentation.reachedEnd()
                 case .leave: presentation.leftEnd()
-                case .bringBackEnd: pinToEnd()
+                case .bringBackEnd:
+                    presentation.reachedEnd()
+                    pinToEnd()
                 case .keep: break
                 }
             }
@@ -439,6 +475,7 @@ private struct TranscriptPage: View {
             }
             .onScrollPhaseChange { previous, phase in
                 self.phase = phase
+                if phase != .idle { readingWindow.follower.scrolls() }
                 if phase == .interacting {
                     presentation.cancelBoardHit()
                     if readingWindow.scrollStart == nil { readingWindow.scrollStart = readingWindow.watch }
@@ -631,9 +668,13 @@ private struct TranscriptPage: View {
     }
 
     private func showApproval() {
-        presentation.cancelBoardHit()
         if presentation.find != nil { presentation.endFind() }
         presentation.leaveLocatedHistory()
+        scrollToApproval()
+    }
+
+    private func scrollToApproval() {
+        presentation.cancelBoardHit()
         presentation.leftEnd()
         setHeadingHidden(false)
         opening = TranscriptList.approvalID
@@ -702,14 +743,19 @@ private struct TranscriptList: View {
     let presentation: TranscriptPresentation
     let shelf: TranscriptImageShelf
     let approvalDecided: (() -> Void)?
+    /// Told how much of the approval card the reader can see.
+    let approvalSighted: (CardSight) -> Void
     let questionAnswered: (() -> Void)?
     let focusAnswer: () -> Void
     let openImage: (AttachmentImage) -> Void
     let viewportHeight: CGFloat?
+    /// The target the transcript holds in place until the person scrolls.
+    let heldAnchor: String?
     let revealPassage: (String) -> Void
     @FocusState private var questionFocused: Bool
     /// A short source can wrap past the readable viewport at large sizes.
     @State private var measuredInline: (anchor: String, height: CGFloat)?
+    /// The passage that stood apart from its block when last held.
     @State private var retainedExcerptAnchor: String?
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
@@ -719,16 +765,21 @@ private struct TranscriptList: View {
 
     static let approvalID = "transcript.activeApproval"
 
+    /// The match Find is on, or the one kept once it closes.
+    private var shownPassage: TranscriptMatch? {
+        if let find = presentation.find { return find.selected }
+        return presentation.readingPassage
+    }
+
     private var activePassageAnchor: String? {
-        if let find = presentation.find { return find.selected?.anchor }
-        guard presentation.boardHitAnchor != nil else { return nil }
-        return presentation.readingPassage?.anchor
+        guard presentation.find != nil || presentation.boardHitAnchor != nil else { return nil }
+        return shownPassage?.anchor
     }
 
     var body: some View {
         let find = presentation.find
         let words = find?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let selected = find == nil ? presentation.readingPassage : find?.selected
+        let selected = shownPassage
         let blocks = presentation.blocks
         let selectedIndex = selected.flatMap { match in blocks.firstIndex { $0.id == match.id.block } }
         let measuresInline = activePassageAnchor != nil
@@ -747,25 +798,26 @@ private struct TranscriptList: View {
                 return block.searchText.count <= 480 ? inlinePassage(block, match: match, words: words) : nil
             }
         }
-        let excerptAnchor: String? = if measuresInline, let viewportHeight, let selected, inline != nil, let measuredInline,
-                                       measuredInline.anchor == selected.anchor, measuredInline.height > viewportHeight {
-            selected.anchor
-        } else { nil }
-        let exactAnchor = measuresInline ? excerptAnchor : retainedExcerptAnchor
-        let passageLayout: String? = if measuresInline, let selected {
-            (excerptAnchor == nil ? "inline-" : "excerpt-") + selected.anchor
-        } else { nil }
+        // Closing Find brings back the heading and the composer, so a passage
+        // still held there is measured against the room they leave.
+        let held = selected.flatMap { measuresInline || $0.anchor == heldAnchor ? $0 : nil }
+        let standsApart = inline != nil && PassagePlacement.standsApart(
+            blockHeight: measuredInline?.anchor == selected?.anchor ? measuredInline?.height : nil,
+            room: viewportHeight, isHeld: held != nil, stoodApart: retainedExcerptAnchor == selected?.anchor)
+        let passageLayout = held.map { (standsApart ? "excerpt-" : "inline-") + $0.anchor }
         LazyVStack(alignment: .leading, spacing: 0) {
             if let selected, let index = selectedIndex {
                 ForEach(blocks[..<index]) { block in row(displayed(block), words: words) }
                 matchedRow(displayed(blocks[index]), match: selected, words: words, finding: find != nil,
-                           inline: inline, useExactAnchor: exactAnchor == selected.anchor, navigating: measuresInline)
+                           inline: inline, useExactAnchor: standsApart, navigating: measuresInline, measuring: held != nil)
                 ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
             } else {
                 ForEach(blocks) { block in row(block, words: words) }
             }
             if let approvalDecided, !presentation.showingLocatedHistory {
-                TranscriptApproval(approvals: scope.approvals, decided: approvalDecided)
+                TranscriptApproval(approvals: scope.approvals, decided: approvalDecided, sighted: approvalSighted)
+                    // Outermost, so a scroll to the card finds it while the
+                    // stack has not made it.
                     .id(Self.approvalID)
             }
             // Keep the card in the same stack as the rows above it: a lazy
@@ -790,13 +842,13 @@ private struct TranscriptList: View {
         .onChange(of: comfortableSpacing) { measuredInline = nil }
         .onChange(of: presentation.boardHitReveals) { retainedExcerptAnchor = nil }
         .task(id: passageLayout) {
-            guard let selected, activePassageAnchor == selected.anchor else { return }
+            guard let held, shownPassage?.anchor == held.anchor else { return }
             // Closing Find restores the row's controls around the same target.
-            if presentation.find != nil { retainedExcerptAnchor = excerptAnchor }
-            guard let excerptAnchor else { return }
+            retainedExcerptAnchor = standsApart ? held.anchor : nil
+            guard standsApart else { return }
             await Task.yield()
-            guard !Task.isCancelled, activePassageAnchor == excerptAnchor else { return }
-            revealPassage(excerptAnchor)
+            guard !Task.isCancelled, shownPassage?.anchor == held.anchor else { return }
+            revealPassage(held.anchor)
         }
     }
 
@@ -810,7 +862,7 @@ private struct TranscriptList: View {
 
     @ViewBuilder private func matchedRow(
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
-        inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
+        inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool, measuring: Bool
     ) -> some View {
         let passage = FindPassage(result: match, includesContext: !useExactAnchor, isCurrent: true, words: words)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -819,7 +871,7 @@ private struct TranscriptList: View {
             inline
                 .equatable()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if navigating {
+                    if measuring {
                         measuredInline = (match.anchor, height)
                     }
                 }
@@ -890,7 +942,8 @@ private struct TranscriptList: View {
             guard case .user(let message) = row.content else { return nil }
             let rendered = MarkdownLinks.inline(message.text, tracksSource: true)
             guard match.inlineRange(in: rendered, markdownSource: message.text) != nil else { return nil }
-            return TranscriptBlockView(block: block, isFound: true, findWords: words, matchedMessage: match,
+            return TranscriptBlockView(block: block, isFound: true, findWords: words,
+                                       keptMatch: presentation.find == nil ? match : nil,
                                        scope: scope, shelf: shelf, openImage: openImage)
         default: return nil
         }
@@ -1011,22 +1064,26 @@ private struct JumpToLatest: View {
     /// The last of the transcript is on screen.
     let endInSight: Bool
     let hasApproval: Bool
+    /// Any of the approval card is on screen.
+    let approvalInSight: Bool
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.floatingTriageHeight) private var floatingTriageHeight
 
     var body: some View {
         let findingOrReadingHistory = presentation.find != nil || presentation.showingLocatedHistory
-        let shown = (hasApproval && findingOrReadingHistory) || (!presentation.isFollowing && !endInSight)
+        let away = !presentation.isFollowing && !endInSight
+        // A card on screen needs no way to it, and the control would sit
+        // over its buttons.
+        let shown = hasApproval ? !approvalInSight && (findingOrReadingHistory || away) : away
         ZStack {
             if shown {
                 control
                     .transition(.opacity)
             }
         }
-        .padding(.bottom, 10 + floatingTriageHeight)
+        .padding(.bottom, ConversationDock.floatingClearance)
         .animation(reduceMotion ? nil : .default, value: shown)
     }
 

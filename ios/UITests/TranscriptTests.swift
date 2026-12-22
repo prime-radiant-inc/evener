@@ -84,7 +84,13 @@ final class TranscriptTests: EvenerUITestCase {
         let transcript = waitFor("transcript", file: file, line: line)
         for _ in 0..<swipes {
             if let found = onScreen(identifier) { return found }
-            transcript.swipeDown()
+            // A fling can carry a short transcript past every match to its
+            // top. Once one is prepared, drag by less than a screen instead.
+            if element(identifier).exists {
+                drag(transcript, by: readableArea().height * 0.75)
+            } else {
+                transcript.swipeDown()
+            }
         }
         guard let found = onScreen(identifier) else {
             XCTFail("never scrolled into view: \(identifier)", file: file, line: line)
@@ -207,15 +213,37 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// A job list names no file or command, so its opened call shows the
-    /// filter it was called with beside the jobs it found.
+    /// filter it was called with beside the jobs it found. The preview lists
+    /// both of the filter's types, so nothing marks it as cut.
     func testAnOpenedJobListShowsItsFilterAndItsJobs() {
         openFullWorkingTranscript()
         let list = revealRecordedCall("job_list")
         waitFor(first("transcript.go.agent.", in: list))
         let arguments = first("transcript.toolInput", in: list)
         XCTAssertTrue(arguments.waitForExistence(timeout: Self.patience), "the opened list does not show its filter")
-        XCTAssertTrue(arguments.descendants(matching: .any)["tool.field.type"].firstMatch.exists)
+        let types = arguments.descendants(matching: .any)["tool.field.type"].firstMatch
+        XCTAssertTrue(types.exists)
         shot("inline-job-list-filter")
+        for type in ["shell", "delegate"] {
+            XCTAssertTrue(types.staticTexts[type].exists, "the filter does not list \(type)")
+        }
+        XCTAssertFalse(arguments.descendants(matching: .any)["tool.more"].firstMatch.exists,
+                       "a filter that all fits is marked as cut")
+    }
+
+    /// A job's status holds more fields than a preview lists. One line marks
+    /// what the result leaves out; the one argument fits.
+    func testAnOpenedJobStatusMarksWhatItsPreviewLeavesOut() {
+        openFullWorkingTranscript()
+        let status = revealRecordedCall("job_status")
+        let result = first("transcript.toolOutput", in: status)
+        XCTAssertTrue(result.waitForExistence(timeout: Self.patience), "the opened check does not show its result")
+        let marks = result.descendants(matching: .any).matching(identifier: "tool.more")
+        XCTAssertEqual(marks.count, 1, "the result does not mark the fields it leaves out")
+        visibleTranscriptAction(marks.firstMatch, named: "tool.more", searchEarlier: true)
+        shot("inline-job-status")
+        XCTAssertFalse(first("transcript.toolInput", in: status).descendants(matching: .any)["tool.more"].firstMatch.exists,
+                       "an argument that fits is marked as cut")
     }
 
     func testACallsFileLinkKeepsAWholeTargetUnderTheIntentRow() {
@@ -371,6 +399,22 @@ final class TranscriptTests: EvenerUITestCase {
         }
         XCTAssertLessThan(clockContrast(clock), 10)
         XCTAssertEqual(later.frame, before)
+    }
+
+    /// The hub leaves a long output out of the history it sends, and the row
+    /// being on screen is what asks for it.
+    func testAnOpenedStepLoadsTheOutputTheHistoryLeftOut() {
+        launch("-demo", "-session", "long")
+        let step = element("transcript.step", holding: "Check a replay trace")
+        let transcript = waitFor("transcript")
+        for _ in 0..<16 where !(step.exists && step.isHittable) {
+            transcript.swipeDown()
+        }
+        waitUntilStill(waitFor(step), "the step came to rest")
+        step.tap()
+        // The last line of the command's own output.
+        waitFor(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "replay-checkpoint: signatures verified")).firstMatch)
+        shot("transcript-loaded-output")
     }
 
     func testTheLongConversationReadsAsAPage() {
@@ -849,6 +893,8 @@ final class TranscriptTests: EvenerUITestCase {
         let arguments = first("transcript.toolInput", in: call)
         XCTAssertTrue(arguments.exists, "the opened call does not show its arguments")
         XCTAssertTrue(arguments.descendants(matching: .any)["tool.field.scope"].firstMatch.exists)
+        XCTAssertFalse(arguments.descendants(matching: .any)["tool.more"].firstMatch.exists,
+                       "arguments that all fit are marked as cut")
         shot("failed-call-open-with-arguments")
         XCTAssertLessThan(arguments.frame.minY, lines.firstMatch.frame.minY)
     }
@@ -912,6 +958,11 @@ final class TranscriptTests: EvenerUITestCase {
     /// size, and how tall a row of one line is.
     private static let markColumn: CGFloat = 20
     private static let rowSlot: CGFloat = 44
+
+    /// The size the app draws text at when the system's is larger:
+    /// `ReadingPreferences.largestSize`, accessibility size 3, which these
+    /// tests cannot import.
+    private static let largestDrawnSize = UIContentSizeCategory.accessibilityExtraLarge
 
     func testAnOpenGroupsRowsTouchOnOneEdge() throws {
         let group = try openThoughtfulActionGroup("intent")
@@ -1299,7 +1350,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilStill(transcript, "the transcript is at rest")
         // Read back from the end: the first notice that opens is the long one.
         // At this size the conversation's header covers the transcript's
-        // upper half, so the notice is taken only where its line starts
+        // upper third, so the notice is taken only where its line starts
         // below the header, high enough for a tap to reach it, and the drags
         // start under the header.
         let heading = element("conversation.heading")
@@ -1319,7 +1370,8 @@ final class TranscriptTests: EvenerUITestCase {
         // A row's line is a third taller than its letters, with the slot's
         // inset above and below: 20 points of line in a 44-point slot.
         let letters = UIFont.preferredFont(
-            forTextStyle: .subheadline, compatibleWith: UITraitCollection(preferredContentSizeCategory: size)).pointSize
+            forTextStyle: .subheadline,
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: Self.largestDrawnSize)).pointSize
         let threeLines = 3 * letters * 4 / 3 + (Self.rowSlot - 20)
         let folded = line.frame.height
         shot("notice-long-folded-largest-size")
@@ -1427,6 +1479,47 @@ final class TranscriptTests: EvenerUITestCase {
     private func mark(_ mark: CGRect, isOn line: CGRect) -> Bool {
         mark.midY > line.minY && mark.midY < line.maxY
             && mark.minX >= line.minX - 0.5 && mark.maxX <= line.minX + Self.markColumn + 0.5
+    }
+
+    /// At the largest size a count line that wraps is still one button, over
+    /// both its lines, and its label holds both of its numbers.
+    func testAWrappedCountLineIsOneElementAtTheLargestTextSize() throws {
+        // The conversation about receivers' retry notes, whose one stretch
+        // has a count and a failed count of two digits each.
+        launch("-demo", "transcript-rows", "-session", "local:c3cb333efb11588bdc2fd9",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        waitFor("transcript")
+        // A tap on the status bar takes the transcript to its start; the
+        // count line follows a short message and a short reply.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 10)).tap()
+        waitUntilStill(waitFor("transcript"), "the transcript is at its start")
+        for _ in 0..<12 where onScreen("transcript.actionGroup") == nil {
+            let point = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6))
+            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -200)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        // Its count and failed count do not fit one line at this size.
+        let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
+        shot("count-line-largest")
+        // XCTest lists what a button draws, even a part hidden from
+        // VoiceOver, so these are the drawn lines, not VoiceOver's stops.
+        let parts = header.staticTexts.allElementsBoundByIndex
+        XCTAssertEqual(parts.count, 2, "the count line does not draw its count and its failed count apart")
+        let count = try XCTUnwrap(parts.first)
+        let failed = try XCTUnwrap(parts.last)
+        XCTAssertGreaterThanOrEqual(failed.frame.minY, count.frame.maxY - 0.5, "the count line does not wrap")
+
+        XCTAssertEqual(header.elementType, .button)
+        let line = header.frame
+        XCTAssertEqual(
+            onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup'")).filter { $0.frame.intersects(line) }.count, 1,
+            "the wrapped count line is more than one button")
+        for part in [count, failed] {
+            XCTAssertTrue(line.contains(part.frame), "the button \(line) does not cover its part \(part.frame)")
+            let number = part.label.filter(\.isNumber)
+            XCTAssertFalse(number.isEmpty, "a part of the count line has no number")
+            XCTAssertTrue(header.label.contains(number), "the count line is read without its \(number)")
+        }
     }
 
     func testAClosedStretchShowsItsFailureOnItsCountLine() throws {
@@ -1577,6 +1670,36 @@ final class TranscriptTests: EvenerUITestCase {
         // The words fill the row's first line at this size, so facts that
         // stood beside them would be cut; under them, they add a line.
         XCTAssertGreaterThan(withFacts, bare + 10, "the facts share the words' line at the largest size")
+    }
+
+    /// At the largest size a patch's file line shows the file's name alone,
+    /// and touch and hold on it copies the file's whole path. The test
+    /// runner may not read the app's pasteboard, so the path is pasted into
+    /// the message field, over a clipboard that starts with something else.
+    func testAtTheLargestSizeAPatchsFileLineCopiesItsWholePath() {
+        launch("-demo", "-session", "long", "-sheet", "settings",
+               "-clipboardURL", "https://evener.example/before",
+               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue)
+        setTranscriptVerbosity("activity")
+        let transcript = waitFor("transcript")
+        let patch = first("transcript.call.apply_patch.")
+        for _ in 0..<90 where !patch.exists { transcript.swipeDown() }
+        let call = revealRecordedCall("apply_patch")
+        let path = "internal/deadletter/replay_test.go"
+        let line = call.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'transcript.preview.line' AND label == %@", path)).firstMatch
+        visibleTranscriptAction(waitFor(line), named: "the patch's file line")
+        waitUntilStill(line, "the opened patch is in place")
+        shot("patch-file-line-largest-size")
+        line.press(forDuration: 1.2)
+        let copy = waitFor("overview.copy")
+        shot("patch-file-line-menu-largest-size")
+        copy.tap()
+        waitUntilGone(copy)
+        tap("dock.add")
+        tap("dock.add.paste")
+        let field = waitFor("dock.field")
+        waitUntil("the message field holds the file's path") { field.value as? String == path }
     }
 
     func testADetailsRowsFactsGoUnderItsWordsWhenOneLineCannotHoldThem() {
@@ -1800,6 +1923,29 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-opened-at-end")
     }
 
+    /// At the largest text size the list measures rows far from the height it
+    /// guessed, and moves by itself while it does. Which change comes first
+    /// varies from launch to launch, so the conversation is opened six times.
+    func testAWorkingConversationOpensAtTheLiveEndAtTheLargestTextSize() {
+        for opening in 0..<6 {
+            launch("-demo", "-session", "working", "-UIPreferredContentSizeCategoryName",
+                   UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue)
+            waitFor("transcript")
+            // Rows go on arriving after the list has measured the ones it
+            // opened with. At the end the watch's match shows; away from
+            // it, the way back says that something arrived.
+            let match = element("transcript.watch.match")
+            let newBelow = element("transcript.newBelow")
+            waitUntil("opening \(opening): later rows arrived") { match.exists || newBelow.exists }
+            shot("largest-text-opened-\(opening)", wholeScreen: true)
+            XCTAssertFalse(newBelow.exists, "opening \(opening): away from the live end")
+            XCTAssertFalse(element("transcript.jumpToLatest").exists, "opening \(opening): away from the live end")
+            let message = element("transcript.row.user")
+            XCTAssertFalse(message.exists && message.frame.intersects(readableArea()),
+                           "opening \(opening): the first message is on screen")
+        }
+    }
+
     func testAThoughtOpensInPlaceAndFoldsAgain() throws {
         // The working session's first thought is Markdown: a lead paragraph
         // and a list of three items. Full opens thoughts.
@@ -1862,7 +2008,10 @@ final class TranscriptTests: EvenerUITestCase {
         scrollBack(to: "transcript.step")
         waitFor("transcript.jumpToLatest")
         let records = NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.")
-        guard let visible = onScreen(records).first else { return XCTFail("No tool call on screen") }
+        // A call drawn as a link to an agent has no step to open.
+        guard let visible = onScreen(records).first(where: {
+            element($0.identifier).buttons["transcript.step"].firstMatch.exists
+        }) else { return XCTFail("No tool call on screen is a step") }
         let record = element(visible.identifier)
         let evidence = first("transcript.step.evidence", in: record)
         if !evidence.exists { waitFor(record.buttons["transcript.step"].firstMatch).tap() }
@@ -1934,6 +2083,16 @@ final class TranscriptTests: EvenerUITestCase {
             waitUntilGone(words)
             XCTAssertEqual(field.value as? String, draft)
         }
+    }
+
+    func testAMessagesMenuStaysTappableWhileTheSessionStreams() throws {
+        launch("-demo", "busy", "-session", "working")
+        waitFor(first("transcript.row."))
+        try XCTUnwrap(onScreen("transcript.row.assistant")).press(forDuration: 1.2)
+        let item = waitFor("transcript.menu.select")
+        checkStaysTappableWhileStreaming(item)
+        item.tap()
+        waitFor("quote.text")
     }
 
     func testAnImageOpensToTheFullScreen() throws {
@@ -2221,33 +2380,31 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-sent-from-a-place")
     }
 
-    func testTheWayBackSitsAtTheTrailingEdgeAboveTheTriageButton() {
+    func testTheWayBackIsCentredOnTheTriageButtonsRow() {
         openLongConversation()
         let transcript = element("transcript")
         transcript.swipeDown()
         transcript.swipeDown()
         let pill = waitFor("transcript.jumpToLatest")
-        XCTAssertGreaterThan(pill.frame.midX, transcript.frame.midX, "the way back is on the trailing side")
         // The long conversation's dock holds the floating triage button
-        // over its transcript, at the same trailing edge. Beside a rail the
-        // button is in the rail, outside the reading column, and shares
-        // nothing with the way back.
+        // over its transcript, at the trailing edge of the way back's row.
+        // Beside a rail the button is in the rail, outside the reading
+        // column, and shares nothing with the way back.
         let triage = waitFor("conversation.needsYou")
         XCTAssertEqual(
             app.descendants(matching: .any).matching(identifier: "conversation.needsYou").count, 1,
             "exactly one triage control exists")
         let composer = waitFor("dock.composer")
-        let send = waitFor("dock.send")
         let overview = waitFor("conversation.overview")
         let find = waitFor("conversation.find")
         let besideRail = abs(overview.frame.midX - find.frame.midX) <= 8
             && abs(overview.frame.minY - find.frame.minY) > 20
         if besideRail {
             // The rail carries the triage button in its column, on whichever
-            // edge it sits. The way back stays at the reading edge, clear of
-            // the rail.
+            // edge it sits. The way back is centred in the reading column,
+            // which the composer spans, clear of the rail.
             XCTAssertLessThanOrEqual(abs(triage.frame.midX - find.frame.midX), 8, "the triage button is in the rail")
-            XCTAssertLessThanOrEqual(abs(pill.frame.maxX - send.frame.maxX), 8, "the way back stays at the reading edge")
+            XCTAssertEqual(pill.frame.midX, composer.frame.midX, accuracy: 1, "the way back is centred")
             XCTAssertFalse(pill.frame.intersects(triage.frame))
             if triage.frame.midX > transcript.frame.midX {
                 XCTAssertGreaterThanOrEqual(
@@ -2265,10 +2422,11 @@ final class TranscriptTests: EvenerUITestCase {
                     triage.frame.maxX, composer.frame.minX, "the triage button is outside the reading edge")
             }
         } else {
-            XCTAssertLessThanOrEqual(abs(pill.frame.maxX - triage.frame.maxX), 8, "the two share one edge")
-            XCTAssertFalse(pill.frame.intersects(triage.frame))
-            XCTAssertLessThanOrEqual(pill.frame.maxY, triage.frame.minY, "the way back stacks above the triage button")
-            XCTAssertGreaterThan(pill.frame.maxY, triage.frame.minY - 20)
+            XCTAssertEqual(pill.frame.midX, transcript.frame.midX, accuracy: 1, "the way back is centred")
+            XCTAssertEqual(pill.frame.midY, triage.frame.midY, accuracy: 1, "the two share one row")
+            XCTAssertLessThan(pill.frame.maxX, triage.frame.minX, "the triage button is past the way back")
+            XCTAssertLessThanOrEqual(
+                abs(triage.frame.maxX - composer.frame.maxX), 8, "the triage button is at the trailing edge")
         }
         shot("transcript-way-back")
     }
@@ -2640,7 +2798,7 @@ final class TranscriptTests: EvenerUITestCase {
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
         tap("conversation.find")
         let field = waitFor("find.field")
-        typeFindQuery("exists", in: field, using: waitFor(app.keyboards.firstMatch))
+        typeOnTheKeys("exists", in: field)
         tap("find.count")
         waitFor(first("find.result.")).tap()
         let passage = waitFor("find.passage")
@@ -2663,6 +2821,72 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
+    /// A message that shows whole while Find is open, and no longer does once
+    /// the heading and the composer are back, still shows its last line's match,
+    /// and shows it again after the phone is turned and turned back.
+    func testClosingFindKeepsAMatchInViewWhenItsMessageNoLongerFits() {
+        openLongConversation()
+        let heading = waitFor("conversation.heading")
+        let editor = waitFor("dock.field")
+        let transcript = waitFor("transcript")
+        let room = editor.frame.minY - heading.frame.maxY
+        tap("conversation.find")
+        let field = waitFor("find.field")
+        let closeFind = waitFor("find.done")
+        waitUntilStill(closeFind, "Find's bar is at rest")
+        let roomInFind = transcript.frame.maxY - field.frame.union(closeFind.frame).maxY
+        XCTAssertGreaterThan(roomInFind, room)
+        closeFind.tap()
+        waitUntilGone(field)
+
+        // The message's height falls between the two, nearer the smaller:
+        // the transcript's frame runs on under the home indicator. A message's
+        // line is 1.38 times its letters, and its bubble adds 20 points.
+        let line = UIFont.preferredFont(forTextStyle: .body).pointSize * 1.38
+        let height = room + (roomInFind - room) / 3
+        let count = Int(((height - 20) / line).rounded())
+        let needle = "Record the verification marker"
+        let lines = (1..<count).map { "Stage \($0)" } + [needle]
+        type(lines.joined(separator: "\n"), into: "dock.field")
+        tap("dock.send")
+        waitFor(element("transcript.row.user", holding: needle))
+        // The answer ends first, so the dock is as tall as it was measured.
+        waitFor("dock.stop")
+        waitUntilGone(element("dock.stop"))
+
+        tap("conversation.find")
+        type("marker", into: "find.field")
+        // Choosing from the results puts the keyboard away with Find open.
+        tap("find.count")
+        waitFor(first("find.result.")).tap()
+        let passage = waitFor("find.passage")
+        waitUntil("the whole message shows with Find open, taller than the room without it") {
+            let frame = passage.frame
+            return frame.height > room && frame.minY >= field.frame.union(closeFind.frame).maxY
+                && frame.maxY <= transcript.frame.maxY
+        }
+        shot("find-message-fits", wholeScreen: true)
+        closeFind.tap()
+        waitUntilGone(field)
+        let matchIsInView: @MainActor () -> Bool = {
+            let frame = passage.frame
+            // XCTest fails the test if asked whether an element with no point
+            // on screen can be tapped, so the frames are compared first.
+            return heading.exists && editor.exists
+                && frame.minY >= heading.frame.maxY && frame.maxY <= editor.frame.minY && passage.isHittable
+        }
+        waitUntil("the match is between the heading and the composer after closing Find", matchIsInView)
+        shot("find-message-closed", wholeScreen: true)
+
+        // A new width discards the message's measured height, so the message
+        // is measured again with Find closed.
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        rotate(to: .landscapeLeft)
+        rotate(to: .portrait)
+        waitUntil("the match is between the heading and the composer after turning and turning back", matchIsInView)
+        shot("find-message-turned-back", wholeScreen: true)
+    }
+
     func testFindRevealsALateMatchInAMultilineSentMessage() {
         openLongConversation()
         let needle = "Record the verification marker"
@@ -2674,7 +2898,7 @@ final class TranscriptTests: EvenerUITestCase {
         tap("conversation.find")
         let field = waitFor("find.field")
         let keyboard = waitFor(app.keyboards.firstMatch)
-        typeFindQuery("marker", in: field, using: keyboard)
+        typeOnTheKeys("marker", in: field)
         shot("multiline-find-arrival", wholeScreen: true)
         let passage = waitFor("find.passage")
         let controls = field.frame.union(waitFor("find.done").frame)
@@ -2728,7 +2952,7 @@ final class TranscriptTests: EvenerUITestCase {
         dismissTranscriptKeyboard()
         tap("conversation.find")
         let field = waitFor("find.field")
-        typeFindQuery("checkpoint", in: field, using: waitFor(app.keyboards.firstMatch))
+        typeOnTheKeys("checkpoint", in: field)
         let passage = waitFor("find.passage")
         let transcript = waitFor("transcript")
         let following = transcript.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", continuation)).firstMatch
@@ -2755,13 +2979,6 @@ final class TranscriptTests: EvenerUITestCase {
             if let clock = shown.first { XCTAssertGreaterThan(clockContrast(clock), 40) }
         }
         XCTAssertEqual(passage.frame.minX, start.minX, accuracy: 1)
-    }
-
-    private func typeFindQuery(_ query: String, in field: XCUIElement, using keyboard: XCUIElement) {
-        for character in query {
-            keyboard.keys[String(character)].tap()
-        }
-        waitUntil("Find has the typed query") { field.value as? String == query }
     }
 
     // MARK: A failed turn

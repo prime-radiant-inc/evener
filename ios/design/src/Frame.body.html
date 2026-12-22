@@ -1,4 +1,4 @@
-<!-- title: Conversation frame | width: 1800 | height: 3425 | dark: yes | dark-title: Conversation frame, dark | dark-width: 1800 | dark-height: 1490 -->
+<!-- title: Conversation frame | width: 1800 | height: 3842 | dark: yes | dark-title: Conversation frame, dark | dark-width: 1800 | dark-height: 1490 -->
 <div class="sheet L" style="width: {W}px; height: {H}px">
 <h1 class="T" data-light-only>Conversation frame</h1>
 <h1 class="T" data-dark-only>Conversation frame, dark</h1>
@@ -12,7 +12,9 @@
 <li><b>Jump to latest sits centred above the composer.</b> Why: at the trailing edge it stacks on the Needs you button and covers the ends of rows, where chevrons and ages are. Decided; see the right.</li>
 <li><b>While Find is open the heading folds to the inline title.</b> Why: with the keyboard up the transcript has about 285 pt today; this gives it about 75 more.</li>
 <li><b>The current match gets its own colour.</b> Every match sits on the selection ground and the current match's block on wash, as today; the current match moves to the accent fill. Inside a sent message the marks stay reversed, as today (board 15). Why: today the current match looks like every other match, and only its block tells it apart.</li>
+<li><b>Find matches the words as they are drawn.</b> A line break that a row draws as a space matches a space. What a fold hides is still found, and opens, as today. Why: today a step's intent is searched with its line breaks, so words that read side by side are not found.</li>
 <li><b>Find's list of results uses the same marks.</b> Why: today it sets the matched words in bold on the link colour at 20 percent, a colour outside the set. Board search now uses the same marks too.</li>
+<li><b>After Find closes, a found word still on the page stays marked in its block</b> and is not repeated under it. Why: alone under a sent message, it reads like a one-word reply.</li>
 <li><b>The liveness capsule's chevron is the mark chevron</b> of board 2. Why: one chevron, one size.</li>
 </ul>
 </div>
@@ -42,6 +44,8 @@
 <li>This board crosses three folders. The frame and its insets: <code>Shell/ConversationView.swift</code>. The heading, toolbar, Find and the jump control: <code>Transcript/ConversationTitle.swift</code>, <code>ConversationChrome.swift</code>, <code>FindBar.swift</code>, <code>TranscriptView.swift</code>. The liveness line: <code>Composer/LivenessLine.swift</code>. The integrator decides who takes which.</li>
 <li>The inline title is the navigation title the heading already sets; today the toolbar removes it.</li>
 <li>Bars stay in <code>.toolbar</code> and <code>safeAreaBar</code>. Nothing here positions a bar by hand.</li>
+<li>To rest a line inside a tall block in the middle: <code>scrollTo</code> takes any anchor point, and <code>StreamingCaret.swift</code> already reads where a line sits. A suggestion, not tried.</li>
+<li>Lists, quotes, code and tables cannot mark the current match in place today; only paragraphs, headings and sent messages can.</li>
 </ul>
 <p class="h" style="padding-top:8px">Captures I do not have</p>
 <ul class="ul">
@@ -150,8 +154,8 @@
 </div>
 <ul class="ul lo">
 <li>One control in one place. While an approval waits there is no composer, so the control sits at the bottom alone.</li>
-<li>Issue 8757: with Find open, Review approval can sit on the card&#39;s Allow button. Moving it to the centre does not fix that. The likely fix is to hide the control while the card is on screen; that is a behaviour change for the transcript&#39;s owner, flagged here and not drawn.</li>
-<li>The capsule is the standard glass control of board 15; today it is built by hand in the transcript view.</li>
+<li><b>It steps aside while any of the card is on screen</b>, for an approval, as today, and for the question you are answering. Why: it would sit over the card's own buttons. At size 3 it lies over the middle of Next question today.</li>
+<li>The capsule is the standard glass control of board 15; today it is built by hand in the transcript view. A letter passing under it shows faintly at the rim. That is the system's glass, and it stays: the arrow is clear in light and dark.</li>
 </ul>
 </section>
 <section class="sc">
@@ -176,6 +180,45 @@
 <li>Other matches sit on the selection ground. The current match is on the accent fill, inside a block on wash.</li>
 <li>A match inside a sent message is reversed, as today: on <code>onFill</code> in <code>accentFill</code> ink, the same in light and dark (board 15).</li>
 </ul>
+</section>
+<section class="sc lo">
+<p class="h">After Find closes</p>
+<div class="lb"><p class="m">With pull request 9204, captured 2026-12-22</p><p class="m">Proposed</p></div>
+<div class="pr">
+<div class="cap" role="img" aria-label="With pull request 9204: Find is closed, and the found word, marker, stands alone in a grey pill at the left margin, under a long sent message whose last line holds the same word unmarked"><img src="@@u-f04@@" alt=""></div>
+<div class="ph sp" style="height:812px">
+@@tb-conv@@
+<h2 class="ct">Fix dead-letter replays that drop signatures</h2>
+<p class="m" style="padding:2px 0 4px">harbor</p>
+<div class="blk fadetop" style="border-radius:0 0 12px 12px;padding:0 8px 4px">
+<p class="bub" style="border-radius:0 0 20px 20px;padding-top:4px">Stage 14<br>Stage 15<br>Stage 16<br>Stage 17<br>Stage 18<br>Stage 19<br>Stage 20<br>Stage 21<br>Stage 22<br>Stage 23<br>Stage 24<br>Stage 25<br>Record the verification <span class="hl cur">marker</span></p>
+</div>
+<p class="p" style="padding-top:20px">Looking at the code this touches before I change anything.</p>
+<div class="r">@@ic-doc@@<span class="t i">Read internal/dispatch/dispatcher.go</span><i class="cv"></i></div>
+<p class="p">I've read <span class="c">internal/dispatch/dispatcher.go</span>. Here's how I'd go about it:</p>
+<p class="p" style="padding-top:12px">1. Make the change in the smallest place that covers it.</p>
+<div class="dock" style="position:absolute;left:16px;right:16px;bottom:16px">
+<div class="flo"><button class="gb mid" aria-label="Jump to latest">@@ic-down@@</button>@@needs@@</div>
+@@cmp-rest@@
+</div>
+</div>
+</div>
+<ul class="ul">
+<li><b>Nothing is repeated under a block that shows the words.</b> The word stays marked where it sits, its block stays on wash, and both go when you read on, as today.</li>
+<li><b>Its line rests in clear view.</b> If the heading, the composer or a floating button would cover the line, the transcript moves it to the middle of the room, as a Board search hit does. If it is already clear, nothing moves. This holds anywhere in a block of any length.</li>
+<li><b>What Find opened or showed goes back as it was,</b> and nothing stands in for the words (board 12). If a fold hides them, the row that holds them stays in view where the match was. If the transcript's level hides the whole row, such as a thought at Chat, the row goes again and the page stays where it was reading, at the nearest row still shown.</li>
+</ul>
+<div class="pr" style="padding-top:8px">
+<ul class="ul" style="width:402px;flex:none">
+<li><b>The words stand apart only when the block hides them:</b> a code block cut to its first lines, or a line of code or a table that runs off the side. Find does not open a long code block's own Show all. The block stays in one piece with the found line under it, both while Find is open and after.</li>
+<li>Then the whole line shows under the block, on the block's side and in the block's own face, with the word marked. Never one word alone.</li>
+</ul>
+<div class="ph sp" style="padding-top:16px">
+<div class="b" style="padding-bottom:0"><p class="c">for _, item := range batch {
+  if err := d.send(ctx, item); err != nil {</p><p class="m" style="display:flex;align-items:center;justify-content:center;height:44px;margin:10px -12px 0;border-top:1px solid var(--hair);font-weight:500;color:var(--ink2)">Show all 41 lines<i class="cv op"></i></p></div>
+<div class="blk" style="margin-top:12px;padding:4px 8px"><p class="c">copy.Header.Set("X-Replay", <span class="hl cur">marker</span>)</p></div>
+</div>
+</div>
 </section>
 </div>
 </div>

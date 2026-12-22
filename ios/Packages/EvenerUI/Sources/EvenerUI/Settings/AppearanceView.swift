@@ -41,7 +41,7 @@ struct AppearanceView: View {
                 }
                 .accessibilityIdentifier("appearance.codeSize")
             } footer: {
-                Text("Text sizes are relative to your iPhone setting. Code size also applies to files, diffs and logs.")
+                Text("Text sizes are relative to your iPhone setting, but text in Evener stops growing two steps below the iPhone's largest. Code size also applies to files, diffs and logs.")
             }
             Section("Spacing") {
                 Picker("Spacing", selection: $settings.spacing) {

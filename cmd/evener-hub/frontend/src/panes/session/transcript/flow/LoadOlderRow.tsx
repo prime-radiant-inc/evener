@@ -39,7 +39,7 @@
 // with geometry while its document is hidden, and queueing demand there would
 // hand historyPaging a page nobody can see. historyPaging still owns
 // single-flight, backoff, and the key.
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Button } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./loadolderrow.module.css";
@@ -48,7 +48,7 @@ import { isWithinLookahead, portGeometryTargets, readScrollMetrics, shouldAutoLo
 export interface LoadOlderRowProps {
   // Fetches the next older page. Called automatically by the geometry check
   // below, and by the retry button after a failure.
-  onLoad: () => void;
+  onLoad: (reason: "older" | "fill") => void;
   // Whether paging still owes the reader a page. This is paging demand, not
   // I/O: it stays true while a retry is paced and after a page settles without
   // advancing the cursor, and the geometry check below must wait for it.
@@ -74,12 +74,9 @@ export interface LoadOlderRowProps {
   // re-decided once the reader is back, and the geometry check runs against
   // whatever the port is short of at that point.
   readerActive: boolean;
-  // Whether the transcript's reader is up in history (useTranscriptScroll's
-  // isReaderScrolledUp). Only then does an advanced page key continue the
-  // lookahead: a page of hidden rows can advance the cursor without changing
-  // any geometry, and a reader already reading back into history is the one
-  // owed the next page inside the lookahead band.
-  readerScrolledUp?: () => boolean;
+  // An upward gesture can cross several pages of hidden rows. Once the
+  // reader can see older content, only a new gesture may trade ends again.
+  seekingOlder?: () => boolean;
 }
 
 const CLASS = {
@@ -96,7 +93,7 @@ export function LoadOlderRow({
   scrollElement,
   pageKey,
   readerActive,
-  readerScrolledUp,
+  seekingOlder,
 }: LoadOlderRowProps) {
   // Latest-ref so the observer - attached once - never calls a stale
   // onLoad/scrollElement pair. loadOlder's identity changes on every
@@ -125,8 +122,9 @@ export function LoadOlderRow({
   // The authorized-lookahead continuation, for a settled page whose advance
   // changed no observed geometry. Latest-ref for the same reason as the rest.
   const continueLookaheadRef = useRef<() => void>(() => {});
-  const readerScrolledUpRef = useRef(readerScrolledUp);
-  readerScrolledUpRef.current = readerScrolledUp;
+  const seekingOlderRef = useRef(seekingOlder);
+  seekingOlderRef.current = seekingOlder;
+  const loadForPosition = useCallback(() => onLoadRef.current(seekingOlderRef.current?.() ? "older" : "fill"), []);
   // The page key whose settled check has already been made. Initialised to the
   // mount key so the mount's own observer notification stays the only mount
   // check.
@@ -142,17 +140,14 @@ export function LoadOlderRow({
     const maybeLoad = (): boolean => {
       const el = loadablePort();
       if (el === null || !shouldAutoLoadOlder(el)) return false;
-      onLoadRef.current();
+      loadForPosition();
       return true;
     };
     maybeLoadRef.current = maybeLoad;
-    // A page that advanced the cursor while adding no height leaves the port
-    // too tall to fill, so the short-page check above declines. A reader
-    // already up in history, still inside the lookahead band, is owed the next
-    // page there; otherwise its older turns sit behind a scroll that cannot
-    // reach them.
+    // The port can still overflow after a page of hidden rows. In the
+    // lookahead band, continue the gesture even without another scroll.
     const continueLookahead = () => {
-      if (readerScrolledUpRef.current?.() !== true) return;
+      if (seekingOlderRef.current?.() !== true) return;
       const el = loadablePort();
       if (el === null) return;
       // The store's recorded opening stamps the port while the restored model
@@ -160,7 +155,7 @@ export function LoadOlderRow({
       // local-only opening, whatever the geometry says.
       if (el.hasAttribute("data-opening-hold")) return;
       if (!isWithinLookahead(readScrollMetrics(el))) return;
-      onLoadRef.current();
+      onLoadRef.current("older");
     };
     continueLookaheadRef.current = continueLookahead;
     let observer: ResizeObserver | null = null;
@@ -197,7 +192,7 @@ export function LoadOlderRow({
       continueLookaheadRef.current = () => {};
       observer?.disconnect();
     };
-  }, []);
+  }, [loadForPosition]);
 
   // A swapped port, or a port's first content child appearing after the first
   // check, changes no observed border box - so the observer alone could never
@@ -248,7 +243,7 @@ export function LoadOlderRow({
           <span role="alert" className={CLASS.error}>
             {error}
           </span>
-          <Button variant="link" data-testid="load-older-retry" onClick={onLoad}>
+          <Button variant="link" data-testid="load-older-retry" onClick={loadForPosition}>
             Retry
           </Button>
         </>

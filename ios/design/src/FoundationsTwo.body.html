@@ -33,7 +33,7 @@
 <thead><tr><th scope="col">Token</th><th scope="col">Used for</th><th scope="col">Replaces</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code>Radius.chip</code> 8</th><td>Attachment chips and thumbnails, small tags inside a line</td><td>4, 8 and 10; the chip's 12</td></tr>
-<tr><th scope="row"><code>Radius.block</code> 12</th><td>Code, diff and output blocks, images, option rows, a field, a selected row's wash</td><td><code>BlockSurface.corner</code>, the six literal 12s, the four 14s and <code>OptionButtonStyle</code>'s 14</td></tr>
+<tr><th scope="row"><code>Radius.block</code> 12</th><td>Code, diff and output blocks, images, option rows, a field, a selected row's wash</td><td><code>BlockSurface.corner</code>, the six literal 12s and the four 14s</td></tr>
 <tr><th scope="row"><code>Radius.bubble</code> 20</th><td>Message bubbles</td><td><code>BubbleMetrics.corner</code></td></tr>
 <tr><th scope="row"><code>Radius.surface</code> 22</th><td>Cards, banners, dock cards, the composer</td><td><code>Metrics.surfaceCorner</code></td></tr>
 <tr><th scope="row">Capsule</th><td>Every button, the liveness line, Jump to latest, Needs you: what floats and stays one line high</td><td>The 17 on the 34 pt Steer control, which becomes a 44 pt quiet button</td></tr>
@@ -129,7 +129,7 @@
 <tbody>
 <tr><th scope="row">Primary</th><td>Accent fill. It answers something that is waiting: Allow once, Send answer, Retry on a failure, New session on an empty Board. One per surface. <code>.ink</code></td></tr>
 <tr><th scope="row">Quiet</th><td>Wash fill, ink words. Everything else, offers included: Deny, Steer now, Turn on notifications. <code>.quiet</code></td></tr>
-<tr><th scope="row">Option</th><td>A full-width row on wash at <code>Radius.block</code>, for picking one answer. <code>.option</code></td></tr>
+<tr><th scope="row">Option</th><td>A full-width row on wash at <code>Radius.block</code>, for picking one answer. Its mark lines up with the first line of its words. <code>.option</code></td></tr>
 </tbody>
 </table>
 <ul class="ul">

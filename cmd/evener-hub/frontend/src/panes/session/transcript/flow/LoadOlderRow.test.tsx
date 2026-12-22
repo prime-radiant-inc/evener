@@ -724,7 +724,7 @@ test("continues the lookahead for a reader up in history when a settled page cha
   const port = OVERFLOWING();
   port.el.scrollTop = 400; // inside the 1500px band above the top
   const onLoad = vi.fn();
-  const readerScrolledUp = () => true;
+  const seekingOlder = () => true;
   const { rerender } = render(
     <LoadOlderRow
       onLoad={onLoad}
@@ -732,7 +732,7 @@ test("continues the lookahead for a reader up in history when a settled page cha
       error={null}
       pageKey="server:cursor_a"
       scrollElement={() => port.el}
-      readerScrolledUp={readerScrolledUp}
+      seekingOlder={seekingOlder}
     />,
   );
   latestObserver().resize();
@@ -745,7 +745,7 @@ test("continues the lookahead for a reader up in history when a settled page cha
       error={null}
       pageKey="server:cursor_b"
       scrollElement={() => port.el}
-      readerScrolledUp={readerScrolledUp}
+      seekingOlder={seekingOlder}
     />,
   );
 
@@ -753,9 +753,9 @@ test("continues the lookahead for a reader up in history when a settled page cha
 });
 
 test.each([
-  { name: "the reader never scrolled up", readerScrolledUp: () => false, scrollTop: 400 },
-  { name: "the reader is outside the lookahead band", readerScrolledUp: () => true, scrollTop: 1600 },
-])("adds no lookahead demand when $name", ({ readerScrolledUp, scrollTop }) => {
+  { name: "the reader never scrolled up", seekingOlder: () => false, scrollTop: 400 },
+  { name: "the reader is outside the lookahead band", seekingOlder: () => true, scrollTop: 1600 },
+])("adds no lookahead demand when $name", ({ seekingOlder, scrollTop }) => {
   const port = OVERFLOWING();
   port.el.scrollTop = scrollTop;
   const onLoad = vi.fn();
@@ -766,7 +766,7 @@ test.each([
       error={null}
       pageKey="server:cursor_a"
       scrollElement={() => port.el}
-      readerScrolledUp={readerScrolledUp}
+      seekingOlder={seekingOlder}
     />,
   );
   latestObserver().resize();
@@ -778,7 +778,7 @@ test.each([
       error={null}
       pageKey="server:cursor_b"
       scrollElement={() => port.el}
-      readerScrolledUp={readerScrolledUp}
+      seekingOlder={seekingOlder}
     />,
   );
 
@@ -789,7 +789,7 @@ test("the lookahead continuation keeps the in-flight and failed guards", () => {
   const port = OVERFLOWING();
   port.el.scrollTop = 400;
   const onLoad = vi.fn();
-  const readerScrolledUp = () => true;
+  const seekingOlder = () => true;
   const { rerender } = render(
     <LoadOlderRow
       onLoad={onLoad}
@@ -797,7 +797,7 @@ test("the lookahead continuation keeps the in-flight and failed guards", () => {
       error={null}
       pageKey="server:cursor_a"
       scrollElement={() => port.el}
-      readerScrolledUp={readerScrolledUp}
+      seekingOlder={seekingOlder}
     />,
   );
   latestObserver().resize();
@@ -809,7 +809,7 @@ test("the lookahead continuation keeps the in-flight and failed guards", () => {
       error={null}
       pageKey="server:cursor_b"
       scrollElement={() => port.el}
-      readerScrolledUp={readerScrolledUp}
+      seekingOlder={seekingOlder}
     />,
   );
   expect(onLoad).not.toHaveBeenCalled();
@@ -821,7 +821,7 @@ test("the lookahead continuation keeps the in-flight and failed guards", () => {
       error="request failed"
       pageKey="server:cursor_c"
       scrollElement={() => port.el}
-      readerScrolledUp={readerScrolledUp}
+      seekingOlder={seekingOlder}
     />,
   );
   expect(onLoad).not.toHaveBeenCalled();
@@ -836,7 +836,7 @@ test("adds no lookahead demand while the local opening holds the port", () => {
   port.el.scrollTop = 400;
   port.el.setAttribute("data-opening-hold", "");
   const onLoad = vi.fn();
-  const readerScrolledUp = () => true;
+  const seekingOlder = () => true;
   const { rerender } = render(
     <LoadOlderRow
       onLoad={onLoad}
@@ -844,7 +844,7 @@ test("adds no lookahead demand while the local opening holds the port", () => {
       error={null}
       pageKey="server:cursor_a"
       scrollElement={() => port.el}
-      readerScrolledUp={readerScrolledUp}
+      seekingOlder={seekingOlder}
     />,
   );
   latestObserver().resize();
@@ -856,7 +856,7 @@ test("adds no lookahead demand while the local opening holds the port", () => {
       error={null}
       pageKey="server:cursor_b"
       scrollElement={() => port.el}
-      readerScrolledUp={readerScrolledUp}
+      seekingOlder={seekingOlder}
     />,
   );
 

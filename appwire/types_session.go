@@ -661,6 +661,9 @@ type ServerInfo struct {
 	OS           string   `json:"os,omitempty"`
 	Arch         string   `json:"arch,omitempty"`
 	Roots        []string `json:"roots,omitempty"`
+	// HubName is the name a hub gives itself, for a client to show. Absent
+	// when it has none.
+	HubName string `json:"hubName,omitempty"`
 }
 
 type FeatureSet struct {

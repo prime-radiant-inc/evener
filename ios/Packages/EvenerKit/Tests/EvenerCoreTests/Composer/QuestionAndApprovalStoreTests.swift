@@ -51,6 +51,56 @@ struct QuestionStoreTests {
         #expect(store.activeKey[batch.id] == askID("c2"))
     }
 
+    @Test func thePersonMovesTheCardByAnsweringAndBySteppingEitherWay() throws {
+        source.thread = askingThread([("c1", false), ("c2", false)])
+        let store = QuestionStore(source: source) { _ in }
+        store.reconcile()
+        let batch = try #require(store.batches.first)
+        let opened = questionOnShow(in: store)
+        store.setResolution(.option(labels: ["No"]), for: askID("c1"))
+        let answered = questionOnShow(in: store)
+        #expect(store.personMoved(from: opened, to: answered))
+        store.setActive(askID("c1"), in: batch.id)
+        let steppedBack = questionOnShow(in: store)
+        #expect(store.personMoved(from: answered, to: steppedBack))
+        store.setActive(askID("c2"), in: batch.id)
+        #expect(store.personMoved(from: steppedBack, to: questionOnShow(in: store)))
+    }
+
+    @Test func aQuestionThatArrivesOrLeavesIsNotThePersonsMove() throws {
+        source.thread = askingThread([("c1", false), ("c2", false)])
+        let store = QuestionStore(source: source) { _ in }
+        let empty = questionOnShow(in: store)
+        store.reconcile()
+        let batch = try #require(store.batches.first)
+        let opened = questionOnShow(in: store)
+        #expect(opened == askID("c1"))
+        #expect(!store.personMoved(from: empty, to: opened))
+
+        source.thread = askingThread([("c1", false), ("c2", false), ("c3", false)])
+        store.reconcile()
+        #expect(store.questions.count == 3)
+        let afterArrival = questionOnShow(in: store)
+        #expect(afterArrival == opened)
+        #expect(!store.personMoved(from: opened, to: afterArrival))
+
+        // The question on show is answered elsewhere, and the first one left
+        // takes its place.
+        store.setActive(askID("c2"), in: batch.id)
+        let stepped = questionOnShow(in: store)
+        #expect(stepped == askID("c2"))
+        source.thread = askingThread([("c1", false), ("c3", false)])
+        store.reconcile()
+        let afterRemoval = questionOnShow(in: store)
+        #expect(afterRemoval == askID("c1"))
+        #expect(!store.personMoved(from: stepped, to: afterRemoval))
+    }
+
+    /// The question the card shows of a store's one open batch.
+    private func questionOnShow(in store: QuestionStore) -> AskQuestion.ID? {
+        store.batches.first.flatMap { store.activeKey[$0.id] ?? $0.questions.first?.key }
+    }
+
     @Test func sendingComposesTheReplyAndHidesTheQuestionsUntilTheirEchoResolvesThem() throws {
         source.thread = askingThread([("c1", false), ("c2", false)])
         var sent: [String] = []

@@ -120,8 +120,8 @@ body{margin:0}
 .sheet .btn{height:44px;padding:0 20px;border-radius:22px;background:var(--wash);color:var(--ink);font:600 17px/22px var(--sf);flex:none;display:flex;align-items:center;gap:8px}
 .sheet .btn.go{background:var(--accent);color:var(--onaccent)}
 .sheet .btn.sq{width:44px;padding:0;justify-content:center}
-.sheet .opt{display:flex;align-items:center;gap:12px;min-height:44px;padding:11px 12px;border-radius:12px;background:var(--wash);font:500 17px/22px var(--sf);color:var(--ink);width:100%}
-.opt i{flex:none;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.sheet .opt{display:flex;align-items:flex-start;gap:12px;min-height:44px;padding:11px 12px;border-radius:12px;background:var(--wash);font:500 17px/22px var(--sf);color:var(--ink);width:100%}
+.opt i{flex:none;width:20px;height:20px;margin-top:1px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
 .opt i.on{background:var(--accent);box-shadow:inset 0 0 0 5px var(--accent),inset 0 0 0 20px var(--onaccent)}
 .fld{min-height:44px;padding:11px 12px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--edge);font:17px/22px var(--sf);color:var(--ink3)}
 .dock{display:flex;flex-direction:column;gap:8px;padding-top:8px}
@@ -160,22 +160,22 @@ body{margin:0}
 .sw div{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
 .sw i{display:block;width:96px;height:60px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)}
 
-.ax .ti{font-size:53px;line-height:62px}
-.ax .l2{font-size:49px;line-height:58px}
-.ax .l3,.ax .m{font-size:44px;line-height:52px}
-.ax .mh{font-size:58px;line-height:66px}
-.ax .sh{font-size:55px;line-height:62px;padding-top:28px}
+.ax .ti{font-size:40px;line-height:48px}
+.ax .l2{font-size:36px;line-height:43px}
+.ax .l3,.ax .m{font-size:33px;line-height:40px}
+.ax .mh{font-size:48px;line-height:57px}
+.ax .sh{font-size:43px;line-height:51px;padding-top:28px}
 .ax .lr{padding-left:28px;gap:4px}
 .ax .lr+.lr::before{left:28px}
-.ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:33px}
-.ax .dia{width:16px;height:16px;left:2px;top:35px;border-radius:3px}
+.ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:26px}
+.ax .dia{width:16px;height:16px;left:2px;top:28px;border-radius:3px}
 .ax .ring{border-width:3px}
-.ax .st{font-size:49px;line-height:58px;gap:14px}
-.ax .rt{font-size:53px;line-height:62px}
-.ax .s{font-size:49px;line-height:58px}
-.sheet .ax .btn{height:auto;min-height:88px;padding:12px 28px;border-radius:44px;font-size:53px;line-height:62px;justify-content:center;width:100%;flex-wrap:wrap}
+.ax .st{font-size:36px;line-height:43px;gap:14px}
+.ax .rt{font-size:40px;line-height:48px}
+.ax .s{font-size:36px;line-height:43px}
+.sheet .ax .btn{height:auto;min-height:72px;padding:12px 28px;border-radius:36px;font-size:40px;line-height:48px;justify-content:center;text-align:center;width:100%;flex-wrap:wrap}
 .ax .card{padding:20px;gap:12px}
-.ax .strip{font-size:44px;line-height:52px;min-height:76px}
+.ax .strip{font-size:33px;line-height:40px;min-height:60px}
 .l2 b{font-weight:600}
 .c2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .cv{display:inline-block;flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin:0 2px 1px 6px}
@@ -198,7 +198,7 @@ body{margin:0}
 .c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .ax .ti{flex:none}
 .ax .pt{zoom:1.6}
-.ax .cv{width:14px;height:14px;border-width:3.5px 3.5px 0 0}
+.ax .cv{width:10px;height:10px;border-width:2.6px 2.6px 0 0}
 .ax.ph{padding-bottom:24px}
 .tile{display:flex;flex-direction:column;gap:8px}
 .tile>div:first-child{height:96px;display:flex;align-items:center;justify-content:center;padding:12px}
@@ -212,7 +212,7 @@ body{margin:0}
 .tk.wr tbody th{white-space:normal;width:48%}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1800px; height: 3425px">
+<div class="sheet L" style="width: 1800px; height: 3842px">
 <h1 class="T" data-light-only>Conversation frame</h1>
 <p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). The frame is what stays put around a conversation: the toolbar, the heading, the liveness line, the controls that float over the transcript, and Find. The rows inside are round one's and are not reopened here. <b>The frame keeps its parts and its behaviour.</b> The changes give the transcript more room and stop the frame covering or cutting it.</p>
 <div class="pans lo">
@@ -224,7 +224,9 @@ body{margin:0}
 <li><b>Jump to latest sits centred above the composer.</b> Why: at the trailing edge it stacks on the Needs you button and covers the ends of rows, where chevrons and ages are. Decided; see the right.</li>
 <li><b>While Find is open the heading folds to the inline title.</b> Why: with the keyboard up the transcript has about 285 pt today; this gives it about 75 more.</li>
 <li><b>The current match gets its own colour.</b> Every match sits on the selection ground and the current match's block on wash, as today; the current match moves to the accent fill. Inside a sent message the marks stay reversed, as today (board 15). Why: today the current match looks like every other match, and only its block tells it apart.</li>
+<li><b>Find matches the words as they are drawn.</b> A line break that a row draws as a space matches a space. What a fold hides is still found, and opens, as today. Why: today a step's intent is searched with its line breaks, so words that read side by side are not found.</li>
 <li><b>Find's list of results uses the same marks.</b> Why: today it sets the matched words in bold on the link colour at 20 percent, a colour outside the set. Board search now uses the same marks too.</li>
+<li><b>After Find closes, a found word still on the page stays marked in its block</b> and is not repeated under it. Why: alone under a sent message, it reads like a one-word reply.</li>
 <li><b>The liveness capsule's chevron is the mark chevron</b> of board 2. Why: one chevron, one size.</li>
 </ul>
 </div>
@@ -254,6 +256,8 @@ body{margin:0}
 <li>This board crosses three folders. The frame and its insets: <code>Shell/ConversationView.swift</code>. The heading, toolbar, Find and the jump control: <code>Transcript/ConversationTitle.swift</code>, <code>ConversationChrome.swift</code>, <code>FindBar.swift</code>, <code>TranscriptView.swift</code>. The liveness line: <code>Composer/LivenessLine.swift</code>. The integrator decides who takes which.</li>
 <li>The inline title is the navigation title the heading already sets; today the toolbar removes it.</li>
 <li>Bars stay in <code>.toolbar</code> and <code>safeAreaBar</code>. Nothing here positions a bar by hand.</li>
+<li>To rest a line inside a tall block in the middle: <code>scrollTo</code> takes any anchor point, and <code>StreamingCaret.swift</code> already reads where a line sits. A suggestion, not tried.</li>
+<li>Lists, quotes, code and tables cannot mark the current match in place today; only paragraphs, headings and sent messages can.</li>
 </ul>
 <p class="h" style="padding-top:8px">Captures I do not have</p>
 <ul class="ul">
@@ -374,8 +378,8 @@ body{margin:0}
 </div>
 <ul class="ul lo">
 <li>One control in one place. While an approval waits there is no composer, so the control sits at the bottom alone.</li>
-<li>Issue 8757: with Find open, Review approval can sit on the card&#39;s Allow button. Moving it to the centre does not fix that. The likely fix is to hide the control while the card is on screen; that is a behaviour change for the transcript&#39;s owner, flagged here and not drawn.</li>
-<li>The capsule is the standard glass control of board 15; today it is built by hand in the transcript view.</li>
+<li><b>It steps aside while any of the card is on screen</b>, for an approval, as today, and for the question you are answering. Why: it would sit over the card's own buttons. At size 3 it lies over the middle of Next question today.</li>
+<li>The capsule is the standard glass control of board 15; today it is built by hand in the transcript view. A letter passing under it shows faintly at the rim. That is the system's glass, and it stays: the arrow is clear in light and dark.</li>
 </ul>
 </section>
 <section class="sc">
@@ -404,10 +408,49 @@ body{margin:0}
 <li>A match inside a sent message is reversed, as today: on <code>onFill</code> in <code>accentFill</code> ink, the same in light and dark (board 15).</li>
 </ul>
 </section>
+<section class="sc lo">
+<p class="h">After Find closes</p>
+<div class="lb"><p class="m">With pull request 9204, captured 2026-12-22</p><p class="m">Proposed</p></div>
+<div class="pr">
+<div class="cap" role="img" aria-label="With pull request 9204: Find is closed, and the found word, marker, stands alone in a grey pill at the left margin, under a long sent message whose last line holds the same word unmarked"><img src="/_blob/6dc3fea5689ad1703c3ee4214f34a23f" alt=""></div>
+<div class="ph sp" style="height:812px">
+<div class="tb"><button class="gb" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5l-7 7 7 7"/></svg></button><span class="gap"></span><div class="gp"><button aria-label="Session details"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01"/></svg></button><button aria-label="Find"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button></div></div>
+<h2 class="ct">Fix dead-letter replays that drop signatures</h2>
+<p class="m" style="padding:2px 0 4px">harbor</p>
+<div class="blk fadetop" style="border-radius:0 0 12px 12px;padding:0 8px 4px">
+<p class="bub" style="border-radius:0 0 20px 20px;padding-top:4px">Stage 14<br>Stage 15<br>Stage 16<br>Stage 17<br>Stage 18<br>Stage 19<br>Stage 20<br>Stage 21<br>Stage 22<br>Stage 23<br>Stage 24<br>Stage 25<br>Record the verification <span class="hl cur">marker</span></p>
+</div>
+<p class="p" style="padding-top:20px">Looking at the code this touches before I change anything.</p>
+<div class="r"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg><span class="t i">Read internal/dispatch/dispatcher.go</span><i class="cv"></i></div>
+<p class="p">I've read <span class="c">internal/dispatch/dispatcher.go</span>. Here's how I'd go about it:</p>
+<p class="p" style="padding-top:12px">1. Make the change in the smallest place that covers it.</p>
+<div class="dock" style="position:absolute;left:16px;right:16px;bottom:16px">
+<div class="flo"><button class="gb mid" aria-label="Jump to latest"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button><button class="gb" aria-label="Needs you: open the next session that needs you"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
+<div class="cmp"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Message</span><span class="disc off"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div>
+</div>
+</div>
+</div>
+<ul class="ul">
+<li><b>Nothing is repeated under a block that shows the words.</b> The word stays marked where it sits, its block stays on wash, and both go when you read on, as today.</li>
+<li><b>Its line rests in clear view.</b> If the heading, the composer or a floating button would cover the line, the transcript moves it to the middle of the room, as a Board search hit does. If it is already clear, nothing moves. This holds anywhere in a block of any length.</li>
+<li><b>What Find opened or showed goes back as it was,</b> and nothing stands in for the words (board 12). If a fold hides them, the row that holds them stays in view where the match was. If the transcript's level hides the whole row, such as a thought at Chat, the row goes again and the page stays where it was reading, at the nearest row still shown.</li>
+</ul>
+<div class="pr" style="padding-top:8px">
+<ul class="ul" style="width:402px;flex:none">
+<li><b>The words stand apart only when the block hides them:</b> a code block cut to its first lines, or a line of code or a table that runs off the side. Find does not open a long code block's own Show all. The block stays in one piece with the found line under it, both while Find is open and after.</li>
+<li>Then the whole line shows under the block, on the block's side and in the block's own face, with the word marked. Never one word alone.</li>
+</ul>
+<div class="ph sp" style="padding-top:16px">
+<div class="b" style="padding-bottom:0"><p class="c">for _, item := range batch {
+  if err := d.send(ctx, item); err != nil {</p><p class="m" style="display:flex;align-items:center;justify-content:center;height:44px;margin:10px -12px 0;border-top:1px solid var(--hair);font-weight:500;color:var(--ink2)">Show all 41 lines<i class="cv op"></i></p></div>
+<div class="blk" style="margin-top:12px;padding:4px 8px"><p class="c">copy.Header.Set("X-Replay", <span class="hl cur">marker</span>)</p></div>
+</div>
+</div>
+</section>
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3425}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3842}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};

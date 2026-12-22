@@ -166,7 +166,8 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
 - New York (the system serif) for agent prose and large titles, SF for
   controls, SF Mono for code and paths. Use text styles that inherit the
   device's Evener text size. Code, file contents, and output use the code
-  size. Both respect the person's iOS accessibility size as a minimum.
+  size. Both respect the person's iOS accessibility size as a minimum, up to
+  the app's largest, `ReadingPreferences.largestSize`.
   Keep fixed point sizes inside `EvenerDesign`.
 - SF Symbols for icons. System controls, sheets, and menus before custom
   ones.

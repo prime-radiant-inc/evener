@@ -63,6 +63,9 @@ public enum SessionEntityLink: Hashable, Sendable {
         return (value >> 76) & 15 == 7 && (value >> 62) & 3 == 2
     }
 
+    /// About a line and a half of a reply on a phone.
+    private static let titleLimit = 60
+
     /// Links each bare id. The link reads as the entity's title from `titles`
     /// (keyed by id), or as a short handle when the id has no usable title.
     /// `untitled` runs once for each job or agent id whose title is not in `titles`.
@@ -89,8 +92,8 @@ public enum SessionEntityLink: Hashable, Sendable {
             let lower = linked.characters.index(linked.startIndex, offsetBy: edit.offset)
             let upper = linked.characters.index(lower, offsetBy: edit.length)
             if !edit.id.hasPrefix("watch_"), readableTitle(titles[edit.id], id: edit.id) == nil { untitled() }
-            var label = AttributedString(readableLabel(for: edit.id, title: titles[edit.id]),
-                                         attributes: linked[lower..<upper].runs.first?.attributes ?? AttributeContainer())
+            var label = readableLabel(for: edit.id, title: titles[edit.id],
+                                      spelled: AttributedString(linked[lower..<upper]))
             label.link = URL(string: edit.id)
             linked.replaceSubrange(lower..<upper, with: label)
         }
@@ -103,11 +106,26 @@ public enum SessionEntityLink: Hashable, Sendable {
         return title
     }
 
-    private static func readableLabel(for id: String, title: String?) -> String {
-        if let title = readableTitle(title, id: id) { return title }
+    /// `spelled` is the id as the text holds it. A title takes its first
+    /// stretch's attributes. A short handle keeps the letters of the id it
+    /// shows as they are, marks included, and the words it adds take only the
+    /// text's style.
+    private static func readableLabel(for id: String, title: String?, spelled: AttributedString) -> AttributedString {
+        let first = spelled.runs.first
+        if let title = readableTitle(title, id: id) {
+            return AttributedString(clip(firstLine(title), titleLimit), attributes: first?.attributes ?? AttributeContainer())
+        }
+        var added = AttributeContainer()
+        added.inlinePresentationIntent = first?.inlinePresentationIntent
         let kind = id.prefix { $0 != "_" }
-        let tail = kind == "job" ? String(id.split(separator: "_").last ?? "") : String(id.suffix(8))
-        return "\(kind == "dlg" ? "agent" : String(kind)) \(tail)"
+        let tailLength = kind == "job" ? (id.split(separator: "_").last?.count ?? 0) : min(8, id.count)
+        let kindEnd = spelled.characters.index(spelled.startIndex, offsetBy: kind.count)
+        let tailStart = spelled.characters.index(spelled.endIndex, offsetBy: -tailLength)
+        var label = kind == "dlg"
+            ? AttributedString("agent", attributes: added) : AttributedString(spelled[spelled.startIndex..<kindEnd])
+        label.append(AttributedString(" ", attributes: added))
+        label.append(AttributedString(spelled[tailStart..<spelled.endIndex]))
+        return label
     }
 }
 

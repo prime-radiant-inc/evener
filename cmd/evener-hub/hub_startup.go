@@ -781,6 +781,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 	web := newWebServer(hubcore.WebConfig{
 		HubAddr:                   r.boundAddr,
 		LocalHostName:             localHostName,
+		HubName:                   cfg.HubName,
 		AuthToken:                 r.authToken,
 		PublicURL:                 cfg.PublicURL,
 		HubStateRoot:              cfg.HubStateRoot,

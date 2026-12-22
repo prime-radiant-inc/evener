@@ -31,7 +31,7 @@ function keydown(init: KeyboardEventInit): KeyboardEvent {
 // defined explicitly (500px) so the page-scroll step has geometry to read.
 function renderPaneKeys(
   paneId: string,
-  { mounted = true, requestOlder }: { mounted?: boolean; requestOlder?: () => void } = {},
+  { mounted = true, pageAtBoundary }: { mounted?: boolean; pageAtBoundary?: (direction: -1 | 1) => void } = {},
 ) {
   const el = document.createElement("div");
   Object.defineProperty(el, "clientHeight", { value: 500, configurable: true });
@@ -57,7 +57,7 @@ function renderPaneKeys(
   });
   const markReaderScrolledUp = vi.fn();
   const hook = renderHook(() =>
-    useTranscriptScrollKeys({ paneId, listRef, jumpToBottom, markGesture, markReaderScrolledUp, requestOlder }),
+    useTranscriptScrollKeys({ paneId, listRef, jumpToBottom, markGesture, markReaderScrolledUp, pageAtBoundary }),
   );
   return { el, scrollToIndex, jumpToBottom, markGesture, markReaderScrolledUp, markedAt, unmount: hook.unmount };
 }
@@ -417,21 +417,21 @@ test.each([
   ["Alt+Shift+ArrowUp", { key: "ArrowUp", code: "ArrowUp", altKey: true, shiftKey: true }],
   ["Alt+Home", { key: "Home", code: "Home", altKey: true }],
 ])("%s at the top requests the older page", (_label, chord) => {
-  const requestOlder = vi.fn();
-  const a = renderPaneKeys("pane_a", { requestOlder });
+  const pageAtBoundary = vi.fn();
+  const a = renderPaneKeys("pane_a", { pageAtBoundary });
   workspaceStore.setState({ focusedPaneId: "pane_a" });
   clampScrollTop(a.el, 2000);
   a.el.scrollTop = 0;
 
   document.body.dispatchEvent(keydown(chord));
 
-  expect(requestOlder).toHaveBeenCalledOnce();
+  expect(pageAtBoundary.mock.calls).toEqual([[-1]]);
   expect(a.el.scrollTop).toBe(0);
 });
 
 test("up-chords below the top scroll without requesting the older page", () => {
-  const requestOlder = vi.fn();
-  const a = renderPaneKeys("pane_a", { requestOlder });
+  const pageAtBoundary = vi.fn();
+  const a = renderPaneKeys("pane_a", { pageAtBoundary });
   workspaceStore.setState({ focusedPaneId: "pane_a" });
   a.el.scrollTop = 1000;
 
@@ -439,7 +439,7 @@ test("up-chords below the top scroll without requesting the older page", () => {
   document.body.dispatchEvent(keydown({ key: "ArrowUp", code: "ArrowUp", altKey: true, shiftKey: true }));
   document.body.dispatchEvent(keydown({ key: "Home", code: "Home", altKey: true }));
 
-  expect(requestOlder).not.toHaveBeenCalled();
+  expect(pageAtBoundary).not.toHaveBeenCalled();
 });
 
 test("a Find landing at the top does not page, and Alt+ArrowUp there does", async () => {

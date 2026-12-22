@@ -213,3 +213,109 @@ struct TranscriptEndFollowingTests {
         #expect(measured.following(from: inSight, isFollowing: false, motion: .still) == .follow)
     }
 }
+
+/// Following across one change of the screen after another, starting at the
+/// end. The offsets and heights are recorded from the app.
+struct TranscriptEndFollowerTests {
+    /// The working conversation at the largest text size, at its end.
+    private var opened = Followed(top: 3713.333, content: 4122, viewport: 408.667)
+
+    private struct Followed {
+        var follower = TranscriptEndFollower()
+        var isFollowing = true
+        /// The last change asked for the end to be brought back.
+        var endComesBack = false
+        var watch: TranscriptEndWatch
+
+        init(top: CGFloat, content: CGFloat, viewport: CGFloat) {
+            watch = TranscriptEndWatch(readableTop: top, viewportHeight: viewport, contentHeight: content)
+        }
+
+        mutating func move(to top: CGFloat, content: CGFloat, motion: TranscriptEndWatch.Motion = .still) {
+            let old = watch
+            watch = TranscriptEndWatch(readableTop: top, viewportHeight: old.viewportHeight, contentHeight: content)
+            let decision = follower.following(from: old, to: watch, isFollowing: isFollowing, motion: motion)
+            endComesBack = decision == .bringBackEnd
+            switch decision {
+            case .follow, .bringBackEnd: isFollowing = true
+            case .leave: isFollowing = false
+            case .keep: break
+            }
+        }
+    }
+
+    @Test mutating func aListThatDipsFromTheEndAndReturnsAsItsHeightChangesIsFollowed() {
+        opened.move(to: 3248, content: 4122)
+        #expect(!opened.isFollowing)
+        opened.move(to: 3713.3333, content: 4628)
+        #expect(opened.isFollowing)
+        // The end is not in sight there, so it has to come back.
+        #expect(opened.endComesBack)
+        opened.move(to: 3713.3333, content: 4122)
+        #expect(opened.isFollowing)
+    }
+
+    @Test mutating func aListThatDipsFromTheEndAndReturnsAtTheSameHeightIsFollowed() {
+        opened.move(to: 3248, content: 4122)
+        opened.move(to: 3713.333, content: 4122)
+        #expect(opened.isFollowing)
+    }
+
+    @Test mutating func aReaderWhoMovesBackWithoutAFingerAndStaysIsLeftThere() {
+        opened.move(to: 3248, content: 4122)
+        for content: CGFloat in [4628, 4122, 4327, 3900] {
+            opened.move(to: 3248, content: content)
+            #expect(!opened.isFollowing)
+        }
+        // Rows measured above them move the offset, short of the end.
+        opened.move(to: 3448, content: 4322)
+        #expect(!opened.isFollowing)
+    }
+
+    @Test func anOlderPageArrivingAboveAReaderIsNotTheirReturn() {
+        // A tap on the status bar scrolls to the top with nothing said to
+        // be scrolling the list. On the way an older page arrives above,
+        // and the offset passes the place the reader left from.
+        var tapped = Followed(top: 3894.667, content: 4470, viewport: 575.333)
+        for (top, content) in [(3466.333, 4470), (2923, 4470), (2923, 4768), (2471, 4767), (6869.974, 9299),
+                               (3841.667, 7390), (797, 7390)] as [(CGFloat, CGFloat)] {
+            tapped.move(to: top, content: content)
+            #expect(!tapped.isFollowing)
+        }
+    }
+
+    @Test(arguments: [TranscriptEndWatch.Motion.reader, .other])
+    func aScrollAfterLeavingMakesTheLeaveFinal(motion: TranscriptEndWatch.Motion) {
+        var scrolled = opened
+        scrolled.move(to: 3248, content: 4122)
+        scrolled.follower.scrolls()
+        scrolled.move(to: 3100, content: 4122, motion: motion)
+        scrolled.move(to: 3713.333, content: 4628, motion: motion)
+        #expect(!scrolled.isFollowing)
+        // Nor does it count once the scroll is over.
+        scrolled.move(to: 3248, content: 4628)
+        scrolled.move(to: 3713.333, content: 4628)
+        #expect(!scrolled.isFollowing)
+        // Reaching the end does.
+        scrolled.move(to: 4219.333, content: 4628, motion: motion)
+        #expect(scrolled.isFollowing)
+    }
+
+    @Test mutating func aLeaveByFingerIsFinal() {
+        opened.follower.scrolls()
+        opened.move(to: 3248, content: 4122, motion: .reader)
+        opened.move(to: 3713.333, content: 4628)
+        #expect(!opened.isFollowing)
+    }
+
+    @Test mutating func aReturnEndsWithTheLeaveItFollowed() {
+        opened.move(to: 3248, content: 4122)
+        opened.move(to: 3713.333, content: 4122)
+        // The app stops following with no move for the follower to see,
+        // so only the return can have ended the earlier leave.
+        opened.isFollowing = false
+        opened.move(to: 3248, content: 4122)
+        opened.move(to: 3713.333, content: 4628)
+        #expect(!opened.isFollowing)
+    }
+}

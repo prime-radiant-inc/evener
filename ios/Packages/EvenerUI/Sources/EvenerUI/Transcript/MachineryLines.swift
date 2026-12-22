@@ -49,9 +49,8 @@ struct StepLine: View, Equatable {
                         // its errands read quieter than its replies.
                         FoldLine(
                             words: Text(verbatim: words.intent).italic(),
-                            kept: failed
-                                ? Text("· failed", comment: "After a tool call's words in the transcript, when the call failed.")
-                                    .foregroundStyle(Signal.failed.ink)
+                            failure: failed
+                                ? Text("failed", comment: "After a tool call's words in the transcript and a dot, when the call failed.")
                                 : nil,
                             style: .rowAside, isOpen: isOpen)
                     }
@@ -382,12 +381,12 @@ private struct StepInput: View {
         if parts.last == "" { parts.removeLast() }
         return parts
     }
+}
 
-    /// The text with a zero-width space between its characters, so a line
-    /// can break after any character and has no word to hyphenate.
-    private func breakableAnywhere(_ text: String) -> String {
-        text.map(String.init).joined(separator: "\u{200B}")
-    }
+/// The text with a zero-width space between its characters, so a line can
+/// break after any character and has no word to hyphenate.
+func breakableAnywhere(_ text: String) -> String {
+    text.map(String.init).joined(separator: "\u{200B}")
 }
 
 /// The line that heads a stretch of work and opens to it: how many actions
@@ -399,9 +398,6 @@ struct ActionGroupLine: View {
     let toggle: () -> Void
 
     var body: some View {
-        let countLabel = Text(
-            "^[\(tally.count) action](inflect: true)",
-            comment: "An action group's count line in the transcript: how many actions the agent took between two things it said.")
         ZStack(alignment: .topLeading) {
             if let signal {
                 RowSlotMark(
@@ -409,14 +405,15 @@ struct ActionGroupLine: View {
                     identifier: signal == .working ? "transcript.actionGroup.working" : "transcript.actionGroup.failed")
             }
             Button(action: toggle) {
-                RowSlot { FoldLine(words: countLabel, kept: failedWords, isOpen: isOpen) }
+                RowSlot { FoldLine(words: Self.count(tally), failure: Self.failed(tally), isOpen: isOpen) }
             }
             .buttonStyle(.plain)
+            // One element however its words wrap.
             .accessibilityLabel(tally.failed > 0
                 ? Text(
                     "^[\(tally.count) action](inflect: true), \(tally.failed) failed",
                     comment: "VoiceOver label of an action group's count line when some of its actions failed. The variables are how many actions it holds and how many of them failed.")
-                : countLabel)
+                : Self.count(tally))
             .accessibilityValue(foldedValue(isOpen))
             .accessibilityIdentifier("transcript.actionGroup")
         }
@@ -429,12 +426,19 @@ struct ActionGroupLine: View {
         return tally.failed > 0 ? .failed : nil
     }
 
-    private var failedWords: Text? {
+    /// How many actions the stretch holds.
+    static func count(_ tally: ActionTally) -> Text {
+        Text(
+            "^[\(tally.count) action](inflect: true)",
+            comment: "An action group's count line in the transcript: how many actions the agent took between two things it said.")
+    }
+
+    /// How many of them failed, when any did.
+    static func failed(_ tally: ActionTally) -> Text? {
         guard tally.failed > 0 else { return nil }
         return Text(
-            "· \(tally.failed) failed",
-            comment: "After an action group's count in the transcript: how many of its actions failed. The variable is that number.")
-            .foregroundStyle(Signal.failed.ink)
+            "\(tally.failed) failed",
+            comment: "An action group's count line in the transcript: how many of its actions failed. The variable is that number.")
     }
 }
 
@@ -443,47 +447,100 @@ struct ActionGroupLine: View {
 /// secondary ink; `style` says whose words they are.
 ///
 /// At ordinary text sizes a folded row is one line. Words too long for it
-/// are cut at their end, and what follows them stays: `kept`, then the
-/// chevron. An open row shows all of its words. So does a row at
-/// accessibility sizes, where a line holds only a few, unless it sets
-/// `foldedLines`. Words that wrap carry the chevron after the last of them.
+/// are cut at their end, and what follows them stays: the failure after
+/// its dot, then the chevron. An open row shows all of its words. At
+/// accessibility sizes, where a line holds only a few, a folded row's words
+/// wrap to `foldedLines` before they are cut. Words that wrap and are not
+/// cut carry the chevron after the last of them. A row with a failure that
+/// does not fit one line there gives its words the whole width, and the
+/// failure starts the next line with no dot, the chevron after it.
 struct FoldLine: View {
     let words: Text
-    /// Words after `words` that are never cut, in the app's own voice: that
-    /// a call failed.
-    var kept: Text?
+    /// How the row failed, in the app's own voice: "failed", "2 failed".
+    /// It is never cut, and follows the words after a dot, in the failed
+    /// ink.
+    var failure: Text?
     var style = TextStyle.row
     let isOpen: Bool
-    /// At accessibility sizes, the most lines the words keep while folded,
-    /// cut at their end with the chevron after them; nil keeps them all.
-    var foldedLines: Int?
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.readingTextScale) private var readingScale
+
+    /// At accessibility sizes, the most lines the words keep while folded.
+    private static let foldedLines = 3
 
     /// The space between a row's words and what follows them.
     private static let spacing: CGFloat = 5
 
     var body: some View {
-        if isOpen || (textSize.isAccessibilitySize && foldedLines == nil) {
-            Self.text(run, style: style, isOpen: isOpen)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            HStack(alignment: .lastTextBaseline, spacing: Self.spacing) {
-                words.textStyle(style).lineLimit(textSize.isAccessibilitySize ? foldedLines : 1)
-                kept?.textStyle(.row).fixedSize()
-                FoldMark(isOpen: isOpen).image
-                    .textStyle(.mark)
-                    .foregroundStyle(FoldMark.ink)
-                    .accessibilityHidden(true)
+        if textSize.isAccessibilitySize, let failure {
+            // The run is one line, dot and all, when it fits. Otherwise the
+            // words take the whole width and the failure starts the line
+            // under them, so no line starts with a dot. The run fits only
+            // where it would with either chevron, which differ in width, so
+            // opening the row never moves its failure to another line.
+            ViewThatFits(in: .horizontal) {
+                ZStack(alignment: .topLeading) {
+                    Self.text(run, style: style, isOpen: isOpen)
+                    Self.text(run, style: style, isOpen: !isOpen).hidden().accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    words.textStyle(style)
+                        .lineLimit(isOpen ? nil : Self.foldedLines)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Self.text(failure.foregroundStyle(Signal.failed.ink), isOpen: isOpen)
+                }
             }
-            .foregroundStyle(Theme.inkSecondary)
+        } else if isOpen {
+            whole
+        } else if textSize.isAccessibilitySize {
+            // Unseen, the whole run held to its lines sets the room the row
+            // takes. The run shows whole when it fits that room, and cut,
+            // with the failure and the chevron after the cut, when not.
+            whole.lineLimit(Self.foldedLines).hidden().accessibilityHidden(true)
+                .overlay(alignment: .topLeading) {
+                    ViewThatFits(in: .vertical) {
+                        whole
+                        cut(lines: Self.foldedLines)
+                    }
+                }
+        } else {
+            cut(lines: 1)
         }
     }
 
-    /// The words and what is kept after them as one run of text.
+    /// The words, the failure and the chevron as one run, every word shown.
+    private var whole: some View {
+        Self.text(run, style: style, isOpen: isOpen)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The words held to `lines`, cut at their end, then the failure and
+    /// the chevron.
+    private func cut(lines: Int) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: Self.spacing) {
+            words.textStyle(style).lineLimit(lines)
+            dottedFailure?.textStyle(.row).fixedSize()
+            FoldMark(isOpen: isOpen).image
+                .textStyle(.mark)
+                .foregroundStyle(FoldMark.ink)
+                .accessibilityHidden(true)
+        }
+        .foregroundStyle(Theme.inkSecondary)
+    }
+
+    /// The words and the failure after them as one run of text.
     private var run: Text {
-        guard let kept else { return words }
-        return Text("\(words) \(kept.font(TextStyle.row.font.scaled(by: readingScale)))")
+        guard let dottedFailure else { return words }
+        return Text("\(words) \(dottedFailure.font(TextStyle.row.font.scaled(by: readingScale)))")
+    }
+
+    /// The failure after its dot, as it follows the words on their line.
+    private var dottedFailure: Text? {
+        failure.map {
+            Text("· \($0)", comment: "After a row's words in the transcript, before how the row failed.")
+                .foregroundStyle(Signal.failed.ink)
+        }
     }
 
     /// The row's words and its chevron as one text, so the chevron follows
@@ -528,7 +585,7 @@ struct FoldMark {
     var image: Image { Image(systemName: isOpen ? "chevron.down" : "chevron.forward") }
 }
 
-/// A thought, folded to one line that opens to its text.
+/// A thought, folded to a line that opens to its text.
 struct ThoughtLine: View, Equatable {
     let text: String
     /// The hub's preview and character count for the thought, kept while its
@@ -536,21 +593,24 @@ struct ThoughtLine: View, Equatable {
     let preview: String?
     let characterCount: Int?
     let duration: TimeInterval?
+    var isStreaming = false
     let isOpen: Bool
     let toggle: () -> Void
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.readingTextScale) private var readingScale
     /// Parsed while the line is still folded, so it opens already set.
     @State private var content = MarkdownContent()
 
     nonisolated static func == (lhs: ThoughtLine, rhs: ThoughtLine) -> Bool {
         lhs.text == rhs.text && lhs.preview == rhs.preview && lhs.characterCount == rhs.characterCount
-            && lhs.duration == rhs.duration
+            && lhs.duration == rhs.duration && lhs.isStreaming == rhs.isStreaming
             && lhs.isOpen == rhs.isOpen
     }
 
     var body: some View {
         let facts = ThoughtLineFacts(
-            text: text, preview: preview, characterCount: characterCount, isOpen: isOpen)
+            text: text, preview: preview, characterCount: characterCount, isStreaming: isStreaming,
+            isOpen: isOpen)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
                 RowSlot { line(facts) }
@@ -586,9 +646,13 @@ struct ThoughtLine: View, Equatable {
     /// The thought's preview words, its size and the chevron as one line
     /// of text; open, the plain word stands for the words its body shows.
     /// Long preview words are cut short so the size stays on the line;
-    /// where even the shortest cut does not fit, the line wraps.
+    /// where even the shortest cut does not fit, the line wraps. Folded at
+    /// accessibility sizes, the preview words wrap as a step's intent does,
+    /// and the size and the time are left for the opened line.
     @ViewBuilder private func line(_ facts: ThoughtLineFacts) -> some View {
-        if let preview = facts.preview {
+        if textSize.isAccessibilitySize, !isOpen, let preview = facts.preview {
+            FoldLine(words: Text(verbatim: preview).italic(), style: .rowAside, isOpen: isOpen)
+        } else if let preview = facts.preview {
             let words = { (length: Int) in
                 MachineryWords.thought(
                     preview: Self.cut(preview, to: length), tokens: facts.tokens, duration: duration,

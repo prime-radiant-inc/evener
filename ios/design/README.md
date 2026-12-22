@@ -73,7 +73,8 @@ not needed to read or change them.
 [boards/canvas.json](boards/canvas.json) is the canvas's index: each
 board's number, title, size and place. Boards 3 and 4 have dark copies (5
 and 6), which sit to their right in the same row. Boards 16 to 21 have dark
-copies (22 to 27), which sit under them.
+copies (22 to 27), which sit under them. Board 28 has a dark copy (29),
+which sits under it.
 
 A panel or phone marked "Today" or "Current build" is the before picture.
 It does not follow the app.
@@ -82,10 +83,11 @@ Two things do not load from disk:
 
 - `./support.js`, the design canvas's own runtime. Every board asks for it.
   The board renders without it.
-- The screenshots of the app. Ten boards (1, 8, 14, 16, 17, 18, 19, 20, 21
-  and 22) show 43 distinct screenshots through addresses of the form
-  `/_blob/<id>`. The images exist only inside the design canvas. On boards
-  14 and 16 to 22, each screenshot's panel carries its description
+- The screenshots of the app. Thirteen boards (1, 8, 14, 16, 17, 18, 19, 20,
+  21, 22, 24, 28 and 30) show 47 distinct screenshots through addresses of
+  the form `/_blob/<id>`. The images exist only inside the design canvas. On
+  boards 14, 16 to 22, 24, 28 and 30, each screenshot's panel carries its
+  description
   (`role="img"` and `aria-label` on `.cap`) and draws it behind the image,
   so where the image does not load the panel shows what it showed. On
   boards 1 and 8 the image's own `alt` text says what it shows.
@@ -125,6 +127,9 @@ properties on the classes `.L` (light) and `.D` (dark).
 | 25 | Evidence pages, dark | [EvidenceDark.dc.html](boards/EvidenceDark.dc.html) | | Board 19's proposed phones in dark. |
 | 26 | Session details, dark | [DetailsDark.dc.html](boards/DetailsDark.dc.html) | | Board 20's proposed phones in dark. |
 | 27 | The Board at the largest text size, dark | [BoardLargestDark.dc.html](boards/BoardLargestDark.dc.html) | | Board 21's proposed phones in dark. |
+| 28 | The message box at the largest text size | [ComposerLargest.dc.html](boards/ComposerLargest.dc.html) | 29 | Typing at accessibility sizes: two lines of the message stay readable, the box stops at the header, and what gives way, in order. |
+| 29 | The message box at the largest text size, dark | [ComposerLargestDark.dc.html](boards/ComposerLargestDark.dc.html) | | Board 28's proposed phones in dark. |
+| 30 | Typing in landscape | [ComposerLandscape.dc.html](boards/ComposerLandscape.dc.html) | | The toolbar and heading step aside while typing, for a message and for an answer. |
 
 Boards 9, 10 and 11 are a record of what was weighed. Build from the
 others. Each screen board (16 to 21) opens with three panels: what changes
@@ -137,7 +142,7 @@ id, a path from the root of the disk, or a row mid-swipe.
 ## Foundations
 
 The values here come from board 2, from board 15, and from the stylesheet
-shared by boards 15 to 27 ([src/shared.css](src/shared.css)). Code symbols
+shared by boards 15 to 30 ([src/shared.css](src/shared.css)). Code symbols
 are in [Theme.swift](../Packages/EvenerUI/Sources/EvenerDesign/Theme.swift),
 [TextStyle.swift](../Packages/EvenerUI/Sources/EvenerDesign/TextStyle.swift),
 [Layout.swift](../Packages/EvenerUI/Sources/EvenerDesign/Layout.swift),
@@ -245,7 +250,7 @@ smallest step is 2.
 | s | 8 | Between the parts of a card; between cards in the dock; between a mark and words (board 15) | `Space.s` |
 | m | 12 | Above and below a row's words; between two buttons (board 15) | `Space.m` |
 | l | 16 | The inside of a card, on all four sides (board 15) | `Space.l` |
-| xl | 24 | Above a section title (board 15); turn to turn (board 2) | `Space.xl` |
+| xl | 24 | Above a section title (board 15); above a person's message, a time marker, or a new turn's prose (board 2) | `Space.xl` |
 | xxl | 32 | Between an empty state and the next group (board 15); a change of day, the unread divider (board 2) | `Space.xxl` |
 
 Board 2 says every step scales with body text and takes the Compact spacing
@@ -284,7 +289,7 @@ Vertical rhythm in the transcript (board 2):
 | Row and row | 0 | Slots touch; the slot's own 12 + 12 is the air. |
 | Prose and a row | 4 (`xs`) | With the slot's padding it reads as 16. |
 | What a row opens | Starts 4 under the line, ends 12 above the next slot | The opened part belongs to its line. |
-| Turn and turn | 24 (`xl`) | Above a person's message, above a time marker. |
+| Turn and turn | 24 (`xl`) | Above a person's message, a time marker, or a new turn's prose, measured from words to words: a row on one side supplies 12 of it with its slot. Between two rows it is a gap of 12 between their slots, so a new turn's first row has its words 36 from the words above, where rows of one turn are 24 apart. |
 | A change of day, the unread divider | 32 (`xxl`) | The only larger break. |
 
 Markers (board 4): a time has 24 above and 8 below; a
@@ -542,8 +547,9 @@ shows the rest.
 A tap opens the one row tapped, one step deeper, and never opens or closes
 another. Closing a stretch keeps what was open inside it. What the person
 opened stays open per conversation on the phone, across leaving, reopening
-and a relaunch. Each notice folds alone. Only a level change made on the
-phone resets what is open.
+and a relaunch. A warning the app cannot place in a turn may be folded again
+on return. Each notice folds alone. Only a level change made on the phone
+resets what is open.
 
 A long notice has the sent message's menu on touch and hold, folded or
 opened: Quote in reply, Select text…, Copy, Share. Copy takes the whole
@@ -554,10 +560,12 @@ a read-only transcript of another agent the menu is Copy and Share only
 The taps are: a stretch's count line opens to its intents; an intent opens
 its tool call and body together; the "Full details" row opens the evidence
 page. The intent row is the step's one fold control, and a file's name
-opens the working file. A thought folded shows its opening words in italic
+opens the working file. A thought folded shows the hub's preview, else its
+last line with words, in italic
 New York with its estimated token count ("· ~20 tokens"). Opened, or
-before its body has loaded, its line reads "Thought · ~20 tokens", so the
-opening words are not shown twice.
+before its body has loaded, its line reads "Thought · ~20 tokens", so no
+words are shown twice. A thought still being written shows its opening words
+where recorded thinking is on, and otherwise that same line without words.
 
 A fold on another page ("Arguments", "Result details", "1 finished agent")
 takes the same chevron after the words, at the text edge.
@@ -586,7 +594,7 @@ one row one step deeper.
 |---|---|---|---|
 | Primary | Accent fill, `onAccent` words | It answers something that is waiting: Allow once, Send answer, Retry, New session on an empty Board. One per surface. | `.ink` (`InkButtonStyle`) |
 | Quiet | Wash fill, ink words | Everything else, offers included: Deny, Steer now, Turn on notifications | `.quiet` (`QuietButtonStyle`) |
-| Option | A full-width row on wash at `block` radius | Picking one answer | `.option` (`OptionButtonStyle`, corner 14) |
+| Option | A full-width row on wash at `block` radius; its mark lines up with the first line of its words | Picking one answer | `.option` (`OptionButtonStyle`, `Radius.block`, 12 at the sides) |
 
 All three are 44 pt high (board 15), and 44 is their least height. Primary
 and quiet are capsules that hug their words, 20 at the sides. At
@@ -629,6 +637,9 @@ until the last question clears (board 17). In code `TranscriptView` places
 `TranscriptApproval` and then `QuestionDock` as the last items of the
 transcript's own stack.
 
+Jump to latest steps aside while any of the card is on screen, for an
+approval and for the question being answered (boards 17 and 18).
+
 With the composer hidden, Send and the Stop in its disc are away while a
 decision is up. At an approval card Deny is the way
 out, so no separate Stop takes room, and stopping the turn stays two taps
@@ -644,8 +655,8 @@ corner 22. Board 17 keeps "the six-line cap" on the draft. In code
 `DraftField` (in `ComposerBar.swift`) lets the field grow to `mostLines` lines
 and then scroll. That is 6 at ordinary sizes and 3 in a short window; 4 and
 2 at accessibility sizes; 3 and 1 at the largest accessibility sizes.
-Board 13 does not draw the composer ("The composer is left out"), so message
-entry stays at every size with those caps.
+Board 13 leaves the composer out; boards 28 to 30 draw it while typing at
+accessibility sizes and in landscape.
 
 ### Marking a match
 
@@ -681,20 +692,16 @@ the same change.
 | No warning chip and no tint grounds (board 2) | `SignalChip` and `Signal.tint` |
 | Status marks: dot 11, diamond 9 square, ring 11 with 1.8 stroke | `StatusMark` side 13 with proportional shapes (see the marks table) |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
-| Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions, 7 between mark and state word |
+| Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions, 7 between mark and state word. `DockCardHeader` (question, approval and harness permission cards): 7 between mark and state word. `TranscriptApproval` and `AcpPermissionDock`: 12 between parts |
 | One chevron, `TextStyle.mark` | `NeedsYouCard`'s chevron is `.caption` semibold |
-| Option row: 12 inside at the sides, `block` radius | `OptionButtonStyle`: 16 at the sides, corner 14 |
-| Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size |
+| Primary and quiet buttons take the full width at accessibility sizes, approval buttons and Retry stacked | The flat button styles hug their label at every size. `TranscriptApproval` stacks its pair only when it will not fit a line, at the trailing edge, and `FailedTurnCard` keeps Retry at the trailing edge |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | A long notice has the sent message's menu on touch and hold, folded or opened (board 3) | Only a notice that opens in its own line gets it: `FoldedNotice` (`Transcript/NoticeViews.swift`) attaches `messageMenu` only when `NoticeWords.wholeText` is set. Two kinds get none. A notice whose long text opens beneath a short caption (a compaction summary, handed-over notes, a refreshed memory, a hook's output) opens a body with `textSelection(.enabled)` and no menu, so nothing copies the whole notice. A notification row's folded words (`NotificationRow` in `NoticeViews.swift` calls `FoldedNotice` without `wholeText`) have no menu either |
 | An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
-| Starting an agent and messaging one are link rows with "no second state" (board 4), and a row never changes its kind once it is on the page (board 12) | `AgentLink` (`EvenerCore/Transcript/AgentLink.swift`) makes the call a link row only once its agent resolves. Before that, when no agent ever resolves, and when the call failed, it is an ordinary step that opens in place, because there is nowhere to go or an error to read. While Find is on and the row holds the words (`TranscriptRow.heldByFind`), it is a step too, so what matched can show |
-| A message to a job is a link row, like one to an agent (board 4) | `AgentLink` covers `delegate` and `delegate_send` only. A call of the retired `job_send_message` is a step that shows its arguments |
-| A started agent's row and a message's row name the agent (board 4). No board draws an agent with no name | A launch need not name its agent. The row then says "Started an agent" or "Message to an agent" and still goes to it: `AgentLink.name` is nil when neither the call nor the loaded Agents list holds a name, and neither an id nor a description is shown as one |
-| A started agent's row and a message's row go to the agent (board 4). No board draws a menu on them | Touch and hold offers one item, "Full details", which goes to the call's evidence page (`AgentLinkRow`); VoiceOver has it as an action. The page holds what the row leaves out: a launch's prompt, a message's images and reply |
-| At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | A link row's words wrap to as many lines as they need (`DestinationRow.nameLines`) |
+| A message to an agent is a link row (board 4) | `AgentLink` covers `delegate` and `delegate_send` only. A call of the retired `job_send_message` is a step that shows its arguments |
+| At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
+| At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
-| An opened notice's words can be selected, and touch and hold copies the whole notice, as on a sent message (board 3) | A long notice that opens in its own line (`NoticeWords.wholeText`) carries `messageMenu` (`MessageBubbles.swift`) on its fold `Button` in `FoldedNotice` (`NoticeViews.swift`), folded or open: Copy takes the whole notice wherever it is drawn. Its words are selected through the menu's Select text sheet, not in the line, which stays one button; the sheet is offered only where `ConversationView` supplies `messageQuotes`, so in a read-only transcript of another agent (`PushedView`, `AppShell.swift`) the menu has Copy and Share only, as on a sent message there. A notice whose body opens beneath its caption sets `textSelection(.enabled)` on that body and has no `messageMenu`: touch and hold selects a word of the body, and nothing copies the whole notice |
 | "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
 | Identifiers is a link row (board 19) | `IdentifiersFold` (`EvidenceBody.swift`) opens the ids in place under a fold row (`FoldLine`) |
 | A message's subject line is its recipient's name, and a message sent with the retired `job_send_message` is a message like any other (board 19) | `CallSubject` (`EvenerCore/Transcript/CallSubject.swift`) names a message's recipient only through the agent `SessionScope.inlineAgents(for:)` resolves for the call. A `delegate_send` that resolves no agent has no subject line and names its recipient as a "To" title in the body (`EvidenceBody.swift`), which may be an id. `ToolSummary` maps only `delegate_send` to `.message`; `job_send_message` falls to `.job(toolName:operation:)` (its `job_` prefix), so its page is titled "Used a tool" and its subject is the raw tool name, though `InlineAgentResolver` resolves its recipient for the Agent row. A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
@@ -702,6 +709,17 @@ the same change.
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
+| Jump to latest steps aside while a question card is on screen (boards 17 and 18) | Only an approval card does; over a question card it shows while the end is out of sight (`JumpToLatest` in `TranscriptView.swift`) |
+| A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` cuts a list only for a call that did not fail) |
+| A long error keeps to one line, opens to all its words and has the sent message's menu (board 3) | An error event never folds: `AlertRow` folds only with a title or hint, which it lacks, so all its words show, with no menu |
+| A failed agent start shows at Chat (boards 4 and 12) | Chat hides `delegate`, failed or not (`TranscriptProjector.swift`) |
+| With Tool intent and Tool calls off, a failed call is drawn as at Intent (board 12) | It also shows its call's line under the intent |
+| A Find query with a space matches a line break drawn as a space (board 18) | `TranscriptMatch` searches the words as recorded |
+| A long code block that holds a match stays in one piece: a match in sight is marked where it is, and one the block cuts off or hides at its side has its line under the block (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
+| A turn's first row starts 12 pt lower than a row of the same turn (boards 2 and 12) | A count line under an aside of the turn before, such as that turn's own count line, gets no gap (`.besideRow` in `TranscriptBlocks.swift`) |
+| Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | The button floats over the transcript's end (`ConversationDock`) |
+| While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
+| While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | Neither steps aside; the card keeps its options, with Next or Send under them |
 
 Corners set outside the `Radius` scale (every file under
 `ios/Packages/EvenerUI/Sources` that sets one by a number, or by a
@@ -709,9 +727,8 @@ constant that is not a `Radius` step):
 
 | File | Corner | Board step |
 |---|---|---|
-| `EvenerDesign/Buttons.swift` (`OptionButtonStyle`) | 14 | block, 12 |
 | `EvenerDesign/Markdown/BlockSurface.swift` (`BlockSurface.corner`, also used by `MermaidBlockView`) | 12 | block |
-| `EvenerDesign/Layout.swift` (`Metrics.surfaceCorner`, used by `Surfaces.swift`, `DockLayout.swift`, `ConnectionState.swift`, `ComparisonCodeView.swift`, `CodeScanner.swift`) | 22 | surface; board 15 replaces it with `Radius.surface` |
+| `EvenerDesign/Layout.swift` (`Metrics.surfaceCorner`, used by `Surfaces.swift`, `DockLayout.swift`, `ConnectionState.swift`, `ComparisonCodeView.swift`, `CodeScanner.swift`, `BoardDeck.swift`) | 22 | surface; board 15 replaces it with `Radius.surface` |
 | `EvenerDesign/Gallery/GalleryConversation.swift` | 17 | |
 | `EvenerDesign/Gallery/GalleryFrameRecorder.swift` | 14 | block, 12 |
 | `EvenerDesign/Gallery/GalleryParts.swift` | 12 and 8 | block for the 12 |
@@ -719,7 +736,6 @@ constant that is not a `Radius` step):
 | `EvenerUI/Board/BoardSessionRow.swift` | 14 | block, 12 |
 | `EvenerUI/Composer/AttachmentChips.swift` | 12 | chip, 8 |
 | `EvenerUI/Composer/ComposerBar.swift` (the Steer control) | 17 | capsule: board 15 makes Steer a 44 pt quiet button |
-| `EvenerUI/Composer/QuestionDock.swift` | 14 | block, 12 |
 | `EvenerUI/Evidence/EvidenceImages.swift` | 12 | block |
 | `EvenerUI/Shell/CommandPalette.swift` | 12 | block |
 | `EvenerUI/Transcript/MessageBubbles.swift` (`BubbleMetrics.corner`) | 20 | bubble |
@@ -735,24 +751,30 @@ mark's diamond, the pulse trace's ticks) are left out.
 
 ## Largest text sizes
 
-Boards 13 and 21 draw iOS accessibility size 5: body 53, subheadline 49,
-footnote 44. Every role follows its text style, so nothing is a special
-case in the type. What changes is layout.
+The app draws text and code no larger than iOS accessibility size 3: body 40,
+subheadline 36, footnote 33. A person whose iPhone is set to size 4 or 5 sees
+size 3. The cap is one constant, `ReadingPreferences.largestSize`
+(`EvenerUI/Shell/ReadingPreferences.swift`). Boards 13, 21, 27, 28 and 29
+draw that size. Every role follows its text style, so nothing is a special case in
+the type. What changes is layout.
 
 - A row's words wrap to three lines before they truncate. The slot keeps 12
   above and below, and its height follows the lines.
 - A fold chevron is part of the text run, so it follows the last word onto
   whatever line that is. A link chevron stays at the trailing edge, on the
   first line.
-- A folded thought shows its first words, cut at a word so the chevron is
-  never truncated away, and leaves its token count for the opened line.
+- A folded thought that has preview words shows them, wrapped and cut as a
+  step's intent is, with the chevron after them, and leaves its token count
+  for the opened line. One with no preview words keeps the word Thought and
+  its count.
 - Status marks and tool glyphs grow to 20 pt and stop, so the mark column is
   28 and the work edge 44. The voice edge stays 16, and the rail one
   hairline. In code: `MarkColumn` caps at 28 and 20, `StatusMark` at 20,
   and `Metrics.rowLineInset` stays 12.
 - Previews keep their line counts: an agent's words three lines, an output
-  line one. On the Board, the line of what a session is doing stays one
-  line and is cut, and a Recent preview keeps two (board 21).
+  line one. So under a notification row that goes somewhere, a job's output
+  is one line and a concern two. On the Board, the line of what a session is
+  doing stays one line and is cut, and a Recent preview keeps two (board 21).
 - In a card, buttons stack full width with the primary first, and a path
   breaks at a slash or a dot, never inside a word.
 - On the Board, a row gives its width to its title. The age and the pulse
@@ -818,8 +840,9 @@ case in the type. What changes is layout.
 - A level change made on the phone applies at once and resets every row. It
   is the only thing that resets what was opened.
 - A level change from the hub (the Mobile default saved on another device,
-  or the first read after connecting) applies the next time a conversation
-  is opened, never while one is being read.
+  or the first read after connecting) shows at once and resets nothing.
+  Whether another device should move this phone's level at all is still
+  open.
 - A quiet note is drawn as a reply in `inkSecondary`. Full ink is the
   fallback if it reads too faint.
 - A failed turn that can be retried is a card with Retry, because retrying
@@ -875,12 +898,21 @@ The builders and the designer made these calls; most are on no board.
 - A path or command on a call's line never shows a character that is not in
   it.
 - An opened call with no target heads its block with the tool's name alone.
+- An opened call's short preview of structured arguments or results ends
+  with how many items, fields or results it leaves out, in `caption` and
+  tertiary ink. It is not a button.
 - An opened call that returns images shows them in the block's preview slot,
   above the "Full details" row, with loading and tap-to-zoom.
 - At accessibility sizes a path on a call's line is drawn one part per line,
   each cut in the middle if too long, and VoiceOver reads it whole.
 - At accessibility sizes a count line's parts wrap whole, and a part that
   starts a line has no dot.
+- At accessibility sizes a failed step that does not fit one line gives its
+  words the whole width, and its failure takes the line under them with no
+  dot. It is laid out the same folded and open.
+- At accessibility sizes the line that names a file in a patch's preview is
+  the file's name alone, wrapped by character. A deleted file's line keeps
+  its mark. VoiceOver reads the path, and touch and hold copies it.
 - "A hook failed" inside a stretch carries the red diamond and red words.
 - When only one section of the Board has anything in it, the jump strip is
   hidden and no count shows: there is nothing to jump between, and the rows
@@ -901,11 +933,11 @@ guide are updated in the same change.
 
 Boards come two ways:
 
-- **Built from sources:** boards 15 to 27. Edit the files in [src/](src/),
+- **Built from sources:** boards 15 to 30. Edit the files in [src/](src/),
   then rebuild and commit the sources and boards together:
 
   ```sh
-  ios/scripts/build-design-boards.py           # rebuild boards 15 to 27
+  ios/scripts/build-design-boards.py           # rebuild boards 15 to 30
   ios/scripts/build-design-boards.py --check   # write nothing; name each board that differs
   ```
 

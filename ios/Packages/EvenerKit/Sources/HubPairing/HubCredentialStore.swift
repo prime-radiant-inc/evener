@@ -7,19 +7,25 @@ public struct SavedHub: Sendable, Identifiable, Equatable {
     public let name: String
     public let origin: HubOrigin
     public let token: String
+    /// The person chose `name`, so the hub's own name never replaces it.
+    public let namedByPerson: Bool
 
     /// A hub to save under `name`, which is trimmed and must not be empty.
-    public init(id: UUID = UUID(), name: String, credential: HubCredential) throws(HubCredentialStoreError) {
+    public init(
+        id: UUID = UUID(), name: String, credential: HubCredential, namedByPerson: Bool = true
+    ) throws(HubCredentialStoreError) {
         let name = String(name.trimmedLikeJavaScript)
         if name.isEmpty { throw .invalidName }
-        self.init(id: id, validName: name, origin: credential.origin, token: credential.token)
+        self.init(
+            id: id, validName: name, origin: credential.origin, token: credential.token, namedByPerson: namedByPerson)
     }
 
-    init(id: UUID, validName: String, origin: HubOrigin, token: String) {
+    private init(id: UUID, validName: String, origin: HubOrigin, token: String, namedByPerson: Bool) {
         self.id = id
         self.name = validName
         self.origin = origin
         self.token = token
+        self.namedByPerson = namedByPerson
     }
 
     public var credential: HubCredential { HubCredential(origin: origin, token: token) }

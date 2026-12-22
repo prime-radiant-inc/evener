@@ -37,11 +37,16 @@ struct CallPreviewLines: Equatable {
         /// first line.
         var number: Int?
         var text: AttributedString
+        /// The whole path of the file the line names, which `text` may hold
+        /// only the start of; nil for a line that names none.
+        var path: String?
 
         /// The line as VoiceOver reads it: its number, its marker, then its
-        /// words, each where the line has one.
+        /// words, each where the line has one. A file's line is read with its
+        /// whole path, whose end names the file.
         var spoken: String {
-            [number.map { String($0) }, kind.marker, String(text.characters)].compactMap { $0 }.joined(separator: " ")
+            [number.map { String($0) }, kind.marker, path ?? String(text.characters)]
+                .compactMap { $0 }.joined(separator: " ")
         }
     }
 
@@ -132,49 +137,70 @@ struct InlineCommandPreview: Equatable {
 struct CallPreviewLinesView: View {
     let preview: CallPreviewLines
     let identifier: String
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         let width = preview.lines.compactMap(\.number).map { String($0).count }.max() ?? 0
         VStack(alignment: .leading, spacing: 0) {
             ForEach(preview.lines.indices, id: \.self) { index in
                 let line = preview.lines[index]
-                let words = String(line.text.characters)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if let number = line.number {
-                        Text(verbatim: numberText(number, width: width)).foregroundStyle(Theme.inkTertiary)
+                // At accessibility sizes a path's middle would leave a few
+                // letters of it, so a file's line is the file's name alone,
+                // wrapped wherever a line ends, after its mark if the patch
+                // deletes the file. Its words are not the path, so they are
+                // not selectable: touch and hold anywhere on the line copies
+                // the path.
+                if textSize.isAccessibilitySize, let path = line.path {
+                    row(line, width: width) {
+                        Text(verbatim: breakableAnywhere(path.split(separator: "/").last.map(String.init) ?? path))
                     }
-                    if let marker = line.kind.marker {
-                        Text(verbatim: marker).foregroundStyle(Theme.inkSecondary)
-                    }
+                    .contentShape(Rectangle())
+                    .copiesOnLongPress(path)
+                } else {
                     // A line can be selected to copy what the preview holds
                     // of it, past the block's edge: its first 320
                     // characters. The full details hold the whole line.
-                    Text(words.isEmpty ? AttributedString(" ") : line.text)
-                        .foregroundStyle(line.kind.namesFile ? Theme.inkSecondary : Theme.ink)
-                        .textSelection(.enabled)
+                    row(line, width: width) {
+                        Text(line.text.characters.isEmpty ? AttributedString(" ") : line.text)
+                            .textSelection(.enabled)
+                    }
+                    .lineLimit(1)
                 }
-                .textStyle(.code)
-                .lineLimit(1)
-                // A file's line is cut in its middle, so the file's name at
-                // its end survives; any other line is cut at its end.
-                .truncationMode(line.kind.namesFile ? .middle : .tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // Selectable text reaches past its line; VoiceOver's frame
-                // is the line itself.
-                .contentShape(.accessibility, Rectangle())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: line.spoken))
-                .accessibilityAddTraits(.isStaticText)
-                .accessibilityIdentifier("transcript.preview.line")
-                .padding(.horizontal, callBlockInset)
-                // Square: a bare style would take the block's rounded
-                // corners on every line.
-                .background(tint(line.kind), in: Rectangle())
-                .padding(.horizontal, -callBlockInset)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
+    }
+
+    /// One line of the preview: its number and its marker, where it has
+    /// them, then its words, on its tint.
+    private func row(_ line: CallPreviewLines.Line, width: Int, @ViewBuilder words: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let number = line.number {
+                Text(verbatim: numberText(number, width: width)).foregroundStyle(Theme.inkTertiary)
+            }
+            if let marker = line.kind.marker {
+                Text(verbatim: marker).foregroundStyle(Theme.inkSecondary)
+            }
+            words().foregroundStyle(line.kind.namesFile ? Theme.inkSecondary : Theme.ink)
+        }
+        .textStyle(.code)
+        // A file's line is cut in its middle, so the file's name at its end
+        // survives; any other line is cut at its end.
+        .truncationMode(line.kind.namesFile ? .middle : .tail)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Selectable text reaches past its line; VoiceOver's frame is the
+        // line itself.
+        .contentShape(.accessibility, Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: line.spoken))
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityIdentifier("transcript.preview.line")
+        .padding(.horizontal, callBlockInset)
+        // Square: a bare style would take the block's rounded corners on
+        // every line.
+        .background(tint(line.kind), in: Rectangle())
+        .padding(.horizontal, -callBlockInset)
     }
 
     private func tint(_ kind: CallPreviewLines.Line.Kind) -> Color {

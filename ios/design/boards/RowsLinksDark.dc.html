@@ -49,7 +49,7 @@ body{margin:0}
 .red{color:var(--redink)}.amb{color:var(--amberink)}
 </style>
 </helmet>
-<div class="sheet D" style="width: 1480px; height: 3016px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
+<div class="sheet D" style="width: 1480px; height: 3322px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
 
 <div style="display: flex; flex-direction: column; gap: 8px">
 <h1 class="T">The row system, part 2: link rows, markers and cards, dark</h1>
@@ -89,17 +89,17 @@ body{margin:0}
 <div class="e">
 <div><p class="h">Agent started</p><p class="m">Link row</p></div>
 <div class="ph sp"><div class="r l"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 4.5c.6 2.6 1.4 3.4 4 4-2.6.6-3.4 1.4-4 4-.6-2.6-1.4-3.4-4-4 2.6-.6 3.4-1.4 4-4z"></path><path d="M12 2c.3 1.3.7 1.7 2 2-1.3.3-1.7.7-2 2-.3-1.3-.7-1.7-2-2 1.3-.3 1.7-.7 2-2z"></path></svg><span class="k">Started agent</span><span class="t n">replay-budget-audit</span></div></div>
-<div style="display: flex; align-items: center; min-height: 44px"><p class="w">No second state.</p></div>
-<div><p class="w"><b>Starting a delegate is a link row.</b> Why: today it is a fold row ("Audit the replay worker's budget use") whose opened body holds a second row with the link. That is two taps and two rows for one destination. The agent's brief is on the agent's own page.</p><p class="w"><b>It keeps its own row,</b> as today: it ends the stretch before it, is not counted, and is hidden at Chat. Decided.</p></div>
+<div style="display: flex; align-items: center; min-height: 44px"><p class="w">No second state once it goes to its agent.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>Starting a delegate is a link row.</b> Why: today it is a fold row ("Audit the replay worker's budget use") whose opened body holds a second row with the link. That is two taps and two rows for one destination. The agent's brief is on the agent's own page.</p><p class="w"><b>It keeps its own row,</b> as today: it ends the stretch before it, is not counted, and is hidden at Chat. Decided. A start that failed shows at Chat too, as the failed step it is: a level never hides a failure.</p><p class="w"><b>Touch and hold offers Full details,</b> the call's own page (board 19). Why: an opened step leads there today, and the tap now goes to the agent, so without this the page would be out of reach.</p><p class="w"><b>With no agent to go to, it is an ordinary step</b> that opens in place: until the app knows which agent the call reached, and when the call failed. It is one while Find holds it, too, so what matched can show.</p><p class="w"><b>An id is never shown as a name.</b> When an id is all the app has, the row reads "Started an agent" and still goes there.</p></div>
 </div>
 
 <div class="e">
-<div><p class="h">Message to an agent or a job</p><p class="m">Link row with the agent's words. Goes to the recipient.</p></div>
+<div><p class="h">Message to an agent</p><p class="m">Link row with the agent's words. Goes to the recipient.</p></div>
 <div class="ph sp"><div class="r l"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L2 7l4.5 2 2 5L14 2z"></path><path d="M6.5 9L14 2"></path></svg><span class="k">Message to</span><span class="t n">backoff-load-test</span></div>
 <p class="a x c3">Check all 40 endpoints. Does any receiver use up another receiver's retry budget?</p></div>
 <div class="ph sp"><div class="r l"><svg class="gy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L2 7l4.5 2 2 5L14 2z"></path><path d="M6.5 9L14 2"></path></svg><span class="k">Message to</span><span class="t n">Repeat the dead-letter tests</span></div>
 <p class="a x c3">Stop after the first failure and print the endpoint.</p></div>
-<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>The mirror of a report:</b> a link row and up to three lines of what was said. Always New York. Why: today the face depends on whether the text has a line break, and the message sits behind a fold.</p><p class="w"><b>A message is a call like any other,</b> as today: it sits inside its stretch's group and is counted. Decided.</p><p class="w">Needs: <code>ToolPayload</code> to read the message of <code>job_send_message</code>, which shows raw arguments today. No hub change.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>The mirror of a report:</b> a link row and up to three lines of what was said. Always New York. Why: today the face depends on whether the text has a line break, and the message sits behind a fold.</p><p class="w"><b>A message is a call like any other,</b> as today: it sits inside its stretch's group and is counted. Decided.</p><p class="w"><b>The rest is under touch and hold,</b> in Full details, as for a started agent: images that were sent, the agent's answer when the call waited for one, and the receipt. With only an id, the row reads "Message to an agent". No hub change.</p></div>
 </div>
 
 <div class="e" style="border-top: 0; padding: 28px 0 8px"><p class="m">Markers</p><p class="m">In place</p><p class="m">Spacing</p><p class="m">What changed and why</p></div>
@@ -183,7 +183,7 @@ body{margin:0}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1480,"height":3016}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1480,"height":3322}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};

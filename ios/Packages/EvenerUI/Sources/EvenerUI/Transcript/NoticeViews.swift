@@ -238,9 +238,7 @@ private struct FoldedNotice: View {
     /// The fold line: one button that opens and folds the notice.
     private var line: some View {
         Button(action: toggle) {
-            // Folded at accessibility sizes, a notice keeps at most three
-            // lines of its words.
-            RowSlot { FoldLine(words: caption, isOpen: isOpen, foldedLines: 3) }
+            RowSlot { FoldLine(words: caption, isOpen: isOpen) }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(caption)

@@ -52,6 +52,22 @@ import Testing
         #expect(fallback?.contains(owner) == false)
     }
 
+    @Test func aLongTitleIsCutSoItsLinkStaysShort() {
+        let title = String(repeating: "rerun the whole suite ", count: 12)
+        let linked = SessionEntityLink.linkingBareIDs(in: AttributedString(job), titles: [job: title])
+        let label = String(linked.characters)
+        #expect(label.count < 80)
+        #expect(title.hasPrefix(String(label.dropLast())))
+        #expect(linked.runs.compactMap { $0.link?.absoluteString } == [job])
+    }
+
+    /// A CRLF is one character to Swift, and ends a line all the same.
+    @Test func aTitleWithACRLFKeepsItsFirstLineOnly() {
+        let linked = SessionEntityLink.linkingBareIDs(
+            in: AttributedString(job), titles: [job: "Run the suite\r\nthen report back"])
+        #expect(String(linked.characters) == "Run the suite")
+    }
+
     /// Find marks part of an id with a ground before links are resolved.
     @Test func anIDMarkedInPartStillReadsAsItsLinkedLabel() throws {
         for part in [0..<4, 10..<16] {
@@ -64,6 +80,27 @@ import Testing
             #expect(linked.runs.compactMap { $0.link?.absoluteString } == [job])
             let label = linked.runs.filter { $0.link != nil }.map { String(linked[$0.range].characters) }.joined()
             #expect(label == "Ticker")
+        }
+    }
+
+    @Test func aShortHandleKeepsFindsMarkOnTheLettersOfTheIDItShows() throws {
+        // The id, what Find marked in it, and what stays marked in the label.
+        for (id, found, stays) in [
+            (watch, "DTDGOTil", "DTDGOTil"), (watch, "watch", "watch"),
+            (job, "job", "job"), (job, "0123", "0123"),
+            (agent, "dlg", ""), (agent, "DTDGOTil", "DTDGOTil"),
+        ] {
+            var text = AttributedString(id)
+            text.inlinePresentationIntent = .stronglyEmphasized
+            let range = try #require(text.range(of: found))
+            text[range][SearchMatchAttribute.self] = true
+            let linked = SessionEntityLink.linkingBareIDs(in: text)
+            let marked = linked.runs.filter { $0[SearchMatchAttribute.self] == true }
+                .map { String(linked[$0.range].characters) }.joined()
+            #expect(marked == stays, "\(found) in \(id)")
+            #expect(linked.runs.allSatisfy {
+                $0.link?.absoluteString == id && $0.inlinePresentationIntent == .stronglyEmphasized
+            })
         }
     }
 

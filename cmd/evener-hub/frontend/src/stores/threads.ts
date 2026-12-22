@@ -35,7 +35,6 @@ import type {
   ThreadItemPosition,
   ThreadModel,
   ThreadReadResponse,
-  ThreadTurnsListResponse,
 } from "@evener/appwire-client";
 import {
   acquireThreadSubscription,
@@ -175,6 +174,7 @@ import {
   limitOutlineTurns,
   localOutlineSession,
   noteOutlineUnsupported,
+  type OlderPage,
   OUTLINE_ITEM_LIMIT,
   openCachedOutline,
   outlineDeltaDiscarded,
@@ -185,13 +185,13 @@ import {
   outlineWriteFence,
   pausedOutlineSession,
   prefetchOlderOutlineChunk,
+  readOlderPage,
   reclaimOutlineBodiesForBackground,
   resetOutlineTranscriptSyncForTests,
   setOutlineCommitListener,
   setOutlineRepairRequester,
   setOutlineWriteSuppressionReader,
   settleOutlineWritesForTests,
-  stashOlderOutlinePage,
   subscribeOutlineCacheWrites,
   TRANSCRIPT_ITEM_PAGE_SIZE,
   takePrefetchedOlderPage,
@@ -8941,33 +8941,33 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // Never manufacture a wire cursor from a display-only boundary.
       if (!capturedCursor && !gap) return;
       const savedPageRequest = savedFallbackPageParams(model, ref, gap?.before);
-      const prefetched =
-        !capturedCursor || gap || savedPageRequest ? undefined : takePrefetchedOlderPage(ref, capturedCursor);
       const local = localOutlineSession(ref);
-      if (prefetched !== undefined && !local) {
-        const current = threadsStore.getState().threads.get(ref);
-        if (!current || !stillOwned()) return;
-        const merged = mergeOlderItemPage(current, prefetched);
-        if (merged !== current) {
-          advanceOlderPageGeneration(ref, capturedPageGeneration);
-          putThreadModel(ref, merged);
-          const nextCursor = threadsStore.getState().threads.get(ref)?.olderCursor;
-          if (nextCursor !== undefined && outlineHydratorFor(ref) !== undefined) {
-            void prefetchOlderOutlineChunk(ref, nextCursor).catch(() => {
-              // A missed prefetch is only a slower next page, never a lost one.
-            });
+      const publish = (next: ThreadModel) => {
+        advanceOlderPageGeneration(ref, capturedPageGeneration);
+        putThreadModel(ref, next);
+        const nextCursor = threadsStore.getState().threads.get(ref)?.olderCursor;
+        if (nextCursor !== undefined && outlineHydratorFor(ref) !== undefined) {
+          void prefetchOlderOutlineChunk(ref, nextCursor).catch(() => {
+            // A missed prefetch is only a slower next page, never a lost one.
+          });
+        }
+      };
+      // A memory-only page can be older than the latest authoritative read.
+      // If the model rejects it, ask for the range again under that read.
+      if (!local && capturedCursor && !gap && !savedPageRequest) {
+        const held = takePrefetchedOlderPage(ref, capturedCursor);
+        if (held) {
+          const merged = mergeOlderItemPage(model, held);
+          if (merged !== model) {
+            publish(merged);
+            return;
           }
-          return;
         }
       }
-      let resp: ThreadTurnsListResponse;
+      let page: OlderPage | undefined;
       try {
-        resp =
-          (local && prefetched) ??
-          (await client.request(
-            "thread/turns/list",
-            savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before),
-          ));
+        const params = savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before);
+        page = await readOlderPage(client, params, stillOwned);
       } catch (error) {
         if (isStaleCursorError(error)) {
           if (!stillOwned()) return;
@@ -8980,7 +8980,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // was in flight; don't resurrect it. Re-read (rather than reusing
       // `model`) so a live notification that arrived during the await isn't
       // clobbered by prepending onto a stale snapshot.
-      if (!stillOwned()) return;
+      if (!page || !stillOwned()) return;
+      const resp = page.response;
       // Saved and post-Clear pages extend the display without writing the cache.
       if (gap || savedPageRequest || historyFallback(resp)) {
         const current = threadsStore.getState().threads.get(ref);
@@ -8995,8 +8996,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       }
       // The hub page borders the durable range, not necessarily the live tail.
       // Once stored, only the requesting reader walks across that boundary.
-      const stash = stashOlderOutlinePage(ref, resp, capturedCursor).catch(() => undefined);
-      const outcome = local && (await stash);
+      const outcome = local && (await page.stash);
       const current = threadsStore.getState().threads.get(ref);
       if (!current || !stillOwned() || (local && localOutlineSession(ref) !== local)) return;
       if (local && outcome !== "applied") {
@@ -9006,16 +9006,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           local.prefetchedOlder.set(capturedCursor, { response: resp, requested: true });
         return;
       }
-      advanceOlderPageGeneration(ref, capturedPageGeneration);
-      putThreadModel(ref, local ? withOlderFrontier(current, resp.nextCursor) : mergeOlderItemPage(current, resp));
-      // One idle chunk past the page the reader asked for: the next scroll-back
-      // finds its outline already stored while the reader is still here.
-      const nextCursor = threadsStore.getState().threads.get(ref)?.olderCursor;
-      if (nextCursor !== undefined && outlineHydratorFor(ref) !== undefined) {
-        void prefetchOlderOutlineChunk(ref, nextCursor).catch(() => {
-          // A missed prefetch is only a slower next page, never a lost one.
-        });
-      }
+      publish(local ? withOlderFrontier(current, resp.nextCursor) : mergeOlderItemPage(current, resp));
     } finally {
       await endHistoryHold(ref);
     }
@@ -10037,7 +10028,8 @@ export function resetThreadsStoreForTests(): void {
 // state it needs to gate writes and to ask for an authoritative repair.
 function installOutlineCacheHooks(): void {
   setOutlineWriteSuppressionReader(outlineWritesSuppressed);
-  setOutlineCommitListener(({ ref, storedAuthority, olderCursor, oldest }, prefetchedCursor) => {
+  setOutlineCommitListener((session, coveredCursor) => {
+    const { ref, storedAuthority, olderCursor, oldest, outlineComplete, pending } = session;
     const trim = (model: ThreadModel | undefined, limit: number) => {
       const history = model?.history;
       if (
@@ -10049,21 +10041,24 @@ function installOutlineCacheHooks(): void {
         history.bootGeneration !== storedAuthority.bootGeneration
       )
         return;
-      if (prefetchedCursor !== undefined) {
-        // Live appends grow the tail without superseding the latest read's older frontier.
-        if ((history.readLength ?? history.length) > storedAuthority.snapshotLength) return;
-        if (model.olderCursor === prefetchedCursor) return withOlderFrontier(model, olderCursor);
-        return;
-      }
-      if (history.length !== storedAuthority.snapshotLength) return;
+      const saved = historyFallback(model.servingFacts);
+      // A wider disk window and a prefetch both cover the read's older edge.
+      // A live append changes the tail, but doesn't supersede that read.
+      const advanced =
+        !saved &&
+        coveredCursor !== undefined &&
+        model.olderCursor === coveredCursor &&
+        coveredCursor !== olderCursor &&
+        (history.readLength ?? history.length) <= storedAuthority.snapshotLength &&
+        (outlineComplete || olderCursor !== undefined)
+          ? withOlderFrontier(model, olderCursor)
+          : undefined;
+      if (history.length !== storedAuthority.snapshotLength || pending.items.size || pending.turns.size)
+        return advanced;
       // The saved prefix has no copy on disk for a reader to page back to.
-      const turns = limitOutlineTurns(
-        history.turns,
-        limit,
-        "newest",
-        historyFallback(model.servingFacts) ? oldest : undefined,
-      );
-      if (turns !== history.turns) return withDisplay(model, { ...history, turns }, model.overlay ?? {});
+      const turns = limitOutlineTurns(history.turns, limit, "newest", saved ? oldest : undefined);
+      if (turns !== history.turns) return withDisplay(advanced ?? model, { ...history, turns }, model.overlay ?? {});
+      return advanced;
     };
     const state = threadsStore.getState();
     const thread = trim(state.threads.get(ref), TRANSCRIPT_ITEM_PAGE_SIZE);

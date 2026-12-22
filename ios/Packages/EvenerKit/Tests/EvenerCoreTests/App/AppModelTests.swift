@@ -9,6 +9,29 @@ import Testing
 @MainActor
 @Suite(.timeLimit(.minutes(2)))
 struct AppModelTests {
+    @Test func theHubInUseIsSavedAndShownUnderTheNameItSends() async throws {
+        let paired = try SavedHub(
+            name: "hub.test", credential: HubCredential(address: "https://hub.test", token: "t"), namedByPerson: false)
+        let credentials = InMemoryHubCredentialStore(hubs: [paired])
+        var dependencies = AppDependencies(
+            credentials: credentials, keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]),
+            persistence: InMemoryPersistence(), http: RecordingHTTPClient(),
+            client: ClientInfo(name: "evener-ios-tests", version: "1"), clock: SystemSessionClock())
+        let wire = scriptedHub(initialize: initializeAnswer(hubName: "Attic"))
+        dependencies.connect = { hub, client in
+            try HubSession(hub: hub, client: client, dial: wire.dialer, http: RecordingHTTPClient())
+        }
+        let app = AppModel(dependencies: dependencies)
+        await app.start()
+        let hub = try #require(app.hub)
+        defer { hub.shutDown() }
+
+        try await settled("the hub's name reaches the scope in use") { hub.hub.name == "Attic" }
+        #expect(app.hubName == "Attic")
+        #expect(app.hub === hub)
+        #expect(try await credentials.hubs().map(\.name) == ["Attic"])
+    }
+
     @Test func aSendCannotEnterARemovingPairingWhileTheKeychainIsBusy() async throws {
         let wire = try BoardHarness()
         let credentials = FailingCredentialStore(hubs: [wire.session.hub])

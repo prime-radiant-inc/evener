@@ -1339,7 +1339,8 @@ extension DemoWorld {
                                description: "Context compacted", status: DemoValue.completed,
                                eventKind: .contextCompaction),
                 ], prose: """
-                The audit confirms it: replays bypass the budget entirely. A bulk replay can send up to 5,000 \
+                The audit confirms it: replays bypass the budget entirely. The worker posts every stored letter \
+                straight to its receiver and never asks how much was sent. A bulk replay can send up to 5,000 \
                 requests to one endpoint at once, which is exactly what the budget exists to stop.
 
                 This query finds endpoints that received bulk replays last week:

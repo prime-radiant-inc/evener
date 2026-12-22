@@ -43,11 +43,11 @@ body{margin:0}
 .red{color:var(--redink)}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1920px; height: 1758px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
+<div class="sheet L" style="width: 1920px; height: 2064px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
 
 <div style="display: flex; flex-direction: column; gap: 8px">
 <h1 class="T">State: what stays put</h1>
-<p class="w" style="font-size: 15px; line-height: 21px; max-width: 1060px">"The controls for what to show when feel unreliable." The audit found why: the app changes what is open or shown in ways the person did not ask for. These rules hold at every level. Two rules do most of the work: what you opened stays open, and a row never changes its kind or place once it is on the page.</p>
+<p class="w" style="font-size: 15px; line-height: 21px; max-width: 1060px">"The controls for what to show when feel unreliable." The audit found why: the app changes what is open or shown in ways the person did not ask for. These rules hold at every level. Two rules do most of the work: what you opened stays open, and a row never changes its kind or place once it is on the page. One exception: a call that starts or messages an agent opens in place until there is an agent to go to (board 4).</p>
 </div>
 
 <div class="pan">
@@ -55,20 +55,20 @@ body{margin:0}
 <table class="ty">
 <thead><tr><th scope="col" style="width: 24%">What happens</th><th scope="col" style="width: 36%">Today</th><th scope="col" style="width: 40%">Proposed</th></tr></thead>
 <tbody>
-<tr><th scope="row">You leave the conversation and come back</th><td>Every fold you opened is closed. Your reading position is kept, so you return to the same place with different folds.</td><td><b>Folds are kept with the reading position</b>, per conversation on the phone, across reopening and a relaunch.</td></tr>
-<tr><th scope="row">You change the level</th><td>Changing the level clears every fold.</td><td><b>The same, and it is the only thing that does.</b> Every row goes to the new level. Decided.</td></tr>
+<tr><th scope="row">You leave the conversation and come back</th><td>Every fold you opened is closed. Your reading position is kept, so you return to the same place with different folds.</td><td><b>Folds are kept with the reading position</b>, per conversation on the phone, across reopening and a relaunch. One exception: a warning the app cannot place in a turn may be folded again when you come back.</td></tr>
+<tr><th scope="row">You change the level</th><td>Changing the level clears every fold.</td><td><b>The same, and it is the only thing that does.</b> Every row goes to the new level, in every conversation the change reaches. Decided. It counts only when made on this phone: picking a level, going back to the mobile default, or editing that default here, when it changes the level you see.</td></tr>
 <tr><th scope="row">You close a stretch</th><td>Collapsing a group clears what was open inside it.</td><td><b>Closing a stretch keeps what you had open inside it.</b></td></tr>
-<tr><th scope="row">Another device saves the hub's mobile default</th><td>This phone's level changes live and your folds are cleared. The first read after connecting can do the same.</td><td><b>It applies the next time you open a conversation.</b> Never while you are reading. Decided.</td></tr>
-<tr><th scope="row">The agent's next turn begins with more work</th><td>Its calls join the last group. "3 actions" becomes "7 actions" under you.</td><td><b>A stretch belongs to one turn.</b> It stops growing when the agent speaks or the turn ends.</td></tr>
+<tr><th scope="row">Another device saves the hub's mobile default</th><td>This phone's level changes live and your folds are cleared. The first read after connecting can do the same.</td><td><b>The new level shows at once, as today, and what you opened stays open.</b> Still open: whether another device should move this phone's level at all.</td></tr>
+<tr><th scope="row">The agent's next turn begins with more work</th><td>Its calls join the last group. "3 actions" becomes "7 actions" under you.</td><td><b>A stretch belongs to one turn.</b> It stops growing when the agent speaks or the turn ends. When nothing was said between two turns, their count lines stay two, and the second starts 12 lower (drawn below).</td></tr>
 <tr><th scope="row">A second call follows a lone one</th><td>The single step gains a header above it and everything below shifts.</td><td><b>A stretch is a stretch from its first call, at every level.</b> It reads "1 action", then "2 actions", in the same slot.</td></tr>
 <tr><th scope="row">A call is running</th><td>It is not in the list until it finishes. Counts jump, and parallel calls land in finishing order.</td><td><b>It is in the list from the moment it starts</b>, with the working ring, in start order.</td></tr>
 <tr><th scope="row">A thought's body arrives</th><td>Its line changes from "Thought · ~20 tokens" to its opening words.</td><td>The same change of words, in the same slot at the same height. Nothing below moves.</td></tr>
 <tr><th scope="row">Several notifications arrive together</th><td>They share one fold. Opening one opens all of them.</td><td><b>Each row folds alone.</b></td></tr>
 <tr><th scope="row">A notice is longer than 140 characters</th><td>It turns from a 13 pt caption into a 15 pt fold line behind a generic label such as "System notice".</td><td><b>Length never changes a row's kind.</b> A notice is a row: plain if it fits one line, a fold row if not, with its own first words as the line.</td></tr>
 <tr><th scope="row">You tap "Show more" in an opened step</th><td>The longer preview is view state. It can reset when the row scrolls far away (suspected in the audit).</td><td><b>It stays.</b> Its state moves out of the view, so scrolling cannot reset it.</td></tr>
-<tr><th scope="row">Find is open</th><td>Matching hidden rows appear and folds open, then all of it reverts on close. Group counts can differ meanwhile.</td><td>Find still shows matching rows the level hides and opens folds, then puts all of it back on close. Counts do not change, because thoughts are never counted.</td></tr>
-<tr><th scope="row">The Chat level</th><td>Hides approval decisions, warnings, errors and quiet notes, though the README says decisions stay.</td><td><b>What is said to you, what needs you and what failed are shown at every level,</b> Chat included.</td></tr>
-<tr><th scope="row">Custom has the same switches as Intent</th><td>It lists every call flat, because grouping is tied to the level's name.</td><td><b>Custom follows its switches.</b> A stretch is headed by its count at every level, Custom included.</td></tr>
+<tr><th scope="row">Find is open</th><td>Matching hidden rows appear and folds open, then all of it reverts on close. Group counts can differ meanwhile.</td><td>Find still shows matching rows the level hides and opens folds, then puts all of it back on close. If a fold hides the match again, the row that holds it stays in view. If the level hides the whole row, it goes, and the page stays at the nearest row still shown. Nothing stands in for the words (board 18). Counts do not change, because thoughts are never counted.</td></tr>
+<tr><th scope="row">The Chat level</th><td>Hides approval decisions, warnings, errors and quiet notes, though the README says decisions stay.</td><td><b>What is said to you, what needs you and what failed are shown at every level,</b> Chat included. A started agent's row is not shown at Chat, so the work on both sides of it is one stretch there, with one count. A start that failed is shown.</td></tr>
+<tr><th scope="row">Custom has the same switches as Intent</th><td>It lists every call flat, because grouping is tied to the level's name.</td><td><b>Custom follows its switches.</b> A stretch is headed by its count at every level, Custom included. With Tool intent and Tool calls both off, a failed call still shows, drawn as at Intent: its intent, the diamond and "failed".</td></tr>
 <tr><th scope="row">You tap an intent</th><td>The call and its result open together.</td><td><b>The same.</b> One tap opens the call and its body together.</td></tr>
 </tbody>
 </table>
@@ -95,7 +95,8 @@ body{margin:0}
 </div>
 </div>
 
-<div class="pan" style="flex: 1; min-width: 0">
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 24px">
+<div class="pan">
 <p class="h">Settings: kept as it is</p>
 <div style="width: 402px; background: var(--paper); box-shadow: 0 0 0 1px var(--hair); border-radius: 12px; padding: 14px 16px 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px">
 <p class="m" style="padding-left: 16px">Content, under Custom</p>
@@ -110,13 +111,19 @@ body{margin:0}
 </div>
 <p class="w"><b>Kept:</b> the five levels, Custom and its five switches, the scopes This iPhone, Mobile and Desktop, "Use mobile default", editing the hub's defaults, and Diagnostics.</p>
 <p class="w"><b>The switches are rungs of the same ladder.</b> Tool calls is on at Tools, Activity and Full. Expand tool details is on at Activity and Full. Reasoning and Open thinking are on at Full.</p>
-<p class="w"><b>Changed behind the screen:</b> a level change you make is the only thing that resets what you opened, and a change from the hub waits until you next open a conversation.</p>
+<p class="w"><b>Changed behind the screen:</b> a level change you make on this phone is the only thing that resets what you opened. A change from the hub shows at once and resets nothing.</p>
+</div>
+<div class="pan">
+<p class="h">Two turns with nothing said between them</p>
+<div class="ph sp"><div class="r f"><span class="t">3 actions</span></div><div class="r f" style="margin-top: 12px"><span class="ring" role="img" aria-label="Working"></span><span class="t">1 action</span></div></div>
+<p class="w"><b>Two lines, because a stretch belongs to one turn.</b> The second starts 12 lower than a row of the same turn would. Why: with no gap, the two read as one list.</p>
+</div>
 </div>
 
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1920,"height":1758}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1920,"height":2064}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};

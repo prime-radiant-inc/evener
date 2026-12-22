@@ -14,6 +14,9 @@ type ServerConfig struct {
 	BuildVersion string
 	SourceID     string
 	Features     appwire.FeatureSet
+	// HubName is what a hub calls itself, reported in ServerInfo. Empty
+	// leaves it absent.
+	HubName string
 	// OS, Arch and Roots describe the serving machine, reported in
 	// ServerInfo so a client can show the hub's own machine's system and
 	// project roots beside the hosts it reaches over SSH. Empty OS/Arch and a

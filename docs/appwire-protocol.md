@@ -4654,6 +4654,7 @@ Underlying Go kind: `string` (no struct fields).
 | `os` | string | yes |  |
 | `arch` | string | yes |  |
 | `roots` | []string | yes |  |
+| `hubName` | string | yes |  |
 
 
 ### `SessionActivity`

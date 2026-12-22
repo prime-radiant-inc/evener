@@ -74,24 +74,33 @@ choose from the Board. The Board stays
 available, and unread replies are not opened or marked read automatically.
 
 Open a waiting question from the Board to see its formatted prompt, answer
-choices and any reason or fallback the agent provided. The answer field and
+choices and any reason or fallback the agent provided. **Something else…**
+follows the choices, and once you choose one a field for an optional note
+follows it. The answer field and
 Next or Send button scroll with the question in the transcript. The message
 composer stays hidden while the question loads and until the last question
 clears, then returns with your draft. While a question or approval is pending,
 you can still select text and remove queued messages. **Quote in reply** and
-**Edit** become available again when the draft can open.
+**Edit** become available again when the draft can open. One line above the
+waiting messages says when **Edit** is off.
 The card uses the choices recorded when the tool ran, including
 edits from a pre-tool hook. When an outline omits that result, the app fetches
 the call and presents the complete set in transcript order. A later turn can ask
 another question using the same provider call ID.
 Open the recorded question in the transcript to reread its prompt and choices.
 
+A Markdown file's preview draws its mermaid diagrams, as a reply does. Each is
+drawn when it comes near the screen, including one inside a long quote or list
+item.
+
 **Settings → Appearance** controls the Board, conversations, session details,
 hub settings and editors on this iPhone. Choose System, Light or Dark. Text
 size follows iPhone Dynamic Type by default. Adjust it for Evener, or size
 code separately for commands, files, diffs and logs. Smallest and Very small
 are available for both, with Smallest text also sizing native controls.
-Accessibility text sizes remain the minimum. Compact and Comfortable spacing
+Accessibility text sizes remain the minimum, up to iOS accessibility size 3,
+the largest the app draws text or code at (`ReadingPreferences.largestSize`).
+Compact and Comfortable spacing
 change how much room reading and browsing use. These appearance choices stay
 on the phone across launches and hub changes. **Settings → Transcript
 verbosity** changes this iPhone’s override immediately and edits the hub's
@@ -342,17 +351,23 @@ opens its recorded results. **Full** includes recorded thinking. A failed
 ordinary call stays in the group as one row, with a red diamond where the
 mark of its kind would be.
 Open the details button on an expanded call to read its complete evidence.
-A folded thought shows its opening words and a rough count of its tokens,
+A folded thought shows one line of its words and a rough count of its tokens,
 estimated from its length; tap it to read the rest, and the line keeps
-only the word Thought and the count.
+only the word Thought and the count. At accessibility text sizes the folded
+line of a thought that has preview words is those words alone, and the
+count waits for the opened line; a thought with no preview words keeps the
+word Thought and its count. The preview words are the hub's preview when it
+sends one, else the last line of the thought that has words, read as plain
+text. A thought still being written has no words of its own to show unless
+recorded thinking is on, as in **Full**; there it shows its opening words.
 
 What the agent did, and what the system notes about it, is a row at least a
 tap target tall. Rows share one edge for their words, a step in from the
 replies, and the column ahead of the words holds one mark: the kind of call,
 or a status mark. A row that opens or goes somewhere is one line while it is
 folded, cut at its end; opening it shows all of its words, and at
-accessibility text sizes the words wrap instead of being cut. A folded
-thought is the exception: it shows only its opening words at every size. A
+accessibility text sizes a folded row's words, a thought's preview words
+among them, wrap to three lines before they are cut. A
 notice with nothing to open shows all of its words. A row whose job, watch or
 agent the app cannot reach keeps a two-line name, and under it an agent's
 whole report or the system's whole words.
@@ -391,8 +406,17 @@ its amber one and the concerns. A reminder from the system that goes
 nowhere, like the one about quiet jobs, folds like any notice.
 
 A recorded job list preserves the order and status returned by the tool, and
-shows a short preview of the filter it was called with: at most three arguments,
-and only the first entry of each list. The whole filter is on its Full details page.
+shows a short preview of the filter it was called with. A short preview of
+structured arguments or a structured result lists at most three entries of the
+outermost list or object. Inside that, a list with no object or list in it shows
+its first three, and any other list or object shows one. Deeper ones show only
+their count. A result in several parts previews the first two. Where a short
+preview leaves items, fields or results out, a line at the end of that list,
+object or result says how many. Identifier fields left out beside other fields
+are not counted, and an item shown as its title and status has no such line. The
+results of a failed call and of a message to an agent are not shortened this
+way, and a watch call shows its watches. The whole call is on its Full details
+page.
 Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
@@ -554,7 +578,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 
 | Argument | What it does |
 |---|---|
-| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `steady-bands` (`standard` with the working session's turn held open and the streaming exports session at rest, so the Board's bands never change: one session in Working, one in Waiting, and the Needs you deck above them), `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run, a watch with a long note, a job's ending that starts a turn of its own, a quiet note with commentary, a notice too long for one line beside a short one, an error in a turn that went on, and a warning. In `idle` and the scenarios built on it, the conversation about fixing links after a docs move (`-session local:03d57ca6c08a971992a95c`) holds a failed link check whose report runs longer than an opened call's preview shows, and the conversation about launch time on older devices (`-session local:56cebc86a2563f2e8ba968`) holds a job's ending and a reminder about quiet jobs delivered together. The conversation about upgrading the date library (`-session local:5f9c70283b5e34b98e44ea`) starts an agent without naming it and messages it. |
+| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `steady-bands` (`standard` with the working session's turn held open and the streaming exports session at rest, so the Board's bands never change: one session in Working, one in Waiting, and the Needs you deck above them), `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus two sessions. The first, opened by `-session transcript-rows`, has a transcript with a failed call inside an action group, a failed hook, notices in a run, a watch with a long note, a job's ending that starts a turn of its own, a quiet note with commentary, a notice too long for one line beside a short one, an error in a turn that went on, and a warning. The second, about receivers' retry notes (`-session local:c3cb333efb11588bdc2fd9`), has one action group of 24 calls, 20 of them failed. In `idle` and the scenarios built on it, the conversation about fixing links after a docs move (`-session local:03d57ca6c08a971992a95c`) holds a failed link check whose report runs longer than an opened call's preview shows, and the conversation about launch time on older devices (`-session local:56cebc86a2563f2e8ba968`) holds a job's ending and a reminder about quiet jobs delivered together. The conversation about upgrading the date library (`-session local:5f9c70283b5e34b98e44ea`) starts an agent without naming it and messages it. |
 | `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed` (an older failed turn above the one Retry acts on), `long` (a transcript that holds everything a transcript can), `ended` (a stopped top-level session), `diagram` (a reply with a mermaid flowchart that draws), or `brokenDiagram` (a reply with mermaid that does not parse, shown as source). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
@@ -662,7 +686,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.context`, `dock.model`, `dock.effort` | The composer’s context indicator and model and reasoning-effort controls while it is focused or holds a draft |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
 | `conversation.status` | Current activity at the top of the conversation |
-| `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
+| `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more`, `.editWaits` | Messages waiting to reach the agent, and their actions |
 | `transcript.approval`, `transcript.approval.details`, `transcript.approval.allow`, `transcript.approval.deny` | The current sandbox request, its scope and its decision buttons |
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
 | `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
@@ -675,7 +699,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `overview.agent`, `overview.agent.stop`, `overview.agent.stop.confirm`, `overview.job`, `overview.watch`, `overview.task` | Overview rows; Stop on a running agent and its confirmation |
 | `overview.note`, `overview.note.count`, `overview.agentNote`, `overview.link`, `overview.link.remove` | Overview notes and links |
 | `overview.info.name`, `.goal`, `.model`, `.effort`, `.pin`, `.context`, `.directory`, `.technical` | Session info controls and facts |
-| `overview.copy` | Copy in the long-press menu of a fact or the agent's note |
+| `overview.copy` | Copy in the long-press menu of a fact, of the agent's note or, at accessibility sizes, of the line that names a file in a patch's preview |
 | `overview.directory.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | The inspected workspace, folders, recursive search and hidden files |
 | `file.contents`, `file.save`, `file.share`, `file.closeBeside` | Current contents, full-file exports and closing the companion reader |
 | `settings.launchField.browse`, `hostPath.parent`, `hostPath.entry.<name>`, `hostPath.useFolder` | Choosing a configuration path on its host |
@@ -693,6 +717,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `evidence`, `evidence.header`, `evidence.subject`, `evidence.intent`, `evidence.facts`, `evidence.state`, `evidence.error`, `evidence.note` | A tool call’s evidence page, input, agent intent, outcome and other recorded details |
 | `transcript.outgoingMessage`, `evidence.outgoingMessage`, `transcript.agentNote`, `evidence.agentNote`, `whiteboard.now`, `whiteboard.next.<index>` | Agent messages and whiteboard updates in the conversation and full details |
 | `tool.showMore` | Show more in a tool's result, arguments or message, where it holds more than is shown |
+| `tool.more` | The line that says how many items, fields or results an opened call's short preview leaves out |
 | `evidence.files`, `evidence.jump.file.<index>` | A multi-file patch's changed files and their diff destinations |
 | `evidence.diff`, `evidence.diff.file.<index>`, `evidence.output`, `evidence.code`, `evidence.parameters`, `evidence.page`, `evidence.arguments`, `evidence.image`, `evidence.openPage`, `evidence.identifiers` | The edit diff, each file in a patch, tool output, a search's facts line (its pattern's place and count), evidence actions, and the row that unfolds a launch's ids |
 | `evidence.copy`, `evidence.copyItem`, `evidence.share`, `evidence.missing` | The Copy menu and its items; Share; the line shown when the call is gone |

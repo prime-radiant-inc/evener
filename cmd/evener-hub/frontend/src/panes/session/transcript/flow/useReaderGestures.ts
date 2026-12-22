@@ -5,7 +5,7 @@ import { isAtBottom, type ScrollMetrics } from "./scrollMetrics";
 import {
   DRAG_BUTTON_BITS,
   MIDDLE_BUTTON_BIT,
-  upwardInputAtPortTop,
+  pagingInputAtBoundary,
   verticalInputCanMovePort,
 } from "./scrollPredicates";
 import type { PendingViewAnchor } from "./viewAnchor";
@@ -32,13 +32,10 @@ export interface UseReaderGesturesOptions {
   pendingViewAnchorRef: RefObject<PendingViewAnchor | null>;
   pendingBottomJumpRef: RefObject<{ element: HTMLElement; scrollHeight: number; clientHeight: number } | null>;
   pendingInitialEndRef: RefObject<string | null>;
-  /**
-   * Asks for older history when an upward input reaches an already-at-top
-   * port. The port cannot move, so no scroll event will carry the request.
-   */
-  requestOlderRef: RefObject<(() => void) | undefined>;
-  /** The lookahead latch: an upward read of history that may page older turns. */
-  readerScrolledUpRef: RefObject<boolean>;
+  /** Carries paging intent when no scroll event can follow the input. */
+  pageAtBoundaryRef: RefObject<((direction: -1 | 1) => void) | undefined>;
+  /** Arm lookahead when the compositor already applied the upward wheel. */
+  markReaderScrolledUp: () => void;
 }
 
 /**
@@ -58,13 +55,13 @@ export function useReaderGestures({
   pendingViewAnchorRef,
   pendingBottomJumpRef,
   pendingInitialEndRef,
-  requestOlderRef,
-  readerScrolledUpRef,
+  pageAtBoundaryRef,
+  markReaderScrolledUp,
 }: UseReaderGesturesOptions) {
   const gestureClearFrameRef = useRef<number | null>(null);
   const pointerDraggingRef = useRef(false);
   const middleButtonHeldRef = useRef(false);
-  const lastTouchYRef = useRef<number | null>(null);
+  const touchRef = useRef<{ y: number; paged?: -1 | 1; target: EventTarget | null } | null>(null);
   // Announce that the reader is moving the transcript right now. Cleared on the
   // next animation frame, which is exactly "this frame": a frame's scroll steps
   // run BEFORE its requestAnimationFrame callbacks, so every scroll event the
@@ -232,24 +229,24 @@ export function useReaderGestures({
     },
     [markGesture],
   );
-  // Deliberately NOT filtered by pointerType, unlike the two above: ending a
-  // drag is the under-marking direction, so a stray touch pointerup clearing a
-  // mouse drag costs an unmarked scroll. Ignoring it would keep the drag marked
-  // only until the mouse's own pointerup, its next button-free move, or a
-  // pointerleave - a short window, not a latch, but still the over-marking side
-  // of the trade.
-  const endPointerDrag = useCallback(() => {
-    pointerDraggingRef.current = false;
-    middleButtonHeldRef.current = false;
-    // A touch's recorded start must not outlive its touch. Its start target can
-    // leave the tree mid-gesture (VirtualList unmounts rows as they scroll
-    // away), and touchend then bubbles only through that detached subtree,
-    // never reaching this port - while the pointer end still can, since losing
-    // its capture target hands the event back to hit-testing. A stale Y would
-    // let a later start-less move be marked from a touch that already ended,
-    // and over-marking is the harmful direction (see markGesture's comment).
-    lastTouchYRef.current = null;
+  const endTouch = useCallback(function endTouch() {
+    const target = touchRef.current?.target;
+    target?.removeEventListener("touchend", endTouch);
+    target?.removeEventListener("touchcancel", endTouch);
+    touchRef.current = null;
   }, []);
+  // Any pointer end can retire a mouse drag. Missing a drag mark is safer
+  // than letting one veto a later measurement correction.
+  const endPointerDrag = useCallback(
+    (event: PointerEvent) => {
+      pointerDraggingRef.current = false;
+      middleButtonHeldRef.current = false;
+      // WebKit cancels the pointer and sends pointerleave when native scrolling
+      // takes over. Only a touch pointerup is evidence of a lifted finger.
+      if (event.type === "pointerup" && event.pointerType === "touch") endTouch();
+    },
+    [endTouch],
+  );
   // The autoscroll state is the only gesture state with no clock and nothing to
   // consume it, so everything that ends it has to be named. A middle press over
   // the transcript can be released anywhere - once focus leaves, the port sees
@@ -273,9 +270,9 @@ export function useReaderGestures({
     middleButtonHeldRef.current = false;
     // Hiding can end a touch whose end events never come back to this port, so
     // the recorded start is a gesture record this path has to bound too.
-    lastTouchYRef.current = null;
+    endTouch();
     forgetPendingMarker();
-  }, [forgetPendingMarker]);
+  }, [endTouch, forgetPendingMarker]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ref arguments are stable useRef objects owned by useTranscriptScroll
   const markWheel = useCallback(
     (event: WheelEvent) => {
@@ -301,10 +298,8 @@ export function useReaderGestures({
         previous.scrollTop > 0 &&
         metrics.scrollHeight === previous.scrollHeight &&
         metrics.clientHeight === previous.clientHeight;
-      // An upward wheel on a port already at its top asks for older history:
-      // the browser has nothing left to scroll, so no scroll event follows.
-      if (direction === -1 && previous.scrollTop <= 0 && upwardInputAtPortTop(port, metrics, event.target)) {
-        requestOlderRef.current?.();
+      if (pagingInputAtBoundary(port, metrics, previous, event.target, direction)) {
+        pageAtBoundaryRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, reachedTopBeforeHandler ? previous : metrics, event.target, direction))
@@ -319,7 +314,7 @@ export function useReaderGestures({
         metrics.scrollHeight === previous.scrollHeight &&
         metrics.clientHeight === previous.clientHeight
       )
-        readerScrolledUpRef.current = true;
+        markReaderScrolledUp();
       // An upward wheel from the end is the reader leaving it, and says so
       // before the browser's own scroll event reaches the listener. Record the
       // position the previous measurement saw, not the live offset: the
@@ -333,45 +328,60 @@ export function useReaderGestures({
         readerCallbacksRef.current.onReaderAway?.(previous.scrollTop);
       markGesture(true, previous.scrollTop);
     },
-    [listRef, markGesture, measure],
+    [listRef, markGesture, measure, markReaderScrolledUp],
   );
-  const startTouch = useCallback((event: TouchEvent) => {
-    lastTouchYRef.current = event.touches[0]?.clientY ?? null;
+  // A prepend can make a clamped pane scrollable mid-drag. The boundary
+  // step and the ensuing scroll events still belong to the same finger.
+  const claimTouchPage = useCallback((direction: -1 | 1) => {
+    const touch = touchRef.current;
+    if (!touch) return true;
+    if (touch.paged === direction) return false;
+    touch.paged = direction;
+    return true;
   }, []);
+  const markUpwardScroll = useCallback(() => {
+    if (claimTouchPage(-1)) markReaderScrolledUp();
+  }, [claimTouchPage, markReaderScrolledUp]);
+  const startTouch = useCallback(
+    (event: TouchEvent) => {
+      endTouch();
+      const touch = event.touches[0];
+      if (!touch) return;
+      // Virtualization can detach the touched row. Its final event then
+      // bubbles only through that subtree, never reaching the port.
+      const target = event.target === event.currentTarget ? null : event.target;
+      touchRef.current = { y: touch.clientY, target };
+      target?.addEventListener("touchend", endTouch, { passive: true });
+      target?.addEventListener("touchcancel", endTouch, { passive: true });
+    },
+    [endTouch],
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ref arguments are stable useRef objects owned by useTranscriptScroll, and their current values are read at event time
   const continueTouch = useCallback(
     (event: TouchEvent) => {
-      const y = event.touches[0]?.clientY ?? null;
-      const last = lastTouchYRef.current;
-      lastTouchYRef.current = y;
+      const y = event.touches[0]?.clientY;
+      const touch = touchRef.current;
       // A first move with no recorded start (the touch began outside the port)
       // is not marked; the next one with real movement is.
-      if (y === null || last === null || y === last) return;
+      if (y === undefined || !touch) return startTouch(event);
+      if (y === touch.y) return;
+      // A finger moving UP - clientY decreasing - pushes content down.
+      const direction = y < touch.y ? 1 : -1;
+      touch.y = y;
+      if (direction !== touch.paged) touch.paged = undefined;
       const port = listRef.current?.getScrollElement();
       if (!port || event.currentTarget !== port) return;
-      // A finger moving UP - clientY decreasing - pushes content down.
-      const direction = y < last ? 1 : -1;
       const metrics = measure(port);
-      if (
-        direction === -1 &&
-        lastScrollGeometryRef.current.scrollTop <= 0 &&
-        upwardInputAtPortTop(port, metrics, event.target)
-      ) {
-        requestOlderRef.current?.();
+      if (pagingInputAtBoundary(port, metrics, lastScrollGeometryRef.current, event.target, direction)) {
+        if (claimTouchPage(direction)) pageAtBoundaryRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, metrics, event.target, direction)) return;
       markGesture();
       readerScrollInput.set(port, direction);
     },
-    [listRef, markGesture, measure],
+    [claimTouchPage, listRef, markGesture, measure, startTouch],
   );
-  // A finished touch has to clear the recorded Y, or the "no recorded start"
-  // guard above is true exactly once per mount and every later outside-start
-  // move compares against a stale value.
-  const endTouch = useCallback(() => {
-    lastTouchYRef.current = null;
-  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ref arguments are stable useRef objects owned by useTranscriptScroll, and their current values are read at event time
   const markNativeKey = useCallback(
     (event: KeyboardEvent) => {
@@ -401,12 +411,8 @@ export function useReaderGestures({
       const port = listRef.current?.getScrollElement();
       if (direction === undefined || !port || event.currentTarget !== port) return;
       const metrics = measure(port);
-      if (
-        direction === -1 &&
-        lastScrollGeometryRef.current.scrollTop <= 0 &&
-        upwardInputAtPortTop(port, metrics, event.target)
-      ) {
-        requestOlderRef.current?.();
+      if (pagingInputAtBoundary(port, metrics, lastScrollGeometryRef.current, event.target, direction)) {
+        pageAtBoundaryRef.current?.(direction);
         return;
       }
       if (!verticalInputCanMovePort(port, metrics, event.target, direction)) return;
@@ -420,19 +426,20 @@ export function useReaderGestures({
   );
   useEffect(
     () => () => {
+      endTouch();
       if (gestureClearFrameRef.current !== null) cancelAnimationFrame(gestureClearFrameRef.current);
     },
-    [],
+    [endTouch],
   );
 
   return {
     pointerDraggingRef,
     middleButtonHeldRef,
-    lastTouchYRef,
     markGesture,
     forgetPendingMarker,
     markNativeKey,
     markWheel,
+    markUpwardScroll,
     startTouch,
     continueTouch,
     endTouch,

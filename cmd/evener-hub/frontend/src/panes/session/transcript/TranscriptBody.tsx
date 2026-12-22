@@ -135,7 +135,7 @@ function rowEdgeItemPosition(row: TranscriptBodyRow | undefined, edge: RowEdge):
 }
 
 /** The position of the first or last item carried by rows within [from, to]. */
-function visiblePosition(
+export function visiblePosition(
   rows: readonly TranscriptBodyRow[],
   from: number,
   edge: RowEdge,
@@ -307,6 +307,7 @@ export interface TranscriptBodyProps {
   readView?: TranscriptReadView;
   /** The owning reader's following-bottom intent, used by reflow captures. */
   followingBottom?: () => boolean;
+  readerScrolledUp?: () => boolean;
   /** The reader is held at a place they chose (the scroll owner's
    * holdsPlace): the list stops following new output until they let go, and
    * still keeps their place across older pages arriving above it. */
@@ -399,6 +400,7 @@ export function TranscriptBody({
   initialViewCapture,
   readView,
   followingBottom,
+  readerScrolledUp,
   holdsPlace = false,
   onAnnounceViewChange,
   onVisiblePosition,
@@ -529,9 +531,16 @@ export function TranscriptBody({
       // whose rows the display hides can still advance the outline boundary.
       const live = !holdsPlace && followingBottom?.() === true;
       const withoutVisibleRange = live || range === null || range === undefined;
+      // Preserving the reading line across a prepend can place the port at
+      // the new page's bottom. Only the reader can reverse direction.
+      const metrics = port && readScrollMetrics(port);
+      const readingBack = readerScrolledUp?.();
       const first = withoutVisibleRange ? undefined : visiblePosition(rows, range.startIndex, "first", range.endIndex);
-      const last = withoutVisibleRange ? undefined : visiblePosition(rows, range.startIndex, "last", range.endIndex);
-      const measuredEnd = port !== null && port !== undefined && isAtBottom(readScrollMetrics(port));
+      const last =
+        withoutVisibleRange || readingBack
+          ? undefined
+          : visiblePosition(rows, range.startIndex, "last", range.endIndex);
+      const measuredEnd = !readingBack && !!metrics && isAtBottom(metrics);
       // A forward page can advance the model boundary without changing the
       // visible positions, so the boundary is part of the report key and the
       // measured-end trigger rechecks against the new boundary.

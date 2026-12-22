@@ -277,6 +277,32 @@ struct WorkingFileTests {
         await wire.close()
     }
 
+    @Test func exportRefusalNamesTheHubAsItIsCalledNow() async throws {
+        let ref = "local:task"
+        var history = Kit.read([])
+        history.thread.evener.ref = ref
+        history.thread.cwd = "/project"
+        let wire = try BoardHarness(results: [
+            "evener/thread/history/read": String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
+        ], http: PreviewOnlyHTTP(exportStatus: 501, exportBody: ""))
+        let storage = InMemoryPersistence()
+        let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
+                           settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
+        try await wire.connect()
+        let handle = hub.open(ref)
+        defer { handle.release() }
+        let scope = handle.scope
+        try await settled("the working directory is known") { scope.thread.model?.cwd == "/project" }
+        let model = try #require(scope.thread.model)
+        let file = try #require(WorkingFile(path: "readme.txt", model: model))
+        hub.hub = try SavedHub(id: hub.hub.id, name: "Attic", credential: hub.hub.credential)
+
+        await #expect(throws: WorkingFileError.exportNeedsHostUpdate("Attic")) {
+            try await scope.export(file, to: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        }
+        await wire.close()
+    }
+
     @Test func exportVerifiesTheDownloadedBytesAgainstItsExpectedSha() async throws {
         let ref = "local:task"
         var history = Kit.read([])

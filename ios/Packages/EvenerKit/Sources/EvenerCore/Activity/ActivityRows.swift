@@ -252,7 +252,7 @@ public func shellJobState(_ job: JobActivityJob) -> ActivityRowState {
 
 /// The first non-blank line of `text`, trimmed.
 func firstLine(_ text: String) -> String {
-    text.split(separator: "\n", omittingEmptySubsequences: false)
+    text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .first { !$0.isEmpty } ?? ""
 }

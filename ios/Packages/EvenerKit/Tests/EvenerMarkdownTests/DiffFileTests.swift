@@ -99,6 +99,21 @@ import Testing
 
     // MARK: Edits synthesized into a diff
 
+    /// `apply_patch` strips the whitespace around a header's path, so the
+    /// path here is the one it touched. Spaces inside a name stay.
+    @Test(arguments: ["Add", "Update", "Delete"])
+    func aPatchHeadersPathHasNoWhitespaceAroundIt(verb: String) {
+        let patch = "*** Begin Patch\n*** \(verb) File:   docs/release notes.md \t\n*** End Patch\n"
+        #expect(UnifiedDiff(parsing: patch).files.map(\.path) == ["docs/release notes.md"])
+    }
+
+    @Test func aMovesPathsHaveNoWhitespaceAroundThem() {
+        let patch = "*** Begin Patch\n*** Update File:  old notes.md \n*** Move to:  new notes.md \n@@\n-one\n+two\n*** End Patch\n"
+        let files = UnifiedDiff(parsing: patch).files
+        #expect(files.map(\.path) == ["new notes.md"])
+        #expect(files.map(\.change) == [.renamed(from: "old notes.md")])
+    }
+
     @Test func oneEditIsItsOldLinesRemovedAndItsNewLinesAdded() {
         let diff = UnifiedDiff(path: "a.go", edits: [DiffEdit(old: "one\ntwo", new: "uno")])
         let files = diff.files

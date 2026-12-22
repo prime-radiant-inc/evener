@@ -285,6 +285,19 @@ class EvenerUITestCase: XCTestCase {
         field.typeText(text)
     }
 
+    /// Types `text` into the focused `field` by tapping the software
+    /// keyboard's keys. `typeText` sends hardware key events, which can put
+    /// the software keyboard away for a moment and move what is above it.
+    func typeOnTheKeys(
+        _ text: String, in field: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let keyboard = waitForKeyboard()
+        for character in text {
+            keyboard.keys[String(character)].tap()
+        }
+        waitUntil("\(field) has the typed text", file: file, line: line) { field.value as? String == text }
+    }
+
     /// Sends a shortcut after attaching the simulator's hardware keyboard.
     /// XCTest attaches a temporary keyboard for each key event; on a warm
     /// simulator the first event can be routed before the app's key commands
@@ -301,6 +314,19 @@ class EvenerUITestCase: XCTestCase {
     /// identifier of its own, so a test reads the name off the heading.
     func inlineTitle(reading name: String) -> XCUIElement {
         app.navigationBars.staticTexts.matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    /// Looks sixty times at `item`, in a menu held open over a session that
+    /// is streaming, and checks that every look could have been a tap. A menu
+    /// that is replaced takes no tap until the new one has faded in, so a
+    /// look that finds the item out of reach is a tap that would be lost.
+    /// Call it as soon as the menu opens: the demo's turn lasts some seconds.
+    func checkStaysTappableWhileStreaming(
+        _ item: XCUIElement, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let looks = (0..<60).map { _ in item.isHittable }
+        XCTAssertEqual(
+            looks.filter { !$0 }.count, 0, "looks that found the item out of reach", file: file, line: line)
     }
 
     // MARK: Screenshots

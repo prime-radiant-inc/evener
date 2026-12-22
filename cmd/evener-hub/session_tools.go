@@ -1648,8 +1648,11 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 				}
 			}
 		}
-		// Keep the first attempt's saved-history eligibility if the
-		// discovered owner disappears before the retry lands.
+		// Either attempt's failure can make the read eligible for saved history:
+		// the first stays eligible if the discovered owner disappears before the
+		// retry lands, and the retry can be what establishes that no daemon
+		// serves the session.
+		allowPast = allowPast || allowsPastFallbackAfterLiveReadFailure(source, params, err)
 		if !recovered && allowPast {
 			// A dead local route with the roster establishing absence is an
 			// archived session, not a live read that failed: serve its saved

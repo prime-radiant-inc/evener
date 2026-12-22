@@ -1,19 +1,19 @@
-<!-- title: The Board at the largest text size | width: 1800 | height: 2840 | dark: yes | dark-title: The Board at the largest text size, dark | dark-width: 1800 | dark-height: 1230 -->
+<!-- title: The Board at the largest text size | width: 1800 | height: 2750 | dark: yes | dark-title: The Board at the largest text size, dark | dark-width: 1800 | dark-height: 1025 -->
 <div class="sheet L" style="width: {W}px; height: {H}px">
 <h1 class="T" data-light-only>The Board at the largest text size</h1>
 <h1 class="T" data-dark-only>The Board at the largest text size, dark</h1>
-<p class="lede" data-light-only>Build this with board 16. This is the Board at the largest accessibility size, where body text is 53 pt on a 402 pt screen. Nothing new is added for this size. <b>Each row gives its width to its title, and the things that sat beside the title move under it.</b> Sizes are the system's own for this setting: 58, 55, 53, 49 and 44.</p>
+<p class="lede" data-light-only>Build this with board 16. This is the Board at the app's largest text size. <b>The app's text stops growing at iOS accessibility size 3,</b> where body text is 40 pt on a 402 pt screen; at sizes 4 and 5 the app draws size 3. Nothing new is added for this size. <b>Each row gives its width to its title, and the things that sat beside the title move under it.</b> Sizes are the system's own for this setting: 48, 43, 40, 36 and 33. The captures of today are at size 5, from before the text stopped at size 3.</p>
 <div class="pans lo">
 <div class="pan">
 <p class="h">What changes, and why</p>
 <ul class="ul">
-<li><b>A card's state line holds only the mark and the state word.</b> Project and age move to a label line under the reason. Why: today "Failed", the project and the age wrap into three lines above the title.</li>
-<li><b>A row's age leaves the title line</b> and joins the row's last line. The pulse trace does the same. Why: at 53 pt the title needs the full width.</li>
-<li><b>A title stops at three lines on a card and two on a row.</b> Why: today one title runs to five lines and one card fills the screen. Decided; see the right.</li>
-<li><b>The jump menu reads "Sections".</b> Why: "Jump to section" wraps onto two lines at this size; the strip already becomes a menu here.</li>
-<li><b>A button takes the full width and may wrap.</b> Why: "Turn on notifications" does not fit on one line at 53 pt.</li>
-<li><b>The notification offer has no icon beside its sentence.</b> Why: the bell leaves a column so narrow that "notification" is hyphenated today. Board 16 already drops the bell.</li>
-<li><b>An empty state scrolls.</b> Why: today its button is cut off by the bottom of the screen.</li>
+<li><b>A card's state line holds only the mark and the state word.</b> Project and age move to a label line under the reason. Why: beside "Failed", the project and the age wrap onto lines of their own above the title.</li>
+<li><b>A row's age leaves the title line</b> and joins the row's last line. The pulse trace does the same. Why: at 40 pt the title needs the full width.</li>
+<li><b>A title stops at three lines on a card and two on a row.</b> Why: with no limit, a long title pushes the reason and the buttons down the screen. Decided; see the right.</li>
+<li><b>The jump menu reads "Sections".</b> Why: "Jump to section" wrapped onto two lines at size 5. It would fit at size 3; the short label stays. The strip is a menu at every accessibility size.</li>
+<li><b>A button takes the full width and may wrap.</b> Why: "Turn on notifications" does not fit on one line at 40 pt.</li>
+<li><b>The notification offer has no icon beside its sentence.</b> Why: a bell beside the sentence takes a column from every line of it. Board 16 already drops the bell.</li>
+<li><b>An empty state scrolls.</b> Why: its button stays reachable on a short screen or under a longer sentence.</li>
 </ul>
 </div>
 <div class="pan">
@@ -33,7 +33,7 @@
 <div class="pan">
 <p class="h">Decided</p>
 <ul class="ul">
-<li><b>How many lines a title gets at this size.</b> <span class="pick">decided</span> Three on a card, two on a row, then it is cut with an ellipsis; the session shows the whole name once opened. Today has no limit, which keeps every word and shows about one session per screen.</li>
+<li><b>How many lines a title gets at this size.</b> <span class="pick">decided</span> Three on a card, two on a row, then it is cut with an ellipsis; the session shows the whole name once opened. With no limit every word shows, and fewer sessions fit on a screen.</li>
 </ul>
 <p class="h" style="padding-top:8px">For the implementer</p>
 <ul class="ul">
@@ -52,7 +52,7 @@
 <p class="h">Top of the Board</p>
 @@lb@@
 <div class="pr">
-<div class="cap" data-today role="img" aria-label="Today at the largest text size: the jump menu wraps and the first card's title runs past the bottom of the screen"><img src="@@u-x01@@" alt=""></div>
+<div class="cap" data-today role="img" aria-label="Today at accessibility size 5: the jump menu wraps and the first card's title runs past the bottom of the screen"><img src="@@u-x01@@" alt=""></div>
 <div class="ph sp ax">
 @@tb-board@@
 <h2 class="mh dn">Demo</h2>
@@ -68,7 +68,7 @@
 </div>
 </div>
 <ul class="ul lo">
-<li>Today the screen ends in the middle of the title, before the reason or Retry. Proposed, the whole card is about 650 pt, so one scroll shows all of it: state, three lines of title, the reason, where and when, Retry.</li>
+<li>Today, at size 5, the screen ends in the middle of the title, before the reason or Retry. Proposed, the whole card is about 475 pt and fits on the first screen: state, three lines of title, the reason, where and when, Retry.</li>
 </ul>
 </section>
 <section class="sc">
@@ -91,7 +91,7 @@
 <p class="h">The notification offer</p>
 @@lb@@
 <div class="pr">
-<div class="cap" data-today role="img" aria-label="Today at the largest text size: the notification offer beside its bell icon"><img src="@@u-x02@@" alt=""></div>
+<div class="cap" data-today role="img" aria-label="Today at accessibility size 5: the notification offer beside its bell icon"><img src="@@u-x02@@" alt=""></div>
 <div class="ph sp ax">
 @@tb-board@@
 <h2 class="mh dn">Demo</h2>
@@ -110,7 +110,7 @@
 <p class="h">Empty hub</p>
 @@lb@@
 <div class="pr">
-<div class="cap" data-today role="img" aria-label="Today at the largest text size: the empty Board with its button near the bottom of the screen"><img src="@@u-x03@@" alt=""></div>
+<div class="cap" data-today role="img" aria-label="Today at accessibility size 5: the empty Board with its button near the bottom of the screen"><img src="@@u-x03@@" alt=""></div>
 <div class="ph sp ax">
 @@tb-board@@
 <h2 class="mh dn">Demo</h2>

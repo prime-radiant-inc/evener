@@ -41,7 +41,7 @@ body{margin:0}
 .gd{position:absolute;top:0;bottom:0;width:1px;background:#E3474C;opacity:.55}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1560px; height: 2170px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
+<div class="sheet L" style="width: 1560px; height: 2258px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
 
 <div style="display: flex; flex-direction: column; gap: 8px">
 <h1 class="T">Foundations</h1>
@@ -129,7 +129,7 @@ body{margin:0}
 <tr><th scope="row">Row to row</th><td>0</td><td>Slots touch. The slot's own 12 + 12 is the air.</td></tr>
 <tr><th scope="row">Prose to a row, a row to prose</th><td>4 (<code>xs</code>)</td><td>With the slot's padding that reads as 16, close to a paragraph gap.</td></tr>
 <tr><th scope="row">What a row opens</th><td>starts 4 under the line, ends 12 above the next slot</td><td>The opened part belongs to its line, not to the next row.</td></tr>
-<tr><th scope="row">Turn to turn</th><td>24 (<code>xl</code>), was 22</td><td>Above a person's message, above a time marker.</td></tr>
+<tr><th scope="row">Turn to turn</th><td>24 (<code>xl</code>), was 22</td><td>Above a person's message, a time marker, or a new turn's prose. Between rows it is a gap between slots: a new turn's first row starts 12 under the slot of the last row before it, so its words are 36 from the words above, where rows of one turn are 24 apart (drawn on board 12). Beside anything that is not a row, a slot supplies 12 of the 24.</td></tr>
 <tr><th scope="row">New day, unread divider</th><td>32 (<code>xxl</code>), was 28</td><td>The only larger break.</td></tr>
 <tr><th scope="row">Markdown inside a reply</th><td>unchanged</td><td>Out of scope this round.</td></tr>
 </tbody>
@@ -179,7 +179,7 @@ body{margin:0}
 
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1560,"height":2170}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1560,"height":2258}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};

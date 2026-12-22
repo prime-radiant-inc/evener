@@ -189,6 +189,88 @@ struct HubsStoreTests {
         #expect(try await device.credentials.hubs() == [added.hub])
     }
 
+    // MARK: The hub's own name
+
+    @Test func aNameTheHubSendsIsSavedUntilItSendsNone() async throws {
+        let device = try await Device.used()
+        let store = device.launch()
+        await store.load()
+        let added = try await store.add(credential("https://studio.example"))
+
+        try await store.adoptName("  Attic\u{7}\n ", for: added.hub.id)
+        #expect(store.activeHub?.name == "Attic")
+        #expect(try await device.credentials.hubs().map(\.name) == ["Attic"])
+
+        try await store.adoptName("Cellar", for: added.hub.id)
+        #expect(store.activeHub?.name == "Cellar")
+
+        try await store.adoptName("", for: added.hub.id)
+        #expect(store.activeHub?.name == "studio.example")
+
+        // A name with nothing to see in it is no name either.
+        try await store.adoptName("Cellar", for: added.hub.id)
+        try await store.adoptName("\u{FEFF}", for: added.hub.id)
+        #expect(store.activeHub?.name == "studio.example")
+    }
+
+    @Test func onlyARenameThatChangesTheNameOutlastsTheHubs() async throws {
+        let store = try await Device.used().launch()
+        await store.load()
+        let added = try await store.add(credential("https://studio.example"))
+        try await store.adoptName("Attic", for: added.hub.id)
+        // The hub as a Rename alert showed it, before the next name arrived.
+        let shown = try #require(store.activeHub)
+        try await store.adoptName("Cellar", for: added.hub.id)
+
+        try await store.rename(shown, to: " Attic ")
+        #expect(store.activeHub?.name == "Cellar")
+        try await store.adoptName("Den", for: added.hub.id)
+        #expect(store.activeHub?.name == "Den")
+
+        try await store.rename(shown, to: "Studio")
+        try await store.adoptName("Attic", for: added.hub.id)
+        #expect(store.activeHub?.name == "Studio")
+    }
+
+    @Test func aLongNameFromTheHubIsCut() async throws {
+        let store = try await Device.used().launch()
+        await store.load()
+        let added = try await store.add(credential("https://studio.example"))
+
+        try await store.adoptName(String(repeating: "a", count: 500), for: added.hub.id)
+
+        #expect(store.activeHub?.name.count == 64)
+    }
+
+    @Test func aNameThePersonTypedOutlastsTheHubs() async throws {
+        let device = try await Device.used()
+        let store = device.launch()
+        await store.load()
+        let added = try await store.add(credential("https://studio.example"))
+        try await store.rename(added.hub, to: "Studio")
+
+        try await store.adoptName("Attic", for: added.hub.id)
+        _ = try await store.add(credential("https://studio.example", token: "rotated"))
+        try await store.adoptName("Attic", for: added.hub.id)
+
+        #expect(store.activeHub?.name == "Studio")
+    }
+
+    @Test func onlyHubsThatShareANameAreToldApartByAddress() async throws {
+        let store = try await Device.used().launch()
+        await store.load()
+        let first = try await store.add(credential("https://one.example"))
+        let second = try await store.add(credential("https://two.example"))
+        let third = try await store.add(credential("https://three.example"))
+
+        try await store.adoptName("Attic", for: first.hub.id)
+        try await store.adoptName("Attic", for: second.hub.id)
+
+        let told = store.hubs.reduce(into: [UUID: String]()) { $0[$1.id] = store.addressToTellApart($1) }
+        #expect(told == [first.hub.id: first.hub.origin.serialized, second.hub.id: second.hub.origin.serialized])
+        #expect(told[third.hub.id] == nil)
+    }
+
     // MARK: Renaming
 
     @Test func renamingAHubKeepsItsCredentialAndItsPlaceAsActive() async throws {
@@ -198,7 +280,7 @@ struct HubsStoreTests {
         await store.load()
         store.activate(studio.id)
 
-        try await store.rename(studio.id, to: "  Attic  ")
+        try await store.rename(studio, to: "  Attic  ")
 
         let renamed = try #require(store.hubs.first { $0.id == studio.id })
         #expect(renamed.name == "Attic")
@@ -213,7 +295,7 @@ struct HubsStoreTests {
         let store = try await Device.used(saving: [studio]).launch()
         await store.load()
 
-        await #expect(throws: HubCredentialStoreError.invalidName) { try await store.rename(studio.id, to: "  ") }
+        await #expect(throws: HubCredentialStoreError.invalidName) { try await store.rename(studio, to: "  ") }
         #expect(store.hubs == [studio])
     }
 

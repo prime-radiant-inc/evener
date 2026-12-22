@@ -222,7 +222,7 @@ public final class SessionScope {
         try verify(file)
         let response = try await context.session.download(file, to: destination)
         if response.status == 501 {
-            let hub = context.session.hub.name
+            let hub = context.hubName()
             if LaunchHost.isLocal(host) { throw WorkingFileError.exportNeedsHostUpdate(hub) }
             // The document route distinguishes its own refusal from the owner's missing chunk method.
             switch String(decoding: response.body, as: UTF8.self).trimmingCharacters(in: .newlines) {
@@ -528,6 +528,8 @@ public final class SessionScope {
 /// What a session scope takes from its hub scope.
 @MainActor
 struct SessionScopeContext {
+    /// What the hub in use is called now.
+    let hubName: @MainActor () -> String
     let session: HubSession
     let display: TranscriptDisplayStore
     let threads: ThreadStores

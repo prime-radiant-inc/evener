@@ -71,6 +71,9 @@ public final class HubsStore {
     @ObservationIgnored private var turnTaken = false
     @ObservationIgnored private var waitingTurns: [CheckedContinuation<Void, Never>] = []
 
+    /// The most characters of a hub's own name that are kept.
+    private static let nameLimit = 64
+
     private enum Keys {
         static let installed = "hubs.installed"
         static let activeHub = "hubs.active"
@@ -105,7 +108,8 @@ public final class HubsStore {
         try await readIfNeeded()
         let existing = hubs.first { $0.origin == credential.origin }
         let hub = try SavedHub(
-            id: existing?.id ?? UUID(), name: existing?.name ?? credential.origin.host, credential: credential)
+            id: existing?.id ?? UUID(), name: existing?.name ?? credential.origin.host, credential: credential,
+            namedByPerson: existing?.namedByPerson ?? false)
         if hub != existing {
             try await credentials.save(hub)
             if let existing, existing.token != hub.token {
@@ -117,13 +121,41 @@ public final class HubsStore {
         return Added(hub: hub, alreadySaved: existing != nil)
     }
 
-    /// Renames a hub. The name is trimmed and must not be empty.
-    public func rename(_ id: UUID, to name: String) async throws(HubCredentialStoreError) {
+    /// Renames a hub. The name is trimmed and must not be empty. `shown` is the
+    /// hub as the person saw it when they started: leaving its name as it was
+    /// is not a choice of theirs, and changes nothing, even if the hub has
+    /// since taken another name.
+    public func rename(_ shown: SavedHub, to name: String) async throws(HubCredentialStoreError) {
+        if try SavedHub(name: name, credential: shown.credential).name == shown.name { return }
         await beginTurn()
         defer { endTurn() }
         try await readIfNeeded()
-        _ = try await credentials.rename(id, to: name)
+        _ = try await credentials.rename(shown.id, to: name)
         try await reread()
+    }
+
+    /// Takes the name a hub gave itself, unless the person named it. With none
+    /// given, the hub goes by its host again. The name is another machine's
+    /// text, so it loses control characters and is cut short.
+    public func adoptName(_ sent: String, for id: UUID) async throws(HubCredentialStoreError) {
+        await beginTurn()
+        defer { endTurn() }
+        guard let hub = hubs.first(where: { $0.id == id }), !hub.namedByPerson else { return }
+        let printable = String(String.UnicodeScalarView(
+            sent.unicodeScalars.filter { $0.properties.generalCategory != .control }))
+        let name = String(printable.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.nameLimit))
+        let usable = (try? SavedHub(name: name, credential: hub.credential)) != nil
+        let named = try SavedHub(
+            id: id, name: usable ? name : hub.origin.host, credential: hub.credential, namedByPerson: false)
+        if named == hub { return }
+        try await credentials.save(named)
+        try await reread()
+    }
+
+    /// The address to show beside a hub's name when another saved hub goes
+    /// by the same name; nil when the name is enough.
+    public func addressToTellApart(_ hub: SavedHub) -> String? {
+        hubs.contains { $0.id != hub.id && $0.name == hub.name } ? hub.origin.serialized : nil
     }
 
     public func removalWork(for id: UUID) throws(SavedWorkReadIssue) -> HubRemovalWork {

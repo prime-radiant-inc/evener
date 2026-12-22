@@ -35,7 +35,8 @@ struct InlineToolDetailsTests {
         return item
     }
 
-    @Test func expandedMessagesAndNotesGrowPastTheGenericPreview() throws {
+    /// How tall an opened call's preview is drawn.
+    private func height(_ item: ItemModel) throws -> CGFloat {
         let app = AppModel(dependencies: AppDependencies(
             credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
             persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
@@ -45,16 +46,16 @@ struct InlineToolDetailsTests {
         let session = try #require(app.hub).open(DemoHub.ref(of: .working))
         defer { session.release() }
 
-        func height(_ item: ItemModel) throws -> CGFloat {
-            let activity = try completedActivity(item)
-            let details = InlineToolDetails(
-                activity.item, summary: activity.summary, intent: activity.intent,
-                completed: activity.state == .completed, scope: session.scope)
-            let view = VStack { InlineToolPreview(activity: activity, details: details, scope: session.scope) }
-                .frame(width: 280).environment(app)
-            return try #require(ImageRenderer(content: view).uiImage).size.height
-        }
+        let activity = try completedActivity(item)
+        let details = InlineToolDetails(
+            activity.item, summary: activity.summary, intent: activity.intent,
+            completed: activity.state == .completed, scope: session.scope)
+        let view = VStack { InlineToolPreview(activity: activity, details: details, scope: session.scope) }
+            .frame(width: 280).environment(app)
+        return try #require(ImageRenderer(content: view).uiImage).size.height
+    }
 
+    @Test func expandedMessagesAndNotesGrowPastTheGenericPreview() throws {
         var send = ItemModel(id: "send", turnId: "turn", type: "commandExecution")
         send.toolName = "delegate_send"
         send.argumentsJSON = #"{"to":"local:w","input_mode":"queue","input":[{"type":"text","text":"m"},{"type":"file","name":"a.txt"}]}"#
@@ -76,6 +77,31 @@ struct InlineToolDetailsTests {
         let shortNote = try height(note)
         note.raw = ["agentNote": .string(paragraph + paragraph)]
         #expect(try height(note) > shortNote)
+    }
+
+    @Test func aPreviewCutToTwoResultsHasOneMoreLineThanOneThatFits() throws {
+        // What an MCP tool returns: one block of text for each result.
+        func result(_ words: [String]) -> ItemModel {
+            let blocks = words.map { #"{"type":"text","text":"\#($0)"}"# }.joined(separator: ",")
+            return call("project__lookup", output: #"{"content":[\#(blocks)],"isError":false}"#)
+        }
+        let cut = result(["one", "two", "three"])
+        #expect(details(cut).result.count == 3)
+        let fits = try height(result(["one", "two"]))
+        #expect(try height(cut) > fits)
+        // However many it leaves out, one line says so.
+        #expect(try height(result(["one", "two", "three", "four", "five"])) == height(cut))
+    }
+
+    /// The entries past the third are not drawn, so a preview cut to three
+    /// is taller than one that holds just three only by the line that says so.
+    @Test(arguments: [
+        (fits: #"{"a":1,"b":2,"c":3}"#, cut: #"{"a":1,"b":2,"c":3,"d":4}"#),
+        (fits: #"{"counts":[1,2,3]}"#, cut: #"{"counts":[1,2,3,4]}"#),
+    ])
+    func onlyAPreviewThatLeavesEntriesOutDrawsALineForThem(_ output: (fits: String, cut: String)) throws {
+        let fits = try height(call("project__lookup", output: output.fits))
+        #expect(try height(call("project__lookup", output: output.cut)) > fits)
     }
 
     @Test func anExpandedCallShowsTheStructuredResultOnce() {
@@ -305,6 +331,34 @@ struct InlineToolDetailsTests {
         #expect(changed.spoken.hasSuffix(" added"))
         #expect(changed.spoken.count > "3 added".count)
         #expect(CallPreviewLines.Line(text: "plain").spoken == "plain")
+    }
+
+    /// A preview's line holds the first 320 characters of its words. The
+    /// path a file's line copies, and what VoiceOver reads, are whole.
+    @Test(arguments: ["Add", "Delete"])
+    func aFilesLineKeepsItsWholePathHoweverLong(change: String) throws {
+        let path = String(repeating: "folder/", count: 60) + "replay_test.go"
+        let item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** \#(change) File: \#(path)\n\#(change == "Add" ? #"+x\n"# : "")*** End Patch\n"}"#,
+            output: "Applied.")
+        let line = try #require(details(item).preview?.lines.first)
+        #expect(line.path == path)
+        #expect(line.spoken.hasSuffix(path))
+    }
+
+    /// The spaces around a header's path are not the path's, so it still
+    /// shortens against the working directory. Spaces inside a name are.
+    @Test(arguments: ["Add", "Delete"])
+    func aFilesLineLeavesOutTheSpacesAroundItsHeadersPath(change: String) throws {
+        let item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** \#(change) File:   /work/app/release notes.md  \n\#(change == "Add" ? #"+x\n"# : "")*** End Patch\n"}"#,
+            output: "Applied.")
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true, cwd: "/work/app")
+        let line = try #require(details.preview?.lines.first)
+        #expect(line.path == "release notes.md")
+        #expect(String(line.text.characters) == "release notes.md")
     }
 
     @Test func anUnnumberedReadShowsItsLinesWithoutInventingLineNumbers() {

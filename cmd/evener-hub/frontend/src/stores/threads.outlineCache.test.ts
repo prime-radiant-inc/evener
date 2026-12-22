@@ -14,6 +14,7 @@ import type {
   ThreadItem,
   ThreadModel,
   ThreadReadResponse,
+  ThreadTurnsListResponse,
   Turn,
   TurnModel,
 } from "@evener/appwire-client";
@@ -30,6 +31,7 @@ import {
   pruneBackgroundHistoryBodies,
   WireError,
   wireItemToModel,
+  withDisplay,
 } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -41,14 +43,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFindInSession } from "../panes/session/find/useFindInSession";
 import { LoadOlderRow } from "../panes/session/transcript/flow/LoadOlderRow";
 import { useTranscriptScroll } from "../panes/session/transcript/flow/useTranscriptScroll";
+import { useTranscriptScrollKeys } from "../panes/session/transcript/flow/useTranscriptScrollKeys";
 import { captureElementView } from "../panes/session/transcript/flow/viewAnchor";
-import { TranscriptBody } from "../panes/session/transcript/TranscriptBody";
-import { installTranscriptGeometry } from "../panes/session/transcript/transcriptReadingGeometryTestUtils";
+import { TranscriptBody, visiblePosition } from "../panes/session/transcript/TranscriptBody";
+import {
+  holdReaderFrames,
+  installTranscriptGeometry,
+} from "../panes/session/transcript/transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "../panes/session/transcript/transcriptReadView";
 import { transcriptRowsForProjection } from "../panes/session/transcript/transcriptRows";
 import { useTranscript } from "../panes/session/transcript/useTranscript";
 import { conversationPaneLifetime } from "../shell/paneLifetime";
-import type { OpenPaneRecord } from "../shell/workspace";
+import { type OpenPaneRecord, workspaceStore } from "../shell/workspace";
 import { connectFakeClient, connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
 import type { VirtualListHandle } from "../widgets";
@@ -580,12 +586,14 @@ describe("cached outline open", () => {
     } as const;
   }
 
+  type HiddenRows = { from: number; to: number; failedTurnEnd?: number };
+
   async function seedLocalPages(
     count: number,
     identityOnly = false,
     indexedDB = new IDBFactory(),
     matches: number[] = [],
-    hidden?: { from: number; to: number },
+    hidden?: HiddenRows,
   ) {
     const disk = new IndexedDBTranscriptCachePort({ indexedDB });
     setTranscriptCachePortForTests(disk);
@@ -595,7 +603,8 @@ describe("cached outline open", () => {
       const transcriptKey = `row_${entry}`;
       const text = matches.includes(entry) ? `needle ${entry}` : "hello";
       const type = hidden && entry >= hidden.from && entry < hidden.to ? "reasoning" : "agentMessage";
-      const item = wireItemToModel(itemFixture({ id: transcriptKey, turnId: "turn", position, text, type }));
+      const turnId = entry < (hidden?.failedTurnEnd ?? 0) ? "failed" : "turn";
+      const item = wireItemToModel(itemFixture({ id: transcriptKey, turnId, position, text, type }));
       return { transcriptKey, position, version: 1, item, identityOnly: identityOnly && entry === 0 };
     });
     const outcome = await disk.putOutline({
@@ -606,7 +615,18 @@ describe("cached outline open", () => {
       sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: INCARNATION, snapshotLength: count },
       meta: { ...metaFor(cacheKey, count), oldestOutlinePosition: items[0]?.position },
       items,
-      turns: [{ turnId: "turn", version: 1, metadata: {} as never }],
+      turns: [
+        ...(hidden?.failedTurnEnd
+          ? [
+              {
+                turnId: "failed",
+                version: hidden.failedTurnEnd,
+                metadata: { status: "failed", error: { message: "failure" } },
+              },
+            ]
+          : []),
+        { turnId: "turn", version: 1, metadata: {} as never },
+      ],
     });
     expect(outcome).toBe("applied");
     return items.map((row) => row.transcriptKey);
@@ -1006,50 +1026,65 @@ describe("cached outline open", () => {
     }
   });
 
-  it("does not reverse a page when restoring the reading line in either direction", async () => {
-    const keys = await seedLocalPages(80);
+  async function mountPagingReader(pageSize: number, hidden?: HiddenRows, viewportHeight = 350) {
+    const keys = await seedLocalPages(80, false, new IDBFactory(), [], hidden);
     await previewCachedThread(REF);
-    liveSession().readerPageSize = 20;
+    liveSession().readerPageSize = pageSize;
+    const config = makeTranscriptDisplayConfig({ kind: "preset", level: "chat" });
     const listRef = createRef<VirtualListHandle>();
     const geometry = installTranscriptGeometry(() => ({
       width: 480,
-      viewportHeight: 350,
-      rowHeights: Array(41).fill(100),
+      viewportHeight,
+      rowHeights: Array(pageSize * 2 + 1).fill(100),
     }));
     let transcript!: ReturnType<typeof useTranscript>;
+    let flow!: ReturnType<typeof useTranscriptScroll>;
     let olderLoads = 0;
+    let olderRead = Promise.resolve();
     // Bound an oscillating regression without hiding the first unwanted read.
-    const cappedLoadOlder = () => {
+    const cappedLoadOlder = (...args: Parameters<typeof transcript.loadOlder>) => {
       olderLoads += 1;
       if (olderLoads > 8) return Promise.resolve();
-      return transcript.loadOlder();
+      olderRead = transcript.loadOlder(...args);
+      return olderRead;
     };
-    const cappedLoadOlderReportingError = () => {
+    const cappedLoadOlderReportingError = (...args: Parameters<typeof transcript.loadOlderReportingError>) => {
       olderLoads += 1;
       if (olderLoads > 8) return;
-      transcript.loadOlderReportingError();
+      transcript.loadOlderReportingError(...args);
     };
     function Reader() {
-      const flow = useTranscriptScroll({
+      const { model, hasOlder, olderPageKey, loadingOlder, olderReadInFlight, olderError, readerActive } = transcript;
+      const rows = model ? transcriptRowsForProjection(projectThread(model, config)) : [];
+      flow = useTranscriptScroll({
         viewId: "scrollback",
         ref: REF,
-        model: transcript.model,
+        model,
         listRef,
         loadOlder: cappedLoadOlder,
         cancelOlder: transcript.cancelOlder,
         hasNewer: transcript.hasNewer,
         returnToLive: transcript.returnToLive,
-        renderedRowCount: (transcript.model?.turns.reduce((count, turn) => count + turn.items.length, 0) ?? 0) + 1,
+        renderedRowCount: rows.length ? rows.length + 1 : 0,
+        firstRenderedPosition: visiblePosition(rows, 0, "first"),
       });
-      const { model, hasOlder, olderPageKey, loadingOlder, olderReadInFlight, olderError, readerActive } = transcript;
+      useTranscriptScrollKeys({
+        paneId: "scrollback",
+        listRef,
+        jumpToBottom: flow.jumpToBottom,
+        markGesture: flow.markGesture,
+        markReaderScrolledUp: flow.markReaderScrolledUp,
+        pageAtBoundary: flow.pageAtBoundary,
+      });
       if (!model) return null;
       return createElement(TranscriptBody, {
         model,
-        config: makeTranscriptDisplayConfig({ kind: "preset", level: "chat" }),
+        config,
         surface: "live",
         disclosureScope: REF,
         listRef,
         followingBottom: flow.isFollowingBottom,
+        readerScrolledUp: flow.isReaderScrolledUp,
         holdsPlace: flow.holdsPlace,
         onMeasurementsChange: flow.restoreViewAnchorAfterMeasurement,
         onVisiblePosition: transcript.onVisiblePosition,
@@ -1061,7 +1096,7 @@ describe("cached outline open", () => {
               error: olderError,
               pageKey: olderPageKey ?? null,
               readerActive,
-              readerScrolledUp: flow.isReaderScrolledUp,
+              seekingOlder: flow.isSeekingOlder,
               scrollElement: () => listRef.current?.getScrollElement() ?? null,
             })
           : undefined,
@@ -1072,16 +1107,283 @@ describe("cached outline open", () => {
       return ready ? createElement(Reader) : null;
     }
     const view = render(createElement(Pane, { ready: false }));
-    try {
-      // The cached tail is rows 40..79. Loading one older page leaves a full
-      // two-chunk window, rows 20..59, with cached history on both sides.
-      await act(() => transcript.loadOlder());
-      const shown = () => transcript.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey)) ?? [];
-      expect(shown()).toEqual(keys.slice(20, 60));
+    const shown = () => transcript.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey)) ?? [];
+    const mount = async () => {
       view.rerender(createElement(Pane, { ready: true }));
       await act(async () => geometry.notify());
       const port = listRef.current?.getScrollElement();
       if (!port) throw new Error("the transcript did not mount");
+      return port;
+    };
+    return {
+      keys,
+      geometry,
+      shown,
+      mount,
+      get flow() {
+        return flow;
+      },
+      get transcript() {
+        return transcript;
+      },
+      get olderLoads() {
+        return olderLoads;
+      },
+      get olderRead() {
+        return olderRead;
+      },
+    };
+  }
+
+  it("keeps the live ending on underfill and lets the reader scroll back past hidden rows", async () => {
+    const reader = await mountPagingReader(25, { from: 2, to: 79 });
+    const { keys, geometry, shown } = reader;
+    try {
+      const disk = currentTranscriptCachePort();
+      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+      const reads = vi.spyOn(disk, "readOutlineWindow");
+      // Forty cached rows leave room for ten, less than one older page.
+      expect(shown()).toEqual(keys.slice(40));
+      const port = await reader.mount();
+      await waitFor(() => expect(shown()[0]).not.toBe(keys[40]));
+      await act(async () => geometry.notify());
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+      expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: 40, item: 0 } }]);
+      expect(shown()).toEqual(keys.slice(30));
+      expect(reader.transcript.hasNewer).toBe(false);
+      // A notice can lead the live display even though its anchor predates
+      // the entire window. It disappears when the reader leaves the tail.
+      const tail = threadsStore.getState().threads.get(REF);
+      if (!tail?.history) throw new Error("missing recorded history");
+      const notice: OverlayItem = {
+        key: "notice",
+        kind: "notice",
+        turnId: "turn",
+        anchor: { entry: 0, item: 0 },
+        item: itemFixture({ id: "notice", turnId: "turn", type: "systemMessage" }),
+      };
+      const live = withDisplay(tail, tail.history, { notice });
+      act(() => putThreadModel(REF, live));
+      expect(shown()).toEqual([notice.key, ...keys.slice(30)]);
+      await act(async () => {
+        fireEvent.wheel(port, { deltaY: -100 });
+      });
+      await waitFor(() => expect(shown()).toContain(keys[1]));
+      expect(reads.mock.calls.slice(1).map((call) => call[3])).toEqual([
+        { before: { entry: 30, item: 0 } },
+        { before: { entry: 5, item: 0 } },
+      ]);
+      expect(reader.transcript.hasNewer).toBe(true);
+      expect(reader.flow.isFollowingBottom()).toBe(false);
+      expect(reader.flow.pillVisible).toBe(true);
+      expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
+      await act(async () => {
+        fireEvent.wheel(port, { deltaY: 100 });
+      });
+      await waitFor(() => expect(reader.transcript.hasNewer).toBe(false));
+      await act(async () => geometry.notify());
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+      expect(shown().at(-1)).toBe(keys[79]);
+      expect(reader.flow.isFollowingBottom()).toBe(true);
+      expect(reader.flow.pillVisible).toBe(false);
+    } finally {
+      cleanup();
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it.each([
+    { from: 21, to: 79, failedTurnEnd: undefined },
+    { from: 2, to: 79, failedTurnEnd: 40 },
+  ])("stops at the first readable older page until the reader scrolls up again: %o", async (hidden) => {
+    const reader = await mountPagingReader(20, hidden);
+    const { keys, geometry, shown } = reader;
+    try {
+      const port = await reader.mount();
+      expect(shown()).toEqual(keys.slice(40));
+      fireEvent.wheel(port, { deltaY: -100 });
+      // The only new content is row 20 or the failure on the otherwise hidden turn.
+      await waitFor(() => expect(shown()).toContain(keys[20]));
+      await act(async () => geometry.notify());
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+      if (hidden.failedTurnEnd) expect(port.querySelector('[data-testid="turn-failure"]')).not.toBeNull();
+      expect(shown()).toEqual(keys.slice(20, 60));
+      expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
+      fireEvent.wheel(port, { deltaY: -100 });
+      await waitFor(() => expect(shown()).toEqual(keys.slice(0, 40)));
+    } finally {
+      cleanup();
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it.each(["wheel", "shortcut", "scroll"])(
+    "holds an older prepend that makes a short page overflow until the reader scrolls down: %s",
+    async (input) => {
+      const reader = await mountPagingReader(20, { from: 41, to: 79 }, 300);
+      const { keys, geometry, shown } = reader;
+      const frames = holdReaderFrames();
+      const { focusedPaneId } = workspaceStore.getState();
+      try {
+        workspaceStore.setState({ focusedPaneId: "scrollback" });
+        const disk = currentTranscriptCachePort();
+        if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+        const reads = vi.spyOn(disk, "readOutlineWindow");
+        const port = await reader.mount();
+        await act(async () => geometry.notify());
+        expect(port.scrollHeight).toBe(port.clientHeight);
+        fireEvent.wheel(port, { deltaY: -100 });
+        await waitFor(() => expect(shown()[0]).toBe(keys[20]));
+        await act(async () => geometry.notify());
+        // Let the measurement's anchor write and its scroll event land before
+        // asking for a forward page from the measured end.
+        await act(async () => frames.release());
+        await act(async () => frames.release());
+        await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+        expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: 40, item: 0 } }]);
+        expect(shown()).toEqual(keys.slice(20, 60));
+        expect(port.scrollTop).toBeGreaterThan(0);
+        expect(port.scrollTop).toBe(port.scrollHeight - port.clientHeight);
+        if (input === "scroll") {
+          port.scrollTop -= 100;
+          await act(async () => geometry.notify());
+          expect(shown()).toEqual(keys.slice(20, 60));
+          port.scrollTop += 100;
+          await act(async () => geometry.notify());
+        } else if (input === "shortcut") fireEvent.keyDown(port, { key: "ArrowDown", altKey: true });
+        else fireEvent.wheel(port, { deltaY: 100 });
+        await waitFor(() => expect(shown().at(-1)).toBe(keys[79]));
+      } finally {
+        cleanup();
+        workspaceStore.setState({ focusedPaneId });
+        frames.restore();
+        geometry.restore();
+        releaseCachedThreadPreview(REF);
+      }
+    },
+  );
+
+  it.each([false, true])("returns from a short page with the focused down shortcut (shift: %s)", async (shiftKey) => {
+    const reader = await mountPagingReader(20, { from: 21, to: 79 });
+    const { keys, geometry, shown } = reader;
+    const { focusedPaneId } = workspaceStore.getState();
+    try {
+      workspaceStore.setState({ focusedPaneId: "scrollback" });
+      const port = await reader.mount();
+      fireEvent.keyDown(port, { key: "ArrowUp", altKey: true });
+      await waitFor(() => expect(shown()).toEqual(keys.slice(20, 60)));
+      await act(async () => geometry.notify());
+      expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
+      fireEvent.keyDown(port, { key: "ArrowDown", altKey: true, shiftKey });
+      await waitFor(() => expect(reader.transcript.hasNewer).toBe(false));
+      expect(shown().at(-1)).toBe(keys[79]);
+    } finally {
+      cleanup();
+      workspaceStore.setState({ focusedPaneId });
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it.each([
+    { from: 21, viewportHeight: 350, initialOffset: 0, scrollable: false },
+    { from: 46, viewportHeight: 800, initialOffset: 0, scrollable: true },
+    { from: 46, viewportHeight: 800, initialOffset: 0, scrollable: true, nativeTakeover: true },
+    { from: 46, viewportHeight: 700, initialOffset: 100, scrollable: true },
+  ])(
+    "keeps a single touch drag on its first readable page until the next drag: %o",
+    async ({ from, viewportHeight, initialOffset, scrollable, nativeTakeover }) => {
+      const reader = await mountPagingReader(20, { from, to: 79 }, viewportHeight);
+      const { keys, geometry, shown } = reader;
+      // Keep the virtualizer's scroll-end timer on the same clock as the
+      // held frames. A slow IndexedDB read does not end the simulated drag.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const frames = holdReaderFrames();
+      try {
+        const disk = currentTranscriptCachePort();
+        if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+        const reads = vi.spyOn(disk, "readOutlineWindow");
+        const port = await reader.mount();
+        await act(async () => geometry.notify());
+        expect(port.scrollTop).toBe(initialOffset);
+        let y = 10;
+        const move = async (distance: number) => {
+          y += distance;
+          fireEvent.touchMove(port, { touches: [{ clientY: y }] });
+          port.scrollTop -= distance;
+          await act(async () => {
+            frames.release();
+            await reader.olderRead;
+          });
+        };
+        fireEvent.touchStart(port, { touches: [{ clientY: y }] });
+        if (initialOffset) {
+          // A small first move is still inside the live bottom tolerance.
+          await move(2);
+          expect(port.scrollTop).toBe(initialOffset - 2);
+          expect(reads).not.toHaveBeenCalled();
+        }
+        await move(50);
+        expect(shown()).toEqual(keys.slice(20, 60));
+        await act(async () => geometry.notify());
+        await act(async () => geometry.notify());
+        expect(port.scrollHeight > port.clientHeight).toBe(scrollable);
+        const top = port.scrollTop;
+        if (scrollable) expect(top).toBeGreaterThan(100);
+        if (nativeTakeover) {
+          // WebKit cancels the pointer stream when native scrolling takes over.
+          fireEvent.pointerCancel(port, { pointerType: "touch" });
+          fireEvent.pointerLeave(port, { pointerType: "touch" });
+          await move(10);
+        }
+        await move(50);
+        expect(reader.transcript.loadingOlder).toBe(false);
+        expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: 40, item: 0 } }]);
+        expect(shown()).toEqual(keys.slice(20, 60));
+        if (scrollable) expect(port.scrollTop).toBeLessThan(top);
+        fireEvent.touchEnd(port);
+        fireEvent.touchStart(port, { touches: [{ clientY: y }] });
+        await move(50);
+        expect(shown()).toEqual(keys.slice(0, 40));
+      } finally {
+        cleanup();
+        frames.restore();
+        vi.useRealTimers();
+        geometry.restore();
+        releaseCachedThreadPreview(REF);
+      }
+    },
+  );
+
+  it("stays at the live end when underfill grows into a scrollable transcript", async () => {
+    const reader = await mountPagingReader(25, { from: 36, to: 79 });
+    const { keys, geometry, shown } = reader;
+    try {
+      const port = await reader.mount();
+      await waitFor(() => expect(shown()).toContain(keys[35]));
+      await act(async () => geometry.notify());
+      expect(shown().at(-1)).toBe(keys[79]);
+      expect(reader.transcript.hasNewer).toBe(false);
+      expect(port.scrollHeight).toBeGreaterThan(port.clientHeight);
+      expect(port.scrollTop).toBe(port.scrollHeight - port.clientHeight);
+    } finally {
+      cleanup();
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("does not reverse a page when restoring the reading line in either direction", async () => {
+    const reader = await mountPagingReader(20);
+    const { keys, geometry, shown } = reader;
+    try {
+      // The cached tail is rows 40..79. Loading one older page leaves a full
+      // two-chunk window, rows 20..59, with cached history on both sides.
+      await act(() => reader.transcript.loadOlder());
+      expect(shown()).toEqual(keys.slice(20, 60));
+      const port = await reader.mount();
       expect(shown()).toEqual(keys.slice(20, 60));
       const scroll = async (deltaY: number, top: number) => {
         await act(async () => {
@@ -1092,14 +1394,14 @@ describe("cached outline open", () => {
         await act(async () => geometry.notify());
       };
       await scroll(-100, 1600);
-      expect(olderLoads).toBe(0);
+      expect(reader.olderLoads).toBe(0);
       // Scroll forward past the window midpoint (entry 39) while the top still
       // sits in the older chunk, triggering the forward page that trims rows.
       await scroll(100, 1750);
       await waitFor(() => expect(shown()[0]).not.toBe(keys[20]));
       await act(nextMacrotask);
       await act(async () => geometry.notify());
-      expect(olderLoads).toBe(0);
+      expect(reader.olderLoads).toBe(0);
       const { anchorId, anchorOffset } = captureElementView(port);
       const start = keys.indexOf(anchorId ?? "");
       expect(start).toBeGreaterThan(20);
@@ -1113,9 +1415,9 @@ describe("cached outline open", () => {
       const reads = vi.spyOn(disk, "readOutlineWindow");
       await scroll(-100, Math.max(0, port.scrollTop - 100));
       await waitFor(() => expect(shown()[0]).toBe(keys[start - 20]));
-      expect(olderLoads).toBeGreaterThan(0);
+      expect(reader.olderLoads).toBeGreaterThan(0);
       await act(async () => geometry.notify());
-      await waitFor(() => expect(transcript.loadingOlder).toBe(false));
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
       expect(shown()).toEqual(keys.slice(start - 20, start + 20));
       expect(captureElementView(port).anchorId).toBe(keys[start]);
       await scroll(-100, port.scrollTop - 100);
@@ -1790,6 +2092,118 @@ describe("cached outline open", () => {
     }
   });
 
+  it("shares an outstanding older outline page with the reader", async () => {
+    resetThreadsStoreForTests();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+    setTranscriptCachePortForTests(disk);
+    const writes = vi.spyOn(disk, "putOutline");
+    const page = { bootGeneration: "1", epoch: 1, snapshot: { incarnation: INCARNATION, length: 40 } };
+    const pending = deferred<void>();
+    const requestsForCursor: string[] = [];
+    const client = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({ response: { olderCursor: "earlier" }, turns: turnsFromRows([outlineRow(2)]) }),
+      );
+      client.on("thread/turns/list", async ({ cursor }) => {
+        if (cursor === "earlier") return { ...page, data: turnsFromRows([outlineRow(1)]), nextCursor: "first" };
+        requestsForCursor.push(String(cursor));
+        await pending.promise;
+        return { ...page, data: turnsFromRows([outlineRow(0)]) };
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    await threadsStore.getState().loadOlderTurns(REF);
+    expect(requestsForCursor).toEqual(["first"]);
+    await prefetchOlderOutlineChunk(REF, "earlier");
+    expect(callsTo(client, "thread/turns/list")).toBe(2);
+    const reader = threadsStore.getState().loadOlderTurns(REF);
+    await nextMacrotask();
+    pending.resolve();
+    await reader;
+    await settleOutlineWritesForTests();
+    expect(requestsForCursor).toHaveLength(1);
+    expect(writes.mock.calls.filter(([write]) => write.mode === "prepend")).toHaveLength(2);
+    expect((await disk.readOutlineWindow(HUB, REF, 3)).window?.items.map((row) => row.position.entry)).toEqual([
+      0, 1, 2,
+    ]);
+    expect(threadsStore.getState().threads.get(REF)?.olderCursor).toBeUndefined();
+    expect(liveSession().outlineComplete).toBe(true);
+  });
+
+  it("retries an outstanding older page after a reader and midpoint prefetch share a rejection", async () => {
+    const pending = deferred<ThreadTurnsListResponse>();
+    const client = connectOutlineClient((fake) => {
+      fake.on("thread/read", () =>
+        responseFixture({ response: { olderCursor: "first" }, turns: turnsFromRows([outlineRow(1)]) }),
+      );
+      fake.on("thread/turns/list", () => pending.promise);
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const reader = threadsStore.getState().loadOlderTurns(REF);
+    await nextMacrotask();
+    expect(callsTo(client, "thread/turns/list")).toBe(1);
+    prefetchOlderOutlineAtMidpoint(REF, threadsStore.getState().threads.get(REF)!, { entry: 1, item: 0 });
+    const failure = new Error("read failed");
+    pending.reject(failure);
+    await expect(reader).rejects.toBe(failure);
+    await settleOutlineWritesForTests();
+    expect(callsTo(client, "thread/turns/list")).toBe(1);
+    expect(threadsStore.getState().threads.get(REF)?.olderCursor).toBe("first");
+    const retry = deferred<ThreadTurnsListResponse>();
+    client.on("thread/turns/list", () => retry.promise);
+    const retrying = threadsStore.getState().loadOlderTurns(REF);
+    await nextMacrotask();
+    const prefetch = prefetchOlderOutlineChunk(REF, "first");
+    retry.resolve({
+      data: turnsFromRows([outlineRow(0)]),
+      bootGeneration: "1",
+      epoch: 1,
+      snapshot: { incarnation: INCARNATION, length: 40 },
+    });
+    await retrying;
+    expect(await prefetch).toBe("applied");
+    expect(callsTo(client, "thread/turns/list")).toBe(2);
+    expect(
+      threadsStore
+        .getState()
+        .threads.get(REF)
+        ?.turns[0]?.items.map((item) => item.id),
+    ).toEqual(["row_0", "row_1"]);
+  });
+
+  it("retires an outstanding older page when a refresh keeps the same cursor", async () => {
+    const late = deferred<ThreadTurnsListResponse>();
+    const client = connectOutlineClient((fake) => {
+      fake.on("thread/read", ({ requestGeneration }) =>
+        responseFixture({
+          response: { olderCursor: "first", requestGeneration },
+          turns: turnsFromRows([outlineRow(2)]),
+        }),
+      );
+      fake.on("thread/turns/list", () => late.promise);
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const old = prefetchOlderOutlineChunk(REF, "first");
+    await threadsStore.getState().refreshThread(REF);
+    await settleOutlineWritesForTests();
+    const page = { bootGeneration: "1", epoch: 1, snapshot: { incarnation: INCARNATION, length: 40 } };
+    const fresh = deferred<ThreadTurnsListResponse>();
+    client.on("thread/turns/list", () => fresh.promise);
+    const reader = threadsStore.getState().loadOlderTurns(REF);
+    await nextMacrotask();
+    late.resolve({ ...page, data: turnsFromRows([outlineRow(0)]) });
+    const retired = await old;
+    fresh.resolve({ ...page, data: turnsFromRows([outlineRow(1)]) });
+    await reader;
+    await settleOutlineWritesForTests();
+    expect(retired).toBeUndefined();
+    expect(callsTo(client, "thread/turns/list")).toBe(2);
+    expect(liveSession().oldest?.entry).toBe(1);
+  });
+
   it("advances the prefetched cursor while a live append is still waiting to commit", async () => {
     resetThreadsStoreForTests();
     setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));
@@ -1890,7 +2304,8 @@ describe("cached outline open", () => {
     }
   });
 
-  it.each(["direct", "prefetch", "quota", "prefetch-quota", "find-quota", "direct-saved", "prefetch-saved"])(
+  const quotaCases = ["quota", "prefetch-quota", "find-quota", "fill-quota"];
+  it.each(["direct", "prefetch", ...quotaCases, "direct-saved", "prefetch-saved", "fill-saved"])(
     "keeps hub backfill out of another pane's live tail (%s)",
     async (mode) => {
       resetThreadsStoreForTests();
@@ -1941,7 +2356,38 @@ describe("cached outline open", () => {
         expect(cursors).toEqual([]);
         const pinLivePane = () => result.current[1].onVisiblePosition?.(rows[51]?.position, rows[70]?.position);
         if (mode === "prefetch-saved") act(pinLivePane);
-        if (mode.endsWith("quota")) vi.spyOn(disk, "putOutline").mockResolvedValueOnce("skipped");
+        if (mode === "fill-quota") {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          vi.spyOn(disk, "putOutline").mockResolvedValue("skipped");
+        } else if (mode.endsWith("quota")) vi.spyOn(disk, "putOutline").mockResolvedValueOnce("skipped");
+        if (mode.startsWith("fill")) {
+          // Only one of the five rows fits without losing the live ending.
+          liveSession().readerPageSize = 43;
+          await act(() => result.current[0].loadOlder("fill"));
+          expect(shown(0)).toEqual(rows.slice(4).map((row) => row.id));
+          expect(result.current[0].hasNewer).toBe(false);
+          expect(result.current[0].hasOlder).toBe(true);
+          if (mode === "fill-quota") {
+            const retryWrite = () =>
+              act(async () => {
+                await vi.advanceTimersToNextTimerAsync();
+                await settleOutlineWritesForTests();
+              });
+            await retryWrite();
+            expect(shown(0)).toEqual(rows.slice(4).map((row) => row.id));
+            expect(result.current[0].hasNewer).toBe(false);
+            // An explicit request can trade the ending for the older rows.
+            await act(() => result.current[0].loadOlder());
+            await retryWrite();
+            expect(shown(0)).toEqual(rows.slice(0, 86).map((row) => row.id));
+            expect(result.current[0].hasNewer).toBe(true);
+            expect(liveSession().oldest?.entry).toBe(5);
+            expect(cursors).toEqual(["earlier"]);
+          }
+          expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));
+          act(() => result.current[0].cancelOlder());
+          return;
+        }
         if (mode === "quota") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         await act(async () => {
           if (mode.startsWith("prefetch")) await prefetchOlderOutlineChunk(REF, "earlier");
@@ -5068,8 +5514,10 @@ describe("outline review regressions", () => {
   it.each([
     { first: "cache", replacement: false, fallback: false, retained: "complete" },
     { first: "hub", replacement: false, fallback: false, retained: "complete" },
+    { first: "hub+append", replacement: false, fallback: false, retained: "complete" },
     { first: "cache", replacement: false, fallback: false, retained: "deeper" },
     { first: "hub", replacement: false, fallback: false, retained: "deeper" },
+    { first: "hub+append", replacement: false, fallback: false, retained: "deeper" },
     { first: "cache", replacement: false, fallback: true, retained: "complete" },
     { first: "cache", replacement: false, fallback: true, retained: "deeper" },
     { first: "cache", replacement: true, fallback: false, retained: "complete" },
@@ -5134,7 +5582,11 @@ describe("outline review regressions", () => {
           return answer.promise;
         });
       });
-      const hold = first === "hub" ? holdNextTransaction(["cacheState", "refGenerations"], "readonly") : undefined;
+      const hold = first !== "cache" ? holdNextTransaction(["cacheState", "refGenerations"], "readonly") : undefined;
+      const append =
+        first === "hub+append"
+          ? [itemFixture({ id: "item_3", turnId: "turn_2", position: { entry: 40, item: 0 } })]
+          : [];
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const reopening = threadsStore.getState().ensureThread(REF);
       try {
@@ -5162,28 +5614,32 @@ describe("outline review regressions", () => {
             : { ...latest, replacedHeldHistory: replacement },
         );
         await reopening;
+        if (hold) expect(threadsStore.getState().threads.get(REF)?.olderCursor).toBe("older-1");
+        if (append.length) emitHistory(fake, { length: 41, items: append });
       } finally {
         hold?.release();
         vi.useRealTimers();
       }
       await settleOutlineWritesForTests();
+      if (append.length) await flushLiveWrite(liveSession());
 
       expect(readParams).toHaveLength(1);
       expect(readParams[0]?.heldSnapshot).toEqual(first === "cache" ? latest.snapshot : undefined);
       const visible = threadsStore.getState().threads.get(REF);
       const visibleIds = (visible?.turns ?? []).flatMap((turn) => turn.items.map((item) => item.id));
       const keepsVisibleOlder = first === "cache" && !replacement;
-      const expectedVisibleCursor = keepsVisibleOlder ? (retained === "deeper" ? "older-2" : undefined) : "older-1";
+      const tailIds = [windowItem.id, ...append.map((item) => item.id)];
+      const expectedCursor = replacement ? "older-1" : retained === "deeper" ? "older-2" : undefined;
       expect(visible?.status.type).not.toBe("");
       expect(visibleIds).toEqual(
         fallback
           ? [olderItem.id, windowItem.id, fallbackNewer.id]
           : keepsVisibleOlder
-            ? [olderItem.id, windowItem.id]
-            : [windowItem.id],
+            ? [olderItem.id, ...tailIds]
+            : tailIds,
       );
-      expect(visible?.olderCursor).toBe(expectedVisibleCursor);
-      expect(visible?.olderFrontier).toBe(expectedVisibleCursor ?? "none");
+      expect(visible?.olderCursor).toBe(expectedCursor);
+      expect(visible?.olderFrontier).toBe(expectedCursor ?? "none");
       if (fallback && retained === "deeper") {
         const { result, unmount } = renderHook(() => useTranscript(REF));
         if (!visible) throw new Error("missing saved history");
@@ -5206,9 +5662,9 @@ describe("outline review regressions", () => {
       if (fallback) return;
 
       const reloaded = (await disk.getSessionByRef(HUB, REF)).session;
-      const expectedCursor = replacement ? "older-1" : retained === "deeper" ? "older-2" : undefined;
       const expectedComplete = !replacement && retained === "complete";
-      const expected = replacement ? [windowItem.id] : [olderItem.id, windowItem.id];
+      const expected = replacement ? tailIds : [olderItem.id, ...tailIds];
+      expect(reloaded?.meta.snapshotLength).toBe(40 + append.length);
       const offline = await openCachedOutline(undefined, REF);
       expect(reloaded?.items.map((row) => row.transcriptKey)).toEqual(expected);
       expect(reloaded?.meta.oldestOutlinePosition).toEqual(replacement ? windowItem.position : olderItem.position);
@@ -5219,6 +5675,24 @@ describe("outline review regressions", () => {
       expect(offline?.model?.olderCursor).toBe(expectedCursor);
       expect(offline?.model?.olderFrontier).toBe(expectedCursor ?? "none");
       expect(offline?.model?.history?.outlineComplete).toBe(expectedComplete);
+      if (hold && !replacement) {
+        const cursors: unknown[] = [];
+        const oldest = itemFixture({ id: "item_0", turnId: "turn_0", position: { entry: 1, item: 0 } });
+        fake.on("thread/turns/list", ({ cursor }) => {
+          cursors.push(cursor);
+          return {
+            data: turnsFromRows([cursor === "older-1" ? olderItem : oldest]),
+            ...(cursor === "older-1" && retained === "deeper" ? { nextCursor: "older-2" } : {}),
+            bootGeneration: "1",
+            epoch: 1,
+            snapshot: { incarnation: INCARNATION, length: 40 + append.length },
+          };
+        });
+        await threadsStore.getState().loadOlderTurns(REF);
+        await threadsStore.getState().loadOlderTurns(REF);
+        expect(cursors).toEqual(retained === "deeper" ? ["older-2"] : []);
+        expect(threadsStore.getState().threads.get(REF)?.olderFrontier).toBe("none");
+      }
     },
   );
 

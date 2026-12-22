@@ -34,6 +34,8 @@ public enum MarkdownLinks {
 
     /// Inline prose in a message bubble, question or notice keeps the author's line breaks.
     public static func inline(_ source: String, tracksSource: Bool = false) -> AttributedString {
+        // Foundation's source positions drift by one for each CRLF before them.
+        let source = source.replacingOccurrences(of: "\r\n", with: "\n")
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace, appliesSourcePositionAttributes: tracksSource)
         var text = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)

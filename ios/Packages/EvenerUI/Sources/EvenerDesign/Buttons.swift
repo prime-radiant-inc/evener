@@ -58,7 +58,7 @@ private struct TapOnlyOption: View {
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
         FlatButtonFace(
             label: configuration.label, isPressed: false,
             fill: Theme.wash, foreground: Theme.ink, shape: shape, alignment: .leading
@@ -124,7 +124,7 @@ private struct FlatButtonFace<Label: View, S: Shape>: View {
             .fontWeight(isAnswer ? .medium : .semibold)
             .multilineTextAlignment(isAnswer ? .leading : .center)
             .foregroundStyle(foreground)
-            .padding(.horizontal, isAnswer ? 16 : 20)
+            .padding(.horizontal, isAnswer ? Space.m : 20)
             .padding(.vertical, 11)
             .frame(maxWidth: isAnswer ? .infinity : nil, minHeight: Metrics.minimumTarget, alignment: alignment)
             .background(fill, in: shape)

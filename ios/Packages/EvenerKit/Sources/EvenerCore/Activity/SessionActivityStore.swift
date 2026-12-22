@@ -208,18 +208,23 @@ public final class SessionActivityStore {
         await request(resource, .page, explicit: true)?.value
     }
 
-    public struct SearchScanID: Equatable, Sendable {
+    public struct ScanID: Equatable, Sendable {
         fileprivate let context: SessionActivityContext
         fileprivate let readGeneration: Int
     }
 
-    /// A new read generation restarts a scan even for the same collection.
+    /// Names a walk of the rest of `collection`; nil when there is nothing to
+    /// walk. A new read generation restarts a walk even for the same collection.
+    public func scanID<Row>(for collection: ActivityCollection<Row>) -> ScanID? {
+        guard collection.hasMore, !collection.read.unavailable,
+              collection.read.failure == nil, let context = collection.context else { return nil }
+        return ScanID(context: context, readGeneration: generation)
+    }
+
     public func searchScanID<Row>(
         for collection: ActivityCollection<Row>, matching query: SessionObjectQuery
-    ) -> SearchScanID? {
-        guard query.isActive, collection.hasMore, !collection.read.unavailable,
-              collection.read.failure == nil, let context = collection.context else { return nil }
-        return SearchScanID(context: context, readGeneration: generation)
+    ) -> ScanID? {
+        query.isActive ? scanID(for: collection) : nil
     }
 
     /// Extend the shared collection for a search, stopping when its view leaves
@@ -330,6 +335,9 @@ public final class SessionActivityStore {
                 online = true
                 connectionReady()
             } else if !online {
+                // A walk that found no connection ended at once: a new
+                // generation starts it again.
+                generation += 1
                 online = true
                 connectionReady()
             }

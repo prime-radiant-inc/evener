@@ -1165,56 +1165,37 @@ describe("useThreadsStore.loadOlderTurns", () => {
 
   test("a stale rejection from a superseded same-cursor page preserves the accepted page", async () => {
     const fake = connectFakeClient();
-    let reads = 0;
-    fake.on("thread/read", () => {
-      reads += 1;
-      return {
-        thread: testThread("ref_a", {
-          turns: [
-            {
-              id: reads === 1 ? "current-turn" : "unexpected-recovery",
-              status: "completed",
-              itemsView: "full",
-              items: [],
-            },
-          ],
-        }),
-        olderCursor: reads === 1 ? "shared-cursor" : "recovery-cursor",
-      };
-    });
-    type DeferredPage = {
-      resolve: (response: ThreadTurnsListResponse) => void;
-      reject: (error: Error) => void;
-    };
-    const requests: DeferredPage[] = [];
-    let announceFirstRequest!: () => void;
-    let announceSecondRequest!: () => void;
-    const firstRequested = new Promise<void>((resolve) => (announceFirstRequest = resolve));
-    const secondRequested = new Promise<void>((resolve) => (announceSecondRequest = resolve));
-    fake.on(
-      "thread/turns/list",
-      () =>
-        new Promise<ThreadTurnsListResponse>((resolve, reject) => {
-          requests.push({ resolve, reject });
-          if (requests.length === 1) announceFirstRequest();
-          if (requests.length === 2) announceSecondRequest();
-        }),
-    );
+    fake.on("thread/read", () => ({
+      thread: testThread("ref_a", {
+        turns: [{ id: "current-turn", status: "completed", itemsView: "full", items: [] }],
+      }),
+      olderCursor: "shared-cursor",
+    }));
     await threadsStore.getState().ensureThread("ref_a");
 
-    const accepted = threadsStore.getState().loadOlderTurns("ref_a");
-    await firstRequested;
+    const page = deferred<ThreadTurnsListResponse>();
+    const requested = nextHandledRequest(fake, "thread/turns/list", () => page.promise);
     const stale = threadsStore.getState().loadOlderTurns("ref_a");
-    await secondRequested;
-    requests[0]?.resolve({
+    await requested;
+    // A refresh supersedes a page even if it returns the same cursor. Readers
+    // within the refreshed generation share a single request.
+    await threadsStore.getState().refreshThread("ref_a");
+    fake.on("thread/turns/list", () => ({
       data: [{ id: "accepted-older", status: "completed", itemsView: "full", items: [] }],
       nextCursor: "advanced-cursor",
-    });
-    await accepted;
-    requests[1]?.reject(new WireError("cursor stale", -32013, { evenerErrorInfo: "transcriptItemCursorStale" }));
+    }));
+    await Promise.all([
+      threadsStore.getState().loadOlderTurns("ref_a"),
+      threadsStore.getState().loadOlderTurns("ref_a"),
+    ]);
+    page.reject(new WireError("cursor stale", -32013, { evenerErrorInfo: "transcriptItemCursorStale" }));
     await stale;
 
-    expect(reads).toBe(1);
+    expect(fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(2);
+    expect(fake.calls.filter((call) => call.method === "thread/turns/list").map((call) => call.params)).toMatchObject([
+      { cursor: "shared-cursor" },
+      { cursor: "shared-cursor" },
+    ]);
     expect(
       threadsStore
         .getState()
