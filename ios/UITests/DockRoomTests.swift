@@ -300,16 +300,19 @@ final class DockRoomTests: EvenerUITestCase {
         let prompt = element("dock.question.text")
         let height = app.windows.firstMatch.frame.height
         let lowered = { step.isHittable && self.inSightClearOfThePill(step) && !self.inSight(prompt) }
-        for _ in 0..<8 where !lowered() {
+        for _ in 0..<8 {
+            // An alert banner takes room at the top for a few seconds, and
+            // the card comes back up when it leaves. A drag that made up for
+            // the banner would leave the card too high.
+            waitUntilGone(element("alert.banner"), file: file, line: line)
+            waitUntilStill(step, "the card came to rest", file: file, line: line)
+            if lowered() { break }
             let distance = min(max(height * 0.84 - step.frame.maxY, -height * 0.35), height * 0.35)
             let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: distance > 0 ? 0.44 : 0.84))
             start.press(
                 forDuration: 0.04, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
                 withVelocity: .slow, thenHoldForDuration: 0.12)
         }
-        waitUntilStill(step, "the card came to rest", file: file, line: line)
-        // An alert banner takes room at the top while it stays, and pushes
-        // the header down with everything else.
         waitUntil("the card leaves only its header in view", file: file, line: line) { lowered() }
     }
 
