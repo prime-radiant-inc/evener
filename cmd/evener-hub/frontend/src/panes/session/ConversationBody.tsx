@@ -98,7 +98,6 @@ import {
   TranscriptBody,
   transcriptAnchorEntriesForRows,
   transcriptFirstRowIndexForTurn,
-  transcriptRowsForProjection,
   transcriptSeenDividerRowIndex,
   transcriptSourceTurnRowIndexesForRows,
   visiblePosition,
@@ -107,6 +106,7 @@ import { TranscriptDetailControl } from "./transcript/TranscriptDetailControl";
 import { SnapshotSession } from "./transcript/tools/SnapshotWorkspace";
 import { SandboxEscalationOwner, SandboxEscalationRail } from "./transcript/tools/sandboxEscalation";
 import type { TranscriptReadView } from "./transcript/transcriptReadView";
+import { createTranscriptRowPlanner } from "./transcript/transcriptRows";
 import { isDormantTranscript } from "./transcript/transcriptVisibility";
 import { useTranscript } from "./transcript/useTranscript";
 import { useConversationIdentity } from "./useConversationIdentity";
@@ -518,9 +518,11 @@ function LiveConversationBody({
   // is handed, or the list it scrolls to would not contain the marker.
   const seenBoundary = useSeenDivider(ref, model, tail);
   const dividerTurnId = seenBoundary.dividerTurnId ?? undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: release the previous session's retained rows on a ref change
+  const planRows = useMemo(createTranscriptRowPlanner, [ref]);
   const renderRows = useMemo(
-    () => (projection ? transcriptRowsForProjection(projection, dividerTurnId) : []),
-    [projection, dividerTurnId],
+    () => (projection ? planRows(projection, dividerTurnId) : []),
+    [planRows, projection, dividerTurnId],
   );
   const anchorEntries = useMemo(() => transcriptAnchorEntriesForRows(renderRows), [renderRows]);
   const sourceTurnRowIndexes = useMemo(() => transcriptSourceTurnRowIndexesForRows(renderRows), [renderRows]);
