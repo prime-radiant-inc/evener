@@ -296,7 +296,7 @@ private struct BoardInvitation: View {
                 Text(
                     "Start one, and an agent gets to work on your computer while you do something else.",
                     comment: "Invitation on the Board when the hub has no live session.")
-                    .textStyle(.prose)
+                    .textStyle(.supporting)
                     .foregroundStyle(Theme.inkSecondary)
             }
             Button {
