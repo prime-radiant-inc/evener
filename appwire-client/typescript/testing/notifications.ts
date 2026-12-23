@@ -51,6 +51,28 @@ export function threadStartedNotification(ref = "ref_test"): AnyNotification {
   return { method: "thread/started", params: { threadId: thread.id, ref, thread } };
 }
 
+export function provenanceChangedNotification(
+  target: { ref: string; threadId: string },
+  revision: number,
+  retiredInputs: string[] = [],
+): AnyNotification {
+  return {
+    method: "thread/conversation-provenance/changed",
+    params: {
+      ...target,
+      provenance: {
+        version: 1,
+        authoritative: true,
+        revision,
+        instanceId: "inc",
+        admittedInputs: [],
+        retiredInputs,
+        frontiers: [],
+      },
+    },
+  };
+}
+
 export function navigationInvalidatedNotification(payload: NavigationInvalidatedPayload): AnyNotification {
   return {
     method: "evener/navigation/invalidated",

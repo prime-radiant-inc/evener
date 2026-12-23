@@ -69,7 +69,7 @@ import {
   LOCAL_HOST,
   mergeOlderItemPage,
   mutationErrorData,
-  notificationIsActivityOnly,
+  notificationPreservesConversation,
   notificationRoutingKey,
   pruneBackgroundHistoryBodies,
   readDisposition,
@@ -6958,7 +6958,7 @@ function foldCanonicalNotification(
   const display = isEntryTranscriptBackgroundOnly(model.ref) ? "onRead" : "immediate";
   const folded = applyNotification(model, notification, now, display);
   const updated = settleResumeOnlyOffShutdown(previous, folded, endedRefs);
-  if (updated !== model && notificationIsActivityOnly(notification.method)) {
+  if (updated !== model && notificationPreservesConversation(notification.method, model, updated)) {
     conversationSnapshots.set(updated, conversationSnapshots.get(model) ?? model);
   }
   return { model: updated, endedResumeOnly: endedRefs.includes(model.ref) };
@@ -7241,7 +7241,7 @@ function handleNotification(n: AnyNotification): void {
     } else {
       let retireIds = mutationIdentities;
       let retainIds: string[] = [];
-      if (!acceptedFrame) {
+      if (!acceptedFrame && mutationIdentities.length > 0) {
         const transcriptIds = settledModel ? transcriptMutationIds(settledModel) : undefined;
         const queueIds = new Set(settledModel?.queue?.clientMutationIds ?? []);
         retireIds = transcriptIds ? mutationIdentities.filter((id) => transcriptIds.has(id)) : [];
@@ -7270,7 +7270,14 @@ function handleNotification(n: AnyNotification): void {
       // queue frame, so this is where its retained copy has to settle. The
       // build's own authority gates the answer: a stale snapshot proves
       // nothing about an input that is still waiting.
-      if (runtime && settledModel && n.method === "thread/conversation-provenance/changed" && settlementRef) {
+      if (
+        runtime &&
+        settledModel &&
+        n.method === "thread/conversation-provenance/changed" &&
+        (settledModel.conversationProvenance?.retiredInputs.length ||
+          pendingConsumedSettlements.has(settlementRef) ||
+          consumedQueueRows.has(settlementRef))
+      ) {
         // The registry is the carried row's only home. A cancellation arrives
         // here and nowhere else, so it must prune directly rather than wait
         // for a read that may never come.

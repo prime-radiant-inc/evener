@@ -1579,6 +1579,9 @@ and cadence read the latest frame times independently. Job starts, finishes,
 job tree revisions and delegate updates leave the reader's conversation snapshot
 and pending-message delivery evidence intact. Neither these frames nor collection
 refreshes ask the list to remeasure unchanged rows.
+Provenance revisions stay live. Only a change to retired input IDs refreshes
+the reader and pending messages. With no retired inputs or outstanding queue
+settlement, a revision requires no history scan or recovery database access.
 Count-only refreshes leave the inline entity map intact. Delegate cards and
 inline entity controls observe the map; ordinary tool rows do not. The list
 still observes actual row resizes.

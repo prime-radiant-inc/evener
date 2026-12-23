@@ -1,5 +1,6 @@
 import "../../testing/cloneableBlob";
 import { MAX_FILE_BYTES, type ThreadReadResponse } from "@evener/appwire-client";
+import { provenanceChangedNotification } from "@evener/appwire-client/testing/notifications";
 import {
   subagentCallItems,
   subagentResumedFinishedNotification,
@@ -118,9 +119,7 @@ afterEach(() => {
   }
 });
 
-test("delegate and job updates keep live activity current without scanning unchanged rows", async ({
-  onTestFinished,
-}) => {
+test("activity and provenance stay current without scanning unchanged rows", async ({ onTestFinished }) => {
   vi.restoreAllMocks();
   vi.useFakeTimers(FAKE_CLOCK_ONLY);
   const rowHeights = [80, 0];
@@ -181,6 +180,8 @@ test("delegate and job updates keep live activity current without scanning uncha
     { method: "evener/job/started", params: { ...owner, job } },
     { method: "evener/jobs/treeUpdated", params: { ...owner, revision: 7 } },
     { method: "evener/job/finished", params: { ...owner, job: { ...job, status: "completed" } } },
+    provenanceChangedNotification(owner, 1),
+    provenanceChangedNotification(owner, 2),
   ] as const;
   for (const update of updates) {
     const previous = ticks();
@@ -193,6 +194,7 @@ test("delegate and job updates keep live activity current without scanning uncha
     expect.soft(scans.mock.calls.length, update.method).toBe(0);
     scans.mockClear();
   }
+  expect(threadsStore.getState().threads.get(ref)?.conversationProvenance?.revision).toBe(2);
   rowHeights[0] = 180;
   await act(async () => geometry.notify());
   expect(scans.mock.calls.length).toBeGreaterThan(0);

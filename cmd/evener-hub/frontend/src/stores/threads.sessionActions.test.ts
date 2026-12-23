@@ -16,6 +16,7 @@ import {
 } from "@evener/appwire-client";
 import { projectPendingMessages } from "@evener/appwire-client/state/mutation";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { provenanceChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -552,22 +553,10 @@ test("a retired input settles a retained copy no consumed frame named", async ()
   await threadsStore.getState().ensureThread("ref_a");
   // The daemon retires the input with no queue frame: an older daemon's
   // cancellation looks exactly like this.
-  fake.emitNotification({
-    method: "thread/conversation-provenance/changed",
-    params: {
-      threadId: "thr_ref_a",
-      ref: "ref_a",
-      provenance: {
-        version: 1,
-        authoritative: true,
-        revision: 2,
-        instanceId: "inc",
-        admittedInputs: [],
-        retiredInputs: ["client:m9"],
-        frontiers: [],
-      },
-    },
-  } as never);
+  const owner = { threadId: "thr_ref_a", ref: "ref_a" };
+  fake.emitNotification(provenanceChangedNotification(owner, 1, ["client:other"]));
+  expect(await storage.getOptimistic("m9")).toBeDefined();
+  fake.emitNotification(provenanceChangedNotification(owner, 2, ["client:m9"]));
   await flushIndexedDBUntil(async () => (await storage.getOptimistic("m9")) === undefined);
 
   expect(await storage.getOptimistic("m9")).toBeUndefined();
