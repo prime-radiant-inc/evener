@@ -244,12 +244,14 @@ struct ToolField: View {
     let key: String
     let value: JSONValue
     var compact = false
+    var errorFirst = false
     var depth = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: ToolValueContent.label(key)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-            ToolValueContent(value: value, compact: compact, depth: depth + 1, field: key).previewPlace(key)
+            ToolValueContent(value: value, compact: compact, errorFirst: errorFirst, depth: depth + 1, field: key)
+                .previewPlace(key)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tool.field." + key)
@@ -261,8 +263,9 @@ struct ToolField: View {
 struct ToolValueContent: View {
     let value: JSONValue
     var compact = false
-    /// A failed call's preview: what says what went wrong is listed first,
-    /// and a field or item holding a nested error shows that error's words.
+    /// A failed call's preview: at every depth, what says what went wrong is
+    /// listed first, and an item or a count that would leave out an error
+    /// shows its words.
     var errorFirst = false
     var depth = 0
     var field: String?
@@ -280,11 +283,7 @@ struct ToolValueContent: View {
                 collection(count: shown.count, leftOut: PreviewLeftOut.fields) { visible in
                     ForEach(shown.prefix(visible), id: \.self) { key in
                         if let child = fields[key] {
-                            if errorFirst, let words = FailedResult.errorWords(in: child) {
-                                failedField(key, words)
-                            } else {
-                                property(key, child)
-                            }
+                            property(key, child)
                         }
                     }
                     if !compact, !context.isEmpty {
@@ -305,22 +304,13 @@ struct ToolValueContent: View {
                 let entries = errorFirst ? FailedResult.listed(items, limit: visible) : Array(0..<visible)
                 ForEach(entries, id: \.self) { index in
                     if index != entries.first { Divider().accessibilityHidden(true) }
-                    let words = errorFirst ? FailedResult.errorWords(in: items[index]) : nil
                     if case .object(let fields) = items[index],
                        let heading = Self.titleKeys.first(where: { fields[$0]?.stringValue?.isEmpty == false }),
                        let title = fields[heading]?.stringValue {
-                        if let words {
-                            VStack(alignment: .leading, spacing: 2) {
-                                recordLabel(title: title, status: fields["status"]?.stringValue)
-                                errorLines(words)
-                            }
-                        } else {
-                            record(title: title, heading: heading, fields: fields).previewPlace(String(index))
-                        }
-                    } else if let words {
-                        errorLines(words)
+                        record(title: title, heading: heading, fields: fields).previewPlace(String(index))
                     } else {
-                        ToolValueContent(value: items[index], compact: compact, depth: depth + 1).previewPlace(String(index))
+                        ToolValueContent(value: items[index], compact: compact, errorFirst: errorFirst, depth: depth + 1)
+                            .previewPlace(String(index))
                     }
                 }
             } }
@@ -347,7 +337,7 @@ struct ToolValueContent: View {
     static let identityKeys = LaunchReceiptFields.recordIdentityKeys
 
     private func property(_ key: String, _ child: JSONValue) -> some View {
-        ToolField(key: key, value: child, compact: compact, depth: depth)
+        ToolField(key: key, value: child, compact: compact, errorFirst: errorFirst, depth: depth)
     }
 
     /// Put what the record describes before its bookkeeping fields. Unknown
@@ -364,33 +354,14 @@ struct ToolValueContent: View {
         return primary.isEmpty ? keys : primary
     }
 
-    /// A field that holds a nested error, as its name and that error's words.
-    private func failedField(_ key: String, _ words: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: Self.label(key)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-            errorLines(words)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("tool.field." + key)
-    }
-
-    private func errorLines(_ words: String) -> some View {
-        CallPreviewLinesView(
-            preview: CallPreviewLines(text: words, of: .error, rendersTerminalOutput: true),
-            identifier: "tool.errorLines")
-    }
-
-    private func recordLabel(title: String, status: String?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: title).textStyle(.rowTitle).lineLimit(compact ? 2 : nil)
-            if let status { Text(verbatim: Self.label(status)).textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
-        }
-    }
-
     @ViewBuilder private func record(title: String, heading: String, fields: [String: JSONValue]) -> some View {
         let status = fields["status"]?.stringValue
         let rest = fields.filter { $0.key != heading && !(status != nil && $0.key == "status") }
-        let label = recordLabel(title: title, status: status)
+        let label = VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: title).textStyle(.rowTitle).lineLimit(compact ? 2 : nil)
+            if let status { Text(verbatim: Self.label(status)).textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
+            if errorFirst, let words = FailedResult.errorWords(in: .object(rest)) { ToolProse(source: words, compact: compact) }
+        }
         if compact || rest.isEmpty { label }
         else {
             DisclosureGroup {
@@ -409,7 +380,8 @@ struct ToolValueContent: View {
         let window = EntryWindow(
             of: value, compact: compact, depth: depth, expanded: showAll.count > 0, more: showMore.count)
         if window.collapsed {
-            if compact { Text("\(count) items").textStyle(.caption) }
+            if errorFirst, let words = FailedResult.errorWords(in: value) { ToolProse(source: words, compact: compact) }
+            else if compact { Text("\(count) items").textStyle(.caption) }
             else { Button("Show \(count) items") { showAll.grow() }.accessibilityIdentifier("tool.showMore") }
         } else {
             VStack(alignment: .leading, spacing: compact ? 4 : 9) {

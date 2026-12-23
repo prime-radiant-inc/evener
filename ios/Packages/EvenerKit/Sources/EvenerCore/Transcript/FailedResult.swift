@@ -20,16 +20,15 @@ public enum FailedResult {
     }
 
     /// `keys` of an object with those that say what went wrong ahead: its own
-    /// error fields, then the fields that hold one, then error fields with no
-    /// words, then the rest.
+    /// error fields, then the fields that hold one, the surest first, then
+    /// error fields with no words, then the rest.
     public static func orderedKeys(_ keys: [String], in fields: [String: JSONValue]) -> [String] {
         let own = errorKeys.filter(keys.contains)
         let others = keys.filter { !own.contains($0) }
-        func speaks(_ key: String) -> Bool {
-            guard let value = fields[key] else { return false }
-            return own.contains(key) && words(value) != nil || errorWords(in: value) != nil
-        }
-        return own.filter(speaks) + others.filter(speaks) + own.filter { !speaks($0) } + others.filter { !speaks($0) }
+        func rank(_ key: String) -> Int? { fields[key].flatMap(found)?.rank }
+        func speaks(_ key: String) -> Bool { fields[key].flatMap(words) != nil || rank(key) != nil }
+        return own.filter(speaks) + errorKeys.indices.flatMap { surest in others.filter { rank($0) == surest } }
+            + own.filter { !speaks($0) } + others.filter { rank($0) == nil }
     }
 
     private static func words(_ value: JSONValue) -> String? { value.stringValue?.trimmed.nonEmpty }

@@ -880,9 +880,10 @@ The builders and the designer made these calls; most are on no board.
   its words by that same rule, and puts the result's own top-level `error`,
   `stderr` and `message` fields first, in that order, then the fields that
   hold one of those deeper down, with the other fields after them in their
-  usual order. Such a field, or such an item of a list, shows the error's
-  words by that rule, and items holding an error are listed ahead of others.
-  The details page keeps its usual order.
+  usual order. The same order holds inside each of them, and items of a list
+  that hold an error take its places first. An item with a title shows the
+  error under it, and a value too deep to list shows the error in place of
+  its count. The details page keeps its usual order.
 - A path or command on a call's line never shows a character that is not in
   it.
 - An opened call with no target heads its block with the tool's name alone.

@@ -32,5 +32,7 @@ import Testing
         let fields: [String: JSONValue] = ["a": 1, "message": "note", "nested": ["error": "boom"], "stderr": ""]
         #expect(FailedResult.orderedKeys(["a", "message", "nested", "stderr"], in: fields)
             == ["message", "nested", "stderr", "a"])
+        // Of two fields that hold one, the surer error comes first.
+        #expect(FailedResult.orderedKeys(["a", "b"], in: ["a": ["message": "note"], "b": ["error": "boom"]]) == ["b", "a"])
     }
 }

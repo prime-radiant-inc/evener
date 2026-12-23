@@ -179,6 +179,8 @@ struct InlineToolDetailsTests {
     @Test(arguments: [
         #"{"results":[{"title":"a"},{"title":"b"},{"title":"c"},{"title":"d","error":"WORDS"}]}"#,
         #"{"results":[{"title":"a","status":"failed","error":"WORDS"}]}"#,
+        // The item that holds the error keeps its name.
+        #"{"results":[{"title":"a"},{"title":"b"},{"title":"c"},{"title":"WORDS","error":"d"}]}"#,
         #"{"outer":{"a":1,"inner":{"stderr":"WORDS"}}}"#,
         #"[{"title":"a"},{"title":"b"},{"title":"c"},{"title":"d","message":"WORDS"}]"#,
     ])
