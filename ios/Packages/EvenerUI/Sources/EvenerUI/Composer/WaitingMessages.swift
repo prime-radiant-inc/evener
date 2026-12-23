@@ -11,7 +11,7 @@ struct WaitingMessages: View {
     let revealDraft: () -> Void
 
     static func hasEntries(in scope: SessionScope) -> Bool {
-        scope.transcript.pending.shown.contains { $0.state != .sending }
+        !scope.transcript.pending.inDock.isEmpty
             || !scope.composer.heldByStop.isEmpty || !scope.composer.refused.isEmpty
     }
 
@@ -122,7 +122,7 @@ struct WaitingMessages: View {
     private var entries: [WaitingEntry] {
         let composer = scope.composer
         var entries: [WaitingEntry] = []
-        for row in scope.transcript.pending.shown where row.state != .sending {
+        for row in scope.transcript.pending.inDock {
             entries.append(WaitingEntry(row: row, actions: composer.actions(for: row)))
         }
         for record in composer.heldByStop {

@@ -97,7 +97,8 @@ private struct TranscriptWaiting: View {
             }
             // A message sent before the conversation was read shows at once,
             // where the transcript's end will be.
-            let pending = scope.transcript.pending.shown
+            let pending = scope.transcript.pending
+                .inTranscript(dockShowsWaiting: scope.transcript.dockShowsWaiting).shown
             if !pending.isEmpty {
                 VStack(spacing: 12) {
                     ForEach(pending) {

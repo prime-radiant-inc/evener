@@ -484,6 +484,8 @@ instant can still overwrite one another.
 Queued messages show the names and sizes the hub supplies for staged files.
 Each waiting message has its own card above the composer, and a row under the
 last one steers the running turn with all queued messages.
+It shows there and not in the transcript. A message on its way to the hub, or
+one the dock has no room to show, is in the transcript.
 This leaves any text you are composing in place.
 Available photo previews stay with a message through **Steer now**.
 **Edit** restores the full text and its skill and command selections to the
@@ -670,7 +672,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `overview.watch.note` | The note a watch's notification carried, on the watch's details while the hub has no record of the watch |
 | `overview.watch.notifies`, `.created`, `.ended` | A watch's facts on its details: whom it notifies (this session; absent if the receiver is any other), when it was created, why it ended |
 | `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
-| `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
+| `transcript.pending`, `transcript.moreQueued` | A message on its way to the hub. Also a waiting one, and the count of queued ones not shown, while the dock has no room for its cards |
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history; absent while a question's or approval's card is on screen |
 | `transcript.loading`, `transcript.unavailable` | What stands in for a transcript that is slow to load, or cannot be |
 | `imageViewer`, `imageViewer.done` | An image opened to the full screen |

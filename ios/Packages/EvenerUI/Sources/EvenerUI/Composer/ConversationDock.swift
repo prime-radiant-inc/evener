@@ -111,6 +111,11 @@ struct ConversationDock: View {
                 }
             }
         }
+        // The transcript draws what waits while the cards here are not to
+        // be seen.
+        .onAppear { scope.transcript.dockShowsWaiting = showsWaiting }
+        .onChange(of: showsWaiting) { scope.transcript.dockShowsWaiting = showsWaiting }
+        .onDisappear { scope.transcript.dockShowsWaiting = false }
         .padding(.horizontal, 12)
         .padding(.top, Self.topInset)
         .padding(.bottom, Self.bottomInset)
@@ -154,6 +159,10 @@ struct ConversationDock: View {
     /// does with the keyboard up in landscape.
     private var aboveDecisionsRoom: CGFloat? {
         dockHeight.map { max(0, $0 - essentialsHeight - Self.topInset - Self.bottomInset) }
+    }
+
+    private var showsWaiting: Bool {
+        !dockScrollIsCramped(mostHeight: aboveDecisionsRoom, leastHeight: leastScrollHeight)
     }
 
     /// What the dock always keeps: the decisions and the composer, and a few
