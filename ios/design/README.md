@@ -917,6 +917,10 @@ The builders and the designer made these calls; most are on no board.
 - When only one section of the Board has anything in it, the jump strip is
   hidden and no count shows: there is nothing to jump between, and the rows
   are there to count.
+- In a read-only transcript of another agent, touch and hold on a message
+  or a notice offers Select text… beside Copy and Share, with no Quote in
+  reply. Board 3 still says "Copy and Share only" there; the code follows
+  this ruling until the board is redrawn.
 
 ## Changing the design
 
