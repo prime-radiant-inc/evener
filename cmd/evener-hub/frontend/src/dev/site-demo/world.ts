@@ -1,0 +1,428 @@
+// The sessions a visitor to evener.org finds in the demo: one fictional project
+// with an agent waiting on an answer, one working on another host and two that
+// have finished. Everything here is scripted; no model, shell or file is involved.
+import type { SessionActivity, ThreadItem, ThreadReadResponse, Turn } from "@evener/appwire-client";
+import {
+  createFixtureHub,
+  type FixtureClient,
+  type FixtureHub,
+  type FixtureInput,
+  type FixtureSummary,
+} from "../fixtureHub";
+import { questionItem, says, shell, tool, userSays } from "./items";
+
+export const WAITING = "local:ferry-times";
+const CACHING = "buildbox:station-cache";
+const ROUNDING = "local:printed-schedule";
+const REVIEW = "local:dependency-review";
+
+const PROJECT_DIR = "~/code/tidewatch";
+const MINUTE = 60_000;
+
+const ASSUME_PACIFIC = "Treat them as Pacific time";
+const QUESTION = {
+  header: "Existing rows",
+  question: "The 1,204 departures already in the table have no time zone. How should I convert them?",
+  options: [
+    {
+      label: ASSUME_PACIFIC,
+      description: "Every route in the table today runs on Puget Sound.",
+      recommended: true,
+    },
+    {
+      label: "Leave them and flag for review",
+      description: "New rows get UTC. Old rows stay as they are, marked unverified.",
+    },
+  ],
+};
+
+const waitingItems: ThreadItem[] = [
+  userSays(
+    "Ferry times are off by an hour for anyone outside Pacific time. Store departures in UTC and convert when we show them. Keep the existing rows correct, and don't touch the tide code.",
+  ),
+  tool(
+    "read-model",
+    "read_file",
+    "Finding how departures are stored",
+    { file_path: "tidewatch/models.py" },
+    '14\tclass Departure(Base):\n15\t    __tablename__ = "departures"\n16\t    route = Column(String, nullable=False)\n17\t    leaves_at = Column(DateTime, nullable=False)  # naive',
+  ),
+  shell(
+    "reproduce",
+    "Reproducing the one-hour shift from another time zone",
+    "TZ=America/Denver pytest tests/test_departures.py -q",
+    "F...\nFAILED tests/test_departures.py::test_shown_in_route_time\n  expected 07:55, got 08:55\n1 failed, 3 passed in 0.41s\n[exit 1]",
+    1,
+  ),
+  tool(
+    "count-rows",
+    "shell",
+    "Checking what is already in the table",
+    { command: 'sqlite3 dev.db "select count(*), min(leaves_at) from departures"' },
+    "1204|2025-03-01 05:30:00\n[exit 0]",
+  ),
+  says(
+    "I can reproduce it. `leaves_at` is saved without a time zone, so each reader's own clock decides what it means. New rows are easy. The rows you already have are a judgment call, and I can't undo a wrong guess once they're converted.",
+  ),
+  questionItem(QUESTION),
+];
+
+const cachingItems: ThreadItem[] = [
+  userSays("Tide lookups hit NOAA on every page load. Cache station data for a day and show me the before and after."),
+  shell(
+    "baseline",
+    "Measuring a page load before changing anything",
+    "python bench/page_load.py --runs 20",
+    "station lookup   median 412 ms   20 requests to NOAA\n[exit 0]",
+  ),
+  tool(
+    "edit-cache",
+    "edit_file",
+    "Keeping station data for 24 hours",
+    {
+      file_path: "tidewatch/stations.py",
+      edits: [
+        {
+          old_string: "def station(id):\n    return fetch_station(id)\n",
+          new_string: "@cached(ttl=timedelta(hours=24))\ndef station(id):\n    return fetch_station(id)\n",
+        },
+      ],
+    },
+    "edited tidewatch/stations.py: 1 replacement",
+  ),
+  tool("bench-again", "shell", "Measuring the same page load again", {
+    command: "python bench/page_load.py --runs 20",
+  }),
+];
+
+const roundingItems: ThreadItem[] = [
+  userSays("The printed schedule says 7:59 where the site says 8:00. Find out why and fix it. Rerun the print tests."),
+  shell(
+    "print-before",
+    "Reproducing the wrong minute",
+    "pytest tests/test_print.py -q",
+    "..F.\nFAILED tests/test_print.py::test_matches_site\n  expected 8:00, got 7:59\n1 failed, 3 passed in 0.28s\n[exit 1]",
+    1,
+  ),
+  tool(
+    "print-edit",
+    "edit_file",
+    "Rounding once, where the time is formatted",
+    {
+      file_path: "tidewatch/printing.py",
+      edits: [
+        {
+          old_string: "minutes = int(seconds / 60)\n",
+          new_string: "minutes = round(seconds / 60)\n",
+        },
+      ],
+    },
+    "edited tidewatch/printing.py: 1 replacement",
+  ),
+  shell(
+    "print-after",
+    "Rerunning the print tests",
+    "pytest tests/test_print.py -q",
+    "....\n4 passed in 0.27s\n[exit 0]",
+  ),
+  says(
+    "Fixed. The printed schedule cut seconds off instead of rounding, so 7:59:40 printed as 7:59.\n\nOne line changed in `tidewatch/printing.py`, and all 4 print tests pass. I didn't run the rest of the suite.",
+  ),
+];
+
+const reviewItems: ThreadItem[] = [
+  userSays("Read the open dependency updates and tell me which ones are safe to merge. Don't merge anything."),
+  shell(
+    "list-updates",
+    "Listing the open dependency updates",
+    "gh pr list --label dependencies",
+    "#88  httpx 0.27 to 0.28\n#91  sqlalchemy 2.0.35 to 2.0.36\n#93  pytest 8.3 to 8.4\n[exit 0]",
+  ),
+  says(
+    "Two are safe and one needs you.\n\n- **#91 sqlalchemy** and **#93 pytest**: patch and test-only changes, checks pass.\n- **#88 httpx**: drops the `proxies` argument, which `noaa.py` still uses. Merging it breaks tide lookups behind a proxy.\n\nI haven't merged anything.",
+  ),
+];
+
+interface DemoSession {
+  summary: FixtureSummary;
+  items: ThreadItem[];
+  startedMinutesAgo: number;
+  tookMinutes?: number;
+}
+
+function sessions(): DemoSession[] {
+  const row = (ref: string, title: string, state: string, more: Partial<FixtureSummary> = {}): FixtureSummary => ({
+    ref,
+    title,
+    state,
+    kind: "session",
+    live: true,
+    children: [],
+    host_id: ref.slice(0, ref.indexOf(":")),
+    project: "tidewatch",
+    ...more,
+  });
+  return [
+    {
+      summary: row(WAITING, "Store ferry times in UTC", "awaiting", {
+        ask_pending: true,
+        question: { text: QUESTION.question, options: QUESTION.options.map((o) => o.label), count: 1 },
+      }),
+      items: waitingItems,
+      startedMinutesAgo: 6,
+    },
+    {
+      summary: row(CACHING, "Cache tide station lookups", "active"),
+      items: cachingItems,
+      startedMinutesAgo: 3,
+    },
+    {
+      summary: row(ROUNDING, "Fix rounding on the printed schedule", "idle"),
+      items: roundingItems,
+      startedMinutesAgo: 48,
+      tookMinutes: 2,
+    },
+    {
+      summary: row(REVIEW, "Review dependency updates", "idle"),
+      items: reviewItems,
+      startedMinutesAgo: 95,
+      tookMinutes: 4,
+    },
+  ];
+}
+
+function threadFor({ summary, items, startedMinutesAgo, tookMinutes }: DemoSession): ThreadReadResponse {
+  const { ref } = summary;
+  const id = ref.slice(ref.indexOf(":") + 1);
+  const startedAt = Date.now() - startedMinutesAgo * MINUTE;
+  const turnId = `${id}-turn`;
+  return {
+    thread: {
+      id,
+      sessionId: id,
+      name: summary.title,
+      preview: summary.title,
+      ephemeral: false,
+      modelProvider: "demo/scripted",
+      createdAt: startedAt,
+      updatedAt: startedAt,
+      status: { type: summary.state === "active" ? "active" : "idle" },
+      cwd: PROJECT_DIR,
+      cliVersion: "demo",
+      source: summary.host_id ?? "local",
+      evener: {
+        ref,
+        instanceId: `instance-${id}`,
+        mutationStateAuthoritative: true,
+        capabilities: {
+          send: true,
+          steer: true,
+          interrupt: true,
+          compact: false,
+          clear: false,
+          forkFromTurn: false,
+          shutdown: false,
+          changeModel: false,
+          changeVisionModel: false,
+          queue: true,
+          goal: false,
+          sharedNotes: false,
+          rename: false,
+        },
+        queue: { revision: 0, depth: 0 },
+        askPending: summary.ask_pending === true,
+      },
+      turns: [
+        {
+          id: turnId,
+          itemsView: "full",
+          startedAt,
+          completedAt: summary.state === "active" ? undefined : startedAt + (tookMinutes ?? 1) * MINUTE,
+          status: summary.state === "active" ? "inProgress" : "completed",
+          items: items.map((item, index) => ({ ...item, turnId, startedAt: startedAt + index * 4_000 })),
+        },
+      ],
+    },
+  };
+}
+
+function answeredSteps(keepOldRows: boolean): ThreadItem[] {
+  return [
+    says(
+      keepOldRows
+        ? "Leaving the old rows alone. I'll mark them unverified and store new ones in UTC."
+        : "Pacific it is. I'll convert the old rows on a copy first and compare before touching the real table.",
+    ),
+    tool(
+      "write-migration",
+      "write_file",
+      "Writing the migration",
+      {
+        file_path: "migrations/0012_departures_utc.py",
+        content: keepOldRows
+          ? 'def upgrade():\n    add_column("departures", Column("verified", Boolean, default=True))\n    execute("update departures set verified = false")\n'
+          : 'PACIFIC = ZoneInfo("America/Los_Angeles")\n\ndef upgrade():\n    for row in rows("departures"):\n        row.leaves_at = row.leaves_at.replace(tzinfo=PACIFIC).astimezone(UTC)\n',
+      },
+      "wrote migrations/0012_departures_utc.py",
+    ),
+    shell(
+      "try-copy",
+      "Trying the migration on a copy of the database",
+      "cp dev.db /tmp/try.db && python -m migrate --db /tmp/try.db",
+      `${keepOldRows ? "1204 rows marked unverified" : "1204 rows converted, 0 skipped"}\n[exit 0]`,
+    ),
+    shell(
+      "first-run",
+      "Running the departure tests from two time zones",
+      "TZ=America/Denver pytest tests/test_departures.py -q",
+      "...F\nFAILED tests/test_departures.py::test_clock_change_day\n  expected 02:30 PDT, got 01:30 PST\n1 failed, 3 passed in 0.44s\n[exit 1]",
+      1,
+    ),
+    tool(
+      "fix-display",
+      "edit_file",
+      "Converting with the route's own zone, so clock changes land correctly",
+      {
+        file_path: "tidewatch/display.py",
+        edits: [
+          {
+            old_string: "return leaves_at.astimezone().strftime(FORMAT)\n",
+            new_string: "return leaves_at.astimezone(route.zone).strftime(FORMAT)\n",
+          },
+        ],
+      },
+      "edited tidewatch/display.py: 1 replacement",
+    ),
+    shell("full-run", "Running the whole suite", "pytest -q", "42 passed in 3.9s\n[exit 0]"),
+    says(
+      `Done, and ready for you to look at.\n\n- Departures are saved in UTC and shown in the route's own time zone.\n- ${
+        keepOldRows
+          ? "The 1,204 existing rows are unchanged and marked unverified."
+          : "The 1,204 existing rows convert as Pacific time. I ran that on a copy; your real table is untouched until you run the migration."
+      }\n- The suite passes, including a clock-change day that failed on my first try.\n\nThe tide code is unchanged.`,
+    ),
+  ];
+}
+
+const STEP_MS = 1_300;
+
+interface Playback {
+  timers: ReturnType<typeof setTimeout>[];
+  settle(status: Turn["status"]): void;
+}
+
+/** The turn each session is playing, so Stop can end it where it stands. */
+type Playing = Map<string, Playback>;
+
+/** Plays steps into a turn one at a time, each tool call running before it settles. */
+function play(
+  hub: FixtureHub,
+  playing: Playing,
+  { ref, turnId }: FixtureInput,
+  opening: ThreadItem[],
+  steps: ThreadItem[],
+): void {
+  const startedAt = Date.now();
+  let shown = opening;
+  const push = (status: Turn["status"]) =>
+    hub.updateTurn(ref, {
+      id: turnId,
+      itemsView: "full",
+      status,
+      startedAt,
+      ...(status === "inProgress" ? {} : { completedAt: Date.now() }),
+      items: shown,
+    });
+  const playback: Playback = {
+    timers: [],
+    settle(status) {
+      for (const timer of playback.timers) clearTimeout(timer);
+      playing.delete(ref);
+      push(status);
+      hub.updateSession(ref, { state: "idle" });
+    },
+  };
+  playing.set(ref, playback);
+  const at = (ms: number, act: () => void) => playback.timers.push(setTimeout(act, ms));
+  steps.forEach((step, index) => {
+    const item = { ...step, id: `${turnId}-${step.id}`, turnId };
+    const isTool = item.type === "commandExecution";
+    const begins = STEP_MS * (index + 0.5);
+    if (isTool) {
+      const { output: _output, exitCode: _exitCode, ...running } = item;
+      at(begins, () => {
+        shown = [...shown, { ...running, status: "inProgress", startedAt: Date.now() }];
+        push("inProgress");
+      });
+    }
+    at(isTool ? begins + STEP_MS * 0.8 : begins, () => {
+      const settled = { ...item, startedAt: Date.now() };
+      shown = isTool ? [...shown.slice(0, -1), settled] : [...shown, settled];
+      if (index === steps.length - 1) playback.settle("completed");
+      else push("inProgress");
+    });
+  });
+}
+
+const NO_MODEL =
+  "This is a scripted demo, so no model read that. In your own Evener, this is where the agent would pick up your message and get to work.";
+
+function respond(hub: FixtureHub, playing: Playing, input: FixtureInput): Pick<Turn, "status" | "items"> {
+  const { ref, turnId, text, clientMutationId } = input;
+  const opening: ThreadItem[] = [
+    { id: `${turnId}-user`, type: "userMessage", turnId, text, clientMutationId, startedAt: Date.now() },
+  ];
+  const answered = ref === WAITING && QUESTION.options.some(({ label }) => text.includes(label));
+  if (answered) {
+    play(hub, playing, input, opening, answeredSteps(!text.includes(ASSUME_PACIFIC)));
+    return { status: "inProgress", items: opening };
+  }
+  return {
+    status: "completed",
+    items: [...opening, { ...says(NO_MODEL), id: `${turnId}-reply`, turnId, startedAt: Date.now() }],
+  };
+}
+
+const activity = (ref: string): SessionActivity | undefined =>
+  ref === CACHING
+    ? {
+        ref,
+        minutes: [0, 1, 3, 2, 4, 3, 2],
+        runningSubagents: 0,
+        latestIntent: "Measuring the same page load again",
+      }
+    : undefined;
+
+export function createDemoClient(): FixtureClient {
+  const all = sessions();
+  const playing: Playing = new Map();
+  const { client } = createFixtureHub({
+    serverName: "Evener demo",
+    version: "demo",
+    threads: new Map(all.map((session) => [session.summary.ref, threadFor(session)])),
+    summaries: all.map((session) => session.summary),
+    parentRefs: {},
+    project: {
+      key: "tidewatch",
+      name: "tidewatch",
+      workingDir: PROJECT_DIR,
+      sessionRefs: all.map((session) => session.summary.ref),
+    },
+    sources: [
+      { id: "local", label: "laptop", kind: "local", online: true },
+      { id: "buildbox", label: "buildbox", kind: "remote", online: true },
+    ],
+    gitHead: { head: "main" },
+    tasks: [],
+    model: { provider: "demo", model: "scripted" },
+    activity,
+    respond: (hub, input) => respond(hub, playing, input),
+    interrupt: (hub, ref) => {
+      const playback = playing.get(ref);
+      if (playback) playback.settle("interrupted");
+      else hub.updateSession(ref, { state: "idle" });
+    },
+    unsupported: "This part of Evener isn't in the demo.",
+  });
+  return client;
+}
