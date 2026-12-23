@@ -4,6 +4,8 @@ Find now marks a match inside a diff in a reply, on the line where it is. Before
 
 When you close Find near the end of a conversation and open a step, the step now stays where you tapped it. Before, it could jump up by its own height. Try it: search for a word in the last reply, close Find, and open the step above it.
 
+Searching again after you close Find now starts from where you are reading. Before, it could jump to the last match in the conversation. Try it: find a word, go back a few matches, close Find, then search for the word again.
+
 Known issues: Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
 
 Evener requires iOS 27.1 or later.
