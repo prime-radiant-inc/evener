@@ -117,6 +117,12 @@
       "group": "Set it up your way"
     },
     {
+      "source": "docs/llm-providers.md",
+      "path": "docs/llm-providers.md",
+      "title": "Providers and models",
+      "group": "Set it up your way"
+    },
+    {
       "source": "docs/ollama.md",
       "path": "docs/ollama.md",
       "title": "Local models with Ollama",
@@ -225,33 +231,117 @@
       "group": "Reference"
     },
     {
-      "source": "docs/managers.md",
-      "path": "docs/managers.md",
-      "title": "Managers",
+      "source": "internal/bundled/skills/operating-evener/references/configuration.md",
+      "path": "docs/reference/configuration.md",
+      "title": "Launch settings",
       "group": "Reference"
     },
     {
-      "source": "docs/hooks-reference.md",
-      "path": "docs/hooks-reference.md",
-      "title": "Hooks",
+      "source": "internal/bundled/skills/operating-evener/references/providers.md",
+      "path": "docs/reference/providers.md",
+      "title": "Models and providers",
       "group": "Reference"
     },
     {
-      "source": "docs/skills-reference.md",
-      "path": "docs/skills-reference.md",
+      "source": "internal/bundled/skills/operating-evener/references/provider-config.md",
+      "path": "docs/reference/provider-config.md",
+      "title": "providers.toml",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/cloud-providers.md",
+      "path": "docs/reference/cloud-providers.md",
+      "title": "Cloud providers",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/ollama.md",
+      "path": "docs/reference/ollama.md",
+      "title": "Ollama",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/hub.md",
+      "path": "docs/reference/hub.md",
+      "title": "Hub settings",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/remote-hosts.md",
+      "path": "docs/reference/remote-hosts.md",
+      "title": "Remote hosts",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/sandboxing.md",
+      "path": "docs/reference/sandboxing.md",
+      "title": "Sandbox",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/external-harnesses.md",
+      "path": "docs/reference/external-harnesses.md",
+      "title": "External harnesses",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/managers.md",
+      "path": "docs/reference/managers.md",
+      "title": "Manager tools",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/skills.md",
+      "path": "docs/reference/skills.md",
       "title": "Skills and commands",
       "group": "Reference"
     },
     {
-      "source": "docs/mcp-reference.md",
-      "path": "docs/mcp-reference.md",
+      "source": "internal/bundled/skills/operating-evener/references/plugins.md",
+      "path": "docs/reference/plugins.md",
+      "title": "Plugins",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/hooks.md",
+      "path": "docs/reference/hooks.md",
+      "title": "Hooks",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/hook-events.md",
+      "path": "docs/reference/hook-events.md",
+      "title": "Hook input and output",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/mcp.md",
+      "path": "docs/reference/mcp.md",
       "title": "MCP",
       "group": "Reference"
     },
     {
-      "source": "docs/llm-providers.md",
-      "path": "docs/llm-providers.md",
-      "title": "Providers and models",
+      "source": "internal/bundled/skills/operating-evener/references/memory.md",
+      "path": "docs/reference/memory.md",
+      "title": "Memory storage",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/worktrees.md",
+      "path": "docs/reference/worktrees.md",
+      "title": "Worktree operations",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/html-previews.md",
+      "path": "docs/reference/html-previews.md",
+      "title": "HTML previews",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/troubleshooting.md",
+      "path": "docs/reference/troubleshooting.md",
+      "title": "Session recovery",
       "group": "Reference"
     },
     {

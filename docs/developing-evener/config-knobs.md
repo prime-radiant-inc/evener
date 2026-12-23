@@ -34,7 +34,7 @@ packages and test files do not count.
 | `EVENER_HOST_TEMP_BASES` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/sandbox` |
 | `EVENER_HUB_LISTEN_ADDR` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `scripts/ops/deploy-hub-endpoint-test.sh` |
 | `EVENER_HUB_SPAWNED` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
-| `EVENER_HUB_STATE_ROOT` | internal | [configuration.md](../configuration.md) | `agent/sandbox` |
+| `EVENER_HUB_STATE_ROOT` | internal | [../internal/bundled/skills/operating-evener/references/configuration.md](../../internal/bundled/skills/operating-evener/references/configuration.md) | `agent/sandbox` |
 | `EVENER_HUB_TOKEN` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `EVENER_HUB_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `cmd/evener-hub/frontend/vite.config.ts` |
 | `EVENER_LAUNCH_CONFIG_ROOT` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub` |
@@ -174,25 +174,25 @@ machine-managed host records are described in [the hub guide](../evener-hub.md).
 |---|---|---|---|
 | `addr` | `"127.0.0.1:9180"` | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` |
 | `public_url` | unset | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` |
-| `hub_name` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `hub_state_root` | computed at startup | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/endpoint.go`, `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` and 1 more |
-| `state_glob` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `run_dir` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `past_index_db` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `past_index_rebuild_interval` | `60 * time.Second` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `spawn_timeout` | `30 * time.Second` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
-| `past_results_per_page` | `50` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `navigation_cache_bytes` | `64 << 20` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `roots` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `plugin_auto_upgrade` | `true` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/main_background.go` |
-| `plugin_auto_upgrade_interval` | `12 * time.Hour` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/main_background.go` |
-| `daemon_idle_timeout` | `time.Hour` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
-| `daemon_nice` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/spawn.go` |
-| `resume_killed_sessions_on_boot` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `api_log` | unset | [configuration.md](../configuration.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
-| `host_probe_timeout` | `10 * time.Second` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `host_min_free_space_bytes` | `512 << 20` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
-| `host_tombstone_retention` | `7 * 24 * time.Hour` | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/main.go` |
+| `hub_name` | unset | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `hub_state_root` | computed at startup | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/endpoint.go`, `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` and 1 more |
+| `state_glob` | unset | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `run_dir` | unset | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `past_index_db` | unset | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `past_index_rebuild_interval` | `60 * time.Second` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `spawn_timeout` | `30 * time.Second` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
+| `past_results_per_page` | `50` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `navigation_cache_bytes` | `64 << 20` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `roots` | unset | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `plugin_auto_upgrade` | `true` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/main_background.go` |
+| `plugin_auto_upgrade_interval` | `12 * time.Hour` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/main_background.go` |
+| `daemon_idle_timeout` | `time.Hour` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
+| `daemon_nice` | unset | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/spawn.go` |
+| `resume_killed_sessions_on_boot` | unset | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `api_log` | unset | [../internal/bundled/skills/operating-evener/references/configuration.md](../../internal/bundled/skills/operating-evener/references/configuration.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/spawn.go` |
+| `host_probe_timeout` | `10 * time.Second` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `host_min_free_space_bytes` | `512 << 20` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go` |
+| `host_tombstone_retention` | `7 * 24 * time.Hour` | [../internal/bundled/skills/operating-evener/references/hub.md](../../internal/bundled/skills/operating-evener/references/hub.md) | `cmd/evener-hub/hub_startup.go`, `cmd/evener-hub/main.go` |
 
 ## Removed hub.toml keys
 

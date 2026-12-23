@@ -1,8 +1,8 @@
-# Manager reference
+# Manager sessions: protocol and revision mechanics
 
-The exact requests a Manager session can make: discovering and watching other sessions, answering their questions, starting workers and controlling them. For what a Manager is and when to use one, start with [Automation](automation.md#manager-sessions).
+How Manager state, roster watches, question fences, completion watches and the hub binding work. For what users see, read [Automation](../automation.md#manager-sessions). The tool behaviour a Manager relies on is in the [Manager reference](../../internal/bundled/skills/operating-evener/references/managers.md).
 
-## Manager sessions
+## Manager property and projection
 
 Start a Manager by setting `manager: true` in the AppWire `thread/start`
 parameters. Anyone authorized to start a session may supply it. Manager is an
@@ -28,29 +28,8 @@ loaded history pages when their source identity still matches, and preserves
 unsent input. Reconnect may replace stale pages with the latest authoritative
 window.
 
-A Manager reaches sessions through its own hub, including connected hosts and
-other Managers. A Manager hosted on another machine uses that machine's hub,
-not the controller through which someone viewed or started it. See
-[remote Manager and input support](evener-hub-remote-operations.md#remote-manager-and-input-support)
-for routing and capability limits.
+## Roster watch
 
-Managers also receive the `schedule` tool (`list`, `get`, `create`, `update`,
-`delete`, `run_now`, and `runs`) to inspect, author, trigger, and audit
-hub-owned recurring jobs on their hub. See [Scheduled jobs](automation.md#scheduled-jobs) and
-[Scheduled jobs reference](schedules.md).
-
-### Watch the top-level roster
-
-Register one aggregate watch with `job_watch` using
-`{"operation":"create","hub":{"scope":"top_level"}}`. Its first model-visible
-notification is the full current top-level roster, excluding the Manager's own
-workspace ref even after Clear changes its session ID. Later notifications
-carry source-qualified refs and meaningful `new`, `needs_you`, `error`, or
-`disappeared` events. Read each entry's `level`, `askPending`,
-`approvalPending`, and `needsResponse` fields to decide what needs action;
-the roster is not a synthesized summary. A resting entry can read
-`level: waiting`: that lane's turn ended with a wake source armed (a job it
-owns, a live child, or an armed watch will wake it), so it needs no action.
 The snapshot carries a waiting entry under the `idle` kind, and gaining or
 spending a wake source raises no roster event, so a lane's current level is
 observed on a fresh snapshot or in `job_list` discovery. A per-target watch
@@ -72,9 +51,9 @@ pending and deduplicates revisions. After an interrupted stream or lost
 revision, re-register for a fresh full snapshot rather than assuming the last
 delta is complete. `job_list` discovery is a secondary read and may be
 unavailable independently of the roster watch. See the
-[roster design record](superpowers/specs/2026-11-04-manager-roster-watch-design.md).
+[roster design record](../superpowers/specs/2026-11-04-manager-roster-watch-design.md).
 
-### Manager questions and fenced answers
+## Question fences
 
 A question notice carries `pendingQuestion`, the session instance identity,
 `askBootGeneration`, `askRevision`, `compositeList`, `compositeTotal`, and
@@ -84,28 +63,6 @@ while `askPending` and the attention level stay unchanged. Discovery also
 carries `attentionLevel` and its published `attentionAsOf` observation, so lost
 notices do not hide a waiting question. That observation can be older than the
 row's current status.
-
-Answer directly from an excerpt only when `complete:true`, `truncated:false`,
-and `count:1` are explicit and its identities are accepted. Otherwise fetch the
-canonical content for every pending composite. `read_transcript`'s hub branch
-reads newest history and pages backward; match both turn and call, including
-several calls in one turn. Excerpt flags absent after restore are unknown.
-
-Rows and roster notices carry at most ten composites. When `truncatedList` has
-`listReason:"pageable"`, enumerate the whole set with `job_status`:
-
-```json
-{"hub":{"ref":"local:WORKSPACE_ID","expected_ask_revision":7,"expected_ask_boot_generation":"OBSERVED_BOOT","offset":0,"limit":100}}
-```
-
-Use the observed pair, not the example values. The result's
-`read.pendingAskPage` carries `composites`, `total`, `nextOffset` and
-`calllessCount`. Keep the pair and follow `nextOffset` until absent, then fetch
-the named canonical questions. `total` counts composite calls; the excerpt's
-question count cannot drive page completion. A mixed legacy set also requires
-finding `calllessCount` questions by content in history. Page keys cannot be
-combined with `jobId`, and this page grammar belongs to `job_status`, not
-`read_transcript`.
 
 Relay the evaluated answer through `delegate_send` with the observed
 `expected_instance_id`, `expected_ask_revision`, and
@@ -136,14 +93,7 @@ discovery helps recover the rest of a small fleet, but it is not a guarantee
 that every lane in a large fleet fits one call. A truncation recovery marker is
 separate from `roster_resync`, which still asks for watch re-registration.
 
-## Manager discovery, status and bounded reads
-
-An authenticated live Manager runtime can use `job_list` with
-`{"hub":{"mode":"discovery"}}` to discover reachable sessions and sources,
-then `job_status` with `{"hub":{"ref":"local:WORKSPACE_ID"}}` to read a
-source-qualified session's status through the existing hub read owner. Use a
-returned reference rather than constructing one. Ordinary calls keep their
-existing behavior. Explicit tool-policy denials still apply.
+## Discovery, task snapshots and history facts
 
 Discovery is shallow: it lists source-qualified sessions and every configured
 host, including an empty or offline host. It does not mark a session seen,
@@ -181,27 +131,6 @@ not a clock or page counter. Changes anywhere in that list return
 `snapshot_changed` instead of a mixed continuation; restart at offset zero.
 `data:null` means task data is unavailable; `data:[]` means the authoritative
 list is empty. An unknown or changing instance cannot mint a task token.
-
-`read_transcript` with `hub:{ref,itemLimit}` reads the latest bounded history;
-its returned `nextCursor` pages older items with `hub:{ref,cursor,itemLimit}`.
-For a smaller Manager-facing view, add exactly one `turnWindow`: `latest`, an
-exact `turn`, `since` a turn with a forward limit, or `before` a turn with a
-backward limit. `itemTypes` selects exact wire item types; `messages` is the
-source-aware shorthand for user, agent and human-steering messages. The optional
-`previewBytes`, `messageBytes`, `itemLimit` and `windowBudgetBytes` bounds keep
-tool output, message bodies, each turn and the complete encoded result bounded.
-The response reports the effective bounds and any excluded, withheld, truncated
-or budget-elided populations instead of implying that the view is complete.
-
-Use each returned structured `followUps` entry unchanged. Every page-level and
-per-turn continuation has its own shape-preserving entry with the original
-selection and bounds. A truncated settled item can carry a
-`fetchCursor`; call `read_transcript` with only `hub:{ref,fetchCursor}` and follow
-the next fetch cursor until the base64 ranges are complete. Cursors are bound to
-the exact thread, source incarnation, projection and item version. Refresh the
-window when a cursor is stale, the item changed, or compatibility recovery says
-the item is no longer reachable. In-flight items have no fetch cursor.
-
 History results include `servedFrom`, `asOf` and the serving view's
 `latestExecutionTurnId`. Saved fallback also names `live-read-empty` or
 `live-read-failed`; it does not prove the running session has no newer work.
@@ -210,17 +139,9 @@ view's live `instanceId` and execution frontier before treating an answer as
 current. Saved history has no live instance. An absent frontier, or an explicit
 `servingFactsUnavailableReason`, means evidence is missing, not that history is current
 or stale. `asOf` for saved history marks the file-stat coverage moment, not the
-end of the read. See [serving facts](product/history-content.md#serving-facts-and-status-comparison).
+end of the read. See [serving facts](../product/history-content.md#serving-facts-and-status-comparison).
 
-`job_status` with `hub:{ref,jobId}` reads the job's full metadata, and
-`read_transcript` with `hub:{ref,jobId,maxBytes,beforeBytes}` pages its output
-backward in lifetime bytes. Each job handle names both its owner ref and job ID;
-do not route by job ID alone. `model_list` with `hub:{host:"SOURCE_ID",refresh:true}`
-reads the selected host's catalog and diagnostics, rather than the Manager's
-frozen local catalog. Ordinary local transcript JSONL, expansion, range and
-artifact arguments are rejected on hub reads, not silently interpreted there.
-Read responses stay below the tool result cap; use returned structured
-`followUps` to fetch the next page instead of treating a preview as complete.
+## Binding and transport
 
 Session configuration supplies the Manager schemas and guidance independently
 of transport availability. A disconnect leaves that tool surface intact;
@@ -236,22 +157,7 @@ The authenticated connection supplies caller identity, and the hub checks the
 daemon's Manager projection before admitting an operation. Tool arguments cannot
 grant Manager status or choose a different caller.
 
-## Start an independent worker from a Manager
-
-A Manager can call `delegate` with `prompt` and
-`hub:{cwd,model,watch:{events,completion}}`, plus an optional
-`reasoning_effort` that sets the created session's reasoning effort (absent
-keeps the hub's launch default). This creates an empty, independent
-ordinary top-level session on the Manager's local hub. It attaches the requested
-`job_watch` and reads its initial state **before** submitting the prompt with
-`turn/start`. Use `events:["question","communicate"]` and `completion:true` to
-receive question and terminal-result notices even when no browser is open.
-Read a pending question with `job_status` and
-`hub:{ref:"local:WORKSPACE_ID"}`, then send an answer with `delegate_send` using
-the returned ref, `input_mode:"start"`, `content`, a fresh
-`client_mutation_id`, and the returned `expected_instance_id`. A notification
-alone never answers a question. Resolve a pending approval with
-`session_control` and the approval's `escalationId` instead.
+## Completion watches
 
 A completion watch follows the recorded question-to-answer relationship across
 successive answers, including a watch attached while a question is pending.
@@ -263,36 +169,7 @@ Clear, replacement or subscription cancellation stops recovery. Permanent
 request/evidence failures and exhausted retries end the watch explicitly rather
 than guessing. Cancellation checks between reads do not impose a hard wall-clock
 bound on catch-up or underlying OS I/O; see
-[completion evidence](internals/job-control.md#manager-observation-evidence).
-
-`hub` accepts `cwd`, `model` and `watch`, plus an optional `host` naming any
-host the Manager's hub can reach; an absent host keeps the local default and
-any other unknown field is rejected rather than ignored. The hub's own roster
-resolves or refuses the host, and the receiving hub spawns locally under its
-own working-directory and model validation, so the created worker is
-addressed by its `HOST:WORKSPACE_ID` reference. Discovery of an empty remote
-host and its model catalog does not create a worker there on its own.
-
-Hub creation takes `prompt`, `hub` and `reasoning_effort` (which sets the
-created session's effort), plus the shared `intent` argument every tool
-accepts. The
-owned-delegate arguments (`name`, `agent_type`, `task_list`, `isolation`,
-`sandbox` and the rest) do not apply to it and are refused with the arguments
-named rather than dropped: a created worker is not an owned delegate, so it is
-identified by its ref and its prompt-derived title. Give a worker a display
-name with `session_control`'s `rename` on its returned ref.
-
-The `delegate` result reports `created`, `watch` and `input` separately. A
-successful creation followed by a failed watch returns the worker ref, leaves
-the worker empty, and does not submit its prompt. A successful watch followed
-by failed or uncertain input keeps the watch attached and reports that input
-outcome separately. Once input has a mutation identity, `input.clientMutationId`
-retains it on submitted, refused and uncertain outcomes. Retry uncertain input
-with `delegate_send` using that same ID, prompt, worker ref and instance, not a
-new creation or a fresh mutation ID. If the launch is unknown, it stays unknown:
-never retry creation automatically. Inspect any returned worker ref before deciding what
-to do next. Workers are not owned delegates; they continue independently when
-their Manager's turn ends, and their watch notices are not delegate reports.
+[completion evidence](job-control.md#manager-observation-evidence).
 
 Manager `job_watch` supports local and remote targets through the same shared
 hub subscriptions as human clients. For an existing remote worker, attach
@@ -320,9 +197,3 @@ communicate itself — its recorded acceptance ending the delegate's turn — ne
 by a quiet yield (`next="log_quietly_and_end_turn"` or automatic bare-text quiet park). Watching a child does not
 make it eligible for sandbox approval: approval remains root-only, and ordinary
 delegated controls are unchanged.
-
-## Apply human controls from a Manager
-
-`session_control` accepts `{"action":"rename","arguments":{"ref":"local:WORKSPACE_ID","name":"Research"}}`. The action is a closed set: `approval`, `resume`, `fork`, `clear`, `model`, `vision_model`, `reasoning_effort`, `compact`, `drain_queue`, `promote_queued`, `cancel_queued`, `rename`, `goal`, `human_notes`, `remove_url`, `archive`, `delete`, `pin`, `unpin`, and `seen`. Each uses the matching existing AppWire parameters. Supply only one typed payload; archive requires `kind:"session"` and its `archived` boolean also unarchives. `seen` requires one to 500 session marks, each with exactly one of `seenThrough` and `unread`. Queue editing cancels the selected entry and lets you recompose with `delegate_send`; it does not add queued input. Pinning by section name can create a section. Only ended or confirmed-crashed local sessions can be deleted.
-
-To stop human-style work, call `job_stop` with `{"hub":{"mode":"interrupt","arguments":{"ref":"local:WORKSPACE_ID","clientMutationId":"UNIQUE_ID","expectedInstanceId":"INSTANCE_ID"}}}`. Modes `delegate`, `shutdown`, and `force_stop` take their corresponding `DelegateStopParams`, `ThreadShutdownParams`, and `ThreadForceStopParams` fields in `arguments`. Three target scopes stay separate: `delegate` uses a `dlg_` ID and stops **one run**, leaving its child delegates alive; `owned_delegate` takes `{ref,delegateId,maxWaitMs?}` with a `dlg_` ID and stops the **owned subtree**, returning `already_stopped` when it has settled; `job` takes `{ref,jobId,includeChildren?,maxWaitMs?}` with a `job_` ID and stops **that shell job**, plus only its **immediate** shell children when `includeChildren` is true. These flags match human `job_stop`; they do not make `delegate` recursive or clear watches. A descendant ref is checked against its actual job or delegate owner before the stop reaches the root daemon; later reads or input still address the descendant's original ref. Force-stop still uses the human verified-daemon owner and must not become an unchecked remote kill. The authenticated binding identifies the Manager; no tool argument can select a caller or an RPC method.

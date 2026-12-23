@@ -113,7 +113,7 @@ and be honest where `doctor_evener` cannot yet confirm one directly.
 | `legacy_delegate_state` | retired delegate activation JobRecords remain in `jobs.jsonl`; flag-day restore must refuse them | `doctor_evener` `jobs <sel>` reports the exact fail-closed code and IDs; do not migrate or delete the evidence |
 | `legacy_delegate_watch_state` | a watch still addresses a retired delegate activation job | `doctor_evener` `jobs <sel>` reports the exact fail-closed code and watch IDs; start from fresh compatible state |
 | A hook blocked or failed a tool | `hook_blocked` / `hook_failed` (`docs/hooks.md`) | not yet a `doctor_evener` view — read the transcript turn; emit category `hook_blocked`/`hook_failed` |
-| A provider error stalled a call | `provider_error` (`docs/llm-providers.md`) | `doctor_evener` `apilog <sel>` with `errors: true` reads canonical attempt outcomes. Correlate `attempt_group_id` with semantic turn provenance when a model-produced assistant turn exists. A terminal provider failure may exist only in the API log: no assistant turn is appended, so there is no assistant-turn join to require or infer. |
+| A provider error stalled a call | `provider_error` (`docs/internals/llm-provider-config-and-launch.md`) | `doctor_evener` `apilog <sel>` with `errors: true` reads canonical attempt outcomes. Correlate `attempt_group_id` with semantic turn provenance when a model-produced assistant turn exists. A terminal provider failure may exist only in the API log: no assistant turn is appended, so there is no assistant-turn join to require or infer. |
 
 Where a shape has no first-class `doctor_evener` confirm path yet, that gap is a
 candidate for the next subcommand or runbook — note it in the Finding rather than

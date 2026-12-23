@@ -64,7 +64,7 @@ func TestBuildBody_EmptyLadderAlwaysOnBackstopWritesNothing(t *testing.T) {
 // openrouter is the documented exception to the vouch gate: it normalizes
 // reasoning.effort itself and its model listing often omits supported efforts,
 // so an explicit level passes through even with an empty ladder
-// (docs/llm-providers.md pins the dialect as "unconditionally"). With no
+// (docs/internals/llm-provider-config-and-launch.md pins the dialect as "unconditionally"). With no
 // effort at all, an always-on row still gets its enable object.
 func TestBuildBody_OpenrouterKeepsExplicitEffortOnAnEmptyLadder(t *testing.T) {
 	t.Parallel()

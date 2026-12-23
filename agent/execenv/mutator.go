@@ -76,7 +76,7 @@ func errDeadWorkingDir(path, anchor string) error {
 // best-effort remove would otherwise report). A renamed-away or swap-recreated
 // root keeps a positive link count and is left to the normal fd-anchored
 // resolution — rearranging the directory is outside the sandbox's threat model
-// (docs/sandboxing.md, "Threat model"). It is a no-op for an absolute path, an
+// (docs/internals/sandbox-internals.md, "Threat model"). It is a no-op for an absolute path, an
 // empty path, an empty RootDir, or a path that anchors on no writable root
 // (whose enforcement is a denial anyway). Under a dead root, a masked or
 // git-protected target returns that target's own typed denial instead of the

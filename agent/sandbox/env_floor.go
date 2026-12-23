@@ -194,7 +194,7 @@ func redirectedCacheVars(env []string, policy ResolvedPolicy, workingDir string)
 // hides (GOPATH=/tmp/gopath linked to a served root) keeps that spelling and
 // writes into the private /tmp instead. Only that spawn's own cache output is
 // lost; nothing leaves its grants, so the threat model leaves it to the spawn
-// (docs/sandboxing.md#threat-model).
+// (docs/internals/sandbox-internals.md#threat-model).
 func servedByOverlay(roots []string, dir string) bool {
 	if !canBeDirectory(dir) {
 		return false
@@ -287,7 +287,7 @@ func overlayCacheDirs(env []string, policy ResolvedPolicy, workingDir string) (m
 		// (currentGoEnvSettings refuses both). A file the session can write
 		// (one kept in the worktree) changed by `go env -w` mid-command sends
 		// later go runs in that command to caches where the session said,
-		// inside its own writable storage (docs/sandboxing.md#threat-model).
+		// inside its own writable storage (docs/internals/sandbox-internals.md#threat-model).
 		judged := spawnFile == host.GoEnvFile && filepath.IsAbs(spawnFile)
 		if judged {
 			var ok bool
@@ -317,7 +317,7 @@ func overlayCacheDirs(env []string, policy ResolvedPolicy, workingDir string) (m
 		// link elsewhere is left to go: at worst its downloads fail, or the
 		// checksum state lands where that link points, inside storage the
 		// session may already write; nothing leaves the session's grants
-		// (docs/sandboxing.md#threat-model).
+		// (docs/internals/sandbox-internals.md#threat-model).
 		out[envvars.GoPath.Name] = filepath.Join(gopath, "pkg")
 		if out[envvars.GoModCache.Name] == "" {
 			out[envvars.GoModCache.Name] = filepath.Join(gopath, "pkg", "mod")
@@ -472,7 +472,7 @@ func currentGoEnvSettings(policy ResolvedPolicy, path string) (map[string]string
 	// Only masks are checked on the descriptor: they guard what the floor
 	// reads. A swap into bwrap's private /tmp or /dev at worst leaves the
 	// spawn's caches where its own defaults put them, inside its grants
-	// (docs/sandboxing.md#threat-model).
+	// (docs/internals/sandbox-internals.md#threat-model).
 	opened, err := FdPath(int(f.Fd()))
 	if err != nil || underAMask(policy, StripDataVolumeAlias(opened)) {
 		return nil, false

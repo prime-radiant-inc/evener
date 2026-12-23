@@ -112,13 +112,13 @@ func TestCodeModeSkillReferencesBundled(t *testing.T) {
 	}
 }
 
-var skillDocCall = regexp.MustCompile(`use_skill\(skill_name="([^"]+)", doc="([^"<]+)"\)`)
+var skillReferencePath = regexp.MustCompile("`(references/[a-z-]+\\.md)`")
 
-// An agent follows these calls literally, so a skill that names a document it
-// does not ship sends the agent to an error.
+// An agent loads the documents this skill names, so a name with no document
+// sends it to an error, and a document with no name is never found.
 //
 // Not parallel: Skills reads the package-wide subFS seam.
-func TestOperatingEvenerReferencesResolve(t *testing.T) {
+func TestOperatingEvenerNamesExactlyItsReferences(t *testing.T) {
 	const name = "operating-evener"
 	meta := bundledMeta(t, Skills(), name+"/SKILL.md")
 	if got := bundledMetaString(t, meta, "name"); got != name {
@@ -128,23 +128,17 @@ func TestOperatingEvenerReferencesResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	named := map[string]bool{}
-	for _, call := range skillDocCall.FindAllStringSubmatch(string(raw), -1) {
-		if _, err := fs.Stat(Skills(), call[1]+"/"+call[2]); err != nil {
-			t.Errorf("SKILL.md names a missing document: %v", err)
-		}
-		if call[1] == name {
-			named[call[2]] = true
-		}
+	var named []string
+	for _, match := range skillReferencePath.FindAllStringSubmatch(string(raw), -1) {
+		named = append(named, name+"/"+match[1])
 	}
+	slices.Sort(named)
 	shipped, err := fs.Glob(Skills(), name+"/references/*.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range shipped {
-		if doc := strings.TrimPrefix(file, name+"/"); !named[doc] {
-			t.Errorf("SKILL.md never names %s, so no agent can find it", doc)
-		}
+	if !slices.Equal(named, shipped) {
+		t.Fatalf("SKILL.md names %v, but the skill ships %v", named, shipped)
 	}
 }
 

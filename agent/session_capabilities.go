@@ -20,7 +20,7 @@ import (
 
 // The capability preamble is the workspace section's factual answer to "what
 // can this session actually do?", so a model reads its box instead of
-// discovering it by failing at it. Its binding rule is docs/sandboxing.md's:
+// discovering it by failing at it. Its binding rule is docs/internals/sandbox-internals.md's:
 // the banner NEVER OVERSTATES. Every line below is either read from the
 // RESOLVED policy (mode, roots, masked count, cache strategy), quoted from a
 // ruling that doc records, or measured by the session-start probes; a probe
@@ -275,7 +275,7 @@ func capabilityPreambleLines(f capabilityFacts) []string {
 	if line := goCacheLine(f.probe); line != "" {
 		lines = append(lines, line)
 	}
-	// Ruled 2026-08-06 (docs/sandboxing.md, "Known residual"): a sandboxed `go`
+	// Ruled 2026-08-06 (docs/internals/sandbox-internals.md, "Known residual"): a sandboxed `go`
 	// cannot write Go's telemetry counter/token file and logs one denied-write
 	// line to stderr while exiting 0. Stated only when go was actually measured
 	// present, so the line reports a fact about a toolchain this session has.
@@ -288,7 +288,7 @@ func capabilityPreambleLines(f capabilityFacts) []string {
 	return lines
 }
 
-// gitResidualLines states the git residuals docs/sandboxing.md records for
+// gitResidualLines states the git residuals docs/internals/sandbox-internals.md records for
 // restricted mode, immediately after the git probe result so a failed probe has
 // its recorded explanation adjacent rather than costing a session the turns to
 // rediscover it. Same precedent as the go telemetry line: a resolved ruling is

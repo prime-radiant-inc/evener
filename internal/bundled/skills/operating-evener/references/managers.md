@@ -1,0 +1,116 @@
+# Manager reference
+
+The exact requests a Manager session can make: discovering and watching other sessions, answering their questions, starting workers and controlling them. [Automation](https://evener.org/docs/automation.html#manager-sessions) is the short guide for people.
+
+## Who is a Manager
+
+A session is a Manager only if it started as one: **Start as Manager** in the new-session form, `evener serve --manager`, or `manager: true` in AppWire `thread/start`. It cannot be added or removed later. It survives resume, restart and Clear; forks and new sessions do not inherit it. A one-shot `evener` run cannot be a Manager. The role can't be granted by tool arguments.
+
+A Manager reaches sessions through its own hub, including connected hosts and other Managers. On another machine, that is that machine's hub. The session's tool policy still applies to every call. If the hub connection drops, Manager calls report unavailable and ordinary work continues.
+
+Managers also have the `schedule` tool: see `use_skill(skill_name="operating-evener", doc="references/schedules.md")`.
+
+## Watch the top-level roster
+
+`job_watch` with `{"operation":"create","hub":{"scope":"top_level"}}` registers one watch over all top-level sessions, excluding your own. The first notification is the full roster. Later ones report `new`, `needs_you`, `error` and `disappeared`, with source-qualified refs. The watch takes a `note`, delivered with every notification.
+
+Decide what needs action from `level`, `askPending`, `approvalPending` and `needsResponse`. `level: waiting` means that session ended its turn with something set to wake it (its own job, a live child or a watch), so it needs nothing. Waiting entries appear as `idle` in the snapshot, and starting or stopping to wait raises no event; read a fresh snapshot or discovery for the current level. A per-target watch can report the same change too.
+
+A disappearance is reported one attention tick late. A Clear keeping the same workspace is not reported as an end; a changed session instance is reported as `new`. After an interrupted stream or a `roster_resync` notice, register again with the same `hub` and `note` for a fresh snapshot.
+
+A large roster can drop whole entries from a notification. `roster_dropped`, the dropped refs and `roster_recovery` say which; read them with `job_status` and `read_transcript`.
+
+## Answer a question
+
+A question notice carries `pendingQuestion`, the session instance, `askBootGeneration`, `askRevision`, `compositeList`, `compositeTotal` and `calllessCount`. A question is identified by `(turnId, callId)`, not call ID alone. You can get a new `needs_you` notice while `askPending` is unchanged, after another question or a restart. Discovery shows `attentionLevel` and `attentionAsOf`, which can be older than the row's status.
+
+Answer straight from the excerpt only when it says `complete:true`, `truncated:false` and `count:1`. Otherwise read every pending question first. `read_transcript` with `hub` reads newest history and pages backward; match both turn and call. Excerpt flags missing after a restore are unknown.
+
+Notices carry at most ten composites. When `truncatedList` has `listReason:"pageable"`, list them all with `job_status`, using the observed revision and boot values:
+
+```json
+{"hub":{"ref":"local:WORKSPACE_ID","expected_ask_revision":7,"expected_ask_boot_generation":"OBSERVED_BOOT","offset":0,"limit":100}}
+```
+
+`read.pendingAskPage` returns `composites`, `total`, `nextOffset` and `calllessCount`. Send the same pair and follow `nextOffset` until it is absent, then fetch each named question. `total` counts composites, not questions. `calllessCount` questions have to be found by content in history. These page keys can't be combined with `jobId`. With `listReason:"unavailable"`, or when an older daemon answers `ask-fence-unsupported-on-daemon`, find the questions in history and use the plain input path, knowing it has no conditional protection.
+
+Send the answer with `delegate_send`, with `expected_instance_id`, a mutation ID and input mode, and ideally `expected_ask_revision` and `expected_ask_boot_generation` together (revision 0 is a real value). `ask-fence-mismatch` means the questions changed and nothing was consumed: read them again and use a new mutation ID. Approvals are not questions: resolve one with `session_control` and its `escalationId`.
+
+## Discover and read sessions
+
+- `job_list` with `{"hub":{"mode":"discovery"}}` lists sessions and every configured host, including empty or offline ones. Each source says `answered`, `attempted-failed`, `skipped-unattached` or `not-selected`. Naming several sources fails the whole read if one fails. Use returned refs; don't build them.
+- `job_status` with `{"hub":{"ref":"local:WORKSPACE_ID"}}` reads a session's status, pending questions, approvals and supported actions.
+
+Local rows report `probeState` `fresh` (may include `activeTurnId`, `activeTurnStartedAt`, `quietForMs`) or `retained` (durable facts only). A crashed local session shows `status.type: systemError` and `crashed: true` and can't be read or routed to. Remote rows omit the turn, quiet and probe fields.
+
+Discovery and status don't mark anything seen or acknowledged.
+
+| To read | Call |
+| --- | --- |
+| Counts or context | `job_list` with `hub:{mode:"activity",ref,resource:"summary"}` |
+| Delegates, jobs, watches | The same with `resource:"delegates"`, `"jobs"` or `"watches"`, plus `cursor` and `limit` |
+| Full task list | `job_list` with `hub:{mode:"tasks",ref,offset,limit,snapshot}` |
+| Latest history | `read_transcript` with `hub:{ref,itemLimit}`; older with `hub:{ref,cursor,itemLimit}` |
+| A truncated item | `read_transcript` with only `hub:{ref,fetchCursor}`, until complete |
+| Job metadata | `job_status` with `hub:{ref,jobId}` |
+| Job output | `read_transcript` with `hub:{ref,jobId,maxBytes,beforeBytes}` |
+| A host's models | `model_list` with `hub:{host:"SOURCE_ID",refresh:true}` |
+
+Tasks: omit `offset` and `snapshot` on the first page (limit 50 by default, at most 200), then follow `nextOffset` with the returned snapshot and the same limit. `snapshot_changed` means restart at zero. `data:null` means unavailable; `data:[]` means empty.
+
+History views: add at most one `turnWindow` (`latest`, an exact `turn`, `since` with a forward limit, or `before` with a backward limit). `itemTypes` picks item types; `messages` means user, agent and human-steering messages. `previewBytes`, `messageBytes`, `itemLimit` and `windowBudgetBytes` bound the size, and the response says what was left out.
+
+Use each returned `followUps` entry unchanged; it keeps your selection. A stale cursor means read the window again. In-flight items have no fetch cursor.
+
+Name jobs by owner ref and job ID together. Local transcript arguments (JSONL, expansion, range, artifact) are rejected on hub reads.
+
+### Is the history current?
+
+Results include `servedFrom`, `asOf` and `latestExecutionTurnId`. A saved-history fallback (`live-read-empty` or `live-read-failed`) does not prove there is no newer work. Before treating an answer as current, compare the status read's `instanceId` and `activeTurnId` with the history's live instance and latest execution. A missing value, or `servingFactsUnavailableReason`, means unknown.
+
+## Start an independent worker
+
+Call `delegate` with `prompt` and `hub:{cwd,model,watch:{events,completion}}`, plus optional `host` and `reasoning_effort`. It creates an ordinary top-level session, attaches the watch, reads its state and then sends the prompt. Use `events:["question","communicate"]` and `completion:true` to hear about questions and results with no browser open.
+
+- `host` names a host your hub can reach; omit it for the local one. That hub checks the directory and model. The worker's ref is `HOST:WORKSPACE_ID`.
+- Only `prompt`, `hub`, `reasoning_effort` and `intent` apply. Delegate arguments such as `name`, `agent_type`, `task_list`, `isolation` and `sandbox` are refused. Rename the worker with `session_control`.
+- The result reports `created`, `watch` and `input` separately. If the watch failed, the worker exists, is empty and got no prompt.
+- If input failed or is uncertain, the watch stays. Retry with `delegate_send` using the returned `input.clientMutationId`, the same prompt, ref and instance.
+- If the launch outcome is unknown, do not create again. Inspect any returned ref first.
+
+Workers are not your delegates. They keep running when your turn ends, and their notices are not delegate reports.
+
+To answer a worker: read the question with `job_status`, then `delegate_send` with its ref, `input_mode:"start"`, `content`, a new `client_mutation_id` and the returned `expected_instance_id`.
+
+## Watch one session
+
+`job_watch(operation="create", hub={ref:"HOST:WORKSPACE_ID",events:["question"],completion:true})` watches an existing local or remote session. Create it before sending input. `note` rides every delivery; `every` works only when `events` has exactly one kind. Job-output triggers, timers and tool filters are refused.
+
+Completion follows the question-and-answer chain, so unrelated work can't complete it. If catch-up reads keep failing (five in a row) or the request is invalid, the watch ends with a notice. Clear, replacing the session, or a restart of your own session ends it too; register again. Stopping your watch leaves people's subscriptions alone.
+
+You can also watch your own session's child by its ref. Its `instanceId` is the root session's, so replacing the root invalidates it. Completion means the child's accepted final report, not a quiet yield. Watching doesn't let you approve its sandbox requests.
+
+## Control sessions
+
+`session_control` takes `{"action":"rename","arguments":{"ref":"local:WORKSPACE_ID","name":"Research"}}`. Actions: `approval`, `resume`, `fork`, `clear`, `model`, `vision_model`, `reasoning_effort`, `compact`, `drain_queue`, `promote_queued`, `cancel_queued`, `rename`, `goal`, `human_notes`, `remove_url`, `archive`, `delete`, `pin`, `unpin`, `seen`. Arguments are the matching AppWire method's parameters, one payload per call.
+
+- `archive` needs `kind:"session"`; its `archived` boolean also unarchives.
+- `seen` takes 1 to 500 marks, each with exactly one of `seenThrough` and `unread`.
+- `cancel_queued` is how you edit a queued message: cancel it, then send again with `delegate_send`.
+- Pinning to a new section name creates the section.
+- `delete` works only on ended or confirmed-crashed local sessions. Deleting, clearing and archiving change the user's work, so do them when asked.
+
+### Stop work
+
+`job_stop` with `{"hub":{"mode":"interrupt","arguments":{"ref":"local:WORKSPACE_ID","clientMutationId":"UNIQUE_ID","expectedInstanceId":"INSTANCE_ID"}}}`.
+
+| Mode | Stops |
+| --- | --- |
+| `interrupt` | The running turn |
+| `delegate` | One run of a `dlg_` delegate; its children keep running |
+| `owned_delegate` | `{ref,delegateId,maxWaitMs?}`: the delegate's whole owned subtree; `already_stopped` if settled |
+| `job` | `{ref,jobId,includeChildren?,maxWaitMs?}`: one `job_` shell job, plus its immediate shell children with `includeChildren` |
+| `shutdown` | The session |
+| `force_stop` | A verified daemon that won't stop |
+
+`delegate`, `shutdown` and `force_stop` take the parameters of the matching AppWire methods. Stopping doesn't clear watches. After stopping a descendant, keep addressing it by its own ref.

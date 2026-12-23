@@ -6,12 +6,10 @@ wire protocol that instance speaks.
 
 **Start with the architecture doc, not the code:**
 
-- [`docs/llm-providers.md`](../docs/llm-providers.md) — the five nouns
-  (protocol, transport, provider, model, surface), how the layers merge, and
-  the request lifecycle.
-- [`docs/internals/llm-provider-config-and-launch.md`](../docs/internals/llm-provider-config-and-launch.md)
-  — credentials store, the provider env-var reference, OpenAI OAuth, and how
-  the hub spawns `evener serve` / `evener launch-check`.
+- [`docs/internals/llm-provider-config-and-launch.md`](../docs/internals/llm-provider-config-and-launch.md) — the five nouns
+  (protocol, transport, provider, model, surface), how the layers merge,
+  the request lifecycle, the credential store, OpenAI OAuth, and how the hub
+  spawns `evener serve` / `evener launch-check`.
 
 ## The pieces
 

@@ -1,72 +1,74 @@
 # How Evener works
 
-This page explains the words Evener uses: hub, host, session, turn, delegate, job and watch. Read it when you want to know where your work runs and what survives after you close the window.
+This page explains the words Evener uses, where your work runs and what survives when you close the window.
 
-## From request to result
+## Where work runs
 
 ```mermaid
 flowchart LR
-    Client[Browser or native client] --> Hub[Hub routes the request]
-    Hub --> Host[Session on the selected host]
+    Client[Browser or phone] --> Hub[Hub]
+    Hub --> Host[Session on a host]
     Host --> Model[Model provider]
-    Host --> Tools[Tools read, edit, and run commands]
-    Tools --> Files[Project files and command output]
-    Host --> Record[Retained session history]
-    Record --> Client
+    Host --> Tools[Tools read, edit and run commands]
+    Tools --> Files[Project files]
 ```
 
-The **hub** is the server your browser or phone connects to. A **host** is a machine where sessions run: the hub's own, or another one connected to it. Files, commands and history belong to the session's host, whichever device you are looking from. That is why closing a tab doesn't stop an agent and why your phone can follow it.
+The **hub** is the server your browser or phone connects to. A **host** is a machine where sessions run: the hub's own, or another one connected to it. Files, commands and history stay on the session's host, whichever device you're looking from. That's why closing a tab doesn't stop an agent and your phone can follow it.
 
-A **model provider** supplies the model's responses. Your shell commands run on the host. With a hosted model, whatever is sent for inference leaves that host. A local model changes where inference happens and leaves the agent's tool permissions as they were.
+A **model provider** supplies the model's responses. With a hosted model, whatever is sent to it leaves your host. A local model keeps inference on your hardware but gives the agent the same tool permissions.
 
-You can also run a task from a shell or script with the [command line](cli.md), without a browser.
+You can also run a task without a browser, from the [command line](cli.md).
 
 ## Sessions and turns
 
-A **session** is one conversation with its own history and working context. Resuming continues it; starting a new one creates a separate conversation.
+A **session** is one conversation with its own history. Resuming continues it; starting a new one is a separate conversation.
 
-A **turn** is one stretch of agent work in response to input. It can include many model and tool calls. The agent answering does not mean all background work has finished.
+A **turn** is one stretch of agent work in response to your input. It can include many model and tool calls. An agent can finish its answer while background work is still running.
 
-A model can only take in so much at once, its **context window**. Evener **compacts** a long conversation as it approaches that limit (90% by default), replacing older context with a summary and keeping your messages, trimming or summarizing them if they grow too large. The saved transcript keeps the original wording. Ask the agent to reread a file when its current contents matter more than the summary.
+A model can only take in so much at once, its **context window**. As a long conversation approaches that limit (90% by default), Evener **compacts** it: older context becomes a summary, and your messages are kept, though very long ones may be trimmed or summarized. The saved transcript keeps the original wording. Ask the agent to reread a file when its current contents matter.
 
-A **fork** starts a separate conversation from a point in an earlier one. It does not restore files to that point.
+A **fork** starts a separate conversation from a point in an earlier one. It doesn't restore your files to that point.
 
-## Delegates, jobs, and watches
+## Delegates, jobs and watches
 
-- A **delegate** is a second agent given a bounded part of the work. It reports back to its **parent**, the session that created it, which owns the combined result.
-- A **job** is a shell command tracked separately from the current turn.
-- A **watch** wakes the agent on an event, a match in output, or a timer. It does nothing while its host is offline.
+An agent can do more than one thing at once.
 
-The session's **Overview** shows all of them. See [Daily work](daily-work.md#follow-delegated-and-background-work) to follow them and [job control](internals/job-control.md) for their lifetimes.
+A **delegate** is a helper agent that your agent starts and gives one part of the work, such as reviewing a change or searching a codebase. It has its own conversation and reports back to the agent that started it, its **parent**. The parent is responsible for the combined result. A finished delegate can be sent more work. Its report can be wrong, and finishing doesn't mean its changes were merged.
+
+A **background job** is a shell command, such as a long test run or a dev server, that keeps going while the agent does other things. The agent is woken when it finishes. A job can keep running after the agent answers and after you press **Stop**. Shutting the session down stops it. A process started as **detached** is the exception: it outlives the session, and Evener can't stop it for you.
+
+A **watch** wakes the agent later, on an event, on matching output or on a timer. It does nothing while its host is offline.
+
+You can follow all three in the session's **Overview**; see [daily work](daily-work.md#follow-delegated-and-background-work).
 
 ## Session states
 
 | State | Meaning |
 | --- | --- |
 | **Needs you** | A question, approval or reply is waiting, a turn failed, or the session has a warning or needs a restart |
-| **Working** | The agent is working, including waiting out a provider quota reset |
+| **Working** | The agent is working, including waiting for a provider quota to reset |
 | **Waiting** | The turn ended, and a delegate, job or watch will wake the session |
-| **Idle** | Nothing is running or waiting to wake it |
+| **Idle** | Nothing is running or due to wake it |
 
 A quiet screen doesn't prove the work succeeded. Check the results.
 
-## Workspaces and worktrees
+## Directories and worktrees
 
-The **working directory** is where a session resolves relative paths and runs commands. The **project** groups related sessions and project memory.
+The **working directory** is where a session reads paths and runs commands. The **project** groups related sessions and project memory.
 
-A **Git worktree** is a separate checkout of the same repository, and it counts as the same project. Sessions and delegates can work in their own [worktrees](worktrees.md) to keep edits apart. Nothing merges back to your main branch automatically.
+A **Git worktree** is a separate checkout of the same repository, and it counts as the same project. Sessions and delegates can work in their own [worktrees](worktrees.md) to keep edits apart. Nothing merges back to your branch automatically.
 
 ## What persists
 
 - **Transcript:** what was said and what tools reported.
-- **Workspace files:** the code and documents tools actually changed.
+- **Workspace files:** what tools actually changed.
 - **[Memory](memory.md):** selected lessons for later sessions.
 
-The transcript is not a backup of the files it touched; use Git and backups for valuable work. Stopping work keeps its history and its effects. Deleting a conversation is not secure erasure: copies can remain in provider logs, backups and browser caches.
+The transcript isn't a backup of your files; use Git and backups. Stopping work keeps its history and its effects. Deleting a conversation isn't secure erasure: copies can remain in provider logs, backups and browser caches.
 
 ## Who decides what the agent may do
 
-The model proposes actions. Evener's runtime controls which tools and resources it can use. Repository text, web pages and memory notes can contain misleading instructions, so treat them as input. "Please don't edit" is an instruction; a [sandbox](sandboxing.md) is a restriction.
+The model proposes actions, and Evener controls which tools and resources it can use. Repository text, web pages and memory notes can contain misleading instructions. "Please don't edit" is an instruction; a [sandbox](sandboxing.md) is a restriction.
 
 ## Where to put an instruction
 
@@ -76,10 +78,3 @@ The model proposes actions. Evener's runtime controls which tools and resources 
 | Lasting preferences and decisions | [Memory](memory.md) |
 | Reusable procedures and tools | [Extensions](extensions.md) |
 | Runtime settings and credentials | [Configuration](configuration.md) |
-
-## Related features
-
-- [External harnesses](external-harnesses.md): run Claude, Codex and other agents inside Evener's interface.
-- [Code Mode](code-mode.md): let the agent script its tool calls in JavaScript.
-- [HTML previews](html-previews.md): interactive pages published into the web transcript.
-- [Scheduled jobs](schedules.md): sessions that run on a cron schedule.

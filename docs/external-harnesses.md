@@ -1,109 +1,69 @@
-# External harnesses (ACP)
+# External harnesses
 
-Run Claude Code, Codex, Pi, OpenCode, Antigravity or your own agent through Evener, using the Agent Client Protocol (ACP v1). The vendor program picks its own model and tools and runs the conversation; you get Evener's browser and iPhone interface, history, **Stop**, queueing, steering and permission prompts.
+Run Claude Code, Codex, Pi, OpenCode, Antigravity or your own agent inside Evener, using the Agent Client Protocol (ACP). The agent picks its own model and tools. You get Evener's browser and iPhone interface, history, **Stop**, queueing, steering and permission prompts.
 
-External harnesses run their own processes and tools outside Evener's sandbox. If one should not reach your workspace, home directory, network or credentials, use a separate OS account or other external isolation.
+**External harnesses run outside Evener's sandbox.** If one shouldn't reach your files, network or credentials, isolate it yourself, for example with a separate OS account.
 
 ## Set up a harness
 
-1. On the host that owns the workspace, install the agent with the vendor's installer (see the table), plus [Node](https://nodejs.org/en/download) where needed. The program must be on the `PATH` of the hub service, which may differ from your login shell's.
-2. In the browser, open **Settings → Agent setup → External harnesses** and choose that host.
-3. Select **Install connector** if the row offers it. Evener downloads and verifies a pinned adapter for agents that don't speak ACP themselves.
-4. Select **Enable**. It checks that the connector, the agent and any required Node runtime resolve, then offers the harness in **New session**.
-5. Sign in to the vendor on that host, as the account that runs the hub (for example `claude auth login`, `codex login`, `opencode auth login`, `agy acp --login`, or run `pi` and choose a provider). Evener does not collect vendor credentials.
-6. Select **Check connection**. It opens and closes a throwaway session without sending a prompt and reads the agent version. A pass does not prove that you're signed in or have model access.
+Do this on the machine that holds your project.
 
-For managed Pi, open **Sign-in instructions** even after a passing check: Pi can open a session before any provider is configured and then fail on the first prompt.
+1. Install the agent with its vendor's installer (see below). It must be on the hub service's `PATH`, which can differ from your terminal's.
+2. In the browser, open **Settings → Agent setup → External harnesses** and choose the host.
+3. If the row offers **Install connector**, select it. Evener downloads and verifies the adapter.
+4. Select **Enable**. The harness now appears in **New session**.
+5. Sign in to the vendor on that host, as the account that runs the hub. Evener doesn't collect vendor credentials.
+6. Select **Check connection**. It opens a throwaway session without sending a prompt. **A pass doesn't prove you're signed in** or have model access.
 
-| ID | Install the agent | Connector |
+| Agent | Install | Sign in |
 | --- | --- | --- |
-| `claude` | `curl -fsSL https://claude.ai/install.sh \| bash`, or `npm install -g @anthropic-ai/claude-code@latest` ([Anthropic setup](https://docs.claude.com/en/docs/claude-code/setup)) | `claude-agent-acp` (Linux needs glibc 2.26 or newer) |
-| `codex` | `npm install -g @openai/codex` or `brew install --cask codex` ([Codex](https://github.com/openai/codex)), plus Node | `codex-acp` |
-| `pi` | `curl -fsSL https://pi.dev/install.sh \| sh` ([Pi](https://github.com/earendil-works/pi)), Node 22.19 or newer | Atrium `pi-acp` |
-| `opencode` | `curl -fsSL https://opencode.ai/v2/install \| bash` or `npm i -g @opencode/cli@latest` ([OpenCode](https://github.com/anomalyco/opencode)) | none (speaks ACP) |
-| `antigravity` | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` ([Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)) | none (speaks ACP) |
+| Claude Code | [Anthropic setup](https://docs.claude.com/en/docs/claude-code/setup) | `claude auth login` |
+| Codex | [Codex](https://github.com/openai/codex), plus [Node](https://nodejs.org/en/download) | `codex login` |
+| Pi | [Pi](https://github.com/earendil-works/pi), Node 22.19 or newer | run `pi` and choose a provider; see **Sign-in instructions** on its row |
+| OpenCode | [OpenCode](https://github.com/anomalyco/opencode) | `opencode auth login` |
+| Antigravity | [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) | `agy acp --login` |
 
-Upgrading the vendor agent takes effect on the next session. To take a harness away:
+On Linux, the Claude connector needs glibc 2.26 or newer. Pi can pass the connection check with no provider set up and then fail on your first prompt.
 
-- **Stop offering** hides it from **New session**. Installed files, running sessions and history stay.
-- **Remove** deletes Evener's connector files. Your agent, saved threads and enabled selection stay. It is refused while a live session is using the harness.
+**Stop offering** hides a harness from **New session** and keeps everything else. **Remove** deletes Evener's connector files only, and is refused while a session is using the harness.
 
 ## Start and use a session
 
-In **New session** (browser or iPhone), choose the host, pick the harness under **Harness** (inside **Advanced** in the browser) and set the working directory. In the browser, harnesses such as Claude and Codex that offer model and thinking options show them in the model and reasoning effort controls.
+On **New session**, choose the host and working directory, then pick the harness under **Harness** (inside **Advanced** in the browser).
 
-From a terminal on the host:
+- **Text only.** Remove attachments before you send. Slash commands go to the harness; use the session menu for Evener's actions.
+- **Queue, steer and stop.** Queued messages start the next turn and steering applies between turns. **Stop** interrupts the work and holds queued messages until you start them again.
+- **Approvals.** A harness asking permission shows up under **Needs you**. Pick one of its options. Closing the app never grants permission.
+- **Resume.** Reading a saved session doesn't start the harness; choose **Resume harness** to continue. If the harness process has exited and it can't resume sessions, the history stays readable but you can't continue it. You can't rename or fork these sessions, and `evener --resume` skips them.
 
-```sh
-evener serve --acp-harness opencode --dir "$PWD" --addr 127.0.0.1:0
-```
+If your host or project settings require Evener's sandbox, the hub refuses to start or resume a harness. Saved history stays readable.
 
-Add `--acp-config-option <option-id>=<value>` (repeatable) to set the harness's initial options.
+## Add your own agent
 
-- **Text only.** Attachments must be removed before you send. Slash text such as `/goal inspect this` goes to the harness; use the session menu for Evener's actions.
-- **Queue, steer and stop.** Queued messages start the next turn, and steering applies at the turn boundary. **Stop** interrupts the work and parks queued and steered messages until you start a turn, queue, steer, promote, drain or retry.
-- **Permission prompts.** A harness asking for approval puts the session in **Needs you**, on its own hub and connected hubs. Open it and pick one of the harness's options. Closing a client never grants permission.
-- **Resume.** The session keeps running if the hub reconnects. Reading a saved thread does not start the harness; choose **Resume harness** to continue. If the harness process has exited, resume works only when the harness supports ACP `session/resume`; otherwise the thread is read-only with its history intact. Saved harness threads can't be renamed or forked, and `evener --resume` skips them.
+You can register any ACP program on the host. For example:
 
-## Sandbox and security
+> Add an external harness called Office Claude that runs /opt/agents/bin/claude-agent-acp and passes ANTHROPIC_API_KEY through.
 
-Protect `acp-harnesses.toml` as you would any executable configuration: it names programs that Evener runs.
-
-When the host's global `launch.toml` or the project configuration requires Evener's sandbox, the hub refuses to start or restart an external harness (`sandbox_refused`). Saved history stays readable, and a project file cannot relax the host's sandbox floor. See [Sandboxing](sandboxing.md) and [Configuration](configuration.md).
-
-## Register a custom harness
-
-For your own ACP program or a self-managed install, edit `acp-harnesses.toml` on the host, in the default state root: `${XDG_STATE_HOME:-$HOME/.local/state}/evener/acp-harnesses.toml`. Project settings and `EVENER_STATE_DIR` do not move it.
-
-```toml
-[[harness]]
-id = "opencode"
-
-[[harness]]
-id = "office-claude"
-label = "Office Claude"
-command = "/opt/agents/bin/claude-agent-acp"
-args = []
-env = ["ANTHROPIC_API_KEY"]
-```
-
-- `id` cannot be `evener` or `local`. A manual entry with a built-in ID replaces the built-in completely, including Evener's connector, even if your program is missing.
-- `command` must be an absolute path to an executable. For a built-in ID that should be found on the hub's `PATH`, leave out both `command` and `args`, as in the `opencode` entry. `args` without `command` is an error, and any registry validation error removes all external harnesses from the list. If you override a built-in `command`, give its full `args` (for OpenCode, `args = ["acp"]`).
-- `env` lists the names of host environment variables to pass through. Never put secrets in this file. `EVENER_*` variables are always stripped.
-- For a manual Atrium `pi-acp`, set `PI_ACP_PI_BIN` to the absolute path of `pi` and `PI_ACP_SUBAGENTS=0` in the hub service environment, and list both in `env`. Managed Pi does this for you.
+The registry names programs that Evener will run, so review the change. Never put secrets in it.
 
 <a id="opt-a-harness-into-evener-mcp-tools-and-delegation"></a>
 
 ## Give a harness Evener's tools or child agents
 
-Harnesses start with none of Evener's tools, skills, hooks or plugins. To opt one in, add a table to `acp-harnesses.toml` and start a new session:
+Harnesses get none of Evener's tools, skills, hooks or plugins unless you opt in. You can let one share the session's notes, saved links, task list and [memory](memory.md), which it can then change and delete. You can also let it start other harnesses as child agents, which spends on those agents' accounts. Ask Evener to set either one up, then start a new session.
 
-```toml
-[mcp.pi]
-tools = true
-children = ["pi"]
-```
+<a id="diagnose-launch-failures"></a>
 
-`tools` and `children` are independent.
+## If a harness won't start
 
-- `tools = true` gives the harness ten Evener tools over a private local relay: `notes_read`, `notes_agent_set`, `urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`, `memory_edit`, `memory_search` and `memory_delete`. It shares the session's notes, saved links, task list and project and personal [memory](memory.md). Changes need a live parent turn, and memory changes are recorded in `mcp-memory-audit.jsonl` in the session directory.
-- `children` lists the external harnesses the root session may start with `delegate_start`, `delegate_read`, `delegate_send` and `delegate_stop`. `evener` cannot be listed. A session may start at most 4 children in total, run at most 2 at once, and send each at most 1 follow-up. Children get no MCP servers.
+Evener shows a diagnostic where the start failed and under **Settings → Agent setup → External harnesses**. Expand it and use **Copy diagnostics**.
 
-Resuming a session that started without these never adds them. Removing the table turns the tools off on resume; saved notes, links, tasks and child reports stay readable.
-
-## Diagnose launch failures
-
-A failed start or resume shows a diagnostic in **Settings → Agent setup → External harnesses**, on **New session** or **Resume harness**, and in the thread if the harness exited unexpectedly. Expand it and use **Copy diagnostics**. A refusal before launch, such as the sandbox one, appears on the action only and leaves no record in Settings.
-
-On the host, as the account that runs the hub:
+In a terminal on the host, as the account that runs the hub:
 
 ```sh
 evener doctor harnesses
-evener doctor harnesses --harness claude
-evener harness check claude
 ```
 
-- `evener doctor harnesses [--harness <id>] [--json]` checks every registered harness, flags missing or shadowed programs, compares your shell's `PATH` with the one the hub saw and prints the latest failure from `<state-root>/harness-diagnostics/<id>.json`. It exits `1` if any harness can't launch or the registry can't be parsed.
-- `evener harness check <id> [--json]` opens and closes a throwaway session using your shell's environment, bypassing the hub's sandbox check, and records nothing. It exits `0` on success, `1` on failure and `2` on a usage error.
+It flags missing programs and `PATH` differences between your shell and the hub. See also [Troubleshooting](troubleshooting.md).
 
-See [Troubleshooting](troubleshooting.md) and the [CLI reference](cli.md) for more.
+Editing the registry yourself? See the [external harness reference](../internal/bundled/skills/operating-evener/references/external-harnesses.md).

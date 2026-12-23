@@ -1,133 +1,8 @@
-# MCP reference
+# MCP internals
 
-Configuration precedence, every server field, OAuth behavior and server states. To connect a server, start with [MCP servers](mcp.md).
+OAuth discovery, sign-in, token storage, and connection behaviour. [MCP servers](../mcp.md) describes the behaviour for users.
 
-## Configuration locations and precedence
-
-Later layers replace an entire server entry with the same name; they do not
-merge individual fields:
-
-1. `$XDG_CONFIG_HOME/evener/mcp.json` (`~/.config/evener/mcp.json` fallback).
-2. `<git root>/.evener/mcp.json`, only when a Git root exists.
-3. Files passed through repeatable `--mcp-config` options, in order.
-4. Repeatable `--mcp` inline specifications.
-
-Outside any Git repository, a session has no project `.evener/mcp.json` layer and
-loads the global (`$XDG_CONFIG_HOME/evener/mcp.json`), CLI (`--mcp-config` and
-`--mcp`), and plugin MCP configurations.
-
-Inline syntax is `--mcp 'name:command args...'`. It splits arguments on whitespace,
-not shell quoting; use a JSON file for paths or arguments containing spaces.
-A missing global or project file is normal. Malformed global or project layers
-are skipped with warnings; an invalid explicit CLI file or inline specification
-is fatal. `EVENER_NO_USER_SKILLS=1` also suppresses the global MCP layer.
-
-A plugin separately contributes `.mcp.json` and an inline manifest `mcpServers`
-map. Inline plugin entries override its file entries. Plugin server names become
-`plugin_<plugin-name>_<server>`, avoiding ordinary bare-name collisions. Bad
-plugin MCP layers warn and are skipped without discarding the plugin's other
-components. See [plugin loading](plugins.md).
-
-## Server fields
-
-Each `mcpServers` key is a nonblank server name. Its value supports:
-
-| Field | Meaning |
-| --- | --- |
-| `type` | `stdio` by default, `sse`, or `http`. Other types fail transport construction. |
-| `command` | Required executable for stdio. It is not a shell command string. |
-| `args` | Array of arguments passed directly to the executable. |
-| `env` | String map added to the stdio process environment. |
-| `url` | Required endpoint for `http` or `sse`. |
-| `headers` | String map of HTTP headers for `http` or `sse`. |
-| `oauth` | Optional object for automatic OAuth on an `http` or `sse` server without a static `Authorization` header. See [OAuth sign-in](#oauth-sign-in). |
-
-For a remote endpoint, replace the stdio entry with this schematic entry and set
-the variables on the session host before launch:
-
-```json
-{
-  "mcpServers": {
-    "service": {
-      "type": "http",
-      "url": "${MY_MCP_URL}",
-      "headers": {"Authorization": "Bearer ${MY_MCP_TOKEN}"}
-    }
-  }
-}
-```
-
-This is not a public test service. Supply an endpoint and credentials you control.
-Do not commit tokens. Header values and tool arguments leave the session host for
-that service; its permissions are not constrained by the local filesystem sandbox.
-
-## Expansion and trust
-
-String fields expand `$NAME`, `${NAME}`, `${NAME:-default}`, and `$$` for a literal
-dollar. Defaults apply to unset or empty variables. Unresolved expressions fail
-the affected layer. Global and explicit `--mcp-config` files also allow
-`$(command)`, using trimmed stdout. **That command runs on the host when the
-configuration loads.** Do not put command expressions in files you have not
-reviewed. Project and plugin configurations reject command expressions instead
-of executing them. Plugins expand their root placeholders before this parsing.
-
-Stdio servers run as child processes on the session host, under the session
-sandbox when configured. The sandbox scrubs secret environment variables and
-applies its environment floor; configured `env` values are explicit additions.
-Project and plugin MCP configurations do not grant new sandbox filesystem roots.
-A server's connection does not grant its tools permission to bypass session
-policy. See [sandboxing](sandboxing.md).
-
-## OAuth sign-in
-
-Evener is an OAuth client for remote MCP servers. An `http` or `sse` server
-whose `headers` do not include `Authorization` (any capitalization) and whose
-`url` carries no userinfo credentials is eligible for automatic OAuth without an
-`oauth` block. An explicit `Authorization` header or URL userinfo credentials
-remain static authentication and disable automatic OAuth. Combining an
-`Authorization` header or URL userinfo credentials with an `oauth` object, or
-placing an `oauth` object on a `stdio` server, is invalid configuration. Stdio
-servers are never OAuth servers.
-
-Optional fields inside `oauth`:
-
-```json
-"oauth": {
-  "clientId": "...",
-  "clientSecret": "...",
-  "clientMetadataUrl": "https://example.test/client.json",
-  "redirectUri": "http://127.0.0.1:18901/mcp-oauth/callback",
-  "scopes": ["files:read"]
-}
-```
-
-| Field | Meaning |
-| --- | --- |
-| `clientId` | Pre-registered OAuth client ID. |
-| `clientSecret` | Secret for a confidential pre-registered client; requires `clientId`. |
-| `clientMetadataUrl` | HTTPS URL of a Client ID Metadata Document; mutually exclusive with `clientId` and `clientSecret`. It must contain a path and no dot path segments, fragment, or userinfo. |
-| `redirectUri` | Redirect URI registered instead of the default. It must use HTTPS or an HTTP loopback host and contain no fragment or userinfo, and must match what the authorization server registered. |
-| `scopes` | Scopes to request when signing in. |
-
-These string fields expand `$NAME`, `${NAME}`, `${NAME:-default}`, and `$$` like
-other server fields. Untrusted project and plugin layers keep their existing
-restrictions and never execute `$(command)`. URL rules are checked after
-expansion. Configured `clientId` and `clientMetadataUrl` take precedence over
-cached manual client registrations, and a configured `clientMetadataUrl` failure
-never falls back to a cached manual client.
-
-### Sign in and sign out
-
-Sign in from **Settings → Extensions → MCP servers** for the selected host, or
-from a terminal:
-
-```bash
-evener mcp status
-evener mcp login <server>
-evener mcp logout <server>
-evener mcp logout --all
-```
-
+## Sign-in surfaces and commands
 Settings covers servers resolved from the selected host's directory and launch
 configuration: user-global and project MCP configuration, launch-config files
 and inline servers, trusted launch-config layers, and the effective plugin
@@ -233,7 +108,7 @@ two editable sections backed by the selected host's global launch layer:
 Saving a change in either section immediately re-probes the host's discovered
 servers.
 
-### Session behavior and states
+## Session behavior and states
 
 A session tries its initial MCP handshake without an `Authorization` header. If
 the server answers anonymously, no token or metadata lookup is needed; existing
@@ -336,7 +211,7 @@ prematurely marking `reauth_required`. When the authorization server omits
 `expires_in`, the token is used until a 401 triggers the bounded refresh path.
 Typed auth errors include sanitized required scope names when present.
 
-### Token store and sharing
+## Token store and sharing
 
 Tokens, refresh tokens, cached client registrations, challenge records, and
 locks live on the session host under `<Evener state root>/mcp-oauth/`: the
@@ -371,7 +246,7 @@ and storage stay on the session host.
 There is one account per `(issuer, endpoint)` per host user. Signing in again
 replaces the stored credential; another account requires signing out first.
 
-### Redirects and issuer binding
+## Redirects and issuer binding
 
 The default redirect URI is
 `http://127.0.0.1:18901/mcp-oauth/callback`. Nothing listens there: the browser
@@ -397,7 +272,7 @@ redirect base; pre-registered and Client ID Metadata Document flows cannot
 derive an issuer-specific redirect URI and are refused when the server cannot
 identify the issuer.
 
-### Remote hosts
+## Remote hosts
 
 For a remote host attached through the controller hub, `evener/mcp/overview`,
 `mcpServer/oauth/login`, `mcpServer/oauth/complete`, and
@@ -429,7 +304,7 @@ transport errors keep normal stream reconnection. Servers start independently,
 so a bad server does not prevent other servers from connecting. Diagnostics
 distinguish
 `connected`, `degraded`, `failed`, and `needs_auth` (see
-[OAuth sign-in](#oauth-sign-in)). A server can be connected yet report an
+[OAuth sign-in](#session-behavior-and-states)). A server can be connected yet report an
 application error. Transport reconnects and failure handling are not a guarantee
 that a failed call had no external effect; check the service before repeating a
 side-effecting operation.

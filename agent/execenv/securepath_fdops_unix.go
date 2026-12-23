@@ -141,7 +141,7 @@ func (s *sandboxFS) rootFd(root string) (int, error) {
 		// cached (moved aside and recreated, or a mask linked into it), so it
 		// is judged on every use. This keeps the grant correct as the files
 		// around it change; another local process rearranging them is
-		// trusted (docs/sandboxing.md, "Threat model"), not raced. A stale fd is dropped and the root opened
+		// trusted (docs/internals/sandbox-internals.md, "Threat model"), not raced. A stale fd is dropped and the root opened
 		// afresh below, which reads a directory recreated in place and refuses
 		// (without caching) while a mask still points into it.
 		if !carveOut || s.carveOutFdValid(root, fd) {

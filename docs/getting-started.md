@@ -1,6 +1,6 @@
 # Your first task
 
-Install Evener, connect a model, and have an agent fix a small bug that you check yourself. The practice project is disposable, so nothing you care about is at risk.
+Install Evener, connect a model, and have an agent fix a small bug that you check yourself, all in a disposable practice project.
 
 You need:
 
@@ -17,7 +17,7 @@ You need:
 curl -fsSL https://evener.org/install.sh | sh
 ```
 
-The installer checks the download against its published SHA-256, puts `evener` in `~/.local/share/evener/bin`, and links it from `~/.local/bin`. Check that your shell can find it:
+The installer verifies the download's SHA-256, puts `evener` in `~/.local/share/evener/bin`, and links it from `~/.local/bin`. Check that your shell finds it:
 
 ```sh
 evener --version
@@ -60,7 +60,7 @@ It prints a private sign-in link:
 http://127.0.0.1:9180/auth/<token>
 ```
 
-Open the link. It signs this browser in to your hub, so treat it like a password. After that, plain `http://127.0.0.1:9180` works. If you lose the link, run `evener hub login-url` in another terminal.
+Open it. The link signs this browser in to your hub, so treat it like a password. After that, `http://127.0.0.1:9180` works. If you lose the link, run `evener hub login-url`.
 
 Only this computer can reach the hub. Closing the browser tab doesn't stop an agent. If the page won't open, see [troubleshooting](troubleshooting.md).
 
@@ -76,7 +76,7 @@ Open **New session** and select **Connect provider**. If the button isn't there,
 - **A GitHub Copilot subscription:** choose **GitHub Copilot** and follow the device sign-in.
 - **Your own server:** choose **Custom endpoint** and enter its API address.
 
-The test saves your access and fetches the list of models. It doesn't send your task, and it doesn't check your quota or billing. When it passes, you return to **New session** with your draft intact.
+The test saves your access and fetches the model list. It doesn't check your quota or billing.
 
 Keys are stored in `~/.config/evener/credentials.toml`, readable only by you. [Connect a model](connecting-a-provider.md) covers every route, including machines without a browser.
 
@@ -135,7 +135,7 @@ Watch for three things in the conversation: the check failing, one edit to `rece
 
 ## 6. Check it yourself
 
-An agent's report can be wrong, so look at the result in your own terminal:
+An agent's report can be wrong, so check in your own terminal:
 
 ```sh
 python3 check.py
@@ -144,11 +144,9 @@ git diff --exit-code -- README.md check.py
 git status --short
 ```
 
-You want to see `PASS: 4 receipt cases`, a small change to `receipt.py`, and no output from the third command, which means the files you protected are untouched. Python may leave a `__pycache__` directory behind.
+You want `PASS: 4 receipt cases`, a small change to `receipt.py`, and no output from the third command, which means your protected files are untouched. Python may leave a `__pycache__` directory behind.
 
 If the check fails, paste its output into the same session and ask for another try.
-
-That's the loop: say what you want and how you'll check it, choose what the agent may touch, watch, then verify.
 
 <a id="move-to-your-own-project"></a>
 
@@ -165,11 +163,7 @@ and the actual result. Do not commit.
 
 The words tell the model what you want. The **Access** setting is what limits it, so set both.
 
-From here:
-
-- [Daily work](daily-work.md) shows how to steer, answer, review and resume.
-- [Access and sandboxing](sandboxing.md) helps you choose limits, especially for code you don't know.
-- [How Evener works](concepts.md) explains what keeps running and where.
+Next, [daily work](daily-work.md) shows how to steer, answer, review and resume. Before working on code you don't know, choose limits with [sandboxing](sandboxing.md).
 
 You can delete `evener-first-task` and `evener-docs` once the session has finished.
 
@@ -190,6 +184,6 @@ PROMPT
 )"
 ```
 
-The answer goes to stdout, and progress goes to stderr. An exit status of 0 means the run finished, so still do step 6. [Automation](automation.md) goes further.
+The answer goes to stdout and progress to stderr. Exit status 0 only means the run finished, so still do step 6. See [automation](automation.md).
 
 </details>

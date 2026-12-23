@@ -1,21 +1,8 @@
-# Skills and commands reference
+# Skill and slash command internals
 
-How skills and slash commands are found, activated, delivered and reloaded, and how clients send them. To write one, start with [Skills](skills.md).
+How skill discovery, activation, delivery, selection input, and compaction reload work inside Evener. [Skills](../skills.md) describes the behaviour for users.
 
-## Skills
-
-A skill is a directory containing a `SKILL.md` with YAML frontmatter.
-`name` and `description` are required strings. `disable-model-invocation` and
-`user-invocable` are optional strict YAML booleans, defaulting to `false` and
-`true` respectively. Quoted booleans and loose values such as `yes` are invalid;
-Evener marks the skill unavailable and reports a machine-readable diagnostic
-with its source and invalid field. Other descriptive metadata remains inert
-data. Unsupported behavioral metadata such as `context: fork` is diagnosed but
-not acted on. Compatibility diagnostics for well-formed metadata that Evener
-preserves but does not enforce are advisory and appear only at Full transcript
-detail. Invalid metadata and unreadable or unavailable skills remain visible at
-less verbose levels because they require action.
-
+## Parsing, discovery, and diagnostics
 A `SKILL.md` whose frontmatter block is missing only its opening `---` — it
 begins directly with a mapping entry such as `name:` and still closes on a whole
 `---` line — is read tolerantly: Evener treats the leading block as frontmatter
@@ -128,44 +115,7 @@ ordinary authorization, so an agent session cannot slash-test the skill on its
 own. Verify the installed source by reading its `SKILL.md` frontmatter on disk
 or through full metadata inspection.
 
-### Bundled skills
-
-Evener embeds **9 bundled skills** directly in the binary at the lowest
-discovery precedence, so any project, user, or `skills_dirs` skill sharing the
-same canonical bare name overrides the bundled copy (a plugin skill with the
-same short name is keyed as `plugin:skill`, so select `/plugin:skill` explicitly
-rather than relying on a bare-name override):
-
-| Bundled skill | Capability requirement | Turn-1 `<skill-catalog>` |
-| --- | --- | --- |
-| `building-html-apps` | `display_html` tool available | Advertised when available |
-| `building-js-workbenches` | Always available | Advertised |
-| `doctoring-evener` | Always available | Advertised |
-| `gardening-memory` | Memory save tools (`memory_write`, `memory_edit`, `memory_delete`) available | Advertised when available |
-| `reading-transcripts` | `read_transcript` or `find_session_transcripts` available | Auto-disclosed on first use |
-| `running-jobs` | `delegate`, `job_watch`, or `job_list` available | Auto-disclosed on first use |
-| `using-code-mode` | `run_code` available (bundled copy only) | Auto-disclosed on executed `run_code` cell error |
-| `using-worktrees` | Full `manage_worktree` tool available | Auto-disclosed on first use |
-| `writing-code-workflows` | `run_code` available (bundled copy only) | Auto-disclosed on recorded subagent calls |
-
-- **Capability gating.** When a session does not expose a bundled skill's
-  backing tools, that skill is omitted from model and user advertisements, and
-  explicit activation or post-restore rechecks fail with a typed `policy_denied`
-  error rather than loading instructions the session cannot follow. For
-  `using-code-mode` and `writing-code-workflows`, capability gating applies only
-  when the winning descriptor is the bundled copy: a higher-precedence
-  non-bundled override (from project, user, or `skills_dirs`) remains available
-  in sessions without `run_code`.
-- **Auto-disclosed guide skills.** The 5 operational guide skills
-  (`running-jobs`, `reading-transcripts`, `using-worktrees`, `using-code-mode`,
-  and `writing-code-workflows`) are omitted from the Turn-1 `<skill-catalog>`
-  when the bundled copy is active and are disclosed automatically on first
-  relevant tool use, keeping initial prompt context compact while still allowing
-  explicit activation whenever their backing tools are available. A
-  higher-precedence non-bundled override disables auto-disclosure suppression so
-  the override stays advertised in `<skill-catalog>` as an ordinary skill.
-
-### Activation identity and persistence
+## Activation identity and persistence
 
 Lifecycle metadata records future ordinary activations only. Existing sessions
 start with empty ordinary state when no lifecycle snapshot exists; old tool
@@ -219,14 +169,14 @@ Sandbox carve-outs cover the standard Evener plugin store and user skills
 location, including inside masked `~/.config/evener`. Other discovered locations,
 such as arbitrary `skills_dirs` or `~/.agents/skills`, need an existing readable
 root for collateral access in `restricted` mode. See
-[sandboxing](sandboxing.md#the-denylist-secrets-and-pseudo-filesystems).
+[sandboxing](../sandboxing.md#the-denylist-secrets-and-pseudo-filesystems).
 
 Skill bodies are inert instructions, not executable templates. Evener performs
 no expansion on them: no shell execution, no file inclusion, no argument
 substitution. Template-like syntax and context-delimiter text in the body are
 delivered verbatim as instruction data.
 
-### Complete delivery at dispatch
+## Complete delivery at dispatch
 
 Every tracked route delivers the same complete rendered document: `use_skill`
 returns it as tool content, a leading slash or structured selection supplies
@@ -270,7 +220,7 @@ activation produces, records no successful activation, and leaves the earlier
 body as ordinary history. A failed reinvocation never erases an earlier
 successful record.
 
-### Explicit selection versus typed inline mentions
+## Explicit selection versus typed inline mentions
 
 Guaranteed inline invocation comes from explicit selection. A typed inline
 `/name` mention in the middle of prose is preserved as ordinary text: the
@@ -295,7 +245,7 @@ Every route a skill can take, and what each one means:
 | `compaction_reload` | Reload selection honored at the next dispatch after compaction | yes, once the selection is recorded | no; reuses the prior same-source answer | restores the recorded activation's body |
 | `role_preload` | Delegate role declaration | yes — loaded before the delegate starts | no — frozen provenance | permanent-prompt / frozen-delegate lifetime |
 
-### Canonical skill input on AppWire
+## Canonical skill input on AppWire
 
 AppWire's input-bearing turn mutations (`turn/start`, `turn/steer`,
 `turn/queue`, `turn/drainAsSteer`, and `thread/start`) accept skill
@@ -364,7 +314,7 @@ offers only skills that are both `available` and `userInvocable`, and the
 composer still requires the target's `skillInput` capability before
 submitting a selection.
 
-#### Mixed-version fail-closed and recovery
+### Mixed-version fail-closed and recovery
 
 The Hub is a separate process from the sessions it forwards to, so it never
 assumes a daemon supports skill input: before any input-bearing mutation
@@ -399,7 +349,7 @@ deployment honest:
   before forwarding — so the same request succeeds once the target that
   answers advertises `skillInput`.
 
-#### The web composers' canonical selections
+### The web composers' canonical selections
 
 The session composer and new-session launcher share the same atomic editor.
 They keep explicit skill and command selections as distinct canonical data. The
@@ -461,7 +411,7 @@ plain `@path` text on the wire without a separate structured input item:
   The launcher's project-scoped draft retains text, both selection kinds and
   attachments through navigation, remounts and failed creation.
 
-#### Explicit command selections
+### Explicit command selections
 
 An explicit command item has exactly `type` and `name`. The name must be its
 exact catalog identity, such as `pkg:review`; a suffix or unknown identity is
@@ -496,7 +446,7 @@ External shell effects cannot commit atomically with the journal: a crash after
 an effect but before the completion save is uncertain, not an exactly-once
 guarantee. Only durably completed results are known and reusable.
 
-### Reload selection at compaction
+## Reload selection at compaction
 
 Compaction can drop a loaded skill's instruction body, so both compaction
 paths accept a selection of skills to reload from disk afterward. The
@@ -552,7 +502,7 @@ without the tool it lists the skills for awareness and keeps its existing
 note advice, never requesting a structured response the model cannot submit.
 It omits descriptions; automatic note elicitation still carries them.
 
-### Reload delivery after compaction
+## Reload delivery after compaction
 
 The next model request after a publication consumes its handoff receipt —
 and every other recorded, unconsumed handoff, whichever phase the
@@ -598,45 +548,8 @@ After the reload carriers and obligations (or the reminder notification) are
 durably recorded, the consumed receipts are removed by publication identity —
 touching no other pending operation — and the snapshot save plus the
 transcript receipt reconciliation keep a restart from repeating delivery.
+## Slash command inventory in clients
 
-## Evener-wide slash commands
-
-An Evener-wide slash command is a markdown file — frontmatter optional — in one
-of two places:
-
-- `<any dir from git root to cwd>/.evener/commands/name.md` (project commands)
-- `$XDG_CONFIG_HOME/evener/commands/name.md` or `~/.config/evener/commands/name.md`
-  (user-global commands)
-
-The filename is the command name. Names cannot contain whitespace
-(invocation parses the name up to the first space, so a spaced name can
-never run) or colons (`:` is the plugin-namespace separator; evener skips
-such files with a warning). Invoke it by typing `/name args` in a session. Optional
-frontmatter: `description`, `argument-hint`, `model`, `allowed-tools` (the
-last two are parsed but not enforced; their compatibility advisory appears
-only at Full transcript detail).
-
-Expansion substitutes `$ARGUMENTS` and `$1..$9` as inert text. `!`cmd``
-spans and `@file` references in an Evener-wide command body never execute or
-read anything — they remain in the expanded text verbatim except that
-argument substitution still applies inside them as inert text — and evener
-warns at load time if an Evener-wide command contains `!`` spans. If you want
-an executable template, package it as a plugin command instead.
-
-**Precedence:** project > user-global > plugin. An Evener-wide command shadows
-a plugin command of the same bare name; the plugin command stays reachable
-as `/plugin:name`. Within project commands, the directory closest to your
-cwd wins.
-
-Two plugins that define the same bare command name make `/name` ambiguous.
-Evener reports the candidates and does not run either; type `/plugin:name` to
-choose one.
-
-### Client caveats
-
-- The browser intercepts its built-in slash controls before session input.
-  Avoid names such as `/status`, `/model`, `/help`, `/steer`, and `/queue`.
-  Use distinct names for your commands. Headless input does not use that menu.
 - The web UI opens inline completion when you type `/` in either composer.
   Mod+K opens the separate command palette. Selecting a command in inline
   completion stages an atomic empty-argument invocation. Leaving a leading

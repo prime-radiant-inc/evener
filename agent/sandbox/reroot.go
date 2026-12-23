@@ -98,7 +98,7 @@ func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string) (*ResolvedPolicy, e
 
 // WithSessionScratch returns a copy of rp with dir folded into the file-tool
 // layer's grants: a write root always (every mode's file-tool "temp only"/"+
-// temp" carve-out per docs/sandboxing.md IS this grant — without it read-only
+// temp" carve-out per docs/internals/sandbox-internals.md IS this grant — without it read-only
 // has no writable file-tool root at all), and a read root too when the mode is
 // worktree-confined (restricted), whose ReadRoots would otherwise exclude a
 // directory the session just wrote into.

@@ -1,36 +1,51 @@
-# Using Evener with Ollama
+# Use a local model with Ollama
 
-Run Evener against open-weight models served by [Ollama](https://ollama.com/), on your own machine or one you can reach. No hosted provider account or API key is needed.
+Run Evener on open models served by [Ollama](https://ollama.com/), on your own machine or one you can reach. You don't need an account or API key.
 
-Run Ollama on the Evener host or somewhere that host can reach. A browser on your laptop does not make `localhost` mean your laptop in a remote session.
+Ollama has to be reachable from the machine that runs the session. If that's a remote host, `localhost` means that host, not your laptop.
 
-## Quick start
+## Run your first task
 
 1. [Install Ollama](https://ollama.com/download).
-2. Start the server. The macOS app does this for you; on Linux, run `ollama serve`.
-3. Pull a model that supports tool calling. Evener needs it for every step.
+2. Start it. The macOS app does this for you; on Linux, run `ollama serve`.
+3. Pull a model that supports tool calling. Evener can't work without it.
 
    ```sh
    ollama pull llama3.1:8b
    ```
 
-4. From the Evener host, confirm the model is listed:
+4. On the machine that runs Evener, confirm the model is listed:
 
    ```sh
    curl -fsS http://localhost:11434/v1/models
    ```
 
-5. In a project directory with a README, run a read-only task:
+5. In a project with a README, run a read-only task:
 
    ```sh
    evener --sandbox read-only --model ollama/llama3.1:8b "summarize the README"
    ```
 
-You should see the model read the file and summarize it. Check the answer against the file. Before a long task, [set the context window](#context-length).
+You should see the model read the file and summarize it. Check the summary against the file: a model being listed doesn't mean it can finish a coding task. If the sandbox won't start on Linux, see [set up bubblewrap](sandboxing.md#set-up-bubblewrap-on-linux).
 
-### Make Ollama your default
+<a id="context-length"></a>
 
-Ollama has no built-in default model, so use the full `ollama/<model>` name. To set a default, merge this into `~/.config/evener/providers.toml`, using a model you have pulled:
+## Set the context length
+
+Do this before a long task. Evener often can't tell how much context your server allows, so it assumes a size and warns you once. If the real window is smaller, you'll hit context-limit errors.
+
+Tell Evener the window your server is configured for, in `~/.config/evener/providers.toml`:
+
+```toml
+[providers.ollama.models."llama3.1*"]
+context_window = 8192
+```
+
+This changes what Evener plans for. It doesn't change Ollama's `num_ctx`.
+
+## Make Ollama your default
+
+Ollama has no default model of its own, so set one. Merge this into `providers.toml`, using a model you've pulled:
 
 ```toml
 default = "ollama"
@@ -39,85 +54,25 @@ default = "ollama"
 default_model = "llama3.1:8b"
 ```
 
-`default = "ollama"` alone does not pick a model. Without a `default` line, another provider with a default model and credentials can be chosen automatically.
+<a id="environment-variables"></a>
 
-## Use a different host
+## Use another machine
 
-Set `OLLAMA_HOST` for a server elsewhere on your network. This sends prompts and tool results over the network, so use a trusted private network or an authenticated, encrypted proxy. Do not expose an unauthenticated Ollama server publicly.
+Set `OLLAMA_HOST`. Prompts, file contents and tool results then cross the network, so use a trusted private network or an encrypted, authenticated proxy. Never expose an unauthenticated Ollama server to the internet.
 
 ```sh
 OLLAMA_HOST=192.168.1.5:11434 \
-  evener --sandbox workspace-write --model ollama/llama3.1:8b "fix the failing test"
+  evener --model ollama/llama3.1:8b "summarize the README"
 ```
 
-Behind an authenticated proxy, pass the token in `OLLAMA_API_KEY`:
-
-```sh
-OLLAMA_BASE_URL=https://ollama.example.com/v1 \
-OLLAMA_API_KEY="$MY_PROXY_TOKEN" \
-  evener --model ollama/llama3.1:70b "task"
-```
-
-## Choosing a model
-
-Models without tool calling can't make progress. Check tool support in the model's Ollama metadata. Tags, templates, quantization and hardware all change results, and a model appearing in the list does not prove it can finish a coding task. Start with a read-only task and watch its tool calls.
-
-## Context length
-
-Evener often can't tell how large a context window your Ollama server allows. When a model's listing doesn't say, Evener budgets against an assumed window, tells you once, and compacts history when measured input gets too large. `evener models inspect ollama/<model>` reports such a window as unverified.
-
-Set the window your server is configured for in `providers.toml`. This example declares 8192 tokens:
-
-```toml
-[providers.ollama.models."llama3.1*"]
-context_window = 8192
-```
-
-This changes Evener's budget, not Ollama's `num_ctx`. If the server's window is smaller than Evener's budget, compaction can start too late and you'll hit context-limit errors. If you relied on the older built-in defaults, see [upgrading from the old schema](internals/llm-provider-config-and-launch.md#upgrading-from-the-old-schema).
-
-## Environment variables
-
-| Variable | Purpose | Default |
-|---|---|---|
-| `OLLAMA_BASE_URL` | Full URL including `/v1` | `http://localhost:11434/v1` |
-| `OLLAMA_HOST` | Ollama's own variable (`host`, `host:port` or full URL); used when `OLLAMA_BASE_URL` is unset | unset |
-| `OLLAMA_API_KEY` | Token for authenticated proxies or Ollama Cloud | unset |
-
-`OLLAMA_BASE_URL` wins and is used as written, minus a trailing slash. Otherwise `OLLAMA_HOST` is expanded:
-
-| `OLLAMA_HOST` | Becomes |
-|---|---|
-| `ollama.local` | `http://ollama.local:11434/v1` |
-| `192.168.1.5:11434` | `http://192.168.1.5:11434/v1` |
-| `::1` | `http://[::1]:11434/v1` |
-| `https://ollama.example.com` | `https://ollama.example.com/v1` |
-| `https://proxy/ollama/v1` | unchanged |
-| `ollama.com` (Ollama Cloud) | `https://ollama.com:443/v1` |
-
-URLs with `user:pass@`, query strings, fragments, a scheme other than `http` or `https`, or an invalid port are rejected. Put proxy tokens in `OLLAMA_API_KEY`.
-
-## Single calls with llmcall
-
-`llmcall` is a separate program for one model call, with no agent loop. See [how to build it](environment-variables.md#public-settings).
-
-```sh
-llmcall --provider ollama --model llama3.1:8b "Write a haiku about goroutines."
-```
+For a proxy that needs a token, or Ollama Cloud, also set `OLLAMA_API_KEY`. `OLLAMA_BASE_URL` takes a full URL ending in `/v1` and wins over `OLLAMA_HOST`.
 
 ## Troubleshooting
 
-**`connection refused`:** Ollama isn't running, or it listens on a different host or port. Check with `curl http://localhost:11434/api/tags`.
+- **`connection refused`:** Ollama isn't running, or is on another host or port. Try `curl http://localhost:11434/api/tags`.
+- **`model 'X' not found`:** run `ollama pull X`.
+- **Plain text instead of tool calls:** the model isn't using the tools. Try one suited to tool use.
+- **Long conversations fail or get cut off:** [set the context length](#context-length).
+- **Slow replies:** try a smaller or quantized model (such as `:q4_K_M`), or a machine with a GPU.
 
-**`model 'X' not found`:** run `ollama pull X`.
-
-**Plain text instead of tool calls:** the model isn't following the tool definitions. Check its template and tool support, then try a model suited to tool use.
-
-**Long conversations get cut off:** the model's `num_ctx` is smaller than Evener's budget. [Set the context window](#context-length).
-
-**Slow responses:** local inference is limited by your hardware. Try a quantized model (such as `:q4_K_M`), a smaller one, or a GPU machine via `OLLAMA_HOST`.
-
-## See also
-
-- [Provider and model reference](llm-providers.md)
-- [Credentials and provider launch behavior](internals/llm-provider-config-and-launch.md)
-- [Environment variables](environment-variables.md)
+For URL forms and other details, see the [Ollama reference](../internal/bundled/skills/operating-evener/references/ollama.md).
