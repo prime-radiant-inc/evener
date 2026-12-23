@@ -3,7 +3,9 @@ import { createTranscriptProjector, makeTranscriptDisplayConfig, projectThread }
 import { describe, expect, test } from "vitest";
 import "./tools";
 import {
+  createTranscriptAnchorPlanner,
   createTranscriptRowPlanner,
+  type TranscriptAnchorEntry,
   type TranscriptBodyRow,
   transcriptAnchorEntriesForRows,
   transcriptEligibleDisclosureIdsForRows,
@@ -184,6 +186,214 @@ describe("transcriptRowsForProjection item rows", () => {
     const rows = transcriptRowsForProjection(projectThread(model, preset("chat")));
 
     expect(rows.some((row) => row.kind === "item" && row.item.id === omittedReply.id)).toBe(true);
+  });
+});
+
+describe("createTranscriptAnchorPlanner anchor reuse", () => {
+  interface AnchorFrame {
+    readonly rows: readonly TranscriptBodyRow[];
+    readonly anchors: readonly TranscriptAnchorEntry[];
+  }
+
+  function planAnchorFrames(
+    config: ReturnType<typeof preset>,
+    frames: readonly { readonly turns: readonly TurnModel[]; readonly divider?: string }[],
+  ): AnchorFrame[] {
+    const projector = createTranscriptProjector();
+    const planRows = createTranscriptRowPlanner();
+    const planAnchors = createTranscriptAnchorPlanner();
+    return frames.map(({ turns, divider }) => {
+      const projection = projector.project(threadWith([...turns]), config);
+      const rows = planRows(projection, divider);
+      const anchors = planAnchors(rows);
+      expect(anchors).toEqual(transcriptAnchorEntriesForRows(rows));
+      return { rows, anchors };
+    });
+  }
+
+  function frameAt(frames: readonly AnchorFrame[], index: number): AnchorFrame {
+    const frame = frames[index];
+    if (frame === undefined) throw new Error("expected an anchor frame");
+    return frame;
+  }
+
+  test("a text delta reuses anchors without rereading an unchanged historical entry", () => {
+    const historyTurn = turn("turn_1", [
+      item("prompt_1", "systemMessage", { eventKind: "system_prompt", text: "session prompt" }),
+      item("user_1", "userMessage", { text: "start" }),
+      item("reply_1", "agentMessage", { text: "settled" }),
+    ]);
+    const streamingTurn = (pendingText: string[]) =>
+      turn("turn_2", [item("tail_1", "agentMessage", { status: "inProgress", pendingText })], {
+        status: "inProgress",
+      });
+    const config = preset("chat", { promptEvents: false });
+    const projector = createTranscriptProjector();
+    const planRows = createTranscriptRowPlanner();
+    const projection = projector.project(threadWith([historyTurn, streamingTurn(["streaming"])]), config);
+    const rows = planRows(projection);
+    const plan = createTranscriptAnchorPlanner();
+    const first = plan(rows);
+    const changedProjection = projector.project(threadWith([historyTurn, streamingTurn(["streaming more"])]), config);
+    const changedRows = planRows(changedProjection);
+    const reference = transcriptAnchorEntriesForRows(changedRows);
+
+    let historicalReads = 0;
+    for (const row of changedRows) {
+      if (row.kind !== "item" || row.item.id === "tail_1") continue;
+      const entry = row.entry;
+      const historical = entry.item;
+      const id = historical.id;
+      Object.defineProperty(row, "entry", {
+        configurable: true,
+        get() {
+          historicalReads += 1;
+          return entry;
+        },
+      });
+      Object.defineProperty(historical, "id", {
+        configurable: true,
+        get() {
+          historicalReads += 1;
+          return id;
+        },
+      });
+      if (historical.transcriptKey !== undefined) {
+        const transcriptKey = historical.transcriptKey;
+        Object.defineProperty(historical, "transcriptKey", {
+          configurable: true,
+          get() {
+            historicalReads += 1;
+            return transcriptKey;
+          },
+        });
+      }
+    }
+
+    const next = plan(changedRows);
+    const readsAfterPlan = historicalReads;
+    expect(next).toBe(first);
+    expect(readsAfterPlan).toBe(0);
+    expect(next).toEqual(reference);
+  });
+
+  test("a text delta reuses retained quiet-group anchors without rereading members", () => {
+    const quietYield = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const quietA = turn("turn_q1", [quietYield("quiet_1")]);
+    const quietB = turn("turn_q2", [quietYield("quiet_2")]);
+    const historyTurn = turn("turn_1", [
+      item("user_1", "userMessage", { text: "start" }),
+      item("reply_1", "agentMessage", { text: "settled" }),
+    ]);
+    const streamingTurn = (pendingText: string[]) =>
+      turn("turn_2", [item("tail_1", "agentMessage", { status: "inProgress", pendingText })], {
+        status: "inProgress",
+      });
+    const config = preset("chat", { promptEvents: false });
+    const projector = createTranscriptProjector();
+    const planRows = createTranscriptRowPlanner();
+    const projection = projector.project(
+      threadWith([quietA, quietB, historyTurn, streamingTurn(["streaming"])]),
+      config,
+    );
+    const rows = planRows(projection);
+    const plan = createTranscriptAnchorPlanner();
+    const first = plan(rows);
+    const changedProjection = projector.project(
+      threadWith([quietA, quietB, historyTurn, streamingTurn(["streaming more"])]),
+      config,
+    );
+    const changedRows = planRows(changedProjection);
+    const reference = transcriptAnchorEntriesForRows(changedRows);
+    const quietGroup = changedRows[0];
+    if (quietGroup?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
+    const member = quietGroup.entries[0];
+    if (member === undefined) throw new Error("expected a quiet-yield member");
+    const sourceIndex = member.sourceIndex;
+    let quietReads = 0;
+    Object.defineProperty(member, "sourceIndex", {
+      configurable: true,
+      get() {
+        quietReads += 1;
+        return sourceIndex;
+      },
+    });
+
+    const next = plan(changedRows);
+    const readsAfterPlan = quietReads;
+    expect(next).toBe(first);
+    expect(readsAfterPlan).toBe(0);
+    expect(next).toEqual(reference);
+  });
+
+  test("rebuilds anchors for a same-count row reorder", () => {
+    const first = turn("turn_1", [item("user_1", "userMessage", { text: "one" })]);
+    const second = turn("turn_2", [item("user_2", "userMessage", { text: "two" })]);
+    const frames = planAnchorFrames(preset("chat"), [{ turns: [first, second] }, { turns: [second, first] }]);
+    const before = frameAt(frames, 0);
+    const after = frameAt(frames, 1);
+
+    expect(after.rows.map((row) => (row.kind === "item" ? row.item.id : ""))).toEqual(["user_2", "user_1"]);
+    expect(after.anchors).not.toBe(before.anchors);
+  });
+
+  test("rebuilds anchors when a row's source identity changes", () => {
+    const keyed = item("agent_1", "agentMessage", { transcriptKey: "key-one", text: "answer" });
+    const keyChanged = item("agent_1", "agentMessage", { transcriptKey: "key-two", text: "answer" });
+    const idChanged = item("agent_2", "agentMessage", { transcriptKey: "key-two", text: "answer" });
+    const frames = planAnchorFrames(preset("chat"), [
+      { turns: [turn("turn_1", [keyed])] },
+      { turns: [turn("turn_1", [keyChanged])] },
+      { turns: [turn("turn_1", [idChanged])] },
+    ]);
+    const before = frameAt(frames, 0);
+    const afterKey = frameAt(frames, 1);
+    const afterId = frameAt(frames, 2);
+
+    expect(before.anchors.map((anchor) => anchor.id)).toEqual(["key-one"]);
+    expect(afterKey.anchors.map((anchor) => anchor.id)).toEqual(["key-two"]);
+    expect(afterId.anchors.map((anchor) => anchor.sourceItemId)).toEqual(["agent_2"]);
+    expect(afterKey.anchors).not.toBe(before.anchors);
+    expect(afterId.anchors).not.toBe(afterKey.anchors);
+  });
+
+  test("rebuilds anchors when rows regroup without changing the row count", () => {
+    const lead = turn("turn_1", [readCall("call_1", "turn_1")]);
+    const tail = turn("turn_2", [readCall("call_2", "turn_2")]);
+    const frames = planAnchorFrames(preset("intent"), [{ turns: [lead] }, { turns: [lead, tail] }]);
+    const alone = frameAt(frames, 0);
+    const grouped = frameAt(frames, 1);
+
+    expect(alone.rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    expect(grouped.rows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    expect(alone.anchors).toHaveLength(1);
+    expect(grouped.anchors).toHaveLength(2);
+    expect(grouped.anchors).not.toBe(alone.anchors);
+  });
+
+  test("rebuilds anchors when a seen divider inserts or moves between rows", () => {
+    const turns = [
+      turn("turn_1", [item("user_1", "userMessage", { text: "one" })]),
+      turn("turn_2", [
+        item("user_2", "userMessage", { text: "two" }),
+        item("agent_2", "agentMessage", { text: "answer" }),
+      ]),
+    ];
+    const frames = planAnchorFrames(preset("chat"), [
+      { turns },
+      { turns, divider: "turn_2" },
+      { turns, divider: "turn_1" },
+    ]);
+    const plain = frameAt(frames, 0);
+    const inserted = frameAt(frames, 1);
+    const moved = frameAt(frames, 2);
+
+    expect(inserted.rows.map((row) => row.kind)).toEqual(["item", "item", "seenDivider", "item"]);
+    expect(plain.anchors.find((anchor) => anchor.id === "agent_2")?.index).toBe(2);
+    expect(inserted.anchors.find((anchor) => anchor.id === "agent_2")?.index).toBe(3);
+    expect(moved.anchors.find((anchor) => anchor.id === "user_2")?.index).toBe(2);
+    expect(inserted.anchors).not.toBe(plain.anchors);
+    expect(moved.anchors).not.toBe(inserted.anchors);
   });
 });
 
