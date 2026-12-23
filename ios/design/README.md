@@ -511,7 +511,8 @@ false a line scrolls sideways, where it is true the line wraps.
   itself and does not read `wrapsToolContent`. Arguments wrap, and a prose
   result is inline Markdown capped at three lines.
 - An error's text in an opened call: set in `code`, and "wraps" (board 3).
-  Windowing limits how many lines show, not how a long line is drawn.
+  Windowing limits how many lines show; a long line wraps to at most three
+  drawn lines and is then cut at its end.
 - An evidence page (board 19): the lines of code, diff and command output
   blocks wrap (`EvidenceView.swift` sets `wrapsToolContent`). The board does
   not rule on a long line; it says only that "here nothing is cut", about
@@ -698,7 +699,6 @@ the same change.
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size, so a button is full width only where its call site widens the label. Retry on the Board's failed card (`FailedCard` in `BoardDeck.swift`) is one that still hugs |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | A long notice has the sent message's menu on touch and hold, folded or opened (board 3) | Only a notice that opens in its own line gets it: `FoldedNotice` (`Transcript/NoticeViews.swift`) attaches `messageMenu` only when `NoticeWords.wholeText` is set. Two kinds get none. A notice whose long text opens beneath a short caption (a compaction summary, handed-over notes, a refreshed memory, a hook's output) opens a body with `textSelection(.enabled)` and no menu, so nothing copies the whole notice. A notification row's folded words (`NotificationRow` in `NoticeViews.swift` calls `FoldedNotice` without `wholeText`) have no menu either |
-| An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
 | A message to an agent is a link row (board 4) | `AgentLink` covers `delegate` and `delegate_send` only. A call of the retired `job_send_message` is a step that shows its arguments |
 | At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |

@@ -53,6 +53,8 @@ struct CallPreviewLines: Equatable {
     var lines: [Line]
     /// How many lines the preview leaves out.
     var hidden: Int
+    /// An error's lines wrap; any other line is cut at the block's edge.
+    var wrapsLines: Bool
 
     /// The lines of `source` a preview shows, each made by `line`: the
     /// first of a file or a diff, the last of output.
@@ -60,6 +62,7 @@ struct CallPreviewLines: Equatable {
         let window = PreviewWindow(lines: source.count, of: content)
         lines = source[window.shown].map(line)
         hidden = window.hidden
+        wrapsLines = content == .error
     }
 
     /// The lines of plain text. Code keeps every line it has, blank ones
@@ -130,8 +133,8 @@ struct InlineCommandPreview: Equatable {
     var output: ShellOutput
 }
 
-/// A call's preview in the code style. A line is cut at the block's edge
-/// and never wraps. An added or removed line sits on a tint that runs the
+/// A call's preview in the code style. A line is cut at the block's edge,
+/// except an error's, which wraps to at most three drawn lines. An added or removed line sits on a tint that runs the
 /// block's whole width, so its marker is not the only thing telling the two
 /// apart.
 struct CallPreviewLinesView: View {
@@ -164,7 +167,7 @@ struct CallPreviewLinesView: View {
                         Text(line.text.characters.isEmpty ? AttributedString(" ") : line.text)
                             .textSelection(.enabled)
                     }
-                    .lineLimit(1)
+                    .lineLimit(preview.wrapsLines ? 3 : 1)
                 }
             }
         }
