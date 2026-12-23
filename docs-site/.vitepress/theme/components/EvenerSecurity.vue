@@ -21,7 +21,8 @@ import AccessModes from "./AccessModes.vue";
           session, and a machine can set a minimum that sessions can't go below.
         </p>
         <p>
-          Network access is a separate switch and starts on. Turn it off when the task doesn't need it.
+          In the three limited levels, network access is a separate switch and starts on. Turning it off
+          cuts off the agent's commands and web tools. It doesn't cut off MCP servers you configured.
         </p>
         <p><a href="/docs/sandboxing.html">Sandboxing in detail</a></p>
       </div>
@@ -32,8 +33,8 @@ import AccessModes from "./AccessModes.vue";
       <div class="ev-prose">
         <p>
           With a hosted model, your messages and whatever the agent reads go to that provider. To keep
-          inference local, use Ollama. Tools, MCP servers and commands the agent runs can also reach the
-          network unless you turn it off.
+          inference local, use Ollama. Commands and web tools can reach the network too, unless you limit
+          the session and turn its network off. MCP servers you configured stay connected either way.
         </p>
         <p>
           Sessions, history and settings are stored on your own machines. There is no Evener cloud account.

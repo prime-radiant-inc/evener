@@ -20,15 +20,13 @@ Connect on the host that will run your session. In a browser connected to a remo
 You need a running [hub](getting-started.md) and a key from your provider.
 
 1. Open **New session**, choose a working directory and, if you like, write your task.
-2. Select **Connect provider**, then choose a provider. **Show all providers** opens the full list with search.
+2. Select **Connect provider**, then choose a provider. The button shows only while the host has no usable provider. To add another, use **Settings → Providers & credentials → Connect provider**. **Show all providers** opens the full list with search.
 3. Paste the key itself into **API key**, not the name of an environment variable. **Get an API key** takes you to the provider's key page.
 4. Select **Save and test**.
 
 Evener saves the key on the host and asks the provider for its model list. When that works, the dialog closes and you are back at your draft, with your directory, task and attachments intact.
 
 If you haven't picked a model, Evener selects the provider's default when the live list identifies one. Otherwise choose a model yourself. Check the model and **Effective access**, then select **Start**. Connecting a provider never starts a session. The access setting limits what tools can do; instructions in your task don't.
-
-You can also connect from **Settings → Providers & credentials → Connect provider**.
 
 <a id="subscriptions"></a>
 

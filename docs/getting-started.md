@@ -6,6 +6,7 @@ You need:
 
 - A Mac with Apple silicon, or Linux on x64.
 - Git, Python 3, and a terminal.
+- On Linux, a working [bubblewrap](sandboxing.md#set-up-bubblewrap-on-linux). Evener uses it to keep the agent inside the practice project.
 - A way to reach a model: an API key, a ChatGPT/Codex or GitHub Copilot subscription, or [Ollama](ollama.md) on your own hardware. Hosted models may cost money to use.
 
 <a id="install-evener"></a>
@@ -68,7 +69,7 @@ Only this computer can reach the hub. Closing the browser tab doesn't stop an ag
 
 ## 3. Connect a model
 
-Open **New session** and select **Connect provider**. Then pick the route that matches what you have:
+Open **New session** and select **Connect provider**. If the button isn't there, Evener has already found a provider, such as a key in your environment. Use that one, or add another under **Settings → Providers & credentials**. Then pick the route that matches what you have:
 
 - **An API key:** choose the provider, paste the key, and select **Save and test**.
 - **A ChatGPT or Codex subscription:** choose **OpenAI Codex** and sign in.

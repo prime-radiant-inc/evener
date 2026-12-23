@@ -41,6 +41,34 @@ To make it the default, set **Sandbox** under **Settings → Agent setup → Ses
 
 The setting is fixed for the life of the session. If Evener can't enforce a mode you asked for, it refuses to start. On Linux you need a working bubblewrap with unprivileged user namespaces; macOS uses the built-in `sandbox-exec`. Fix that rather than rerunning with the sandbox off.
 
+## Set up bubblewrap on Linux
+
+Every mode except `off` needs [bubblewrap](https://github.com/containers/bubblewrap) on the machine that runs the session. macOS needs nothing. On Debian or Ubuntu:
+
+```sh
+sudo apt install bubblewrap
+```
+
+Then check that it can do its job:
+
+```sh
+bwrap --unshare-user --ro-bind / / true && echo works
+```
+
+If that fails with a permission error on Ubuntu 24.04 or later, AppArmor is blocking the user namespaces bubblewrap needs. Ubuntu's [release notes](https://documentation.ubuntu.com/release-notes/24.04/) describe allowing one program with a profile. For bubblewrap, save this as `/etc/apparmor.d/bwrap`:
+
+```text
+abi <abi/4.0>,
+include <tunables/global>
+
+/usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+```
+
+Load it with `sudo systemctl reload apparmor`, run the check again, and restart the hub. The profile lets any program on the machine create user namespaces through bubblewrap, which Ubuntu restricts to reduce exposure to kernel bugs. On a shared machine, ask whoever runs it first.
+
 ## Check what is in force
 
 - **CLI:** a sandboxed session prints one line to stderr when it starts. No `sandbox:` line means no sandbox.

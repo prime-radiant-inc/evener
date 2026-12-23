@@ -41,6 +41,14 @@ Use your own model reference for `models inspect`.
 
 **Fix:** use the running hub, or stop that exact process through its supervisor. Do not delete `hub.lock`.
 
+## A session won't start with a sandbox on Linux
+
+The message says no sandbox backend is available, or that bubblewrap is not usable.
+
+**Check:** `bwrap --unshare-user --ro-bind / / true && echo works` on the host that runs the session.
+
+**Fix:** [set up bubblewrap](sandboxing.md#set-up-bubblewrap-on-linux). Ubuntu 24.04 needs an extra step after installing it. Choosing **Full access** starts the session with no limits at all, so don't use it as a workaround.
+
 ## A provider is missing
 
 **Check:** `evener providers list`, the credential source, and any required region or resource variables.

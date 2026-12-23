@@ -4,6 +4,7 @@ import CopyCommand from "./CopyCommand.vue";
 import { INSTALL } from "./install.mjs";
 
 const READ_FIRST = "curl -fsSL https://evener.org/install.sh -o evener-install.sh\nless evener-install.sh\nsh evener-install.sh";
+const BUBBLEWRAP = "sudo apt install bubblewrap";
 const SNAPSHOT = "curl -fsSL https://evener.org/install.sh | EVENER_INSTALL_VERSION=snapshot sh";
 const SOURCE = "git clone https://github.com/prime-radiant-inc/evener.git\ncd evener\nmake install";
 const FIRST_TASK =
@@ -46,6 +47,15 @@ const route = computed(() => routes.find(({ id }) => id === chosen.value));
           If you see <samp>command not found</samp>, add <code>~/.local/bin</code> to your
           <code>PATH</code> and open a new terminal.
         </p>
+        <p>
+          On Linux, also install bubblewrap. Evener uses it to limit what an agent can touch, and the
+          first task below needs it. On Debian or Ubuntu:
+        </p>
+        <CopyCommand :command="BUBBLEWRAP" />
+        <p>
+          Ubuntu 24.04 also needs
+          <a href="/docs/sandboxing.html#set-up-bubblewrap-on-linux">one permission for it</a>.
+        </p>
         <details>
           <summary>Read the script before running it</summary>
           <CopyCommand :command="READ_FIRST" />
@@ -81,6 +91,11 @@ const route = computed(() => routes.find(({ id }) => id === chosen.value));
 
       <li>
         <h2 id="connect">Connect a model</h2>
+        <p>
+          On a new setup, <b>New session</b> has a <b>Connect provider</b> button. If Evener already found
+          a provider, such as a key in your environment, the button isn't there. To add another, use
+          <b>Settings</b>, then <b>Providers &amp; credentials</b>.
+        </p>
         <fieldset class="ev-choice">
           <legend>How will you reach a model?</legend>
           <label v-for="option in routes" :key="option.id">
@@ -147,7 +162,12 @@ const route = computed(() => routes.find(({ id }) => id === chosen.value));
 
       <li>
         <h2 id="first-task">Ask for something small</h2>
-        <p>
+        <p v-if="chosen === 'agent'">
+          In <b>New session</b>, choose a project you know and pick the agent under <b>Advanced</b>. Evener's
+          access limits don't apply to it, so use a project you'd trust it with. Then paste this and select
+          <b>Start</b>:
+        </p>
+        <p v-else>
           In <b>New session</b>, choose a project you know and set <b>Access</b> to <b>Read-only</b>. Then
           paste this and select <b>Start</b>:
         </p>

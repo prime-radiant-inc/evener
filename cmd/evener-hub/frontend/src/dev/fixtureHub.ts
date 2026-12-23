@@ -57,9 +57,13 @@ export interface FixtureWorld {
   tasks: TaskListResponse["data"];
   model: { provider: string; model: string };
   activity(ref: string): SessionActivity | undefined;
-  /** The turn a sent message opens. A world that keeps working on it calls
+  /** The turn a sent message opens, or the running turn it joins when the world
+   * returns that turn's id. A world that keeps working on it calls
    * hub.updateTurn as the work advances. */
-  respond(hub: FixtureHub, sent: FixtureInput): Pick<Turn, "status" | "items">;
+  respond(
+    hub: FixtureHub,
+    sent: FixtureInput,
+  ): Pick<Turn, "status" | "items"> & Partial<Pick<Turn, "id" | "startedAt">>;
   /** Stops the session's running turn; the world settles it through the hub. */
   interrupt?(hub: FixtureHub, ref: string): void;
   /** What a person reads when they reach a surface this world does not script.
@@ -404,7 +408,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
         projectionState: "reflected",
         threadId: thread.id,
         instanceId: thread.evener.instanceId,
-        turnId,
+        turnId: turn.id,
       },
     };
     applied.set(clientMutationId, result);

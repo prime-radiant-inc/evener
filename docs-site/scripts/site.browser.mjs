@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { test, expect } from "@playwright/test";
 
-const PRODUCT_PAGES = ["/", "/surfaces.html", "/capabilities.html", "/install.html", "/security.html"];
+const PRODUCT_PAGES = ["/", "/surfaces.html", "/capabilities.html", "/install.html", "/security.html", "/try.html"];
 
 function collectErrors(page) {
   const errors = [];
@@ -91,7 +91,8 @@ test("the published installer is the repository's, and piping it to sh runs it",
   try {
     const child = promisify(execFile)("sh", [], { env: { PATH: process.env.PATH, HOME: home, PREFIX: "relative" } });
     child.child.stdin.end(published);
-    await expect(child).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("relative") });
+    await expect(child).rejects.toMatchObject({ code: 1 });
+    expect(await readdir(home)).toEqual([]);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

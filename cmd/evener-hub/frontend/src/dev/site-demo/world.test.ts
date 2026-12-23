@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createDemoClient, WAITING } from "./world";
+import { CACHING, createDemoClient, WAITING } from "./world";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -21,8 +21,18 @@ async function answer(client: ReturnType<typeof createDemoClient>, option: numbe
   });
 }
 
-const read = async (client: ReturnType<typeof createDemoClient>) =>
-  (await client.request("thread/read", { includeTurns: true, ref: WAITING })).thread;
+const read = async (client: ReturnType<typeof createDemoClient>, ref = WAITING) =>
+  (await client.request("thread/read", { includeTurns: true, ref })).thread;
+
+async function stop(client: ReturnType<typeof createDemoClient>, ref: string) {
+  const { id, evener } = await read(client, ref);
+  await client.request("turn/interrupt", {
+    ref,
+    threadId: id,
+    clientMutationId: "stop",
+    expectedInstanceId: evener.instanceId ?? "",
+  } as Parameters<typeof client.request<"turn/interrupt">>[1]);
+}
 
 test.each([0, 1])("answering with option %i clears the question and plays the work to its end", async (option) => {
   const client = createDemoClient();
@@ -41,22 +51,54 @@ test.each([0, 1])("answering with option %i clears the question and plays the wo
   expect(client.rejectedRequests).toEqual([]);
 });
 
-test("Stop ends the work where it stands", async () => {
+// 4s lands between steps; 5s lands while a tool call is running.
+test.each([4_000, 5_000])("Stop after %i ms ends the work where it stands", async (ms) => {
   const client = createDemoClient();
   await answer(client, 0);
-  await vi.advanceTimersByTimeAsync(4_000);
-  await client.request("turn/interrupt", {
-    ref: WAITING,
-    threadId: "ferry-times",
-    clientMutationId: "stop",
-    expectedInstanceId: "instance-ferry-times",
-  } as Parameters<typeof client.request<"turn/interrupt">>[1]);
+  await vi.advanceTimersByTimeAsync(ms);
+  await stop(client, WAITING);
   const stopped = await read(client);
   expect(stopped.status.type).toBe("idle");
   expect(stopped.turns?.at(-1)?.status).toBe("interrupted");
+  expect(stopped.turns?.at(-1)?.items?.some((item) => item.status === "inProgress")).toBe(false);
 
   await vi.runAllTimersAsync();
   expect(await read(client)).toEqual(stopped);
+});
+
+test("Stop settles the session that was already working", async () => {
+  const client = createDemoClient();
+  await stop(client, CACHING);
+  const thread = await read(client, CACHING);
+  expect(thread.status.type).toBe("idle");
+  expect(thread.turns).toHaveLength(1);
+  expect(thread.turns?.[0]?.status).toBe("interrupted");
+  expect(thread.turns?.[0]?.items?.some((item) => item.status === "inProgress")).toBe(false);
+});
+
+test("Steer joins the running turn, and the work still finishes", async () => {
+  const client = createDemoClient();
+  await answer(client, 0);
+  await vi.advanceTimersByTimeAsync(5_000);
+  const { id, evener } = await read(client);
+  await client.request("turn/steer", {
+    ref: WAITING,
+    threadId: id,
+    clientMutationId: "steer",
+    expectedInstanceId: evener.instanceId ?? "",
+    input: [{ type: "text", text: "Leave the tide code alone." }],
+  });
+  const steered = await read(client);
+  expect(steered.status.type).toBe("active");
+  expect(steered.turns).toHaveLength(2);
+  expect(steered.turns?.at(-1)?.items?.some((item) => item.clientMutationId === "steer")).toBe(true);
+
+  await vi.runAllTimersAsync();
+  const done = await read(client);
+  expect(done.status.type).toBe("idle");
+  expect(done.turns?.at(-1)?.status).toBe("completed");
+  expect(done.turns?.at(-1)?.items?.some((item) => item.status === "inProgress")).toBe(false);
+  expect(done.turns?.at(-1)?.items?.some((item) => item.clientMutationId === "steer")).toBe(true);
 });
 
 test("a surface outside the demo refuses without naming the missing method", async () => {

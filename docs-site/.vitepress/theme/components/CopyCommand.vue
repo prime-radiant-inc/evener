@@ -24,7 +24,7 @@ onBeforeUnmount(() => clearTimeout(reset));
 
 <template>
   <div class="ev-command" :class="{ 'ev-command-prose': !prompt }">
-    <code :class="{ 'ev-command-prompt': prompt }">{{ command }}</code>
+    <code>{{ command }}</code>
     <button type="button" class="ev-copy" @click="copy">
       <span aria-live="polite">{{ copied ? "Copied" : "Copy" }}</span>
     </button>

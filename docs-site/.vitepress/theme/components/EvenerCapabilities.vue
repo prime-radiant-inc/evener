@@ -27,8 +27,8 @@
         <div>
           <dt><a href="/docs/concepts.html">Helpers and background jobs</a></dt>
           <dd>
-            An agent can hand parts of the work to other agents and leave long commands running. You can open
-            each one and stop it on its own.
+            An agent can hand parts of the work to other agents and leave long commands running. You can
+            open each one and read what it is doing.
           </dd>
         </div>
         <div>

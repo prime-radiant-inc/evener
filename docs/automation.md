@@ -89,52 +89,20 @@ For work that repeats on a cron schedule, the hub can run it for you instead of 
 
 ## Manager sessions
 
-The exact requests are in the [Manager reference](managers.md).
-
 A Manager is a session that can find, watch and control the other sessions its hub can reach, including ones on connected hosts and other Managers. Use it to supervise several workers from one conversation.
 
 Start one with the **Start as Manager** switch under **Advanced options** in the web app's new session form, with `evener serve --manager`, or with `manager: true` in AppWire `thread/start`. Anyone allowed to start a session can do this. A one-shot `evener` run cannot be a Manager.
 
 The choice is permanent for that session: it survives resume, restart and Clear, and forks and new sessions do not inherit it. Session details and session lists mark Managers. A Manager on another machine uses that machine's hub; see [remote Manager and input support](evener-hub-remote-operations.md#remote-manager-and-input-support).
 
-Then ask it in plain words. The rest of this section describes the tools it uses, for when you need to know what it can and cannot do. Your tool policy still applies to all of them. If the hub connection drops, Manager calls report unavailable and ordinary work continues.
+Then ask it in plain words, for example to start a worker on another machine and tell you when it has a question. Your tool policy still applies to everything it does. If the hub connection drops, Manager calls report unavailable and ordinary work continues.
 
-### Watch the top-level roster
+### Manager tools
 
-`job_watch` with `{"operation":"create","hub":{"scope":"top_level"}}` watches every top-level session except the Manager itself. The first notification lists them all; later ones report `new`, `needs_you`, `error` and `disappeared`. Each entry's `level`, `askPending`, `approvalPending` and `needsResponse` show what needs action. A `waiting` session finished its turn but has something that will wake it, so it needs nothing. If a notice says entries were dropped, read those sessions with `job_status`; after an interrupted stream or lost update, register the watch again for a full snapshot.
+The [Manager reference](managers.md) has the exact requests, limits and results:
 
-### Manager questions and fenced answers
-
-When a session asks a question, the Manager can answer it with `delegate_send`. An answer is safe to give straight from the notice only if the notice is marked complete, not truncated and holds one question; otherwise the Manager reads the full questions first. Passing the question's `expected_ask_revision` and `expected_ask_boot_generation` makes the answer conditional: if the questions changed, the answer is refused with `ask-fence-mismatch` and nothing is consumed. An older session daemon that cannot do this refuses with `ask-fence-unsupported-on-daemon`; an unconditional answer is then the only option. The full rules are in [session questions](product/session-questions.md#fenced-answers-and-complete-pending-call-reads).
-
-### Manager discovery, status and bounded reads
-
-- `job_list` with `hub.mode: "discovery"` lists sessions and hosts, including offline ones. `"activity"` and `"tasks"` page through one session's delegates, jobs, watches or task list.
-- `job_status` reads a session or job. `read_transcript` pages history and job output, and `model_list` reads a host's models.
-- Results are bounded and say what they left out. Follow the returned `followUps` unchanged for the rest.
-
-Saved history can be older than a running session. A missing freshness field means unknown, not current. See [serving facts](product/history-content.md#serving-facts-and-status-comparison).
-
-### Start an independent worker from a Manager
-
-`delegate` with `prompt` and `hub: {cwd, model, host?, watch: {events, completion}}`, plus an optional `reasoning_effort`, starts an ordinary top-level session on the Manager's hub or a named host. The watch is attached before the prompt is sent, so with `events: ["question","communicate"]` and `completion: true` the Manager hears about questions and the final result even with no browser open. Other delegate options, such as `name`, `isolation` and `sandbox`, are refused. The worker is not owned by the Manager and keeps running when the Manager's turn ends.
-
-The result reports creation, watch and input separately. If input is uncertain, the Manager resends it to the same worker with the same `clientMutationId`. If creation itself is unknown, it must not create again; check for the worker first.
-
-The Manager can also watch existing sessions, local or remote, with `job_watch` and `hub: {ref, events, completion}`. Attach the watch before sending input. A notification never answers a question by itself. If a completion watch cannot recover, it ends with a notice and does not guess.
-
-## Apply human controls from a Manager
-
-`session_control` does what you can do to a session by hand: `approval`, `resume`, `fork`, `clear`, `model`, `vision_model`, `reasoning_effort`, `compact`, `drain_queue`, `promote_queued`, `cancel_queued`, `rename`, `goal`, `human_notes`, `remove_url`, `archive`, `delete`, `pin`, `unpin` and `seen`. Only ended or confirmed-crashed local sessions can be deleted.
-
-To stop work, `job_stop` takes a `hub.mode`:
-
-| Mode | Stops |
-| --- | --- |
-| `interrupt` | the session's current turn |
-| `delegate` | one delegate run; its child delegates keep going |
-| `owned_delegate` | a delegate and everything under it |
-| `job` | a shell job, and with `includeChildren` its immediate shell children |
-| `shutdown`, `force_stop` | the session |
-
-Watches are not cleared by a delegate or job stop. Sandbox approval of a delegated child stays with the root session, and approval raised by a live remote prompt has not been exercised end to end.
+- <a id="watch-the-top-level-roster"></a>[Watch the top-level roster](managers.md#watch-the-top-level-roster)
+- <a id="manager-questions-and-fenced-answers"></a>[Manager questions and fenced answers](managers.md#manager-questions-and-fenced-answers)
+- <a id="manager-discovery-status-and-bounded-reads"></a>[Manager discovery, status and bounded reads](managers.md#manager-discovery-status-and-bounded-reads)
+- <a id="start-an-independent-worker-from-a-manager"></a>[Start an independent worker from a Manager](managers.md#start-an-independent-worker-from-a-manager)
+- <a id="apply-human-controls-from-a-manager"></a>[Apply human controls from a Manager](managers.md#apply-human-controls-from-a-manager)

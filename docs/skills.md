@@ -109,60 +109,14 @@ In the `restricted` sandbox mode, the Evener plugin store and user skills direct
 
 A skill body is delivered whole or not at all. If it does not fit the model's context, or exceeds a configured `use_skill` output limit, you get an error. Move detail that is only sometimes needed into companion files.
 
-### Bundled skills
+### More about skills
 
-Evener includes nine skills. Your own skill with the same name replaces the bundled one; a plugin skill is `plugin:skill`, so select it by that name. A bundled skill is offered only when the session has the tools it needs.
+The [reference](skills-reference.md) covers the rest:
 
-| Bundled skill | Capability requirement | Turn-1 `<skill-catalog>` |
-| --- | --- | --- |
-| `building-html-apps` | `display_html` tool available | Advertised when available |
-| `building-js-workbenches` | Always available | Advertised |
-| `doctoring-evener` | Always available | Advertised |
-| `gardening-memory` | Memory save tools (`memory_write`, `memory_edit`, `memory_delete`) available | Advertised when available |
-| `reading-transcripts` | `read_transcript` or `find_session_transcripts` available | Auto-disclosed on first use |
-| `running-jobs` | `delegate`, `job_watch`, or `job_list` available | Auto-disclosed on first use |
-| `using-code-mode` | `run_code` available (bundled copy only) | Auto-disclosed on executed `run_code` cell error |
-| `using-worktrees` | Full `manage_worktree` tool available | Auto-disclosed on first use |
-| `writing-code-workflows` | `run_code` available (bundled copy only) | Auto-disclosed on recorded subagent calls |
-
-“Turn-1 `<skill-catalog>`” is the list of skills the model sees when a session starts. Auto-disclosed guides join later, when a related tool is first used, and you can still run them yourself.
-
-### Explicit selection versus typed inline mentions
-
-Two things guarantee a skill runs: typing `/name` at the start of your prompt, or choosing it from the `/` menu (which places a chip anywhere in your text). A `/name` typed in the middle of a sentence is ordinary text. The model is asked to notice it and load the skill, but it may not.
-
-| Route | Trigger | Guaranteed |
-| --- | --- | --- |
-| `user_slash` | Leading `/name args` | yes |
-| `user_selection` | Chosen from the `/` menu | yes |
-| `model_tool` | The model calls `use_skill` | no |
-| `compaction_reload` | Selected for reload at [compaction](#reload-selection-at-compaction) | yes |
-| `role_preload` | Listed in a [delegate role](plugins.md#add-a-delegate-role) | yes |
-
-A skill with `disable-model-invocation: true` can only be started by you, so an agent cannot test it itself.
-
-Commands chosen from the menu expand with empty arguments. If the shell step of a menu-chosen plugin command is interrupted, Evener marks the outcome uncertain and does not run it again on its own. Check what it already did before you resend, because resending runs it again.
-
-### Canonical skill input on AppWire
-
-If you are writing an AppWire client, send a selection as its own input item beside your text:
-
-```json
-[
-  { "type": "text", "text": "draft the release notes from the diff" },
-  { "type": "skill", "name": "plugin:release-notes" }
-]
-```
-
-A skill item carries only `type` and `name`. Check the thread's `skillInput` capability first. A session running an older Evener does not have it, and the request is rejected with your input intact; restart or resume that session and send again. See [explicit skill and command input](appwire-protocol.md#explicit-skill-and-command-input) for the rest of the contract.
-
-### Reload selection at compaction
-
-Compaction can drop a loaded skill's instructions, so it can reload chosen skills from disk afterward. The model makes the choice, through `compact_context`'s `reload_skills` array or when automatic compaction asks for it.
-
-- A list reloads those skills in order. Duplicates count once, and an empty list reloads none.
-- No selection, or one that is malformed or names a skill the session never loaded, reloads nothing. The model gets a reminder listing the loaded skills and whether each can be reloaded.
-- A reload that does not fit the context, or whose source file is gone, fails with its own error.
+- <a id="bundled-skills"></a>[Bundled skills](skills-reference.md#bundled-skills)
+- <a id="explicit-selection-versus-typed-inline-mentions"></a>[Explicit selection versus typed inline mentions](skills-reference.md#explicit-selection-versus-typed-inline-mentions)
+- <a id="canonical-skill-input-on-appwire"></a>[Canonical skill input on AppWire](skills-reference.md#canonical-skill-input-on-appwire)
+- <a id="reload-selection-at-compaction"></a>[Reload selection at compaction](skills-reference.md#reload-selection-at-compaction)
 
 ## Evener-wide slash commands
 

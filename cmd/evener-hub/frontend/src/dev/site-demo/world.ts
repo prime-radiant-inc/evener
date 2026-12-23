@@ -8,11 +8,12 @@ import {
   type FixtureHub,
   type FixtureInput,
   type FixtureSummary,
+  type FixtureWorld,
 } from "../fixtureHub";
 import { questionItem, says, shell, tool, userSays } from "./items";
 
 export const WAITING = "local:ferry-times";
-const CACHING = "buildbox:station-cache";
+export const CACHING = "buildbox:station-cache";
 const ROUNDING = "local:printed-schedule";
 const REVIEW = "local:dependency-review";
 
@@ -224,7 +225,8 @@ function threadFor({ summary, items, startedMinutesAgo, tookMinutes }: DemoSessi
           shutdown: false,
           changeModel: false,
           changeVisionModel: false,
-          queue: true,
+          // Steer reaches a working session here; nothing holds a message for later.
+          queue: false,
           goal: false,
           sharedNotes: false,
           rename: false,
@@ -307,42 +309,57 @@ function answeredSteps(keepOldRows: boolean): ThreadItem[] {
 const STEP_MS = 1_300;
 
 interface Playback {
+  turn: Pick<Turn, "id" | "startedAt">;
   timers: ReturnType<typeof setTimeout>[];
-  settle(status: Turn["status"]): void;
+  items: ThreadItem[];
+  /** Adds an item, or replaces the one with its id. */
+  show(item: ThreadItem): void;
+  settle(status: "completed" | "interrupted"): void;
 }
 
-/** The turn each session is playing, so Stop can end it where it stands. */
+/** The turn each session is working on, so Steer can join it and Stop can end it. */
 type Playing = Map<string, Playback>;
 
-/** Plays steps into a turn one at a time, each tool call running before it settles. */
-function play(
+function startPlayback(
   hub: FixtureHub,
   playing: Playing,
-  { ref, turnId }: FixtureInput,
+  ref: string,
+  turn: Playback["turn"],
   opening: ThreadItem[],
-  steps: ThreadItem[],
-): void {
-  const startedAt = Date.now();
-  let shown = opening;
+): Playback {
   const push = (status: Turn["status"]) =>
     hub.updateTurn(ref, {
-      id: turnId,
+      ...turn,
       itemsView: "full",
       status,
-      startedAt,
       ...(status === "inProgress" ? {} : { completedAt: Date.now() }),
-      items: shown,
+      items: playback.items,
     });
   const playback: Playback = {
+    turn,
     timers: [],
+    items: opening,
+    show(item) {
+      playback.items = playback.items.some((held) => held.id === item.id)
+        ? playback.items.map((held) => (held.id === item.id ? item : held))
+        : [...playback.items, item];
+      push("inProgress");
+    },
     settle(status) {
       for (const timer of playback.timers) clearTimeout(timer);
       playing.delete(ref);
+      playback.items = playback.items.map((item) => (item.status === "inProgress" ? { ...item, status } : item));
       push(status);
       hub.updateSession(ref, { state: "idle" });
     },
   };
   playing.set(ref, playback);
+  return playback;
+}
+
+/** Plays steps into a turn one at a time, each tool call running before it settles. */
+function play(playback: Playback, steps: ThreadItem[]): void {
+  const turnId = playback.turn.id;
   const at = (ms: number, act: () => void) => playback.timers.push(setTimeout(act, ms));
   steps.forEach((step, index) => {
     const item = { ...step, id: `${turnId}-${step.id}`, turnId };
@@ -350,16 +367,11 @@ function play(
     const begins = STEP_MS * (index + 0.5);
     if (isTool) {
       const { output: _output, exitCode: _exitCode, ...running } = item;
-      at(begins, () => {
-        shown = [...shown, { ...running, status: "inProgress", startedAt: Date.now() }];
-        push("inProgress");
-      });
+      at(begins, () => playback.show({ ...running, status: "inProgress", startedAt: Date.now() }));
     }
     at(isTool ? begins + STEP_MS * 0.8 : begins, () => {
-      const settled = { ...item, startedAt: Date.now() };
-      shown = isTool ? [...shown.slice(0, -1), settled] : [...shown, settled];
+      playback.show({ ...item, startedAt: Date.now() });
       if (index === steps.length - 1) playback.settle("completed");
-      else push("inProgress");
     });
   });
 }
@@ -367,20 +379,33 @@ function play(
 const NO_MODEL =
   "This is a scripted demo, so no model read that. In your own Evener, this is where the agent would pick up your message and get to work.";
 
-function respond(hub: FixtureHub, playing: Playing, input: FixtureInput): Pick<Turn, "status" | "items"> {
-  const { ref, turnId, text, clientMutationId } = input;
-  const opening: ThreadItem[] = [
-    { id: `${turnId}-user`, type: "userMessage", turnId, text, clientMutationId, startedAt: Date.now() },
-  ];
-  const answered = ref === WAITING && QUESTION.options.some(({ label }) => text.includes(label));
-  if (answered) {
-    play(hub, playing, input, opening, answeredSteps(!text.includes(ASSUME_PACIFIC)));
-    return { status: "inProgress", items: opening };
-  }
-  return {
-    status: "completed",
-    items: [...opening, { ...says(NO_MODEL), id: `${turnId}-reply`, turnId, startedAt: Date.now() }],
+function respond(hub: FixtureHub, playing: Playing, input: FixtureInput): ReturnType<FixtureWorld["respond"]> {
+  const { ref, text, clientMutationId } = input;
+  const running = playing.get(ref);
+  const turnId = running?.turn.id ?? input.turnId;
+  const startedAt = Date.now();
+  const sent: ThreadItem = {
+    id: `${input.turnId}-user`,
+    type: "userMessage",
+    turnId,
+    text,
+    clientMutationId,
+    startedAt,
   };
+  const reply: ThreadItem = { ...says(NO_MODEL), id: `${input.turnId}-reply`, turnId, startedAt };
+  if (running) {
+    running.show(sent);
+    running.show(reply);
+    return { ...running.turn, status: "inProgress", items: running.items };
+  }
+  if (ref === WAITING && QUESTION.options.some(({ label }) => text.includes(label))) {
+    play(
+      startPlayback(hub, playing, ref, { id: turnId, startedAt }, [sent]),
+      answeredSteps(!text.includes(ASSUME_PACIFIC)),
+    );
+    return { status: "inProgress", items: [sent] };
+  }
+  return { status: "completed", items: [sent, reply] };
 }
 
 const activity = (ref: string): SessionActivity | undefined =>
@@ -396,10 +421,11 @@ const activity = (ref: string): SessionActivity | undefined =>
 export function createDemoClient(): FixtureClient {
   const all = sessions();
   const playing: Playing = new Map();
-  const { client } = createFixtureHub({
+  const threads = new Map(all.map((session) => [session.summary.ref, threadFor(session)]));
+  const hub = createFixtureHub({
     serverName: "Evener demo",
     version: "demo",
-    threads: new Map(all.map((session) => [session.summary.ref, threadFor(session)])),
+    threads,
     summaries: all.map((session) => session.summary),
     parentRefs: {},
     project: {
@@ -417,12 +443,12 @@ export function createDemoClient(): FixtureClient {
     model: { provider: "demo", model: "scripted" },
     activity,
     respond: (hub, input) => respond(hub, playing, input),
-    interrupt: (hub, ref) => {
-      const playback = playing.get(ref);
-      if (playback) playback.settle("interrupted");
-      else hub.updateSession(ref, { state: "idle" });
-    },
+    interrupt: (_hub, ref) => playing.get(ref)?.settle("interrupted"),
     unsupported: "This part of Evener isn't in the demo.",
   });
-  return client;
+  for (const [ref, { thread }] of threads) {
+    const working = thread.turns?.find((turn) => turn.status === "inProgress");
+    if (working) startPlayback(hub, playing, ref, working, working.items ?? []);
+  }
+  return hub.client;
 }
