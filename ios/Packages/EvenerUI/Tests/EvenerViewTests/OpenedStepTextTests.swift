@@ -80,6 +80,64 @@ struct OpenedStepTextTests {
         #expect(try evidencePageHeight(of: Self.long) > evidencePageHeight(of: Self.short))
     }
 
+    /// A wide table's edge fades into the block a call opens, with no strip of
+    /// the page's own color.
+    @Test func aWideTableInAPreviewFadesIntoItsBlock() throws {
+        let app = demo()
+        defer { app.leaveDemo() }
+        let session = try #require(app.hub).open(DemoHub.ref(of: .working))
+        defer { session.release() }
+        let cells = Array(repeating: "a cell with several words", count: 6).joined(separator: " | ")
+        let rule = Array(repeating: "---", count: 6).joined(separator: " | ")
+        let width: CGFloat = 320
+
+        let controller = UIHostingController(rootView: ToolPreviewSection(title: nil, identifier: "preview") {
+            ToolResultContent(parts: [.text("| \(cells) |\n| \(rule) |\n| \(cells) |")], scope: session.scope)
+        }
+        .blockUnderRow()
+        .frame(width: width)
+        .environment(\.colorScheme, .dark)
+        .environment(\.dynamicTypeSize, .large)
+        .environment(app))
+        controller.overrideUserInterfaceStyle = .dark
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 200))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        // The table is parsed off the main actor, and its fade follows its
+        // first layout.
+        func wideTable() -> UIScrollView? {
+            scrollers(in: controller.view).first { $0.contentSize.width > $0.bounds.width + 1 }
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while wideTable() == nil, Date() < deadline { settle(controller) }
+        let table = try #require(wideTable())
+        settle(controller)
+        let frame = table.convert(table.bounds, to: controller.view)
+
+        let atTheFadesEnd = try color(at: CGPoint(x: frame.maxX - 1, y: frame.midY), in: controller.view)
+        let inTheBlock = try color(at: CGPoint(x: frame.maxX + Space.m / 2, y: frame.midY), in: controller.view)
+        #expect(zip(atTheFadesEnd, inTheBlock).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
+    }
+
+    /// The bytes of the one pixel drawn at `point`.
+    private func color(at point: CGPoint, in view: UIView) throws -> [UInt8] {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        let pixel = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format).image { _ in
+            view.drawHierarchy(in: view.bounds.offsetBy(dx: -point.x, dy: -point.y), afterScreenUpdates: true)
+        }
+        return Array(try #require(pixel.cgImage?.dataProvider?.data as Data?).prefix(4))
+    }
+
+    private func settle(_ controller: UIViewController) {
+        for _ in 0..<10 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            controller.view.layoutIfNeeded()
+        }
+    }
+
     private func demo() -> AppModel {
         let app = AppModel(dependencies: AppDependencies(
             credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
@@ -115,10 +173,7 @@ struct OpenedStepTextTests {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        for _ in 0..<10 {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-            controller.view.layoutIfNeeded()
-        }
+        settle(controller)
         // The page's own scroller is the tallest one on it.
         return try #require(scrollers(in: controller.view).map { $0.contentSize.height }.max())
     }
