@@ -494,6 +494,9 @@ test("a queue frame keeps the content of a row a promotion removed without namin
   // is no longer queued and nothing records it here, so the disappearance is
   // the only evidence it left the queue. Without carrying it the row vanishes
   // for the rest of the delivery wait.
+  const storage = new MutationOutboxIndexedDB();
+  setMutationStorageForTests(storage);
+  const sweep = vi.spyOn(storage, "retireDeliveredPromoteRecoveries");
   const fake = connectMutationClient();
   fake.on("thread/read", () =>
     readResponse("ref_a", {
@@ -507,6 +510,28 @@ test("a queue frame keeps the content of a row a promotion removed without namin
   );
   await threadsStore.getState().ensureThread("ref_a");
 
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      evener: { ref: "ref_a", capabilities: CAPABILITIES, queue: { revision: 2 } },
+      turns: [
+        {
+          id: "t1",
+          status: "completed",
+          itemsView: "full",
+          items: [
+            {
+              id: "i1",
+              turnId: "t1",
+              type: "userMessage",
+              text: "queued elsewhere",
+              clientMutationId: "m9",
+              version: 1,
+            },
+          ],
+        },
+      ],
+    }),
+  );
   fake.emitNotification({
     method: "thread/queueChanged",
     params: {
@@ -519,6 +544,12 @@ test("a queue frame keeps the content of a row a promotion removed without namin
   expect(consumedQueueEntriesFor("ref_a")).toEqual([
     expect.objectContaining({ entryId: "q1", text: "queued elsewhere" }),
   ]);
+  await flushUntil(() => consumedQueueEntriesFor("ref_a").length === 0);
+  expect(consumedQueueEntriesFor("ref_a")).toHaveLength(0);
+  expect(sweep).toHaveBeenCalledWith("ref_a", new Set(["m9"]));
+  sweep.mockClear();
+  fake.emitNotification(provenanceChangedNotification({ threadId: "thr_ref_a", ref: "ref_a" }, 1));
+  expect(sweep).not.toHaveBeenCalled();
 });
 
 // A cancellation from an older daemon names no consumed ids at all, so no

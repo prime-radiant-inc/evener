@@ -7225,7 +7225,7 @@ function handleNotification(n: AnyNotification): void {
       // carry found a vanished entry: the replacement that proves it landed
       // comes from the authoritative read, not from this frame.
       if (consumed.length > 0 || carried) {
-        if (runtime) {
+        if (runtime && consumed.length > 0) {
           const pending = pendingConsumedSettlements.get(settlementRef) ?? new Set<string>();
           for (const id of consumed) pending.add(id);
           pendingConsumedSettlements.set(settlementRef, pending);
