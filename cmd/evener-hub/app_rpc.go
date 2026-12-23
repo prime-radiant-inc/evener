@@ -1298,7 +1298,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		NavigationCapability: capabilityProvider,
 		Logf:                 hubLogfFunc(hubLog),
 		SpeechTranscriptionAvailable: func() bool {
-			_, _, ok := speechProvider(cfg, true)
+			_, ok := speechProvider(cfg)
 			return ok
 		},
 		ConnectionAdmissionContext: func(ctx context.Context) context.Context {

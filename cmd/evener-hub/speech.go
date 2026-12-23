@@ -14,6 +14,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -24,50 +25,67 @@ import (
 )
 
 const (
+	speechModel      = "whisper-large-v3"
 	speechSampleRate = 16000
 	speechMaxBytes   = 30 * speechSampleRate * 2
 	speechReplyLimit = 64 << 10
 )
 
-// Discovery must never run credential commands. Only a submitted recording
-// needs the material to authenticate with the selected provider.
-func speechProvider(cfg hubcore.WebConfig, presence bool) (registry.Resolved, string, bool) {
+type speechTarget struct {
+	registry  *registry.Registry
+	reference string
+	endpoint  string
+}
+
+// Discovery and uploads select the same speech model, independent of the
+// instance's default chat model. Neither lookup executes credential commands.
+func speechProvider(cfg hubcore.WebConfig) (speechTarget, bool) {
 	name := envvars.EVENERSpeechProvider.Trimmed()
 	if name == "" || cfg.AuthToken == "" || cfg.Registry == nil || cfg.Registry.LoadError() != nil {
-		return registry.Resolved{}, "", false
+		return speechTarget{}, false
 	}
 	reg := cfg.Registry.Get()
-	if reg == nil {
-		return registry.Resolved{}, "", false
-	}
 	if disabled, ok := reg.InstanceDisabled(name); !ok || disabled {
-		return registry.Resolved{}, "", false
+		return speechTarget{}, false
 	}
-	resolve := reg.ResolveInstance
-	if presence {
-		resolve = reg.ResolveInstancePresence
+	reference := name + "/" + speechModel
+	model, err := reg.ResolveListing(reference)
+	if err != nil || !isOpenAIProtocol(model.Protocol) {
+		return speechTarget{}, false
 	}
-	provider, err := resolve(name)
-	if err != nil || !isOpenAIProtocol(provider.Protocol) || provider.Credential.Source == "none" || provider.Credential.Source == "" {
-		return registry.Resolved{}, "", false
+	gate, err := reg.ResolveGateCredential(name, speechModel)
+	if err != nil || gate.Credential.Source == "" || gate.Credential.Source == "none" {
+		return speechTarget{}, false
 	}
-	switch provider.Transport.Auth {
-	case registry.AuthBearer, registry.AuthOptionalBearer, registry.AuthHeader:
+	switch model.Transport.Auth {
+	case registry.AuthBearer, registry.AuthOptionalBearer:
+	case registry.AuthHeader:
+		if strings.TrimSpace(model.Transport.AuthHeader) == "" {
+			return speechTarget{}, false
+		}
 	default:
-		return registry.Resolved{}, "", false
+		return speechTarget{}, false
 	}
-	base, err := url.Parse(provider.Transport.BaseURL)
+	base, err := url.Parse(model.Transport.BaseURL)
 	if err != nil || base.Hostname() == "" || base.User != nil || base.Fragment != "" {
-		return registry.Resolved{}, "", false
+		return speechTarget{}, false
 	}
 	ip, _ := netip.ParseAddr(base.Hostname())
 	if base.Scheme != "https" && !(base.Scheme == "http" && ip.IsLoopback()) {
-		return registry.Resolved{}, "", false
+		return speechTarget{}, false
 	}
-	return provider, base.JoinPath("audio/transcriptions").String(), true
+	return speechTarget{registry: reg, reference: reference, endpoint: base.JoinPath("audio/transcriptions").String()}, true
 }
 
 func (v *voiceService) transcribe(w http.ResponseWriter, r *http.Request) {
+	// Leave the deadline in place for net/http's drain on early rejection.
+	control := http.NewResponseController(w)
+	_ = control.SetReadDeadline(time.Now().Add(30 * time.Second))
+	target, ok := speechProvider(v.web.cfg)
+	if !ok {
+		voiceHTTPError(w, http.StatusServiceUnavailable, "transcription_unavailable")
+		return
+	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/octet-stream" || r.Header.Get("Content-Encoding") != "" {
 		voiceHTTPError(w, http.StatusUnsupportedMediaType, "unsupported_audio")
@@ -79,10 +97,12 @@ func (v *voiceService) transcribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer v.transcribing.Store(false)
-	control := http.NewResponseController(w)
-	_ = control.SetReadDeadline(time.Now().Add(30 * time.Second))
 	pcm, err := io.ReadAll(http.MaxBytesReader(w, r.Body, speechMaxBytes))
-	_ = control.SetReadDeadline(time.Time{})
+	if err == nil {
+		_ = control.SetReadDeadline(time.Time{})
+	} else {
+		w.Header().Set("Connection", "close")
+	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		voiceHTTPError(w, http.StatusRequestEntityTooLarge, "audio_too_long")
@@ -92,14 +112,13 @@ func (v *voiceService) transcribe(w http.ResponseWriter, r *http.Request) {
 		voiceHTTPError(w, http.StatusBadRequest, "invalid_audio")
 		return
 	}
-	provider, endpoint, ok := speechProvider(v.web.cfg, false)
-	if !ok {
-		voiceHTTPError(w, http.StatusServiceUnavailable, "transcription_unavailable")
+	if quietRecording(pcm) {
+		writeSpeechDraft(w, "")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	req, err := speechRequest(ctx, endpoint, provider, pcm)
+	req, err := target.request(ctx, pcm)
 	if err != nil {
 		voiceHTTPError(w, http.StatusServiceUnavailable, "transcription_unavailable")
 		return
@@ -124,8 +143,27 @@ func (v *voiceService) transcribe(w http.ResponseWriter, r *http.Request) {
 		speechFailure(w, 0, err)
 		return
 	}
+	writeSpeechDraft(w, strings.TrimSpace(*result.Text))
+}
+
+// Avoid paying for provider guesses on silence. A peak below 0.5% of
+// full-scale signed PCM16 has amplitude at most 163 in either direction.
+func quietRecording(pcm []byte) bool {
+	for len(pcm) > 0 {
+		sample := int16(binary.LittleEndian.Uint16(pcm))
+		if sample > 163 || sample < -163 {
+			return false
+		}
+		pcm = pcm[2:]
+	}
+	return true
+}
+
+func writeSpeechDraft(w http.ResponseWriter, text string) {
 	// HTTP/1.0 readers need a length even for drafts larger than net/http's buffer.
-	encoded, _ := json.Marshal(result)
+	encoded, _ := json.Marshal(struct {
+		Text string `json:"text"`
+	}{text})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(encoded)))
 	_, _ = w.Write(encoded)
@@ -142,11 +180,15 @@ func speechFailure(w http.ResponseWriter, status int, err error) {
 	}
 }
 
-func speechRequest(ctx context.Context, endpoint string, provider registry.Resolved, pcm []byte) (*http.Request, error) {
+func (target speechTarget) request(ctx context.Context, pcm []byte) (*http.Request, error) {
+	provider, err := target.registry.Resolve(target.reference)
+	if err != nil || provider.Credential.Source == "" || provider.Credential.Source == "none" {
+		return nil, errors.New("speech provider credential unavailable")
+	}
 	var body bytes.Buffer
 	body.Grow(len(pcm) + 1024)
 	form := multipart.NewWriter(&body)
-	if err := form.WriteField("model", "whisper-large-v3"); err != nil {
+	if err := form.WriteField("model", provider.WireID); err != nil {
 		return nil, err
 	}
 	if err := form.WriteField("response_format", "json"); err != nil {
@@ -182,7 +224,7 @@ func speechRequest(ctx context.Context, endpoint string, provider registry.Resol
 	if err := form.Close(); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.endpoint, &body)
 	if err != nil {
 		return nil, err
 	}
