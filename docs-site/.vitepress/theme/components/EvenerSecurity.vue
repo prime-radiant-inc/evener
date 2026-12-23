@@ -17,8 +17,8 @@ import AccessModes from "./AccessModes.vue";
       <div class="ev-prose">
         <AccessModes />
         <p>
-          On Linux the sandbox uses bubblewrap. On macOS it uses Seatbelt. You choose the level for each
-          session, and a machine can set a minimum that sessions can't go below.
+          On Linux the sandbox uses bubblewrap. On macOS it uses Seatbelt. You choose the level for each session with Evener's own agent, and a machine can set a minimum for sessions started
+          through its hub.
         </p>
         <p>
           In the three limited levels, network access is a separate switch and starts on. Turning it off
@@ -72,7 +72,7 @@ import AccessModes from "./AccessModes.vue";
           <li>Claude Code, Codex and other outside agents run their own tools, outside Evener's sandbox.</li>
           <li>Stopping a session doesn't undo what it already did.</li>
           <li>An agent's report can be wrong. Read the diff and run your own check.</li>
-          <li>A sandbox limits damage. It isn't a safe way to run hostile code with full access.</li>
+          <li>A sandbox limits damage. It doesn't make hostile code safe to run.</li>
         </ul>
         <p><a href="/docs/security.html">The full security guide</a></p>
       </div>

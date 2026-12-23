@@ -1,20 +1,20 @@
 <template>
   <dl class="ev-modes">
     <div>
+      <dt>Full access</dt>
+      <dd>The default. No sandbox, so the agent can do anything your account can.</dd>
+    </div>
+    <div>
       <dt>Read-only</dt>
-      <dd>Reads and runs commands, but can't change the workspace. Good for reviews and questions.</dd>
+      <dd>Reads files and runs commands, but can't change the project. Use it for reviews and questions.</dd>
     </div>
     <div>
       <dt>Workspace write</dt>
-      <dd>Edits the project, plus temporary files and build caches. A good everyday choice.</dd>
+      <dd>Can also edit the project, temporary files and build caches. Suits most everyday work.</dd>
     </div>
     <div>
       <dt>Restricted</dt>
-      <dd>The tightest file and command limits, for code you don't know yet.</dd>
-    </div>
-    <div>
-      <dt>Full access</dt>
-      <dd>No sandbox. The agent can do anything your account can. This is what you get if you don't choose.</dd>
+      <dd>The tightest limits on files and commands, for code you don't trust yet.</dd>
     </div>
   </dl>
 </template>

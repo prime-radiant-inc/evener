@@ -1,7 +1,7 @@
 ---
 layout: page
 title: Evener, a workspace for coding agents
-description: Run coding agents on your own machines and follow them in one place. See what each is doing, what it changed, and which one is waiting for you.
+description: Run Claude Code, Codex and Evener's own coding agent on your own machines, in one list, with the sessions that need an answer at the top.
 ---
 
 <EvenerHome />

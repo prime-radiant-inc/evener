@@ -3,7 +3,7 @@
     <header class="ev-wrap ev-top">
       <h1>What Evener does</h1>
       <p class="ev-lead">
-        The short version. Each name links to the guide that covers it properly.
+        Each name links to its guide.
       </p>
     </header>
 
@@ -47,14 +47,14 @@
         <div>
           <dt><a href="/docs/evener-hub-remote-operations.html">More than one machine</a></dt>
           <dd>
-            Attach Linux and macOS hosts over SSH. Their files and credentials stay with them, and their
+            Attach x64 Linux and Apple silicon Mac hosts over SSH. Their files and credentials stay with them, and their
             sessions appear in your list.
           </dd>
         </div>
         <div>
           <dt><a href="/docs/worktrees.html">More than one checkout</a></dt>
           <dd>
-            Git worktrees give parallel agents separate copies of the repository. Unfinished work is kept
+            Git worktrees can give parallel agents separate copies of the repository. Unfinished work is kept
             for you to look at.
           </dd>
         </div>
@@ -69,7 +69,7 @@
     </section>
 
     <section class="ev-wrap ev-idea">
-      <h2 id="extend">Teach it your way of working</h2>
+      <h2 id="extend">Add your team's instructions and tools</h2>
       <dl class="ev-features">
         <div>
           <dt><a href="/docs/skills.html">Skills</a></dt>
@@ -95,11 +95,11 @@
     </section>
 
     <section class="ev-wrap ev-idea">
-      <h2 id="automate">Hand off the routine</h2>
+      <h2 id="automate">Automate repeated work</h2>
       <dl class="ev-features">
         <div>
           <dt><a href="/docs/schedules.html">Schedules</a></dt>
-          <dd>Start a session on a cron schedule, in the time zone you choose.</dd>
+          <dd>Send an agent a task on a cron schedule, in the time zone you choose.</dd>
         </div>
         <div>
           <dt><a href="/docs/automation.html">Scripts and CI</a></dt>
@@ -110,7 +110,7 @@
         <div>
           <dt><a href="/docs/code-mode.html">Code Mode</a></dt>
           <dd>
-            An agent writes JavaScript to call its tools in bulk and sift large results before they reach
+            From the command line, an agent can write JavaScript to call its tools in bulk and sift large results before they reach
             the conversation.
           </dd>
         </div>

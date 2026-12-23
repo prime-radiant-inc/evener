@@ -1,10 +1,10 @@
 <template>
   <main class="ev-page">
     <header class="ev-wrap ev-top">
-      <h1>One set of sessions, wherever you are</h1>
+      <h1>Ways to use Evener</h1>
       <p class="ev-lead">
-        Your sessions live on your machines. Start one at your desk, answer it from your phone, or run it
-        from a script.
+        Your sessions run on your machines. You can work with them from a browser, an iPhone or a script,
+        or write your own client.
       </p>
     </header>
 
@@ -13,8 +13,7 @@
       <div class="ev-prose">
         <p>
           The main way to use Evener, on a computer, tablet or phone. The hub serves it, so there's
-          nothing else to install. Open sessions side by side, read files and diffs next to the
-          conversation, and change settings for every connected machine.
+          nothing else to install. Open sessions side by side, read files next to the conversation, and change settings for every connected machine.
         </p>
         <p><a href="/try.html">Try the demo</a> <a href="/docs/daily-work.html">Daily work</a></p>
       </div>
@@ -52,7 +51,7 @@
       <h2 id="playdate-client">Playdate</h2>
       <div class="ev-prose">
         <p>
-          Yes, the little yellow console. A separate C client pairs with your hub, reads conversations and
+          A separate C client for the Playdate handheld pairs with your hub, reads conversations and
           sends dictated replies.
         </p>
         <p><a href="https://github.com/prime-radiant-inc/evener-client-playdate">evener-client-playdate</a></p>
@@ -63,7 +62,7 @@
       <h2 id="build-your-own">Your own</h2>
       <div class="ev-prose">
         <p>
-          Every client talks to the hub over the same documented protocol, AppWire. There's a TypeScript
+          The browser, iPhone and Playdate clients all talk to the hub over a documented protocol, AppWire. There's a TypeScript
           client to start from.
         </p>
         <p><a href="/docs/integrations.html">Build an integration</a> <a href="/docs/reference/appwire.html">AppWire reference</a></p>
