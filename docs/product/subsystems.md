@@ -175,8 +175,9 @@ fence revisions and page bounds, including pre-tool hook views and replacements.
 Other arguments keep their numeric decoding.
 
 For [browser transcript paging](history-content.md#browser-transcript-cache),
-**S02** owns each pane's reading direction and keeps automatic fill at the live
-end. **S10** owns the shared outline range, its committed older cursor and the
+**S02** owns each pane's reading direction, limits automatic fill to the live
+end and ties the scroll range to the virtual list's measured height.
+**S10** owns the shared outline range, its committed older cursor and the
 outstanding page read that serves both prefetch and scrollback.
 
 For [history serving facts](history-content.md#serving-facts-and-status-comparison),
