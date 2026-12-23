@@ -214,7 +214,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 					return "", errors.New("shell jobs require an initialized JobManager")
 				}
 				shellArgs = applyShellTimeoutPolicy(deps, shellArgs)
-				return marshalShellToolResult(runShell(ctx, s.jobManager, se, shellArgs), shellToolResultMaxChars(reg), shellToolResultMaxLines(reg), s.cfg.TurnEndsProcess, s.resultToolName())
+				return marshalShellToolResultForMode(runShell(ctx, s.jobManager, se, shellArgs), shellToolResultMaxChars(reg), shellToolResultMaxLines(reg), s.cfg.TurnEndsProcess, s.resultToolName(), s.cfg.ToolsOnly)
 			}
 			return runBufferedShell(ctx, env, deps, shellArgs)
 		},
@@ -673,6 +673,10 @@ func shellToolResultMaxLines(reg *tool.Registry) int {
 }
 
 func marshalShellToolResult(res shellResult, maxChars, maxLines int, turnEndsProcess bool, resultToolName string) (tool.StateResult, error) {
+	return marshalShellToolResultForMode(res, maxChars, maxLines, turnEndsProcess, resultToolName, false)
+}
+
+func marshalShellToolResultForMode(res shellResult, maxChars, maxLines int, turnEndsProcess bool, resultToolName string, noResultTool bool) (tool.StateResult, error) {
 	// complete-or-handle (spec §0.6): within-bound results carry a settle
 	// closure. Apply both layers — ride-whole budget (shellRideWholeBytes)
 	// and tool-result char bound (maxChars) — to decide keep vs discard.
@@ -693,7 +697,7 @@ func marshalShellToolResult(res shellResult, maxChars, maxLines int, turnEndsPro
 		DroppedBytes:    res.DroppedBytes,
 		TurnEndsProcess: turnEndsProcess,
 		ResultToolName:  resultToolName,
-		NoResultTool:    resultToolName == "",
+		NoResultTool:    noResultTool,
 	}
 	if res.RunningInBackground {
 		out.Mode = string(shellModeBackground)
@@ -995,10 +999,7 @@ func formatBackgroundShellReminder(out shellToolResult, promoted bool) string {
 				lead, out.JobID,
 			)
 		}
-		return fmt.Sprintf(
-			`%s Completion notifies and wakes you automatically; do other work or end your turn without calling a tool instead of sleep/polling/killing.`,
-			lead,
-		)
+		return lead + ` Completion notifies and wakes you automatically; do other work or end your turn without calling a tool instead of sleep/polling/killing.`
 	}
 	resultTool := out.ResultToolName
 	if resultTool == "" {
