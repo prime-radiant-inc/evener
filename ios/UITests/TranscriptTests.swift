@@ -464,10 +464,7 @@ final class TranscriptTests: EvenerUITestCase {
         // The live turn follows its arriving output until the reader scrolls back.
         // Both notifications have arrived once the match is present.
         waitFor("transcript.watch.match")
-        let transcript = waitFor("transcript")
-        let middle = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
-        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 90)),
-                     withVelocity: .slow, thenHoldForDuration: 0.1)
+        drag(waitFor("transcript"), by: 90)
     }
 
     /// A reader who scrolls back a little from the live end of a turn that
@@ -3598,8 +3595,32 @@ final class TranscriptTests: EvenerUITestCase {
                              "reaching the latest message put the heading away")
     }
 
+    /// A scroll back from the live end shorter than the room the heading
+    /// would give back moves the page by as much as the finger moved, and
+    /// the page stays there.
+    func testAShortScrollBackFromTheLiveEndMovesThePageWithTheFinger() {
+        openLongConversation()
+        XCTAssertGreaterThan(waitFor("conversation.heading").frame.height, 0,
+                             "the heading is not shown in the opening frame")
+        let label = readingRow().label
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "transcript.row.", label)).firstMatch
+        let before = row.frame.minY
+        shot("short-scroll-before")
+
+        let distance: CGFloat = 45
+        drag(element("transcript"), by: distance)
+        waitUntilStill(row, "the page settles after the drag")
+        shot("short-scroll-after")
+        // The list starts to move a few points after the finger does.
+        XCTAssertEqual(row.frame.minY - before, distance, accuracy: 12, "the page did not keep the reader's place")
+        let settled = row.frame.minY
+        waitUntilStill(row, "the page stays still")
+        XCTAssertEqual(row.frame.minY, settled, accuracy: 0.5, "the page moved after it settled")
+    }
+
     /// A page up at the first message has nowhere to go, so the heading
-    /// stays. The conversation fits on one screen: both messages are in
+    /// stays.The conversation fits on one screen: both messages are in
     /// view, and a page up changes nothing.
     func testAPageUpAtTheFirstMessageLeavesTheHeadingInPlace() {
         launch("-demo", "-session", "ended")
@@ -3648,9 +3669,12 @@ final class TranscriptTests: EvenerUITestCase {
 
     /// Drags the transcript `dy` points vertically and holds before lifting,
     /// so the list stops where the finger does rather than coasting. Slow
-    /// unless told otherwise, so the list follows the finger.
+    /// unless told otherwise, so the list follows the finger. A slow drag
+    /// that starts on a message can open its touch-and-hold menu, so the
+    /// finger stays in the right margin, which has none.
     private func drag(_ transcript: XCUIElement, by dy: CGFloat, velocity: XCUIGestureVelocity = .slow) {
-        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.4))
+            .withOffset(CGVector(dx: -8, dy: 0))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
                    withVelocity: velocity, thenHoldForDuration: 0.15)
     }
