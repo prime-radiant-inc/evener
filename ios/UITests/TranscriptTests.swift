@@ -2861,16 +2861,16 @@ final class TranscriptTests: EvenerUITestCase {
         tap("find.next")
         let moved = NSPredicate(format: "label != %@", first)
         wait(for: [expectation(for: moved, evaluatedWith: count)], timeout: Self.patience)
-        let passage = waitFor("find.passage")
-        let matchedProse = (passage.elementType == .staticText ? passage : waitFor(passage.staticTexts.firstMatch)).label
         shot("transcript-find-next")
 
         tap("find.done")
         waitUntilGone(element("find.field"))
         XCTAssertEqual(waitFor("dock.field").value as? String, draft)
-        let restoredProse = element("transcript").staticTexts.matching(
-            NSPredicate(format: "label == %@", matchedProse)).firstMatch
-        waitUntil("the passage stays in the viewport after closing Find") { restoredProse.isHittable }
+        // The match stays marked where it sits, under the same identifier.
+        let kept = waitFor("find.passage")
+        waitUntil("the passage stays in the viewport after closing Find") {
+            kept.exists && kept.frame.intersects(self.readableArea())
+        }
         shot("transcript-find-closed")
     }
 
