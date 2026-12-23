@@ -135,24 +135,34 @@ import Testing
         #expect(try ms(ended.row.endedAt) <= arrived)
     }
 
-    @Test func aFailedLinkCheckReturnsMoreProseThanAPreviewShows() async throws {
-        // The docs-move conversation, by the ref the UI tests launch it with.
+    /// The docs-move conversation holds the long calls the UI tests open. A
+    /// message or a report shows its first 8,000 characters before Show more
+    /// and the next 8,000 after it, and each of these fits in one Show more.
+    @Test func theDocsMoveConversationHoldsARefusedMessageAndAReportThatOneShowMoreShowsWhole() async throws {
+        // By the ref the UI tests launch it with.
         let (harness, presentation) = try await transcriptRows(at: .intent, ref: "local:03d57ca6c08a971992a95c")
         defer { withExtendedLifetime(harness) {} }
-        let checks = presentation.blocks.compactMap { block -> Activity? in
-            guard let row = row(in: block), case .activity(let activity) = row.content,
-                  activity.toolName?.hasSuffix("check_links") == true else { return nil }
-            return activity
+        func call(_ tool: String) throws -> Activity {
+            try #require(presentation.blocks.lazy.compactMap { block -> Activity? in
+                guard let row = row(in: block), case .activity(let activity) = row.content, activity.toolName == tool
+                else { return nil }
+                return activity
+            }.first)
         }
-        let check = try #require(checks.first)
-        let payload = ToolPayload(check.item)
+        func isLong(_ part: ToolPayload.Part) -> Bool {
+            if case .text(let text) = part { (8_001...16_000).contains(text.count) } else { false }
+        }
+
+        let send = try call("delegate_send")
+        #expect(send.state == .failed)
+        #expect(ToolPayload(send.item).outgoingMessage.contains(where: isLong))
+
+        let check = try call("docs__check_all_links")
         #expect(check.state == .failed)
-        // A failure that is not all words opens as recorded parts, whose
-        // prose shows its first 8,000 characters before Show more and the
-        // next 8,000 after it. The report fits in one Show more.
-        #expect(payload.isError)
-        #expect(payload.result.contains { if case .text(let text) = $0 { (8_001...16_000).contains(text.count) } else { false } })
-        #expect(payload.result.contains { if case .attachment = $0 { true } else { false } })
+        // The report's words and the link to its file: not all words.
+        let report = ToolPayload(check.item).result
+        #expect(report.contains(where: isLong))
+        #expect(report.contains { if case .attachment = $0 { true } else { false } })
     }
 
     /// Custom settings that change which rows a stretch opens to.

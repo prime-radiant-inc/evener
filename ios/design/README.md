@@ -708,7 +708,7 @@ the same change.
 | A message to an agent is a link row (board 4) | `AgentLink` covers `delegate` and `delegate_send` only. A call of the retired `job_send_message` is a step that shows its arguments |
 | At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
-| Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
+| Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
 | Identifiers is a link row (board 19) | `IdentifiersFold` (`EvidenceBody.swift`) opens the ids in place under a fold row (`FoldLine`) |
 | A message's subject line is its recipient's name, and a message sent with the retired `job_send_message` is a message like any other (board 19) | `CallSubject` (`EvenerCore/Transcript/CallSubject.swift`) names a message's recipient only through the agent `SessionScope.inlineAgents(for:)` resolves for the call. A `delegate_send` that resolves no agent has no subject line and names its recipient as a "To" title in the body (`EvidenceBody.swift`), which may be an id. `ToolSummary` maps only `delegate_send` to `.message`; `job_send_message` falls to `.job(toolName:operation:)` (its `job_` prefix), so its page is titled "Used a tool" and its subject is the raw tool name, though `InlineAgentResolver` resolves its recipient for the Agent row. A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
@@ -716,7 +716,7 @@ the same change.
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
-| A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` cuts a list only for a call that did not fail) |
+| A failed call's result that is not words shows its first three items and says what was left out (board 3) | Its short form can still hide an error nested inside a list item or inside another object: an item with a title shows only its title and status, and a nested object shows its first field and counts the rest (`ToolValueContent`). The whole result is on Full details |
 | A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
 | A long code block that holds a match stays in one piece: a match in sight is marked where it is, and one the block cuts off or hides at its side has its line under the block (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
@@ -895,6 +895,10 @@ The builders and the designer made these calls; most are on no board.
   six lines of text at most, keeping the last three (a long line is not
   counted again), with terminal escapes not
   shown raw. The whole error is on the details page.
+- An opened failed call whose result is not all words keeps the last lines of
+  its words by that same rule, and puts the result's own top-level `error`,
+  `stderr` and `message` fields first, in that order, with the other fields
+  after them in their usual order. The details page keeps its usual order.
 - A path or command on a call's line never shows a character that is not in
   it.
 - An opened call with no target heads its block with the tool's name alone.

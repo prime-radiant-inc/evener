@@ -6,6 +6,7 @@ import Foundation
 import HubPairing
 import SwiftUI
 import Testing
+import UIKit
 @testable import EvenerUI
 
 @MainActor
@@ -35,8 +36,32 @@ struct InlineToolDetailsTests {
         return item
     }
 
+    /// An MCP call that returned `result`, or failed with it.
+    private func lookup(_ result: String, failed: Bool) -> ItemModel {
+        guard failed else { return call("project__lookup", output: result) }
+        var item = call("project__lookup")
+        item.error = "[MCP Error] " + result
+        return item
+    }
+
     /// How tall an opened call's preview is drawn.
     private func height(_ item: ItemModel) throws -> CGFloat {
+        try picture(item).size.height
+    }
+
+    /// How far down two calls' previews are first drawn differently; nil
+    /// when they are drawn alike.
+    private func firstDifference(_ first: ItemModel, _ second: ItemModel) throws -> Int? {
+        let a = try #require(picture(first).cgImage)
+        let b = try #require(picture(second).cgImage)
+        try #require(a.width == b.width && a.height == b.height && a.bytesPerRow == b.bytesPerRow)
+        let aPixels = try #require(a.dataProvider?.data as Data?)
+        let bPixels = try #require(b.dataProvider?.data as Data?)
+        return zip(aPixels, bPixels).enumerated().first { $0.element.0 != $0.element.1 }.map { $0.offset / a.bytesPerRow }
+    }
+
+    /// An opened call's preview as it is drawn.
+    private func picture(_ item: ItemModel) throws -> UIImage {
         let app = AppModel(dependencies: AppDependencies(
             credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
             persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
@@ -52,7 +77,7 @@ struct InlineToolDetailsTests {
             completed: activity.state == .completed, scope: session.scope)
         let view = VStack { InlineToolPreview(activity: activity, details: details, scope: session.scope) }
             .frame(width: 280).environment(app)
-        return try #require(ImageRenderer(content: view).uiImage).size.height
+        return try drawnPicture(of: view)
     }
 
     @Test func expandedMessagesAndNotesGrowPastTheGenericPreview() throws {
@@ -102,6 +127,81 @@ struct InlineToolDetailsTests {
     func onlyAPreviewThatLeavesEntriesOutDrawsALineForThem(_ output: (fits: String, cut: String)) throws {
         let fits = try height(call("project__lookup", output: output.fits))
         #expect(try height(call("project__lookup", output: output.cut)) > fits)
+    }
+
+    /// A failure that is not all words, as the MCP client records a tool
+    /// error whose text is an object, is cut where a success is.
+    @Test func aFailedResultThatIsNotWordsIsCutAsASuccessIs() throws {
+        func fields(_ count: Int) -> String {
+            "{" + (1...count).map { #""f\#($0)":\#($0)"# }.joined(separator: ",") + "}"
+        }
+        func failure(_ count: Int) -> ItemModel {
+            var item = call("project__lookup")
+            item.error = "[MCP Error] " + fields(count)
+            return item
+        }
+        let failed = details(failure(4))
+        #expect(failed.isError)
+        #expect(failed.preview == nil)
+        #expect(failed.result.count == 1)
+        let cut = try height(failure(4))
+        #expect(try height(failure(3)) < cut)
+        // However many it leaves out, one line says so.
+        #expect(try height(failure(12)) == cut)
+        #expect(try height(call("project__lookup", output: fields(4))) == cut)
+    }
+
+    /// A report and a link to its file are not all words. Changing a line
+    /// changes the drawn preview only if the preview shows that line.
+    @Test func aFailedCallsReportBesideAFileShowsItsEndAndASuccessfulCallsItsStart() throws {
+        func report(first: String = "opening", last: String = "closing", failed: Bool) -> ItemModel {
+            let lines = [first] + (2...39).map { "line \($0) of the report" } + [last]
+            let file = #"{"type":"resource_link","uri":"file:///tmp/report.txt"}"#
+            return lookup((lines + [file]).joined(separator: "\n"), failed: failed)
+        }
+        for failed in [true, false] {
+            let opened = details(report(failed: failed))
+            #expect(opened.isError == failed)
+            #expect(opened.preview == nil)
+            #expect(opened.result.count == 2)
+        }
+        let failure = report(failed: true)
+        #expect(try firstDifference(failure, report(first: "changed", failed: true)) == nil)
+        #expect(try firstDifference(failure, report(last: "changed", failed: true)) != nil)
+        let success = report(failed: false)
+        #expect(try firstDifference(success, report(first: "changed", failed: false)) != nil)
+        #expect(try firstDifference(success, report(last: "changed", failed: false)) == nil)
+    }
+
+    /// Changing a field's value changes the drawn preview from the field's
+    /// own place down, and not at all when the preview leaves the field out.
+    @Test func aFailedCallsStructuredResultShowsWhatWentWrongFirst() throws {
+        func place(of field: String, in fields: [String: String], failed: Bool) throws -> Int? {
+            func result(_ fields: [String: String]) throws -> ItemModel {
+                lookup(String(decoding: try JSONEncoder().encode(fields), as: UTF8.self), failed: failed)
+            }
+            var changed = fields
+            changed[field] = "changed"
+            return try firstDifference(result(fields), result(changed))
+        }
+        let one = ["attempt": "1", "code": "500", "duration": "3", "error": "disk full"]
+        let failedError = try #require(try place(of: "error", in: one, failed: true))
+        let failedAttempt = try #require(try place(of: "attempt", in: one, failed: true))
+        #expect(failedError < failedAttempt)
+        #expect(try place(of: "duration", in: one, failed: true) == nil)
+        #expect(try place(of: "duration", in: one, failed: false) != nil)
+        #expect(try place(of: "error", in: one, failed: false) == nil)
+
+        let all = ["attempt": "1", "error": "disk full", "message": "not saved", "stderr": "no space"]
+        let error = try #require(try place(of: "error", in: all, failed: true))
+        let stderr = try #require(try place(of: "stderr", in: all, failed: true))
+        let message = try #require(try place(of: "message", in: all, failed: true))
+        #expect(error < stderr)
+        #expect(stderr < message)
+        let recordedMessage = try #require(try place(of: "message", in: all, failed: false))
+        let recordedError = try #require(try place(of: "error", in: all, failed: false))
+        #expect(recordedMessage < recordedError)
+        #expect(try place(of: "stderr", in: all, failed: false) == nil)
     }
 
     @Test func anExpandedCallShowsTheStructuredResultOnce() {

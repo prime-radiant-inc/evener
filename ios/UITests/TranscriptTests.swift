@@ -1201,9 +1201,9 @@ final class TranscriptTests: EvenerUITestCase {
         // The docs-move conversation, which no other test counts.
         launch("-demo", "transcript-rows", "-session", "local:03d57ca6c08a971992a95c", "-sheet", "settings")
         setTranscriptVerbosity("intent")
-        // The failed link check's report is longer than a preview shows.
-        let call = revealRecordedCall("docs__check_links")
-        let message = first("transcript.toolOutput", in: call)
+        // The refused message is longer than a preview shows.
+        let call = revealRecordedCall("delegate_send")
+        let message = first("transcript.outgoingMessage", in: call)
         let more = first("tool.showMore", in: call)
         // Read on to the end of what the preview shows.
         let transcript = waitFor("transcript")
@@ -1218,10 +1218,84 @@ final class TranscriptTests: EvenerUITestCase {
         shot("preview-grown")
 
         leaveAndReturn()
-        let returned = first("transcript.toolOutput", in: element(call.identifier))
+        let returned = first("transcript.outgoingMessage", in: element(call.identifier))
         waitFor(returned)
         XCTAssertEqual(returned.frame.height, grown, accuracy: 1, "the preview went back to its first length")
         shot("preview-grown-after-returning")
+    }
+
+    /// A failed call opens to a short form of its report, however long the
+    /// report is, with nothing in it that grows. The transcript still shows
+    /// the call and the row after it. A list that loses rows can do so in
+    /// some launches only, so the call is opened three times, each in a
+    /// fresh launch.
+    func testOpeningALongFailedCallKeepsItAndTheRowAfterItOnScreen() throws {
+        for opening in 0..<3 {
+            // The docs-move conversation ends with the long link check and
+            // the reply after it.
+            launch("-demo", "transcript-rows", "-session", "local:03d57ca6c08a971992a95c", "-sheet", "settings")
+            setTranscriptVerbosity("intent")
+            let transcript = waitFor("transcript")
+            let call = element(waitFor(first("transcript.call.docs__check_all_links.")).identifier)
+            visibleTranscriptAction(call, named: call.identifier, searchEarlier: true)
+            waitUntilStill(call, "the transcript is at rest")
+            let details = first("transcript.step.evidence", in: call)
+            XCTAssertFalse(details.exists, "opening \(opening): the call is already open")
+            // The closed call's tap area reaches over the top of the row after it.
+            let after = onScreen(NSPredicate(format: "identifier BEGINSWITH %@ AND label != ''", "transcript.row."))
+                .first { $0.frame.minY >= call.frame.midY }
+            let next = try XCTUnwrap(after, "opening \(opening): no row follows the call on screen").label
+            call.buttons["transcript.step"].firstMatch.tap()
+            // Unasked while it opens: a query of the screen lays the list
+            // out, which a person's reading does not.
+            Thread.sleep(forTimeInterval: 3)
+            shot("long-failed-call-open-\(opening)", wholeScreen: true)
+            let area = readableArea()
+            XCTAssertTrue(call.exists && call.frame.intersects(area), "opening \(opening): the call is not on screen")
+            XCTAssertTrue(details.exists, "opening \(opening): the call did not open")
+            XCTAssertFalse(first("tool.showMore", in: call).exists, "opening \(opening): the result can grow in place")
+            XCTAssertLessThan(call.frame.height, area.height, "opening \(opening): the call is taller than the screen")
+            // What the call opened to can push the row after it under the
+            // dock. Reading on to the end brings the row back. Flicked: a slow
+            // drag can become a touch and hold, which selects a word.
+            if call.frame.maxY > area.maxY - 60 {
+                transcript.swipeUp()
+                waitUntilStill(call, "the transcript is at rest after reading on")
+            }
+            XCTAssertTrue(call.exists && call.frame.intersects(area), "opening \(opening): the call left the screen")
+            XCTAssertNotNil(row(reading: next), "opening \(opening): the row after the call is not on screen")
+        }
+    }
+
+    /// Show more on a long report adds several screens to the call's details
+    /// page, whose content is a lazy list. The page still shows the report.
+    /// Whether a list loses rows varies from launch to launch, so the report
+    /// is grown three times, each in a fresh launch.
+    func testShowMoreOnALongResultKeepsTheDetailsPageOnScreen() {
+        for growing in 0..<3 {
+            launch("-demo", "transcript-rows", "-session", "local:03d57ca6c08a971992a95c",
+                   "-push", "evidence:docs__check_all_links", "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue)
+            let page = waitFor("evidence")
+            let report = waitFor("evidence.error")
+            waitUntilStill(report, "the report is drawn")
+            let window = app.windows.firstMatch.frame
+            // Flicked: a slow drag can become a touch and hold, which opens
+            // the report's menu.
+            for _ in 0..<40 where report.frame.maxY > window.maxY - 80 { page.swipeUp() }
+            waitUntilStill(report, "the page is at rest")
+            let before = report.frame
+            XCTAssertLessThan(before.maxY, window.maxY - 40, "growing \(growing): the report's end is not on screen")
+            XCTAssertLessThan(before.minY, -window.height, "growing \(growing): the report starts too near the screen")
+            // The report is one element to VoiceOver, so its Show more is
+            // tapped by its place: above the two lines of the file's link
+            // that end the report.
+            report.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1)).withOffset(CGVector(dx: 40, dy: -61)).tap()
+            Thread.sleep(forTimeInterval: 3)
+            shot("long-details-grown-\(growing)", wholeScreen: true)
+            XCTAssertTrue(report.exists && report.frame.contains(CGPoint(x: window.midX, y: window.midY)),
+                          "growing \(growing): the report is not on screen")
+            XCTAssertGreaterThan(report.frame.height, before.height + window.height, "growing \(growing): the report grew by too little")
+        }
     }
 
     /// The transcript-rows conversation's last turn holds a system notice too
