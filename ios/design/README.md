@@ -714,7 +714,7 @@ the same change.
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
-| A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` cuts a list only for a call that did not fail) |
+| A failed call's result that is not words shows its first three items and says what was left out (board 3) | Its short form can still hide an error nested inside a list item: an item with a title shows only its title and status (`ToolValueContent`). The whole result is on Full details |
 | A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
 | A long code block that holds a match stays in one piece: a match in sight is marked where it is, and one the block cuts off or hides at its side has its line under the block (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
 | Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | It does while the card is the transcript's last item. With round timings, token counts or estimated cost shown, the failed turn's numbers come under its card, the transcript ends no higher, and the button rests over the card's lower edge (`TranscriptView.swift`) |
@@ -894,6 +894,10 @@ The builders and the designer made these calls; most are on no board.
   six lines of text at most, keeping the last three (a long line is not
   counted again), with terminal escapes not
   shown raw. The whole error is on the details page.
+- An opened failed call whose result is not all words keeps the last lines of
+  its words by that same rule, and puts an object's own `error`, `stderr` and
+  `message` fields first, in that order. The details page keeps the recorded
+  order.
 - A path or command on a call's line never shows a character that is not in
   it.
 - An opened call with no target heads its block with the tool's name alone.
