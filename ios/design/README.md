@@ -734,8 +734,7 @@ constant that is not a `Radius` step):
 | `EvenerDesign/Gallery/GalleryFrameRecorder.swift` | 14 | block, 12 |
 | `EvenerDesign/Gallery/GalleryParts.swift` | 12 and 8 | block for the 12 |
 | `EvenerDesign/Gallery/GallerySamples.swift` | 21 | |
-| `EvenerUI/Composer/AttachmentChips.swift` | 12 | chip, 8 |
-| `EvenerUI/Composer/ComposerBar.swift` (the Steer control) | 17 | capsule: board 15 makes Steer a 44 pt quiet button |
+| `EvenerUI/Composer/ComposerBar.swift` (the notice over the message box) | 17 | |
 | `EvenerUI/Evidence/EvidenceImages.swift` | 12 | block |
 | `EvenerUI/Shell/CommandPalette.swift` | 12 | block |
 | `EvenerUI/Transcript/MessageBubbles.swift` (`BubbleMetrics.corner`) | 20 | bubble |
@@ -743,8 +742,7 @@ constant that is not a `Radius` step):
 | `EvenerUI/Transcript/TranscriptImages.swift` | 12 | block |
 | `EvenerUI/Transcript/TranscriptMeasure.swift` | 14 | block, 12 |
 
-Board 15 moves every literal 14 and 12 to `block` (except the attachment
-chip's 12, which becomes `chip`) and the Steer control's 17 to a capsule.
+Board 15 moves every literal 14 and 12 to `block`.
 An empty "Board step" means the boards do not name a step for that value.
 Corners computed from a size (a capsule from half the height, the status
 mark's diamond, the pulse trace's ticks) are left out.
