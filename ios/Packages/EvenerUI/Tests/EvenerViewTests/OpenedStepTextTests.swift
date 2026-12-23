@@ -1,8 +1,9 @@
-import EvenerCore
 import EvenerDesign
+import HubPairing
 import SwiftUI
 import Testing
 import UIKit
+@testable import EvenerCore
 @testable import EvenerUI
 
 /// How an opened step draws a line too long for its width.
@@ -55,5 +56,74 @@ struct OpenedStepTextTests {
 
     @Test func aLongOutputLineIsOneLine() throws {
         #expect(try height(of: command(Self.long)) == height(of: command(Self.short)))
+    }
+
+    /// A result drawn whole in the preview, as a delegate's reply is, holds
+    /// its machine text in a code block, which scrolls sideways.
+    @Test func aLongCodeLineInAPreviewIsOneLine() throws {
+        let app = demo()
+        defer { app.leaveDemo() }
+        let session = try #require(app.hub).open(DemoHub.ref(of: .working))
+        defer { session.release() }
+
+        func preview(_ code: String) -> CGFloat {
+            height(ToolPreviewSection(title: nil, identifier: "preview") {
+                ToolResultContent(parts: [.literal(code)], scope: session.scope)
+            }
+            .environment(app))
+        }
+        #expect(preview(Self.long) == preview(Self.short))
+    }
+
+    /// The evidence page shows the same result's code block, and wraps it.
+    @Test func aLongCodeLineOnAnEvidencePageWraps() throws {
+        #expect(try evidencePageHeight(of: Self.long) > evidencePageHeight(of: Self.short))
+    }
+
+    private func demo() -> AppModel {
+        let app = AppModel(dependencies: AppDependencies(
+            credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
+            persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
+            client: ClientInfo(name: "evener-ios-tests", version: "1")))
+        app.exploreDemo(.idle)
+        return app
+    }
+
+    /// How tall the content of the evidence page is for a call that read
+    /// `code` as plain text.
+    private func evidencePageHeight(of code: String) throws -> CGFloat {
+        let app = demo()
+        defer { app.leaveDemo() }
+        let session = try #require(app.hub).open(DemoHub.ref(of: .working))
+        defer { session.release() }
+        var item = ItemModel(id: "call", turnId: "turn", type: "commandExecution")
+        item.toolName = "read_transcript"
+        item.output = #"{"format":"outline","content":"\#(code)"}"#
+        // The page finds its call in the transcript, which a saved record fills
+        // at once, before the demo's own history is read.
+        session.scope.transcript.restore(ConversationCheckpoint(
+            ref: session.scope.ref, threadID: "thread", instanceID: "instance", title: "", cwd: "",
+            bootGeneration: "", epoch: 0, turns: [TurnModel(id: "turn", status: "completed", items: [item])]))
+        let row = try #require(session.scope.transcript.timeline.first {
+            if case .activity = $0.content { true } else { false }
+        })
+
+        let controller = UIHostingController(rootView: EvidenceView(scope: session.scope, rowKey: row.key)
+            .environment(\.dynamicTypeSize, .large)
+            .environment(app))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 800))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        for _ in 0..<10 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            controller.view.layoutIfNeeded()
+        }
+        // The page's own scroller is the tallest one on it.
+        return try #require(scrollers(in: controller.view).map { $0.contentSize.height }.max())
+    }
+
+    private func scrollers(in view: UIView) -> [UIScrollView] {
+        ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollers(in: $0) }
     }
 }
