@@ -103,6 +103,25 @@ function delta(model: ThreadModel, text: string, now: number, field = "text", ke
   );
 }
 
+function historyUpdate(model: ThreadModel, now: number, items: object[], turns: object[] = []) {
+  return applyNotification(
+    model,
+    {
+      method: "history/updated",
+      params: {
+        threadId: "thr_incremental",
+        ref: "ref_incremental",
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: "inc", length: (model.history?.length ?? 0) + 1 },
+        turns,
+        items,
+      },
+    } as AnyNotification,
+    now,
+  );
+}
+
 function rebuilt<T>(previous: readonly T[], next: readonly T[]): number {
   const held = new Set(previous);
   return next.filter((entry) => !held.has(entry)).length;
@@ -145,69 +164,26 @@ describe("per-delta projection work", () => {
 
   test("a tail append and its later edit retain the settled prefix", () => {
     const projector = createTranscriptProjector();
-    let model = hydratedTranscript(12);
+    let model = hydratedTranscript(3);
     const before = projector.project(model, CONFIG);
-    model = applyNotification(
+    model = historyUpdate(
       model,
-      {
-        method: "history/updated",
-        params: {
-          threadId: "thr_incremental",
-          ref: "ref_incremental",
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc", length: 13 },
-          turns: [{ id: "turn-appended", status: "completed", version: 1, itemsView: "" }],
-          items: [
-            {
-              type: "agentMessage",
-              id: "item-turn-appended-0",
-              turnId: "turn-appended",
-              text: "first tail item",
-              status: "completed",
-              position: { entry: 12, item: 0 },
-            },
-          ],
-        },
-      } as AnyNotification,
       1002,
+      [wireMessage("turn-appended", 0, 3)],
+      [{ id: "turn-appended", status: "completed", version: 1, itemsView: "" }],
     );
     const appended = projector.project(model, CONFIG);
     expect(appended.turns[0]).toBe(before.turns[0]);
-    expect(appended.turns.slice(0, 12).every((turn, index) => turn === before.turns[index])).toBe(true);
+    expect(appended.turns.slice(0, 3).every((turn, index) => turn === before.turns[index])).toBe(true);
     expect(appended).toEqual(projectThread(model, CONFIG));
-    expect(appended.anchors.at(-1)?.sourceIndex).toBe(36);
+    expect(appended.anchors.at(-1)?.sourceIndex).toBe(9);
 
-    model = applyNotification(
-      model,
-      {
-        method: "history/updated",
-        params: {
-          threadId: "thr_incremental",
-          ref: "ref_incremental",
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc", length: 14 },
-          turns: [],
-          items: [
-            {
-              type: "agentMessage",
-              id: "item-turn-appended-1",
-              turnId: "turn-appended",
-              text: "second tail item",
-              status: "completed",
-              position: { entry: 13, item: 0 },
-            },
-          ],
-        },
-      } as AnyNotification,
-      1003,
-    );
+    model = historyUpdate(model, 1003, [wireMessage("turn-appended", 1, 4)]);
     const edited = projector.project(model, CONFIG);
     expect(edited.turns[0]).toBe(appended.turns[0]);
-    expect(edited.turns.slice(0, 12).every((turn, index) => turn === appended.turns[index])).toBe(true);
+    expect(edited.turns.slice(0, 3).every((turn, index) => turn === appended.turns[index])).toBe(true);
     expect(edited).toEqual(projectThread(model, CONFIG));
-    expect(edited.anchors.at(-1)?.sourceIndex).toBe(37);
+    expect(edited.anchors.at(-1)?.sourceIndex).toBe(10);
   });
 
   test("an out-of-order item insert falls back to a full projection with the right rank order", () => {
@@ -346,174 +322,45 @@ describe("per-delta projection work", () => {
   });
 
   test("a later turn's interleaved item shifts an earlier turn's rank", () => {
-    const first = hydrateThread(
-      {
-        thread: {
-          id: "thr_interleaved",
-          sessionId: "sess_interleaved",
-          preview: "interleaved",
-          ephemeral: false,
-          modelProvider: "test",
-          createdAt: 1,
-          updatedAt: 1,
-          status: { type: "active" },
-          cwd: "/tmp/project",
-          cliVersion: "1.0.0",
-          source: "evener",
-          evener: { ref: "ref_interleaved", capabilities: {}, queue: { revision: 0 } },
-          turns: [
-            {
-              id: "turn-a",
-              status: "completed",
-              version: 1,
-              itemsView: "",
-              items: [
-                {
-                  type: "agentMessage",
-                  id: "a-0",
-                  turnId: "turn-a",
-                  text: "a0",
-                  status: "completed",
-                  position: { entry: 0, item: 0 },
-                },
-                {
-                  type: "agentMessage",
-                  id: "a-2",
-                  turnId: "turn-a",
-                  text: "a2",
-                  status: "completed",
-                  position: { entry: 2, item: 0 },
-                },
-              ],
-            },
-            {
-              id: "turn-b",
-              status: "completed",
-              version: 1,
-              itemsView: "",
-              items: [
-                {
-                  type: "agentMessage",
-                  id: "b-1",
-                  turnId: "turn-b",
-                  text: "b1",
-                  status: "completed",
-                  position: { entry: 1, item: 0 },
-                },
-              ],
-            },
-          ],
-        },
-        items: [],
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc", length: 3 },
-      } as never,
-      "ref_interleaved",
-      1000,
-    );
     const projector = createTranscriptProjector();
-    const before = projector.project(first, CONFIG);
-    expect(before.anchors.map((anchor) => [anchor.id, anchor.sourceIndex])).toEqual([
-      ["a-0", 0],
-      ["a-2", 2],
-      ["b-1", 1],
+    let model = hydratedTranscript(2);
+    // Move turn-0's last item after turn-1 so the rank order interleaves.
+    model = historyUpdate(model, 1002, [
+      { ...wireMessage("turn-0", 2, 0), version: 2, position: { entry: 3, item: 0 } },
     ]);
-    const updated = applyNotification(
-      first,
-      {
-        method: "history/updated",
-        params: {
-          threadId: "thr_interleaved",
-          ref: "ref_interleaved",
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc", length: 4 },
-          turns: [],
-          items: [
-            {
-              type: "agentMessage",
-              id: "b-1",
-              version: 2,
-              turnId: "turn-b",
-              text: "b1 moved",
-              status: "completed",
-              position: { entry: 3, item: 0 },
-            },
-          ],
-        },
-      } as AnyNotification,
-      1001,
-    );
-    const next = projector.project(updated, CONFIG);
-    expect(next).toEqual(projectThread(updated, CONFIG));
+    const interleaved = projector.project(model, CONFIG);
+    expect(interleaved.anchors.find((anchor) => anchor.id === "item-turn-0-2")?.sourceIndex).toBe(5);
+    // Move turn-1's first item behind turn-0's last item; turn-0's rank shifts.
+    model = historyUpdate(model, 1003, [
+      { ...wireMessage("turn-1", 0, 1), version: 2, position: { entry: 4, item: 0 } },
+    ]);
+    const next = projector.project(model, CONFIG);
+    expect(next).toEqual(projectThread(model, CONFIG));
     expect(next.anchors.map((anchor) => [anchor.id, anchor.sourceIndex])).toEqual([
-      ["a-0", 0],
-      ["a-2", 1],
-      ["b-1", 2],
+      ["item-turn-0-0", 0],
+      ["item-turn-0-1", 1],
+      ["item-turn-0-2", 4],
+      ["item-turn-1-0", 5],
+      ["item-turn-1-1", 2],
+      ["item-turn-1-2", 3],
     ]);
   });
 
   test("duplicate item identities keep later projections correct", () => {
     const projector = createTranscriptProjector();
     let model = hydratedTranscript(2);
-    projector.project(model, CONFIG);
-    model = applyNotification(
+    const before = projector.project(model, CONFIG);
+    model = historyUpdate(
       model,
-      {
-        method: "history/updated",
-        params: {
-          threadId: "thr_incremental",
-          ref: "ref_incremental",
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc", length: 3 },
-          turns: [{ id: "turn-collide", status: "completed", version: 1, itemsView: "" }],
-          items: [
-            {
-              type: "agentMessage",
-              id: "item-collide",
-              transcriptKey: "item-turn-0-0",
-              turnId: "turn-collide",
-              text: "duplicate identity",
-              status: "completed",
-              position: { entry: 2, item: 0 },
-            },
-          ],
-        },
-      } as AnyNotification,
       1002,
+      [{ ...wireMessage("turn-collide", 0, 2), id: "item-collide", transcriptKey: "item-turn-0-0" }],
+      [{ id: "turn-collide", status: "completed", version: 1, itemsView: "" }],
     );
     const collided = projector.project(model, CONFIG);
+    expect(collided.turns[0]).not.toBe(before.turns[0]);
     expect(collided).toEqual(projectThread(model, CONFIG));
-    // A payload edit to the earlier item now needs its own rank, not the
-    // duplicated identity's later rank.
-    model = applyNotification(
-      model,
-      {
-        method: "history/updated",
-        params: {
-          threadId: "thr_incremental",
-          ref: "ref_incremental",
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc", length: 4 },
-          turns: [],
-          items: [
-            {
-              type: "agentMessage",
-              id: "item-turn-0-0",
-              version: 2,
-              turnId: "turn-0",
-              text: "updated prefix item",
-              status: "completed",
-              position: { entry: 0, item: 0 },
-            },
-          ],
-        },
-      } as AnyNotification,
-      1003,
-    );
+    // A payload edit to the earlier item still gives it its own rank.
+    model = historyUpdate(model, 1003, [{ ...wireMessage("turn-0", 0, 0), version: 2, text: "updated prefix" }]);
     const updated = projector.project(model, CONFIG);
     expect(updated).toEqual(projectThread(model, CONFIG));
     expect(updated.anchors[0]).toMatchObject({ id: "item-turn-0-0", sourceIndex: 0 });

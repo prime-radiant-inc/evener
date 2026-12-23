@@ -721,12 +721,19 @@ function projectTurns(
   normalized: TranscriptDisplayConfigV1,
   vector: ContentVector,
   sourceIndexOf: (item: ItemModel) => number,
+  reused: readonly TurnProjection[] = [],
 ): TurnProjection[] {
   // Rounds whose first reply already took the round key (see displayKeyFor).
   const keyedRounds = new Set<string>();
   const parts: TurnProjection[] = [];
   let projectedIndex = 0;
-  for (const turn of turns) {
+  for (const part of reused) {
+    for (const key of part.tookRoundKeys) keyedRounds.add(key);
+    parts.push(part);
+    projectedIndex += part.entryCount;
+  }
+  for (const [index, turn] of turns.entries()) {
+    if (index < reused.length) continue;
     const part = projectTurn(turn, normalized, vector, sourceIndexOf, keyedRounds, projectedIndex);
     parts.push(part);
     projectedIndex += part.entryCount;
@@ -766,26 +773,23 @@ interface HeldProjection {
  * classification, and every other turn's entries, anchors and disclosure ids
  * all stand: only the streaming turn is re-projected.
  *
- * Correctness rests on these checks, and failing any one falls back to the full
- * derivation (projectThread). That fallback is what makes out-of-order and
- * older-sequence arrivals safe rather than special-cased.
+ * Correctness rests on four checks, and failing any one falls back to a full
+ * derivation. That fallback is what makes out-of-order and older-sequence
+ * arrivals safe rather than special-cased.
  *
  *  1. the config fingerprint is unchanged;
- *  2. the turn list did not shrink and every retained index still has the same
- *     turn id;
- *  3. every changed turn's payload-only update keeps its (identity, position)
- *     item sequence, so every rank stands. When a tail append or item-sequence
- *     edit changes ranks, every changed or appended item must sort at or after
- *     every unchanged prefix item; the prefix's ranks then stand and only the
- *     suffix is re-projected with fresh ranks. A shared identity is ambiguous
- *     and takes the full path;
+ *  2. the turn list has the same length and the same turn id at every index;
+ *  3. every turn that changed still has the same (identity, position) item
+ *     sequence, so the position-sorted document - and therefore every global
+ *     sourceIndex - is unchanged. A structural change takes a full rank
+ *     derivation, which still reuses an object-identical prefix until its
+ *     authoritative ranks differ;
  *  4. a reused turn's running projected index still matches its start index,
- *     so its anchors' global indexes stay true;
- *  5. reused prefix turns replay their claimed round display keys before any
- *     rebuilt suffix turn claims its own.
+ *     so its anchors' global indexes stay true.
  *
- * A rebuilt suffix turn re-claims its display keys in order, and a turn that
- * moved its own position in the turn list never reaches the reuse path at all.
+ * The turn ids and the reused prefix are what make a changed round key safe: a
+ * rebuilt turn re-claims its display keys in order, and a turn that moved its
+ * own position in the turn list never reaches the reuse path at all.
  */
 export interface TranscriptProjector {
   /** Derives the projection of `model` at `config`, reusing whatever the
@@ -805,123 +809,30 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
     if (model.turns === held.turns) return held.projection;
     const turns = model.turns;
     const previous = held.parts;
-    if (turns.length < previous.length) return this.rebuild(model, config);
+    if (turns.length !== previous.length) return this.rebuild(model, config);
     let firstChanged = -1;
-    const shared = Math.min(turns.length, previous.length);
-    for (let index = 0; index < shared; index += 1) {
-      const turn = turns[index];
+    for (const [index, turn] of turns.entries()) {
       const cached = previous[index];
-      if (turn === undefined || cached === undefined || cached.turn.id !== turn.id) {
-        return this.rebuild(model, config);
-      }
+      if (cached === undefined || cached.turn.id !== turn.id) return this.rebuild(model, config);
       if (firstChanged === -1 && cached.turn !== turn) firstChanged = index;
     }
-    if (firstChanged === -1 && turns.length > previous.length) firstChanged = previous.length;
     // Every turn is the same object, so the two models project identically: the
     // projection reads nothing else off the model.
     if (firstChanged === -1) {
       this.held = { ...held, turns };
       return held.projection;
     }
+    // A changed turn whose items moved in the position-sorted document
+    // invalidates every rank at or after it, so only the full rank derivation
+    // is safe; it retains an unchanged prefix whose ranks still match.
+    for (let index = firstChanged; index < turns.length; index += 1) {
+      const turn = turns[index];
+      const cached = previous[index];
+      if (turn === undefined || cached === undefined || turn === cached.turn) continue;
+      if (!sameRankInputs(cached.turn, turn)) return this.rebuild(model, config);
+    }
     const ranks = held.rankByIdentity;
     if (ranks === undefined) return this.rebuild(model, config);
-    // A changed turn whose items moved in the position-sorted document
-    // invalidates every rank at or after it. Retain the unchanged prefix when
-    // every changed or appended item sorts at or after all prefix items, so
-    // the prefix's ranks stand and only the suffix needs fresh ranks.
-    let ranksChanged = turns.length !== previous.length;
-    if (!ranksChanged) {
-      for (let index = firstChanged; index < turns.length; index += 1) {
-        const turn = turns[index];
-        const cached = previous[index];
-        if (turn === undefined || cached === undefined) return this.rebuild(model, config);
-        if (cached.turn === turn) continue;
-        if (!sameRankInputs(cached.turn, turn)) {
-          ranksChanged = true;
-          break;
-        }
-      }
-    }
-    if (ranksChanged) {
-      if (firstChanged === 0) return this.rebuild(model, config);
-      let prefixItemCount = 0;
-      let hasPrefixItem = false;
-      let prefixMaxPosition: ItemModel["position"];
-      const nextRanks = new Map<string, number>();
-      for (let index = 0; index < firstChanged; index += 1) {
-        const cached = previous[index];
-        if (cached === undefined) return this.rebuild(model, config);
-        for (const item of cached.turn.items) {
-          if (!hasPrefixItem || comparePositions(item.position, prefixMaxPosition) > 0) {
-            prefixMaxPosition = item.position;
-            hasPrefixItem = true;
-          }
-          const identity = itemRankIdentity(item);
-          const rank = ranks.get(identity);
-          if (rank === undefined) return this.rebuild(model, config);
-          nextRanks.set(identity, rank);
-          prefixItemCount += 1;
-        }
-      }
-      const afterPrefix = (items: readonly ItemModel[]): boolean => {
-        if (!hasPrefixItem) return true;
-        for (const item of items) {
-          if (comparePositions(item.position, prefixMaxPosition) < 0) return false;
-        }
-        return true;
-      };
-      for (let index = firstChanged; index < previous.length; index += 1) {
-        const cached = previous[index];
-        if (cached === undefined || !afterPrefix(cached.turn.items)) return this.rebuild(model, config);
-      }
-      const suffixItems: ItemModel[] = [];
-      for (let index = firstChanged; index < turns.length; index += 1) {
-        const turn = turns[index];
-        if (turn === undefined || !afterPrefix(turn.items)) return this.rebuild(model, config);
-        for (const item of turn.items) suffixItems.push(item);
-      }
-      const orderedSuffix = positionOrderedItems(suffixItems);
-      const suffixRank = new Map<ItemModel, number>();
-      let uniqueIdentities = true;
-      for (const [index, item] of orderedSuffix.entries()) {
-        const rank = prefixItemCount + index;
-        suffixRank.set(item, rank);
-        const identity = itemRankIdentity(item);
-        if (nextRanks.has(identity)) uniqueIdentities = false;
-        else nextRanks.set(identity, rank);
-      }
-      if (!uniqueIdentities) return this.rebuild(model, config);
-      const parts: TurnProjection[] = [];
-      const keyedRounds = new Set<string>();
-      let projectedIndex = 0;
-      for (let index = 0; index < turns.length; index += 1) {
-        const turn = turns[index];
-        if (turn === undefined) return this.rebuild(model, config);
-        if (index < firstChanged) {
-          const cached = previous[index];
-          if (cached === undefined || cached.turn !== turn || cached.startIndex !== projectedIndex) {
-            return this.rebuild(model, config);
-          }
-          for (const key of cached.tookRoundKeys) keyedRounds.add(key);
-          parts.push(cached);
-          projectedIndex += cached.entryCount;
-          continue;
-        }
-        const part = projectTurn(
-          turn,
-          held.normalized,
-          held.vector,
-          (item) => suffixRank.get(item) ?? 0,
-          keyedRounds,
-          projectedIndex,
-        );
-        parts.push(part);
-        projectedIndex += part.entryCount;
-      }
-      const projection = assembleProjection(parts, held.normalized);
-      this.held = { ...held, turns, parts, rankByIdentity: nextRanks, projection };
-      return projection;
-    }
     const parts: TurnProjection[] = [];
     // Rounds whose first reply already took the round key (see displayKeyFor),
     // replayed from the reused turns so a rebuilt turn's display key matches
@@ -980,7 +891,30 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
     for (const [item, index] of byObject) {
       byIdentity.set(itemRankIdentity(item), index);
     }
-    const parts = projectTurns(model.turns, normalized, vector, (item) => byObject.get(item) ?? 0);
+    const rankByIdentity = byIdentity.size === itemCount ? byIdentity : undefined;
+    const held = this.held;
+    const heldRanks = held?.rankByIdentity;
+    const reused: TurnProjection[] = [];
+    if (held !== undefined && held.configKey === configKey && heldRanks !== undefined && rankByIdentity !== undefined) {
+      let projectedIndex = 0;
+      for (let index = 0; index < model.turns.length && index < held.parts.length; index += 1) {
+        const cached = held.parts[index];
+        const turn = model.turns[index];
+        if (cached === undefined || turn === undefined || cached.turn !== turn) break;
+        let ranksStand = true;
+        for (const item of turn.items) {
+          const identity = itemRankIdentity(item);
+          if (rankByIdentity.get(identity) !== heldRanks.get(identity)) {
+            ranksStand = false;
+            break;
+          }
+        }
+        if (!ranksStand || cached.startIndex !== projectedIndex) break;
+        reused.push(cached);
+        projectedIndex += cached.entryCount;
+      }
+    }
+    const parts = projectTurns(model.turns, normalized, vector, (item) => byObject.get(item) ?? 0, reused);
     const projection = assembleProjection(parts, normalized);
     this.held = {
       configKey,
@@ -990,7 +924,7 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
       parts,
       // A shared identity would make the identity lookup ambiguous; the
       // object-keyed map stays authoritative and reuse is disabled.
-      rankByIdentity: byIdentity.size === itemCount ? byIdentity : undefined,
+      rankByIdentity,
       projection,
     };
     return projection;
