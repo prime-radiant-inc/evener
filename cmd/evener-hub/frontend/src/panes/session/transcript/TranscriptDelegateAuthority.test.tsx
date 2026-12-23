@@ -42,6 +42,47 @@ afterEach(() => {
   resetWorkspaceStoreForTests();
 });
 
+test("appending a tool in the active turn leaves its settled sibling alone", async ({ onTestFinished }) => {
+  const geometry = installTranscriptGeometry(() => ({ width: 700, viewportHeight: 500, rowHeights: [80, 80, 0] }));
+  onTestFinished(() => geometry.restore());
+  const model = seedCurrentDelegate(activityRef, "dlg_work", "running");
+  const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
+  let reads = 0;
+  const file: ItemModel = {
+    id: "read",
+    turnId: "t1",
+    type: "commandExecution",
+    status: "completed",
+    text: "",
+    toolName: "read_file",
+    argumentsJSON: JSON.stringify({ file_path: "example.txt" }),
+    get outputImages() {
+      reads++;
+      return undefined;
+    },
+  };
+  const next = { ...file, id: "write", toolName: "write_file" };
+  const body = (items: ItemModel[]) => (
+    <TranscriptBody
+      model={{ ...model, turns: [{ id: file.turnId, status: "inProgress", items }] }}
+      config={config}
+      surface="live"
+      sessionRef={model.ref}
+      disclosureScope="live:append"
+    />
+  );
+  reads = 0;
+  const { rerender } = render(body([file]));
+  await act(async () => geometry.notify());
+  const first = screen.getByTestId("tool-call-item");
+  expect(reads).toBeGreaterThan(0);
+  reads = 0;
+  await act(async () => rerender(body([file, next])));
+  expect(screen.getAllByTestId("tool-call-item").map((node) => node.dataset.itemId)).toEqual([file.id, next.id]);
+  expect(screen.getAllByTestId("tool-call-item")[0]).toBe(first);
+  expect(reads).toBe(0);
+});
+
 test("inline activity updates only the affected tool without remeasuring the transcript", async ({
   onTestFinished,
 }) => {

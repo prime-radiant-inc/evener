@@ -463,11 +463,11 @@ export function TranscriptBody({
   const openers = useMemo(() => exchangeOpenersFor(hydratedModel.turns), [hydratedModel.turns]);
   const closers = useMemo(() => exchangeClosersFor(hydratedModel.turns), [hydratedModel.turns]);
   const agentLabel = modelLabel(model.modelProvider, model.model);
+  // Disclosure membership belongs to the provider's Full baseline. Appending
+  // another disclosure does not change how a mounted item renders.
   const itemRenderFingerprint = [
     configFingerprint(config),
     JSON.stringify(projection.metadata),
-    eligibleDisclosureIds.join("\0"),
-    fullBaselineDisclosureIds.join("\0"),
     surface,
     sessionRef,
     disclosureScope,
@@ -479,9 +479,7 @@ export function TranscriptBody({
     () =>
       createTranscriptRenderContext({
         config,
-        projection,
-        eligibleDisclosureIds,
-        fullBaselineDisclosureIds,
+        metadata: projection.metadata,
         surface,
         sessionRef,
         disclosureScope,
