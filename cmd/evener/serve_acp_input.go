@@ -564,6 +564,7 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 	}
 	w.wg.Go(func() {
 		result := w.awaitPrompt(results, stop, 5*time.Second)
+		result = w.maybeRunTurnSeamCompaction(run, result, stop)
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.settleLocked(run, result)

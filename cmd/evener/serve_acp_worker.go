@@ -26,12 +26,17 @@ import (
 )
 
 type acpRun struct {
-	id            string
-	claim         agent.HeadlessInputClaim
-	updates       *acpUpdates
-	done          chan struct{}
-	stop          chan struct{}
-	harnessExited bool
+	id                     string
+	claim                  agent.HeadlessInputClaim
+	updates                *acpUpdates
+	done                   chan struct{}
+	stop                   chan struct{}
+	harnessExited          bool
+	suppressUpdates        bool
+	internalCompaction     bool
+	compactedThisTurn      bool
+	compactionStatus       acp.CompactionStatus
+	compactionEventEmitted atomic.Bool
 }
 
 const acpHarnessExited = "The harness exited. Saved history is available; start a new thread to continue."
@@ -63,23 +68,27 @@ type acpWorker struct {
 	srv atomic.Pointer[server.Server]
 	// delegates is the delegate lifecycle controller this worker hosts, and
 	// driver the runtime it drives. Both are published once setup binds them.
-	delegates  atomic.Pointer[acpdelegate.Controller]
-	driver     *acpDelegateDriver
-	surfaces   *acpMCPService
-	fullHost   *acpFullHost
-	unwrapTool func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
+	delegates               atomic.Pointer[acpdelegate.Controller]
+	driver                  *acpDelegateDriver
+	surfaces                *acpMCPService
+	fullHost                *acpFullHost
+	unwrapTool              func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
+	autoApprovePermission   func(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
+	compactCommandAvailable atomic.Bool
 	// shuttingDown fences new admissions and new turns once the shutdown starts.
 	shuttingDown atomic.Bool
 	// intentional records that the shutdown was requested, not signalled: only a
 	// requested shutdown durably closes every child.
-	intentional    atomic.Bool
-	mu             sync.Mutex // Serializes admission, observed items, and the terminal boundary.
-	child          *acpclient.Session
-	active         *acpRun
-	dead           bool
-	pending        map[string]*acpPendingPermission
-	nextPermission uint64
-	wg             sync.WaitGroup
+	intentional       atomic.Bool
+	mu                sync.Mutex // Serializes admission, observed items, and the terminal boundary.
+	child             *acpclient.Session
+	active            *acpRun
+	pendingCompaction *acpPendingCompaction
+	seenCompactions   map[acp.CompactionId]struct{}
+	dead              bool
+	pending           map[string]*acpPendingPermission
+	nextPermission    uint64
+	wg                sync.WaitGroup
 	// receiptFallbackTurn and receiptFallbackMutation scope a degraded
 	// mutation-status answer after a journal fault: only the turn or mutation
 	// that crossed the failed boundary is withheld.
@@ -120,9 +129,15 @@ func (w *acpWorker) setHarnessFailure(text string) {
 }
 
 func (w *acpWorker) Update(_ context.Context, n acp.SessionNotification) error {
+	if n.Update.AvailableCommandsUpdate != nil {
+		w.observeAvailableCommands(n.Update.AvailableCommandsUpdate)
+	}
+	if n.Update.CompactionUpdate != nil {
+		w.observeCompactionUpdate(n.Update.CompactionUpdate)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.active == nil {
+	if w.active == nil || w.active.suppressUpdates {
 		return nil
 	}
 	return w.active.updates.Apply(n.Update)
@@ -162,7 +177,7 @@ func (w *acpWorker) unavailableLocked() bool { return w.dead || w.child == nil |
 func (w *acpWorker) promptLive() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.active != nil
+	return w.active != nil && !w.active.internalCompaction
 }
 
 // activeTurnID names the parent turn a delegated start belongs to. It is read
@@ -171,7 +186,7 @@ func (w *acpWorker) promptLive() bool {
 func (w *acpWorker) activeTurnID() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.active == nil {
+	if w.active == nil || w.active.internalCompaction {
 		return ""
 	}
 	return w.active.id
@@ -217,6 +232,10 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 		w.setHarnessFailure(acpHarnessExited)
 	}
 	w.emit(events.New(events.ExecutionEndedData{TurnID: run.id, Status: acpWireTurnStatus(status)}))
+	if w.pendingCompaction != nil && w.pendingCompaction.TurnID == run.id {
+		w.pendingCompaction = nil
+		w.clearCompactionLatchFile()
+	}
 	w.active = nil
 	close(run.done)
 	started := false

@@ -412,7 +412,13 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 	displayName := name
 	displayInput := input
 	if p.unwrapTool != nil {
-		if unwrappedName, unwrappedInput, ok := p.unwrapTool(name, input); ok {
+		// Name is authoritative when populated; fall back to Title only when
+		// Name is absent (as pi-acp sends on mcp__evener__* tool updates).
+		candidate := name
+		if candidate == "" {
+			candidate = title
+		}
+		if unwrappedName, unwrappedInput, ok := p.unwrapTool(candidate, input); ok {
 			displayName = acpDisplayText(unwrappedName)
 			displayInput = unwrappedInput
 			if len(displayInput) > acpItemBytes {

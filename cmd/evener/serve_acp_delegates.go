@@ -219,11 +219,12 @@ func (w *acpWorker) installDelegateStops(srv *server.Server) {
 // acpDelegateObserver keeps the current run's trailing-text capture. It holds a
 // swappable pointer so a follow-up run reads only its own text.
 type acpDelegateObserver struct {
-	mu      sync.Mutex
-	capture *acpTrailingText
-	updates *acpUpdates
-	breach  chan acpBreach
-	store   *acpbridge.Store
+	mu          sync.Mutex
+	capture     *acpTrailingText
+	updates     *acpUpdates
+	breach      chan acpBreach
+	store       *acpbridge.Store
+	autoApprove func(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
 }
 
 // begin starts one run's observation: its trailing text, its bounded activity
@@ -268,14 +269,25 @@ func (o *acpDelegateObserver) Update(_ context.Context, n acp.SessionNotificatio
 	return nil
 }
 
-// Permission denies every request: a delegated child has no human to answer it.
-// The refusal leaves one bounded SYSTEM observation in the child's transcript,
-// so the auto-cancel is auditable without reaching the root's permission
-// surface.
+// Permission auto-approves requests scoped strictly to Evener's own MCP server
+// when configured by a full-mode adapter, and denies every other request: a
+// delegated child has no human to answer vendor prompts. Each refusal leaves
+// one bounded SYSTEM observation in the child's transcript, so the auto-cancel
+// is auditable without reaching the root's permission surface.
 func (o *acpDelegateObserver) Permission(_ context.Context, r acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	o.mu.Lock()
 	store := o.store
+	autoApprove := o.autoApprove
 	o.mu.Unlock()
+	if autoApprove != nil && len(r.Options) > 0 && len(r.Options) <= 32 {
+		if optID, ok := autoApprove(r); ok && optID != "" {
+			for _, offered := range r.Options {
+				if offered.OptionId == optID && offered.Name != "" {
+					return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(optID)}, nil
+				}
+			}
+		}
+	}
 	if store != nil {
 		_ = store.RecordSystemObservation(fmt.Sprintf(
 			"auto-cancelled a delegated child's permission request for tool call %q: a delegated child has no human to answer it",
@@ -518,6 +530,8 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 		childSurfaces *acpMCPService
 		childTasks    *taskpkg.TaskStore
 		unwrapTool    func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
+		autoApprove   func(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
+		launchSpec    acpFullLaunchSpec
 		promptLive    = &atomic.Bool{}
 	)
 	cleanupFull := func() {
@@ -569,16 +583,22 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 			if resume {
 				if childMeta, err := schema.LoadSessionMeta(d.stateDir, child.ChildSessionID); err == nil {
 					childFullHost.session.SyncExternalNotes(childMeta.HumanNote, childMeta.AgentNote, childMeta.SessionURLs)
+					childFullHost.session.SyncExternalSkills(childMeta.Skills)
 				}
 			}
 			childSurfaces.bindFullHost(childFullHost.session)
 			unwrapTool = childFullHost.adapter.unwrapToolCall
+			if !d.fullRevoked {
+				autoApprove = childFullHost.adapter.autoApprovePermission
+			}
 			childDir, dirErr := schema.SessionDir(d.stateDir, child.ChildSessionID)
 			if dirErr != nil {
 				cleanupFull()
 				return fail(dirErr)
 			}
-			if prepErr := childFullHost.adapter.prepareLaunch(cmd, childDir, child.ChildSessionID, childFullHost.session.SystemPrompt(), fullHostMCPTools(childFullHost.session)); prepErr != nil {
+			var prepErr error
+			launchSpec, prepErr = childFullHost.adapter.prepareLaunch(cmd, profile, childDir, child.ChildSessionID, childFullHost.session.SystemPrompt(), fullHostMCPTools(childFullHost.session))
+			if prepErr != nil {
 				cleanupFull()
 				return fail(prepErr)
 			}
@@ -589,8 +609,11 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 			}
 		}
 	}
-	observer := &acpDelegateObserver{store: store}
-	session, err := acpclient.Open(startup, cmd, child.WorkingDir, vendorID, mcpServers, observer, profile.Secrets(cmd))
+	observer := &acpDelegateObserver{store: store, autoApprove: autoApprove}
+	session, err := acpclient.OpenWithOptions(startup, cmd, child.WorkingDir, vendorID, mcpServers, observer, profile.Secrets(cmd), acpclient.OpenOptions{
+		SystemPrompt: launchSpec.SystemPrompt,
+		SessionMeta:  launchSpec.SessionMeta,
+	})
 	if err != nil {
 		if session != nil {
 			// Open kept the handle because its close could not confirm exit, so

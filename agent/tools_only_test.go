@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -326,5 +327,136 @@ func TestInvokeExternalToolRefusesNativeSession(t *testing.T) {
 	sess := newTestSession(t)
 	if _, err := sess.InvokeExternalTool(t.Context(), "call-native-1", "read_file", json.RawMessage(`{"file_path":"sample.txt"}`)); !errors.Is(err, ErrNotToolsOnlySession) {
 		t.Fatalf("InvokeExternalTool on native session err = %v, want ErrNotToolsOnlySession", err)
+	}
+}
+
+func TestToolsOnlyExternalCompactionAndSkillReload(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	skillsDir := filepath.Join(workDir, "skills")
+	skillDir := filepath.Join(skillsDir, "deploy-helper")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("mkdir skill dir: %v", err)
+	}
+	skillBody := "---\nname: deploy-helper\ndescription: Deployment checklist\n---\n\nSENTINEL_SKILL_BODY_9001\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillBody), 0o644); err != nil {
+		t.Fatalf("write SKILL.md: %v", err)
+	}
+
+	var gotReqs []ExternalCompactionRequest
+	var persistedSkills *schema.SkillLifecycleSnapshot
+	prof := provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{HarnessID: "claude"})
+	root, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:  true,
+		StateDir:   t.TempDir(),
+		SkillsDirs: []string{skillsDir},
+		ExternalUpdateMeta: func(update func(*schema.SessionMeta)) error {
+			m := schema.SessionMeta{}
+			update(&m)
+			if m.Skills != nil {
+				cloned := m.Skills.Clone()
+				persistedSkills = &cloned
+			}
+			return nil
+		},
+		ExternalCompaction: func(_ context.Context, req ExternalCompactionRequest) (string, error) {
+			gotReqs = append(gotReqs, req)
+			return "EXTERNAL_COMPACT_ACK", nil
+		},
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(ToolsOnly root): %v", err)
+	}
+	defer root.Close()
+
+	// Root with ExternalCompaction registers compact_context.
+	var rootHasCompact bool
+	for _, d := range root.ExternalToolDefinitions() {
+		if d.Name == "compact_context" {
+			rootHasCompact = true
+		}
+	}
+	if !rootHasCompact {
+		t.Fatal("expected compact_context to be registered when ExternalCompaction is set on root")
+	}
+
+	// Activate skill via use_skill so it enters the session's skill inventory.
+	useRes, err := root.InvokeExternalTool(t.Context(), "call-skill-1", "use_skill", json.RawMessage(`{"skill_name":"deploy-helper"}`))
+	if err != nil || useRes.IsError {
+		t.Fatalf("use_skill: res=%+v err=%v", useRes, err)
+	}
+
+	// Clear-only call routes with ClearOnly=true and ReloadSkillsState="absent".
+	clearRes, err := root.InvokeExternalTool(t.Context(), "call-compact-clear", "compact_context", json.RawMessage(`{"note_to_self":""}`))
+	if err != nil || clearRes.IsError {
+		t.Fatalf("compact_context clear: res=%+v err=%v", clearRes, err)
+	}
+	if len(gotReqs) != 1 || !gotReqs[0].ClearOnly || gotReqs[0].ReloadSkillsState != "absent" {
+		t.Fatalf("unexpected clear compaction request: %+v", gotReqs)
+	}
+
+	// Full request forwards note, instructions, and validated reload_skills list.
+	reqRes, err := root.InvokeExternalTool(t.Context(), "call-compact-1", "compact_context", json.RawMessage(`{"note_to_self":"SENTINEL_NOTE_55","compaction_instructions":"KEEP_DECISIONS_77","reload_skills":["deploy-helper"]}`))
+	if err != nil || reqRes.IsError || reqRes.Output != "EXTERNAL_COMPACT_ACK" {
+		t.Fatalf("compact_context request: res=%+v err=%v", reqRes, err)
+	}
+	if len(gotReqs) != 2 {
+		t.Fatalf("expected 2 ExternalCompaction calls, got %d", len(gotReqs))
+	}
+	r := gotReqs[1]
+	if r.ClearOnly || r.NoteToSelf != "SENTINEL_NOTE_55" || r.CompactionInstructions != "KEEP_DECISIONS_77" || r.ReloadSkillsState != "valid" || !slices.Equal(r.ReloadSkills, []string{"deploy-helper"}) {
+		t.Fatalf("unexpected compaction request: %+v", r)
+	}
+
+	// RenderExternalPostCompactionHandoff includes verbatim note and reloaded skill body.
+	handoff := root.RenderExternalPostCompactionHandoff(t.Context(), r.NoteToSelf, r.ReloadSkills, r.ReloadSkillsState, r.ReloadSkillsError)
+	if !strings.Contains(handoff, "SENTINEL_NOTE_55") || !strings.Contains(handoff, "SENTINEL_SKILL_BODY_9001") {
+		t.Fatalf("handoff missing note or skill body: %q", handoff)
+	}
+
+	// Skill inventory must persist to SessionMeta.Skills and restore cleanly via SyncExternalSkills.
+	if persistedSkills == nil || persistedSkills.Inventory["deploy-helper"].Ordinary == nil {
+		t.Fatalf("expected use_skill in ToolsOnly mode to persist skill inventory, got %+v", persistedSkills)
+	}
+	resumed, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:  true,
+		SkillsDirs: []string{skillsDir},
+		ExternalCompaction: func(_ context.Context, req ExternalCompactionRequest) (string, error) {
+			gotReqs = append(gotReqs, req)
+			return "RESUMED_ACK", nil
+		},
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(ToolsOnly resumed): %v", err)
+	}
+	defer resumed.Close()
+	resumed.SyncExternalSkills(persistedSkills)
+	resumedReq, err := resumed.InvokeExternalTool(t.Context(), "call-compact-resumed", "compact_context", json.RawMessage(`{"note_to_self":"RESUMED_NOTE","reload_skills":["deploy-helper"]}`))
+	if err != nil || resumedReq.IsError {
+		t.Fatalf("resumed compact_context: res=%+v err=%v", resumedReq, err)
+	}
+	if last := gotReqs[len(gotReqs)-1]; last.ReloadSkillsState != "valid" || !slices.Equal(last.ReloadSkills, []string{"deploy-helper"}) {
+		t.Fatalf("resumed compact_context reload selection = %+v, want valid [deploy-helper]", last)
+	}
+
+	// Delegated ToolsOnlyChild never registers compact_context even if callback is passed.
+	child, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:      true,
+		ToolsOnlyChild: true,
+		ExternalCompaction: func(_ context.Context, _ ExternalCompactionRequest) (string, error) {
+			return "", nil
+		},
+		testOnly: testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(ToolsOnlyChild): %v", err)
+	}
+	defer child.Close()
+	for _, d := range child.ExternalToolDefinitions() {
+		if d.Name == "compact_context" {
+			t.Fatal("ToolsOnlyChild must never register compact_context")
+		}
 	}
 }

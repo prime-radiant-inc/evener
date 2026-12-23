@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,17 @@ var ErrToolsOnlySession = errors.New("session is configured for external tool ho
 // ErrNotToolsOnlySession is returned when InvokeExternalTool is called on a
 // native LLM-loop Session.
 var ErrNotToolsOnlySession = errors.New("session is not configured for external tool hosting")
+
+// ExternalCompactionRequest carries the parsed arguments of a compact_context
+// call on a ToolsOnly root session.
+type ExternalCompactionRequest struct {
+	NoteToSelf             string
+	CompactionInstructions string
+	ReloadSkills           []string
+	ReloadSkillsState      string
+	ReloadSkillsError      string
+	ClearOnly              bool
+}
 
 // ExternalToolResult is the structured outcome of one InvokeExternalTool call.
 type ExternalToolResult struct {
@@ -266,6 +278,21 @@ func (s *Session) SyncExternalNotes(humanNote, agentNote string, urls []schema.S
 	s.notesCommitted.Store(&next)
 }
 
+// SyncExternalSkills restores persisted skill activation inventory onto a
+// resumed ToolsOnly session so post-resume compact_context reload_skills
+// selections and reminders recognize previously activated skills.
+func (s *Session) SyncExternalSkills(skills *schema.SkillLifecycleSnapshot) {
+	if s == nil || !s.cfg.ToolsOnly || skills == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.skillLifecycle = skills.Clone()
+	if s.skillLifecycle.Inventory == nil {
+		s.skillLifecycle.Inventory = map[string]schema.SkillInventoryEntry{}
+	}
+}
+
 // SyncExternalHumanNote updates only the committed human whiteboard on a
 // ToolsOnly session without touching live agentNote or sessionURLs.
 func (s *Session) SyncExternalHumanNote(humanNote string) {
@@ -323,4 +350,62 @@ func ReconcileLostJobs(stateDir, sessionID string) error {
 // to persisted disk reads.
 func IsJobStoreClosed(err error) bool {
 	return errors.Is(err, jobstore.ErrStoreClosed)
+}
+
+// RenderExternalPostCompactionHandoff renders the continuation text injected
+// after an external ACP harness finishes /compact: the verbatim pre-compaction
+// note_to_self (when non-empty) plus any authorized reload_skills bodies (or
+// the loaded-skill inventory reminder when reload_skills was omitted/invalid).
+func (s *Session) RenderExternalPostCompactionHandoff(ctx context.Context, noteToSelf string, reloadSkills []string, reloadState, reloadErr string) string {
+	var parts []string
+	if strings.TrimSpace(noteToSelf) != "" {
+		parts = append(parts, renderNoteHandoff(noteToSelf))
+	}
+	if s == nil {
+		return strings.Join(parts, "\n\n")
+	}
+	inventory := s.skillInventorySnapshot()
+	switch reloadState {
+	case "valid":
+		for _, name := range reloadSkills {
+			entry, ok := inventory[name]
+			if !ok || entry.Ordinary == nil {
+				continue
+			}
+			source := entry.Ordinary.Identity
+			inv := skillInvocation{
+				Name:         name,
+				Route:        "compaction_reload",
+				InvocationID: "acp-compact:" + name,
+				Source:       &source,
+			}
+			prepared, err := s.prepareSkillActivations(ctx, []skillInvocation{inv})
+			if err != nil {
+				parts = append(parts, fmt.Sprintf("Skill %q could not be reloaded after compaction: %v", name, err))
+				continue
+			}
+			for _, item := range prepared.Items {
+				if text := strings.TrimSpace(item.Rendered.Content); text != "" {
+					parts = append(parts, text)
+				}
+			}
+		}
+	default:
+		summary, diagnostics := s.skillInventorySummary(ctx)
+		if len(summary) > 0 {
+			reminder := schema.SkillReloadReminder{
+				Selection: schema.SkillReloadSelection{
+					State:     reloadState,
+					Names:     slices.Clone(reloadSkills),
+					ErrorCode: reloadErr,
+				},
+				Inventory:   summary,
+				Diagnostics: skillInventoryDiagnostics(diagnostics),
+			}
+			if content := strings.TrimSpace(renderSkillReloadReminder(reminder, s.canInstructTool("use_skill"))); content != "" {
+				parts = append(parts, content)
+			}
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }

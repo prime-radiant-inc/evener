@@ -123,6 +123,7 @@ type toolDeps struct {
 	// request (note + instructions + reload selection) and current pressure to
 	// the handler.
 	requestSkillCompaction func(ctx context.Context, note, instructions string, selection schema.SkillReloadSelection) (uint64, error)
+	externalCompaction     func(ctx context.Context, req ExternalCompactionRequest) (string, error)
 	pressure               func() float64
 	hasFoldableHistory     func() bool
 
@@ -417,6 +418,7 @@ func newToolDeps(s *Session) *toolDeps {
 			fetch: s.webFetch,
 		},
 		requestSkillCompaction:            s.requestSkillCompaction,
+		externalCompaction:                s.cfg.ExternalCompaction,
 		pressure:                          s.contextPressure,
 		hasFoldableHistory:                s.hasFoldableHistory,
 		skillInventory:                    s.skillInventorySnapshot,
@@ -570,6 +572,8 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	registerNotesTools(reg, deps)
 	if !s.cfg.ToolsOnly {
 		registerWorktreeTool(reg, deps)
+		registerCompactTool(reg, deps)
+	} else if !s.cfg.ToolsOnlyChild && s.cfg.ExternalCompaction != nil {
 		registerCompactTool(reg, deps)
 	}
 	registerWebTools(reg, deps)

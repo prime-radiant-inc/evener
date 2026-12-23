@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/sandbox"
@@ -877,9 +878,27 @@ func (s *Session) skillToolActivate(ctx context.Context, skillName, toolCallID s
 	identity := skillContentIdentity(item)
 	s.mu.Lock()
 	prior := s.skillLifecycle.Inventory[identity.Name].Ordinary
-	provisional := prior != nil && prior.Identity == identity
+	provisional := !s.cfg.ToolsOnly && prior != nil && prior.Identity == identity
 	s.mu.Unlock()
 	activation := ordinaryActivationRecord(item, prior)
+	if s.cfg.ToolsOnly {
+		// ToolsOnly sessions have no native LLM dispatch loop to commit
+		// pending skill activations; returning the tool result over MCP is
+		// final delivery, so record the inventory entry, persist it to meta,
+		// and emit activation now.
+		s.mu.Lock()
+		if s.skillLifecycle.Inventory == nil {
+			s.skillLifecycle.Inventory = map[string]schema.SkillInventoryEntry{}
+		}
+		entry := s.skillLifecycle.Inventory[identity.Name]
+		actCopy := activation
+		entry.Ordinary = &actCopy
+		s.skillLifecycle.Inventory[identity.Name] = entry
+		s.skillLifecycle.Revision++
+		s.mu.Unlock()
+		_ = s.saveMeta()
+		s.emit(events.SkillActivatedData{Name: identity.Name})
+	}
 	outcome := schema.SkillActivationOutcome{
 		SessionID:    s.id,
 		InvocationID: invocationID,

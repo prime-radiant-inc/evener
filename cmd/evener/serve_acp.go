@@ -151,6 +151,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			return err
 		}
 		w.openInputStore()
+		w.recoverStaleCompactionLatch()
 		// The store's livelock proves the previous worker is gone: end the
 		// vendor it left running before this worker spawns its own.
 		acpbridge.ReapVendorGroup(stateDir, id)
@@ -232,6 +233,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 		}
 		if fullEver {
+			var externalCompaction func(ctx context.Context, req agent.ExternalCompactionRequest) (string, error)
+			if !fullRevoked {
+				externalCompaction = w.handleExternalCompaction
+			}
 			fullHost, err = openACPFullHost(acpFullHostOptions{
 				ctx:                  ctx,
 				profile:              profile,
@@ -243,6 +248,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				updateMeta:           surfaces.updateMetaThroughStore,
 				resumed:              resume != "",
 				externalChildSession: w.liveChildFullHostSession,
+				externalCompaction:   externalCompaction,
 				emit:                 w.emit,
 				diagOut:              deps.diagnosticOut(),
 			})
@@ -255,9 +261,13 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 					humanNote = canonical
 				}
 				fullHost.session.SyncExternalNotes(humanNote, resumedMeta.AgentNote, resumedMeta.SessionURLs)
+				fullHost.session.SyncExternalSkills(resumedMeta.Skills)
 			}
 			surfaces.bindFullHost(fullHost.session)
 			w.unwrapTool = fullHost.adapter.unwrapToolCall
+			if !fullRevoked {
+				w.autoApprovePermission = fullHost.adapter.autoApprovePermission
+			}
 		}
 		vendorID := ""
 		if resume != "" {
@@ -267,6 +277,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 		}
 		cmd := profile.NewCommand(ctx, cwd)
+		var launchSpec acpFullLaunchSpec
 		if fullEver && fullHost != nil {
 			sessionDir, dirErr := schema.SessionDir(stateDir, id)
 			if dirErr != nil {
@@ -276,7 +287,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			if delegationEver {
 				tools = append(tools, acpMCPDelegationTools()...)
 			}
-			if prepErr := fullHost.adapter.prepareLaunch(cmd, sessionDir, id, fullHost.session.SystemPrompt(), tools); prepErr != nil {
+			var prepErr error
+			launchSpec, prepErr = fullHost.adapter.prepareLaunch(cmd, profile, sessionDir, id, fullHost.session.SystemPrompt(), tools)
+			if prepErr != nil {
 				return nil, prepErr
 			}
 		}
@@ -288,7 +301,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		startup, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
 		launch.opened = true
-		child, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w, profile.Secrets(cmd), initial...)
+		child, err := acpclient.OpenWithOptions(startup, cmd, cwd, vendorID, servers, w, profile.Secrets(cmd), acpclient.OpenOptions{
+			InitialConfig:    initial,
+			SystemPrompt:     launchSpec.SystemPrompt,
+			SessionMeta:      launchSpec.SessionMeta,
+			EnableCompaction: launchSpec.EnableCompaction && !fullRevoked,
+		})
 		if err != nil {
 			if child != nil {
 				// Open kept the handle because its close could not confirm exit.

@@ -128,6 +128,15 @@ func peer(mode string) int {
 			if mode == "options-gate" {
 				caps = `{"loadSession":true,"sessionCapabilities":{"options":{}}}`
 			}
+			if mode == "full-options-new" || mode == "full-options-resume" {
+				if init.ClientCapabilities.Session == nil || init.ClientCapabilities.Session.Compaction == nil {
+					return 22
+				}
+				caps = `{"sessionCapabilities":{"resume":{},"systemPrompt":{"mode":{"override":{}}}}}`
+			}
+			if mode == "full-options-no-override" {
+				caps = `{"sessionCapabilities":{"systemPrompt":{}}}`
+			}
 			agentName := "peer-agent"
 			if named := os.Getenv("EVENER_ACP_TEST_AGENT_NAME"); named != "" {
 				agentName = named
@@ -173,9 +182,32 @@ func peer(mode string) int {
 				SessionId     string
 				McpServers    []json.RawMessage
 				ConfigOptions []acp.InitialSessionConfigOption
+				SystemPrompt  *acp.SystemPrompt `json:"systemPrompt"` //nolint:tagliatelle // ACP v1 wire schema uses camelCase keys
+				Meta          acp.Meta          `json:"_meta"`        //nolint:tagliatelle // ACP v1 wire schema uses _meta key
 			}
 			if json.Unmarshal(f.Params, &req) != nil || req.Cwd != cwd {
 				return 5
+			}
+			if mode == "full-options-new" || mode == "full-options-resume" {
+				if req.SystemPrompt == nil || req.SystemPrompt.Mode != acp.SystemPromptModeOverride || len(req.SystemPrompt.Content) != 1 || req.SystemPrompt.Content[0].Text == nil || req.SystemPrompt.Content[0].Text.Text != "SENTINEL_PROMPT_OVERRIDE" {
+					return 23
+				}
+				if string(req.Meta["sentinelKey"]) != `"SENTINEL_META_VAL"` {
+					return 24
+				}
+				if mode == "full-options-resume" {
+					if f.Method != "session/resume" || req.SessionId != "saved-full-9" {
+						return 25
+					}
+					sid = req.SessionId
+					response(f.ID, `{}`)
+					continue
+				}
+				if f.Method != "session/new" {
+					return 26
+				}
+				response(f.ID, `{"sessionId":"vendor-full-7"}`)
+				continue
 			}
 			if mode == "echo-secrets" {
 				fmt.Fprintln(os.Stderr, os.Getenv("EVENER_TEST_SECRET"), strings.Join(os.Args[1:], " "))
@@ -946,4 +978,53 @@ func TestAbortedPromptReleasesWaiters(t *testing.T) {
 			receive(ctx, t, o.canceled)
 		})
 	}
+}
+
+func TestOpenWithOptionsSystemPromptMetaAndCompaction(t *testing.T) {
+	opts := OpenOptions{
+		SystemPrompt: &acp.SystemPrompt{
+			Mode:    acp.SystemPromptModeOverride,
+			Content: []acp.ContentBlock{acp.TextBlock("SENTINEL_PROMPT_OVERRIDE")},
+		},
+		SessionMeta:      acp.Meta{"sentinelKey": json.RawMessage(`"SENTINEL_META_VAL"`)},
+		EnableCompaction: true,
+	}
+
+	t.Run("session_new", func(t *testing.T) {
+		c := command(t, "full-options-new")
+		ctx := deadline(t)
+		s, err := OpenWithOptions(ctx, c, c.Dir, "", nil, nil, nil, opts)
+		if err != nil {
+			t.Fatalf("OpenWithOptions(new): %v", err)
+		}
+		defer s.Close()
+		if got := s.ID(); got != "vendor-full-7" {
+			t.Fatalf("session ID = %q, want vendor-full-7", got)
+		}
+	})
+
+	t.Run("session_resume", func(t *testing.T) {
+		c := command(t, "full-options-resume")
+		ctx := deadline(t)
+		s, err := OpenWithOptions(ctx, c, c.Dir, "saved-full-9", nil, nil, nil, opts)
+		if err != nil {
+			t.Fatalf("OpenWithOptions(resume): %v", err)
+		}
+		defer s.Close()
+		if got := s.ID(); got != "saved-full-9" {
+			t.Fatalf("session ID = %q, want saved-full-9", got)
+		}
+	})
+
+	t.Run("refuses_unadvertised_override", func(t *testing.T) {
+		c := command(t, "full-options-no-override")
+		ctx := deadline(t)
+		s, err := OpenWithOptions(ctx, c, c.Dir, "", nil, nil, nil, opts)
+		if s != nil {
+			_ = s.Close()
+		}
+		if err == nil {
+			t.Fatal("expected OpenWithOptions to fail when agent does not advertise systemPrompt.mode.override")
+		}
+	})
 }
