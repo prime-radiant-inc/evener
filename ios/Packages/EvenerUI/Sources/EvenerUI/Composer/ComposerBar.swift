@@ -437,6 +437,7 @@ private struct ComposerActionButtons: View {
         HStack(alignment: .bottom, spacing: 0) {
             if actions.steer.isAvailable, actions.primary == .send {
                 SteerButton(disabled: preparing) { submit.run { try composer.steer() } }
+                    .padding(.leading, ConversationDock.gap)
             }
             switch actions.primary {
             case .stop:
