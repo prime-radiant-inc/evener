@@ -28,7 +28,15 @@ async function openHub(speech: SpeechSettings) {
   fake.on("evener/daemon/list", () => ({ defaultTimeoutMillis: 0, daemons: [] }));
   fake.on("evener/instance/list", () => ({
     instances: [
-      instance({ name: "chat", providerId: "anthropic", protocol: "anthropic", isDefault: true }),
+      instance({
+        name: "mixed",
+        providerId: "openai-compatible",
+        protocol: "anthropic",
+        isDefault: true,
+        activeSource: "file",
+      }),
+      instance({ name: "disabled", providerId: "openai-compatible", disabled: true }),
+      instance({ name: "hidden", providerId: "openai-compatible", hidden: true }),
       instance({ name: "lunaroute", providerId: "openai-compatible", activeSource: "file" }),
     ],
     availableProviders: [],
@@ -37,10 +45,23 @@ async function openHub(speech: SpeechSettings) {
   const region = await screen.findByRole("region", { name: "Dictation" });
   const ui = within(region);
   const provider = ui.getByRole<HTMLSelectElement>("combobox");
-  await waitFor(() => expect(Array.from(provider.options, (opt) => opt.value)).toEqual(["", "lunaroute"]));
+  await waitFor(() => expect(Array.from(provider.options, (opt) => opt.value)).toContain("lunaroute"));
   const save = ui.getByRole<HTMLButtonElement>("button", { name: "Save dictation" });
   return { fake, region, ui, provider, save, user: userEvent.setup() };
 }
+
+test("a gateway with a different default chat protocol can send a speech model choice for Hub validation", async () => {
+  const { fake, ui, provider, save, user } = await openHub(off);
+  expect(new Set(Array.from(provider.options, (opt) => opt.value))).toEqual(new Set(["", "mixed", "lunaroute"]));
+  fake.on("evener/settings/speech/set", () => ({ ...enabled, provider: "mixed" }));
+  await user.selectOptions(provider, "mixed");
+  await user.type(ui.getByRole("textbox"), enabled.model);
+  await user.click(save);
+  expect(fake.calls.at(-1)).toEqual({
+    method: "evener/settings/speech/set",
+    params: { expectedRevision: 0, provider: "mixed", model: enabled.model },
+  });
+});
 
 test("saves a custom speech model only on request, then turns dictation off with both fields empty", async () => {
   const { fake, region, ui, provider, save, user } = await openHub(off);

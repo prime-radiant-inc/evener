@@ -51,7 +51,9 @@ export function HubSpeech({ saved }: { saved: SpeechSettings }) {
 
   const options: SelectOption[] = [{ value: "", label: "Off" }];
   for (const row of instances) {
-    if (row.hidden || row.disabled || (row.protocol !== "openai-chat" && row.protocol !== "openai-responses")) continue;
+    // The default chat model can use a different protocol. The Hub
+    // validates the selected speech model's own transport on save.
+    if (row.hidden || row.disabled) continue;
     options.push({ value: row.name, label: row.name });
   }
   const missing = !options.some((option) => option.value === provider);
