@@ -1,7 +1,9 @@
-Rows that a Find match moved past while you typed now open when you tap them, and no old marks or stray lines of output are left behind after you close Find. Try it: in a long conversation, type a word in Find a few letters at a time, close Find, then tap a step that was on screen. It opens on the first tap.
+Pulling sideways on code that is wider than the screen now scrolls the code. It sometimes did nothing, or pulled out the message times instead. Try it: open a reply with a long line of code, put a finger on the code and pull left, several times and at different speeds.
 
-A long code block you opened with Show all now stays open while you step through the matches in it, and after you close Find. Try it: find a word that appears more than once in a long code block, tap Show all, then go to the next match.
+When a step fails, its error now wraps, so you can read what went wrong without opening Full details. Each line of the error gets up to three lines on screen. Try it: open a step marked failed and read its error.
 
-Known issues: Right after you close Find on a word near the end of a conversation, the first step you open can jump up by its own height. Fold it and it goes back. A code block inside a list or a quote can still fold as you step through its matches. Pulling a wide code block sideways sometimes moves the page instead of the code.
+Code and tables inside an opened step now scroll sideways, as they do in a reply. Try it: open a step where the agent sent a message with code in it, and pull the code left.
+
+Known issues: At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. Right after you close Find on a word near the end of a conversation, the first step you open can jump up by its own height. Fold it and it goes back. A code block inside a list or a quote can still fold as you step through its matches.
 
 Evener requires iOS 27.1 or later.
