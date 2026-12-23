@@ -710,7 +710,7 @@ the same change.
 | A page about a job or a watch names it (board 19) | An agent or a watch named by an id outside the first page of the session's agents or watches gets no subject line: the hub has no read for one agent or one watch, and the page asks for no more pages. A job outside its first page is read by its id (`JobLookup`) |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; no one view lays out the lines |
-| A code block that holds a match stays in one piece, and a match in sight is marked where it is (board 18) | A block drawn as a diff or as a diagram is not marked: `DiffView` and `MermaidBlockView` report no `PassageLine`, so the match's line is always under the block (`CodeMatchRow`) |
+| A code block that holds a match stays in one piece, and a match in sight is marked where it is (board 18) | A block drawn as a diagram is not marked: `MermaidBlockView` reports no `PassageLine`, so the match's line is always under the block (`CodeMatchRow`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
 | While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | At the accessibility text sizes neither steps aside, and the card keeps its options, with Next or Send under them (`typingInShortWindow` in `ConversationView.swift`) |
 

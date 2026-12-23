@@ -59,16 +59,48 @@ public struct CodeBlockView: View {
 
     private static func marking(_ found: Range<String.Index>, in shown: String) -> Text {
         var mark = AttributedString(shown[found])
+        mark.mergeAttributes(.passageMark)
+        return Text(AttributedString(shown[..<found.lowerBound]) + mark + AttributedString(shown[found.upperBound...]))
+    }
+}
+
+extension AttributeContainer {
+    /// How the passage a reader was brought to is marked in code.
+    static var passageMark: AttributeContainer {
+        var mark = AttributeContainer()
         mark.swiftUI.backgroundColor = Theme.accent
         mark.swiftUI.foregroundColor = Theme.onAccent
-        return Text(AttributedString(shown[..<found.lowerBound]) + mark + AttributedString(shown[found.upperBound...]))
+        return mark
+    }
+}
+
+/// The lines through a passage's end, set again unseen under as many empty
+/// lines as stand above it, so their bounds are a `PassageLine`. `lead` is
+/// what stands left of the lines, whose width the passage needs too.
+struct PassageEnd<Lead: View>: View {
+    let through: Substring
+    @ViewBuilder let lead: Lead
+
+    var body: some View {
+        let line = through.lastIndex(where: \.isNewline).map(through.index(after:)) ?? through.startIndex
+        let above = through[..<line].count(where: \.isNewline)
+        HStack(alignment: .top, spacing: 0) {
+            lead
+            Text(verbatim: String(repeating: "\n", count: above) + through[line...])
+                .fixedSize()
+        }
+        .hidden()
+        // The streaming caret trails the last layout it is told of.
+        .transformPreference(Text.LayoutKey.self) { $0 = [] }
+        .anchorPreference(key: PassageLine.self, value: .bounds) { $0 }
     }
 }
 
 extension EnvironmentValues {
     /// The passage a reader was brought to in a code block, in UTF-16 units
-    /// of its code. The block marks it on the accent fill and reports its
-    /// `PassageLine`. It does neither for a passage past the lines it shows.
+    /// of its code. The block, drawn as code or as a diff, marks it on the
+    /// accent fill and reports its `PassageLine`. It does neither for a
+    /// passage past the lines it shows.
     @Entry public var codePassage: Range<Int>?
 }
 
@@ -104,19 +136,9 @@ struct MonospacedLines: View {
             .padding(padding)
     }
 
-    /// The passage's line up to the passage's end, set again unseen under as
-    /// many empty lines as stand above it, so its bounds are a `PassageLine`.
     @ViewBuilder private var passageEnd: some View {
         if let throughPassage, !wraps {
-            let line = throughPassage.lastIndex(where: \.isNewline).map(throughPassage.index(after:)) ?? throughPassage.startIndex
-            let above = throughPassage[..<line].count(where: \.isNewline)
-            Text(verbatim: String(repeating: "\n", count: above) + throughPassage[line...])
-                .fixedSize()
-                .hidden()
-                // The streaming caret trails the last layout it is told of.
-                .transformPreference(Text.LayoutKey.self) { $0 = [] }
-                .padding(.leading, BlockMetrics.inset)
-                .anchorPreference(key: PassageLine.self, value: .bounds) { $0 }
+            PassageEnd(through: throughPassage) { Color.clear.frame(width: BlockMetrics.inset, height: 0) }
         }
     }
 
