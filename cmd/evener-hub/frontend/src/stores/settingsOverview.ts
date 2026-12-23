@@ -71,9 +71,13 @@ settingsOverviewStore.subscribe(({ loading }) => {
 
 onConnectionNotification((n) => {
   if (n.method === "evener/settings/speech/changed") applySpeechSettings(n.params);
-  if (n.method === "evener/auth/updated" && settingsOverviewStore.getState().data?.hub?.speech?.provider) {
-    markSettingsOverviewStale();
-  }
+  if (n.method !== "evener/auth/updated") return;
+  const { loading, data } = settingsOverviewStore.getState();
+  if (!loading && !data?.hub?.speech?.provider) return;
+  markSettingsOverviewStale();
+  // During the first read the editor is not mounted yet. The overview
+  // store coalesces refreshes into one read following the pending one.
+  if (loading) loadSettingsOverview();
 });
 
 /** loadSettingsOverview reads the overview, or re-reads it when the cache is
