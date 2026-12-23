@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -134,4 +135,67 @@ func assistantRawUsages(t *testing.T, path string) []map[string]any {
 		}
 	}
 	return raws
+}
+
+// A compaction re-appends the retained tail from the transcript's own entries.
+// A run that does not export must not copy attribution an earlier run recorded.
+func TestCompactionAfterResumeDoesNotCopyRecordedAttribution(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", slices.Repeat([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			resp := agenttest.ToolCallResponse(communicateCall("c1", "done"))
+			resp.Usage = llm.Usage{Raw: map[string]any{"attribution": map[string]any{}, "input_tokens": float64(7)}}
+			return resp
+		},
+	}, 8)...))
+	client.Register(&agenttest.ScriptedAdapter{Provider: "compact-cheap", Responder: func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
+	}})
+	stateDir := t.TempDir()
+	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "compact-cheap/model")
+	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
+	only := testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}
+	first, err := NewSession(client, profile, env, SessionConfig{
+		StateDir:       stateDir,
+		ExportATIFPath: filepath.Join(t.TempDir(), "trajectory.json"),
+		testOnly:       only,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	for range 8 {
+		if _, err := first.ProcessInput(tripwireCtx(t), "again", nil); err != nil {
+			t.Fatalf("ProcessInput: %v", err)
+		}
+	}
+	first.Close()
+	path := schema.SessionTranscriptPath(stateDir, first.ID())
+	recorded := assistantRawUsages(t, path)
+
+	meta, err := schema.LoadSessionMeta(stateDir, first.ID())
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	resumed, err := RestoreSessionFromMetaWithConfig(client, profile, env, meta, RestoreSessionConfig{StateDir: stateDir, testOnly: only})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(resumed.Close)
+	if err := resumed.Compact(tripwireCtx(t)); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	after := assistantRawUsages(t, path)
+	if len(after) <= len(recorded) {
+		t.Fatalf("compaction re-appended no assistant turn (%d entries before, %d after)", len(recorded), len(after))
+	}
+	for _, raw := range after[len(recorded):] {
+		if _, ok := raw["attribution"]; ok {
+			t.Error("compaction copied recorded attribution in a run that does not export")
+		}
+		if _, ok := raw["input_tokens"]; !ok {
+			t.Errorf("compaction copy lost its other raw fields: %v", raw)
+		}
+	}
 }
