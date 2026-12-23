@@ -41,12 +41,12 @@ test("sliding the frame window keeps surviving ticks mounted, including same-mil
   rerender(<Cadence state="working" frameTimes={[20, 20, 30, 40]} now={40} />);
   const after = screen.getByRole("img").querySelectorAll("rect");
   expect(after).toHaveLength(4);
-  expect(before[0].isConnected).toBe(false);
+  expect(before.item(0).isConnected).toBe(false);
   const retained = Array.from(before)
     .slice(1)
     .filter((tick, i) => after[i] === tick);
   expect(retained.length).toBe(3);
-  expect(Number(after[3].getAttribute("x"))).toBeGreaterThan(Number(after[2].getAttribute("x")));
+  expect(Number(after.item(3).getAttribute("x"))).toBeGreaterThan(Number(after.item(2).getAttribute("x")));
 });
 
 test("age buckets: a tick's opacity class reflects how long ago it arrived", () => {
