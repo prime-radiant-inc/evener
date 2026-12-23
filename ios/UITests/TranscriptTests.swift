@@ -2659,6 +2659,74 @@ final class TranscriptTests: EvenerUITestCase {
         assertRailRunsDown(columnFrom: matched.frame.minX, beside: memberPassage.frame)
     }
 
+    /// The calls on screen below `top`, top first, by identifier.
+    private func calls(below top: CGFloat) -> [String] {
+        onScreen(NSPredicate(format: "identifier BEGINSWITH 'transcript.call.'"))
+            .filter { $0.frame.minY >= top }.map(\.identifier)
+    }
+
+    /// Taps the call with `identifier` and waits for it to open; when
+    /// `folding`, taps it again and waits for it to fold.
+    private func openCall(_ identifier: String, folding: Bool = false,
+                          file: StaticString = #filePath, line: UInt = #line) throws {
+        let step = element(identifier).buttons["transcript.step"].firstMatch
+        visibleTranscriptAction(step, named: identifier, file: file, line: line)
+        let folded = try XCTUnwrap(step.value as? String, file: file, line: line)
+        step.tap()
+        waitUntil("\(identifier) opened", file: file, line: line) { step.value as? String != folded }
+        guard folding else { return }
+        step.tap()
+        waitUntil("\(identifier) folded", file: file, line: line) { step.value as? String == folded }
+    }
+
+    /// Find closes on the reply above a group of two calls. Both calls open,
+    /// one of them after the person has read on and the match has gone.
+    func testCallsBelowAFindMatchStillOpenOnceTheMatchGoes() throws {
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        setTranscriptVerbosity("intent")
+        tap("conversation.find")
+        type("Receivers reject", into: "find.field")
+        var found: XCUIElement?
+        waitUntil("Find brought the group under the match on screen") {
+            found = self.onScreen("transcript.actionGroup")
+            return found != nil
+        }
+        let header = try XCTUnwrap(found)
+        waitUntilStill(header, "Find came to rest")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitUntilStill(header, "the group came to rest")
+        let members = calls(below: header.frame.maxY)
+        XCTAssertGreaterThanOrEqual(members.count, 2, "the group under the match is not on screen")
+        try openCall(members[0], folding: true)
+
+        drag(waitFor("transcript"), by: -120)
+        waitUntilGone(element("find.passage"))
+        shot("call-below-a-match-that-went")
+        try openCall(members[1])
+    }
+
+    /// Find closes at the live end, which keeps no match, with a call above
+    /// the last reply on screen. The call opens with nothing moved between.
+    func testACallAboveAFindMatchStillOpensOnceFindCloses() throws {
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        setTranscriptVerbosity("intent")
+        tap("conversation.find")
+        type("signature", into: "find.field")
+        waitFor("find.passage")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        var found: String?
+        waitUntil("a call is on screen") {
+            found = self.calls(below: self.readableArea().minY).first
+            return found != nil
+        }
+        let call = try XCTUnwrap(found)
+        waitUntilStill(element(call), "the call came to rest")
+        shot("call-above-a-match")
+        try openCall(call)
+    }
+
     /// The side of a mark's box at the default text size; the rail runs down
     /// its middle.
     private static let markSide: CGFloat = 14

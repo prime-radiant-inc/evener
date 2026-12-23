@@ -761,6 +761,7 @@ private struct TranscriptList: View {
     @State private var measuredInline: (anchor: String, height: CGFloat)?
     /// The passage that stood apart from its block when last held.
     @State private var retainedExcerptAnchor: String?
+    @State private var division = RowDivision()
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.markdownLinks) private var links
@@ -809,15 +810,16 @@ private struct TranscriptList: View {
             blockHeight: measuredInline?.anchor == selected?.anchor ? measuredInline?.height : nil,
             room: viewportHeight, isHeld: held != nil, stoodApart: retainedExcerptAnchor == selected?.anchor)
         let passageLayout = held.map { (standsApart ? "excerpt-" : "inline-") + $0.anchor }
+        let runs = division.divide(blocks, at: selectedIndex)
         LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(runs.above) { block in row(displayed(block), words: words) }
             if let selected, let index = selectedIndex {
-                ForEach(blocks[..<index]) { block in row(displayed(block), words: words) }
                 matchedRow(displayed(blocks[index]), match: selected, words: words, finding: find != nil,
                            inline: inline, useExactAnchor: standsApart, navigating: measuresInline, measuring: held != nil)
-                ForEach(blocks[(index + 1)...]) { block in row(block, words: words) }
-            } else {
-                ForEach(blocks) { block in row(block, words: words) }
+            } else if let block = runs.match {
+                row(block, words: words)
             }
+            ForEach(runs.below) { block in row(block, words: words) }
             if let approvalDecided, !presentation.showingLocatedHistory {
                 TranscriptApproval(approvals: scope.approvals, decided: approvalDecided, sighted: approvalSighted)
                     // Outermost, so a scroll to the card finds it while the
