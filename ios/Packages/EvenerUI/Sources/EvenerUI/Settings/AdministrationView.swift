@@ -73,12 +73,15 @@ struct AdministrationView: View {
                 }
                 .accessibilityIdentifier("settings.residents")
             }
+            // A row's glyph is never the accent: indigo is for what acts.
+            .listItemTint(Theme.inkTertiary)
             Section("Remote hosts") {
                 NavigationLink { HostInventory(hub: hub) } label: {
                     Label("Manage hosts and updates", systemImage: "network")
                 }
                 .accessibilityIdentifier("settings.hosts")
             }
+            .listItemTint(Theme.inkTertiary)
             Section {
                 if !hosts.isEmpty {
                     Picker("Configure host", selection: $host) {
@@ -109,6 +112,7 @@ struct AdministrationView: View {
             } header: { Text("Configure \(host == LaunchHost.local ? hub.hub.name : host)") } footer: {
                 if hub.isDemo { Text("Demo changes last until you leave. Pair a hub to configure its hosts and provider accounts.") }
             }
+            .listItemTint(Theme.inkTertiary)
             SettingsStatus(operation: operation)
         }
         .navigationTitle("Manage hub")
