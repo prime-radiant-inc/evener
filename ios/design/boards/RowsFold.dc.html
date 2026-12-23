@@ -42,7 +42,7 @@ body{margin:0}
 .red{color:var(--redink)}.amb{color:var(--amberink)}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1480px; height: 4224px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
+<div class="sheet L" style="width: 1480px; height: 4376px; padding: 48px; display: flex; flex-direction: column; gap: 24px">
 
 <div style="display: flex; flex-direction: column; gap: 8px">
 <h1 class="T">The row system, part 1: rows that open in place</h1>
@@ -160,7 +160,7 @@ body{margin:0}
 <div class="ph sp"><div class="r f"><span class="t">A hook added context</span></div><div class="r f"><span class="t">Jobs still running</span></div></div>
 <div class="ph sp"><div class="r o"><span class="t">A hook added context</span></div>
 <p class="s x">Run make lint before pushing.</p><div class="r f"><span class="t">Jobs still running</span></div></div>
-<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A notice is a row.</b> Same style and slot whether it is short, long, or has a body. Why: today a notice is 13 pt until it passes 140 characters, then 15 pt behind a generic label.</p><p class="w"><b>A hook's result and a notes hand-over are actions.</b> They sit inside their stretch's group and its count includes them. A failed hook counts as a failure there. Decided. Nudges and reminders are not counted.</p><p class="w"><b>Each notice folds alone.</b> Why: several notifications delivered together share one fold today, so opening one opens all.</p><p class="w"><b>A long notice has the sent message's menu.</b> Touch and hold it, folded or opened: Quote in reply, Select text…, Copy, Share. Copy takes the whole notice. Select text… opens the sheet where any range can be picked. In a read-only transcript of another agent the menu is Copy and Share only, as a sent message's is there today. A tap still folds and opens it. Decided: the words can be selected and a hold copies the whole notice. Selecting goes through the sheet because a selection left in the line takes the next tap, so folding would need two. Today a long notice offers nothing on touch and hold.</p><p class="w">What the hub or a hook wrote is set in the row style. Hook output is code.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A notice is a row.</b> Same style and slot whether it is short, long, or has a body. Why: today a notice is 13 pt until it passes 140 characters, then 15 pt behind a generic label.</p><p class="w"><b>A hook's result and a notes hand-over are actions.</b> They sit inside their stretch's group and its count includes them. A failed hook counts as a failure there. Decided. Nudges and reminders are not counted.</p><p class="w"><b>Each notice folds alone.</b> Why: several notifications delivered together share one fold today, so opening one opens all.</p><p class="w"><b>A long notice has the sent message's menu.</b> Touch and hold it, folded or opened: Quote in reply, Select text…, Copy, Share. Copy takes the whole notice. Select text… opens the sheet where any range can be picked. In a read-only transcript of another agent, messages and notices offer Select text…, Copy and Share. Neither the menu nor the sheet has Quote in reply there: there is no message box to quote into. A tap still folds and opens it. Decided: the words can be selected and a hold copies the whole notice. Selecting goes through the sheet because a selection left in the line takes the next tap, so folding would need two.</p><p class="w"><b>A hold opens one thing.</b> Words that have this menu cannot also be selected in place: a sent message, an agent's reply, a long notice. Why: on a sent message the system's own bar opens over the menu today. The sheet also holds the whole message, so a range can cross paragraphs. Words without this menu, such as an opened step's output, stay selectable in place. A tap on a link still opens it.</p><p class="w">What the hub or a hook wrote is set in the row style. Hook output is code.</p></div>
 </div>
 
 <div class="e">
@@ -208,7 +208,7 @@ body{margin:0}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1480,"height":4224}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1480,"height":4376}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};

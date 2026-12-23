@@ -245,7 +245,7 @@ smallest step is 2.
 
 | Step | Points | Used for | `EvenerDesign` |
 |---|---|---|---|
-| xxs | 2 | Between the lines of one row (board 15) | `Space.xxs` |
+| xxs | 2 | Between the lines of one row; `xs` at the accessibility sizes (board 15) | `Space.xxs` |
 | xs | 4 | Under a section title; between a label and its value (board 15); prose to a row (board 2) | `Space.xs` |
 | s | 8 | Between the parts of a card; between cards in the dock; between a mark and words (board 15) | `Space.s` |
 | m | 12 | Above and below a row's words; between two buttons (board 15) | `Space.m` |
@@ -425,7 +425,8 @@ The Board, search, and every list in Session details use one row (board
   supporting line 15 on 20, the caption 13 on 18.
 - The trailing end of the title line holds one short fact in `caption`: an
   age, a count, a state.
-- Height: 12 above and below the words, 2 between lines, never under 44.
+- Height: 12 above and below the words, 2 between lines (4 at the
+  accessibility sizes), never under 44.
 - No icon inside the words. A glyph goes in the mark column or nowhere.
 - On the Board, the density setting makes the space above and below a row
   12 or 8 (board 16).
@@ -697,6 +698,7 @@ the same change.
 | No warning chip and no tint grounds (board 2) | `SignalChip` and `Signal.tint` |
 | Status marks: dot 11, diamond 9 square, ring 11 with 1.8 stroke | `StatusMark` side 13 with proportional shapes (see the marks table) |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
+| At the accessibility sizes a Needs you row's state word has its own line, its project and age are the last one, and no line starts with a dot (board 21) | They share one line, which wraps, so the age can start a line with its dot (`BoardSessionRow.swift`) |
 | Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions, 7 between mark and state word. `DockCardHeader` (question, approval and harness permission cards): 7 between mark and state word. `TranscriptApproval` and `AcpPermissionDock`: 12 between parts |
 | One chevron, `TextStyle.mark` | `NeedsYouCard`'s chevron is `.caption` semibold |
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size, so a button is full width only where its call site widens the label. Retry on the Board's failed card (`FailedCard` in `BoardDeck.swift`) is one that still hugs |
@@ -922,8 +924,7 @@ The builders and the designer made these calls; most are on no board.
   are there to count.
 - In a read-only transcript of another agent, touch and hold on a message
   or a notice offers Select text… beside Copy and Share, with no Quote in
-  reply. Board 3 still says "Copy and Share only" there; the code follows
-  this ruling until the board is redrawn.
+  reply.
 
 ## Changing the design
 
