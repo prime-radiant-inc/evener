@@ -537,6 +537,13 @@ import Testing
         let idOnly = InlineAgent(target: .delegateID("dlg_load"), name: "dlg_load")
         #expect(subject(send, agent: idOnly) == nil)
         #expect(subject(send) == nil)
+        // The call's own record names a recipient the session cannot resolve.
+        let named = makeItem("send", "commandExecution") {
+            $0.toolName = "delegate_send"
+            $0.argumentsJSON = #"{"to":"dlg_load","content":"Check every endpoint."}"#
+            $0.raw = ["delegate_id": "dlg_load", "name": "backoff-load-test"]
+        }
+        #expect(subject(named) == .agent("backoff-load-test"))
     }
 
     @Test func aMessageSentWithTheRetiredToolIsAPlainJobCall() {

@@ -357,6 +357,8 @@ struct PushedView: View {
             SessionScopeReader(hub: hub, ref: file.ref) { scope in
                 WorkingFileView(scope: scope, file: file)
             }
+        case .identifiers(_, let fields):
+            IdentifiersPage(fields: fields)
         }
     }
 }
