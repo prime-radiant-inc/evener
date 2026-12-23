@@ -16,7 +16,7 @@ npm --prefix docs-site run preview -- --host 127.0.0.1 --port 4173
 
 Open `http://127.0.0.1:4173/`. The Pages artifact is
 **`docs-site/.vitepress/dist/`**. It contains HTML for the product pages and `/docs/`,
-`CNAME` (`evener.org`), local-search data, `markdown/` exports, and `llms.txt`.
+local-search data, `markdown/` exports, and `llms.txt`.
 No hosted search service is used.
 
 For browser checks after building:
@@ -108,7 +108,7 @@ not contain Vue components or generated SVG.
 
 `check` runs fixture tests, validates sources and regenerates staging and exports.
 `build` also runs VitePress and checks actual HTML targets and fragments, asset
-URLs, the `/` base, `CNAME`, and exact page/export membership. The fixture tests cover
+URLs, the `/` base, and exact page/export membership. The fixture tests cover
 exclusions, nested paths, spaces, duplicate headings, code fences, images,
 reference links and broken targets. No copy-length or wording rules masquerade
 as comprehension tests.
@@ -126,13 +126,14 @@ main pushes and manual dispatch. It explicitly installs Chromium and runs the
 diagram, search and navigation browser checks before uploading. Only a main-branch push or main-branch manual
 run can deploy. The deploy job alone receives Pages and OIDC write permissions.
 Enable GitHub Pages with GitHub Actions separately and configure the `evener.org`
-custom domain in GitHub Pages settings; `prepare.mjs` emits `CNAME` (`evener.org`)
-into the Pages artifact. The site is served at `https://evener.org/`.
+custom domain in GitHub Pages settings (Actions-based Pages deploys take their
+custom domain solely from repository Pages settings). The site is served at
+`https://evener.org/`.
 
 Generated absolute links (Markdown exports, `llms.txt`, absolute asset URLs)
 name `https://evener.org`, matching the apex domain a reader lands on. Changing
-the domain means updating `origin` in `scripts/prepare.mjs` and `cname` in
-`publication.json` together.
+the domain means updating GitHub Pages settings and `origin` in
+`scripts/prepare.mjs`.
 
 The site tracks `main`. Released binaries can lag the guide. Installation chapter
 owners must explain snapshot versus release installation beside those commands.

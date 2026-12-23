@@ -2,7 +2,7 @@ import {
   readFile,
   writeFile,
   mkdir,
-  readdir,
+  cp,
   stat,
   realpath,
   rm,
@@ -49,25 +49,6 @@ async function local(root, file) {
   if (!resolved.startsWith((await realpath(root)) + path.sep))
     throw new Error(`Outside repository: ${file}`);
   return resolved;
-}
-async function copyDirectory(sourceDir, destinationDir) {
-  let entries;
-  try {
-    entries = await readdir(sourceDir, { withFileTypes: true });
-  } catch (error) {
-    if (error?.code === "ENOENT") return;
-    throw error;
-  }
-  for (const entry of entries) {
-    const src = path.join(sourceDir, entry.name);
-    const dst = path.join(destinationDir, entry.name);
-    if (entry.isDirectory()) {
-      await copyDirectory(src, dst);
-    } else if (entry.isFile()) {
-      await mkdir(path.dirname(dst), { recursive: true });
-      await copyFile(src, dst);
-    }
-  }
 }
 export function headings(tree) {
   const ids = new Set();
@@ -252,9 +233,6 @@ export async function prepare({
     "public/llms.txt",
     `# Evener\n\n> Documentation for main at ${origin}.\n\n${[...pages.values()].map((row) => `- [${row.title}](${origin}${base}markdown/${encodePath(row.path)})`).join("\n")}\n`,
   );
-  if (manifest.cname) {
-    output.set("public/CNAME", `${manifest.cname.trim()}\n`);
-  }
   // Only this generated destination is replaced, after every source passes validation.
   await rm(out, { recursive: true, force: true });
   for (const [file, text] of output) {
@@ -262,9 +240,10 @@ export async function prepare({
     await writeFile(path.join(out, file), text);
   }
   if (sitePages.size > 0) {
-    await copyDirectory(
+    await cp(
       path.join(root, "docs-site/site/public"),
       path.join(out, "public"),
+      { recursive: true },
     );
   }
   for (const asset of assets) {

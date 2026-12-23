@@ -48,7 +48,9 @@ export default defineConfig({
               "Local-first coding agent with a browser workspace, native iPhone client, CLI, multi-host hub, Git worktrees, OS sandboxing, external ACP harnesses, Code Mode, and scheduled jobs.",
           },
         ],
-        ["meta", { property: "og:image", content: "https://evener.org/og-card.svg" }],
+        ["meta", { property: "og:image", content: "https://evener.org/og-card.png" }],
+        ["meta", { property: "og:image:width", content: "1200" }],
+        ["meta", { property: "og:image:height", content: "630" }],
         ["meta", { name: "twitter:card", content: "summary_large_image" }],
       ]
     : [],

@@ -36,7 +36,8 @@ const sandboxModes = [
         <p class="ev-lead">
           Evener is engineered around explicit, verifiable security boundaries: OS-level
           sandboxes on Linux and macOS, host-wide sandbox floors, credential and state-root
-          masking, opaque-origin preview isolation, and end-to-end encrypted device pairing.
+          masking, opaque-origin preview isolation, and encrypted credential delivery for
+          invitation pairing.
         </p>
         <div class="ev-actions">
           <a class="ev-btn ev-btn-primary" href="/docs/sandboxing.html">Sandboxing reference</a>

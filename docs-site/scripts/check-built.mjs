@@ -17,11 +17,6 @@ export async function checkBuilt(root, manifest) {
     if (!exports.has(file)) throw new Error(`Unpublished export: ${file}`);
   for (const file of [...expected, ...exports, "llms.txt"])
     await stat(path.join(root, file));
-  if (manifest.cname) {
-    const cname = (await readFile(path.join(root, "CNAME"), "utf8")).trim();
-    if (cname !== manifest.cname.trim())
-      throw new Error(`CNAME mismatch: expected ${manifest.cname}, got ${cname}`);
-  }
   // The completed build is immutable for the duration of this check.
   const documents = new Map();
   async function document(file) {

@@ -66,7 +66,7 @@ const cliShot = "/assets/docs/assets/tutorials/receipt/cli/verified.png";
     <!-- Native iPhone client -->
     <section id="iphone-client" class="ev-section">
       <div class="ev-container">
-        <p class="ev-eyebrow">iOS 27.1+ · Native Swift · TestFlight</p>
+        <p class="ev-eyebrow">iOS 27.1+ · Native Swift</p>
         <h2 class="ev-h2">Evener for iPhone</h2>
         <p class="ev-lead">
           A conversation-first Swift client built directly on AppWire v7 — no embedded web
