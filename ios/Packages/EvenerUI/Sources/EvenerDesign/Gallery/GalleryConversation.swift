@@ -131,14 +131,20 @@ private struct ReplySample: View {
     """)
 }
 
-/// A system notice and a warning: a small caption and an amber chip.
+/// A system notice and a warning: a small caption, then the amber dot and
+/// its words.
 private struct NoticeSample: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: "Context compacted · 2:14 PM")
                 .textStyle(.caption)
                 .foregroundStyle(Theme.inkTertiary)
-            SignalChip(.needsYou, Text(verbatim: "Rate limited · retrying in 8s"))
+            HStack(spacing: Space.s) {
+                StatusMark(.needsYou)
+                Text(verbatim: "Rate limited · retrying in 8s")
+                    .textStyle(.row)
+                    .foregroundStyle(Signal.needsYou.ink)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

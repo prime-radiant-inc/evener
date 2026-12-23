@@ -33,7 +33,6 @@ public struct DesignGallery: View {
         case composer
         case cards
         case banner
-        case chips
         case haptics
         case color
         case contrast

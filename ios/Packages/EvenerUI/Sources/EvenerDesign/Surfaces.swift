@@ -329,24 +329,3 @@ public struct AlertBanner: View {
         .glassEffect(.regular.interactive(), in: shape)
     }
 }
-
-/// A small label in a signal's ink on its tint: a warning in the transcript.
-public struct SignalChip: View {
-    private let signal: Signal
-    private let label: Text
-
-    public init(_ signal: Signal, _ label: Text) {
-        self.signal = signal
-        self.label = label
-    }
-
-    public var body: some View {
-        label
-            .textStyle(.caption)
-            .fontWeight(.medium)
-            .foregroundStyle(signal.ink)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(signal.tint, in: Capsule())
-    }
-}
