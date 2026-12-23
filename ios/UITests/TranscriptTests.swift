@@ -1414,6 +1414,44 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(warning.descendants(matching: .any)["transcript.mark.failed"].exists, "the warning is drawn as a failure")
     }
 
+    /// An error too long for one line is a row that opens in its own line,
+    /// as a long notice does. Folded and open it offers the menu a long
+    /// notice offers on touch and hold, and holding it neither opens nor
+    /// folds it.
+    func testALongErrorOpensInItsOwnLineAndOffersCopyFoldedAndOpen() throws {
+        // The conversation about rotating logs, which ends in the error.
+        launch("-demo", "transcript-rows", "-session", "local:82a762fb7b7de003701f51")
+        let error = waitFor("transcript.row.error")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        XCTAssertEqual(error.frame.height, Self.rowSlot, accuracy: 0.5, "the long error is not folded to one row")
+        XCTAssertEqual(error.buttons.count, 1, "the long error is not one button for VoiceOver")
+        let line = error.buttons.firstMatch
+        let folded = try XCTUnwrap(line.value as? String)
+        let copyFromTheMenu = { (state: String) in
+            let value = line.value as? String
+            line.press(forDuration: 1.2)
+            self.waitFor("transcript.menu.copy")
+            self.waitFor("transcript.menu.share")
+            self.shot("error-long-\(state)-menu")
+            self.tap("transcript.menu.copy")
+            self.waitUntilGone(self.element("transcript.menu.copy"))
+            XCTAssertEqual(line.value as? String, value, "holding the \(state) error opened or folded it")
+        }
+        copyFromTheMenu("folded")
+
+        line.tap()
+        waitUntil("the long error opens") { line.value as? String != folded }
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        XCTAssertGreaterThan(line.frame.height, Self.rowSlot, "the opened line does not show the rest of the error")
+        XCTAssertFalse(error.descendants(matching: .any)["transcript.opened"].exists, "the error opens to text under its line")
+        XCTAssertTrue(error.descendants(matching: .any)["transcript.mark.failed"].exists, "the open error lost its mark")
+        copyFromTheMenu("open")
+
+        line.tap()
+        waitUntil("the long error folds") { line.value as? String == folded }
+        XCTAssertEqual(error.frame.height, Self.rowSlot, accuracy: 0.5, "the error does not fold back to one row")
+    }
+
     /// The agent ends a turn of the transcript-rows conversation quietly,
     /// with a note and commentary. At every level the note is said as a
     /// reply is: on the replies' edge, with no mark column ahead of it and

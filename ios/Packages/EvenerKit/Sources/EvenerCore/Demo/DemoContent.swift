@@ -51,6 +51,7 @@ extension DemoScenario {
             DemoScenario.idle.build(in: world)
             world.addTranscriptRowsSession()
             world.addManyFailuresSession()
+            world.addLongErrorSession()
         case .approvalTesting:
             DemoScenario.standard.build(in: world)
             let working = DemoSessionAlias.working.identity

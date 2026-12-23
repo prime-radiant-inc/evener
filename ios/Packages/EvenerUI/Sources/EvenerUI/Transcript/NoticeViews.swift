@@ -39,9 +39,11 @@ struct NoticeView: View {
         } else if case .quietYield(let note?, let commentary) = notice.event {
             QuietNote(note: note, commentary: commentary)
         } else if notice.needsAttention {
+            let words = NoticeWords(notice)
             AlertRow(
                 signal: notice.reportsFailure ? .failed : .needsYou, title: warningTitle,
-                message: NoticeWords(notice).caption, hint: notice.hint, isOpen: isOpen, toggle: toggle)
+                message: words.caption, hint: notice.hint, wholeText: notice.reportsFailure ? words.wholeText : nil,
+                isOpen: isOpen, toggle: toggle)
         } else {
             FoldingCaption(words: NoticeWords(notice), isOpen: isOpen, toggle: toggle)
                 // A hook that failed is a counted failure of its stretch.
@@ -258,13 +260,16 @@ extension Signal {
 /// needs-you mark; an error, which reports that something failed, carries
 /// the failed mark. Its line is its title, or what it says when it has
 /// none; it folds what else it says and what to do about it, opening them
-/// under the line. One with nothing more to say has nothing to open and is
-/// never cut.
+/// under the line. An error that is only its own words, too long for one
+/// line, folds and opens as a long notice does. One with nothing more to say
+/// has nothing to open and is never cut.
 struct AlertRow: View {
     let signal: Signal
     let title: String?
     let message: Text
     let hint: String?
+    /// All it says, when that is its line and is too long for one.
+    var wholeText: String?
     let isOpen: Bool
     let toggle: () -> Void
 
@@ -309,6 +314,9 @@ struct AlertRow: View {
                     .accessibilityIdentifier("transcript.opened")
                     .underRow()
                 }
+            } else if let wholeText {
+                FoldedNotice(
+                    caption: line, folded: nil, mark: signal, wholeText: wholeText, isOpen: isOpen, toggle: toggle)
             } else {
                 RowSlot {
                     StatusMark(signal).accessibilityIdentifier(markIdentifier)

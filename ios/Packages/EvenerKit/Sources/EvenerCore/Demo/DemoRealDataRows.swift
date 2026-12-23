@@ -6,7 +6,8 @@ import Foundation
 // hook that exited nonzero, notices in a run, a watch whose note is a whole
 // sentence, a job's ending that starts a turn of its own, a quiet note, a
 // notice too long for one line beside a short one, and a warning with no
-// place in a turn. Beside it, a session most of whose many calls failed.
+// place in a turn. Beside it, a session most of whose many calls failed, and
+// one that ends in an error too long for one line.
 // Only the `transcriptRows` scenario holds them.
 
 extension DemoHub {
@@ -106,6 +107,24 @@ extension DemoWorld {
         addHistory(session, [exchange(
             "Which receivers have retry notes?", [DemoRound(prose: "Reading them all.", tools: reads)],
             answer: "Four of the 24 do: billing, orders, payouts and shipping.")])
+        markSeen(session)
+    }
+
+    /// A conversation that ends in an error too long for one line: the
+    /// session stopped because its last turn's completion never reached the
+    /// disk (agent/session_fail_closed.go, announceFailClosedOn).
+    func addLongErrorSession() {
+        let project = DemoProjects.harbor
+        let session = addSession("Rotate the delivery logs", in: project, minutesAgo: 510)
+        let transcript = "/Users/demo/.local/state/evener/projects/\(project.key)/sessions/\(session.id).transcript.jsonl"
+        let stopped = ThreadItem(
+            type: DemoValue.systemMessage,
+            text: "session stopped: its transcript cannot record what it shows: a turn completion could not be made durable after retrying: sync transcript durability barrier: sync \(transcript): input/output error",
+            description: "Session stopped", status: DemoValue.completed, eventKind: .error)
+        addHistory(session, [DemoTurnScript(input: .user("Rotate the delivery logs weekly."), rounds: [
+            DemoRound(prose: "The delivery logs now rotate every Sunday."),
+            DemoRound(preface: [stopped]),
+        ])])
         markSeen(session)
     }
 
