@@ -180,12 +180,20 @@ struct EvidenceBody: View {
         }
     }
 
-    /// What a launch recorded: its ids folded under one row, and anything
+    /// What a launch recorded: its ids behind one row, and anything
     /// else it said as its result. The agent's status is the head's once
     /// the roster lists the agent.
     @ViewBuilder private func launchReceipt(_ receipt: [String: JSONValue]) -> some View {
         let fields = LaunchReceiptFields(receipt: receipt, hidesStatus: agentState != nil)
-        if !fields.identifiers.isEmpty { IdentifiersFold(fields: fields.identifiers) }
+        if !fields.identifiers.isEmpty {
+            Button {
+                app.router.push(.identifiers(ref: scope.ref, fields: fields.identifiers))
+            } label: {
+                EvidenceLinkRow(symbol: "info.circle", words: Text("Identifiers"))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("evidence.identifiers")
+        }
         if !fields.result.isEmpty {
             EvidenceSection(Text("Result")) { ToolValueContent(value: .object(fields.result)) }
                 .accessibilityElement(children: .contain)
@@ -345,38 +353,27 @@ private struct OpenWorkingFileRow: View {
     }
 }
 
-/// The ids a launch recorded, folded under one row until asked for. They
-/// unfold in place, so the chevron follows the words.
-private struct IdentifiersFold: View {
+/// The ids a launch recorded, on a page of their own.
+struct IdentifiersPage: View {
     let fields: [String: JSONValue]
-    @State private var isOpen = false
-    private let column = MarkColumn()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                isOpen.toggle()
-            } label: {
-                EvidenceRow(symbol: "info.circle") {
-                    FoldLine(words: Text("Identifiers"), isOpen: isOpen)
+        ScrollView {
+            // Every field here is an identifier, so each is drawn as a
+            // field of its own; ToolValueContent would fold some of them again.
+            VStack(alignment: .leading, spacing: 9) {
+                ForEach(fields.keys.sorted(), id: \.self) { key in
+                    if let value = fields[key] { ToolField(key: key, value: value) }
                 }
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(isOpen ? Text("Expanded") : Text("Collapsed"))
-            .accessibilityIdentifier("evidence.identifiers")
-            if isOpen {
-                // Every field here is an identifier, so each is drawn as a
-                // field of its own; ToolValueContent would fold some of them again.
-                VStack(alignment: .leading, spacing: 9) {
-                    ForEach(fields.keys.sorted(), id: \.self) { key in
-                        if let value = fields[key] { ToolField(key: key, value: value) }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, column.width)
-                .padding(.bottom, Space.m)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Metrics.pageMargin)
+            .padding(.vertical, Space.s)
         }
+        .environment(\.wrapsToolContent, true)
+        .background(Theme.paper, ignoresSafeAreaEdges: .all)
+        .navigationTitle(Text("Identifiers"))
+        .toolbarTitleDisplayMode(.inline)
     }
 }
 
