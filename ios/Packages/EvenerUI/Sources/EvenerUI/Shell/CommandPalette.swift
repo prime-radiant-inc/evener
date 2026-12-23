@@ -71,7 +71,7 @@ struct CommandPalette: View {
                             .labelStyle(.iconOnly).foregroundStyle(Theme.inkSecondary)
                     }
                 }
-                .padding(12).background(Theme.inset, in: RoundedRectangle(cornerRadius: 12))
+                .padding(12).background(Theme.inset, in: RoundedRectangle(cornerRadius: Radius.block))
                 .padding(.horizontal).padding(.vertical, 6)
                 ScrollViewReader { proxy in
                     PaperList {

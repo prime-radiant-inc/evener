@@ -25,7 +25,7 @@ struct ConnectionLine: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous))
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Radius.surface, style: .continuous))
                     .padding(.horizontal, Metrics.pageMargin)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity)

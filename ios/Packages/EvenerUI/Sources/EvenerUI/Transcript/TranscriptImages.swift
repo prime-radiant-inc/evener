@@ -140,7 +140,7 @@ private struct Thumbnail: View {
     let open: (AttachmentImage) -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
         Group {
             switch load.phase {
             case .loaded(let thumbnail):

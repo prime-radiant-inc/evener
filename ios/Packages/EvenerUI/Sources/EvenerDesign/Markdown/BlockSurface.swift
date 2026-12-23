@@ -25,8 +25,6 @@ struct BlockSurface<Label: View, Content: View>: View {
     @ViewBuilder let content: Content
     @Environment(\.wrapsToolContent) private var wraps
 
-    static var corner: CGFloat { 12 }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if hasLabel {
@@ -68,7 +66,7 @@ struct BlockSurface<Label: View, Content: View>: View {
             if style == .inset { Theme.inset }
         }
         .clipShape(style == .inset
-            ? AnyShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
+            ? AnyShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
             : AnyShape(Rectangle()))
     }
 }

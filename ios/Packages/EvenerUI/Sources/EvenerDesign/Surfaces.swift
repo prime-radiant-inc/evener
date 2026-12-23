@@ -130,7 +130,7 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.surface, style: .continuous)
         Group {
             if actionsBesideContent, !isStacked {
                 // The heading and the details are one button that opens the
@@ -306,7 +306,7 @@ public struct AlertBanner: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.surface, style: .continuous)
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 StatusMark(signal)

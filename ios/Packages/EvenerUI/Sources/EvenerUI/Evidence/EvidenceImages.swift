@@ -33,7 +33,7 @@ private struct EvidenceImage: View {
                         .resizable()
                         .scaledToFit()
                         .frame(maxWidth: loaded.size.width)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
                         .accessibilityLabel(caption.map { Text(verbatim: $0) } ?? Text("Image", comment: "VoiceOver: an image a tool returned, with no name."))
                 } else if let failure, failure != .unreachable {
                     EvidenceNote(Self.words(for: failure))
@@ -42,7 +42,7 @@ private struct EvidenceImage: View {
                     // does not jump when it arrives.
                     Theme.inset
                         .aspectRatio(4 / 3, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
                         .accessibilityHidden(true)
                 }
             }

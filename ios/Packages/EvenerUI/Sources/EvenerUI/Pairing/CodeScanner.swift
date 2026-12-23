@@ -125,7 +125,7 @@ private struct LiveScanner: View {
     var body: some View {
         VStack(spacing: 20) {
             DataScanner(scanned: scanned, becameUnavailable: becameUnavailable)
-                .clipShape(RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: Radius.surface, style: .continuous))
                 .accessibilityLabel(Text("Camera", comment: "Accessibility label of the live camera view in the scanner."))
             Group {
                 if codeWasRefused {

@@ -119,7 +119,7 @@ struct TranscriptMeasurement: ViewModifier {
                     .foregroundStyle(Theme.onInk)
                     .padding(.horizontal, 14)
                     .padding(.vertical, report == nil && prepends.isEmpty ? 0 : 10)
-                    .background(Theme.ink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(Theme.ink, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
                     .padding(.horizontal, Metrics.pageMargin)
                 }
                 .task(id: presentation.sends) {

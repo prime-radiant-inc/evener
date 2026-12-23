@@ -173,7 +173,7 @@ private struct DiagramSurface: View {
             }
         }
         .background { Theme.inset }
-        .clipShape(RoundedRectangle(cornerRadius: BlockSurface<EmptyView, EmptyView>.corner, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("markdown.diagram")
     }

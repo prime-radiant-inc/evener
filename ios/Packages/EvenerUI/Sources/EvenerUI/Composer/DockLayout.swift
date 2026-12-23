@@ -137,7 +137,7 @@ extension View {
 /// a Needs-you card on the Board, because it is the same decision.
 struct DockCardSurface: ViewModifier {
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.surface, style: .continuous)
         content
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.raised, in: shape)

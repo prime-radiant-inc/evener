@@ -390,7 +390,7 @@ private struct Swatch: View {
     let color: Color
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             shape
                 .fill(color)

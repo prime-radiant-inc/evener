@@ -102,7 +102,7 @@ struct BoardNotificationOffer: View {
         // At the accessibility sizes a close glyph beside the sentence would
         // take a column from it, so the way to say no is a button with words.
         let roomy = dynamicTypeSize.isAccessibilitySize
-        let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.surface, style: .continuous)
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(alignment: .top, spacing: Space.m) {
                 Text("Get a notification when a session needs you or fails.",
