@@ -146,8 +146,8 @@ struct InlineAgentResolver {
 
     func inlineAgents(for item: ItemModel) -> [InlineAgent] {
         guard item.type == "commandExecution", item.prevalOnly != true else { return [] }
-        switch item.toolName {
-        case "delegate", "delegate_send", "job_send_message":
+        switch item.toolName ?? "" {
+        case let tool where AgentLink.covers(tool):
             let launch = item.toolName == "delegate"
             let state = item.raw?.objectMembers
             guard state?.string("type").map({ $0 == "delegate" }) != false else { return [] }
@@ -156,7 +156,7 @@ struct InlineAgentResolver {
             let outline = item.outlineMeta?.delegate
             let arguments = parseArguments(item.argumentsJSON)
             let id = state?.string("delegate_id") ?? receipt?.string("delegate_id") ?? outline?.delegateId.nonBlank
-                ?? (launch ? nil : arguments.string("to"))
+                ?? (launch ? nil : arguments.string("to") ?? arguments.string("target"))
             guard id?.nonBlank != nil else { return [] }
             let recorded = state?.string("transcript_ref") ?? receipt?.string("transcript_ref")
             let child = recordedChildRef(recorded) ?? outline?.transcriptRef.nonBlank

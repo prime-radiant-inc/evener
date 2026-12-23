@@ -62,8 +62,9 @@ public struct ToolPayload: Equatable, Sendable {
                 if let text = fields.output { result.append(.text(text)) }
                 return
             }
-        case "delegate_send":
-            if let text = input?["content"]?.stringValue?.nonEmpty {
+        case _ where toolFamily(name) == .message:
+            // The retired send carries its words as `message`.
+            if let text = input?[name == "delegate_send" ? "content" : "message"]?.stringValue?.nonEmpty {
                 outgoingMessage = [.text(text)]
             } else if let blocks = input?["input"]?.arrayElements {
                 outgoingMessage = blocks.compactMap { block in
@@ -87,8 +88,6 @@ public struct ToolPayload: Equatable, Sendable {
                 } else if let output { metadata["receipt"] = .string(output) }
                 return
             }
-            fallthrough
-        case "job_send_message":
             if !isError { readDelegateReply(printed: output, state: item.raw?.objectMembers); return }
         default: break
         }

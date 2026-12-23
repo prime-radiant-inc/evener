@@ -49,7 +49,8 @@ struct InlineToolPreview: View {
             }
         } else if !details.result.isEmpty {
             ToolPreviewSection(title: nil, identifier: "transcript.toolOutput") {
-                ToolResultContent(parts: details.result, compact: activity.toolName != "delegate_send", failed: details.isError,
+                ToolResultContent(parts: details.result, compact: toolFamily(activity.toolName ?? "") != .message,
+                                  failed: details.isError,
                                   rendersTerminalOutput: toolFamily(activity.toolName ?? "") == .shell, scope: scope)
                     .previewPlace("result")
             }

@@ -884,7 +884,7 @@ public final class TranscriptPresentation {
     /// never opens, so its own line needs what the call's body says.
     private func goesToAnAgent(_ row: TranscriptRow) -> Bool {
         guard !row.heldByFind, case .activity(let activity) = row.content,
-              AgentLink.tools.contains(activity.toolName ?? ""), let model = thread.model else { return false }
+              AgentLink.covers(activity.toolName ?? ""), let model = thread.model else { return false }
         return AgentLink(activity, agents: model.agentResolver.inlineAgents(for: activity.item)) != nil
     }
 

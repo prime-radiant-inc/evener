@@ -546,16 +546,15 @@ import Testing
         #expect(subject(named) == .agent("backoff-load-test"))
     }
 
-    @Test func aMessageSentWithTheRetiredToolIsAPlainJobCall() {
-        // job_send_message reads as a job tool, so the page is "Used a tool"
-        // and names the tool rather than its recipient.
+    @Test func aMessageSentWithTheRetiredToolIsAboutItsRecipient() {
         let send = makeItem("send", "commandExecution") {
             $0.toolName = "job_send_message"
-            $0.argumentsJSON = #"{"to":"dlg_load","content":"Check every endpoint."}"#
+            $0.argumentsJSON = #"{"target":"dlg_load","message":"Check every endpoint."}"#
         }
-        #expect(ToolSummary(send) == .job(toolName: "job_send_message", operation: nil))
+        #expect(ToolSummary(send) == .message(to: "dlg_load"))
         let recipient = InlineAgent(target: .transcript("work:load"), name: "backoff-load-test")
-        #expect(subject(send, agent: recipient) == nil)
+        #expect(subject(send, agent: recipient) == .agent("backoff-load-test"))
+        #expect(subject(send) == nil)
     }
 
     @Test func onlyARecordedNameNamesAMessagesRecipient() {
@@ -563,6 +562,11 @@ import Testing
         // An id or a session's ref is an address, not a name.
         #expect(ToolSummary.message(to: "dlg_load").recipientName == nil)
         #expect(ToolSummary.message(to: "local:worker").recipientName == nil)
+        // So are the targets only the retired send took: a job's id and the
+        // session aliases.
+        for target in ["job_01KTYH8CF9ZCBHR8WCA3HHK8A7", "caller", "main", "watched"] {
+            #expect(ToolSummary.message(to: target).recipientName == nil, "\(target)")
+        }
         #expect(ToolSummary.message(to: nil).recipientName == nil)
     }
 
