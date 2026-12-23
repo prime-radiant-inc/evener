@@ -47,4 +47,56 @@ import Testing
         #expect(runs.match?.id == "c")
         #expect(runs.below.isEmpty)
     }
+
+    @Test func everyBlockIsDrawnInARowWithItsOwnIDBeforeTheFirstMatch() {
+        let division = RowDivision()
+        _ = division.divide(blocks("a", "b"), at: nil)
+        #expect(division.rowID(for: "a") == "a")
+        #expect(division.rowID(for: "b") == "b")
+    }
+
+    @Test func aBlockBelowTheMatchIsDrawnInARowWithAnIDOfItsOwn() {
+        let division = RowDivision()
+        _ = division.divide(blocks("a", "b", "c"), at: 1)
+        #expect(division.rowID(for: "a") == "a")
+        #expect(division.rowID(for: "c") != "c")
+        #expect(RowDivision.blockID(ofRow: division.rowID(for: "a")) == "a")
+        #expect(RowDivision.blockID(ofRow: division.rowID(for: "c")) == "c")
+    }
+
+    /// The list makes a row anew only when it does not know the row's id.
+    @Test func aBlockThatPassesToTheOtherSideOfAMatchIsDrawnInAnotherRow() {
+        let division = RowDivision()
+        let all = blocks("a", "b", "c")
+        _ = division.divide(all, at: 0)
+        let below = division.rowID(for: "b")
+        _ = division.divide(all, at: 2)
+        #expect(division.rowID(for: "b") != below)
+    }
+
+    @Test func rowsKeepTheirIDsOnceTheMatchGoes() {
+        let division = RowDivision()
+        let all = blocks("a", "b", "c")
+        _ = division.divide(all, at: 1)
+        let below = division.rowID(for: "c")
+        _ = division.divide(all, at: nil)
+        #expect(division.rowID(for: "a") == "a")
+        #expect(division.rowID(for: "c") == below)
+    }
+
+    /// The list draws a row below the match under the id its block gives.
+    @Test func aBlockGivesTheIDOfItsRowBelowTheMatch() {
+        let division = RowDivision()
+        let all = blocks("a", "b", "c")
+        _ = division.divide(all, at: 1)
+        #expect(all[2].rowIDBelowMatch == division.rowID(for: "c"))
+    }
+
+    /// The page scrolls to passages and cards too, by ids that are no block's.
+    @Test func anIDThatIsNoBlocksIsItsOwnRowID() {
+        let division = RowDivision()
+        _ = division.divide(blocks("a", "b", "c"), at: 1)
+        #expect(division.rowID(for: "card") == "card")
+        #expect(RowDivision.blockID(ofRow: "card") == "card")
+    }
 }
