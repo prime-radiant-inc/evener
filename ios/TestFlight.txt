@@ -1,13 +1,7 @@
-When a step fails with a structured result, the step now shows the error even when it is buried inside a list or another value, next to the name of the item that failed. Before, the error could be left out, and you had to open Full details to find it. Try it: open a step marked failed whose result is a list of fields.
+Hyphens and quotes now stay as you type them, everywhere in Evener. The iPhone keyboard used to turn two hyphens into a dash and curl your quotes, so a command you sent could fail and Find could not look for a flag. Try it: type --verbose in a message, then in Find.
 
-In older conversations, a message to an agent now looks like a message, and takes you to the agent when the app can find it. It used to look like a step about a job. Try it: open a conversation from before June 18, 2026 where one agent wrote to another, and tap the message.
+Find now marks a match inside a diff in a reply, on the line where it is. Before, it showed the matching line under the diff. Try it: search for a word in the changed lines of a diff.
 
-A page about a job now names its command even in a session with many jobs. Try it: in a long session, open a step that checked on an early job, then Full details.
-
-Find now matches words on either side of a line break inside inline code in a message you sent.
-
-A wide table in a question now fades into its card at the edge, and the gap above Retry on a failed turn matches the rest of the card.
-
-Known issues: At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. Right after you close Find on a word near the end of a conversation, the first step you open can jump up by its own height. Fold it and it goes back. A code block inside a list or a quote can still fold as you step through its matches.
+Known issues: Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. Right after you close Find on a word near the end of a conversation, the first step you open can jump up by its own height. Fold it and it goes back. A code block inside a list or a quote can still fold as you step through its matches.
 
 Evener requires iOS 27.1 or later.
