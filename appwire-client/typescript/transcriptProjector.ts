@@ -624,14 +624,16 @@ function sameRankInputs(previous: TurnModel, next: TurnModel): boolean {
 interface TurnPrefix {
   readonly part: TurnProjection;
   readonly itemCount: number;
+  readonly nextRank: number;
 }
 
-// Only for a single turn whose previous array order matched the global ranks.
+// Only for a final turn whose items occupied the last global ranks in order.
 // Validate the entire changed suffix before editing the projector's private map.
 // Unpositioned overlay items sort last, in array order, just as in the full sort.
 function activeTurnPrefix(part: TurnProjection, turn: TurnModel, ranks: Map<string, number>): TurnPrefix | undefined {
   const before = part.turn.items;
   const after = turn.items;
+  const offset = ranks.size - before.length;
   let common = 0;
   const limit = Math.min(before.length, after.length);
   while (common < limit && before[common] === after[common]) common += 1;
@@ -645,15 +647,15 @@ function activeTurnPrefix(part: TurnProjection, turn: TurnModel, ranks: Map<stri
     if (!item || comparePositions(after[index - 1]?.position, item.position) > 0) return undefined;
     const identity = itemRankIdentity(item);
     const rank = ranks.get(identity);
-    if ((rank !== undefined && rank !== index) || suffix.has(identity)) return undefined;
-    suffix.set(identity, index);
+    if ((rank !== undefined && rank !== offset + index) || suffix.has(identity)) return undefined;
+    suffix.set(identity, offset + index);
   }
   for (let index = common; index < before.length; index += 1) {
     const item = before[index];
     if (item) ranks.delete(itemRankIdentity(item));
   }
   for (const [identity, index] of suffix) ranks.set(identity, index);
-  return { part, itemCount };
+  return { part, itemCount, nextRank: offset + itemCount };
 }
 
 // One turn's entries, anchors and disclosure inventory. Pure: everything that
@@ -677,7 +679,7 @@ function projectTurn(
   // disclosures. Unwind only the entries the changed suffix contributed.
   while (prefix && entryCount > 0) {
     const entry = prefix.part.projected.entries[entryCount - 1];
-    if (!entry || entry.sourceIndex < prefix.itemCount) break;
+    if (!entry || entry.sourceIndex < prefix.nextRank) break;
     eligibleCount -= disclosureCount(entry);
     if (entry.kind !== "intent" && entry.displayKey !== undefined) keyCount -= 1;
     entryCount -= 1;
@@ -821,7 +823,7 @@ interface HeldProjection {
    * identity. Reuse then cannot address items unambiguously, so the projector
    * falls back to a full derivation. */
   readonly rankByIdentity: Map<string, number> | undefined;
-  readonly orderedSingleTurn: boolean;
+  readonly orderedLastTurn: boolean;
   readonly projection: TranscriptProjection;
 }
 
@@ -840,7 +842,7 @@ interface HeldProjection {
  *  2. the turn list has the same length and the same turn id at every index;
  *  3. every turn that changed still has the same (identity, position) item
  *     sequence, so the position-sorted document - and therefore every global
- *     sourceIndex - is unchanged. A single ordered active turn can instead
+ *     sourceIndex - is unchanged. An ordered final active turn can instead
  *     validate its tail in place. Other structural changes take a full rank
  *     derivation, which still reuses an object-identical prefix until its
  *     authoritative ranks differ;
@@ -892,7 +894,12 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
       const turn = turns[index];
       const cached = previous[index];
       if (turn === undefined || cached === undefined || turn === cached.turn) continue;
-      if (held.orderedSingleTurn && isInProgressStatus(turn.status) && turn.status === cached.turn.status) {
+      if (
+        firstChanged === turns.length - 1 &&
+        held.orderedLastTurn &&
+        isInProgressStatus(turn.status) &&
+        turn.status === cached.turn.status
+      ) {
         prefix = activeTurnPrefix(cached, turn, ranks);
         if (prefix) continue;
       }
@@ -953,12 +960,13 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
     const byObject = sourceIndexRanks(model.turns);
     const byIdentity = new Map<string, number>();
     let itemCount = 0;
-    const onlyTurn = model.turns.length === 1 ? model.turns[0] : undefined;
-    let orderedSingleTurn = onlyTurn !== undefined;
     for (const turn of model.turns) itemCount += turn.items.length;
+    const tail = model.turns.at(-1)?.items ?? [];
+    const offset = itemCount - tail.length;
+    let orderedLastTurn = true;
     for (const [item, index] of byObject) {
       byIdentity.set(itemRankIdentity(item), index);
-      if (orderedSingleTurn && onlyTurn?.items[index] !== item) orderedSingleTurn = false;
+      if (index >= offset && tail[index - offset] !== item) orderedLastTurn = false;
     }
     const rankByIdentity = byIdentity.size === itemCount ? byIdentity : undefined;
     const held = this.held;
@@ -994,7 +1002,7 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
       // A shared identity would make the identity lookup ambiguous; the
       // object-keyed map stays authoritative and reuse is disabled.
       rankByIdentity,
-      orderedSingleTurn,
+      orderedLastTurn,
       projection,
     };
     return projection;

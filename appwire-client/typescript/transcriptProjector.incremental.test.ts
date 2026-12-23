@@ -128,50 +128,55 @@ function rebuilt<T>(previous: readonly T[], next: readonly T[]): number {
 }
 
 describe("per-delta projection work", () => {
-  test("streaming and recording a reply leave the long active turn's prefix alone", () => {
-    const model = historyUpdate(
-      hydratedTranscript(0),
-      1001,
-      Array.from({ length: 750 }, (_, i) => wireMessage(LIVE_TURN_ID, i, 0)),
-    );
-    const prefix = model.turns[0]?.items;
-    if (prefix?.length !== 750) throw new Error("Expected a long turn");
-    const reads = { type: 0, position: 0, transcriptKey: 0 };
-    // The boundary item can be revisited: a tail thought can lose its live status.
-    for (const item of prefix.slice(0, -1)) {
-      for (const field of ["type", "position", "transcriptKey"] as const) {
-        const value = item[field];
-        Object.defineProperty(item, field, {
-          get() {
-            reads[field] += 1;
-            return value;
-          },
-        });
+  test.each([0, 8])(
+    "streaming and recording a reply leave the long active turn's prefix alone after %i turns",
+    (older) => {
+      const model = historyUpdate(
+        hydratedTranscript(older),
+        1001,
+        Array.from({ length: 750 }, (_, i) => wireMessage(LIVE_TURN_ID, i, older)),
+      );
+      const prefix = model.turns[older]?.items;
+      if (prefix?.length !== 750) throw new Error("Expected a long turn");
+      const reads = { type: 0, position: 0, transcriptKey: 0 };
+      // The boundary item can be revisited: a tail thought can lose its live status.
+      for (const item of prefix.slice(0, -1)) {
+        for (const field of ["type", "position", "transcriptKey"] as const) {
+          const value = item[field];
+          Object.defineProperty(item, field, {
+            get() {
+              reads[field] += 1;
+              return value;
+            },
+          });
+        }
       }
-    }
-    const appended = openStream(model);
-    const streamed = delta(appended, "DELTA_77", 1002);
-    const reply = { ...wireMessage(LIVE_TURN_ID, 750, 1), roundId: "r1" };
-    const recorded = historyUpdate(streamed, 1003, [reply]);
-    expect(appended.turns[0]?.items.at(-1)?.position).toBeUndefined();
-    expect(streamed.turns[0]?.items.at(-1)?.text).toBe("DELTA_77");
-    expect(recorded.turns[0]?.items.at(-1)?.id).toBe(reply.id);
+      const appended = openStream(model);
+      const streamed = delta(appended, "DELTA_77", 1002);
+      const reply = { ...wireMessage(LIVE_TURN_ID, 750, older + 1), roundId: "r1" };
+      const recorded = historyUpdate(streamed, 1003, [reply]);
+      expect(appended.turns[older]?.items.at(-1)?.position).toBeUndefined();
+      expect(streamed.turns[older]?.items.at(-1)?.text).toBe("DELTA_77");
+      expect(recorded.turns[older]?.items.at(-1)?.id).toBe(reply.id);
 
-    const projector = createTranscriptProjector();
-    let previous = projector.project(model, CONFIG);
-    for (const frame of [appended, streamed, recorded]) {
-      const full = projectThread(frame, CONFIG);
-      reads.type = 0;
-      reads.position = 0;
-      reads.transcriptKey = 0;
-      const next = projector.project(frame, CONFIG);
-      expect.soft(reads).toEqual({ type: 0, position: 0, transcriptKey: 0 });
-      expect.soft(rebuilt(previous.turns[0]?.entries ?? [], next.turns[0]?.entries ?? [])).toBeLessThanOrEqual(2);
-      expect.soft(rebuilt(previous.anchors, next.anchors)).toBeLessThanOrEqual(2);
-      expect(next).toEqual(full);
-      previous = next;
-    }
-  });
+      const projector = createTranscriptProjector();
+      let previous = projector.project(model, CONFIG);
+      for (const frame of [appended, streamed, recorded]) {
+        const full = projectThread(frame, CONFIG);
+        reads.type = 0;
+        reads.position = 0;
+        reads.transcriptKey = 0;
+        const next = projector.project(frame, CONFIG);
+        expect.soft(reads).toEqual({ type: 0, position: 0, transcriptKey: 0 });
+        expect
+          .soft(rebuilt(previous.turns[older]?.entries ?? [], next.turns[older]?.entries ?? []))
+          .toBeLessThanOrEqual(2);
+        expect.soft(rebuilt(previous.anchors, next.anchors)).toBeLessThanOrEqual(2);
+        expect(next).toEqual(full);
+        previous = next;
+      }
+    },
+  );
 
   test("a persistent early notice tracks the current item while a later reply opens and records", () => {
     const history = historyUpdate(
@@ -473,6 +478,23 @@ describe("per-delta projection work", () => {
       ["item-turn-1-1", 2],
       ["item-turn-1-2", 3],
     ]);
+  });
+
+  test("recording a stream before an earlier turn's last item moves that item's anchor", () => {
+    const projector = createTranscriptProjector();
+    let model = historyUpdate(hydratedTranscript(1), 1001, [
+      wireMessage("turn-0", 3, 4),
+      wireMessage(LIVE_TURN_ID, 0, 1),
+      wireMessage(LIVE_TURN_ID, 1, 2),
+    ]);
+    model = openStream(model);
+    const earlierRank = (p: TranscriptProjection) =>
+      p.anchors.find((anchor) => anchor.id === "item-turn-0-3")?.sourceIndex;
+    expect(earlierRank(projector.project(model, CONFIG))).toBe(5);
+    model = historyUpdate(model, 1003, [{ ...wireMessage(LIVE_TURN_ID, 2, 3), roundId: "r1" }]);
+    const recorded = projector.project(model, CONFIG);
+    expect(earlierRank(recorded)).toBe(6);
+    expect(recorded).toEqual(projectThread(model, CONFIG));
   });
 
   test("duplicate item identities keep later projections correct", () => {
