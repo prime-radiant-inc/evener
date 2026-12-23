@@ -294,8 +294,10 @@ Vertical rhythm in the transcript (board 2):
 
 Markers (board 4): a time has 24 above and 8 below; a
 change of day or the unread line has 32 above; a turn's numbers sit 8 under
-the turn's last line; a bubble's own caption sits 4 under the bubble at the
-trailing edge. Markdown spacing inside a reply is not set by the boards.
+the turn's last line, and the numbers of a turn that shows nothing else have
+a turn's gap above: 12 under the slot of a row, 24 under anything else; a
+bubble's own caption sits 4 under the bubble at the trailing edge. Markdown
+spacing inside a reply is not set by the boards.
 
 ### Radius
 
@@ -683,6 +685,7 @@ the same change.
 |---|---|
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
+| The first time marker of a new day has 32 above it (board 2) | It has 24 (`TranscriptBlockView.swift`): the code does not tell it from any other time marker |
 | The current match is marked where it stands, on the accent fill in its block on wash | Only a reply's paragraph or heading, and a sent message with its marks reversed, and only up to 480 characters. Anything else shows the match as a `FindPassage` on the accent fill in a wash block. While Find is not stepping, the passage sits beneath the block, which stays as it was with the other matches marked. While Find steps through plain text (a paragraph without links or styling, code, a message without files) the block's text becomes plain-text fragments with the passage between them. A notification always shows `NotificationFindRows`. A sent message over 480 characters gets a passage on the accent fill, not reversed marks. Other matches inside a code block, a table, a call's text and a notification's text are not marked in place, as on main, though Find counts them: `MarkdownRow.marking(_:)` skips code blocks and tables, and `rowContent` (`TranscriptBlockView.swift`) and `NotificationRow`/`FoldedNotice` (`NoticeViews.swift`) never read the query, so each would have to take it |
 | A section header shows no count; the jump strip carries them (board 16, which draws no pinned section) | A pinned section's header shows its count (`BoardPinnedSections` in `BoardSections.swift`), because the strip has no place for pinned sections |
 | A block is 12 inside at the sides | `BlockSurface` is 14 (`BlockMetrics.inset`) |
@@ -712,8 +715,7 @@ the same change.
 | A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` cuts a list only for a call that did not fail) |
 | A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
 | A long code block that holds a match stays in one piece: a match in sight is marked where it is, and one the block cuts off or hides at its side has its line under the block (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
-| A turn's first row starts 12 pt lower than a row of the same turn (boards 2 and 12) | A count line under an aside of the turn before, such as that turn's own count line, gets no gap (`.besideRow` in `TranscriptBlocks.swift`) |
-| Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | The button floats over the transcript's end (`ConversationDock`) |
+| Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | It does while the card is the transcript's last item. With round timings, token counts or estimated cost shown, the failed turn's numbers come under its card, the transcript ends no higher, and the button rests over the card's lower edge (`TranscriptView.swift`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
 | While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | Neither steps aside; the card keeps its options, with Next or Send under them |
 
@@ -900,6 +902,10 @@ The builders and the designer made these calls; most are on no board.
   above the "Full details" row, with loading and tap-to-zoom.
 - At accessibility sizes a path on a call's line is drawn one part per line,
   each cut in the middle if too long, and VoiceOver reads it whole.
+- While a failed turn's card is the transcript's last item and Needs you
+  floats over the transcript, the transcript ends higher by the button's
+  height and its clearance, so the button rests under the card and never on
+  Retry.
 - At accessibility sizes a count line's parts wrap whole, and a part that
   starts a line has no dot.
 - At accessibility sizes a failed step that does not fit one line gives its

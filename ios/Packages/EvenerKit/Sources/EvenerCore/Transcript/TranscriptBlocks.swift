@@ -13,7 +13,7 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// How a block stands to the one above it. The view turns it into space.
     ///
     /// Small things in a row sit close: an aside under an aside
-    /// `followsAside`. Anything else that begins stands a full gap apart: a
+    /// `followsAside`, close unless it `startsTurn`. Anything else that begins stands a full gap apart: a
     /// reply, a person's message, and the time marker over a person's
     /// message, which starts a new stretch of the conversation. A row's slot
     /// brings space of its own, so beside one an aside is `besideRow` and
@@ -32,7 +32,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         /// An aside under another aside.
         case followsAside
         /// An aside under another aside where one of the two is a row, whose
-        /// slot already brings the space between them.
+        /// slot already brings the space between them. Of blocks that
+        /// `startsTurn` only a row under a row leads so, with a gap between
+        /// their slots; a small thing beside one row stands apart.
         case besideRow
     }
 
@@ -75,7 +77,8 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     public internal(set) var lead: Lead
     /// Whether the block is its turn's first, under the last block of the
     /// turn before, whatever kinds the two are. A turn's gap stands between
-    /// their words, and the slot of a row among them is part of it.
+    /// the two: a row's slot counts toward it beside words, and two rows
+    /// have a gap between their slots.
     public internal(set) var startsTurn = false
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
@@ -262,19 +265,21 @@ extension TranscriptBlock {
 
         /// How a block of `joins` showing `content` stands to the block
         /// above it. One that `startsStretch` stands apart whatever is above.
-        func lead(_ joins: Group?, _ content: Content, startsStretch: Bool = false) -> Lead {
+        func lead(_ joins: Group?, _ content: Content, startsStretch: Bool = false, startsTurn: Bool = false) -> Lead {
             guard let above = blocks.last?.content else { return .first }
             if let joins, joins.continues(group) { return .continues }
             if startsStretch { return Self.apart(under: above) }
-            return Self.lead(of: content, under: above)
+            return Self.lead(of: content, under: above, startsTurn: startsTurn)
         }
 
         func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
+            var startsTurn = false
+            if let turn = row?.turnId, let above = blocks.last?.turnId { startsTurn = turn != above }
             var block = TranscriptBlock(
                 id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
                 timestamp: blocks.last?.rowKey == row?.key ? nil : row?.timestamp,
-                lead: lead(joins, content, startsStretch: startsStretch))
-            if let turn = row?.turnId, let above = blocks.last?.turnId { block.startsTurn = turn != above }
+                lead: lead(joins, content, startsStretch: startsStretch, startsTurn: startsTurn))
+            block.startsTurn = startsTurn
             blocks.append(block)
             group = joins
         }
@@ -433,7 +438,8 @@ extension TranscriptBlock {
             }
             // What stood under the item now stands under a warning.
             if index < blocks.count {
-                blocks[index].lead = Self.lead(of: blocks[index].content, under: placedWarning.content)
+                blocks[index].lead = Self.lead(
+                    of: blocks[index].content, under: placedWarning.content, startsTurn: blocks[index].startsTurn)
             }
             blocks.insert(placedWarning, at: index)
         }
@@ -459,15 +465,19 @@ extension TranscriptBlock {
         let content = Content.warning(warning, isOpen: isOpen)
         return TranscriptBlock(
             id: warning.blockID, rowKey: nil, turnId: nil, content: content,
-            lead: above.map { lead(of: content, under: $0) } ?? .first)
+            lead: above.map { lead(of: content, under: $0, startsTurn: false) } ?? .first)
     }
 
     /// How a block that does not continue the one above it leads: small
     /// things sit close under each other, closer still beside a row, and
-    /// anything else stands apart.
-    private static func lead(of content: Content, under above: Content) -> Lead {
+    /// anything else stands apart. So does a small thing and a row when the
+    /// lower one begins a turn: the turn's gap is measured from the row's
+    /// words, as it is for anything else that begins. Two rows stay
+    /// `besideRow` across turns, with a gap between their slots.
+    private static func lead(of content: Content, under above: Content, startsTurn: Bool) -> Lead {
         if content.isAside, above.isAside {
-            return content.takesSlot || above.takesSlot ? .besideRow : .followsAside
+            guard content.takesSlot || above.takesSlot else { return .followsAside }
+            return startsTurn && content.takesSlot != above.takesSlot ? apart(under: above) : .besideRow
         }
         return apart(under: above)
     }

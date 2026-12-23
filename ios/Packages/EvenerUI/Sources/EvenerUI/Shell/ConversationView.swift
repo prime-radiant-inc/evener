@@ -11,6 +11,8 @@ struct ConversationView: View {
     /// the Duo cover and open poses do: the rail owns the triage button there.
     @State private var duoRail = false
     @State private var resolved = 0
+    /// What the dock last reported of its floating Needs you button.
+    @State private var triageReach: CGFloat = 0
     @State private var selecting: MessageSelection?
     @State private var quoteFocus = false
     @State private var focusAfterSelection = false
@@ -49,11 +51,13 @@ struct ConversationView: View {
             alignsSendWithRail: duoRail && showsComposer
         ) {
             TranscriptView(scope: scope, decisionMade: { resolved += 1 })
+                // The dock can leave with its button and report nothing more.
+                .environment(\.triageReachOverTranscript, needsYou == nil ? 0 : triageReach)
         } dock: {
             ConversationDock(
                 scope: scope, needsYou: needsYou, showsComposer: showsComposer,
                 showsStop: showsStop, showsStopWhenDivided: showsStopWhenDivided,
-                revealDraft: quotes.revealDraft, resolved: $resolved)
+                revealDraft: quotes.revealDraft, resolved: $resolved, reachOverTranscript: $triageReach)
         }
         .haptic(.cardResolved, trigger: resolved, isEnabled: app.settings.alertHaptics)
         .task(id: approvals.unconfirmed) {
@@ -108,6 +112,9 @@ extension EnvironmentValues {
     /// A read-only transcript has no composer to receive a quote.
     @Entry var messageQuotes: MessageQuoteActions?
     @Entry var quoteFocus: Binding<Bool> = .constant(false)
+    /// How far up from its bottom edge the floating Needs you button covers
+    /// the transcript; zero while no button floats there.
+    @Entry var triageReachOverTranscript: CGFloat = 0
 }
 
 /// The conversation's frame: the transcript fills the space, and the dock

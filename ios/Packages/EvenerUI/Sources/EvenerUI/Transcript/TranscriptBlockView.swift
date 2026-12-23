@@ -296,21 +296,25 @@ struct TranscriptBlockView: View, Equatable {
     /// its neighbours, measured from the words of a row above it, whose slot
     /// is already part of that gap. So does a turn's first block from the
     /// turn before, even beside a reply, measured from words to words.
+    /// Between two rows a new turn is a gap between their slots, so its first
+    /// row does not read as one more row of the turn before.
     private var topSpace: CGFloat {
         if let noticeFragmentRange, noticeFragmentRange.lowerBound > 0 { return 0 }
         let scale = unit * (comfortableSpacing ? 1 : 0.65)
         // A turn's numbers are a marker close under the turn's last line,
         // or under the slot of a row that ends it, which already holds that
-        // space.
-        if case .row(let row, _) = block.content, case .metrics = row.content {
+        // space. Numbers that are all a turn shows begin it as anything does.
+        if case .row(let row, _) = block.content, case .metrics = row.content, !block.startsTurn {
             switch block.lead {
             case .first, .besideRow, .followsRow: return 0
             case .continues, .followsAside, .follows: return Space.s * scale
             }
         }
         switch block.lead {
-        case .first, .besideRow:
+        case .first:
             return 0
+        case .besideRow:
+            return block.startsTurn ? Space.m * scale : 0
         case .continues:
             if block.content.takesSlot { return 0 }
             switch block.content {
@@ -320,7 +324,7 @@ struct TranscriptBlockView: View, Equatable {
             default: return Space.s * scale
             }
         case .followsAside:
-            return Space.s * scale
+            return (block.startsTurn ? apart : Space.s) * scale
         case .followsRow:
             if case .prose = block.content, !block.startsTurn { return Space.xs * scale }
             return max(0, apart * scale - Metrics.rowLineInset)
