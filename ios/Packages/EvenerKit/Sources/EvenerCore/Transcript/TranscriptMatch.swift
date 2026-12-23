@@ -1,3 +1,4 @@
+import EvenerMarkdown
 import Foundation
 
 /// One occurrence in the text of an arranged row, including an expanded
@@ -46,11 +47,15 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     ) -> [Range<AttributedString.Index>?] {
         guard !matches.isEmpty else { return [] }
         let rendered = String(text.characters)
-        // `MarkdownLinks.inline` reads CRLF as LF, so its source positions do
-        // too: matches move back by the returns dropped before them.
-        let original = markdownSource ?? rendered
-        let returns = markdownSource == nil ? [] : original.ranges(of: "\r\n").map { $0.lowerBound.utf16Offset(in: original) }
-        let source = returns.isEmpty ? original : original.replacingOccurrences(of: "\r\n", with: "\n")
+        // Matches in a Markdown source are counted in it as Find reads it
+        // (`MarkdownLinks.searchable`). `MarkdownLinks.inline` reads CRLF as
+        // LF, so its source positions do too: matches move back by the returns
+        // dropped before them.
+        let searched = markdownSource.map(MarkdownLinks.searchable) ?? rendered
+        let returns = markdownSource == nil ? [] : searched.ranges(of: "\r\n").map { $0.lowerBound.utf16Offset(in: searched) }
+        let source = markdownSource?.replacingOccurrences(of: "\r\n", with: "\n") ?? rendered
+        // `source` with inline code's line breaks as the matches spell them.
+        let spelled = returns.isEmpty ? searched : searched.replacingOccurrences(of: "\r\n", with: "\n")
         let shown = source == rendered ? nil : ShownCharacters(text, source: source)
         return matches.map { match in
             var start = match.utf16Range.lowerBound
@@ -59,7 +64,8 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
             guard end <= source.utf16.count else { return nil }
             let lower = String.Index(utf16Offset: start, in: source)
             let upper = String.Index(utf16Offset: end, in: source)
-            guard source[lower..<upper] == match.matched else { return nil }
+            let found = String.Index(utf16Offset: start, in: spelled)..<String.Index(utf16Offset: end, in: spelled)
+            guard spelled[found] == match.matched else { return nil }
             guard let shown else {
                 guard let first = AttributedString.Index(lower, within: text),
                       let last = AttributedString.Index(upper, within: text) else { return nil }

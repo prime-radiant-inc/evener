@@ -323,6 +323,27 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(TranscriptMatch.occurrences(of: "signing", in: block).count == 1)
     }
 
+    /// A sent message's inline code draws a line break as a space; the rest of
+    /// the message draws it as a line break.
+    @Test(arguments: ["\n", "\r\n"])
+    func aSpaceInFindMatchesALineBreakInlineCodeDrawsAsASpace(_ lineBreak: String) async throws {
+        let source = ["Please", "run `make", "lint`, not make", "lint, then ledger."].joined(separator: lineBreak)
+        let blocks = await arrange([makeTurn([makeItem("sent", "userMessage", turnId: "turn-1", text: source)])])
+        let block = try #require(blocks.first { $0.searchText.contains("ledger") })
+
+        let matches = TranscriptMatch.occurrences(of: "make lint", in: block)
+            + TranscriptMatch.occurrences(of: "ledger", in: block)
+        try #require(matches.map(\.matched) == ["make lint", "ledger"])
+        // Each is marked where it is drawn.
+        let drawn = MarkdownLinks.inline(source, tracksSource: true)
+        let marked = matches.map { match in
+            match.inlineRange(in: drawn, markdownSource: source).map {
+                String(String(drawn.characters[..<$0.lowerBound]).suffix(4)) + "|" + String(drawn[$0].characters)
+            }
+        }
+        #expect(marked == ["run |make lint", "hen |ledger"])
+    }
+
     @Test func findIndexesTheMessageAndRecordedRecipientTogether() async {
         var send = tool("send", "delegate_send")
         send.argumentsJSON = #"{"to":"dlg_1","content":"body-1"}"#
