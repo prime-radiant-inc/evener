@@ -469,6 +469,46 @@ func TestV25ProjectionSidecarRebuildsReasoningThoughtPreview(t *testing.T) {
 	}
 }
 
+// TestV26ProjectionSidecarRebuildsLegacySendAgent pins the v26 bump: a v25
+// sidecar stored a job_send_message row without the agent its stripped state
+// named, so opening it must rebuild rather than serve the stale outline.
+func TestV26ProjectionSidecarRebuildsLegacySendAgent(t *testing.T) {
+	sent := result("send_1", "job_send_message", "done")
+	sent.ToolResult.ToolState = json.RawMessage(
+		`{"delegate_id":"dlg_7","transcript_ref":"local:child","status":"completed","response":"` + strings.Repeat("x", 4096) + `"}`)
+	fx := fixture{
+		name:   "v25-legacy-send",
+		header: transcript.Header{SessionID: "v25-legacy-send", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"},
+		lines: []fixtureLine{
+			entryLine(opens("turn_send", schema.TurnSpanExecution, user("ask the agent"))),
+			entryLine(inTurn("turn_send", assistant(call("send_1", "job_send_message", `{"target":"job_3","message":"audit the parser"}`)))),
+			entryLine(inTurn("turn_send", results(sent))),
+		},
+	}
+	path := writeFixture(t, fx)
+	dir := t.TempDir()
+	x := openIndex(t, path, dir)
+	if err := x.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rewriteMetaField(t, dir, "projection",
+		strconv.Quote("transcript-read-model-v25:"+schemaID+":format"+strconv.Itoa(formatVersion)))
+
+	reopened := openIndex(t, path, dir)
+	if reopened.rebuilds != 1 {
+		t.Fatalf("builds = %d, want the v25 sidecar rebuilt, not served", reopened.rebuilds)
+	}
+	window, err := reopened.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool { return item.CallID == "send_1" }).Item
+	if !item.BodyOmitted || item.OutlineMeta == nil || item.OutlineMeta.Delegate == nil ||
+		item.OutlineMeta.Delegate.DelegateID != "dlg_7" || item.OutlineMeta.Delegate.TranscriptRef != "local:child" {
+		t.Fatalf("rebuilt send outline = %+v (BodyOmitted %v), want its agent kept", item.OutlineMeta, item.BodyOmitted)
+	}
+}
+
 func assertWatchDeliveryWarning(t *testing.T, label string, meta *appwire.ThreadItemOutlineMeta) {
 	t.Helper()
 	if meta == nil || len(meta.NotificationHeaders) != 1 {
