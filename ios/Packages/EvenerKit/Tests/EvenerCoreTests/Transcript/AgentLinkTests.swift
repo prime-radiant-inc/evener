@@ -97,6 +97,29 @@ import Testing
         }
     }
 
+    /// Saved history holds sends made with `job_send_message`, whose
+    /// arguments are `target` and `message`.
+    @Test func aSendWithTheRetiredToolGoesToTheAgentItNames() throws {
+        var item = Self.retiredSend(to: "dlg_02wMz5TxvSettleRace001")
+        let byTarget = try #require(try link(item))
+        #expect(byTarget.kind == .message)
+        #expect(byTarget.agent.target == .delegateID("dlg_02wMz5TxvSettleRace001"))
+        #expect(byTarget.message == "Stop and report.")
+
+        // A send addressed to a job carries the agent in its recorded state.
+        item = Self.retiredSend(to: "job_01KTYH8CF9ZCBHR8WCA3HHK8A7")
+        item.raw = ["type": "delegate", "delegate_id": "dlg_02wMz5TxvSettleRace001", "transcript_ref": "local:child"]
+        #expect(try #require(try link(item)).agent.ref == "work:child")
+    }
+
+    /// An observer's send to its caller names no agent.
+    @Test func aSendToTheCallerIsNoLink() throws {
+        var item = Self.retiredSend(to: "caller")
+        item.raw = ["target": "caller", "delivered": true, "action": "sent", "message_type": "runtime"]
+        #expect(resolver.inlineAgents(for: item).isEmpty)
+        #expect(try link(item) == nil)
+    }
+
     @Test func otherCallsAreNotAgentLinks() throws {
         let calls = try ToolWire.load(path: "agent/testdata/subagentwire/calls.json")
         #expect(try link(calls.step("call_shell_1")) == nil)
@@ -185,6 +208,14 @@ import Testing
             $0.toolName = "delegate_send"
             $0.callId = "call_sending"
             $0.argumentsJSON = #"{"content":"Is drain ordering safe now?","to":"\#(id)"}"#
+        }
+    }
+
+    private static func retiredSend(to target: String) -> ItemModel {
+        makeItem("retired", "commandExecution", status: "completed") {
+            $0.toolName = "job_send_message"
+            $0.callId = "call_retired"
+            $0.argumentsJSON = #"{"target":"\#(target)","message":"Stop and report."}"#
         }
     }
 

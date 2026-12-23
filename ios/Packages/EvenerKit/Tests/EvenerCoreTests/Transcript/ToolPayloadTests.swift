@@ -129,11 +129,10 @@ struct ToolPayloadTests {
         #expect(ToolPayload(sent).result == [.message(role: "agent", text: "[diagnostic]\n[unrelated footer]")])
     }
 
-    @Test func jobArgumentsDoNotAlsoBecomeAnOutgoingMessage() {
-        let item = tool("job_send_message", input: #"{"content":"md-1"}"#, output: "reply-1")
+    @Test func aSendWithTheRetiredToolIsAnOutgoingMessage() {
+        let item = tool("job_send_message", input: #"{"target":"job_1","message":"md-1"}"#, output: "reply-1")
         let payload = ToolPayload(item)
-        #expect(payload.input?["content"] == "md-1")
-        #expect(payload.outgoingMessage.isEmpty)
+        #expect(payload.outgoingMessage == [.text("md-1")])
         #expect(payload.result == [.message(role: "agent", text: "reply-1")])
     }
 

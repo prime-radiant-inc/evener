@@ -1030,7 +1030,7 @@ struct TranscriptPresentationTests {
                 $0.callId = "call_\(ordinal)"
                 $0.status = status
                 $0.bodyOmitted = true
-                if AgentLink.tools.contains(tool) {
+                if AgentLink.covers(tool) {
                     $0.outlineMeta = ThreadItemOutlineMeta(delegate: OutlineDelegateMeta(
                         delegateId: "dlg_02wMz5TxvSettleRace001", transcriptRef: "local:02wMz5TxvChildSession1"))
                 }

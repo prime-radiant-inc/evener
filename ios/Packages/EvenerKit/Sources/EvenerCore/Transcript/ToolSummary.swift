@@ -256,8 +256,10 @@ extension ToolSummary {
             }
         case "delegate":
             self = .delegate(intent: item.description?.trimmed.nonEmpty, name: args.string("name")?.trimmed.nonEmpty)
-        case "delegate_send":
-            self = .message(to: item.raw?["name"]?.stringValue?.nonEmpty ?? args.string("to")?.nonEmpty)
+        case _ where toolFamily(name) == .message:
+            // The retired send names its recipient `target`.
+            self = .message(to: item.raw?["name"]?.stringValue?.nonEmpty ?? args.string("to")?.nonEmpty
+                ?? args.string("target")?.nonEmpty)
         default:
             if name.hasPrefix("job_") {
                 self = .job(toolName: name, operation: args.string("operation")?.nonEmpty)

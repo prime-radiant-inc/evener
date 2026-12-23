@@ -5,7 +5,10 @@ import Foundation
 /// agent, in flight or not, and one that failed, is a step, which opens to
 /// what it did.
 public struct AgentLink: Equatable, Sendable {
-    static let tools: Set<String> = ["delegate", "delegate_send"]
+    /// Whether a call of this tool can be drawn as a link to an agent.
+    static func covers(_ toolName: String) -> Bool {
+        toolName == "delegate" || toolFamily(toolName) == .message
+    }
 
     public enum Kind: Equatable, Sendable {
         case started, message
@@ -25,16 +28,9 @@ public struct AgentLink: Equatable, Sendable {
 
     init?(_ activity: Activity, agents: [InlineAgent]) {
         guard activity.state != .failed, let agent = agents.first else { return nil }
-        switch activity.toolName {
-        case "delegate":
-            kind = .started
-            message = nil
-        case "delegate_send":
-            kind = .message
-            message = activity.sentMessage
-        default:
-            return nil
-        }
+        guard let tool = activity.toolName, Self.covers(tool) else { return nil }
+        kind = tool == "delegate" ? .started : .message
+        message = kind == .message ? activity.sentMessage : nil
         self.agent = agent
         isRunning = activity.state == .running
     }
@@ -55,7 +51,7 @@ extension SessionScope {
     /// Only such a call reads the live agents, so no other step changes
     /// when they do.
     public func agentLink(for row: TranscriptRow) -> AgentLink? {
-        guard case .activity(let activity) = row.content, AgentLink.tools.contains(activity.toolName ?? ""),
+        guard case .activity(let activity) = row.content, AgentLink.covers(activity.toolName ?? ""),
               activity.state != .failed
         else { return nil }
         return AgentLink(activity, agents: inlineAgents(for: activity.item))
