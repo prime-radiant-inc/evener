@@ -85,6 +85,9 @@ extension EnvironmentValues {
     /// Whether code, diff and output blocks show every line at once, with
     /// no preview and no control to show the rest.
     @Entry var blocksShowEveryLine = false
+    /// Whether the block below is open in full, when the view around it keeps
+    /// that. It serves one block, so set it only around a single one.
+    @Entry public var keptBlockExpansion: Binding<Bool>?
 }
 
 extension View {
@@ -104,6 +107,17 @@ enum BlockMetrics {
     /// the person asks for all of it.
     static let lineLimit = 24
     static let previewLines = 16
+}
+
+/// Whether a long block is open in full: the value the view around it keeps,
+/// when it keeps one, and the block's own otherwise.
+@propertyWrapper
+struct BlockExpansion: DynamicProperty {
+    @State private var own = false
+    @Environment(\.keptBlockExpansion) private var kept
+
+    var wrappedValue: Bool { kept?.wrappedValue ?? own }
+    var projectedValue: Binding<Bool> { kept ?? $own }
 }
 
 /// The label in a block's header: what language the code is in, or which

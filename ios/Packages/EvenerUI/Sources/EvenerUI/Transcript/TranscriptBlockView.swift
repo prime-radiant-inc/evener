@@ -68,6 +68,7 @@ struct TranscriptBlockView: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             content
         }
+        .environment(\.keptBlockExpansion, keptBlockExpansion)
         .frame(maxWidth: .infinity, alignment: .leading)
         // An open group's members keep its header's edge. A line down
         // their marks joins them, so the eye sees where the group ends.
@@ -90,6 +91,18 @@ struct TranscriptBlockView: View, Equatable {
         }
         .modifier(TranscriptTime(timestamp: block.timestamp))
         .padding(.top, topSpace)
+    }
+
+    /// A code block of a reply is open or cut as the presentation says, so it
+    /// stays so when its row is made anew. A list item or a quote can hold
+    /// several code blocks, which each keep their own.
+    private var keptBlockExpansion: Binding<Bool>? {
+        guard block.isCode else { return nil }
+        // Read here, in the body, so that a change draws this equatable view again.
+        let isOpen = scope.presentation.openCodeBlocks.contains(block.id)
+        return Binding(
+            get: { isOpen },
+            set: { [presentation = scope.presentation, id = block.id] in presentation.showCodeBlock(id, inFull: $0) })
     }
 
     @ViewBuilder private var content: some View {
