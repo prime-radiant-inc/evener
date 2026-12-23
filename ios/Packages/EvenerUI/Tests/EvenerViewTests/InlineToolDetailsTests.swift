@@ -173,6 +173,23 @@ struct InlineToolDetailsTests {
         #expect(try firstDifference(success, report(last: "changed", failed: false)) == nil)
     }
 
+    /// Each error stands where the preview would otherwise leave it out, so
+    /// changing its words changes what is drawn. A call that did not fail
+    /// leaves it out as before.
+    @Test(arguments: [
+        #"{"results":[{"title":"a"},{"title":"b"},{"title":"c"},{"title":"d","error":"WORDS"}]}"#,
+        #"{"results":[{"title":"a","status":"failed","error":"WORDS"}]}"#,
+        #"{"outer":{"a":1,"inner":{"stderr":"WORDS"}}}"#,
+        #"[{"title":"a"},{"title":"b"},{"title":"c"},{"title":"d","message":"WORDS"}]"#,
+    ])
+    func aFailedCallsNestedErrorIsDrawn(_ result: String) throws {
+        func item(_ words: String, failed: Bool) -> ItemModel {
+            lookup(result.replacingOccurrences(of: "WORDS", with: words), failed: failed)
+        }
+        #expect(try firstDifference(item("first", failed: true), item("other", failed: true)) != nil)
+        #expect(try firstDifference(item("first", failed: false), item("other", failed: false)) == nil)
+    }
+
     /// Changing a field's value changes the drawn preview from the field's
     /// own place down, and not at all when the preview leaves the field out.
     @Test func aFailedCallsStructuredResultShowsWhatWentWrongFirst() throws {

@@ -710,7 +710,6 @@ the same change.
 | A page about a job or a watch names it (board 19) | A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; no one view lays out the lines |
-| A failed call's result that is not words shows its first three items and says what was left out (board 3) | Its short form can still hide an error nested inside a list item or inside another object: an item with a title shows only its title and status, and a nested object shows its first field and counts the rest (`ToolValueContent`). The whole result is on Full details |
 | A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
 | A code block that holds a match stays in one piece, and a match in sight is marked where it is (board 18) | A block drawn as a diff or as a diagram is not marked: `DiffView` and `MermaidBlockView` report no `PassageLine`, so the match's line is always under the block (`CodeMatchRow`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
@@ -879,8 +878,11 @@ The builders and the designer made these calls; most are on no board.
   shown raw. The whole error is on the details page.
 - An opened failed call whose result is not all words keeps the last lines of
   its words by that same rule, and puts the result's own top-level `error`,
-  `stderr` and `message` fields first, in that order, with the other fields
-  after them in their usual order. The details page keeps its usual order.
+  `stderr` and `message` fields first, in that order, then the fields that
+  hold one of those deeper down, with the other fields after them in their
+  usual order. Such a field, or such an item of a list, shows the error's
+  words by that rule, and items holding an error are listed ahead of others.
+  The details page keeps its usual order.
 - A path or command on a call's line never shows a character that is not in
   it.
 - An opened call with no target heads its block with the tool's name alone.
