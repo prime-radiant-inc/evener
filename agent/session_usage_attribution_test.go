@@ -1,10 +1,7 @@
 package agent
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -12,7 +9,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -108,25 +104,12 @@ func TestUsageAttributionIsRecordedOnlyByAnExportingSession(t *testing.T) {
 			if !tc.export {
 				return
 			}
-			data, err := os.ReadFile(exportPath)
-			if err != nil {
-				t.Fatalf("read export: %v", err)
-			}
-			var trajectory struct {
-				Steps []struct {
-					Metrics *struct {
-						Extra struct {
-							RawUsage map[string]any `json:"raw_usage"`
-						} `json:"extra"`
-					} `json:"metrics"`
-				} `json:"steps"`
-			}
-			if err := json.Unmarshal(data, &trajectory); err != nil {
-				t.Fatalf("decode export: %v", err)
-			}
 			exported := 0
-			for _, step := range trajectory.Steps {
-				if step.Metrics != nil && step.Metrics.Extra.RawUsage["attribution"] != nil {
+			for _, step := range readExportedATIF(t, exportPath).Steps {
+				if step.Metrics == nil {
+					continue
+				}
+				if raw, ok := step.Metrics.Extra["raw_usage"].(map[string]any); ok && raw["attribution"] != nil {
 					exported++
 				}
 			}
@@ -140,16 +123,12 @@ func TestUsageAttributionIsRecordedOnlyByAnExportingSession(t *testing.T) {
 // assistantRawUsages returns the raw usage of each assistant entry that has any.
 func assistantRawUsages(t *testing.T, path string) []map[string]any {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	data, err := readTranscriptFull(context.Background(), path, "")
 	if err != nil {
 		t.Fatalf("read transcript: %v", err)
 	}
 	var raws []map[string]any
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		var entry transcript.Entry
-		if len(line) == 0 || json.Unmarshal(line, &entry) != nil {
-			continue
-		}
+	for _, entry := range data.Entries {
 		if entry.Turn.Kind == schema.TurnAssistant && len(entry.Turn.Usage.Raw) > 0 {
 			raws = append(raws, entry.Turn.Usage.Raw)
 		}
