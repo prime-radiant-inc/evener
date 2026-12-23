@@ -2591,8 +2591,8 @@ test("failed refresh continuation retains later rows and retries only its fresh 
     { ref: activityRef, scope: "session" },
     { ref: activityRef, scope: "session", cursor: "old-second" },
     { ref: activityRef, scope: "session" },
-    { ref: activityRef, scope: "session", cursor: "fresh-second" },
-    { ref: activityRef, scope: "session", cursor: "fresh-second" },
+    { ref: activityRef, scope: "session", cursor: "fresh-second", limit: 1 },
+    { ref: activityRef, scope: "session", cursor: "fresh-second", limit: 1 },
   ]);
 });
 
@@ -2615,6 +2615,87 @@ test("same-session epoch reset with partial issues cannot prove old membership a
   client.on("evener/thread/jobs/list", () => jobsFixture([jobFixture("newer", "completed")], undefined, "epoch-2"));
   await vi.advanceTimersByTimeAsync(1000);
   expect(store.getSnapshot().jobs.rows.map((row) => row.jobId)).toEqual(["newer"]);
+  expect(store.getSnapshot().jobs.complete).toBe(true);
+});
+
+function pagedJobs() {
+  const client = activityClient(),
+    store = owner(client);
+  const jobs = Array.from({ length: 300 }, (_, index) => jobFixture(`job-${index}`));
+  const sizes: number[] = [];
+  client.on("evener/thread/jobs/list", ({ cursor, limit = 50 }) => {
+    const start = cursor ? jobs.findIndex((job) => job.jobId === cursor) + 1 : 0;
+    const page = jobs.slice(start, start + limit).map((job) => ({ ...job }));
+    sizes.push(page.length);
+    return jobsFixture(page, start + page.length < jobs.length ? page.at(-1)?.jobId : undefined);
+  });
+  return { client, store, jobs, sizes };
+}
+
+test("job starts and finishes refresh the displayed jobs without paging into older history", async () => {
+  const { client, store, jobs, sizes } = pagedJobs();
+  store.observe("jobs");
+  await store.settleForTests("jobs");
+  const depths: number[] = [];
+  const invalidate = async () => {
+    activityChanged(client, ["jobs"]);
+    await vi.runAllTimersAsync();
+    await store.settleForTests("jobs");
+    depths.push(store.getSnapshot().jobs.rows.length);
+  };
+  for (let n = 1; n <= 6; n++) {
+    const id = `new-${n}`;
+    jobs.unshift(jobFixture(id));
+    await invalidate();
+    expect(store.getSnapshot().jobs.rows[0]).toMatchObject({ jobId: id, terminal: false });
+    jobs[0] = jobFixture(id, "completed");
+    await invalidate();
+    expect(store.getSnapshot().jobs.rows[0]).toMatchObject({ jobId: id, terminal: true });
+  }
+  expect({ depths, reads: sizes.length, rows: sizes.reduce((a, b) => a + b, 0) }).toEqual({
+    depths: [51, 51, 52, 52, 53, 53, 54, 54, 55, 55, 56, 56],
+    reads: 25,
+    rows: 692,
+  });
+  expect(store.getSnapshot().jobs.rows).toEqual(jobs.slice(0, 56));
+  await store.loadMore("jobs");
+  expect(store.getSnapshot().jobs.rows).toEqual(jobs.slice(0, 106));
+});
+
+test("a deep job refresh and live samples read only the displayed tail", async () => {
+  const { client, store, jobs, sizes } = pagedJobs();
+  store.observe("jobs");
+  await store.settleForTests("jobs");
+  for (let i = 0; i < 3; i++) await store.loadMore("jobs");
+  jobs[199] = jobFixture("job-199", "completed");
+  jobs.unshift(jobFixture("a"), jobFixture("b"), jobFixture("c"));
+  activityChanged(client, ["jobs"]);
+  await vi.runAllTimersAsync();
+  await store.settleForTests("jobs");
+  expect(sizes.slice(4)).toEqual([50, 50, 50, 50, 3]);
+  expect(store.getSnapshot().jobs.rows).toEqual(jobs.slice(0, 203));
+
+  jobs[200] = { ...jobFixture("job-197"), outputBytes: 17 };
+  await store.sampleJobs(new Set(["job-197"]));
+  expect(store.getSnapshot().jobs.rows[200]?.outputBytes).toBe(17);
+  jobs[201] = { ...jobFixture("job-198"), outputBytes: 23 };
+  await store.sampleJobs(new Set(["job-197", "job-198"]));
+  expect(sizes.slice(9)).toEqual([3, 3]);
+  expect(store.getSnapshot().jobs.rows).toEqual(jobs.slice(0, 203));
+  await store.loadMore("jobs");
+  expect(store.getSnapshot().jobs.rows).toEqual(jobs.slice(0, 253));
+});
+
+test("a missing last job resumes full pages after the short refresh misses it", async () => {
+  const { store, jobs, sizes } = pagedJobs();
+  await store.load("jobs");
+  jobs.splice(49, 1);
+  jobs.unshift(jobFixture("new"));
+  const refresh = store.refresh("jobs");
+  await vi.runAllTimersAsync();
+  await refresh;
+  expect(sizes.slice(1)).toEqual([50, 1, 50, 50, 50, 50, 49]);
+  expect(store.getSnapshot().jobs.rows).toEqual(jobs);
   expect(store.getSnapshot().jobs.complete).toBe(true);
 });
 
@@ -2766,7 +2847,7 @@ test("loadMore admitted during refresh advances from its fresh remainder without
     { ref: activityRef, scope: "session" },
     { ref: activityRef, scope: "session", cursor: "old-second" },
     { ref: activityRef, scope: "session" },
-    { ref: activityRef, scope: "session", cursor: "fresh-second" },
+    { ref: activityRef, scope: "session", cursor: "fresh-second", limit: 1 },
     { ref: activityRef, scope: "session", cursor: "fresh-rest" },
   ]);
 });
@@ -3001,7 +3082,7 @@ test.each([false, true])(
         .map((call) => call.params),
     ).toEqual([
       { ref: activityRef, scope: "session" },
-      { ref: activityRef, scope: "session", cursor: "clean-rest" },
+      { ref: activityRef, scope: "session", cursor: "clean-rest", limit: 2 },
     ]);
   },
 );

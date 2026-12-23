@@ -105,8 +105,13 @@ interface ActivityPage {
   rows: readonly ActivityRow[];
   page: { nextCursor?: string; complete: boolean; issues: SessionActivityIssue[] };
 }
+interface ActivityContinuation {
+  cursor: string;
+  limit?: number;
+}
 interface RefreshWalk {
   advance: boolean;
+  jobLimit?: number;
   rows: ActivityRow[];
   /** Identity -> the position of its row in `rows`. A row a *later* page
    * re-serves replaces that position, preserving first-seen order; the set is
@@ -147,6 +152,7 @@ const MAX_BUFFERED_DELEGATE_FRAMES = 128;
  * heartbeat cadence -- coalesced across every streaming id -- keeps a paged
  * roster's rows reading as live without a read per frame. */
 const DELEGATE_HEARTBEAT_READ_PACE_MS = 1000;
+const DEFAULT_ACTIVITY_PAGE_SIZE = 50;
 const resources: readonly SessionActivityResource[] = ["summary", "delegates", "jobs", "watches"];
 const defaultClock: SessionActivityClock = {
   setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
@@ -205,7 +211,7 @@ export class SessionActivityStore {
   private disposed = false;
   private generation = 0;
   private metadataBoundary = 0;
-  private readonly jobPages = new WeakMap<JobActivityJob, string>();
+  private readonly jobPages = new WeakMap<JobActivityJob, ActivityContinuation>();
   private samplingJobs = false;
   private runtimeThreadId: string | null = null;
   private statusRevision = 0;
@@ -424,8 +430,8 @@ export class SessionActivityStore {
     const updates = new Map<string, JobActivityJob>();
     this.samplingJobs = true;
     try {
-      for (const cursor of new Set(wanted.map((job) => this.jobPages.get(job)))) {
-        const page = (await this.fetch("jobs", cursor)) as ActivityPage;
+      for (const continuation of new Set(wanted.map((job) => this.jobPages.get(job)))) {
+        const page = (await this.fetch("jobs", continuation)) as ActivityPage;
         if (stale()) return;
         if (
           page.scope !== this.scope ||
@@ -643,7 +649,7 @@ export class SessionActivityStore {
         this.lease ??= acquireThreadSubscription(this.client, this.ref);
         await this.lease.ensure();
         if (stale() || this.client.state !== "ready") continue;
-        const result = await this.fetch(resource, cursor);
+        const result = await this.fetch(resource, cursor ? { cursor, limit: read.refresh?.jobLimit } : undefined);
         if (dropped()) continue;
         if (result.scope !== this.scope) throw new Error("Session activity response belongs to another scope");
         generation = this.acceptContext(result.context, resource);
@@ -762,6 +768,15 @@ export class SessionActivityStore {
             reconciled = true;
           } else {
             rows = mergeRows(resource, current.rows, page.rows);
+            if (resource === "jobs" && walk && page.rows.length) {
+              // The merged rows include every displayed job plus new arrivals.
+              // Only shrink the next page while finding displayed jobs: a missing
+              // boundary must not turn the rest of the walk into single-row reads.
+              const added = rows.length - current.rows.length;
+              const remaining = rows.length - walk.index.size;
+              walk.jobLimit =
+                added < page.rows.length && remaining < DEFAULT_ACTIVITY_PAGE_SIZE ? remaining : undefined;
+            }
           }
           // A clean continuation cannot acknowledge an unresolved root scan.
           // Retain its issues and root recovery demand until fresh reconciliation.
@@ -1679,9 +1694,9 @@ export class SessionActivityStore {
   }
   private async fetch(
     resource: SessionActivityResource,
-    cursor?: string,
+    continuation?: ActivityContinuation,
   ): Promise<SessionActivitySummary | ActivityPage> {
-    const params = { ref: this.ref, scope: this.scope, ...(cursor ? { cursor } : {}) };
+    const params = { ref: this.ref, scope: this.scope, ...continuation };
     switch (resource) {
       case "summary":
         return this.client.request("evener/thread/activity/read", { ref: this.ref, scope: this.scope });
@@ -1691,8 +1706,8 @@ export class SessionActivityStore {
       }
       case "jobs": {
         const response = await this.client.request("evener/thread/jobs/list", params);
-        if (cursor) {
-          for (const job of response.jobs) if (!job.terminal) this.jobPages.set(job, cursor);
+        if (continuation) {
+          for (const job of response.jobs) if (!job.terminal) this.jobPages.set(job, continuation);
         }
         return { ...response, rows: response.jobs };
       }
