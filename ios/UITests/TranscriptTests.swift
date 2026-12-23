@@ -3139,17 +3139,7 @@ final class TranscriptTests: EvenerUITestCase {
         let viewportWidth = expand.frame.width
         // Only the first paragraph of the reply carries its clock. Keep
         // that paragraph on screen above the wide code while panning it.
-        let transcript = waitFor("transcript")
-        let code = element("markdown.codeLines", holding: waitFor(first("markdown.codeLines")).label)
-        let middle = readableArea().midY
-        for _ in 0..<4 {
-            let dy = middle - code.frame.minY
-            if dy <= 15 { break }
-            drag(transcript, by: min(dy, transcript.frame.height * 0.35), velocity: .fast)
-        }
-        // A finger that lands while the page still glides stops the page and
-        // never reaches the code's own sideways scroll.
-        waitUntilStill(code, "the code came to rest")
+        let code = restCodeAtTheMiddle()
         shot("code-pan")
         let paragraph = try XCTUnwrap(onScreen("transcript.row.assistant"))
         let clock = try XCTUnwrap(onScreen("transcript.timestamp"))
@@ -3175,6 +3165,45 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(paragraph.frame.minX, margin, accuracy: 1)
         if before.width > viewportWidth { XCTAssertLessThan(code.frame.minX, before.minX) }
         else { XCTAssertEqual(code.frame.minX, before.minX, accuracy: 1) }
+    }
+
+    /// Code wider than the page takes a sideways pull, and only that: a
+    /// finger that lands on it and moves up scrolls the page.
+    func testDraggingUpFromWideCodeScrollsThePage() {
+        openLongConversation()
+        tap("conversation.find")
+        type("last_replay", into: "find.field")
+        let passage = waitFor("find.passage")
+        waitUntil("the code match is in view") { passage.isHittable }
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        let viewportWidth = visibleTranscriptAction("markdown.block.expand", searchEarlier: true).frame.width
+        let code = restCodeAtTheMiddle()
+        let before = code.frame
+        XCTAssertGreaterThan(before.width, viewportWidth)
+        let point = CGPoint(x: before.minX + viewportWidth * 0.75, y: before.minY + 36)
+        XCTAssertTrue(readableArea().intersection(before).contains(point))
+        let start = windowCoordinate(x: point.x, y: point.y)
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -80)),
+                    withVelocity: .default, thenHoldForDuration: 0.15)
+        waitUntilStill(code, "the page came to rest")
+        XCTAssertLessThan(code.frame.minY, before.minY - 30)
+    }
+
+    /// Brings the first code block's top down to the middle of the page and
+    /// returns its lines at rest: a finger that lands while the page still
+    /// glides stops the page and never reaches the code's own sideways scroll.
+    private func restCodeAtTheMiddle() -> XCUIElement {
+        let transcript = waitFor("transcript")
+        let code = element("markdown.codeLines", holding: waitFor(first("markdown.codeLines")).label)
+        let middle = readableArea().midY
+        for _ in 0..<4 {
+            let dy = middle - code.frame.minY
+            if dy <= 15 { break }
+            drag(transcript, by: min(dy, transcript.frame.height * 0.35), velocity: .fast)
+        }
+        waitUntilStill(code, "the code came to rest")
+        return code
     }
 
     func testFindRevealsALateParagraphMatchAtTheLargestTextSize() {
