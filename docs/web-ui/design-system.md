@@ -542,13 +542,12 @@ work and becomes the static working dot under reduced motion. See §5 and
 
 **Signature — the cadence instrument (`<Cadence>` widget):** the full activity treatment used where
 a surface has room and frame evidence: a state dot plus a 64×10px activity
-trace of the last ~60s of frame arrivals as vertical ticks that fade with age. (The plan's
-original sketch said 24×10; implementation landed on 64×10 for tick legibility and every
-consumer + test pins 64 — recorded here so the doc matches the shipped truth.) Working = fresh
+trace of the last ~60s of frame arrivals as vertical ticks that fade with age. As the window
+slides, the trace keeps surviving ticks mounted, including distinct ticks for frames that
+arrive in the same millisecond. Working = fresh
 ticks (alive token); quiet = ticks visibly aging to `--ink-low`; needs-you = dot and trailing
-edge in attention amber; failed = danger. It never animates on its own — it only re-renders
-when frames actually arrive, so a busy agent shows a dense fresh trace and a stalled one shows
-honest decay. **A trace with no in-window frames renders no SVG at all** — the dot alone.
+edge in attention amber; failed = danger. The caller supplies the clock so ticks age even
+when frames stop arriving. **A trace with no in-window frames renders only the dot, no SVG.**
 Props: `{state: "idle"|"working"|"needs-you"|"failed"|"ended", frameTimes: number[], now:
 number}`.
 
