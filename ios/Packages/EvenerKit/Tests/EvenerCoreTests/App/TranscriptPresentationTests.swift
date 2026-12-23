@@ -1249,6 +1249,34 @@ struct TranscriptPresentationTests {
         #expect(!presentation.isFollowing)
     }
 
+    @Test func onlyWhatThePersonOpensFoldsOrGrowsCountsAsTheirRowChange() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .long))
+        let presentation = try #require(hub.conversation).presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        let before = presentation.rowChanges
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("the transcript uses Tools") { presentation.arrangedVerbosity == .tools }
+        let call = try #require(presentation.blocks.last { $0.isCall })
+        func isOpen() -> Bool? { presentation.blocks.first { $0.id == call.id }.flatMap(stepIsOpen) }
+        try #require(isOpen() == false)
+
+        // The last call's own output holds these words.
+        presentation.beginFind()
+        presentation.setFindQuery("create mode", near: nil)
+        #expect(isOpen() == true)
+        presentation.endFind(keepingPassage: false)
+        #expect(isOpen() == false)
+        #expect(presentation.rowChanges == before)
+
+        presentation.toggle(call.id)
+        #expect(presentation.rowChanges == before + 1)
+        presentation.growPreview(call.id, at: "result/0")
+        #expect(presentation.rowChanges == before + 2)
+        presentation.toggle(call.id)
+        #expect(presentation.rowChanges == before + 3)
+    }
+
     @Test func aMessageThePersonSendsIsCountedOnce() async throws {
         let (harness, scope) = try await longConversation()
         let presentation = scope.presentation

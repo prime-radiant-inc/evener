@@ -433,10 +433,9 @@ final class TranscriptTests: EvenerUITestCase {
         let transcript = waitFor("transcript")
         for _ in 0..<48 {
             if onScreen("transcript.row.thought") != nil { break }
-            let middle = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.32))
-            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.70))
-            middle.press(forDuration: 0.04, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.12)
+            drag(transcript, by: transcript.frame.height * 0.38)
         }
+        shot("long-page-after-drags")
         XCTAssertNotNil(onScreen("transcript.row.thought"))
         shot("transcript-thought")
         scrollBack(to: "transcript.row.user")
@@ -3180,6 +3179,43 @@ final class TranscriptTests: EvenerUITestCase {
         rotate(to: .portrait)
         waitUntil("the match is between the heading and the composer after turning and turning back", matchIsInView)
         shot("find-message-turned-back", wholeScreen: true)
+    }
+
+    /// Find closes on a match in the last reply. Once the reader has opened a
+    /// step and folded it again, the step is back where it was, and the
+    /// conversation ends where it ended before Find opened.
+    func testAStepOpenedAndFoldedAfterFindClosesLeavesNoSpaceAtTheEnd() throws {
+        openLongConversation()
+        let editor = waitFor("dock.field")
+        let last = waitFor(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "still open")).firstMatch)
+        waitUntilGone(element("transcript.jumpToLatest"))
+        waitUntilStill(last, "the conversation opened at its live end")
+        let spaceAtTheEnd = editor.frame.minY - last.frame.maxY
+        shot("after-find-1-live-end", wholeScreen: true)
+
+        tap("conversation.find")
+        type("still open", into: "find.field")
+        waitFor("find.passage")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitUntilStill(last, "the match came to rest after Find closed")
+        shot("after-find-2-closed", wholeScreen: true)
+
+        let call = try XCTUnwrap(calls(below: readableArea().minY).last, "no step is on screen")
+        let step = element(call).buttons["transcript.step"].firstMatch
+        let folded = try XCTUnwrap(step.value as? String)
+        let top = step.frame.minY
+        step.tap()
+        waitUntil("the step opened") { step.value as? String != folded }
+        waitUntilStill(step, "the opened step came to rest")
+        shot("after-find-3-opened", wholeScreen: true)
+
+        step.tap()
+        waitUntil("the step folded") { step.value as? String == folded }
+        waitUntilStill(step, "the folded step came to rest")
+        shot("after-find-4-folded", wholeScreen: true)
+        XCTAssertEqual(step.frame.minY, top, accuracy: 1, "the folded step is not back where it was")
+        XCTAssertLessThanOrEqual(editor.frame.minY - last.frame.maxY, spaceAtTheEnd + 1, "space follows the last reply")
     }
 
     func testFindRevealsALateMatchInAMultilineSentMessage() {
