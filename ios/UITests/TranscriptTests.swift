@@ -100,6 +100,13 @@ final class TranscriptTests: EvenerUITestCase {
         return found
     }
 
+    /// Sends the draft once the keyboard is up. Send rises with the keyboard,
+    /// and a tap on its way up misses it.
+    private func sendOnceTheKeyboardIsUp() {
+        waitForKeyboard()
+        tap("dock.send")
+    }
+
     /// Opens the demo's long conversation and waits for its transcript.
     /// `measuring` has the transcript measure its own scrolling.
     private func openLongConversation(measuring: Bool = false) {
@@ -2529,9 +2536,7 @@ final class TranscriptTests: EvenerUITestCase {
         for _ in 0..<12 { transcript.swipeUp(velocity: .fast) }
 
         type("Walk me through the replay path once more", into: "dock.field")
-        // Send rises with the keyboard, and a tap on its way up misses it.
-        waitForKeyboard()
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
 
         // Flick the transcript back and forth while the reply streams.
         let report = element("transcript.measure")
@@ -3245,7 +3250,7 @@ final class TranscriptTests: EvenerUITestCase {
         let needle = "Record the verification marker"
         let lines = (1..<count).map { "Stage \($0)" } + [needle]
         type(lines.joined(separator: "\n"), into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
         waitFor(element("transcript.row.user", holding: needle))
         // The answer ends first, so the dock is as tall as it was measured.
         waitFor("dock.stop")
@@ -3326,7 +3331,7 @@ final class TranscriptTests: EvenerUITestCase {
         let needle = "Record the verification marker"
         let lines = (1...16).map { "Check replay stage \($0)" } + [needle]
         type(lines.joined(separator: "\n"), into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
         waitFor(element("transcript.row.user", holding: needle))
         dismissTranscriptKeyboard()
         tap("conversation.find")
