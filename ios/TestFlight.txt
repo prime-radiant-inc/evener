@@ -1,7 +1,7 @@
-A short scroll back from the latest messages now keeps your place. It used to snap back to the end some of the time. The large title also stays up a little longer as you scroll back. Try it: open a long conversation at its newest message, drag back about a finger's width and let go. The page and the title stay where they are.
+Rows that a Find match moved past while you typed now open when you tap them, and no old marks or stray lines of output are left behind after you close Find. Try it: in a long conversation, type a word in Find a few letters at a time, close Find, then tap a step that was on screen. It opens on the first tap.
 
-After you close Find, opening and folding a row no longer leaves an empty space above the message box. Try it: find a word near the end of a conversation, close Find, then open a step and fold it again.
+A long code block you opened with Show all now stays open while you step through the matches in it, and after you close Find. Try it: find a word that appears more than once in a long code block, tap Show all, then go to the next match.
 
-Known issues: Right after you close Find on a word near the end of a conversation, the first step you open can jump up by its own height. Fold it and it goes back. A row that was on screen while you typed in Find can keep old marks, even after Find closes, and may not open until you scroll it out of sight and back.
+Known issues: Right after you close Find on a word near the end of a conversation, the first step you open can jump up by its own height. Fold it and it goes back. A code block inside a list or a quote can still fold as you step through its matches. Pulling a wide code block sideways sometimes moves the page instead of the code.
 
 Evener requires iOS 27.1 or later.
