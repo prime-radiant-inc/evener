@@ -8,20 +8,28 @@ import SwiftUI
 public struct DiffView: View {
     private let diff: UnifiedDiff
     private let showsPaths: Bool
+    private let source: String?
 
-    /// - Parameter showsPaths: Whether each file's header names its path.
-    ///   A page whose subject is already the one path leaves it out.
-    public init(_ diff: UnifiedDiff, showsPaths: Bool = true) {
+    @Environment(\.codePassage) private var passage
+
+    /// - Parameters:
+    ///   - showsPaths: Whether each file's header names its path.
+    ///     A page whose subject is already the one path leaves it out.
+    ///   - source: The text `diff` was parsed from, where the diff can be
+    ///     brought to a `codePassage` of it.
+    public init(_ diff: UnifiedDiff, showsPaths: Bool = true, source: String? = nil) {
         self.diff = diff
         self.showsPaths = showsPaths
+        self.source = source
     }
 
     public var body: some View {
         let files = diff.files
+        let found = source.flatMap { source in passage.flatMap { diff.passage($0, in: source) } }
         VStack(alignment: .leading, spacing: 10) {
             // A diff's files have no identity but their order in it.
             ForEach(files.indices, id: \.self) { index in
-                DiffFileView(files[index], showsPath: showsPaths)
+                DiffFileView(files[index], showsPath: showsPaths, passage: found?.file == index ? found : nil)
             }
         }
         // A kept value is one block's: several files each keep their own.
@@ -40,14 +48,20 @@ public struct DiffView: View {
 public struct DiffFileView: View {
     private let file: DiffFile
     private let showsPath: Bool
+    private let passage: DiffPassage?
 
     @BlockExpansion private var isExpanded
     @Environment(\.blocksShowEveryLine) private var showsEveryLine
 
     /// - Parameter showsPath: Whether the header names the file's path.
     public init(_ file: DiffFile, showsPath: Bool = true) {
+        self.init(file, showsPath: showsPath, passage: nil)
+    }
+
+    fileprivate init(_ file: DiffFile, showsPath: Bool, passage: DiffPassage?) {
         self.file = file
         self.showsPath = showsPath
+        self.passage = passage
     }
 
     public var body: some View {
@@ -56,6 +70,12 @@ public struct DiffFileView: View {
             ? Array(file.rows.dropFirst()) : file.rows
         let isLong = rows.count > BlockMetrics.lineLimit && !showsEveryLine
         let shown = isLong && !isExpanded ? Array(rows.prefix(BlockMetrics.previewLines)) : rows
+        // The passage among the rows drawn, when its row is one of them.
+        let found = passage.flatMap { passage -> DiffPassage? in
+            var passage = passage
+            passage.row -= file.rows.count - rows.count
+            return shown.indices.contains(passage.row) ? passage : nil
+        }
         BlockSurface(
             copies: Self.patchText(of: file),
             copyLabel: LocalizedStringResource("Copy diff", comment: "Button in a diff's header: copies the diff as text."),
@@ -66,7 +86,7 @@ public struct DiffFileView: View {
         ) {
             DiffFileLabel(path: file.path, leadsWithCounts: !showsPath, change: file.change, additions: file.additions, deletions: file.deletions)
         } content: {
-            DiffLines(rows: shown)
+            DiffLines(rows: shown, passage: found)
                 .readingCodeSize()
         }
     }
@@ -160,6 +180,8 @@ private struct DiffFileLabel: View {
 /// each time one came on screen.
 private struct DiffLines: View {
     let rows: [DiffFile.Row]
+    /// The passage marked, its row counted among `rows`.
+    let passage: DiffPassage?
 
     // The line box of `TextStyle.code`, set exactly so every band meets its line.
     @ScaledMetric(relativeTo: .footnote) private var lineHeight: CGFloat = 20
@@ -183,7 +205,7 @@ private struct DiffLines: View {
                     }
                     Text(verbatim: row.kind == .added ? "+" : row.kind == .removed ? "−" : " ")
                         .foregroundStyle(Theme.inkSecondary)
-                    Text(verbatim: row.text.isEmpty ? (row.kind == .hunk ? "⋯" : " ") : row.text)
+                    Text(verbatim: row.text.isEmpty && row.kind != .hunk ? " " : Self.drawn(row))
                         .foregroundStyle(row.kind == .hunk || row.kind == .note ? Theme.inkSecondary : Theme.ink)
                         .markdownSelection()
                         .fixedSize(horizontal: false, vertical: true)
@@ -201,11 +223,7 @@ private struct DiffLines: View {
 
     private var alignedRows: some View {
         HStack(alignment: .top, spacing: 0) {
-            // At the accessibility sizes the numbers would take the room the code needs.
-            Text(verbatim: gutter(showsNumbers: !dynamicTypeSize.isAccessibilitySize))
-                .foregroundStyle(Theme.inkSecondary)
-                .padding(.leading, BlockMetrics.inset)
-                .padding(.trailing, 10)
+            gutterColumn
             ScrollView(.horizontal) {
                 code
                     .foregroundStyle(Theme.ink)
@@ -216,6 +234,7 @@ private struct DiffLines: View {
             }
             .modifier(SidewaysPan())
         }
+        .background(alignment: .topLeading) { passageEnd }
         .font(TextStyle.code.font)
         .lineHeight(.exact(points: lineHeight))
         .padding(.vertical, Self.verticalPadding)
@@ -228,6 +247,37 @@ private struct DiffLines: View {
         // is, so VoiceOver's rotor steps through the diff line by line.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: rows.map(Self.spoken).joined(separator: "\n")))
+    }
+
+    private var gutterColumn: some View {
+        // At the accessibility sizes the numbers would take the room the code needs.
+        Text(verbatim: gutter(showsNumbers: !dynamicTypeSize.isAccessibilitySize))
+            .foregroundStyle(Theme.inkSecondary)
+            .padding(.leading, BlockMetrics.inset)
+            .padding(.trailing, 10)
+    }
+
+    @ViewBuilder private var passageEnd: some View {
+        if let passage {
+            let code = rows.map(Self.drawn).joined(separator: "\n")
+            if let found = Range<String.Index>(NSRange(codeRange(of: passage)), in: code) {
+                PassageEnd(through: code[..<found.upperBound]) {
+                    // Only the gutter's width: its own lines would set the height.
+                    gutterColumn.fixedSize().frame(height: 0, alignment: .top)
+                }
+            }
+        }
+    }
+
+    /// The passage in UTF-16 units of the code's one text.
+    private func codeRange(of passage: DiffPassage) -> Range<Int> {
+        let above = rows[..<passage.row].reduce(0) { $0 + Self.drawn($1).utf16.count + 1 }
+        return above + passage.text.lowerBound..<above + passage.text.upperBound
+    }
+
+    /// A row's line of the code. A hunk that names nothing still has one.
+    private static func drawn(_ row: DiffFile.Row) -> String {
+        row.kind == .hunk && row.text.isEmpty ? "⋯" : row.text
     }
 
     /// The gutter, a line for each row: the row's number in the old file,
@@ -260,7 +310,7 @@ private struct DiffLines: View {
     /// The code as one text. A hunk's line names where the hunk is, and
     /// that and a note are set quieter than the code.
     private var code: Text {
-        guard rows.contains(where: { $0.kind == .hunk || $0.kind == .note }) else {
+        guard passage != nil || rows.contains(where: { $0.kind == .hunk || $0.kind == .note }) else {
             return Text(verbatim: rows.map(\.text).joined(separator: "\n"))
         }
         var code = AttributedString()
@@ -277,12 +327,15 @@ private struct DiffLines: View {
                 plain += row.text + terminator
             case .hunk, .note:
                 flush()
-                var quiet = AttributedString((row.kind == .hunk && row.text.isEmpty ? "⋯" : row.text) + terminator)
+                var quiet = AttributedString(Self.drawn(row) + terminator)
                 quiet.swiftUI.foregroundColor = Theme.inkTertiary
                 code.append(quiet)
             }
         }
         flush()
+        if let passage, let found = Range<AttributedString.Index>(NSRange(codeRange(of: passage)), in: code) {
+            code[found].mergeAttributes(.passageMark)
+        }
         return Text(code)
     }
 

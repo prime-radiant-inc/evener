@@ -151,11 +151,7 @@ struct OverviewRowLines<Title: View, Fact: View, Lines: View>: View {
         switch end {
         case .none: EmptyView()
         case .push: PushChevron()
-        case .leaves:
-            Image(systemName: "arrow.up.right")
-                .textStyle(.mark)
-                .foregroundStyle(Theme.inkTertiary)
-                .accessibilityHidden(true)
+        case .leaves: LeavesMark()
         }
     }
 }

@@ -459,8 +459,8 @@ private struct ContrastRow: View {
                 .foregroundStyle(foreground)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
-                .background(background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1) }
+                .background(background, in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1) }
             Text(verbatim: name)
                 .textStyle(.supporting)
                 .foregroundStyle(Theme.ink)

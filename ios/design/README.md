@@ -447,7 +447,7 @@ sets every mark in tertiary ink.
 | Chevron after the words | In the line of text, so it wraps and truncates with the words | Opens here | `chevron.forward` | `TextStyle.mark` |
 | The same chevron turned down | In the same place | Open; tap to close | | `TextStyle.mark` |
 | Chevron at the trailing edge | On the first line, at the trailing edge | Goes to another page. One destination per row. | `chevron.forward` | `TextStyle.mark`. |
-| Arrow up and to the right | Trailing edge | Leaves Evener: Safari, another app | `arrow.up.right` | Not in `EvenerDesign` |
+| Arrow up and to the right | Trailing edge | Leaves Evener: Safari, another app | `arrow.up.right` | `LeavesMark` |
 | Up-down chevron after a value | After the value | Picks a value in place | `chevron.up.chevron.down` | Not in `EvenerDesign` |
 | Down chevron after a title | After the title | The title is a menu. Only the hub's name and an agent's name draw it. | | Not in `EvenerDesign` |
 | No chevron | | Nothing more to show. The row is not a button. | | |
@@ -708,9 +708,9 @@ the same change.
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
 | "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
 | A page about a job or a watch names it (board 19) | An agent or a watch named by an id outside the first page of the session's agents or watches gets no subject line: the hub has no read for one agent or one watch, and the page asks for no more pages. A job outside its first page is read by its id (`JobLookup`) |
-| Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
+| Up-down and title-menu marks | Not in `EvenerDesign`, because their places draw them differently, so one view would change what is on screen. Up-down: `TextStyle.mark` in session details (`SessionInfoValue`), caption2 in the composer (`ComposerModelEffort`). Title menu: caption2 after an agent's name (`ConversationTitle`), title3 after the hub's name (`BoardMasthead`) |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; no one view lays out the lines |
-| A code block that holds a match stays in one piece, and a match in sight is marked where it is (board 18) | A block drawn as a diff or as a diagram is not marked: `DiffView` and `MermaidBlockView` report no `PassageLine`, so the match's line is always under the block (`CodeMatchRow`) |
+| A code block that holds a match stays in one piece, and a match in sight is marked where it is (board 18) | A block drawn as a diagram is not marked: `MermaidBlockView` reports no `PassageLine`, so the match's line is always under the block (`CodeMatchRow`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
 | While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | At the accessibility text sizes neither steps aside, and the card keeps its options, with Next or Send under them (`typingInShortWindow` in `ConversationView.swift`) |
 
@@ -721,7 +721,6 @@ constant that is not a `Radius` step):
 | File | Corner | Board step |
 |---|---|---|
 | `EvenerDesign/Gallery/GalleryConversation.swift` | 17 | |
-| `EvenerDesign/Gallery/GalleryParts.swift` | 8 | |
 | `EvenerDesign/Gallery/GallerySamples.swift` | 21 | |
 | `EvenerUI/Composer/ComposerBar.swift` (the notice over the message box) | 17 | |
 

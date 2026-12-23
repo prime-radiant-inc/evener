@@ -89,6 +89,55 @@ extension UnifiedDiff {
     }
 }
 
+/// Where a passage of a diff's source is among the rows its files show.
+public struct DiffPassage: Sendable, Equatable {
+    /// The index in `UnifiedDiff.files`.
+    public var file: Int
+    /// The index in that file's rows.
+    public var row: Int
+    /// In UTF-16 units of the row's text.
+    public var text: Range<Int>
+
+    public init(file: Int, row: Int, text: Range<Int>) {
+        self.file = file
+        self.row = row
+        self.text = text
+    }
+}
+
+extension UnifiedDiff {
+    /// `passage`, in UTF-16 units of the `source` this diff was parsed from,
+    /// among the rows of `files`. Nil unless all of it is in the text of one
+    /// row: a file's header, a marker, a hunk's range and a passage of more
+    /// than one line are in none.
+    public func passage(_ passage: Range<Int>, in source: String) -> DiffPassage? {
+        // `lines` has one line for each of the source's.
+        for (index, line) in source.splitLines().prefix(lines.count).enumerated() {
+            guard passage.upperBound <= line.endIndex.utf16Offset(in: source) else { continue }
+            guard lines[index].kind != .fileHeader else { return nil }
+            // Every line but a header is one row, in order, across the files.
+            var row = lines[..<index].count { $0.kind != .fileHeader }
+            for (file, shown) in files.enumerated() {
+                guard row < shown.rows.count else {
+                    row -= shown.rows.count
+                    continue
+                }
+                // A row's text is what its line ends on.
+                guard let found = line.range(of: shown.rows[row].text, options: [.literal, .backwards]) else {
+                    return nil
+                }
+                let start = found.lowerBound.utf16Offset(in: source)
+                let end = found.upperBound.utf16Offset(in: source)
+                guard passage.lowerBound >= start, passage.upperBound <= end else { return nil }
+                return DiffPassage(
+                    file: file, row: row, text: passage.lowerBound - start..<passage.upperBound - start)
+            }
+            return nil
+        }
+        return nil
+    }
+}
+
 /// One file's part of a diff, as a diff view shows it: the file's path and
 /// what happened to it in place of its header lines, then its lines.
 public struct DiffFile: Sendable, Equatable {

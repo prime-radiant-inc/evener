@@ -23,6 +23,7 @@ public final class AppLaunch {
     private nonisolated static let logger = Logger(subsystem: "com.primeradiant.evener.ios", category: "BackgroundRefresh")
 
     private let notifications: any SessionNotifications
+    private let typing = LiteralTyping()
     private(set) var app: AppModel?
 
     public init(notifications: any SessionNotifications) {

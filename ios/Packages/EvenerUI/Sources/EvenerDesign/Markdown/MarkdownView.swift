@@ -124,7 +124,7 @@ public struct MarkdownRowView: View, Equatable {
                 HeadingView(level: level, text: text, trailsCaret: trailsCaret)
             case .codeBlock(let code):
                 if let diff = code.diff {
-                    DiffView(diff)
+                    DiffView(diff, source: code.code)
                 } else if drawsMermaidDiagrams, MermaidDiagram.isDiagram(language: code.language) {
                     MermaidBlockView(block: code, endsStreamingReply: trailsCaret)
                 } else {

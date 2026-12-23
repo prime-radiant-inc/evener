@@ -99,4 +99,31 @@ struct PassageLineTests {
         #expect(try #require(try line(of: "aaa\"", inCode: code)).width > 320)
         #expect(try #require(try line(of: "last", inCode: code)).width < 320)
     }
+
+    /// The line of `words` in a diff block whose source is `code`.
+    private func line(of words: String, inDiff code: String) throws -> CGRect? {
+        let match = try match(words, in: code)
+        let diff = DiffView(UnifiedDiff(parsing: code), source: code)
+        return try drawn(diff.environment(\.codePassage, match.utf16Range)).line
+    }
+
+    @Test func aDiffSaysWhereAMatchIsOnlyAmongTheLinesItDraws() throws {
+        let code = "--- a/steps\n+++ b/steps\n@@ -1,40 +1,40 @@\n"
+            + (1...40).map { "+step_\($0)();" }.joined(separator: "\n")
+        let first = try #require(try line(of: "step_1()", inDiff: code))
+        let third = try #require(try line(of: "step_3()", inDiff: code))
+        #expect(third.maxY > first.maxY)
+        #expect(try line(of: "step_30()", inDiff: code) == nil)
+        // The header names the path and the gutter draws the marker.
+        #expect(try line(of: "a/steps", inDiff: code) == nil)
+        #expect(try line(of: "+step_1()", inDiff: code) == nil)
+    }
+
+    /// The gutter stands left of the code, so a match needs its width too.
+    @Test func aDiffSaysHowWideItMustBeToShowAMatch() throws {
+        let code = " const near = 1\n+const far = \"\(String(repeating: "a", count: 120))\"\n-const last = 2"
+        #expect(try #require(try line(of: "near", inDiff: code)).width < 320)
+        #expect(try #require(try line(of: "aaa\"", inDiff: code)).width > 320)
+        #expect(try #require(try line(of: "last", inDiff: code)).width < 320)
+    }
 }

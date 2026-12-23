@@ -197,10 +197,10 @@ struct FactRow: View {
                 contents.frame(maxWidth: .infinity, alignment: .leading)
                 // A row that leaves Evener ends in the arrow; one that goes to
                 // a page of the sheet, in the chevron.
-                if open != nil || link != nil {
-                    Image(systemName: link == nil ? "chevron.forward" : "arrow.up.right")
-                        .textStyle(.mark).foregroundStyle(Theme.inkTertiary)
-                        .accessibilityHidden(true)
+                if link != nil {
+                    LeavesMark()
+                } else if open != nil {
+                    PushChevron()
                 }
             }
             .padding(.horizontal, Metrics.pageMargin)

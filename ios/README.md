@@ -291,6 +291,10 @@ between rendered text and source. Tap an image to zoom. **Share file** and
 unfolded Duo can keep the file beside its source. Back on a narrow screen
 returns to the folder, search results or message you opened it from.
 
+Hyphens and quotes stay as you type them in every field: the iPhone's smart
+punctuation is off in Evener, so a command or a flag is sent and found as
+typed.
+
 Open **Find** (⌘F with a keyboard) and type to search downloaded text. Find
 opens matching tool calls whose results are already on the phone. Tap a call
 to fold it without losing the match. Open a call to load a missing result.
