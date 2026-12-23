@@ -81,7 +81,9 @@ class EvenerUITestCase: XCTestCase {
     func recordedLinkRow(_ tool: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let transcript = waitFor("transcript", file: file, line: line)
         let candidate = first("transcript.call.\(tool).")
-        for _ in 0..<18 where !candidate.exists { transcript.swipeDown() }
+        // The list keeps a row it has built, so the call can be there and
+        // still be above the screen.
+        for _ in 0..<18 where !candidate.exists || candidate.frame.maxY <= transcript.frame.minY { transcript.swipeDown() }
         let call = element(waitFor(candidate, file: file, line: line).identifier)
         _ = visibleTranscriptAction(call.identifier, searchEarlier: true, file: file, line: line)
         return call
