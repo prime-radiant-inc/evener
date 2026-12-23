@@ -70,9 +70,9 @@ extension CallSubject {
 
 extension ToolSummary {
     /// The name a message's call recorded for its recipient; nil when it
-    /// recorded only an id, and for any other call.
+    /// recorded only an id or a session's ref, and for any other call.
     public var recipientName: String? {
-        guard case .message(let to?) = self, !isDelegateID(to) else { return nil }
+        guard case .message(let to?) = self, !isDelegateID(to), !isValidTranscriptRef(to) else { return nil }
         return to
     }
 }
