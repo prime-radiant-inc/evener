@@ -34,7 +34,7 @@
 //    data's own shape stays correct regardless of that interleaving.
 
 import { comparePositions, type ThreadItemPosition, type ThreadModel, type TurnModel } from "@evener/appwire-client";
-import { type RefObject, useCallback, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { threadsStore } from "../../../../stores/threads";
 import type { CommittedVirtualListLayout, VirtualListHandle } from "../../../../widgets";
@@ -288,8 +288,8 @@ export interface UseTranscriptScrollResult {
    * latest. A held place is not the end even where the end is in view, so the
    * list must not follow new output while this is set. */
   holdsPlace: boolean;
-  /** Paging can settle without changing any visible row or scroll offset. */
-  historyPosition: "opening" | "scrollback" | "live";
+  /** Paging and a clamped return to live can both leave rows and offsets unchanged. */
+  historyPosition: { openingPending: boolean; hasNewer: boolean; returnRequest: number };
   markGesture: (readerIntent?: boolean, beforeOffset?: number) => void;
   /** Records that the reader is up in history, for scroll writes this hook
    * cannot observe (the transcript's keyboard chords). Arms the 3-viewport
@@ -463,7 +463,7 @@ export function useTranscriptScroll({
   // can ever read the previous session's geometry.
   const lastScrollGeometryRef = useRef<ScrollMetrics>({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
   const pageAtBoundaryRef = useRef<((direction: -1 | 1) => void) | undefined>(undefined);
-  const [, recheckViewport] = useReducer((revision: number) => revision + 1, 0);
+  const [returnRequest, recheckViewport] = useReducer((revision: number) => revision + 1, 0);
   const {
     pointerDraggingRef,
     middleButtonHeldRef,
@@ -613,6 +613,10 @@ export function useTranscriptScroll({
   // paint shows the evicted snapshot - rows the virtualizer measures at zero -
   // and paging must hold regardless of that geometry.
   const openingPending = useStore(threadsStore, (state) => state.localOpenings.has(ref));
+  const historyPosition = useMemo(
+    () => ({ openingPending, hasNewer, returnRequest }),
+    [openingPending, hasNewer, returnRequest],
+  );
   const openingPendingRef = useRef(openingPending);
   openingPendingRef.current = openingPending;
   // An upward input on an at-top port scrolls nothing, so the lookahead
@@ -1933,7 +1937,7 @@ export function useTranscriptScroll({
     holdPosition,
     releaseHold,
     holdsPlace,
-    historyPosition: openingPending ? "opening" : hasNewer ? "scrollback" : "live",
+    historyPosition,
     captureViewAnchor,
     restoreViewAnchorAfterMeasurement,
   };
