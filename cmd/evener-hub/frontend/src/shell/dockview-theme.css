@@ -213,9 +213,11 @@
   --collapsed-overview-inset: 0px;
 }
 
+/* Dockview appends the tab strip before the content. A visible strip owns
+ * the chip insets, independent of any changes inside the content. */
 .dockview-theme-evener:where(:not([data-single-pane] *))
-  .dv-groupview:has(> .dv-tabs-and-actions-container:not([style*="display: none"]))
-  > .dv-tabs-and-actions-container {
+  .dv-groupview
+  > .dv-tabs-and-actions-container:not([style*="display: none"]) {
   min-height: min(
     var(--collapsed-chip-inset, 0px),
     max(var(--collapsed-rail-inset, 0px), var(--collapsed-overview-inset, 0px))
@@ -225,8 +227,9 @@
 }
 
 .dockview-theme-evener:where(:not([data-single-pane] *))
-  .dv-groupview:has(> .dv-tabs-and-actions-container:not([style*="display: none"]))
-  > .dv-content-container {
+  .dv-groupview
+  > .dv-tabs-and-actions-container:not([style*="display: none"])
+  ~ .dv-content-container {
   --collapsed-rail-inset: 0px;
   --collapsed-overview-inset: 0px;
 }

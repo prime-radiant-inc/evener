@@ -1914,9 +1914,11 @@ six underline tabs stay legible without clipping.
 When either desktop sidebar collapses, its reopen button (`Show sidebar` with
 leading `EvenerMark`, or `Show Overview`) anchors inside the top chrome strip
 (`--collapsed-rail-inset`, `--collapsed-overview-inset`,
-`--collapsed-chip-inset`) instead of pushing `DockHost` inward; headerless panes
-such as Spawn reserve the matching top chrome band via `.pane:not(:has(>
-.header))::before` so no content renders beneath the floating chips.
+`--collapsed-chip-inset`) instead of pushing `DockHost` inward. A visible tab
+strip reserves that space and clears the insets for the content below it.
+`PaneScaffold` marks whether it renders a header. Without tabs, headerless
+panes such as Spawn reserve the same space via `.pane:not([data-has-header])::before`
+so no content renders beneath the floating chips.
 
 At compact desktop widths (such as `900px` to `1120px`), opening Overview checks
 `overviewYieldsRail` using the current Rail width and Overview's pointer-specific
