@@ -849,20 +849,33 @@ final class TranscriptTests: EvenerUITestCase {
     func testAnOpenedEditsFileLinkKeepsItsTargetBesideItsChangedLines() {
         launch("-demo", "-session", "long", "-sheet", "settings")
         setTranscriptVerbosity("full")
-        // Scrolled back to the edit's own link: the call nearest the end may
-        // be a patch, whose line names no single file.
-        let link = scrollBack(to: "transcript.step.file.replay.go")
+        // The edit's own link: a read of the same file, earlier in the
+        // conversation, has a link with the same identifier. Scrolling back
+        // can stop at either, and the edit is then brought into view.
+        let file = "transcript.step.file.replay.go"
+        scrollBack(to: file)
         let call = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.edit_file."))
-            .containing(.any, identifier: link.identifier).firstMatch
+            .containing(.any, identifier: file).firstMatch
+        let link = call.descendants(matching: .any)[file].firstMatch
+        visibleTranscriptAction(link, named: file)
         let changed = waitFor(first("transcript.preview.line", in: call))
         waitUntilStill(link, "the opened edit is in place")
+        // The way back to the end floats over the rows just above the dock
+        // and takes the touches there, so the touch below must miss it.
+        let low: CGFloat = 18
+        let jumpToLatest = element("transcript.jumpToLatest")
+        for _ in 0..<4 where jumpToLatest.exists
+            && jumpToLatest.frame.contains(CGPoint(x: link.frame.midX, y: link.frame.midY + low)) {
+            drag(waitFor("transcript"), by: -80)
+            waitUntilStill(link, "the opened edit is clear of the way back to the end")
+        }
         // The changed lines start right under the call's line and can be
         // selected. A touch low in the link's target, just above them,
         // still opens the file.
         XCTAssertLessThan(changed.frame.minY - link.frame.midY, 30)
         link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .withOffset(CGVector(dx: 0, dy: 18)).tap()
+            .withOffset(CGVector(dx: 0, dy: low)).tap()
         waitFor("file.contents")
     }
 
