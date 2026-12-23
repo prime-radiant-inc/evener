@@ -689,6 +689,7 @@ the same change.
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
 | The current match is marked where it stands, on the accent fill in its block on wash | A reply's code block marks it in the block (`CodeMatchRow`), with the match's line under the block where it is cut off or off its side. A reply's paragraph or heading, and a sent message with its marks reversed, are marked in place: at any length once Find closes, and up to 480 characters while Find is open, unless the block is taller than the room. Lists, quotes and tables are not marked in place. Anything not marked in place shows the match as a `FindPassage` on the accent fill in a wash block, beneath the block once Find closes. While Find is open a block of plain text (a paragraph without links or styling, a message without files) that is over 480 characters or taller than the room is split into plain-text fragments with the passage between them; a sent message split this way gets the passage on the accent fill, not reversed marks. A notification shows `NotificationFindRows`. Other matches inside a code block, a table, a call's text and a notification's text are not marked in place, though Find counts them: `MarkdownRow.marking(_:)` skips code blocks and tables, and `rowContent` (`TranscriptBlockView.swift`) and `NotificationRow`/`FoldedNotice` (`NoticeViews.swift`) never read the query, so each would have to take it |
+| A row opened by a tap stays where it was tapped | After Find closes on a match in the last screenful, the first row opened by a tap rises by its own growth: letting go of the match's place (`opening` in `TranscriptView.swift`) does not stop the scroll view from making that move |
 | A section header shows no count; the jump strip carries them (board 16, which draws no pinned section) | A pinned section's header shows its count (`BoardPinnedSections` in `BoardSections.swift`), because the strip has no place for pinned sections |
 | No tint grounds (board 2) | `Signal.tint` is the ground behind command output that colors its background (`CommandOutputView.swift`) |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
@@ -911,6 +912,8 @@ The builders and the designer made these calls; most are on no board.
   That is two to three times the heading's own room, so the heading hides
   later than it must, and in a conversation that scrolls less than that a
   finger never hides it.
+- The match Find left stays in sight until the reader acts. A tap that opens
+  or folds a row, or Show more, lets go of that place, as a scroll does.
 
 ## Changing the design
 

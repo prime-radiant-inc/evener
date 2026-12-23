@@ -510,6 +510,9 @@ private struct TranscriptPage: View {
                     pinToEnd()
                 }
             }
+            // A tap that changes the rows is the reader's, as a scroll is, and
+            // lets go of the place held for them.
+            .onChange(of: presentation.rowChanges) { opening = nil }
             .onScrollPhaseChange { previous, phase in
                 self.phase = phase
                 if phase != .idle { readingWindow.follower.scrolls() }
@@ -795,7 +798,8 @@ private struct TranscriptList: View {
     let focusAnswer: () -> Void
     let openImage: (AttachmentImage) -> Void
     let viewportHeight: CGFloat?
-    /// The target the transcript holds in place until the person scrolls.
+    /// The target the transcript holds in place until the person scrolls,
+    /// opens or folds something, or taps Show more.
     let heldAnchor: String?
     /// Shows a passage; a match Find left comes with the point its block and
     /// the page share at rest.
@@ -918,10 +922,10 @@ private struct TranscriptList: View {
         }
     }
 
-    /// How the page rests on `match`; nil once the reader has scrolled away
-    /// from a match Find left. A block `measured` for it rests by the
-    /// match's line, in the room the bars and the keyboard leave, until the
-    /// reader scrolls.
+    /// How the page rests on `match`; nil once the reader has scrolled or
+    /// changed the rows after Find left it. A block `measured` for it rests by
+    /// the match's line, in the room the bars and the keyboard leave, until
+    /// the reader does either.
     private func passageLayout(
         of match: TranscriptMatch?, standsApart: Bool, measured: MeasuredPassage?
     ) -> PassageLayout? {
