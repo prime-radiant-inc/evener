@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 export default {
-  base: "/evener/",
+  base: "/",
   outDir: fileURLToPath(
     new URL("../../../.vitepress/mermaid-test-dist", import.meta.url),
   ),

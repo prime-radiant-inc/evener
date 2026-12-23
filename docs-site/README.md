@@ -1,7 +1,6 @@
-# Documentation site
+# Evener website and documentation site (`evener.org`)
 
-Build the public guide from canonical repository Markdown. This package owns the
-publisher, not the chapters. Edit sources in `docs/`, never `.generated/`.
+Build `evener.org` — the Evener product website and full public guide from canonical repository Markdown. Product pages live in `docs-site/site/` and `.vitepress/theme/components/`; documentation chapters stay in `docs/`, never `.generated/`.
 
 ## Build and preview
 
@@ -15,9 +14,10 @@ npm --prefix docs-site run build
 npm --prefix docs-site run preview -- --host 127.0.0.1 --port 4173
 ```
 
-Open `http://127.0.0.1:4173/evener/`. The Pages artifact is
-**`docs-site/.vitepress/dist/`**. It contains HTML, local-search data,
-`markdown/` exports and `llms.txt`. No hosted search service is used.
+Open `http://127.0.0.1:4173/`. The Pages artifact is
+**`docs-site/.vitepress/dist/`**. It contains HTML for the product pages and `/docs/`,
+local-search data, `markdown/` exports, and `llms.txt`.
+No hosted search service is used.
 
 For browser checks after building:
 
@@ -64,10 +64,12 @@ Only listed pages enter the renderer and search. Linked source files and
 unpublished documents stay in the repository, not the artifact. Do not add
 plans, research, screenshots or mockups merely because a chapter links to them.
 
-The manifest publishes the user guides and generated AppWire reference, with
-`docs/index.md` as the homepage and the first-run guide on its own route. Update
-the manifest when adding or removing a public chapter. The builder validates
-structure and links; authors must keep product claims current.
+The manifest publishes the product pages (`sitePages`: `/`, `/surfaces.html`,
+`/capabilities.html`, `/install.html`, `/security.html`) alongside the user guides
+and generated AppWire reference under `/docs/` (`pages`, with `docs/index.md` at
+`/docs/index.html`). Update the manifest when adding or removing a public chapter
+or site page. The builder validates structure and links; authors must keep product
+claims current.
 
 ## Link and export rules
 
@@ -82,9 +84,10 @@ flowchart LR
 ```
 
 The check parses Markdown and validates local targets before staging. Published
-page links become `/evener/` HTML URLs. Markdown exports instead link to absolute
-Markdown URLs on the same site. Links to existing unpublished documents and
-source files resolve to GitHub on `main`; directories use GitHub tree URLs.
+page links become root-relative `/docs/` HTML URLs. Markdown exports instead link
+to absolute Markdown URLs on `https://evener.org`. Links to existing unpublished
+documents and source files resolve to GitHub on `main`; directories use GitHub
+tree URLs.
 
 Relative links resolve from the canonical source, not its new site route.
 Leading `/` means repository root in source Markdown. Spaces are URL-encoded.
@@ -105,7 +108,7 @@ not contain Vue components or generated SVG.
 
 `check` runs fixture tests, validates sources and regenerates staging and exports.
 `build` also runs VitePress and checks actual HTML targets and fragments, asset
-URLs, the `/evener/` base and exact page/export membership. The fixture tests cover
+URLs, the `/` base, and exact page/export membership. The fixture tests cover
 exclusions, nested paths, spaces, duplicate headings, code fences, images,
 reference links and broken targets. No copy-length or wording rules masquerade
 as comprehension tests.
@@ -122,17 +125,15 @@ The review command neither applies that patch nor publishes it.
 main pushes and manual dispatch. It explicitly installs Chromium and runs the
 diagram, search and navigation browser checks before uploading. Only a main-branch push or main-branch manual
 run can deploy. The deploy job alone receives Pages and OIDC write permissions.
-Enable GitHub Pages with GitHub Actions separately; adding this workflow does not
-enable Pages. The site is served at `https://primeradiant.com/evener/`: GitHub
-Pages publishes under the organization's inherited domain, and
-`https://prime-radiant-inc.github.io/evener/` redirects there. This repository
-configures no separate CNAME or release-version switcher.
+Enable GitHub Pages with GitHub Actions separately and configure the `evener.org`
+custom domain in GitHub Pages settings (Actions-based Pages deploys take their
+custom domain solely from repository Pages settings). The site is served at
+`https://evener.org/`.
 
 Generated absolute links (Markdown exports, `llms.txt`, absolute asset URLs)
-name `https://primeradiant.com`, matching the host a reader lands on. Changing
-the organization domain means changing `origin` in `scripts/prepare.mjs` with
-it; the link checks only compare generated URLs against that constant, so a
-stale value fails nothing by itself.
+name `https://evener.org`, matching the apex domain a reader lands on. Changing
+the domain means updating GitHub Pages settings and `origin` in
+`scripts/prepare.mjs`.
 
 The site tracks `main`. Released binaries can lag the guide. Installation chapter
 owners must explain snapshot versus release installation beside those commands.

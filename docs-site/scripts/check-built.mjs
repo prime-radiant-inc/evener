@@ -5,9 +5,10 @@ import { load } from "cheerio";
 import { base, origin, site } from "./prepare.mjs";
 export async function checkBuilt(root, manifest) {
   const files = await readdir(root, { recursive: true });
-  const expected = new Set(
-    manifest.pages.map((p) => p.path.replace(/\.md$/, ".html")),
-  );
+  const expected = new Set([
+    ...manifest.pages.map((p) => p.path.replace(/\.md$/, ".html")),
+    ...(manifest.sitePages || []).map((p) => p.path.replace(/\.md$/, ".html")),
+  ]);
   for (const file of files.filter((f) => f.endsWith(".html")))
     if (file !== "404.html" && !expected.has(file))
       throw new Error(`Unpublished HTML: ${file}`);
@@ -36,6 +37,7 @@ export async function checkBuilt(root, manifest) {
     const { $ } = await document(file);
     for (const element of $("[href], [src]").toArray()) {
       const value = $(element).attr("href") || $(element).attr("src");
+      if (!value || /^(mailto:|tel:|data:|javascript:)/i.test(value)) continue;
       const url = new URL(value, origin + base + file);
       if (url.origin !== origin) continue;
       if (!url.pathname.startsWith(base))

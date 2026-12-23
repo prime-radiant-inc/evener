@@ -5,26 +5,30 @@ import path from "node:path";
 import os from "node:os";
 import { checkBuilt } from "./check-built.mjs";
 
-test("checks rendered pages, fragments, base-prefixed assets and export membership", async (t) => {
+test("checks rendered pages, fragments, root-based assets and export membership", async (t) => {
   const root = await mkdtemp(
     path.join(process.env.EVENER_SCRATCH_DIR || os.tmpdir(), "built-docs-"),
   );
   t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(path.join(root, "markdown"));
-  await writeFile(path.join(root, "markdown/index.md"), "# X\n");
+  await mkdir(path.join(root, "markdown/docs"), { recursive: true });
+  await mkdir(path.join(root, "docs"), { recursive: true });
+  await writeFile(path.join(root, "markdown/docs/index.md"), "# X\n");
   await writeFile(path.join(root, "llms.txt"), "# Index");
-  const manifest = { pages: [{ path: "index.md" }] };
+  await writeFile(path.join(root, "index.html"), "<h1>Evener</h1>");
+  const manifest = {
+    sitePages: [{ path: "index.md" }],
+    pages: [{ path: "docs/index.md" }],
+  };
   for (const href of [
-    "/wrong/index.html",
-    "/evener/absent.html",
-    "/evener/index.html#absent",
+    "/absent.html",
+    "/docs/index.html#absent",
   ]) {
-    await writeFile(path.join(root, "index.html"), `<a href="${href}">x</a>`);
+    await writeFile(path.join(root, "docs/index.html"), `<a href="${href}">x</a>`);
     await assert.rejects(checkBuilt(root, manifest));
   }
   await writeFile(
-    path.join(root, "index.html"),
-    '<h1 id="ok">X</h1><a href="/evener/index.html#ok">x</a>',
+    path.join(root, "docs/index.html"),
+    '<h1 id="ok">X</h1><a href="/docs/index.html#ok">x</a><a href="/index.html">home</a>',
   );
   await checkBuilt(root, manifest);
   await writeFile(path.join(root, "secret.html"), "<h1>Secret</h1>");
