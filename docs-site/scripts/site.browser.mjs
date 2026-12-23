@@ -168,14 +168,14 @@ test("mobile docs navigation opens the collapsed reference and fits the viewport
 for (const width of [1200, 320, 390]) {
   for (const input of ["pointer", "keyboard"]) {
     test(
-      `Job control tool index navigates by ${input} at ${width}px`,
+      `In-page links clear the sticky header by ${input} at ${width}px`,
       async ({ page }) => {
         await page.setViewportSize({ width, height: 844 });
-        for (const id of ["job_stop", "job_status", "job_watch"]) {
-          await page.goto("/docs/job-control.html");
-          await expect(page).toHaveURL(/\/docs\/job-control\.html$/);
+        for (const id of ["api-key", "custom", "cli"]) {
+          await page.goto("/docs/connecting-a-provider.html");
+          await expect(page).toHaveURL(/\/docs\/connecting-a-provider\.html$/);
           await page.evaluate(() => scrollTo(0, 0));
-          const index = page.locator(".vp-doc #model-facing-tools + p");
+          const index = page.locator(".vp-doc table");
           const link = index.locator(`a[href$="#${id}"]`);
           await expect(link).toHaveCount(1);
           if (input === "pointer") {
@@ -194,7 +194,7 @@ for (const width of [1200, 320, 390]) {
             await page.keyboard.press("Enter");
           }
           await expect(page).toHaveURL(
-            new RegExp(`/docs/job-control\\.html#${id}$`),
+            new RegExp(`/docs/connecting-a-provider\\.html#${id}$`),
           );
           await expect
             .poll(() =>
