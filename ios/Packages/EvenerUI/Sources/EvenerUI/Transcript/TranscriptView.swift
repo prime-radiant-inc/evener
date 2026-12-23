@@ -511,8 +511,13 @@ private struct TranscriptPage: View {
                 }
             }
             // A tap that changes the rows is the reader's, as a scroll is, and
-            // lets go of the place held for them.
-            .onChange(of: presentation.rowChanges) { opening = nil }
+            // lets go of the place held for them. A card keeps its hold:
+            // deciding it is what takes the reader back to the live end.
+            .onChange(of: presentation.rowChanges) {
+                if opening != TranscriptList.approvalID, opening != TranscriptPage.questionID {
+                    opening = nil
+                }
+            }
             .onScrollPhaseChange { previous, phase in
                 self.phase = phase
                 if phase != .idle { readingWindow.follower.scrolls() }
@@ -798,8 +803,9 @@ private struct TranscriptList: View {
     let focusAnswer: () -> Void
     let openImage: (AttachmentImage) -> Void
     let viewportHeight: CGFloat?
-    /// The target the transcript holds in place until the person scrolls,
-    /// opens or folds something, or taps Show more.
+    /// The target the transcript holds in place until the person scrolls.
+    /// Unless it is a card, opening or folding something, or Show more, lets
+    /// go of it too.
     let heldAnchor: String?
     /// Shows a passage; a match Find left comes with the point its block and
     /// the page share at rest.
