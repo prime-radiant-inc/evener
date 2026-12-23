@@ -98,7 +98,7 @@ extension View {
 
 enum BlockMetrics {
     /// The inset from the surface's edge to its text.
-    static let inset: CGFloat = 14
+    static let inset: CGFloat = 12
 
     /// A block longer than this many lines is cut to `previewLines` until
     /// the person asks for all of it.

@@ -9,7 +9,7 @@ import SwiftUI
 public struct StatusMark: View {
     // A mark sits in the narrow space ahead of a row's text, so it grows
     // with the text only until it would crowd that space.
-    @ScaledMetric(relativeTo: .body) private var scaledSide: CGFloat = 13
+    @ScaledMetric(relativeTo: .body) private var scaledSide: CGFloat = 11
     private static let largestSide: CGFloat = 20
 
     private let signal: Signal
@@ -61,14 +61,62 @@ public struct UnreadDot: View {
     }
 }
 
+/// The circle that says how far a task has got: empty before it starts, half
+/// filled while it is underway, filled once done and crossed out if it was
+/// cancelled. The shape alone tells them apart. It has no VoiceOver words of
+/// its own: the row that holds it says the state.
+public struct TaskMark: View {
+    public enum Fill: Sendable {
+        case empty, half, full, crossed
+    }
+
+    @ScaledMetric(relativeTo: .body) private var scaledSide: CGFloat = 13
+    private static let largestSide: CGFloat = 20
+
+    private let fill: Fill
+
+    public init(_ fill: Fill) {
+        self.fill = fill
+    }
+
+    public var body: some View {
+        let side = min(scaledSide, Self.largestSide)
+        let lineWidth = side * 1.6 / 13
+        ZStack {
+            switch fill {
+            case .empty:
+                EmptyView()
+            case .half:
+                Circle()
+                    .mask(alignment: .leading) { Rectangle().frame(width: side / 2) }
+            case .full:
+                Circle()
+            case .crossed:
+                Path { path in
+                    let near = side * 0.32
+                    let far = side - near
+                    path.move(to: CGPoint(x: near, y: near))
+                    path.addLine(to: CGPoint(x: far, y: far))
+                    path.move(to: CGPoint(x: far, y: near))
+                    path.addLine(to: CGPoint(x: near, y: far))
+                }
+                .stroke(style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            }
+            Circle().strokeBorder(lineWidth: lineWidth)
+        }
+        .foregroundStyle(Theme.inkSecondary)
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct NeedsYouDot: View {
     let side: CGFloat
 
     var body: some View {
         Circle()
             .fill(Signal.needsYou.mark)
-            .overlay { Circle().strokeBorder(Signal.needsYouRim, lineWidth: side * 0.07) }
-            .padding(side * 0.115)
+            .overlay { Circle().strokeBorder(Signal.needsYouRim, lineWidth: side / 11) }
     }
 }
 
@@ -76,9 +124,9 @@ private struct FailedDiamond: View {
     let side: CGFloat
 
     var body: some View {
-        // A square on its point whose diagonal nearly fills the frame. Its
-        // area matches the dot's, so neither mark looks heavier.
-        let edge = side * 0.68
+        // A square on its point, its corners reaching just past the frame.
+        // Its area is close to the dot's, so neither mark looks heavier.
+        let edge = side * 9 / 11
         RoundedRectangle(cornerRadius: edge * 0.16, style: .continuous)
             .rotation(.degrees(45))
             .fill(Signal.failed.mark)
@@ -104,7 +152,7 @@ private struct WorkingRing: View {
     private static let frameInterval: TimeInterval = 1.0 / 60
 
     var body: some View {
-        let lineWidth = side * 0.155
+        let lineWidth = side * 1.8 / 11
         TimelineView(.animation(minimumInterval: Self.frameInterval, paused: reduceMotion)) { timeline in
             let turn = reduceMotion ? 0 : Self.turn(at: timeline.date)
             ZStack {
