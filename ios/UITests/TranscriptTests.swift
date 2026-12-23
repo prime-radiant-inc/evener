@@ -10,7 +10,7 @@ final class TranscriptTests: EvenerUITestCase {
 
     /// The elements matching `predicate` that are on screen now, top first.
     /// The transcript runs under its bars, so an element counts only where
-    /// it starts below the navigation bar and above the dock: there a tap
+    /// it starts below the bars at the top and above the dock: there a tap
     /// reaches it and a person sees it.
     private func onScreen(_ predicate: NSPredicate) -> [XCUIElement] {
         let area = readableArea()
@@ -30,8 +30,13 @@ final class TranscriptTests: EvenerUITestCase {
         // The bar across the top; on a Duo's cover the system's vertical bar
         // beside the content is a navigation bar too, and covers nothing.
         let bars = app.navigationBars.allElementsBoundByIndex.filter { $0.exists && $0.frame.width > area.width / 2 }
-        if let bar = bars.first, bar.frame.maxY > area.minY {
-            area = CGRect(x: area.minX, y: bar.frame.maxY, width: area.width, height: area.maxY - bar.frame.maxY)
+        // The session's heading and its live status lie over the rows too,
+        // below that bar. Reading back takes the heading away, and the
+        // status shows only while there is something to say.
+        let headings = [element("conversation.heading"), element("conversation.status")].filter(\.exists)
+        let top = (bars.prefix(1) + headings).map(\.frame.maxY).max() ?? area.minY
+        if top > area.minY {
+            area = CGRect(x: area.minX, y: top, width: area.width, height: max(0, area.maxY - top))
         }
         let dock = element("dock.field")
         if dock.exists, dock.frame.minY < area.maxY {
@@ -192,7 +197,7 @@ final class TranscriptTests: EvenerUITestCase {
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         tap("settings.verbosity")
         tap("settings.verbosity.full")
-        tap("BackButton")
+        tapBack(inSheet: "sheet.settings")
         tap("sheet.settings.done")
     }
 
@@ -849,12 +854,33 @@ final class TranscriptTests: EvenerUITestCase {
     func testAnOpenedEditsFileLinkKeepsItsTargetBesideItsChangedLines() {
         launch("-demo", "-session", "long", "-sheet", "settings")
         setTranscriptVerbosity("full")
-        // Scrolled back to the edit's own link: the call nearest the end may
-        // be a patch, whose line names no single file.
-        let link = scrollBack(to: "transcript.step.file.replay.go")
+        // The edit's own link: a read of the same file, earlier in the
+        // conversation, has a link with the same identifier. Scrolling back
+        // can stop at either, and the edit is then brought into view.
+        let file = "transcript.step.file.replay.go"
+        scrollBack(to: file)
         let call = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.edit_file."))
-            .containing(.any, identifier: link.identifier).firstMatch
+            .containing(.any, identifier: file).firstMatch
+        let link = call.descendants(matching: .any)[file].firstMatch
+        // The way back to the end floats over the rows just above the dock
+        // and takes the touches there, so the touch below must miss it. The
+        // drags start beside the words: one that starts on them can become a
+        // touch and hold, which opens a menu over the transcript.
+        let low: CGFloat = 18
+        let jumpToLatest = element("transcript.jumpToLatest")
+        let inReach = {
+            guard link.exists else { return false }
+            let area = self.readableArea()
+            let touch = CGPoint(x: link.frame.midX, y: link.frame.midY + low)
+            return link.frame.minY >= area.minY && area.contains(touch)
+                && !(jumpToLatest.exists && jumpToLatest.frame.contains(touch))
+        }
+        for _ in 0..<16 where !inReach() {
+            let isAbove = link.exists && link.frame.minY < readableArea().minY
+            drag(waitFor("transcript"), by: isAbove ? 240 : -240)
+        }
+        XCTAssertTrue(inReach(), "the edit's link never came into reach")
         let changed = waitFor(first("transcript.preview.line", in: call))
         waitUntilStill(link, "the opened edit is in place")
         // The changed lines start right under the call's line and can be
@@ -862,7 +888,7 @@ final class TranscriptTests: EvenerUITestCase {
         // still opens the file.
         XCTAssertLessThan(changed.frame.minY - link.frame.midY, 30)
         link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .withOffset(CGVector(dx: 0, dy: 18)).tap()
+            .withOffset(CGVector(dx: 0, dy: low)).tap()
         waitFor("file.contents")
     }
 
@@ -2365,7 +2391,7 @@ final class TranscriptTests: EvenerUITestCase {
                 tap("settings.appearance")
                 let decrease = waitFor("appearance.textSize").buttons.element(boundBy: 0)
                 for _ in 0..<3 { decrease.tap() }
-                tap("BackButton")
+                tapBack(inSheet: "sheet.settings")
             }
             setTranscriptVerbosity("intent")
             let thought = visibleTranscriptAction("transcript.row.thought", searchEarlier: true)
@@ -2565,7 +2591,7 @@ final class TranscriptTests: EvenerUITestCase {
 
         let message = "Please check the replay tests again"
         type(message, into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
 
         // Sending brings the person back to the live end, where the message
         // waits and then stands recorded, once.
@@ -2652,7 +2678,7 @@ final class TranscriptTests: EvenerUITestCase {
         // is this test's sign that the reply has ended.
         openLongConversation(measuring: true)
         type("Please check the replay tests again", into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
         waitFor("transcript.measure")
 
         // The reply was followed to its end: its last words are on screen,
@@ -2672,7 +2698,7 @@ final class TranscriptTests: EvenerUITestCase {
     private func comeBackToAnAnswer(verbosity: String? = nil, textSize: UIContentSizeCategory? = nil) {
         let session = openARestingSession(verbosity: verbosity, textSize: textSize)
         type("Summarize where this stands", into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
         // The demo's agent takes seconds to answer, and Back is one tap.
         backToTheBoard()
 
@@ -3474,7 +3500,7 @@ final class TranscriptTests: EvenerUITestCase {
         let continuation = "Read the delivery summary before retrying."
         let message = (lines.prefix(9) + ["Record the checkpoint", continuation] + lines.suffix(5)).joined(separator: "\n")
         type(message, into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
         waitFor(element("transcript.row.user", holding: continuation))
         dismissTranscriptKeyboard()
         tap("conversation.find")
@@ -3546,8 +3572,15 @@ final class TranscriptTests: EvenerUITestCase {
         let option = scrolledTo("settings.verbosity.\(preset)")
         option.tap()
         waitUntil("the transcript preference is selected") { option.isSelected }
-        tap("BackButton")
+        tapBack(inSheet: "sheet.settings")
         tap("sheet.settings.done")
+    }
+
+    /// Taps Back in the sheet with `identifier`. The conversation under a
+    /// sheet keeps a Back button of its own, and it comes first in the tree,
+    /// so `tap("BackButton")` aims at the covered one.
+    private func tapBack(inSheet identifier: String) {
+        waitFor(waitFor(identifier).buttons["BackButton"].firstMatch).tap()
     }
 
     /// A failure Retry can act on has one Retry on screen, enabled.
@@ -3666,7 +3699,7 @@ final class TranscriptTests: EvenerUITestCase {
         task.tap()
         waitFor("overview.task.detail")
         XCTAssertFalse(element("overview.task.removed").exists)
-        tap("BackButton")
+        tapBack(inSheet: "sheet.overview")
         let linked = waitFor("overview.task.linked.4")
         XCTAssertTrue(linked.isHittable)
         tap("sheet.overview.done")
@@ -3725,11 +3758,11 @@ final class TranscriptTests: EvenerUITestCase {
         let draft = "Inspect the child scope"
         waitFor(childField).tap()
         childField.typeText(draft)
-        tap("BackButton")
+        tapBack(inSheet: "sheet.overview")
         tap("overview.agent")
         waitUntil("the child's draft is restored") { childField.value as? String == draft }
         shot("transcript-delegate")
-        tap("BackButton")
+        tapBack(inSheet: "sheet.overview")
         waitFor("overview.agent")
         tap("sheet.overview.done")
         waitUntilGone(sheet)
