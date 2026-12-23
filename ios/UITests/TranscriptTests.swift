@@ -433,10 +433,9 @@ final class TranscriptTests: EvenerUITestCase {
         let transcript = waitFor("transcript")
         for _ in 0..<48 {
             if onScreen("transcript.row.thought") != nil { break }
-            let middle = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.32))
-            let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.70))
-            middle.press(forDuration: 0.04, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.12)
+            drag(transcript, by: transcript.frame.height * 0.38)
         }
+        shot("long-page-after-drags")
         XCTAssertNotNil(onScreen("transcript.row.thought"))
         shot("transcript-thought")
         scrollBack(to: "transcript.row.user")
