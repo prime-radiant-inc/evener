@@ -109,7 +109,7 @@ enum ConversationRail {
 extension EnvironmentValues {
     /// A draft action can leave Find or located history, but it can't dismiss a decision.
     @Entry var canRevealDraft = true
-    /// A read-only transcript has no composer to receive a quote.
+    /// What a message's menu can do with its words, from the view that holds the transcript.
     @Entry var messageQuotes: MessageQuoteActions?
     @Entry var quoteFocus: Binding<Bool> = .constant(false)
     /// How far up from its bottom edge the floating Needs you button covers

@@ -2076,6 +2076,29 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(canQuote)
     }
 
+    /// A finished agent's transcript has no composer. Its messages offer
+    /// their words for selection, and neither the menu nor the sheet offers
+    /// a quote.
+    func testAReadOnlyTranscriptOffersTextSelectionAndNoQuote() {
+        launch("-demo", "idle", "-session", "long", "-push", "delegate")
+        waitFor("conversation.agentIdentity")
+        waitUntilGone(element("dock.field"))
+        let message = scrollBack(to: "transcript.row.user")
+        let drawn = message.label
+        message.press(forDuration: 1.2)
+        let select = waitFor("transcript.menu.select")
+        XCTAssertFalse(element("transcript.menu.quote").exists)
+        shot("read-only-message-menu")
+        select.tap()
+        let words = waitFor("quote.text")
+        let source = (words.value as? String) ?? words.label
+        XCTAssertFalse(source.isEmpty)
+        XCTAssertTrue(drawn.contains(source), "the sheet does not show the message's words")
+        waitFor("quote.cancel")
+        XCTAssertFalse(element("quote.insert").exists)
+        shot("read-only-select-text")
+    }
+
     func testQuotingAPassageKeepsTheDraftAndPlacesTheNextWordsAfterTheQuote() {
         openLongConversation()
         let field = element("dock.field")

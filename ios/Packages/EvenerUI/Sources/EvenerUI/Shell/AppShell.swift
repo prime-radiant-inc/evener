@@ -338,11 +338,7 @@ struct PushedView: View {
                     ConversationView(scope: scope)
                         .id(scope.thread.model?.imageSessionId)
                 } else {
-                    TranscriptView(scope: scope)
-                        .sessionMarkdownLinks(scope: scope)
-                        .conversationTitle(scope: scope)
-                        .toolbarTitleDisplayMode(.inline)
-                        .toolbar { TranscriptToolbar(scope: scope) }
+                    ReadOnlyTranscript(scope: scope)
                 }
             }
         case .jobLog(let ownerRef, let jobId):
@@ -362,6 +358,24 @@ struct PushedView: View {
                 WorkingFileView(scope: scope, file: file)
             }
         }
+    }
+}
+
+/// An agent's transcript with no composer: its words can be selected, and
+/// there is no draft to quote them into.
+private struct ReadOnlyTranscript: View {
+    let scope: SessionScope
+    @State private var selecting: MessageSelection?
+
+    var body: some View {
+        TranscriptView(scope: scope)
+            .sessionMarkdownLinks(scope: scope)
+            .environment(\.messageQuotes, MessageQuoteActions(
+                scope: scope, quoteFocus: nil, selecting: $selecting, quoteFailed: nil))
+            .conversationTitle(scope: scope)
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar { TranscriptToolbar(scope: scope) }
+            .sheet(item: $selecting) { QuoteSelectionSheet(source: $0.source, quote: nil) }
     }
 }
 

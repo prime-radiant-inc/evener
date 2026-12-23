@@ -10,15 +10,19 @@ import UIKit
 @MainActor
 struct MessageQuoteActions {
     let scope: SessionScope
-    let quoteFocus: Binding<Bool>
+    /// Nil in a read-only transcript, which has no composer to receive a quote.
+    let quoteFocus: Binding<Bool>?
     let selecting: Binding<MessageSelection?>
-    let quoteFailed: Binding<Bool>
+    /// Nil where `quoteFocus` is.
+    let quoteFailed: Binding<Bool>?
+
+    var canQuote: Bool { quoteFocus != nil }
 
     func quote(_ text: String) {
         do {
             try scope.composer.appendQuote(text)
             revealDraft()
-        } catch { quoteFailed.wrappedValue = true }
+        } catch { quoteFailed?.wrappedValue = true }
     }
 
     func select(_ source: String) {
@@ -28,7 +32,7 @@ struct MessageQuoteActions {
     func revealDraft() {
         if scope.presentation.find != nil { scope.presentation.endFind() }
         scope.presentation.leaveLocatedHistory()
-        quoteFocus.wrappedValue = true
+        quoteFocus?.wrappedValue = true
     }
 }
 
@@ -46,11 +50,13 @@ struct MessageQuoteMenu: View {
 
     var body: some View {
         if let actions {
-            Button { actions.quote(passage()) } label: {
-                Label("Quote in reply", systemImage: "text.quote")
+            if actions.canQuote {
+                Button { actions.quote(passage()) } label: {
+                    Label("Quote in reply", systemImage: "text.quote")
+                }
+                .disabled(!canRevealDraft)
+                .accessibilityIdentifier("transcript.menu.quote")
             }
-            .disabled(!canRevealDraft)
-            .accessibilityIdentifier("transcript.menu.quote")
             Button { actions.select(source()) } label: {
                 Label("Select text…", systemImage: "selection.pin.in.out")
             }
@@ -61,13 +67,14 @@ struct MessageQuoteMenu: View {
 
 struct QuoteSelectionSheet: View {
     let source: String
-    let quote: (String) throws -> Void
+    /// Nil when there is no draft to quote into; the sheet then only selects.
+    let quote: ((String) throws -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.canRevealDraft) private var canRevealDraft
     @State private var selection = ""
     @State private var saveFailed = false
 
-    private var canInsert: Bool { canRevealDraft && !selection.isEmpty }
+    private var canInsert: Bool { quote != nil && canRevealDraft && !selection.isEmpty }
 
     var body: some View {
         NavigationStack {
@@ -80,10 +87,12 @@ struct QuoteSelectionSheet: View {
                         Button { dismiss() } label: { Label("Cancel", systemImage: "xmark") }
                             .accessibilityIdentifier("quote.cancel")
                     }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(action: insert) { Label("Quote in reply", systemImage: "text.quote") }
-                        .disabled(!canInsert)
-                        .accessibilityIdentifier("quote.insert")
+                    if quote != nil {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(action: insert) { Label("Quote in reply", systemImage: "text.quote") }
+                            .disabled(!canInsert)
+                            .accessibilityIdentifier("quote.insert")
+                        }
                     }
                 }
                 .alert("Couldn’t save the quote to your draft", isPresented: $saveFailed) { Button("OK") {} }
@@ -93,7 +102,7 @@ struct QuoteSelectionSheet: View {
     }
 
     private func insert() {
-        do { try quote(selection); dismiss() }
+        do { try quote?(selection); dismiss() }
         catch { saveFailed = true }
     }
 }
