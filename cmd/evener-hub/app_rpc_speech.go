@@ -34,15 +34,12 @@ func registerSpeechSettings(server *appserver.Server, cfg hubcore.WebConfig) {
 	server.Router().Handle(appwire.MethodEvenerSettingsSpeechSet, func(_ context.Context, raw json.RawMessage) (any, error) {
 		// Turning dictation off requires explicit empty strings. Missing or
 		// null fields must never clear a destination or imply revision zero.
-		var input struct {
-			ExpectedRevision *uint64 `json:"expectedRevision"`
-			Provider         *string `json:"provider"`
-			Model            *string `json:"model"`
-		}
-		if json.Unmarshal(raw, &input) != nil || input.ExpectedRevision == nil || input.Provider == nil || input.Model == nil {
+		var fields map[string]*json.RawMessage
+		var params appwire.SpeechSettingsSetParams
+		if json.Unmarshal(raw, &fields) != nil || len(fields) != 3 || fields["expectedRevision"] == nil ||
+			fields["provider"] == nil || fields["model"] == nil || json.Unmarshal(raw, &params) != nil {
 			return nil, appwire.InvalidParams("expectedRevision, provider and model are required")
 		}
-		params := appwire.SpeechSettingsSetParams{ExpectedRevision: *input.ExpectedRevision, Provider: *input.Provider, Model: *input.Model}
 		if params.Provider != "" || params.Model != "" {
 			candidate := hubcore.SpeechSelection{Provider: params.Provider, Model: params.Model}
 			if _, ok := speechProvider(cfg, candidate); !ok {
