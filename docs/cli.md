@@ -1,53 +1,61 @@
 # CLI reference
 
-Use `evener` to run one task, inspect configuration, or start a server. These instructions track **main**; an installed release can have different flags. Run `evener --version` and `evener --help` to identify your binary.
+Look up how to start Evener, run a task from the shell, resume a session, and what each command and flag does. Installed releases can lag these docs, so check `evener --version` and `evener --help`.
 
-For a bounded scripting recipe, see [Automate a task](automation.md). Configure a provider first using [Get started](getting-started.md).
+## The commands you'll run most
+
+```sh
+evener hub                                              # start the web app
+evener --model provider/model "Explain this repository" # run one task in this directory
+evener --resume-last "Continue and report what remains" # pick up your last session here
+```
+
+`evener hub` prints the address to open; see [Get started](getting-started.md). The one-task form prints the final answer on stdout and progress on stderr. `--resume-last` reuses that session's model.
 
 ## Run one task
 
-From the repository you want Evener to inspect, replace `provider/model` with an available model from your configured provider:
+From the repository you want Evener to work on, replacing `provider/model` with a model you have:
 
 ```sh
 evener --model provider/model --timeout 2m --max-rounds 8 --sandbox read-only --sandbox-net off \
   'Summarize this repository. Do not change files or start background services.'
 ```
 
-Fresh CLI tasks require `--model provider/model` or `EVENER_MODEL=provider/model`; the flag takes precedence. A registry default or browser model selection does not supply the CLI model. Sandbox support depends on the host; a failed sandbox setup is an error, not permission to retry without protection.
+**By default the sandbox is off and network access is on.** A prompt is not an access control. Review project instructions, hooks, plugins and MCP servers before you run unattended, in a disposable checkout with only the credentials the task needs. If the sandbox cannot be set up, the run fails; do not retry without it.
 
-**The default sandbox is off and network access is on.** A prompt is not an access control. Review project instructions, hooks, plugins and MCP servers before unattended execution. Run in a disposable checkout with only the credentials the task needs.
+A new task needs `--model provider/model` or `EVENER_MODEL`; the flag wins. The web app's model choice does not apply. For scripts, see [Automate a task](automation.md).
 
 ### Input
 
-Syntax: `evener [flags] [--] prompt...`. Put flags before the prompt: Go's flag parser stops at the first non-flag argument. Arguments are joined with spaces and trimmed. A nonempty argument prompt takes precedence over stdin. Without one, Evener reads non-terminal stdin to EOF and trims it. Use `--` before a prompt beginning with `-`; a first argument matching a command selects that command instead.
+Syntax: `evener [flags] [--] prompt...`. Put flags before the prompt; flag parsing stops at the first non-flag argument. Prompt arguments win over stdin. Without them, Evener reads piped stdin to the end. Use `--` before a prompt that starts with `-`. A first argument that matches a command name runs that command.
 
 ```sh
 printf '%s\n' 'Explain the public API without modifying files.' |
   evener --model provider/model --timeout 2m --max-rounds 8 --sandbox read-only --sandbox-net off
 ```
 
-Bare `evener` in an interactive terminal lists the top-level commands and points to `evener hub` for the browser interface, then exits 1. It does not start the hub, open a browser, or launch a terminal UI. An empty scripted prompt without a resume or listing option prints usage and exits 1. `--list-sessions` does not read stdin. Do not leave a pipe open: stdin is read before the run timeout starts.
+Bare `evener` in a terminal lists the commands and exits 1. An empty piped prompt, with no resume or list option, prints usage and exits 1. Close your pipes: stdin is read before `--timeout` starts.
 
 ### Output and exits
 
-| Channel or status | Contract |
+| Channel or status | Meaning |
 | --- | --- |
-| stdout | Final root-session result followed by a newline, after managed work drains and the session closes. Session listing and subcommands have their own output. |
-| stderr | Progress, warnings and errors. `--verbose` emits events as NDJSON here, but startup notices and errors can still be plain text. Do not treat the entire stream as guaranteed JSON. |
-| 0 | The invocation returned without an error, or help/version completed. This does not prove that the requested artifact is correct. |
-| 1 | One-shot runtime/setup failure, empty input, or an error-returning subcommand failure. |
-| 2 | One-shot flag parsing and certain early option-validation failures. Subcommands can use their own usage exits. |
-| 128 + signal | A repeated SIGINT/SIGTERM forces exit. The first signal requests graceful cancellation and session close. |
+| stdout | The final answer and a newline, after background jobs finish and the session closes. Subcommands have their own output. |
+| stderr | Progress, warnings and errors. With `--verbose`, events as NDJSON, mixed with some plain-text notices. |
+| 0 | No error. This does not mean the result is correct. |
+| 1 | Runtime or setup failure, empty input, or a failed subcommand. |
+| 2 | Bad flags and some early option errors. Subcommands can use their own usage codes. |
+| 128 + signal | A second SIGINT or SIGTERM forced the exit. The first asks for a clean stop. |
 
-Hub, doctor, migrate, and harness propagate their own nonzero exit codes (for example, `evener harness check` exits `1` on check failure and `2` on a usage error). Do not interpret every nonzero code as the same failure. On one-shot failure, the final result is not printed; preserve stderr and inspect saved state before retrying.
+`hub`, `doctor`, `migrate` and `harness` return their own nonzero codes (`evener harness check` exits 1 when the check fails and 2 for a usage error). A failed one-shot run prints no final result; keep stderr and inspect the saved session before you retry.
 
-`--output-schema` takes an **inline JSON Schema**, not a filename. It replaces the schema of the result tool's `output` field; it is not a global JSON logging switch. Validate the actual stdout and the resulting artifacts. Root results and delegate terminal messages have different semantics: see [Subagent runtime contracts](subagent-runtime-contracts.md#delegate-report-preservation).
+`--output-schema` takes inline JSON Schema, not a filename. It replaces the schema of the result tool's `output` field, so validate stdout yourself. For delegate reports, see [Subagent runtime contracts](subagent-runtime-contracts.md#delegate-report-preservation).
 
 ### Deadlines and background work
 
-`--timeout` bounds the one-shot run, including managed-job draining; zero disables it. It is not a hard process-kill deadline for startup stdin reads or a wedged close. A supervisor can send SIGTERM, allow cleanup, then send a second signal to force exit. Forced exit can lose final persistence or exports.
+`--timeout` covers the whole run, including waiting for background jobs; `0` disables it. It cannot force-kill a stuck process. To do that from a supervisor, send SIGTERM, allow time for cleanup, then send it again. A forced exit can lose saved state and exports.
 
-`--provider-idle-timeout` measures lack of provider response bytes, not total request duration. `--max-rounds` limits tool rounds per input, not wall time, total spend or the whole delegate tree. After the initial input finishes, the CLI drains session-owned jobs and processes their completions before printing its result. Detached processes are outside that lifecycle; see [Job control](job-control.md).
+`--provider-idle-timeout` limits silence from the provider, not total time. `--max-rounds` limits tool rounds per input, not time or spend. Detached processes are not waited for; see [Job control](job-control.md).
 
 ## Resume or inspect a saved session
 
@@ -57,18 +65,22 @@ evener --resume SESSION_ID --timeout 2m 'Continue and report what remains.'
 evener --resume-with SESSION_ID --timeout 2m 'Review the earlier findings independently.'
 ```
 
-Replace `SESSION_ID` with an ID from the listing; `--list-sessions` prints each session's saved `provider/model`. `--resume` continues the saved session and reuses its saved `provider/model` when `--model` is omitted; `--resume-with` creates a new session using the old context. `--resume-last` selects the most recent session. Use explicit IDs in scripts to avoid resuming unrelated work. Plugin selection cannot be changed with `--resume` or `--resume-last`; `--ask-responder` cannot be combined with any resume mode.
+- `--resume` continues that session with its saved model unless you pass `--model`.
+- `--resume-with` starts a new session with the old one as context.
+- `--resume-last` continues the most recent session. Use IDs in scripts.
 
-When neither `--state-dir` nor `EVENER_STATE_DIR` is set, `--resume SESSION_ID` looks in the current directory's project bucket first, then searches sibling project buckets under the state home. A single match continues in the session's recorded home directory, which is its pre-worktree root for a worktree session; pass `--dir` to run in a different directory, which leaves the session's saved state in the bucket it was resumed from and makes the hub label it by the directory it runs in. A session whose worktree still exists re-enters that worktree at startup, and tools run there whichever directory the resume started from. A session saved in more than one bucket is refused, and `--state-dir` chooses one. `--resume-last` and `--resume-with` never leave the current project bucket.
+Without a prompt, a resumed session is told to continue where it left off. `--enabled-plugins` cannot be combined with `--resume` or `--resume-last`, and `--ask-responder` cannot be combined with any resume flag.
+
+If you pass neither `--state-dir` nor `EVENER_STATE_DIR`, `--resume` searches this project first and then other projects. A session found elsewhere runs in its own recorded directory (or its worktree, if that still exists); `--dir` overrides the recorded directory. An ID saved in more than one project is refused, so choose one with `--state-dir`. `--resume-last` and `--resume-with` stay in the current project.
 
 ## Commands
 
-Each command owns its flags. Run `evener COMMAND --help` before scripting a subcommand; one-shot options are not universal options.
+Each command has its own flags: run `evener COMMAND --help`. The one-shot options below do not apply to them.
 
 | Command | Use |
 | --- | --- |
-| `serve` | Run one session's HTTP/AppWire daemon. Default address: `127.0.0.1:9131`. |
-| `hub` | Run the web orchestrator and route client requests to sessions. Subcommands: `attach`, `endpoint`, `login-url`, and `restart`. |
+| `serve` | Run one session's HTTP/AppWire daemon. Default address: `127.0.0.1:9131`. See [`serve` options](#serve-options). |
+| `hub` | Run the web app and route clients to sessions. Subcommands: `attach`, `endpoint`, `login-url`, `restart`. See [Evener hub](evener-hub.md). |
 | `launch-check` | Validate a provider/model launch contract before starting work. |
 | `models` | `list`, `inspect`, `refresh`: inspect the model registry. |
 | `providers` | `list`, `probe`, `add`: inspect or author provider instances. A probe can contact a provider. |
@@ -82,28 +94,28 @@ Each command owns its flags. Run `evener COMMAND --help` before scripting a subc
 | `upgrade` | Upgrade installed binaries. Review the target before changing a working installation. |
 | `install` | Install on a remote macOS or Linux host over SSH. |
 
-For client startup and authentication, see [Integrations](integrations.md). `serve` also accepts daemon-specific options such as `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, automatic retirement disabled), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, and `--plugin-root`. A graceful supervisor SIGTERM preserves an in-flight durable turn for boot-resume recovery; an explicit Stop still finalizes the turn as interrupted. It does not accept every one-shot option, including `--timeout` or `--ask-responder`.
+### `serve` options
 
-`serve --manager` starts this session as a Manager of the sessions its hub can
-reach. It is a start-time property, not a setting: the daemon persists it with
-the session, and nothing turns it off. The same flag is what the hub passes for
-a session launched with the web form's Start as Manager switch; a one-shot
-`evener` invocation has no Manager mode because a one-shot session has no hub
-connection to manage through.
+`serve` takes most one-shot options, but not `--timeout` or `--ask-responder`. It adds `--addr`, `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable), `--daemon-idle-timeout` (default 0, never retire), `--acp-harness`, `--acp-config-option` (repeatable), `--agents-doc`, `--plugin-root` and `--manager`.
+
+`--manager` starts the session as a [Manager](automation.md#manager-sessions). It is saved with the session and cannot be turned off.
+
+On SIGTERM, a turn in progress is kept and resumes at the next start. An explicit Stop ends it as interrupted. To connect a client, see [Integrations](integrations.md).
 
 ## Upgrade binaries
 
-Syntax: `evener upgrade [flags] [release|snapshot|vTAG]`. Put flags before the
-target. `evener upgrade release` selects the latest release;
-`evener upgrade snapshot` switches to the snapshot channel. Either command can
-switch channels. `evener upgrade vTAG` installs a specific published release tag;
-replace `vTAG` with the actual tag. With no target, snapshot builds track
-snapshots and other builds select the latest release. Run `evener upgrade -h`
-for installation-path flags, and review the target before replacing binaries.
+```sh
+evener upgrade            # latest release, or latest snapshot if you run a snapshot
+evener upgrade release    # switch to the latest release
+evener upgrade snapshot   # switch to the snapshot channel
+evener upgrade vTAG       # a specific published tag
+```
+
+Put flags before the target. `evener upgrade -h` lists the install-path flags. Review the target before replacing a working installation.
 
 ## Doctor session selectors
 
-Doctor reads saved evidence without running a model. Discover sessions first:
+`evener doctor` reads saved sessions without running a model. List them first:
 
 ```sh
 evener doctor sessions --json
@@ -114,12 +126,9 @@ evener doctor jobs SESSION_ID
 ```
 
 Replace `SESSION_ID` with an ID from `sessions`, or copy its full session ref.
-With `--since`, `sessions` reads only sessions whose transcript changed in the window, so a
-large state root is not parsed in full. The CLI has no default window; the
-`doctor_evener` tool defaults to the last 168 hours (7 days) and honors Stop.
-A corrupt transcript outside the window is not reported as unreadable, because it
-is never opened.
-The selector grammar is:
+`--since 120h` limits `sessions` to recent activity and skips reading older transcripts, so a corrupt transcript outside the window is not reported.
+
+A selector takes one of these forms:
 
 | Form | Resolution |
 | --- | --- |
@@ -127,13 +136,7 @@ The selector grammar is:
 | `local:SESSION_ID` | Also search all buckets; it does not mean the current working directory. |
 | `proj:PROJECT_ID:SESSION_ID` | Select one project bucket, resolving duplicate IDs across buckets. |
 
-`PROJECT_ID` is the stored bucket key, not a repository path. Copy it from
-discovery output rather than deriving it. The final colon separates the session
-ID, so project keys may contain colons. Project keys cannot be empty, `.` or `..`,
-or contain `/`, `\`, or NUL. Session IDs must pass the session-ID grammar;
-use the emitted ID unchanged. Empty selectors and `current` are rejected because
-Doctor has no current session. If a bare or `local:` ID is ambiguous, use the
-full `proj:` ref.
+Copy `PROJECT_ID` from the `sessions` output; it is not a repository path. An empty selector and `current` are rejected. If a bare or `local:` ID is ambiguous, use the `proj:` form.
 
 For example, after replacing both placeholders with discovered values:
 
@@ -143,13 +146,7 @@ evener doctor watches 'proj:PROJECT_ID:SESSION_ID' --json
 evener doctor tree 'proj:PROJECT_ID:SESSION_ID'
 ```
 
-Use `--state-dir PATH` to inspect another state root. Without it, Doctor uses
-`EVENER_STATE_DIR`, then `XDG_STATE_HOME`, then `~/.local/state`. Use the same
-root for discovery and subsequent reads. `sessions`, `turnids`, `audit`,
-`plugins`, `schedules`, `lifecycle`, and `harnesses` do not take a session
-selector (`harnesses` also takes no `--state-dir`). Run `evener doctor SUBCOMMAND -h` for
-that command's flags. Transcripts and API logs can contain secrets and private
-task content; review them before sharing.
+Use `--state-dir PATH` for another state root. The default is `EVENER_STATE_DIR`, then `XDG_STATE_HOME`, then `~/.local/state`; use the same one for listing and reading. `sessions`, `turnids`, `audit`, `plugins`, `schedules`, `lifecycle` and `harnesses` take no session selector. Run `evener doctor SUBCOMMAND -h` for flags. Transcripts and API logs can contain secrets and private content; review them before you share.
 
 ### Doctor subcommands
 
@@ -176,85 +173,58 @@ User-facing recovery steps for the common cases are in
 
 ## One-shot options
 
-The following reference follows `newRunFlagSet` in [`cmd/evener/main.go`](../cmd/evener/main.go) and shared launch flags in [`cmd/evener/launch_flags.go`](../cmd/evener/launch_flags.go). An omitted string option is resolved by its subsystem; there is no universal configuration precedence. See [Configuration](configuration.md) for persisted settings.
+Saved settings are covered in [Configuration](configuration.md).
 
-**Parser default** is the value the flag parser supplies when you omit an option,
-not necessarily the value the session uses. For a new one-shot session:
-
-- `--max-rounds`: omitted `-1` resolves to **unlimited**, as does explicit `0`.
-  A positive value sets a cap. The [conversion](../cmdutil/cmdutil.go) and
-  [session defaults](../agent/session_config.go) define the current behavior.
-- `--max-subagent-depth`: omitted `-1` leaves the session default of **2**;
-  explicit `0` disables subagents entirely, and a positive value caps nesting.
-  A resumed session keeps the depth persisted in its metadata; the flag selects
-  the depth for a new session.
-- `--max-concurrent-delegates`: omitted `-1` leaves the session default of **50**.
-  Explicit `0` also selects the default; it does not mean unlimited or disabled.
-- `--max-retained-terminal`: omitted `-1` or explicit `0` selects **2048**
-  retained terminal delegate records per session.
-- `--compact-at-percent`: omitted `0` selects **90**. Values below 20 or above
-  100 are refused before the session starts. A resumed session keeps the
-  percent persisted in its metadata unless the flag is given again. The
-  self-compact nudge fires at 75% of the window, or 5 points below a lower
-  trigger; the LLM-summary backstop sits at 95%, or at a higher trigger.
-- `--vision-model`: omitted `""` uses the **active session model** for image
-  descriptions. It does not disable vision; use `off` to disable that side channel.
-
-Read each option's meaning separately: `-1`, `0`, and `""` have no universal
-runtime meaning across flags.
-
-| Option | Parser default | Meaning |
+| Option | Default | Meaning |
 | --- | --- | --- |
-| `--model` | `""` | LLM model identifier (provider/model) |
-| `--fast-cheap-model` | `""` | auxiliary model for side calls (naming, summarization, web fetch); 'provider/model' may use a different provider than --model, or a bare 'model' for the active provider |
-| `--vision-model` | `""` | vision side-channel model: 'off' disables image description, 'provider/model' or bare 'model' routes it (default: the session model) |
-| `--dir` | `""` | working directory (default: current directory) |
-| `--system-prompt` | `""` | path to a custom system prompt file, replacing only the persona block of the system prompt; tool documentation, global AGENTS.md guidance and the skill catalog are still appended after it |
-| `--state-dir` | `""` | override runtime state directory (default: XDG-computed) |
-| `--disable-memory` | `false` | disable native memory for this session, including on resume |
-| `--resume` | `""` | resume a previous session by id, searching sibling project buckets when no explicit state directory is set |
-| `--resume-with` | `""` | start a new prompt using a previous session's id as context |
-| `--resume-last` | `false` | resume the most recent session |
-| `--list-sessions` | `false` | list saved sessions and exit |
-| `--max-rounds` | `-1` | max tool rounds per input (0=unlimited, effective default: unlimited) |
-| `--max-subagent-depth` | `-1` | max subagent nesting depth (default: 2, 0 disables) |
-| `--max-concurrent-delegates` | `-1` | max concurrently running delegate turns per session tree (default: 50) |
-| `--max-retained-terminal` | `-1` | max retained terminal delegate records per session (default: 2048) |
-| `--share-task-store` | `false` | share task list between parent and child sessions |
-| `--result-tool-name` | `""` | override the result tool name (default: communicate) |
-| `--reasoning-effort` | `""` | reasoning effort level: minimal\|low\|medium\|high\|xhigh\|max\|none |
-| `--export-atif` | `""` | export ATIF v1.7 trajectory to this path on session close |
-| `--export-atif-provider-handles` | `""` | ATIF provider handle export mode: redacted\|raw-local (default: redacted) |
-| `--context-strategy` | `""` | context management strategy: compact\|session-log\|ooda (default: compact) |
-| `--compact-at-percent` | `0` | context-window percent at which automatic compaction triggers, 20-100 (default: 90) |
-| `--output-schema` | `""` | inline JSON Schema document applied to the communicate tool's output field (replaces the default schema) |
-| `--verbose` | `false` | emit NDJSON events to stderr |
-| `--agent` | `""` | agent persona name: default (default), explorer, or another available agent name |
-| `--skills-dir` | `omitted` | extra skill directory (repeatable) |
-| `--mcp` | `omitted` | MCP server spec (repeatable, format: name:command args...) |
-| `--mcp-config` | `omitted` | path to .mcp.json file (repeatable) |
-| `--plugin-dir` | `omitted` | plugin directory (repeatable) |
-| `--enabled-plugins` | `omitted` | comma-separated plugin names to enable (empty selects none) |
-| `--no-default-marketplaces` | `false` | do not seed the default plugin marketplaces on first run |
-| `--system-prompt-as-user` | `false` | deliver system prompt as first user message instead of system instructions |
-| `--provider-idle-timeout` | `""` | Provider response-byte idle duration (default: 10m; no total request limit) |
-| `--openai-responses-continuation` | `""` | OpenAI Responses continuation mode: off\|auto (default: off) |
-| `--cpu-profile` | `""` | write CPU profile to this file path |
-| `--trace` | `""` | write execution trace to this file path |
-| `--system-prompt-append` | `omitted` | path to append to system prompt file (repeatable) |
-| `--sandbox` | `"off"` | sandbox mode: off (default), read-only, workspace-write, or restricted |
-| `--sandbox-net` | `"on"` | sandbox network egress on\|off (default on; only applies with a non-off --sandbox mode) |
-| `--commit-provenance` | `""` | record Evener session details in commit messages the model writes: `coauthor` or `off` (default coauthor) |
-| `--api-log` | `"off"` | durable API request logging on\|off (default off; on records every provider request and response to `<state-dir>/sessions/<id>.api.jsonl`) |
-| `--preload-tool` | `omitted` | extra tool name to preload in full at session start (repeatable) |
-| `--code-mode` | `false` | enable sandboxed `run_code` JavaScript workspace execution (see [Code mode](code-mode.md)) |
-| `--tool-mode` | `""` | tool surface mode for code mode: `hybrid`\|`code_mode_only`\|`direct` (default: `hybrid`; `code_mode_only` enables `--code-mode`) |
-| `--code-llm-model` | `""` | default model for `run_code` `llm.query`/`llm.map` calls (`provider/model` or bare `model`) |
-| `--timeout` | `0` | overall one-shot run timeout (0 disables; rate-limit retries use their finite fallback) |
-| `--ask-responder` | `""` | Command run through sh -c to answer ask_user, questions JSON on stdin and reply on stdout. Enables interactive behavior, with at most three responder rounds per input. |
+| `--model` | unset | LLM model identifier (provider/model) |
+| `--fast-cheap-model` | unset | auxiliary model for side calls (naming, summarization, web fetch); 'provider/model' may use a different provider than --model, or a bare 'model' for the active provider |
+| `--vision-model` | session model | model that describes images: `off`, `provider/model` or a bare model |
+| `--dir` | current directory | working directory |
+| `--system-prompt` | unset | file that replaces the persona part of the system prompt; tool documentation, global AGENTS.md and the skill list are still added |
+| `--state-dir` | unset | override runtime state directory (computed from XDG directories) |
+| `--disable-memory` | off | disable native memory for this session, including on resume |
+| `--resume` | unset | resume a previous session by id, searching sibling project buckets when no explicit state directory is set |
+| `--resume-with` | unset | start a new prompt using a previous session's id as context |
+| `--resume-last` | off | resume the most recent session |
+| `--list-sessions` | off | list saved sessions and exit |
+| `--max-rounds` | unlimited | max tool rounds per input; `0` or `-1` is unlimited |
+| `--max-subagent-depth` | `2` | max delegate nesting; `0` disables delegates. A resumed session keeps its saved depth |
+| `--max-concurrent-delegates` | `50` | max delegate turns running at once per session tree; `0` also means the default |
+| `--max-retained-terminal` | `2048` | max finished delegate records kept per session; `0` also means the default |
+| `--share-task-store` | off | share task list between parent and child sessions |
+| `--result-tool-name` | `communicate` | override the result tool name |
+| `--reasoning-effort` | unset | reasoning effort level: minimal\|low\|medium\|high\|xhigh\|max\|none |
+| `--export-atif` | unset | export ATIF v1.7 trajectory to this path on session close |
+| `--export-atif-provider-handles` | `redacted` | ATIF provider handle export mode: redacted\|raw-local |
+| `--context-strategy` | `compact` | context management strategy: compact\|session-log\|ooda |
+| `--compact-at-percent` | `90` | context-window percent at which automatic compaction starts, 20 to 100. A resumed session keeps its saved value |
+| `--output-schema` | unset | inline JSON Schema document applied to the communicate tool's output field (replaces the default schema) |
+| `--verbose` | off | emit NDJSON events to stderr |
+| `--agent` | `default` | agent persona name: `default`, `explorer`, or another available agent name |
+| `--skills-dir` | unset | extra skill directory (repeatable) |
+| `--mcp` | unset | MCP server spec (repeatable, format: name:command args...) |
+| `--mcp-config` | unset | path to .mcp.json file (repeatable) |
+| `--plugin-dir` | unset | plugin directory (repeatable) |
+| `--enabled-plugins` | unset | comma-separated plugin names to enable (empty selects none) |
+| `--no-default-marketplaces` | off | do not seed the default plugin marketplaces on first run |
+| `--system-prompt-as-user` | off | deliver system prompt as first user message instead of system instructions |
+| `--provider-idle-timeout` | `10m` | Provider response-byte idle duration; no limit on total request time |
+| `--openai-responses-continuation` | `off` | OpenAI Responses continuation mode: off\|auto |
+| `--cpu-profile` | unset | write CPU profile to this file path |
+| `--trace` | unset | write execution trace to this file path |
+| `--system-prompt-append` | unset | path to append to system prompt file (repeatable) |
+| `--sandbox` | `off` | `off`, `read-only`, `workspace-write` or `restricted` |
+| `--sandbox-net` | `on` | network access for sandboxed tools, `on` or `off`; applies only with a sandbox |
+| `--commit-provenance` | `coauthor` | record Evener session details in commit messages the model writes: `coauthor` or `off` |
+| `--api-log` | `off` | durable API request logging on\|off (`on` records every provider request and response to `<state-dir>/sessions/<id>.api.jsonl`) |
+| `--preload-tool` | unset | extra tool name to preload in full at session start (repeatable) |
+| `--code-mode` | off | enable sandboxed `run_code` JavaScript workspace execution (see [Code mode](code-mode.md)) |
+| `--tool-mode` | `hybrid` | tool surface mode for code mode: `hybrid`\|`code_mode_only`\|`direct`; `code_mode_only` enables `--code-mode` |
+| `--code-llm-model` | unset | default model for `run_code` `llm.query`/`llm.map` calls (`provider/model` or bare `model`) |
+| `--timeout` | `0` | overall run timeout; `0` or unset disables it |
+| `--ask-responder` | unset | shell command that answers the agent's questions (see below) |
 
-Negative numeric parser defaults defer to runtime defaults described above. Boolean flags default to false unless shown otherwise. Repeatable path options add entries rather than accepting a JSON array.
+`--ask-responder` runs through `sh -c`, gets the questions as JSON on stdin and replies on stdout, up to three times per input. It sees your questions and can leak them: validate its input, protect secrets and have it fail when it cannot answer. Do not use a script that approves everything.
 
-`--ask-responder` executes a shell command and can disclose questions to it. The command must validate its input, protect secrets and fail closed when it cannot answer. Do not use an unconditional approval script.
-
-Sources: [`main.go`](../cmd/evener/main.go), [`launch_flags.go`](../cmd/evener/launch_flags.go), [`run.go`](../cmd/evener/run.go), [`serve.go`](../cmd/evener/serve.go), [`evener-doctor/main.go`](../cmd/evener-doctor/main.go), and [`cliprompt`](../cmd/evener/internal/cliprompt/cliprompt.go).
+The self-compaction reminder fires at 75% of the context window, or 5 points below a lower `--compact-at-percent`; a model-written summary is the fallback at 95%, or at a higher trigger.

@@ -1,7 +1,7 @@
 ---
 layout: page
-title: Evener — A coding agent you can steer, verify, and trust
-description: Evener is a local-first coding agent with a browser workspace, native iPhone app, CLI, multi-host hub, Git worktrees, OS sandboxing, external ACP harnesses, Code Mode, and scheduled jobs.
+title: Evener, a workspace for coding agents
+description: Run coding agents on your own machines and follow them in one place. See what each is doing, what it changed, and which one is waiting for you.
 ---
 
 <EvenerHome />

@@ -1,6 +1,8 @@
 # Security, privacy, and storage
 
-Evener can run commands with your account's access. Sandboxing is off by default. Before giving a session sensitive work, choose its host, provider, sandbox, and extensions deliberately. A prompt asking the agent to be careful is not an access boundary.
+This page tells you where your data goes, how to protect access to your hub and keys, and how to back up what Evener stores. Read it before you give a session sensitive work.
+
+Evener runs commands with your account's access, and sandboxing is off by default. Choose the host, provider, sandbox and extensions deliberately. Asking the agent to be careful in a prompt does not restrict it.
 
 ## Know where data goes
 
@@ -13,7 +15,7 @@ flowchart LR
   Daemon --> State[Host session state and logs]
 ```
 
-The selected host runs the session and stores its state. Model requests can include prompts, conversation history, tool results, source files, and images. Tools and MCP servers have their own destinations and access. Using a local model does not make network-enabled tools local-only.
+The host you select runs the session and stores its state. Model requests can include prompts, conversation history, tool results, source files, and images. Tools and MCP servers have their own destinations and access. Using a local model does not make network-enabled tools local-only.
 
 Evener's sandbox controls the tool plane; it does not prevent the daemon from contacting the model provider. `EVENER_OFFLINE=1` disables catalog refresh, not model requests or all networking. Provider-side retention, training, and account policies are the provider's responsibility. Review those policies for the endpoint you actually use, including gateways and proxies.
 
@@ -34,10 +36,13 @@ token. Canceling an invitation or changing the token file alone is insufficient.
 
 ## Choose a sandbox
 
-Use `read-only` for review, `workspace-write` for code changes, or `restricted` to narrow reads as well. Pair a non-off mode with network off when tools do not need network access. Check the startup report for the backend and actual policy. Setting a non-off `sandbox` in the host's global `launch.toml` establishes a hub floor that native `thread/start` `launchOverrides.sandbox` cannot weaken. See [Sandboxing](sandboxing.md) for platform limits, secret-path masking, cache behavior, and the degraded read-only delegate exception.
+Use `read-only` for review, `workspace-write` for code changes, or `restricted` to narrow reads as well. Turn network off when tools don't need it; MCP servers you launched with keep their network access. A non-off `sandbox` in the host's global `launch.toml` is a floor: a per-launch choice can match or tighten it, never weaken it.
 
-**`read-only` and `workspace-write` mask Evener's default credential paths.**
-The standard denylist masks Evener's config root, and every sandboxed mode also
+[Sandboxing](sandboxing.md) covers how to turn it on, check what is in force, and what it does not protect against, including the hosts where a read-only delegate's shell runs unconfined.
+
+### Which Evener credentials are masked
+
+Every sandboxed mode masks Evener's config root. It also
 masks the credential-bearing paths under its state root
 (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`): the hub's `auth-token`, OAuth
 records under `auth/`, secrets in `run/`, and MCP OAuth credentials under
@@ -55,6 +60,8 @@ MCP OAuth records follow the host's XDG-derived state root
 the effective policy for those paths. Other files outside the masked paths
 remain readable in these modes. `--sandbox-net off` does not stop file-tool
 reads or keep read content out of model context.
+
+### What sandboxing cannot do
 
 Sandboxing does not protect against other processes running as your user. It also cannot retract data already sent to a provider, erase earlier conversation, or make an allowed command harmless. An unsandboxed shell retains its normal filesystem access even if a particular tool is unavailable.
 

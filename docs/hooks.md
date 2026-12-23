@@ -1,34 +1,28 @@
 # Hooks
 
-Run a hook when an event must trigger code: for example, inspect a tool call
-before execution or add context at startup. Hooks belong to [plugins](plugins.md).
-They run in the session execution environment with its sandbox policy; they do
-not grant additional permissions. Prompt handlers make model calls and may incur
-provider charges. Start with a command handler that makes no model call.
+Use a hook to run your own code at a point in a session: add context at startup, check or block a tool call, or react when the agent stops. Hooks ship in [plugins](plugins.md), run on the session host under its sandbox policy and grant no extra permissions.
+
+Every field and edge case is in the [hooks reference](hooks-reference.md).
 
 ## Add and verify a startup hook
 
-You need Evener with a configured provider and `bash` on the session host. Get
-an Evener checkout with the [example clone command](getting-started.md#optional-disposable-exercise),
-then run from the resulting `evener-docs` directory. No Evener build is needed.
-The complete [`hello-plugin` fixture](examples/extensions/hello-plugin/hooks/hooks.json)
-runs a startup hook. The session makes a real provider call and may incur charges;
-`--sandbox read-only` prevents writes to the checkout but permits reads outside
-it and writes to session scratch. In each example, replace `provider/model` with
-an available model from your configured provider.
+You need Evener with a [working provider](getting-started.md), `bash` on the session host, and the [example checkout](getting-started.md#optional-disposable-exercise). From the `evener-docs` directory, replacing `provider/model` with a model you have:
 
 ```bash
 evener --model provider/model --sandbox read-only --plugin-dir ./docs/examples/extensions/hello-plugin "Reply briefly."
 ```
 
-This plugin has a manifest and a `SessionStart` hook. The hook uses exec-form
-`printf` to return `{"systemMessage":"hello-plugin startup hook ran"}`. Before
-the first model turn, look for the warning **hello-plugin startup hook ran**.
-The warning proves the hook ran; the model's reply does not. The fixture makes
-no file changes and invokes no provider itself, but the Evener session does.
+On stderr you should see a `[hook] SessionStart startup` line and a warning that says `hello-plugin startup hook ran`. The warning shows the hook ran. The command makes a real provider call and may incur charges. The read-only sandbox blocks writes to the checkout, but reads outside it are still possible.
 
-To build your own, create `.claude-plugin/plugin.json` containing
-`{"name":"hello-plugin"}` and `hooks/hooks.json` with:
+To write your own, make a directory with these two files and pass it to `--plugin-dir`.
+
+`.claude-plugin/plugin.json`:
+
+```json
+{"name":"hello-plugin"}
+```
+
+`hooks/hooks.json`:
 
 ```json
 {
@@ -45,31 +39,29 @@ To build your own, create `.claude-plugin/plugin.json` containing
 }
 ```
 
-Pass that directory to `--plugin-dir`. After editing the declaration, start a
-new session to load it. To remove the hook, omit the directory on the next launch
-(or disable its installed plugin). End an existing session before removing files
-its hooks may still need. A running hook is synchronous, bounded by its timeout
-and session cancellation; deleting its declaration is not a stop command.
+Start a new session after you change a hook. To stop using it, leave off `--plugin-dir` or disable the installed plugin. End running sessions before deleting files their hooks may still use. Deleting a declaration does not stop a hook that is already running.
 
-If the warning is absent, inspect startup diagnostics, confirm the manifest
-loaded, and check the matcher. For tool hooks, [use `Bash`, not
-`shell`](#the-1-mistake-shell--bash).
-The reference below distinguishes supported behavior from fields that only parse.
+If nothing appears, read the startup warnings, check that the manifest loaded and check the matcher. For tool hooks, [match `Bash`, not `shell`](#the-1-mistake-shell--bash).
+
+## Check or block a tool call
+
+Change the event to `PreToolUse` and the matcher to `Bash|Edit`. Your program gets the call as JSON on stdin. To deny it, print this and exit 0:
+
+```json
+{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"Explain why"}}
+```
+
+Writing the reason to stderr and exiting 2 does the same. `PostToolUse` can only observe: the tool has already run. Parse stdin as JSON and never paste tool input into shell code.
+
+Hooks cannot bypass policy. No rewrite or decision gets past the effective tool policy, a delegate's capability limits, provider and model feature policy, or session cancellation. Rewritten input is still validated and checked.
 
 ## Hook reference
 
-Use the sections below to check hook discovery, event support, matchers, handlers,
-and input/output contracts. Parsed fields marked reserved have no runtime effect.
+The rest of this page covers discovery, events, matchers, handlers and the input and output formats.
 
 ## How Evener discovers your hooks
 
-Point Evener at one or more plugin directories with `--plugin-dir`:
-
-```bash
-evener --model provider/model --plugin-dir ./my-plugin "do the thing"
-```
-
-For each plugin directory, Evener reads hooks from the **first** of these it finds:
+Load plugins with `--plugin-dir` (repeatable) or install them. For each plugin directory, Evener reads hooks from the **first** of these it finds:
 
 1. **A manifest-referenced path.** If the plugin manifest
    (`.claude-plugin/plugin.json`, or `.codex-plugin/plugin.json` as a fallback) has a `hooks`
@@ -79,13 +71,11 @@ For each plugin directory, Evener reads hooks from the **first** of these it fin
    it is parsed inline as the hooks config.
 3. **The default file** `<plugin-dir>/hooks/hooks.json`.
 
-Most plugins just use option 3 — drop a `hooks/hooks.json` in the plugin
-directory and you are done.
+Most plugins use the default file.
 
 ### File shape
 
-Evener accepts the Claude **wrapper** shape (an optional `description` plus a
-`hooks` object keyed by event name):
+The usual shape is an optional `description` plus a `hooks` object keyed by event name:
 
 ```json
 {
@@ -103,8 +93,7 @@ Evener accepts the Claude **wrapper** shape (an optional `description` plus a
 }
 ```
 
-It also accepts the **direct** shape (events at the top level, no `hooks`
-wrapper):
+Events can also sit at the top level, with no `hooks` wrapper:
 
 ```json
 {
@@ -114,177 +103,58 @@ wrapper):
 }
 ```
 
-The structure is the same either way: each event maps to an array of **matcher
-groups**; each group has a `matcher` and an array of **handlers**.
+Either way, each event maps to an array of **matcher groups**, and each group has a `matcher` and an array of **handlers**.
 
 ## Which events Evener fires
 
-Evener fires **fourteen** events. A hook on any other event name is parsed but
-never runs (and warns loudly at load — see [Misconfiguration
-warnings](#misconfiguration-warnings-loud-not-silent)).
+Evener fires fourteen events. A hook on any other name never runs, and Evener [warns at load](#misconfiguration-warnings-loud-not-silent).
 
 | Event | When it fires | Matcher target |
 |---|---|---|
 | `SessionStart` | before the first model turn | `startup`, `resume`, `clear`, `compact` |
-| `UserPromptSubmit` | after a user prompt is submitted | (none — any configured matcher is ignored) |
-| `PreToolUse` | before a tool runs (before schema validation) | Claude tool name |
+| `UserPromptSubmit` | after a user prompt is submitted | none (any matcher is ignored) |
+| `PreToolUse` | before a tool runs | Claude tool name |
 | `PostToolUse` | after a tool runs and succeeds | Claude tool name |
 | `PostToolUseFailure` | after a tool runs and fails | Claude tool name |
-| `PostToolBatch` | after a round that executed tools, before the next model request | (none — any configured matcher is ignored) |
-| `Stop` | before the assistant/session stops | (none — any configured matcher is ignored) |
+| `PostToolBatch` | after a round that executed tools, before the next model request | none (any matcher is ignored) |
+| `Stop` | before the assistant/session stops | none (any matcher is ignored) |
 | `SubagentStart` | before a delegate child run's first model request | child agent type |
-| `SubagentStop` | after a delegate run finishes and before it settles (a job-completion wake that adds no assistant turn, report, or failure of its own does not dispatch it again) | child agent type |
+| `SubagentStop` | when a delegate run finishes | child agent type |
 | `StopFailure` | when a turn ends on a provider/model failure | Claude error name (`rate_limit`, `server_error`, `unknown`, …) |
 | `PreCompact` | before context compaction | `manual`/`auto` |
-| `PostCompact` | after a fold that actually compacted | `manual`/`auto` |
+| `PostCompact` | after a compaction that changed something | `manual`/`auto` |
 | `SessionEnd` | at session teardown | session end reason (`clear`, `prompt_input_exit`, `other`) |
 | `Notification` | on a user-visible notification | `notification_type` (`warning`) |
 
-All fourteen are tier `claude-compatible-subset`: Evener fires them with a
-Claude-compatible **subset** of the behavior. None is a complete end-to-end
-reimplementation of the Claude event — for example `PreToolUse` honors `allow`
-and `deny` decisions but not `ask`/`defer` (no interactive permission prompt),
-and `PreCompact` cannot block compaction (below).
+These behave like a subset of Claude Code's hooks; see the [differences](#claude-compatibility-caveats). A turn that ends because the agent asked you a question (`ask_user`) does not run `Stop`.
 
-**`Stop` is not consulted at an ask-ending boundary.** When a round posts one or more
-`ask_user` questions, the turn ends straight into the `awaiting` session state without
-running `Stop` hooks — a pending, unanswered question is a stronger stop than a hook's
-veto (a `Blocked` result would just force the model past its own unanswered questions).
-`ask_user` is otherwise an ordinary tool: `PreToolUse` and `PostToolUse` still fire
-around the call like any other.
-
-**Other Claude events are reserved, not fired.** Names like `PermissionRequest`,
-`Setup`, `FileChanged`, `TaskCreated`, `DirectoryAdded`, and the rest of the
-Claude vocabulary are *recognized* (Evener knows they are real Claude events) but
-**reserved** — declaring a hook for one parses cleanly and warns at load that
-the event is not fired.
-
-**Unknown names are rejected loudly.** A typo like `PreToolUze` is neither an Evener
-event nor a Claude event, so Evener warns that it is likely a typo and the hook
-will never fire.
+Other Claude events, such as `PermissionRequest`, `Setup`, `FileChanged` and `TaskCreated`, parse but never fire. A name Claude does not have either, such as `PreToolUze`, is reported as a likely typo.
 
 ### Claude-compatibility caveats
 
-These are the places the fired subset differs from Claude. Each is a deliberate
-runtime contract:
+- **`PreCompact` cannot block compaction**, and `UserPromptSubmit` cannot yet block a prompt. Exit 2 is delivered to the model instead.
+- **A failing shell command counts as success.** A nonzero exit from `bash` fires `PostToolUse`, not `PostToolUseFailure`.
+- **`PreToolUse` honors `allow` and `deny`.** `ask` and `defer` are not supported: the tool runs and you get a warning.
+- **`Notification` only has the type `warning`.** Claude's `permission_prompt`, `idle_prompt` and others never occur.
+- **`SessionEnd` reasons are `clear`, `prompt_input_exit` (the daemon shut down while idle) and `other`.** A retired idle session runs no `SessionEnd` hook.
+- **A `SessionStart` matcher of `compact` never fires.** `startup`, `resume` and `clear` do.
+- **Tool output differs by event.** `PostToolUse.tool_response` is the full output. `PostToolUseFailure.error` and `PostToolBatch.tool_calls[].tool_response` are the shortened text the model sees.
+- **`Stop` and `SubagentStop` omit `background_tasks`, `session_crons` and `agent_transcript_path`.** `SubagentStop.stop_hook_active` is always `false`.
+- **`stop_hook_active` on `Stop` resets** at the next tool call or new turn.
+- **`effort` is an object** (`{"level": "high"}`) and is left out when unset. `CLAUDE_EFFORT` is the bare string.
+- **`terminalSequence` is read and ignored.**
+- **`PostCompact` fires only when a compaction actually applied.**
+- **Matchers use Go regular expressions**, and the exact-name rules apply to every event. See [Matchers](#matchers).
 
-- **`PreCompact` cannot block compaction.** In Claude, exit 2 (or
-  `decision: "block"`) blocks the compaction. In Evener the hook runs mid-fold,
-  where aborting would mean unwinding an in-flight strategy, so Evener only
-  parses and aggregates output and treats exit 2 as non-blocking.
-  `UserPromptSubmit`'s exit-2 block is also not enforced; its failure text is
-  delivered to the model instead.
-- **A nonzero shell exit is success in Evener, so `PostToolUseFailure` does not
-  fire for a failing `bash`.** Evener treats a nonzero shell exit as a normal
-  tool result rather than a tool execution error, so the shell tool fires
-  `PostToolUse` instead of `PostToolUseFailure` (whereas Claude fires
-  `PostToolUseFailure`).
-- **`Notification`'s only type is the Evener-native `warning`.** Evener emits one
-  kind of notification, a model-facing diagnostic warning, so `notification_type`
-  and the matcher target are `warning`. Claude's `permission_prompt`,
-  `idle_prompt`, and other types never occur, and a matcher naming one never
-  matches.
-- **`SessionEnd` sends `clear`, `prompt_input_exit`, and `other`.** `clear` is a
-  thread clear that replaced this identity; `prompt_input_exit` is a daemon
-  shutdown that found the session provably idle (otherwise it downgrades to
-  `other`); every other close sends `other`. `resume` and `logout` are in the
-  vocabulary but never sent, because Evener has no boundary that proves them. A
-  **retirement close runs no `SessionEnd` hook at all**.
-- **The tool result fields are not all the same text.** `PostToolUse.tool_response`
-  (and its `tool_result` alias) carries the untruncated full tool output from
-  the event stream. Its two siblings send the truncated model-facing text:
-  `PostToolUseFailure.error` carries the model-facing error output, and
-  `PostToolBatch.tool_calls[].tool_response` carries the same truncated text.
-  `PostToolUse`'s hook sees what actually happened, while the failure and batch
-  hooks see what the model was told. A plugin that needs the two to agree should
-  read `tool_response` from `PostToolUse` only for a successful call, where the
-  truncation difference is the one to expect.
-- **`terminalSequence` is parsed but has no delivery site.** A hook may return
-  it; Evener carries it and never emits it.
-- **`Stop` and `SubagentStop` omit `background_tasks`, `session_crons`, and
-  `agent_transcript_path`.** Evener omits these fields rather than sending
-  partial or fabricated values.
-- **`SubagentStop`'s `stop_hook_active` is always `false`.** The field is present
-  so a hook sees Claude's type rather than an absence.
-- **Go RE2, not JavaScript, and the widened exact set applies to every event.**
-  Matchers use Go RE2 (see [below](#go-re2-not-javascript-regex)). The `,`/space/
-  hyphen exact set has no per-event discriminator, so a `FileChanged` matcher
-  (reserved) or a `StopFailure` matcher is exact in Evener where Claude uses its
-  narrower set.
-- **`PostCompact` fires only for a winning fold that actually compacted.** A
-  request-time fold publishes on every model request whether or not a layer
-  folded anything; the hook fires only when at least one staged compaction
-  applied, and is skipped for a fold a newer one superseded.
-- **`Stop`'s `stop_hook_active` is per turn.** A Stop hook that blocks sets the
-  flag; the next tool call in the turn clears it; a new turn clears it. It never
-  leaks across turns.
-- **`continue: false` stops what each event guards.** The event-to-action map:
-  `PreToolUse` stops the call — the tool never runs and `stopReason` becomes the
-  call's error result, so it reaches the **model**; `PostToolUse` and
-  `PostToolUseFailure` end the turn after the results are persisted; `Stop` ends
-  the turn and its `stopReason` replaces the vetoed reply (note: a `communicate`
-  call has already recorded and announced its reply by then, so a transcript
-  served after reconnect still shows the vetoed text while the hook's reason
-  becomes the turn's reply and user warning); `SubagentStop` ends the child run
-  so no model turn follows for the hook's own reason (a delegate that owns
-  managed jobs can still be driven by their finalization); `SubagentStart` keeps
-  the child from launching; `UserPromptSubmit` and `SessionStart` end the turn
-  before its first model request; `PostToolBatch` stops the round loop.
-  `StopFailure`, `Notification`, `PreCompact`, `PostCompact`, and `SessionEnd`
-  discard `continue: false`, as Claude discards it.
-- **`SessionStart`'s `compact` matcher target has no production dispatch site.**
-  `startup`, `resume`, and `clear` are dispatched; `compact` is recognized in
-  the matcher vocabulary but nothing dispatches it, so a `compact`-matched
-  `SessionStart` hook never fires.
-- **`effort` is an object and is absent when unset.** Input JSON carries
-  `{"level": "high"}`, not `"high"`, and omits the field entirely when no effort
-  is configured. `CLAUDE_EFFORT` in the command environment stays the bare level
-  string.
+`continue: false` stops what the event guards: the tool call (`PreToolUse`, where `stopReason` becomes the call's error result), the turn (`PostToolUse`, `PostToolUseFailure`, `Stop`, `UserPromptSubmit`, `SessionStart`, `PostToolBatch`), or the delegate (`SubagentStart`, `SubagentStop`). `StopFailure`, `Notification`, `PreCompact`, `PostCompact` and `SessionEnd` ignore it. A `communicate` reply that `Stop` vetoes has already been recorded, so a reloaded transcript can still show it.
 
 ### When `PreToolUse` runs (input rewriting)
 
-`PreToolUse` runs **before** registry schema validation, so a hook can inspect or
-rewrite raw tool input. The order for each tool call is:
-
-```mermaid
-flowchart LR
-  Call[Tool call and raw arguments] --> Pre[PreToolUse hooks]
-  Pre --> Merge[Merge updatedInput]
-  Merge --> Schema[Validate final arguments]
-  Schema --> Policy[Apply final execution policy]
-  Policy --> Refused{Refused before execution}
-  Refused -->|yes| Neither[Neither tool event fires]
-  Refused -->|no| Tool[Execute tool]
-  Tool --> Failed{Failed}
-  Failed -->|no| Post[PostToolUse hooks]
-  Failed -->|yes| PostFail[PostToolUseFailure hooks]
-```
-
-Evener decodes the call and best-effort parses its arguments for the pre-hook.
-After applying any `updatedInput`, it validates the final arguments and checks
-execution policy. Only an admitted call reaches the tool and a post-hook: a
-success fires `PostToolUse`, a failure fires `PostToolUseFailure`, and a refusal
-before execution (unknown tool, invalid arguments, policy, breaker park, a
-`PreToolUse` deny) fires neither.
-
-A `PreToolUse` hook can therefore rewrite arguments or deny the call, but it
-**cannot** push an invalid or disallowed shape past validation and final policy —
-those run on the post-hook input. `PostToolUse` runs after execution and cannot
-undo a tool that already ran. A nonzero shell exit counts as success here, so a
-`Bash` command that exits nonzero fires `PostToolUse` — see the
-[caveats](#claude-compatibility-caveats).
+`PreToolUse` runs before the arguments are validated, so a hook can inspect or rewrite them with `updatedInput`. Evener then validates the result and applies execution policy. A call refused at that point (unknown tool, invalid arguments, policy, a `PreToolUse` deny) fires neither `PostToolUse` nor `PostToolUseFailure`.
 
 ## The #1 mistake: `shell` → `Bash`
 
-> **Matchers run against the _Claude_ tool name, not Evener's name.** Evener's shell
-> tool is presented to hooks as **`Bash`**. A matcher of `"shell"` silently never
-> fires. Use `"Bash"`.
-
-When Evener loads Claude-style plugins, tool names meet two vocabularies: Evener's
-engine uses canonical names (`shell`, `read_file`, `edit_file`), while Claude
-(and your hook matcher) names them `Bash`, `Read`, `Edit`. Before matching, Evener
-translates the tool to its Claude name (`agent/internal/toolname`), so your
-matcher must name the **Claude** tool:
+Matchers test the **Claude** tool name. Evener's shell tool is **`Bash`** to hooks, so a matcher of `"shell"` never fires and reports no error.
 
 | You want to match… | Evener canonical name | matcher you must write |
 |---|---|---|
@@ -301,13 +171,9 @@ matcher must name the **Claude** tool:
 
 MCP tools keep their `<server>__<tool>` name in both vocabularies.
 
-A matcher that names an Evener-canonical tool (`"shell"`, `"read_file"`) is not an
-error — it is a valid exact matcher that simply never matches the Claude name the
-hook is tested against. It will fail silently. Write `"Bash"`.
-
 ## Matchers
 
-A matcher decides which targets a group's hooks fire for. The rules, in order:
+A matcher decides which targets a group's hooks fire for. Evener trims surrounding space, then applies these rules in order:
 
 1. **Empty, omitted, or `"*"` → matches everything.**
 2. **Only letters, digits, `_`, `-`, `|`, `,`, and spaces → exact name or a
@@ -334,97 +200,42 @@ Worked examples:
 | `"memory__.*"` | `memory__search` | match (regex) |
 | `"memory"` | `memory__search` | **no** match (exact mode, no substring) |
 
-Two traps worth calling out:
-
-- **Exact mode does not substring-match.** `"Bash"` will not catch `BashOutput`,
-  and `"memory"` will not catch `memory__search`. If you want a prefix,
-  write a regex: `"memory__.*"`.
-- **The matcher is the Claude tool name** — see [the gotcha
-  above](#the-1-mistake-shell--bash).
-
-Evener trims surrounding whitespace before classifying the matcher, so
-`" Bash "` is the exact matcher `"Bash"`.
-
-The widened exact set applies to **every** event. Claude's exact set is narrower
-for `FileChanged` and `StopFailure` (no comma, space, or hyphen); Evener has no
-per-event discriminator, so a hyphenated matcher there is exact rather than a
-regex.
+Exact mode never matches a substring: `"memory"` does not match `memory__search`. Use `"memory__.*"` for a prefix. Claude treats commas, spaces and hyphens in `FileChanged` and `StopFailure` matchers differently; Evener applies these rules everywhere.
 
 ### Matcher targets by event
 
 For the events Evener fires, the matcher is tested against:
 
-- **Tool events** (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`): the
-  **Claude tool name**, including `<server>__<tool>` (see the
-  [gotcha](#the-1-mistake-shell--bash)).
-- **`SessionStart`**: the start kind — `startup`, `resume`, `clear`, or
-  `compact`.
-- **`SubagentStart`**, **`SubagentStop`**: the child's **agent type**, the same
-  value the input's `agent_type` carries. A plugin agent is its catalog key
-  (`toolsmith:toolsmith`); an unnamed delegate reports `subagent`. There is no
-  `general-purpose` alias.
-- **`StopFailure`**: the **Claude error name** — `rate_limit`, `overloaded`,
-  `authentication_failed`, `oauth_org_not_allowed`, `billing_error`,
-  `model_not_found`, `invalid_request`, `server_error`, or `unknown`.
-- **`PreCompact`**, **`PostCompact`**: the fold's `trigger` — `manual` for
-  `/compact`, `auto` for every other publisher.
-- **`SessionEnd`**: the session end reason — `clear`, `prompt_input_exit`, or
-  `other`.
-- **`Notification`**: the `notification_type` — always `warning` today.
-- **`UserPromptSubmit`**, **`Stop`**: no matcher target. Both ignore a
-  configured matcher entirely — `""`, `"*"`, `"startup"`, or an uncompilable
-  `"("` all fire — because Claude's table lists neither event with a matcher and
-  adding one is silently ignored. This holds for `Stop`'s exit-2 block and for
-  both events' `continue: false`.
-- **`PostToolBatch`**: no matcher target. Claude documents none, so Evener
-  ignores a configured matcher rather than skip the hook.
-
-`SubagentStop` runs once for a completed stable delegate generation before
-terminal settlement. A blocking result starts one continuation; subtree stop
-suppresses hook replay. A generation that a delegate's own job completion wakes
-continues a delegate that already reported, so it dispatches the hook again only
-when it produces an assistant turn, settles a report, or fails of its own; that
-is why a completed job never reviews the same stop twice. Restart reconciliation
-never replays this hook, the built-in communicate nudge, or final-round salvage.
+- **Tool events** (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`): the Claude tool name, or `<server>__<tool>` for MCP.
+- **`SessionStart`**: `startup`, `resume`, `clear` or `compact`.
+- **`SubagentStart`**, **`SubagentStop`**: the delegate's agent type. A plugin agent is its full name (`toolsmith:toolsmith`); an unnamed delegate is `subagent`. There is no `general-purpose` alias.
+- **`StopFailure`**: the Claude error name: `rate_limit`, `overloaded`, `authentication_failed`, `oauth_org_not_allowed`, `billing_error`, `model_not_found`, `invalid_request`, `server_error` or `unknown`.
+- **`PreCompact`**, **`PostCompact`**: `manual` (for `/compact`) or `auto`.
+- **`SessionEnd`**: `clear`, `prompt_input_exit` or `other`.
+- **`Notification`**: `warning`.
+- **`UserPromptSubmit`**, **`Stop`**, **`PostToolBatch`**: no target. Any matcher is ignored and the hook always runs.
 
 ### Go RE2, not JavaScript regex
 
-Claude documents JavaScript regular expressions; Evener matches with **Go RE2**.
-RE2 is a strict subset: **lookbehind** (`(?<=...)`, `(?<!...)`) and
-**backreferences** (`\1`) are not supported. A matcher using either is treated as
-an **invalid regex**: Evener skips the hook and emits a warning naming the plugin,
-event, and matcher — it never silently mis-matches. Rewrite such matchers with
-RE2-compatible alternatives. (Almost all real-world Claude matchers are already
-RE2-compatible.)
+Claude uses JavaScript regular expressions; Evener uses Go's RE2, which has no lookbehind (`(?<=...)`, `(?<!...)`) or backreferences (`\1`). A matcher that uses them is invalid: Evener skips the hook and warns, naming the plugin, event and matcher.
 
 ## Handlers
 
-Each matcher group holds an array of **handlers**. Evener runs two handler types:
-`command` (a process) and `prompt` (an LLM call, Evener-native sugar). The
-`http`, `mcp_tool`, and `agent` types are **reserved** — they parse cleanly and
-are skipped with a load-time diagnostic.
+Evener runs two handler types: `command` (a program) and `prompt` (a model call). The `http`, `mcp_tool` and `agent` types are skipped with a warning at load.
 
 ### Common handler fields
 
-Every handler shares these:
+| Field | Meaning |
+|---|---|
+| `type` | Required: `command` or `prompt`. |
+| `timeout` | Seconds. Default 60 for `command`, 30 for `prompt`. |
+| `if`, `statusMessage` | Accepted and ignored. |
 
-| Field | Status | Meaning |
-|---|---|---|
-| `type` | **required** | `command` or `prompt`. |
-| `timeout` | **active** | Seconds. Defaults: `command` 60s, `prompt` 30s. |
-| `if` | parsed, reserved | A permission-rule filter for tool events. Captured but not enforced. |
-| `statusMessage` | parsed, reserved | User-visible status text while the hook runs. Captured; surfacing reserved. |
-
-Reserved fields are preserved for diagnostics and forward-compatibility — they do
-not cause a load error — but they have no runtime effect. Unrecognized keys
-(including `once`, which is not a parsed reserved field in Evener) are ignored
-without causing a load error.
+Unknown keys, including `once`, are ignored.
 
 ### The `command` handler
 
-The implemented (and recommended) handler type is `command`. Evener runs it, pipes
-the hook [input JSON](#the-input-your-hook-receives) to its **stdin**, and reads
-its [output](#what-your-hook-returns) from stdout/stderr.
+Evener runs the program, sends the [input JSON](#the-input-your-hook-receives) to its stdin and reads its [output](#what-your-hook-returns).
 
 ```json
 { "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/check.sh", "timeout": 30 }
@@ -432,85 +243,39 @@ its [output](#what-your-hook-returns) from stdout/stderr.
 
 #### Shell form vs. exec form
 
-- **Shell form** (`command`, omitted or empty `args`): Evener runs `bash -c "<command>"`. The
-  shell expands variables, globs, and pipes. This is the default.
-- **Exec form** (`command` + nonempty `args`): Evener spawns the program **directly, with no
-  shell**. `command` is the executable; `args` are passed verbatim. Use this for
-  paths with spaces and to avoid shell expansion.
-
-The difference matters:
-
-```json
-{ "type": "command", "command": "printf", "args": ["%s", "$HOME"] }
-```
-
-Exec form passes `$HOME` literally; no shell expands it. Arguments containing
-spaces need no shell quoting:
+- **Shell form** (no `args`, or an empty list): runs `bash -c "<command>"`, so variables, globs and pipes work.
+- **Exec form** (`args` given): runs the program directly. Arguments pass through unchanged, so paths with spaces need no quoting and `$HOME` stays literal.
 
 ```json
 { "type": "command", "command": "/opt/my plugin/check", "args": ["--mode", "strict"] }
 ```
 
-When `args` is nonempty, `shell` is ignored. An empty array uses shell form.
-
-> **`async` / `asyncRewake`** are command-only fields that Evener parses but does
-> not execute yet (reserved). A hook that sets them runs **synchronously** today.
+`async` and `asyncRewake` are accepted, but the hook still runs synchronously.
 
 #### Selecting the shell
 
-`shell` selects the shell for **shell-form** commands:
-
-- `"bash"` (or omitted) → `bash -c`. This is the only supported shell today.
-- `"powershell"` → an explicit error (reserved; not supported on this platform).
-- any other value → an explicit error.
-
-Evener never silently falls back to bash for an unrecognized shell — a bad `shell`
-value fails loudly rather than running something you did not ask for.
+`shell` applies to shell form and accepts only `"bash"` (the default). `"powershell"` and any other value are errors. With `args`, `shell` is ignored.
 
 #### Command environment variables
 
-Before running a command hook, Evener scrubs inherited environment variables
-whose names match `*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, or
-`*CREDENTIAL*` (applying the same secret hygiene as shell tools, whether or not
-a sandbox is active). Any inherited `CLAUDE_EFFORT` is always stripped first and
-re-added only when the session has a configured effort level, so a parent
-process's effort setting cannot leak into hooks.
-
-Evener sets these in the command's environment:
+Inherited variables whose names match `*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*` or `*CREDENTIAL*` are removed from a hook's environment, with or without a sandbox. Evener sets:
 
 | Variable | Value |
 |---|---|
 | `CLAUDE_PLUGIN_ROOT` | your plugin's directory (absolute) |
 | `PLUGIN_ROOT` | Evener-native alias of `CLAUDE_PLUGIN_ROOT` |
 | `CLAUDE_PROJECT_DIR` | the session's working directory |
-| `CLAUDE_EFFORT` | the session's reasoning-effort level — **only when configured** |
+| `CLAUDE_EFFORT` | the session's reasoning-effort level, **only when configured** |
 
-`${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` are also expanded inside the
-`command` (and `args`) **strings** at parse time, so you can reference your
-plugin's files in the path itself, as in the examples above.
-
-Evener does not set `CLAUDE_PLUGIN_DATA`, `CLAUDE_CODE_REMOTE`, or
-`CLAUDE_ENV_FILE`. Do not depend on them in a hook.
-
-Each command hook runs in its own process group, and Evener reaps the entire
-process group on exit, timeout, or cancellation so backgrounded descendants
-cannot outlive the hook or hold its stdio pipes open.
+`${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` are also expanded in `command` and `args`. An inherited `CLAUDE_EFFORT` is always removed. `CLAUDE_PLUGIN_DATA`, `CLAUDE_CODE_REMOTE` and `CLAUDE_ENV_FILE` are not set. When a hook exits, times out or is cancelled, Evener kills its whole process group, including background children.
 
 ### The `prompt` handler (Evener-native sugar)
 
-`type: "prompt"` runs an LLM call instead of a process, substituting
-`$TOOL_INPUT`, `$TOOL_RESULT`, `$USER_PROMPT`, `$MESSAGE`, and `$TOOL_NAME` into
-the prompt and parsing the model's reply through the same output parser. An
-optional `model` selects the provider/model; otherwise the session's client is
-used.
+A `prompt` handler sends a prompt to a model and reads the reply the same way as command output. It substitutes `$TOOL_INPUT`, `$TOOL_RESULT`, `$USER_PROMPT`, `$MESSAGE` and `$TOOL_NAME`. It costs a model call. `model` is optional; the session's model is the default. Claude's `$ARGUMENTS` and `{ok, reason}` forms are not supported.
 
 ```json
 { "type": "prompt", "prompt": "Is `$TOOL_INPUT` safe to run? Reply with JSON.", "model": "openai/gpt-5.4-mini" }
 ```
-
-It works today but is Evener-specific sugar; the Claude-compatible `$ARGUMENTS` /
-`{ok, reason}` form is reserved. The `http`, `mcp_tool`, and `agent` handler
-types are **reserved and skipped** (with a diagnostic) — they do not run yet.
 
 ## The input your hook receives
 
@@ -538,19 +303,7 @@ A command hook reads a single JSON object on stdin. The fields Evener populates:
 }
 ```
 
-Notes:
-
-- Fields are **omitted when empty** — `tool_name`/`tool_input` only appear for
-  tool events, `transcript_path` only when persistence is on, `effort` only when
-  configured, and so on.
-- `tool_result` and `user_prompt` are **legacy Evener aliases** kept during
-  migration. Prefer the official `tool_response` and `prompt`; the aliases will
-  not necessarily survive forever.
-- `permission_mode` is part of the Claude contract but Evener omits it — it has
-  no permission-mode field to report and does not fabricate one.
-- `agent_id` and `agent_type` appear only inside a subagent. A root session's
-  hook sees neither. `agent_type` is `subagent` for an unnamed delegate, or the
-  plugin-scoped catalog key for a plugin agent.
+Empty fields are left out. `agent_id` and `agent_type` appear only inside a delegate. `tool_result` and `user_prompt` are older aliases; use `tool_response` and `prompt`. `permission_mode` is never sent.
 
 Event-specific fields, all omitted when absent:
 
@@ -568,39 +321,17 @@ Event-specific fields, all omitted when absent:
 | `SubagentStart` | `agent_id`, `agent_type` |
 | all | `effort` (`{"level": …}`) when configured |
 
-(A `prompt` handler does not receive this JSON on stdin; it gets the legacy
-`$TOOL_INPUT`/`$USER_PROMPT`/etc. substitutions described above.)
-
 ## What your hook returns
 
-Evener reads the command's **stdout**, **stderr**, and **exit code**.
+Evener reads stdout, stderr and the exit code.
 
-- **Exit 0, empty stdout** → success, no decision.
-- **Exit 0, plain-text stdout** → reaches the **model** only for `SessionStart` and
-  `UserPromptSubmit` (context events). Most other fired events show it to the
-  **user** as a diagnostic warning. `StopFailure`, `PostCompact`, and `SessionEnd`
-  discard their stdout entirely — they have no turn to steer or report to.
-- **Exit 0, JSON stdout** → parsed as a structured decision (below).
-- **Exit 2** → an event-specific block/error (see the [exit-code
-  table](#exit-codes-per-event)). JSON is not parsed on exit 2. Failure text comes
-  from stderr when nonblank, otherwise stdout.
-- **Other non-zero** → a non-blocking error for the events Evener fires.
-- **Any non-zero from `SessionStart`, `SubagentStart`, or `PostCompact`** →
-  summarized into a single user-facing warning; the hook's output never reaches
-  the model (see [Failed `SessionStart` hooks](#failed-sessionstart-hooks); the
-  same summary applies to all three).
+- **Exit 0, no output:** success, no decision.
+- **Exit 0, plain text:** goes to the model for `SessionStart` and `UserPromptSubmit`, and to you as a warning for most other events. `StopFailure`, `PostCompact` and `SessionEnd` discard it.
+- **Exit 0, JSON:** read as a decision (below). JSON is only read on exit 0.
+- **Exit 2:** blocks or reports, depending on the event ([table](#exit-codes-per-event)). The message is stderr, or stdout if stderr is empty.
+- **Other exit codes:** a non-blocking error.
 
-> **JSON is parsed only on exit 0.** If your hook exits non-zero, any JSON it
-> printed is not interpreted as a decision, but its bytes can become failure text
-> when stderr is blank. SessionStart failures remain user-only; SessionEnd outputs
-> are discarded. Print decision JSON only when you exit 0.
-
-Evener keeps at most **1 MiB of stdout and 1 MiB of stderr** per command hook, so
-a hook that floods its output cannot exhaust the session's memory. The hook still
-runs to completion and its exit code is honored, so an exit-2 block still blocks.
-A stream past the cap is kept as its first and last half-MiB around an
-`[... N bytes omitted ...]` marker; a JSON decision that large no longer parses,
-so it is read as plain text rather than as a decision.
+Evener keeps at most 1 MiB each of stdout and stderr, dropping the middle. JSON that large is read as plain text. The exit code still counts.
 
 The output JSON Evener reads (exit 0):
 
@@ -621,136 +352,45 @@ The output JSON Evener reads (exit 0):
 }
 ```
 
-- `continue` is **honored** on every fired event except five: `continue: false`
-  stops the action the event guards. `stopReason` becomes a user-visible warning
-  everywhere except `PreToolUse`, where it becomes the tool call's error result
-  and reaches the **model**. It is discarded on `StopFailure`, `Notification`, `PreCompact`,
-  `PostCompact`, and `SessionEnd`, as Claude discards it. `suppressOutput` is
-  still parsed but has no runtime effect.
-- `hookSpecificOutput.additionalContext` is delivered to the **model**, wrapped in
-  a `<SYSTEM-REMINDER>`.
-- The top-level `systemMessage` field is shown to the **user** (a `[warning]`-style
-  message via Evener's diagnostic-warning channel) — it is **not** sent to the model.
-- `terminalSequence` is parsed but has no delivery site; it triggers no terminal
-  notification.
-- `decision: "block"` blocks where the event supports it (e.g. `Stop`,
-  `SubagentStop`, and `PostToolBatch`).
-- For `PreToolUse`, `hookSpecificOutput.permissionDecision` honors `allow` and
-  `deny`; the reason is read from `permissionDecisionReason`. Deprecated top-level
-  form is accepted as a fallback: `decision: "approve"` → allow, `decision: "block"`
-  → deny, top-level `reason` → the reason; the preferred `permissionDecision` wins
-  when both are present. `updatedInput` rewrites the tool arguments before
-  validation. `ask` and `defer` are recognized but **not honored** — Evener has no
-  interactive permission prompt, so the tool proceeds and a user-visible diagnostic
-  names the unsupported decision. The rewritten input still passes registry schema validation and final execution policy.
+- `continue: false` stops the guarded action (see [caveats](#claude-compatibility-caveats)). `stopReason` is shown to you, or to the model for `PreToolUse`.
+- `additionalContext` goes to the model inside a `<SYSTEM-REMINDER>`.
+- `systemMessage` is shown to you as a warning and is not sent to the model.
+- `decision: "block"` blocks where the event supports it, such as `Stop`, `SubagentStop` and `PostToolBatch`.
+- For `PreToolUse`, `permissionDecision` takes `allow` or `deny`, with `permissionDecisionReason`. The older top-level `decision: "approve"` or `"block"` with `reason` also works. `updatedInput` replaces the tool arguments.
+- `suppressOutput` and `terminalSequence` are accepted and do nothing.
 
 ### Failed `SessionStart` hooks
 
-A `SessionStart` hook that exits **non-zero** — exit 2 included — does not send
-its failure output to the model. Its stderr (or its stdout
-when stderr is empty) is summarized into **one operator-facing warning line**
-naming the event, the registering plugin and matcher, and the exit code, followed
-by the first non-empty line of that output (160 characters plus an ellipsis when truncated):
+When a `SessionStart`, `SubagentStart` or `PostCompact` hook exits nonzero, including 2, the model sees none of its output. You get one warning line with the event, plugin, matcher, exit code and the first line of output:
 
 ```
 SessionStart hook my-plugin failed (exit 2): /path/to/hook.sh: permission denied
 ```
 
-A hook that never produced an exit code at all (a spawn failure, or a timeout
-kill) reads `SessionStart hook my-plugin failed to run: <error>` instead.
-
-Failed `SessionStart` output goes to the user only. `SessionEnd` outputs are
-discarded because there is no following model turn. Other fired hook events can
-return failure context to the model according to the event's blocking and
-output-routing rules; see [Exit codes per event](#exit-codes-per-event).
-
-Write `SessionStart` diagnostics you want the MODEL to read on the **exit-0**
-path — plain stdout, or `hookSpecificOutput.additionalContext`.
+A hook that could not start or timed out reads `failed to run` with the error. To tell the model something from `SessionStart`, exit 0 and print plain text or `additionalContext`.
 
 ### Exit codes per event
 
-Exit 2 blocks for some events and is informational for others. Failure text is
-nonblank stderr, falling back to stdout. The Evener-fired subset:
-
-| Event | Exit 2 effect |
+| Event | What exit 2 does |
 |---|---|
-| `PreToolUse` | block the tool call — failure text becomes the deny reason, surfaced to the model as the tool's error result |
-| `PostToolBatch` | stop the round loop before the next model call — failure text (or the JSON `reason`) becomes a user warning and a steering turn, then the turn ends |
-| `Stop` | prevent stopping |
-| `SubagentStop` | prevent the subagent stopping |
-| `UserPromptSubmit` | **no block yet** — Claude erases the prompt here, but Evener does not yet enforce the block; failure text is delivered to the model |
-| `PreCompact` | **no block** — Claude blocks compaction here; Evener's runner parses and aggregates only, and cannot block mid-fold. Failure text is delivered to the model |
-| `PostToolUse` | **no block** (cannot undo the tool) — failure text is delivered to the model as context |
-| `PostToolUseFailure` | **no block** (cannot undo the tool) — failure text is delivered to the model as context |
-| `SubagentStart` | **no block** — the failure is summarized to the **user**; the spawn still proceeds |
-| `StopFailure` | **ignored** — the turn already failed; exit code and all output are discarded |
-| `SessionStart` | **no block** — the failure is summarized to the **user**; neither stderr nor stdout reaches the model (see [Failed `SessionStart` hooks](#failed-sessionstart-hooks)) |
-| `PostCompact` | **no block** — the failure is summarized to the **user**; exit-0 stdout is discarded |
-| `SessionEnd` | **no block** — the session is ending, so the stderr is captured but not delivered (no following turn) |
-| `Notification` | **no block** — failure text is delivered to the model |
+| `PreToolUse` | Blocks the call. The message becomes the tool's error result. |
+| `PostToolBatch` | Ends the turn before the next model call. The message (or JSON `reason`) is shown to you and recorded as a steering message. |
+| `Stop` | Keeps the agent going. |
+| `SubagentStop` | Keeps the delegate going. |
+| `UserPromptSubmit`, `PreCompact` | No block. The message goes to the model. |
+| `PostToolUse`, `PostToolUseFailure`, `Notification` | No block. The message goes to the model. |
+| `SessionStart`, `SubagentStart`, `PostCompact` | No block. You get a [one-line warning](#failed-sessionstart-hooks). |
+| `StopFailure`, `SessionEnd` | Ignored. |
 
 ## Misconfiguration warnings (loud, not silent)
 
-Evener warns **loudly at plugin load** when a hook declaration is broken, so a typo
-does not turn into silent non-execution. You will see a `[warning] …` line in the
-CLI (and a warning in the browser) for each of:
+Broken declarations show up as `[warning]` lines in the CLI and warnings in the web app:
 
-- **An unknown event name** (e.g. `PreToolUze`) — "not a recognized Claude or evener
-  event (likely a typo); this hook will never fire."
-- **A recognized-but-unsupported event** (a real Claude event Evener does not fire
-  yet, e.g. `PermissionRequest`) — "declared for a reserved event evener does not
-  yet fire; this hook will not run."
-- **An invalid-regex matcher** (e.g. one using lookbehind) — names the plugin,
-  event, and matcher; the hook is skipped.
-- **A matcher written in Claude's `mcp__<server>__<tool>` form** — names the
-  plugin, event, and matcher, and the `<server>__<tool>` form to write instead.
-  The hook still loads. Hook matchers see [MCP tools by their registered
-  name](mcp.md#tool-names-failures-and-teardown).
-- **An unsupported handler type** (`http`, `mcp_tool`, `agent`) — names the
-  plugin, event, and type; the handler is skipped until implemented.
+- An unknown event name, or a Claude event Evener does not fire.
+- An invalid regular expression. The hook is skipped.
+- A matcher in Claude's `mcp__<server>__<tool>` form. The hook loads but should use [`<server>__<tool>`](mcp.md#tool-names-failures-and-teardown).
+- An unsupported handler type (`http`, `mcp_tool`, `agent`). The handler is skipped.
 
-A handler missing its required `type`, or a malformed `hooks` array, is a **load
-error** that names the source path, event, matcher, and handler index. Unknown
-handler **fields** are not errors — they are preserved for diagnostics and
-forward-compatibility.
+A handler with no `type`, or a malformed `hooks` array, is a load error that names the file, event, matcher and handler position.
 
-Hook lifecycle event payloads carry metadata, not hook commands, environment
-values, or stdout/stderr. Completed runs also record a sanitized error category
-when relevant: `parse_error`,
-`unsupported_event`, `unsupported_handler`, `invalid_matcher`, `timeout`,
-`cancelled`, `command_error`, `prompt_error`, or `hook_blocked`.
-
-**Warnings are not restricted to metadata.** A failed `SessionStart` warning can
-include the first non-empty line of stderr, or stdout when stderr is empty.
-Hooks can also supply free-form `systemMessage` warnings. These messages are not
-secret-redacted. Keep secrets out of hook output, and inspect warnings and
-transcripts before sharing them.
-
-Check startup warnings for load errors. To verify execution, use the explicit
-warning in [the startup-hook example](#add-and-verify-a-startup-hook). In the
-browser, `/status` opens Overview's About tab (Goal, Progress, Usage, Timing,
-Workspace, Session, and Launch settings); it does not show hook tiers or counts.
-
-## Extend the example to tool calls
-
-Change the event to `PreToolUse` and the matcher to `Bash|Edit` to inspect shell
-and edit calls. Your process receives the input JSON on stdin. Return
-`{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"Explain why"}}`
-with exit 0 to deny the call, or write the reason to stderr and exit 2.
-Use `PostToolUse` only for observation: it cannot undo an executed action.
-
-Do not interpolate tool input into shell code. Parse stdin as JSON and pass
-values as data. Use exec form when paths contain spaces. See the input, output,
-and exit-code tables above before implementing a guard.
-
-## Hooks cannot bypass policy
-
-However a plugin hook rewrites input or returns a decision, it cannot escape
-Evener's execution guarantees. A hook cannot:
-
-- bypass effective tool policy;
-- expand a child/subagent's capability set beyond effective policy;
-- bypass provider/model feature policy;
-- bypass session cancellation or closed state;
-- push input past final execution policy — validation and policy run on the
-  post-hook (`updatedInput`) arguments, not the originals.
+Warnings can contain hook output: a failed `SessionStart` warning includes its first line, and `systemMessage` text is free-form. Neither is redacted. Keep secrets out of hook output, and check warnings and transcripts before you share them.

@@ -1,7 +1,7 @@
 ---
 layout: page
-title: Security & Trust — Sandboxing, Isolation, and Honest Boundaries
-description: How Evener enforces OS sandboxes, host sandbox floors, secret masking, opaque-origin HTML previews, and encrypted credential delivery for invitation pairing.
+title: Security
+description: What Evener's access levels enforce, what leaves your machine, who can reach your hub, and what Evener can't promise.
 ---
 
 <EvenerSecurity />

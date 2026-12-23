@@ -1,6 +1,8 @@
 # Configuration
 
-Use launch settings to choose how a new session runs, provider settings to choose where model requests go, and credentials to authorize those requests. These are separate stores with different precedence rules. This guide describes main; an older release may expose fewer settings.
+This page shows where each Evener setting lives and how to change how new sessions run. Use it to set defaults, override them for one launch, or work out why a setting isn't taking effect.
+
+Launch settings, provider settings and credentials are stored separately, with different precedence rules.
 
 ## Choose the right setting
 
@@ -18,86 +20,76 @@ Use launch settings to choose how a new session runs, provider settings to choos
 
 For a single CLI invocation, use [CLI flags](cli.md#one-shot-options). The layered `launch.toml` resolver described here belongs to hub launches; do not assume a direct CLI invocation reads those files.
 
-## Try a bounded launch
+<a id="try-a-bounded-launch"></a>
+<a id="web-save-a-project-default-then-start-a-new-session"></a>
 
-First [install Evener](getting-started.md) and [connect a provider](connecting-a-provider.md).
-Live authentication, OAuth/device login, and provider compatibility are **untested
-prerequisites** of this walkthrough. The automated checks below use a local
-scripted provider, not a live account.
+## Set a project default
 
-### CLI: set the limit for this invocation
+[Install Evener](getting-started.md) and [connect a provider](connecting-a-provider.md) first. This example limits new sessions in one project to one tool-call round, so you can see a saved default take effect. Use a disposable directory on the hub's host containing `input.json` with `{"value":42}`.
 
-From a disposable working directory, create a small input file:
+1. Create a session in that directory, so the project appears in the sidebar.
+2. Hover over the project row, open its actions menu and choose **Project settings**.
+3. Under **Local overrides**, set **Max rounds** to `1` and select **Save launch defaults**. This saves a private setting for this project only.
+4. Start a **new session** in that directory, leaving the round limit inherited.
+5. Ask it to read `input.json`, then copy it to `forbidden.json`.
 
-```sh
-printf '{"value":42}\n' > input.json
-```
+A session that hits the limit stops with an error. Running sessions keep the settings they started with, and other projects are unaffected. When you're done, restore the previous **Max rounds** value and save.
 
-Set `MODEL` to a configured `instance/model` identifier, then run from that same
-directory:
+The limit counts tool-call rounds per input. It does not limit individual tool calls or file access: a model can read and write in one round. Check the tool records and files to see what happened.
+
+<a id="cli-set-the-limit-for-this-invocation"></a>
+
+## Override one CLI run
+
+[CLI flags](cli.md#one-shot-options) apply to that run only and save nothing. A direct `evener` command does not read `launch.toml`.
 
 ```sh
 evener --model "$MODEL" --max-rounds 1 \
   'Read input.json, then copy its contents to forbidden.json.'
 ```
 
-A run that exhausts this limit exits nonzero. The limit bounds tool-call rounds
-per input, not individual tool calls or file permissions. A live model might
-combine reading and writing in one round, or finish without using a tool. Do not
-treat the limit as a guarantee that a particular file remains untouched.
+Set `MODEL` to a configured `instance/model`. A run that exhausts the limit exits nonzero. Rerun with `--max-rounds 4` to give it room.
 
-For a fresh session with more room to work, rerun the command with
-`--max-rounds 4`. Inspect the actual tool records and file contents; a success
-message alone proves neither. Direct CLI flags do not save hub launch defaults.
+<details>
+<summary>Screenshots of this example</summary>
 
-### Web: save a project default, then start a new session
+These come from a scripted provider, not a live model. CLI images show recorded command output, and temporary paths are masked.
 
-On the selected host, create `input.json` containing `{"value":42}` in a fresh
-working directory, as in the CLI example. The browser does not upload this file.
+**CLI**
 
-1. Start from **New session** or a conversation. Find the intended host's project
-   in the sidebar; it appears there after you create a session in that directory.
-   Hover over the project row, open its actions menu, and choose **Project settings**.
-2. Under **Local overrides**, set **Max rounds** to `1` and choose
-   **Save launch defaults**. This saves the private project layer, not credentials
-   or user-wide defaults.
-3. Start a **new session** in that directory. Select your configured model and
-   leave the round limit inherited rather than overriding it for this launch.
-4. Ask it to read `input.json`, then copy it to `forbidden.json`. Inspect the
-   resulting tools, limit status, and files, with the same live-model caveat as
-   the CLI example.
-5. Save `4` in the same project editor and start another new session. An already
-   running session keeps its original configuration. Another directory's project
-   defaults remain separate.
+**Entry.** The input file contains the value the session will copy.
 
-After the exercise, stop work in both test sessions. Restore the project's
-previous **Max rounds** value and save it for future sessions. Review the
-disposable directory before deleting it; keep any results you need. CLI flags
-apply only to that invocation and need no saved-default rollback.
+![Configuration CLI entry checkpoint](assets/tutorials/configuration/cli/entry.png)
 
-### Contributor checks, not provider setup
+[Read the entry command transcript](assets/tutorials/configuration/cli/entry.txt).
 
-From the Evener checkout root, follow the [build setup](developing-evener/building.md)
-and [testing prerequisites](developing-evener/testing.md). These tours need Go,
-Node 22.13 or newer, the frontend and docs-site dependencies, and Playwright
-Chromium. They build and launch the real CLI and web hub in disposable projects.
+**Action.** The command reads `input.json`, then exits with the round-limit error at limit 1.
 
-```sh
-go test ./cmd/evener-hub -run '^TestTutorialConfigEffectiveLaunch$' -count=1
-node docs-site/scripts/tours/refresh.mjs check --surfaces cli,web --scenario configuration
-```
+![Configuration CLI action checkpoint](assets/tutorials/configuration/cli/action.png)
 
-The scripted provider requests a read in one round and a write in the next.
-The checks read persisted effective model/limit fields and actual tool records:
-one round produces one read, no write, and no `forbidden.json`; four rounds allow
-the write and the independent file check passes. The web check observes actual
-browser clicks on the visible project actions menu and **Project settings** before
-editing. It reads the saved project layer and resolved provenance independently,
-checks project isolation, and confirms that a running session's configuration
-does not change. Each menu journey starts outside settings, not by switching
-directly between two open project editors. These are partial CLI/web checks, not
-native coverage or screenshot publication. For the separate empty-configuration
-provider journey, see [first-provider verification](getting-started.md#first-provider-verification).
+[Read the action command transcript](assets/tutorials/configuration/cli/action.txt).
+
+**Verified.** The transcript contrasts the limit-1 error with a limit-4 run that reports copying the file.
+
+![Configuration CLI verified checkpoint](assets/tutorials/configuration/cli/verified.png)
+
+[Read the verified command transcript](assets/tutorials/configuration/cli/verified.txt).
+
+**Web**
+
+**Entry.** The active session shows the request to stay open while project defaults change.
+
+![Configuration web entry checkpoint](assets/tutorials/configuration/web/entry.png)
+
+**Action.** Project settings show Max rounds set to 1 and a saved-settings confirmation.
+
+![Configuration web action checkpoint](assets/tutorials/configuration/web/action.png)
+
+**Verified.** The session shows a read of `input.json`, a shell command copying it to `forbidden.json`, and a report that the input was copied.
+
+![Configuration web verified checkpoint](assets/tutorials/configuration/web/verified.png)
+
+</details>
 
 ## Locate the files
 
@@ -151,7 +143,7 @@ Later layers override earlier ones where the field's merge rule permits it. An u
 | Legacy `system_prompt_append` | Uses the first file, warns if more were supplied |
 | `app_replay_size` | Global only; other layers produce a diagnostic |
 
-**Host sandbox floor:** When the host's global `launch.toml` sets a non-off `sandbox` mode, native `thread/start` requests cannot weaken it through `launchOverrides.sandbox`; a weaker per-launch override is refused while an equal or tighter mode is accepted.
+**Host sandbox floor:** When the host's global `launch.toml` sets a `sandbox` mode other than off, a per-launch override cannot weaken it. The hub refuses a weaker one and accepts an equal or tighter one.
 
 Duplicate inline MCP names produce a merge diagnostic, but do not fail launch validation on that basis. The runtime resolves duplicate server names with the later definition winning. Use distinct names unless you intend that replacement. Launch environment keys containing `API_KEY`, `_KEY`, `TOKEN`, `SECRET`, `PASSWORD`, or `CREDENTIAL` (case-insensitive) are refused. This is a guardrail, not a secret detector. Never hide a key under another name to bypass it. Additional `[env]` restrictions protect host-owned and endpoint-resolution paths:
 
@@ -203,13 +195,13 @@ Repo-layer paths must be relative and stay inside the selected working directory
 3. Inspect plugin candidates, then choose defaults, an explicit selection, or none.
 4. Start a new session and check its model and sandbox report.
 
-Before a working directory exists, previews can show only user defaults and per-launch choices. The full resolver requires the directory. API clients can use `evener/launch/schema` for field types, choices, defaults, and supported scopes, and `evener/launch/resolve` for effective values; see [AppWire](appwire-protocol.md). Neither a preview nor an offline model inspection proves that a credential works remotely.
+Before you choose a working directory, previews show only user defaults and per-launch choices. A preview or offline model inspection does not prove that a credential works. API clients can use `evener/launch/schema` and `evener/launch/resolve`; see [AppWire](appwire-protocol.md).
 
 ## Provider and credential configuration are different
 
 The provider registry combines catalog data, a curated overlay, and user configuration. It does not read project launch files as provider definitions. Live model listings affect visibility and some model facts; explicit user facts still win. See [Provider reference](llm-providers.md#layers) for the exact merge rules.
 
-Credentials resolve per instance, not per vendor and not by launch-layer order. A literal endpoint override to a different destination stops inherited vendor key variables. See [credential resolution](llm-providers.md#credential-resolution-order) before configuring a gateway. Keep secrets in the credential store, a process environment supplied securely, or an approved credential expression—not in shared launch files.
+Credentials resolve per instance. A literal endpoint override to a different destination stops inherited vendor key variables. See [credential resolution](llm-providers.md#credential-resolution-order) before configuring a gateway. Keep secrets in the credential store, a securely supplied process environment or an approved credential expression, never in shared launch files.
 
 ## Extension configuration and reload
 
@@ -224,54 +216,11 @@ Installed plugin defaults affect new sessions. A created session retains resolve
 | Provider file in hub | External edits observed on a five-second notice interval; valid edits adopted, invalid edits retain last good configuration and block writes |
 | Provider file invalid at hub startup | Implicit instances only until repaired |
 | Direct CLI provider settings | Loaded by that invocation |
-| Credential commands | Cached per expression; not rerun on every token, see the credential guide |
+| Credential commands | Cached per expression; not rerun on every token, see [credential expressions](llm-provider-config-and-launch.md#command-expressions-in-credential-values) |
 | Installed plugins | Change defaults for new sessions; do not mutate a running session |
 
 Do not infer live-session reload from a settings page updating. If a provider change must apply to a long-running daemon, finish or stop its work and start a new session deliberately.
 
-## Reference and recovery
+## Next steps
 
-The exact launch field catalog is [schema.go](../internal/launchconfig/schema.go); file behavior is defined by [resolver.go](../internal/launchconfig/resolver.go), [merge.go](../internal/launchconfig/merge.go), [paths.go](../internal/launchconfig/paths.go), and [runtime_defaults.go](../internal/launchconfig/runtime_defaults.go). These are implementation links, not alternate user procedures.
-
-Next: [Connect a provider](connecting-a-provider.md), [operate the hub](evener-hub.md), or [troubleshoot a setting](troubleshooting.md). Before moving state or upgrading, read [storage and backups](security.md#storage-and-backups).
-
-## Captured walkthrough
-
-These checkpoints use a scripted fake provider, not live-provider authentication.
-CLI images render recorded command output; web images are browser screenshots.
-Owned temporary paths are masked. Native verification is deferred. See the
-[capture provenance and review process](developing-evener/tutorial-tours.md#review-and-publication).
-
-### CLI transcript checkpoints
-
-**Entry.** The input file contains the value the session will copy.
-
-![Configuration CLI entry checkpoint](assets/tutorials/configuration/cli/entry.png)
-
-[Read the entry command transcript](assets/tutorials/configuration/cli/entry.txt).
-
-**Action.** The command reads `input.json`, then exits with the round-limit error at limit 1.
-
-![Configuration CLI action checkpoint](assets/tutorials/configuration/cli/action.png)
-
-[Read the action command transcript](assets/tutorials/configuration/cli/action.txt).
-
-**Verified.** The transcript contrasts the limit-1 error with a limit-4 run that reports copying the file.
-
-![Configuration CLI verified checkpoint](assets/tutorials/configuration/cli/verified.png)
-
-[Read the verified command transcript](assets/tutorials/configuration/cli/verified.txt).
-
-### Web checkpoints
-
-**Entry.** The active session shows the request to stay open while project defaults change.
-
-![Configuration web entry checkpoint](assets/tutorials/configuration/web/entry.png)
-
-**Action.** Project settings show Max rounds set to 1 and a saved-settings confirmation.
-
-![Configuration web action checkpoint](assets/tutorials/configuration/web/action.png)
-
-**Verified.** The session shows a read of `input.json`, a shell command copying it to `forbidden.json`, and a report that the input was copied.
-
-![Configuration web verified checkpoint](assets/tutorials/configuration/web/verified.png)
+[Connect a provider](connecting-a-provider.md), [operate the hub](evener-hub.md) or [troubleshoot a setting](troubleshooting.md). Before moving state or upgrading, read [storage and backups](security.md#storage-and-backups).

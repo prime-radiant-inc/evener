@@ -93,7 +93,8 @@ clean:
 ##   Local links across the repository's non-archived Markdown resolve too.
 ## trigger: Local pre-merge via make merge-approval-gate; CI's Documentation
 ##   workflow runs the same check plus tutorial tours and browser checks.
-## requires: Node 22, npm, Python 3, the docs-site install, and Playwright Chromium
+## requires: Node 22, npm, Python 3, the docs-site and frontend installs (the
+##   site embeds a build of the browser workspace), and Playwright Chromium
 ##   (install with `npm --prefix docs-site ci`, then `(cd docs-site && npx
 ##   playwright install chromium)`). docs-site/node_modules must not be a
 ##   symlink to another worktree's install. A real install newer than the
@@ -112,6 +113,7 @@ docs-check:
 	else \
 		npm --prefix docs-site ci --silent; \
 	fi; \
+	$(MAKE) --no-print-directory web-preflight; \
 	npm --prefix docs-site run build
 
 ## Print every make target, grouped by family, with its one-line summary.

@@ -8,6 +8,8 @@ export async function checkBuilt(root, manifest) {
   const expected = new Set([
     ...manifest.pages.map((p) => p.path.replace(/\.md$/, ".html")),
     ...(manifest.sitePages || []).map((p) => p.path.replace(/\.md$/, ".html")),
+    // Built outside VitePress and published as they are.
+    ...(manifest.standalone || []),
   ]);
   for (const file of files.filter((f) => f.endsWith(".html")))
     if (file !== "404.html" && !expected.has(file))
@@ -15,7 +17,8 @@ export async function checkBuilt(root, manifest) {
   const exports = new Set(manifest.pages.map((p) => "markdown/" + p.path));
   for (const file of files.filter((f) => f.endsWith(".md")))
     if (!exports.has(file)) throw new Error(`Unpublished export: ${file}`);
-  for (const file of [...expected, ...exports, "llms.txt"])
+  const published = (manifest.files || []).map((row) => row.path);
+  for (const file of [...expected, ...exports, ...published, "llms.txt"])
     await stat(path.join(root, file));
   // The completed build is immutable for the duration of this check.
   const documents = new Map();

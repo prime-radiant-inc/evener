@@ -1,14 +1,12 @@
 # Integrate with Evener
 
-Use the CLI for one-shot scripts. Use AppWire for an application that lists sessions, follows output or controls running work. AppWire connects clients to `evener hub`, which routes session requests to `evener serve` daemons.
+Use AppWire, Evener's WebSocket protocol, when your application needs to list sessions, follow output or control running work. For a one-shot script, the [CLI](automation.md) is enough.
 
-These instructions track main. The protocol version is checked exactly; use a client and server from the same checkout rather than assuming a newer SDK can talk to an older release. The [generated protocol reference](appwire-protocol.md) owns the method catalog and field names.
+Your client connects to `evener hub`, which routes requests to sessions. The protocol version must match exactly, so use a client and server built from the same checkout. The [protocol reference](appwire-protocol.md) lists every method and field.
 
 ## Connect from a source checkout
 
-Public registry installation has not been verified for this guide. The package name in `package.json` is not proof of publication. The supported path below builds the checked-out SDK and uses its local dependencies; it does not require publishing a package.
-
-Prerequisites: an Evener checkout, Node.js and npm compatible with that checkout, and an installed Evener binary matching it. Run from the checkout root:
+Build the TypeScript SDK from a checkout; do not rely on a published npm package. You need an Evener checkout, Node.js and npm, and an installed `evener` that matches the checkout. From the checkout root:
 
 ```sh
 npm --prefix appwire-client/typescript ci
@@ -33,7 +31,7 @@ node docs/examples/integrations/inspect.mjs
 unset EVENER_HUB_TOKEN
 ```
 
-Use your actual hub address, not a daemon endpoint. Success prints the negotiated protocol version, the number of sessions on the first page and whether another page exists. An empty list is a successful read. A 401 means the transport was not authenticated; a protocol rejection means the versions need alignment. Neither is fixed by retrying a model prompt. If interrupted while entering a token, run `stty echo` to restore terminal echo. Avoid this interactive token entry in CI; inject the secret through your runner's secret mechanism.
+Use your actual hub address, not a daemon endpoint. You should see the protocol version, the number of sessions on the first page and whether there is another page. An empty list is a successful read. A 401 means the transport was not authenticated; a protocol rejection means the versions need alignment. Neither is fixed by retrying a model prompt. If interrupted while entering a token, run `stty echo` to restore terminal echo. Avoid this interactive token entry in CI; inject the secret through your runner's secret mechanism.
 
 ### Authentication is before initialization
 
@@ -70,7 +68,7 @@ sequenceDiagram
   Hub-->>Client: Authoritative replacement snapshot
 ```
 
-`AppwireClient.connect()` performs the handshake. Register notification handlers before submitting work. A request response and completion of the work it starts are different events. `turn/start` returns a turn and mutation receipt; follow notifications and subsequent reads to determine its outcome. Turn statuses include `inProgress`, `completed`, `failed` and `interrupted`. Text deltas are partial output, not a final answer or a durable event archive.
+`AppwireClient.connect()` performs the handshake. Register notification handlers before submitting work. A request response and completion of the work it starts are different events. `turn/start` returns a turn and a mutation receipt; follow notifications and subsequent reads to determine its outcome. Turn statuses include `inProgress`, `completed`, `failed` and `interrupted`. Text deltas are partial output, not a final answer or a durable event archive.
 
 Raw clients send one JSON object per WebSocket message. The SDK uses numeric request IDs. AppWire uses JSON-RPC-style errors, but rejects a `jsonrpc: "2.0"` envelope. Do not assume batch requests, arbitrary JSON-RPC cancellation or any method absent from the catalog.
 
@@ -119,21 +117,3 @@ Retry only when the outcome permits it:
 - A changed instance, deleted target, invalid parameters, unsupported method or protocol mismatch needs a decision or corrected input, not an endless retry loop.
 
 Backpressure is part of the protocol. Servers bound request intake and writes; slow consumers can be disconnected. Keep socket handling responsive, bound your rendering queues, use paging for history and resynchronize after a gap. There is no universal exactly-once delivery or indefinite retention guarantee.
-
-## Check a client without a live model
-
-The included JSON fixtures are checked against Go's AppWire types by:
-
-```sh
-go test ./docs/examples/integrations
-go test ./appwire ./internal/appserver ./internal/appwiredoc
-node --test docs/examples/integrations/inspect.test.mjs
-```
-
-The SDK package qualification builds and packs the real package, checks consumer imports/types and exercises a local fake WebSocket peer:
-
-```sh
-npm --prefix appwire-client/typescript run qualification
-```
-
-These checks validate protocol plumbing, not provider availability or model behavior. Keep any live turn walkthrough separate and opt-in.

@@ -1,10 +1,12 @@
 # Troubleshooting
 
-Preserve the session and workspace before retrying. A failed connection does not prove that the last command, provider request, or remote deployment did nothing. Check the recorded outcome before repeating an action that writes files, spends money, or changes a remote host.
+Find what you're seeing below, run the check, and apply the fix. Use this page when Evener won't connect, a provider call fails, a setting is ignored, or a session won't do what you expect.
 
-## Start with safe evidence
+Keep the session and workspace as they are before you retry. A failed connection does not prove that the last command, provider request or remote deployment did nothing. Check the recorded outcome before repeating anything that writes files, spends money or changes a remote host.
 
-Run these shell commands on the host that owns the session, using the same user and configuration environment as the hub. They do not send a model-generation request:
+## First checks
+
+Run these on the host that owns the session, as the same user and with the same environment as the hub. They send no model request.
 
 ```sh
 evener --version
@@ -13,68 +15,158 @@ EVENER_OFFLINE=1 evener models inspect openai/gpt-5.6
 curl -fsS http://127.0.0.1:9180/api/health
 ```
 
-Use your actual model reference for `models inspect`. The offline switch suppresses catalog refresh; it is not a network sandbox. Configured credential expressions may execute during resolution. Inspectors mask credentials, but review custom URLs and diagnostics before sharing output.
+Use your own model reference for `models inspect`.
 
-Health confirms that a hub answers, not that its model credentials work or that a task succeeded. `providers list` shows configured instances and sources; it does not validate generation access. `models inspect` explains resolution without needing a hosted key.
+- A healthy `/api/health` means a hub is answering. It says nothing about model credentials or whether a task succeeded.
+- `providers list` shows configured instances and their sources. It does not test that they can generate.
+- `models inspect` explains how a model reference resolves and needs no hosted key.
 
-## Find the symptom
+`EVENER_OFFLINE=1` only stops the catalog refresh; it is not a network sandbox. Credential command expressions in your configuration may run while these commands resolve. They mask credentials, but check custom URLs and diagnostics before you share the output.
 
-| Symptom | Check first | Recovery |
-| --- | --- | --- |
-| Browser cannot connect | Hub health, tunnel, listener address, selected host | Restore the connection; use the private authorization URL for that hub |
-| Unauthorized after connecting | Correct host capability/cookie, not provider API key | Authorize the browser again, never paste its token into a report |
-| Lost paired phone or leaked hub capability | Owning hub service and effective `hub_state_root` | Follow [shared-token rotation](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device), affecting every client sharing it |
-| Hub says another hub is running | Existing supervisor and listener for the same state root | Use the existing hub or stop the exact process through its supervisor; do not delete `hub.lock` |
-| Provider missing | `providers list`, credential source, required region/resource variables | Connect the instance on the execution host, not only your laptop |
-| Wrong model or setting | Selected host, cwd, launch provenance, explicit default | Fix the layer that wins; see [Configuration](configuration.md) |
-| Launch file ignored | Repository trust and resolver diagnostics | Review changed content, approve intentionally, fix invalid paths |
-| Provider file cannot load | Exact TOML/key diagnostic | Preserve file, correct the named field or follow migration below |
-| Unknown instance on resume | Persisted instance name and current provider definitions | Restore the intended instance or deliberately choose a new session/configuration |
-| Unknown model on Codex | Exact instance/model reference | Choose a supported model; Codex does not synthesize unknown IDs |
-| Connection refused for Ollama | Server on the execution host, URL and installed model | Follow [Ollama troubleshooting](ollama.md#troubleshooting) |
-| Sandbox denied a command | Startup policy, denied path, backend | Use an allowed path or start a deliberately different session, not an in-session bypass |
-| Remote host attach fails | SSH, target platform, build identity, deployment policy | Follow [remote operations](evener-hub-remote-operations.md) |
-| Host operation store refused or quarantined | Hub startup log (named file and mode) and **Settings → Hub** quarantine notice | For group/other permissions, run `chmod 600` on the named file and restart the hub; for a quarantined store, inspect the aside file named in **Settings → Hub**; see [remote operations](evener-hub-remote-operations.md) |
-| ACP harness fails to launch | `evener doctor harnesses`, `evener harness check <id>`, and **Settings → Agent setup → External harnesses** per-row diagnostics | Fix the reported binary, profile, or environment; use **Copy diagnostics** and see [External harnesses](external-harnesses.md) |
+## The browser can't connect or says unauthorized
 
-## Authentication and provider failures
+**Check:** the health command above, then the tunnel or VPN, the listener address and which host you selected.
 
-**401/403:** inspect the active instance and credential source. `openai` uses an API key; `openai-codex` uses OAuth. A subscription login is not a platform API key. Endpoint overrides to a different destination stop inherited vendor key variables to avoid sending a vendor secret to a gateway. For OAuth, `evener openai status` and `evener openai login` check or start Codex sign-in, `evener github-copilot status` and `evener github-copilot login` manage GitHub Copilot subscription sign-in, and `evener mcp status`, `evener mcp login`, and `evener mcp logout` manage MCP server OAuth credentials. See [Connecting a provider](connecting-a-provider.md).
+**Fix:** restore the connection, then open the private authorization URL for that hub. "Unauthorized" is about the hub's own token or cookie, so changing provider API keys won't help. Never paste the hub token into a report.
 
-**Save succeeded, check failed:** the credential may already be stored. Correct the endpoint or account access, then check again. Cancel does not undo a save. A model-list check does not prove generation quota or permission for a specific model.
+## You lost a paired phone or a hub token leaked
 
-**Rate limit versus quota:** a transient rate-limit response can be retried according to provider retry guidance. An exhausted quota or usage limit needs account action or waiting until its reset. Repeated requests do not repair it. When the provider names a future reset time in a persistent session, the session waits for it inside its current turn: it makes no requests, background updates and an active goal stay pending, the session lists as working and its status says it is waiting for quota and when it resumes (in the phone Board row's why line, and in the web rail's session card), and the turn continues at that time. Switching models resumes it at once on the new model; a message you send tries the provider once more; Stop ends the wait like any Stop. One-shot CLI invocations and quota errors without a future reset time fail fast rather than waiting. Context-length errors require less input, compaction, or a correctly declared context window. Unsupported request fields require correcting the provider/model configuration, not blind retries.
+**Check:** which hub service owns the token, and its effective `hub_state_root`.
 
-**Idle timeout:** the default is ten minutes without response bytes, not ten minutes total. A heartbeat resets it. A timeout or interrupted stream leaves the provider-side outcome uncertain; check the transcript and task changes before issuing the task again. Change `provider_idle_timeout` only when the endpoint's behavior justifies it.
+**Fix:** follow [shared-token rotation](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). It affects every client that shares the token.
 
-Live checks are opt-in and may contact providers or incur charges:
+## The hub says another hub is running
+
+**Check:** the existing supervisor and listener for the same state root.
+
+**Fix:** use the running hub, or stop that exact process through its supervisor. Do not delete `hub.lock`.
+
+## A provider is missing
+
+**Check:** `evener providers list`, the credential source, and any required region or resource variables.
+
+**Fix:** connect the provider on the host that runs the session. Connecting it on your laptop does nothing for a remote host. See [Connecting a provider](connecting-a-provider.md).
+
+## Authentication fails with 401 or 403
+
+**Check:** which instance is active and where its credential comes from. `openai` uses an API key; `openai-codex` uses OAuth. A subscription login is not a platform API key. If you point an endpoint at a different destination, Evener stops inheriting the vendor's key variables so the secret isn't sent to a gateway.
+
+**Fix:** check or restart the sign-in that matches your provider:
+
+| Sign-in | Commands |
+| --- | --- |
+| OpenAI Codex | `evener openai status`, `evener openai login` |
+| GitHub Copilot subscription | `evener github-copilot status`, `evener github-copilot login` |
+| MCP server OAuth | `evener mcp status`, `evener mcp login`, `evener mcp logout` |
+
+## Saving a key worked but the check failed
+
+The credential may already be stored, and cancelling does not undo the save. Correct the endpoint or the account access, then check again. A passing model-list check does not prove you have quota or permission to generate with a particular model.
+
+## Rate limit or quota errors
+
+A temporary rate limit can be retried as the provider's guidance says. An exhausted quota or usage limit needs action on your account, or waiting for the reset. Repeated requests won't fix it.
+
+If the provider names a reset time and the session is persistent, the session waits inside its current turn and continues at that time. While it waits it makes no requests, its status says it is waiting for quota and when it resumes, and background updates and an active goal stay pending. You can:
+
+- switch models, which resumes at once on the new model;
+- send a message, which tries the provider once more;
+- use **Stop** to end the wait.
+
+One-shot CLI runs, and quota errors with no reset time, fail at once.
+
+Other errors in this family: a context-length error needs less input, compaction or a correctly declared context window. An unsupported request field needs a provider or model configuration change.
+
+## A turn timed out or the stream stopped
+
+The default idle timeout is ten minutes with no response bytes. It is not a limit on the whole request, and a heartbeat resets it.
+
+After a timeout or interrupted stream, you don't know what the provider did. Check the transcript and the files before you send the task again. Change `provider_idle_timeout` only if your endpoint's behavior calls for it.
+
+## Testing a provider with live requests
+
+These contact the provider and may cost money. Don't start with them on a production setup that holds secrets.
 
 - `evener providers list --check` tests reachability.
-- `evener providers probe INSTANCE` can send minimal generation requests.
-- `evener providers probe INSTANCE --write` also changes provider configuration.
-- `evener providers add` probes by default; use `--no-probe` when authoring configuration without a live request.
+- `evener providers probe INSTANCE` can send small generation requests.
+- `evener providers probe INSTANCE --write` also changes your provider configuration.
+- `evener providers add` probes by default. Use `--no-probe` to write configuration without a live request.
 
-Do not use those as the first diagnostic on a secret-bearing production setup.
+## A setting did not take effect
 
-## Configuration did not take effect
+**Check:** the selected host, the working directory, where the launch value came from, and any explicit default. See [Configuration](configuration.md) for which layer wins. Launch settings, provider settings and credentials each have their own precedence.
 
-A running process does not inherit later shell exports. Restart the hub with its supervisor's intended environment, then create a new session. Do not assume reloading the browser reloads the daemon.
+**Fix:** change the layer that wins. A running process doesn't pick up later shell exports, and reloading the browser doesn't reload a session. Restart the hub with the environment you want in its supervisor, then start a new session.
 
-The hub observes provider-file edits on a five-second notice interval. If an edit is invalid, it retains the last valid configuration, shows the load error, and blocks writes that would overwrite your edited file. At startup with an invalid file it uses implicit instances only. Repair the source file and wait for the next notice; do not delete the store to clear the error.
+If a repository's launch file is ignored, check that you trust the repository and read the resolver's diagnostics. Review the changed content, approve it if you mean to, and fix invalid paths.
 
-`EVENER_PROVIDERS_CONFIG` has three states: unset uses the default file, a path selects that file, and an explicitly empty value disables the user layer. Inspect whether it is set without printing the whole environment. Launch configuration, provider configuration, and credentials have different precedence; use the [configuration guide](configuration.md), not a universal “environment wins” rule.
+To see whether `EVENER_PROVIDERS_CONFIG` is set, check that one variable rather than printing your whole environment. Unset uses the default file, a path uses that file, and an empty value turns the user layer off.
 
-For old-layout or old-schema files, first preview:
+## A provider file will not load
+
+**Check:** the TOML diagnostic, which names the file and key.
+
+**Fix:** keep the file and correct the named field. The hub notices edits within about five seconds. If an edit is invalid it keeps the last valid configuration, shows the load error, and refuses writes that would overwrite your file. If the file is invalid when the hub starts, only the built-in (implicit) providers are available. Don't delete the file to clear the error.
+
+For an old layout or old schema, preview the conversion first:
 
 ```sh
 evener migrate --dry-run --verbose
 ```
 
-Review the reported paths privately. Before applying `evener migrate`, stop writers and back up as described in [Security](security.md#storage-and-backups). The converter preserves an old provider file as `providers.toml.pre-registry`; review conversion comments and renamed instances. Migration is not a general repair tool for every saved session.
+Review the reported paths privately. Before you run `evener migrate`, stop anything writing to the files and [back up](security.md#storage-and-backups). The converter keeps your old provider file as `providers.toml.pre-registry`. Review its comments and any renamed instances. Migration does not repair saved sessions in general.
+
+## A session won't resume
+
+| Message | Fix |
+| --- | --- |
+| Unknown instance | Compare the instance name saved with the session against your current providers. Restore that instance, or deliberately start a new session. |
+| Unknown model on Codex | Choose a supported model. Codex does not accept model IDs it doesn't know. |
+
+## Ollama connection refused
+
+**Check:** that the server is running on the host that runs the session, and that the URL and model are right.
+
+**Fix:** see [Ollama troubleshooting](ollama.md#troubleshooting).
+
+## The sandbox denied a command
+
+**Check:** the sandbox startup line or the session's **About** tab, and the denied path. See [what is in force](sandboxing.md#check-what-is-in-force).
+
+**Fix:** use an allowed path, or start a new session with a different sandbox setting. The setting can't be loosened inside a running session.
+
+## A remote host will not attach
+
+**Check:** SSH, the target platform, the build identity and the deployment policy.
+
+**Fix:** follow [remote operations](evener-hub-remote-operations.md).
+
+## The host operation store is refused or quarantined
+
+**Check:** the hub startup log, which names the file and its mode, and the quarantine notice in **Settings → Hub**.
+
+**Fix:** if the file has group or other permissions, run `chmod 600` on the named file and restart the hub. If the store is quarantined, inspect the file set aside, named in **Settings → Hub**. See [remote operations](evener-hub-remote-operations.md).
+
+## An external harness will not start
+
+**Check:**
+
+```sh
+evener doctor harnesses
+evener harness check claude
+```
+
+Replace `claude` with your harness ID. **Settings → Agent setup → External harnesses** shows the same failures per harness.
+
+**Fix:** correct the program, profile or environment it reports. Use **Copy diagnostics** if you need to share it. See [External harnesses](external-harnesses.md#diagnose-launch-failures).
+
+## The interface disconnected
+
+Reconnect to the same session before you create another. Compare the transcript, job status, file changes and any external service. A shell exit code tells you how that command ended, not whether the whole task succeeded. See [Daily work](daily-work.md) for reviewing results.
 
 ## Inspect a saved session
 
-Doctor reads persisted evidence. Replace `SESSION` with a session selector you obtained from the UI or listing; do not include angle brackets in the command.
+`evener doctor` reads what was saved to disk. Get a session ID or full ref from `sessions` and use it in place of `SESSION`:
 
 ```sh
 evener doctor sessions --json
@@ -84,13 +176,11 @@ evener doctor jobs SESSION
 evener doctor apilog SESSION --summary
 ```
 
-Replace `SESSION` with an ID or full ref from `sessions`. If an ID matches more than one bucket, use its `proj:PROJECT_ID:SESSION_ID` ref. Doctor does not accept `current`. For a narrow transcript window, use `evener doctor transcript SESSION --range last:10`. These records can contain private task content. Keep them local until reviewed. Doctor sees settled on-disk evidence, not a guarantee that a live process has finished flushing its state. The [Doctor selector reference](cli.md#doctor-session-selectors) covers discovery, selector forms, and state roots.
+If an ID matches more than one project, use its `proj:PROJECT_ID:SESSION_ID` ref. `current` is not accepted. For a short window, use `evener doctor transcript SESSION --range last:10`. A live process may not have finished writing what you're reading. The output can contain private task content, so review it before sharing. See [session selectors](cli.md#doctor-session-selectors).
 
-### When the problem is a provider call
+### A provider call failed, stalled or cost too much
 
-`evener doctor apilog` reads the session's provider-attempt log, which the
-transcript does not contain. Use it when a turn failed, stalled, or cost more
-than expected:
+`evener doctor apilog` reads the log of provider attempts, which the transcript does not contain:
 
 ```sh
 evener doctor apilog SESSION --summary    # attempts, tokens, latency
@@ -101,52 +191,29 @@ evener doctor apilog SESSION --health     # one-line verdict
 evener doctor apilog SESSION --validate   # whole-history integrity scan
 ```
 
-API-request logging is off by default, so the log may be empty or absent even
-for a session that failed. The hub's `api_log` setting records it for sessions
-it spawns; the `--api-log on` one-shot option records it for a direct run. Turn
-it on before reproducing the problem, not after.
+API request logging is off by default, so the log may be empty even for a failed session. Turn it on before you reproduce the problem: the hub's `api_log` setting for sessions the hub starts, or `--api-log on` for a one-shot run. It records full request and response bodies; see [Share diagnostics safely](security.md#share-diagnostics-safely).
 
-Where an attempt ended without a usable response, check whether the provider
-reported quota, authentication, or a transport failure. An attempt record is not
-proof that a generation happened: it records what Evener observed, and an
-interrupted stream leaves the provider-side outcome uncertain.
+If an attempt ended with no usable response, look for a quota, authentication or transport failure. An attempt record shows what Evener observed. It does not prove a generation happened, and after an interrupted stream the provider's side is unknown.
 
-### Other read-only inspections
-
-These subcommands answer narrower questions and are safe to run while the
-session is idle:
+### Other read-only checks
 
 | Command | Use it for |
 | --- | --- |
-| `evener doctor tree SESSION` | Parent, delegate, and observer relationships; `--observers` includes observer edges, `--depth N` limits expansion. |
-| `evener doctor watches SESSION` | Watch deliveries and provenance; `--self-loops` shows only watches where the runaway fuse fired. |
-| `evener doctor mutations SESSION` | The client-mutation journal and queue, when a UI action's outcome is unclear. |
-| `evener doctor turnids` | Reserved-turn-id sweep across every session, when a restore keeps failing. |
-| `evener doctor plugins` | Plugin-store health. Takes no session selector. |
-| `evener doctor schedules` | Scheduled-jobs health: next fire, overdue/stuck runs, missing/drifted sessions, TOML and state errors. Takes no session selector; see [Scheduled jobs](schedules.md). |
-| `evener doctor harnesses [--harness <id>] [--json]` | ACP harness launch readiness and each profile's latest launch failure for the host state root. Takes no session selector or `--state-dir`. For an active launch probe, run `evener harness check <id> [--json]` or inspect **Settings → Agent setup → External harnesses** (with **Copy diagnostics**); see [External harnesses](external-harnesses.md). |
-| `evener doctor lifecycle` | Declared runtime state machines: states, classes, terminality, and legal transitions. Takes no session selector. |
+| `evener doctor tree SESSION` | Parent, delegate and observer relationships. `--observers` includes observer edges; `--depth N` limits expansion. |
+| `evener doctor watches SESSION` | Watch deliveries and where they came from. `--self-loops` shows only watches stopped for looping. |
+| `evener doctor plugins` | Plugin store health. |
+| `evener doctor schedules` | Scheduled jobs: next run, overdue or stuck runs, missing sessions, file errors. See [Scheduled jobs](schedules.md). |
+| `evener doctor harnesses` | External harness launch readiness and latest failure. |
 
-When an interface disconnects, reconnect to the same session before creating another. Compare the transcript, job status, filesystem changes, and any external service outcome. A shell exit code reports that command's result; it does not by itself prove or disprove the larger task. Follow [Daily work](daily-work.md) to review the result.
+The [CLI reference](cli.md#doctor-subcommands) lists every subcommand and flag.
 
 ## Reconstruct a lost transcript
 
-Use `evener doctor reconstruct` only when an external **AgentsView `sessions.db`**
-archive contains the missing conversation and matching root-session metadata
-survives. The hub's `index.db` is not this archive. Prefer a complete backup and
-the [history restore rehearsal](security.md#rehearse-history-restoration) when
-the original transcript is available.
+Use `evener doctor reconstruct` only when an external **AgentsView `sessions.db`** archive holds the missing conversation and the root session's metadata file still exists. The hub's `index.db` is not this archive. If you still have the original transcript, use a backup and the [history restore rehearsal](security.md#rehearse-history-restoration) instead.
 
-Prerequisites: the session ID, a consistent private copy of the AgentsView
-database, a copy of that root session's `.meta.json`, and a **nonexistent** output
-directory under a private parent. Stop archive writers or use SQLite's supported
-backup operation before taking the database copy; copying a live main file alone
-can lose WAL contents. Preserve the originals and their checksum manifest. Work
-only on copies. Forked or delegated histories and mismatched metadata are refused.
+You need the session ID, a consistent private copy of the AgentsView database, a copy of that root session's `.meta.json`, and an output directory that does not exist yet, under a private parent. Stop whatever writes the archive, or use SQLite's backup operation, before copying the database; copying the main file alone while it is live can lose WAL contents. Keep the originals and their checksums, and work only on copies. Forked or delegated histories and mismatched metadata are refused.
 
-1. Set `session`, `archive_copy`, and `meta_copy` to those copied inputs. Set
-   `staging` to a new path, not a live state root. Do not create `staging` first:
-   the command creates it privately and refuses to overwrite it.
+1. Set `session`, `archive_copy` and `meta_copy` to the copied inputs. Set `staging` to a new path outside your live state root. Don't create it yourself: the command creates it privately and won't overwrite it.
 2. Stage the reconstruction:
 
    ```bash
@@ -155,17 +222,9 @@ only on copies. Forked or delegated histories and mismatched metadata are refuse
      --output-dir "$staging" --json
    ```
 
-   If the matching mutation journal survives, copy it too and add
-   `--mutations "$mutations_copy"`. This recovers client input identities, not
-   a runnable input queue. Stop on a nonzero exit; keep the inputs and diagnose
-   the refused archive rather than editing it until it passes.
-3. Inspect `report.json` in the stage. Compare `recovered_through` with
-   `metadata_updated_at`: metadata can describe later work the archive lacks.
-   Review `missing_tool_outputs`, `historical_attention_records`, and
-   `limitations`. Verify `transcript_sha256` and `source_snapshot_sha256` against
-   the staged files. The latter hashes the normalized `source-snapshot.json`,
-   **not** the original database. Recheck the original and copied input hashes.
-4. Read without launching an agent:
+   If the matching mutation journal survives, copy it too and add `--mutations "$mutations_copy"`. This recovers the identities of your inputs; it does not give you a runnable input queue. If the command exits nonzero, keep the inputs and work out why the archive was refused. Don't edit it until it passes.
+3. Read `report.json` in the staging directory. Compare `recovered_through` with `metadata_updated_at`: the metadata can describe later work that the archive lacks. Review `missing_tool_outputs`, `historical_attention_records` and `limitations`. Verify `transcript_sha256` and `source_snapshot_sha256` against the staged files. The second hashes the normalized `source-snapshot.json`, not the original database. Recheck the hashes of the original and copied inputs.
+4. Read the result without starting an agent:
 
    ```bash
    evener doctor sessions --state-dir "$staging" --json
@@ -173,25 +232,14 @@ only on copies. Forked or delegated histories and mismatched metadata are refuse
    evener doctor transcript "$session" --state-dir "$staging" --range last:10
    ```
 
-   Require the expected session and recorded work through the reported boundary.
-   Missing tool output is unavailable evidence, not proof of success or failure.
-   Keep the staged transcript separate from the original state.
+   You should see the expected session and its work up to the reported boundary. A missing tool output tells you nothing about whether the tool succeeded. Keep the staged transcript apart from your original state.
 
-Reconstruction writes normalized readable history, copied metadata, a source
-snapshot, and a report. It does not recover jobs, delegates, task lists, queues,
-live processes, or runtime attention delivery. It cannot restore media bytes or
-provider replay identifiers/signatures. Historical attention-resolution records
-remain in the source snapshot, not replayable model history. Formatting and
-content-part boundaries may differ from the lost transcript.
+The result is readable history, copied metadata, a source snapshot and a report. It does not recover jobs, delegates, task lists, queues, running processes or pending attention notices. It cannot restore media or provider replay identifiers and signatures. Attention resolution records stay in the source snapshot and are not replayed to the model. Formatting may differ from the lost transcript.
 
-Readable staged history is not a full backup or a guarantee of safe resumption.
-Check current files and external effects yourself, then use a reviewed handoff
-for a new task when needed. This procedure does not install the reconstruction
-over live state and does not migrate [retired legacy delegate or watch
-state](../UPGRADING.md#before-shutting-down-an-older-session).
+Readable staged history is not a full backup and does not mean the session can safely resume. Check current files and external effects yourself, then hand off to a new task if you need to. This procedure does not install anything over live state, and it does not migrate [retired delegate or watch state](../UPGRADING.md#before-shutting-down-an-older-session).
 
 ## Report a reproducible problem
 
-Include the build version, OS, selected host, sanitized model/instance name, exact command or UI action, expected result, actual error, and whether retry could duplicate a write. Include a short, reviewed excerpt rather than an entire state directory or API log. Never include a key, cookie, authorization URL, OAuth record, or full environment dump.
+Include the build version, OS, selected host, model or instance name, the exact command or click, what you expected, the actual error, and whether retrying could repeat a write. Add a short excerpt you have reviewed instead of a whole state directory or API log. Never include a key, cookie, authorization URL, OAuth record or full environment dump.
 
-For a regression after upgrade, preserve the old and new build identities and the migration preview. Do not overwrite newer state with an old backup merely to test an older executable. Test recovery in an isolated copy first.
+For a problem that appeared after an upgrade, keep both build versions and the migration preview. Don't restore an old backup over newer state just to try an older version. Test recovery on an isolated copy first.

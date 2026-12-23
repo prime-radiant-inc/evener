@@ -1,44 +1,18 @@
 # Environment variables
 
-Set variables in the shell or supervisor that starts Evener on the execution host. Browser settings cannot change an already-running process's inherited environment. Restart the relevant process after changing its service environment.
-
-This user reference is derived from the public declarations in [envvars/envvars.go](../envvars/envvars.go). Internal coordination, development-only switches, and retired-interface controls are intentionally outside this guide. The registry remains the authority for names and visibility; subsystem guides own precedence and reload behavior.
+The variables Evener reads, for when you set up a shell, service or CI job that runs it. Set them in the process that starts Evener on the execution host, and restart that process after changing them. Browser settings can't change a running process's environment.
 
 ## Use variables safely
 
-Do not paste secrets into shell arguments, history, logs, prompts, or launch `[env]` tables. Prefer the masked [provider connection form](connecting-a-provider.md) or a secret manager that injects the process environment. Never diagnose access by dumping `env`, `printenv`, or an entire credential file.
+Do not paste secrets into shell arguments, history, logs, prompts or launch `[env]` tables. Use the masked [provider connection form](connecting-a-provider.md) or a secret manager that sets the process environment. Never diagnose access by dumping `env`, `printenv` or a whole credential file.
 
-A variable listed here does not automatically create an instance. Curated implicit providers have their own admission rules, and cloud instances also need resource/region variables. See the [implicit provider table](llm-providers.md#the-implicit-provider-list).
-
-## Path and fallback rules
-
-- `EVENER_PROVIDERS_CONFIG` **unset** selects the default providers file; **set to a path** selects that file; **set to an empty string** disables the user provider layer. Empty is not the default path.
-- `EVENER_CREDENTIALS_CONFIG` selects a credential store independently. Without a nonempty override, the store is the providers file's sibling (or the default config-root store).
-- `EVENER_LAUNCH_CONFIG_ROOT` **unset** selects the default config root for `launch.toml` and per-project launch settings; **set and empty** disables the user launch layer; **set to an absolute path** overrides the root. Relative values are refused, and `evener-hub` forwards the resolved root to spawned sessions.
-- `EVENER_STATE_DIR` selects an invocation's project/session directory, not the user state root. Use `XDG_STATE_HOME` to select the state-root base.
-- `EVENER_MODEL`, `EVENER_REASONING_EFFORT`, and `EVENER_OPENAI_RESPONSES_CONTINUATION` are fallbacks. Explicit CLI or hub launch settings win; see [Configuration](configuration.md).
-- `EVENER_OFFLINE=1` suppresses models.dev refresh. It does not block model requests, live endpoint checks, tools, or MCP networking.
-- Provider base URLs generally include their version path. DeepSeek is an exception. `OLLAMA_BASE_URL` wins over normalized `OLLAMA_HOST`; see [Ollama](ollama.md#environment-variables).
-
-## Tooling-switch exception
-
-`EVENER_NO_USER_SKILLS=1` appears in the [MCP](mcp.md) and
-[sandboxing](sandboxing.md) guides, but the registry classifies it as **Tooling**,
-not a public setting. The evaluation harness uses it to omit home and user-config
-skills, installed plugins' skills, global MCP servers, and user-global commands.
-Bundled, project, and explicitly added sources remain; it does not disable all
-extensions or networking. The public table below excludes tooling switches.
+Setting a variable does not always create a provider. Cloud providers also need their resource or region variables. See the [implicit provider list](llm-providers.md#the-implicit-provider-list).
 
 ## Public settings
 
-`llmcall` in the table below is a separate executable for a single model call,
-without an agent loop or tool calls. It is not an `evener` subcommand and is not
-included in the standard release installer. From a source checkout, `make
-build-llmcall` builds `./llmcall`; run that path or install it separately on your
-`PATH`. See [`cmd/llmcall`](../cmd/llmcall/main.go) and the
-[build target](../make/building.mk).
+“Secret” marks values Evener treats as secrets. Other values, such as paths, account identifiers, custom URLs and error messages, can still be private.
 
-“Secret” marks the registry's secret classification, not a promise that other values are safe to publish. Paths, account identifiers, custom URLs, and error messages can still be private.
+### Evener behavior
 
 | Variable | Secret | Purpose |
 | --- | --- | --- |
@@ -58,6 +32,13 @@ build-llmcall` builds `./llmcall`; run that path or install it separately on you
 | `EVENER_STATE_DIR` | no | Overrides the per-invocation project/session state directory (one-shot `evener --state-dir`, hub-spawned daemons, `evener doctor`); does not override the Evener state root (see XDG_STATE_HOME). |
 | `LLM_MODEL` | no | Model for llmcall when --model is unset; checked before EVENER_MODEL. |
 | `LLM_PROVIDER` | no | Provider for llmcall when --provider is unset; checked before EVENER_PROVIDER. |
+
+`llmcall` is a separate program that makes one model call with no agent loop or tools. The release installer does not include it. From a source checkout, `make build-llmcall` builds `./llmcall`.
+
+### Provider keys and endpoints
+
+| Variable | Secret | Purpose |
+| --- | --- | --- |
 | `OPENAI_API_KEY` | yes | OpenAI API key. |
 | `OPENAI_BASE_URL` | no | OpenAI API-key backend base URL. |
 | `OPENAI_CODEX_BASE_URL` | no | OpenAI OAuth Codex backend base URL. |
@@ -95,6 +76,11 @@ build-llmcall` builds `./llmcall`; run that path or install it separately on you
 | `OLLAMA_API_KEY` | yes | Optional API key for authenticated Ollama proxies or Ollama Cloud. |
 | `OLLAMA_BASE_URL` | no | Ollama base URL; wins over OLLAMA_HOST. |
 | `OLLAMA_HOST` | no | Ollama canonical host; used when OLLAMA_BASE_URL is unset. |
+
+### Cloud providers
+
+| Variable | Secret | Purpose |
+| --- | --- | --- |
 | `AWS_BEARER_TOKEN_BEDROCK` | yes | Amazon Bedrock bearer token. |
 | `AWS_REGION` | no | AWS region the Bedrock endpoint is built from. |
 | `AZURE_API_KEY` | yes | Azure OpenAI API key. |
@@ -108,12 +94,27 @@ build-llmcall` builds `./llmcall`; run that path or install it separately on you
 | `INFOMANIAK_PRODUCT_ID` | no | Infomaniak product id the endpoint is built from. |
 | `NEON_AI_GATEWAY_BASE_URL` | no | Neon AI gateway base URL. |
 | `SNOWFLAKE_ACCOUNT` | no | Snowflake account the Cortex endpoint is built from. |
+
+### Protocol-compatible endpoints
+
+| Variable | Secret | Purpose |
+| --- | --- | --- |
 | `ANTHROPIC_COMPATIBLE_API_KEY` | yes | API key for the anthropic-compatible instance. |
 | `ANTHROPIC_COMPATIBLE_BASE_URL` | no | Required base URL for the anthropic-compatible instance. |
 | `GOOGLE_COMPATIBLE_API_KEY` | yes | API key for the google-compatible instance. |
 | `GOOGLE_COMPATIBLE_BASE_URL` | no | Required base URL for the google-compatible instance. |
 | `OPENAI_COMPATIBLE_API_KEY` | yes | API key for the openai-compatible instance. |
 | `OPENAI_COMPATIBLE_BASE_URL` | no | Required base URL for the openai-compatible instance. |
+
+## Path and fallback rules
+
+- `EVENER_PROVIDERS_CONFIG` **unset** selects the default providers file; **set to a path** selects that file; **set to an empty string** disables the user provider layer.
+- `EVENER_CREDENTIALS_CONFIG` selects a credential store separately. When unset or empty, the store sits beside the providers file (or in the default config root).
+- `EVENER_LAUNCH_CONFIG_ROOT` **unset** selects the default config root for `launch.toml` and per-project launch settings; **set and empty** disables the user launch layer; **set to an absolute path** overrides the root. Relative values are refused, and `evener-hub` forwards the resolved root to spawned sessions.
+- `EVENER_STATE_DIR` selects one invocation's project and session directory, not the user state root. Use `XDG_STATE_HOME` to move the state root.
+- `EVENER_MODEL`, `EVENER_REASONING_EFFORT` and `EVENER_OPENAI_RESPONSES_CONTINUATION` are fallbacks. CLI flags and hub launch settings win; see [Configuration](configuration.md).
+- `EVENER_OFFLINE=1` stops the models.dev refresh. It does not block model requests, endpoint checks, tools or MCP networking.
+- Provider base URLs generally include the version path (DeepSeek's does not). `OLLAMA_BASE_URL` wins over `OLLAMA_HOST`; see [Ollama](ollama.md#environment-variables).
 
 ## Inherited host settings
 
@@ -140,3 +141,9 @@ Evener supplies `EVENER_SCRATCH_DIR` to agent subprocesses for private session i
 Provider `api_key` and `credential_headers` can reference `$NAME`, `${NAME:-default}`, or approved `$(command)` expressions. This expansion has its own grammar, timeout, and cache. Literal stored keys are not expanded. Ordinary headers and transport variables must not run credential commands. See [credential expressions](llm-provider-config-and-launch.md#command-expressions-in-credential-values).
 
 When upgrading an old configuration, check [provider migration](llm-provider-config-and-launch.md#upgrading-from-the-old-schema). For example, `KIMI_API_KEY` means the coding plan, `MOONSHOT_API_KEY` means the platform, and `ZHIPU_API_KEY` replaces old GLM naming. Unsupported old names do not become aliases merely because they remain exported in your shell.
+
+<a id="tooling-switch-exception"></a>
+
+## Evaluation switch
+
+`EVENER_NO_USER_SKILLS=1` is a tooling switch that also appears in the [MCP](mcp.md) and [sandboxing](sandboxing.md) guides. It omits home and user-config skills, installed plugins' skills, global MCP servers and user-global commands. Bundled, project and explicitly added sources remain, and networking is unaffected.

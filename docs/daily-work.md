@@ -1,20 +1,163 @@
 # Daily work
 
-A useful Evener session ends with a result you can inspect, not just a convincing answer. Give the agent a bounded task, intervene when the direction changes, and review the files and checks before accepting its work.
+This page follows one working day in Evener: asking for a change, steering it, answering the agent, checking the result, and picking it up again later. It assumes you have [connected a provider](getting-started.md#connect-a-provider-in-new-session) and opened your hub, normally `http://127.0.0.1:9180`.
 
-This guide assumes you have completed [provider setup](getting-started.md#connect-a-provider-in-new-session). The browser instructions use your hub, normally `http://127.0.0.1:9180`. The CLI runs one request at a time and resumes saved sessions explicitly. It does not offer the browser's interactive Send, Steer, and Stop controls.
+## Start with a task you can check
 
-A session started as a **Manager** can manage sessions reachable through its own hub, including connected hosts and other Managers. It sends text or typed input with `delegate_send` (using the unified `content` argument) and a source-qualified ref, input mode (`start`, `queue`, or `steer`), client mutation ID and target instance ID. The hub uses the same guarded send and retry path as your browser; a notification cannot answer a pending question. `session_control` takes one action and its typed `arguments`: approval, resume, fork, clear, model, vision model, reasoning effort, compact, drain queue, promote or cancel a queued message, rename, goal, human notes, remove URL, archive or unarchive, delete, pin, unpin, or mark seen or unread. `schedule` manages hub-owned [scheduled jobs](schedules.md) (`list`, `get`, `create`, `update`, `delete`, `run_now`, `runs`). New queued input still belongs to `delegate_send`, not queue editing. For Manager targets, `job_stop` uses its `hub` object (mutually exclusive with top-level `job_id`, which targets ordinary session-local jobs) with `mode` set to turn interruption, `delegate` (one `dlg_` run; children survive), `owned_delegate` (a `dlg_` subtree, including descendants), `job` (one `job_` shell job; `includeChildren` also stops its immediate shell children, not grandchildren), shutdown, or force-stop. A settled `owned_delegate` answers `already_stopped` without another stop. Ordinary human `job_stop` behavior remains unchanged. Deletion remains limited to ended or confirmed-crashed local sessions.
+Run `git status --short` in the project first, and commit anything you can't afford to lose. Evener works alongside your uncommitted edits, but a mixed diff is hard to review.
 
-Start a Manager from the UI with **Start as Manager** in **New session → Advanced** (web) or **New session → Options** (iPhone), or by setting `manager: true` in AppWire `thread/start`. Anyone authorized to start a session may set it. This immutable bit lives in session metadata and survives resume, process restart, and Clear. Fresh roots and forks do not inherit it; a new Manager requires an explicit start parameter. An absent bit means false, and existing sessions stay ordinary without migration.
+Open **New session** at `/new`, choose the working directory and model, and check the launch settings. The directory is on the host you selected, which may be a different computer from the one running your browser. A new session works in that directory as it is; it does not create a separate checkout.
 
-Web **Overview → About** (`Role: Manager`, plus Manager badges on sidebar rows and hover cards) and iPhone **Session info** / Board rows show a read-only Manager indication from `thread.evener.manager`, which the daemon owns and the hub reads. A remotely hosted Manager uses its own host's hub. Losing transport does not remove its Manager schemas: calls may report unavailable while healthy ordinary work continues. See [Manager sessions](automation.md#manager-sessions).
+A good request names four things:
 
-For an unattended worker on the local hub or any reachable remote host, have the Manager call `delegate` with `hub:{host,cwd,model,watch:{events:["question","approval","communicate"],completion:true}}` (omitting `host` defaults to the local host). It creates an independent worker, installs its watch before input, and reports creation, watch, and input separately. The Manager can inspect a worker's pending question or approval with `job_status` using `hub:{ref}`, answer via `delegate_send`, approve through `session_control`, and read accepted terminal history with `read_transcript`. For an existing remote worker, attach `job_watch` with its source-qualified ref before sending input. Question, answer, and completion routing uses the shared hub subscription path and needs no browser subscriber.
+- **Outcome:** what should change for the user.
+- **Scope:** which files or components the agent may touch.
+- **Constraints:** behavior to keep and actions to avoid.
+- **Check:** the command or observation that proves success.
 
-## Try a CLI continuation
+For example:
 
-Use a fresh directory so the two files below cannot overwrite existing work. Replace `provider/model` with an available model from your configured provider:
+```text
+Find why the invoice preview omits zero-value items. Reproduce the problem
+with the existing preview tests, then repair the cause. Limit changes to
+the preview component and its tests. Preserve item order. Do not commit or
+deploy. Report the test command, its result, and anything not checked.
+```
+
+In an unfamiliar codebase, ask a question or request a plan before you authorize edits. A constraint in your prompt guides the agent; [sandbox controls](sandboxing.md) are what enforce one.
+
+<a id="send-steer-or-stop"></a>
+
+## Send, steer, queue, or stop
+
+| You want to | Do this | What happens |
+| --- | --- | --- |
+| Give an idle session work | **Send** | A turn starts now |
+| Add the next request while it's busy | **Send** | The message is queued and runs after the current turn |
+| Correct the work under way | **Steer** | The running agent gets your message when its current step finishes |
+| Interrupt | **Stop** | The current turn stops |
+
+**Stop does not undo anything.** File edits, commands that already ran, and external side effects stay. Shell jobs can keep running too; check **Jobs**.
+
+Queueing has no separate button: **Send** queues while the agent is busy. While a turn runs and the composer is empty, **Stop** takes **Send**'s place; type something and **Send** returns. **Stop** is also in the **Session actions** menu.
+
+A good steering message is specific:
+
+```text
+Keep the existing public API. The compatibility requirement applies to
+all callers, not only the failing test. Stop the API rename and repair
+the parser internally instead.
+```
+
+If the agent is about to do something unsafe, use **Stop** and then inspect what happened.
+
+### Change or remove a queued message
+
+A waiting message shows at the end of the conversation with its state, such as **Queued for the next turn** or **Sending**. Depending on the session, you can use:
+
+- **Edit message** to take it back and revise it.
+- **Remove from queue** to withdraw it. If removal reports an error, assume the message is still queued.
+- **Steer now** to send it into the current work.
+
+**Steer** sends queued messages too: while messages are queued, it delivers them along with anything in the composer.
+
+After a **Stop**, queued messages stay where they are. Send a new message and it runs first, followed by the queued ones, or use **Steer now** to release one.
+
+### Delivery uncertain
+
+After a connection loss, check the pending rows before you type anything again. **Delivery uncertain** means Evener can't tell whether the message arrived. If the row offers **Retry**, use it. Typing the message again can run it twice. **Remove from queue** clears the row so later messages can move, but an attempt already on its way may still arrive.
+
+### Retry a failed turn
+
+The newest failed turn offers **Retry**, or **Reconnect & retry** after a connection failure. It sends a new message asking the agent to continue. Your earlier prompt, completed work and current draft stay in place.
+
+### Attach files and use commands
+
+Use **Attach files** to add files, images or a photo, type `@` to mention a file, or `/` for commands and skills. Sessions on an [external harness](external-harnesses.md) accept text only.
+
+## See which session needs you
+
+The sidebar groups live sessions into **Needs you**, **Working**, **Waiting** and **Idle**. **Needs you** holds failed sessions, pending questions and approvals, replies the agent is waiting for, and sessions with a warning or that need a restart. A working session that goes silent reads **Quiet**, then **May be stuck**. Within each group, sort by **Newest created** or **Recent activity**.
+
+To jump to the next session that needs you, press `Cmd+J` (macOS) or `Ctrl+J` (Linux), or use the floating **Next needs you** button above the composer. Browser Back returns you to where you were.
+
+## Answer a question, or approve an action
+
+When the agent asks a question, **Answer the agent’s questions.** replaces the composer. A batch holds up to four questions. Choose an option (or several, where allowed) or write your own answer, move through with **Next question**, then choose **Send answers**. If there is only one question and you send without answering, it goes as skipped. A partial answer survives scrolling away. If the connection drops, check whether your answer arrived before sending it again.
+
+An approval covers one specific action. When a sandboxed session's `read_file`, `write_file` or `edit_file` call is refused for reaching outside the sandbox, you may get a card with **Allow** and **Deny**, and the call waits for you. Shell and kernel denials, patches and browse calls stay refused. See [sandboxing](sandboxing.md#denials) for which denials qualify. [External harnesses](external-harnesses.md) show their own permission cards.
+
+A one-shot CLI run has nobody to ask, so the agent isn't offered the question tool. `--ask-responder` supplies a command that answers for you; see the [CLI reference](cli.md#one-shot-options).
+
+## Follow delegated and background work
+
+An agent can hand part of a task to a **delegate**, run a command as a **shell job**, and set a **watch** that wakes it on a later event. You supervise these from the session.
+
+Open **Overview** with the **Show Overview** button at the right edge (on a phone, the header's **Overview** icon). Its tabs are **About** (goal, progress, usage, workspace and settings), **Links**, **Agents**, **Jobs**, **Watches** and **Tasks**.
+
+- Open a delegate's conversation or a job's output when a summary leaves a gap.
+- A task list is the agent's plan. It doesn't show that any of it succeeded.
+- A finished delegate may not have had its changes merged. A command that exits zero may not have tested what you meant.
+- To stop a whole effort, say whether that includes delegates and detached processes.
+
+A shell job can keep running after the agent answers, and after **Stop**. Shutting the session down stops its shell processes. A process deliberately started as **detached** survives that, so agree on how to find and stop it before you ask for one. See [job control](job-control.md#restart-behavior) for the exact rules.
+
+To read a file the agent mentions, click its link in a reply, a tool row or **Overview → Links**. It opens beside the conversation, with **Rendered**, **Raw** and **Download**.
+
+Tool calls are your evidence. Expand the important checks and read their exit status and output.
+
+## Review before accepting
+
+In the directory where the work happened, inspect the result:
+
+```bash
+git status --short
+git diff --stat
+git diff
+```
+
+If the work happened in a [worktree](worktrees.md), review that worktree or its commit. Your original checkout won't show it. Ask where the deliverable is if the final report doesn't say.
+
+Run the project's checks yourself. Confirm the tests still assert the intended behavior, and look for unrelated edits, generated files, credentials and out-of-scope changes. Ask for missing evidence directly:
+
+```text
+Which test failed before the repair and passed after it? Give the exact
+command and output summary. Separate checks you ran from checks you only
+recommend. List any changes outside the requested files.
+```
+
+Commit after review. If you want the agent to deploy, publish or merge, say so explicitly.
+
+## Resume or fork
+
+<a id="return-after-a-break"></a>
+
+### Come back later
+
+Reopen the session from the sidebar or search. Closing the tab doesn't stop work, which runs on the host. A stopped session resumes when you send it a message. Read the last result, then say what changed outside the conversation:
+
+```text
+Continue from the last result. I changed the fixture in the meantime.
+Reread it and run the focused test before making another edit.
+```
+
+A saved conversation doesn't mean its processes are still running, so check **Jobs** and the host connection. After a disconnection, let pending messages settle before resending. **Force shutdown…** interrupts work; keep it for a session that won't respond. See [troubleshooting](troubleshooting.md) if a session won't resume.
+
+<a id="fork-to-try-another-direction"></a>
+
+### Try another direction
+
+Use **Fork from here** on one of your messages to branch the conversation at that point. The original stays. For a tangent, open the command palette (`Cmd+K` or `Ctrl+K`) and run **Aside: fork to side thread**.
+
+A fork copies the conversation, not your files. Earlier edits are still on disk, so ask the agent to inspect the current state. Use a branch or [worktree](worktrees.md) when you need two versions of the code.
+
+<a id="try-a-cli-continuation"></a>
+
+## Continue a session from the CLI
+
+The CLI runs one request at a time and has no Send, Steer or Stop controls. You continue a saved session with `--resume`.
+
+To try it, use a fresh directory so nothing is overwritten, and replace `provider/model` with a model you have configured:
 
 ```sh
 (
@@ -40,239 +183,26 @@ Wait for the first command to finish. Identify the session you just ran in the l
 
 Check that each file has its requested nonce and exactly one matching receipt. This is sequential continuation of the same saved conversation, not a queued request to a running CLI process. Run this block from the same parent directory as the first; it enters `daily-workspace` without changing your shell's directory. Resuming a conversation does not undo file changes made since its last turn.
 
-For contributors, the deterministic tutorial check runs this CLI path and the browser controls below against a local scripted provider. Run it from the Evener repository root after installing the [tour prerequisites](developing-evener/tutorial-tours.md#run-serially). It verifies files and persisted session identity, not a live model's ability to follow these prompts:
-
-```sh
-node docs-site/scripts/tours/refresh.mjs check --surfaces cli,web --scenario daily
-```
-
-These checks cover CLI and web only. They do not publish screenshots.
-
-## Start with a task you can check
-
-Before starting, run `git status --short` in the project. Commit or otherwise preserve work you cannot afford to lose. Evener may work alongside existing edits, but a mixed diff makes review harder.
-
-Open **New session** at `/new`. Choose the working directory and model, then review the launch settings. The working directory is on the selected host, not necessarily the computer running your browser. Do not assume a new conversation creates an isolated checkout.
-
-A good request names four things:
-
-- **Outcome:** what should change for the user.
-- **Scope:** files or components the agent may touch.
-- **Constraints:** behavior to preserve and actions to avoid.
-- **Check:** the command or observation that proves success.
-
-For example, send this as an agent prompt, with paths and commands adapted to your project:
-
-```text
-Find why the invoice preview omits zero-value items. Reproduce the problem
-with the existing preview tests, then repair the cause. Limit changes to
-the preview component and its tests. Preserve item order. Do not commit or
-deploy. Report the test command, its result, and anything not checked.
-```
-
-For an unfamiliar codebase, start with a question or request a plan before authorizing edits. A prompt constraint guides the agent; it is not a substitute for [sandbox controls](sandboxing.md).
-
-## Follow the work without reading every line
-
-Use the conversation to see the current result and expand tool calls when you need evidence. A tool call can contain a command, a file edit, or a read; the label alone does not tell you whether a test passed. Read the exit status and output of important checks. At the **Intent** detail level and above, model thinking can appear inside action groups alongside tool rows; [Code Mode](code-mode.md) cells include collapsible **`CODE_CALLS`** drawers, completed delegates show their answers inside their transcript cards, and [HTML previews](html-previews.md) render inline or in a document tab.
-
-Open the session's **Overview** sidebar using the right-edge **Show Overview** toggle on desktop (or the header **Overview** icon on mobile; **Overview** also remains in the sidebar row menu) to inspect all six tabs: **About** (editable goal, progress, usage, workspace, session identity, active tools, and launch settings), **Links**, **Agents**, **Jobs**, **Watches**, and **Tasks**. The session remains the place to send instructions. A task list is the agent's plan, not proof that the listed work succeeded.
-
-### Inspect documents beside the conversation
-
-Clicking a file link in a reply, tool row, or **Overview → Links** opens a contextual document pane beside the conversation. Switch between **Rendered** and **Raw** views or use **Download** to download the whole file from the session's owning host.
-
-### Navigate across sessions and triage Needs you
-
-The sidebar organizes live sessions into four operational bands — **Needs you**, **Working**, **Waiting**, and **Idle** — with live pulse status lines (including **Quiet** / **May be stuck** indicators and latest tool intent) and ordering by **Newest created** or **Recent activity**. Older archived sessions fold by date (**Today**, **Yesterday**, **This week**, **This month**, **Last month**, **Older**), and session search queries both live and past transcripts.
-
-When another session requires an answer, approval, or recovery, use the floating **Next needs you** button or press `Mod+J` (`Cmd+J` on macOS, `Ctrl+J` on Linux) to jump straight to it, with Back/Forward history preserved. Give parallel sessions distinct goals and use [worktrees](worktrees.md) instead of asking two agents to edit the same files in a shared checkout.
-
-## Send, steer, or stop
-
-Choose the action that matches your intent:
-
-| Action | Use it when… | What to remember |
-| --- | --- | --- |
-| **Send** | You have another request for the session | While it is busy, ordinary input queues for later rather than serving as an immediate correction |
-| **Steer** | New information should change the work already underway | The running agent receives your correction, but actions already completed remain |
-| **Stop** | You want the current work interrupted | Completed edits and external side effects remain |
-
-Busy sessions expose Stop and, when supported, Steer. On the web, an empty draft puts Stop in Send's slot at every width; adding text, images or selected skills or commands restores Send. Stop also remains in Session actions. Steer stays beside wide composers and moves to the menu in narrow ones. After Send changes to Stop, the inline Stop waits 500 ms before accepting input to prevent accidental double-taps; menu Stop remains available. Read the pending-message or queue state before resending text, especially after a connection loss.
-
-With a draft, the submit button still says **Send** while the agent is busy; it does not become a separate Queue button. You can also attach files (**Attach files** → **Choose files**, **Choose images**, or **Take photo**; uploaded files stage under `$EVENER_SCRATCH_DIR/uploads/`), insert atomic `@` file-mention pills, or invoke slash commands and skills in the composer. (On [external ACP harnesses](external-harnesses.md), the composer is text-only and staged attachments must be removed before sending; on a retained child session owned by a parent, the composer displays a parent handoff notice instead.)
-
-Messages waiting for a later turn or still in flight render as provisional rows at the trailing edge of the conversation (with captions such as **Queued for the next turn**, **Sending**, **Waiting to send**, **Retrying**, **Delivers when this step finishes**, **Canceled by Stop**, or **Delivery uncertain**), while the footer shows a compact queue-depth indicator. A **Sending** or **Retrying** indicator means delivery is still in progress, not that the agent has already acted on the message.
-
-For a queued message, use **Remove from queue** to withdraw it before it runs, **Edit message** to bring it back for revision, or **Steer now** to send it into the current work. These controls appear only when the session supports them and may be disabled during recovery. Confirm that removal succeeded; an error means you must not assume the request was withdrawn. Removing a queued message cannot undo work the agent has already started. If a row says **Delivery uncertain**, **Remove from queue** clears it so later messages can move; a Retry asks the hub once more, and a resend under the same identity is safe, while typing the message again is not.
-
-On a failed turn, **Retry** (labeled **Reconnect & retry** on the browser after a connection or hub interruption) sends a new `continue` message in the same conversation in both the browser and the iPhone app. The earlier prompt, attachments, transcript, and completed work stay in place. Retry leaves your current draft and staged files alone, including when delivery is refused. A refused continuation stays available through the existing message-recovery controls; it does not replace an empty draft. On iPhone, Retry sits on the failed turn's card in the transcript. Queued-message and delivery-uncertain retries keep their own recovery behavior.
-
-Retry appears only on the newest failed turn. Once a newer turn starts, even
-before it shows any item, the older failure keeps its message but loses the
-action; a newer failure offers its own. The canonical session store owns the
-newest-turn identity; the durable outbox owns unresolved submissions. Native
-views of the same session share one binding. Unknown or failed canonical or
-pending reads keep Retry inactive until fresh owner state is available.
-Retry stays inactive while that client has an unresolved send or queue until
-the outbox settles, including after a reload or remount. A repeated press
-while it is inactive sends nothing. Pressing an older action after the
-conversation has advanced does not submit either.
-
-A useful steering message is specific:
-
-```text
-Keep the existing public API. The compatibility requirement applies to
-all callers, not only the failing test. Stop the API rename and repair
-the parser internally instead.
-```
-
-Steering cannot retract a command that already ran. If the agent is about to take an unsafe action, use Stop, then inspect what actually happened. Do not send a second copy of a destructive request because the first copy has not appeared in the transcript yet.
-
-## Answer a question, or approve an action
-
-An agent can pause and ask you something rather than guessing. A pending question
-renders as the trailing row of the transcript as **Answer the agent's questions.**
-(replacing the composer while pending), with up to four questions in one batch.
-Each question offers its options; choose one, choose several where the question
-allows it, or pick its free-text answer. Use **Next question** to move through a
-batch. The button becomes **Send answers** once every question in the batch has
-an answer, so a batch cannot be submitted past a question you never saw. When the
-batch holds one question, **Send answers** is available at once, and an
-unanswered question is sent as skipped.
-
-Answers travel the same durable path as a normal message. If the connection
-drops while you are answering, let the session recover before resending, and
-check whether the answer already arrived rather than assuming it did not.
-Scrolling the answer card out of view does not discard a partial answer, and
-returning restores it.
-
-An approval is different: it gates one specific action. Outside a sandbox,
-`read_file`, `write_file`, and `edit_file` denials can be escalated to a card
-with **Allow** and **Deny**, and the tool call waits until you answer. The model
-cannot approve its own request or later see that decision. A Manager
-session can act for it through `session_control`; that decision is attributed
-to the Manager. Shell and kernel denials, patches, and browse calls stay final,
-as they do without a UI. See [sandbox escalation](sandboxing.md) for exactly
-which denials are eligible. [External ACP harnesses](external-harnesses.md)
-surface their own vendor permission cards through the same attention path.
-
-A pending question and a pending approval both raise the sidebar's attention
-badge and appear in the session's own attention, so you can leave a session and
-find it again when it wants you.
-
-In a one-shot CLI run there is nobody to answer mid-run, so the agent is not
-offered the question tool at all and proceeds on its instructions instead.
-`--ask-responder` supplies a command that answers programmatically; see the
-[CLI reference](cli.md#one-shot-options). Do not build an unattended workflow
-that depends on an interactive answer path.
-
-### Try the browser controls
+### Practice the browser controls
 
 In a fresh workspace, start a session with `Read the workspace and wait for my next instruction. Reference: d4a10f26`. While a turn is active:
 
-1. Type `Record one receipt in steered.json for nonce e5b21a37` and choose **Steer**. This changes the current turn at a tool boundary.
-2. Type `Next, record one receipt in queued.json for nonce f6c32b48` and choose **Send**. Confirm that one message is queued before sending anything else.
-3. Let the first turn finish. The queued request starts a later turn. Inspect `steered.json` and `queued.json` for distinct nonces and one receipt each.
+1. Type `Record one receipt in steered.json for nonce e5b21a37` and choose **Steer**. This changes the current turn.
+2. Type `Next, record one receipt in queued.json for nonce f6c32b48` and choose **Send**. Confirm that one message is queued.
+3. Let the first turn finish. The queued request starts a later turn. `steered.json` and `queued.json` should each hold their own nonce and one receipt.
 4. Choose **Stop** while work is active. Wait for the turn to stop, then send `Continue here. Record one receipt in continued.json for nonce a7d43c59`.
-5. Inspect `continued.json` and the earlier files. Stop must not erase completed receipts, and continuation must not duplicate the queued receipt.
+5. Check `continued.json` and the earlier files. The completed receipts are still there, and the queued receipt appears once.
 
-```mermaid
-flowchart LR
-    Active[Active turn] --> Steer[Steer at a tool boundary]
-    Steer --> Complete[First turn finishes]
-    Complete --> Queued[Queued request starts a later turn]
-    Queued --> Stop[Stop interrupts active work]
-    Stop --> Continue[Send continues the session]
-```
+A fast model may finish before you press a control. If so, try again with a task that takes longer. When you're done, stop any remaining work, check **Jobs**, and remove the disposable workspace.
 
-A live model may finish before you press a control; asking it to wait does not keep a turn active. If the control disappears, inspect the files and delivery state first. Retry the exercise in a fresh workspace with another bounded task that takes time. Do not resend a message whose delivery is uncertain.
+## Keep what matters for next time
 
-The automated tour holds real HTTP provider requests at these boundaries to verify queue depth, delivery order, cancellation, and file effects. It cancels a held request, then attempts to answer it and checks that `cancelled.json` is absent. This covers a cancelled held request, not a race with an already-delivered response. Stop cannot undo a command that has already executed.
+Tell Evener the preferences and project decisions that should affect later work, and correct them when they change; see [memory](memory.md). For reusable procedures, use [extensions](extensions.md). For unattended runs, use [automation](automation.md). To let one session start and steer others, see [Manager sessions](automation.md#manager-sessions).
 
-After the control exercise, stop any remaining work and inspect **Jobs** for
-processes still running. Keep the receipt files if you need them, then remove
-only the disposable workspace you created. Closing the tab alone is not cleanup.
-
-## Return after a break
-
-Reopen the session from the sidebar or session search. If it has stopped, sending a new message resumes it. Read the last result first, then tell the agent what has changed outside the conversation.
-
-```text
-Continue from the last result. I changed the fixture in the meantime.
-Reread it and run the focused test before making another edit.
-```
-
-A closed browser tab and a stopped session are different things. Work runs on the host; navigating away is not a request to stop it. Conversely, a saved conversation does not guarantee that every process it started is still running. Check jobs and the host connection when returning.
-
-After a disconnection, wait for the interface to reconcile pending input before submitting it again. If the session shows a recovery or version-compatibility notice, follow that notice. Force shutdown interrupts work; it is not a routine refresh button. See [troubleshooting](troubleshooting.md) if you cannot resume the session.
-
-## Fork to try another direction
-
-Use **Fork from here** on a user message to branch the conversation at that point and revise the request. The original line of work remains available. Open the command palette with Cmd+K on macOS or Ctrl+K on Linux. Its **Aside: fork to side thread** command offers a separate thread for a tangent.
-
-A conversation fork is not a Git rollback. Earlier edits may still be present on disk, and the new conversation must work with the filesystem it actually has. Ask it to inspect the current state rather than assuming the files match an older message. Use an explicit Git branch or worktree when you need separate code versions; see [concepts](concepts.md#workspaces-and-worktrees).
-
-## Follow delegated and background work
-
-An agent can split a task into **delegates**, run commands as **shell jobs**, and use **watches** to react to later events. You do not need to operate those tools manually to supervise the result.
-
-```mermaid
-flowchart TD
-    Request[Your request] --> Parent[Main session]
-    Parent --> Delegate[Delegate handles a bounded task]
-    Parent --> Job[Shell job runs a command]
-    Delegate --> Evidence[Findings and check results]
-    Job --> Evidence
-    Evidence --> Parent
-    Parent --> Review[You review the combined result]
-```
-
-The main session should combine the findings and explain what was checked. A delegate's completion does not prove its changes were integrated. A shell's exit zero does not prove that the command tested what you intended.
-
-In Overview, open the relevant agent conversation or job output when the summary leaves a gap. Ask the main session for exact paths, commands, and remaining work. If you want to stop a whole effort, say whether that includes child work and detached services; do not assume every kind of background process shares the same lifetime.
-
-A **turn** is one stretch of agent work responding to input. A background shell job can keep running after the agent answers. Closing the browser does not shut down the session, and **Stop** interrupts the current turn rather than acting as a general shutdown command for all its jobs.
-
-When Evener shuts down the owning session, its cleanup stops the session-owned shell processes. That shutdown is different from the agent answering or waiting for your next message. Check **Jobs** to see which commands are still running and ask the agent to stop a particular job when that is your intent.
-
-A **detached process** is deliberately started outside that cleanup so it can survive the session. For a detached server, agree on how to find and stop it before asking the agent to leave it running. Watches notify an agent about selected events or timers; they do not make an offline host keep working. See [job-control vocabulary](job-control.md#vocabulary) and [shutdown and restart behavior](job-control.md#restart-behavior) for the exact rules.
-
-## Review before accepting
-
-In the actual working directory, inspect the result with Git:
-
-```sh
-git status --short
-git diff --stat
-git diff
-```
-
-If work happened in an isolated worktree, review that worktree or the resulting commit, not just your original checkout. Ask where the deliverable lives if the final report does not say.
-
-Then run the project's relevant checks yourself. Confirm that the tests still assert the intended behavior and that the agent did not replace a failing check with a weaker one. Check for unrelated edits, generated files, credentials, and changes outside the requested scope.
-
-Ask for missing evidence directly:
-
-```text
-Which test failed before the repair and passed after it? Give the exact
-command and output summary. Separate checks you ran from checks you only
-recommend. List any changes outside the requested files.
-```
-
-Commit only after review. Deploying, publishing, and merging are separate decisions; make them explicit in your request rather than leaving the agent to infer permission.
-
-## Keep useful context, not a running diary
-
-Tell Evener durable preferences and project decisions that should affect later work. Ask it to correct obsolete notes when those decisions change. [Memory](memory.md) explains what persists and where; a transcript is the record of this session, while memory is selected knowledge for future sessions.
-
-For reusable procedures, use [extensions](extensions.md). For repeatable unattended runs, use [automation](automation.md) and the [CLI reference](cli.md). Those guides own the exact configuration and command contracts.
-
-## Set your own viewing preferences
+## Set your viewing preferences
 
 **Settings → Preferences** changes how the hub looks and behaves. These settings
-are not session configuration: they do not change what the agent may do, and a
-running session does not need to be restarted to pick them up.
+apply immediately and do not change what the agent may do.
 
 | Screen | What it controls | Where it is saved |
 | --- | --- | --- |
@@ -282,23 +212,16 @@ running session does not need to be restarted to pick them up.
 | **Notifications** | Title-bar count, browser-tab indicator, desktop notifications, and sound. Title-bar count is on by default; the other three are opt-in. **Loud for** chooses whether only questions, reply requests, approvals, and errors are loud or everything needing you is. | That browser |
 
 Desktop notifications also need the browser's permission. A browser that blocks
-them keeps the preference but cannot deliver, and the screen says so instead of
-silently appearing to work.
+them keeps the preference but cannot deliver, and the screen says so.
 
 Because **Conversation display** edits a shared hub default, a change there
 affects other browsers that have not chosen a local view. If the hub cannot
 accept a change, the screen reports it inline and keeps the previous value.
 Shortcut changes work the same way: a second browser shows them after it syncs.
 
-For what to open when a session asks you something, see
-[Answer a question, or approve an action](#answer-a-question-or-approve-an-action).
-
 ## Captured walkthrough
 
-These checkpoints use a scripted fake provider, not live-provider authentication.
-CLI images render recorded command output; web images are browser screenshots.
-Owned temporary paths are masked. Native verification is deferred. See the
-[capture provenance and review process](developing-evener/tutorial-tours.md#review-and-publication).
+These screenshots come from runs against a scripted test provider.
 
 ### CLI transcript checkpoints
 

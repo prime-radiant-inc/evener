@@ -13,6 +13,8 @@ followScheme(new URLSearchParams(window.location.search).get("theme"));
 window.addEventListener("message", (event) => {
   if (event.origin === window.location.origin) followScheme(event.data?.evenerDemoTheme);
 });
+// Moving around the demo leaves the embedding page's Back button alone.
+window.history.pushState = window.history.replaceState.bind(window.history);
 window.history.replaceState({}, "", `/s/${encodeURIComponent(WAITING)}`);
 
 const { AppShell } = await import("../shell/AppShell");

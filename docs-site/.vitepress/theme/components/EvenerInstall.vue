@@ -1,132 +1,172 @@
 <script setup>
-import InstallWidget from "./InstallWidget.vue";
+import { computed, ref } from "vue";
+import CopyCommand from "./CopyCommand.vue";
+import { INSTALL } from "./install.mjs";
 
-const steps = [
-  {
-    num: "01",
-    title: "Inspect & install",
-    body: "Download install.sh into a fresh directory, review it, and run with EVENER_INSTALL_VERSION=snapshot (tracks main) or latest (tagged release). The script verifies SHA-256 checksums.",
-  },
-  {
-    num: "02",
-    title: "Start evener hub",
-    body: "Run evener hub in a terminal. By default it binds 127.0.0.1:9180 and prints a private browser authorization URL. Retrieve it later with evener hub login-url.",
-  },
-  {
-    num: "03",
-    title: "Connect a provider",
-    body: "Open New session at /new and select Connect provider for an API key, OpenAI Codex, GitHub Copilot, Custom endpoint, or configure local Ollama.",
-  },
-  {
-    num: "04",
-    title: "Verify your first task",
-    body: "Pick a project directory with a clean Git tree, review Access mode, run a bounded task, and check git diff plus your own test command.",
-  },
+const READ_FIRST = "curl -fsSL https://evener.org/install.sh -o evener-install.sh\nless evener-install.sh\nsh evener-install.sh";
+const SNAPSHOT = "curl -fsSL https://evener.org/install.sh | EVENER_INSTALL_VERSION=snapshot sh";
+const SOURCE = "git clone https://github.com/prime-radiant-inc/evener.git\ncd evener\nmake install";
+const FIRST_TASK =
+  "Read this repository and explain how its tests are organized and how to run them. Don't change anything.";
+
+const routes = [
+  { id: "anthropic", label: "Anthropic API key", provider: "Anthropic", key: true },
+  { id: "openai", label: "OpenAI API key", provider: "OpenAI", key: true },
+  { id: "codex", label: "ChatGPT or Codex subscription" },
+  { id: "copilot", label: "GitHub Copilot subscription" },
+  { id: "ollama", label: "Ollama, on my own hardware" },
+  { id: "agent", label: "Claude Code, Codex or another agent I already use" },
+  { id: "other", label: "Something else" },
 ];
+const chosen = ref("anthropic");
+const route = computed(() => routes.find(({ id }) => id === chosen.value));
 </script>
 
 <template>
-  <div class="ev-page">
-    <section class="ev-hero-sub">
-      <div class="ev-container">
-        <p class="ev-eyebrow">Install Evener · macOS Apple Silicon &amp; Linux x64</p>
-        <h1 class="ev-h1">One binary for the hub, daemons, and CLI.</h1>
-        <p class="ev-lead">
-          Prebuilt archives ship for <strong>macOS on Apple silicon</strong> (<code>darwin/arm64</code>)
-          and <strong>Linux x64</strong> (<code>linux/amd64</code>). The installer verifies
-          SHA-256 checksums, places <code>evener</code> in
-          <code>~/.local/share/evener/bin</code>, and links it into <code>~/.local/bin</code>.
+  <main class="ev-page">
+    <header class="ev-wrap ev-top">
+      <h1>Set up Evener</h1>
+      <p class="ev-lead">
+        You need a terminal, a browser and a way to reach a model. The prebuilt download runs on macOS
+        with Apple silicon and Linux on x64.
+      </p>
+    </header>
+
+    <ol class="ev-wrap ev-steps">
+      <li>
+        <h2 id="install">Install it</h2>
+        <CopyCommand :command="INSTALL" />
+        <p>
+          This checks the download against its published SHA-256, puts <code>evener</code> in
+          <code>~/.local/share/evener/bin</code> and links it from <code>~/.local/bin</code>. Check that
+          your shell finds it:
         </p>
-        <div style="max-width: 780px;">
-          <InstallWidget />
-        </div>
-      </div>
-    </section>
+        <CopyCommand command="evener --version" />
+        <p>
+          If you see <samp>command not found</samp>, add <code>~/.local/bin</code> to your
+          <code>PATH</code> and open a new terminal.
+        </p>
+        <details>
+          <summary>Read the script before running it</summary>
+          <CopyCommand :command="READ_FIRST" />
+        </details>
+        <details>
+          <summary>Get the newest build from main</summary>
+          <p>Snapshots are newer than releases and match these docs most closely.</p>
+          <CopyCommand :command="SNAPSHOT" />
+        </details>
+        <details>
+          <summary>Build from source</summary>
+          <p>
+            You need Go 1.27 and Node 22. See
+            <a href="https://github.com/prime-radiant-inc/evener/blob/main/docs/developing-evener/building.md">the build guide</a>.
+          </p>
+          <CopyCommand :command="SOURCE" />
+        </details>
+      </li>
 
-    <!-- 4-step first run -->
-    <section class="ev-section ev-section-alt">
-      <div class="ev-container">
-        <p class="ev-eyebrow">First-run loop</p>
-        <h2 class="ev-h2">From zero to a verified repair in four steps.</h2>
-        <div class="ev-steps" style="margin-top: 24px;">
-          <div v-for="step in steps" :key="step.num" class="ev-step">
-            <span class="ev-step-num">{{ step.num }}</span>
-            <h3 class="ev-h3">{{ step.title }}</h3>
-            <p class="ev-body">{{ step.body }}</p>
-          </div>
-        </div>
-        <div class="ev-actions" style="margin-top: 24px;">
-          <a class="ev-btn ev-btn-primary" href="/docs/getting-started.html">
-            Walk through the full tutorial
-          </a>
-          <a class="ev-btn ev-btn-secondary" href="/docs/evener-hub-endpoints.html">
-            Hub endpoints &amp; binding
-          </a>
-        </div>
-      </div>
-    </section>
+      <li>
+        <h2 id="start">Start the hub</h2>
+        <CopyCommand command="evener hub" />
+        <p>
+          The hub serves the browser workspace. It listens only on this computer, and prints a sign-in
+          link:
+        </p>
+        <pre class="ev-output"><samp>Private sign-in link (treat as a password): http://127.0.0.1:9180/auth/&lt;token&gt;</samp></pre>
+        <p>
+          Open that link, and leave the terminal running. If you lose it, run
+          <code>evener hub login-url</code> in another terminal.
+        </p>
+      </li>
 
-    <!-- iPhone, Source builds, Upgrading -->
-    <section class="ev-section">
-      <div class="ev-container">
-        <div class="ev-grid-3">
-          <div class="ev-card">
-            <p class="ev-eyebrow" style="margin-bottom: 4px;">iOS 27.1+ · Native Swift</p>
-            <h3 class="ev-h3">Connect your iPhone</h3>
-            <p class="ev-body">
-              Build the native Swift iPhone app from source with Xcode (or install via TestFlight
-              where your organization provides it), make sure your hub is
-              reachable over HTTPS or a protected network such as Tailscale (not
-              <code>127.0.0.1</code>), and pair from <strong>Settings → Clients</strong> using
-              either the default reusable QR/link (valid until token rotation) or a 10-minute
-              verified QR/sound invitation.
+      <li>
+        <h2 id="connect">Connect a model</h2>
+        <fieldset class="ev-choice">
+          <legend>How will you reach a model?</legend>
+          <label v-for="option in routes" :key="option.id">
+            <input v-model="chosen" type="radio" name="model-access" :value="option.id" />
+            <span>{{ option.label }}</span>
+          </label>
+        </fieldset>
+        <div class="ev-route" data-testid="model-route" aria-live="polite">
+          <template v-if="route.key">
+            <p>
+              Open <b>New session</b>, select <b>Connect provider</b> and choose
+              <b>{{ route.provider }}</b>. Paste your key and select <b>Save and test</b>.
             </p>
-            <div class="ev-card-footer">
-              <a class="ev-link" href="/docs/native-app.html">Native app setup →</a>
-              &nbsp;·&nbsp;
-              <a class="ev-link" href="/docs/device-pairing.html">Pairing reference →</a>
-            </div>
-          </div>
-
-          <div class="ev-card">
-            <p class="ev-eyebrow" style="margin-bottom: 4px;">Other architectures &amp; contributors</p>
-            <h3 class="ev-h3">Build from source</h3>
-            <p class="ev-body">
-              Need a custom platform build or want to run from a Git checkout? Evener builds with
-              Go 1.27 and Node 22 from the main repository.
+            <p>
+              The key is saved in a file only your account can read. The test fetches the list of
+              models. It doesn't check your quota or billing.
             </p>
-            <pre class="ev-code-block" style="margin-top: 6px;"><code>git clone https://github.com/prime-radiant-inc/evener.git
-cd evener
-make install</code></pre>
-            <div class="ev-card-footer">
-              <a
-                class="ev-link"
-                href="https://github.com/prime-radiant-inc/evener/blob/main/docs/developing-evener/README.md"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Developing Evener →
-              </a>
-            </div>
-          </div>
-
-          <div class="ev-card">
-            <p class="ev-eyebrow" style="margin-bottom: 4px;">Keeping current</p>
-            <h3 class="ev-h3">Upgrading an existing install</h3>
-            <p class="ev-body">
-              Upgrade from the terminal with <code>evener upgrade</code>, update your hub from
-              <strong>Settings → Hub</strong> (with <strong>Update and restart</strong> or
-              <strong>Install without restarting</strong>), and review migration notes before
-              major upgrades.
+          </template>
+          <template v-else-if="chosen === 'codex'">
+            <p>
+              Open <b>New session</b>, select <b>Connect provider</b>, choose <b>OpenAI Codex</b> and sign
+              in. No key is needed.
             </p>
-            <div class="ev-card-footer">
-              <a class="ev-link" href="/docs/upgrading.html">Upgrading notes →</a>
-              &nbsp;·&nbsp;
-              <a class="ev-link" href="/docs/evener-hub.html">Hub runbook →</a>
-            </div>
-          </div>
+            <p>On a machine without a browser, sign in from its terminal:</p>
+            <CopyCommand command="evener openai login" />
+          </template>
+          <template v-else-if="chosen === 'copilot'">
+            <p>
+              Open <b>New session</b>, select <b>Connect provider</b>, choose <b>GitHub Copilot</b> and
+              follow the device sign-in. You can do the same from a terminal:
+            </p>
+            <CopyCommand command="evener github-copilot login" />
+          </template>
+          <template v-else-if="chosen === 'ollama'">
+            <p>With Ollama running on the same machine as the hub, pull a model that supports tool calls:</p>
+            <CopyCommand command="ollama pull llama3.1:8b" />
+            <p>
+              Then choose it under the model control in <b>New session</b>. Small local models struggle with
+              long tasks, so read <a href="/docs/ollama.html">choosing a model and its context length</a>
+              first.
+            </p>
+          </template>
+          <template v-else-if="chosen === 'agent'">
+            <p>
+              Install and sign in to that agent as you normally would. In Evener, open
+              <b>Settings</b>, then <b>External harnesses</b>, and enable it. It then appears under
+              <b>Advanced</b> in <b>New session</b>.
+            </p>
+            <p>
+              These agents use their own tools and rules, outside Evener's sandbox.
+              <a href="/docs/external-harnesses.html">Set up another agent</a>
+            </p>
+          </template>
+          <template v-else>
+            <p>
+              Google, Amazon Bedrock, Azure, OpenRouter and others are under <b>Show all providers</b> in
+              <b>Connect provider</b>. For your own server, choose <b>Custom endpoint</b>.
+              <a href="/docs/connecting-a-provider.html">Every way to connect</a>
+            </p>
+          </template>
         </div>
-      </div>
+      </li>
+
+      <li>
+        <h2 id="first-task">Ask for something small</h2>
+        <p>
+          In <b>New session</b>, choose a project you know and set <b>Access</b> to <b>Read-only</b>. Then
+          paste this and select <b>Start</b>:
+        </p>
+        <CopyCommand :command="FIRST_TASK" :prompt="false" />
+        <p>
+          You'll see each file it reads and each command it runs. When you're ready to let it change
+          something, <a href="/docs/getting-started.html">the first-task guide</a> takes you through a
+          small fix and how to check it.
+        </p>
+      </li>
+    </ol>
+
+    <section class="ev-wrap ev-after">
+      <h2>Later on</h2>
+      <ul class="ev-index">
+        <li><a href="/docs/upgrading.html">Upgrade</a> with <code>evener upgrade</code>, or from <b>Settings</b> in the browser.</li>
+        <li><a href="/docs/evener-hub.html">Keep the hub running</a> as a service, or change its address.</li>
+        <li><a href="/docs/native-app.html">Connect an iPhone</a>. The app is a source build for now.</li>
+        <li><a href="/docs/troubleshooting.html">Fix a problem</a> with the hub, a sign-in or a stuck session.</li>
+      </ul>
     </section>
-  </div>
+  </main>
 </template>

@@ -1,10 +1,27 @@
 # Sandboxing
 
-Choose a sandbox before starting work. The default is **off**, so an ordinary session can use your account's filesystem and command access. This page explains enforced boundaries and their limits, not a promise that every allowed action is safe.
+The sandbox limits what a session can read, write and reach on the network. Turn it on before you let an agent work on code you don't trust, or when you want a mistake to stay inside the project.
 
-## Start a confined task
+It is off by default. An ordinary session can do anything your account can.
 
-Prerequisites: a configured provider, a working directory, and a usable OS sandbox backend. Replace `provider/model` with an available model from your configured provider. Run these shell examples from the project directory; choose only one for the task you intend:
+<a id="start-a-confined-task"></a>
+
+## Pick a mode
+
+| Mode (CLI / browser) | Can read | Can write | Use it for |
+| --- | --- | --- | --- |
+| `off` / **Full access** | anything you can | anything you can | work you already trust |
+| `read-only` / **Read-only** | anything except masked credential paths | a private scratch directory only | review and exploration |
+| `workspace-write` / **Workspace write** | anything except masked credential paths | the project, scratch and build caches | everyday coding |
+| `restricted` / **Restricted** | the project and what commands need to run | the project and scratch | code you trust less |
+
+[Modes](#modes) has the exact grants, including git metadata. Masked paths include `~/.ssh`, `~/.aws` and Evener's own credentials; see [the full list](#the-denylist-secrets-and-pseudo-filesystems).
+
+Network is a separate choice. It is on by default in every sandboxed mode. Turning it off cuts network access for commands and web tools, so a test that downloads dependencies will fail. Fetch dependencies first, or start a session with network on.
+
+## Turn it on
+
+From a terminal, in the project directory, with your own `provider/model`. Run the one that matches your task; each is a real model request and can cost money.
 
 ```sh
 evener --model provider/model --sandbox read-only --sandbox-net off "Review the README without changing project files"
@@ -14,30 +31,62 @@ evener --model provider/model --sandbox read-only --sandbox-net off "Review the 
 evener --model provider/model --sandbox workspace-write --sandbox-net off "Fix the failing unit test and run its checks"
 ```
 
-These are real agent requests and can incur provider charges. The second permits project writes. In the browser, choose the corresponding Sandbox and Sandbox network egress launch settings before Start. Check the startup report for the actual backend, mode, and network policy. If an explicit sandbox cannot be enforced, fix the backend or choose another host rather than silently rerunning with sandbox off.
+In the browser, on **New session**:
 
-Network off applies to tools, not the model-provider connection. A test that downloads dependencies may fail in this mode; prepare dependencies first or deliberately choose a new network-enabled session. The policy is fixed for the session and cannot be relaxed by a tool call.
+1. Open **Access** and choose an **Access mode**.
+2. To cut the network, open **Advanced** and set **Sandbox network egress** to off.
+3. Select **Start**.
 
-Use [Configuration](configuration.md) to save launch defaults, [Daily work](daily-work.md) to review changes, and [Security](security.md) for privacy and storage limits.
+To make it the default, set **Sandbox** under **Settings → Agent setup → Session defaults**, or `sandbox` and `sandbox_net` in [`launch.toml`](configuration.md).
+
+The setting is fixed for the life of the session. If Evener can't enforce a mode you asked for, it refuses to start. On Linux you need a working bubblewrap with unprivileged user namespaces; macOS uses the built-in `sandbox-exec`. Fix that rather than rerunning with the sandbox off.
+
+## Check what is in force
+
+- **CLI:** a sandboxed session prints one line to stderr when it starts. No `sandbox:` line means no sandbox.
+
+  ```
+  sandbox: bwrap enforcing restricted (network on, secrets masked, cache private)
+  ```
+
+- **Browser:** before starting, the **Access** row on **New session** shows the mode you'll get. In a running session, open the **About** tab (or run **Show session details in Overview** from the command palette) and read **Sandbox** and **Network**.
+
+A line saying `bwrap unconfirmed` means the host check timed out. Nothing that needs the sandbox runs until a [recheck passes](#the-fail-closed-floor).
+
+## What it does not protect against
+
+- **Data going to your model provider.** Network off does not stop model requests, and anything the session reads can be in them.
+- **Reading your other files.** `read-only` and `workspace-write` can read everything outside the masked paths.
+- **MCP servers you launched with.** They keep network access with network off. See [Hooks and MCP](#hooks-and-mcp-under-a-sandbox).
+- **Local sockets on macOS.** With network on, only `restricted` narrows which local sockets a command can reach. See [Network](#network).
+- **Unlisted daemon sockets.** On Linux only a [fixed list](#known-residuals) is masked under `/run`.
+- **Damage inside what it may write.** A command can still delete or rewrite your project.
+- **Things that run later.** A custom `core.hooksPath` inside a writable root stays writable, and those hooks can run in a later unsandboxed `git`. npm and Cargo caches under a write grant stay writable too.
+- **Hardlinks** already inside the project that point to a secret outside it.
+- **Other processes running as you.** The sandbox confines the session, not them.
+- **[External harnesses](external-harnesses.md).** They run outside Evener's sandbox.
+- **Some read-only delegates.** On a Linux host without usable bubblewrap, their [shell is unconfined](#implicit-delegate-safety-floor).
+
+To review what changed, see [Daily work](daily-work.md). For privacy and storage, see [Security](security.md).
 
 ## How confinement works
 
 `--sandbox <mode>` confines a session's file access, spawned processes, and
 (optionally) network egress to a policy chosen once at session start. It is
 **off by default**: an unsandboxed session keeps ordinary user access. A
-sandboxed session's boundary is enforced by two cooperating layers — an
+sandboxed session's boundary is enforced by two cooperating layers: an
 in-process, race-safe layer for the file tools (`read_file`, `write_file`,
 `edit_file`, `apply_patch`, `glob`, `grep`, `list_dir`) and a kernel layer
 (bubblewrap on Linux) for every spawned process (shell jobs, `rg`, stdio MCP
 servers, hook commands) and its descendants. The kernel layer is bubblewrap on
-Linux and Seatbelt (`sandbox-exec`) on macOS — see [macOS notes](#macos-notes).
+Linux and Seatbelt (`sandbox-exec`) on macOS (see [macOS notes](#macos-notes)).
 
 The policy is fixed for the life of the session. Nothing the model does mid-session
-can relax it — the mode, the network decision, and the denylist are set from the
+can relax it: the mode, the network decision, and the denylist are set from the
 command line (or a resumed session's persisted config), never from a tool call.
 When the host's global `launch.toml` sets a non-off `sandbox` mode, it also acts
-as a hub floor: native `thread/start` requests cannot weaken it through
-`launchOverrides.sandbox` (only equal or tighter modes are accepted).
+as a hub floor: a per-launch choice (`launchOverrides.sandbox` in the
+client protocol) cannot weaken it; only equal or tighter modes are accepted.
 
 Sandboxing is opt-in on purpose. The default stays off so existing workflows are
 unchanged; turn it on when you want a session's blast radius contained.
@@ -61,8 +110,8 @@ A parent already running `restricted` keeps that narrower read scope and applies
 the same write block without widening reads. A role with an explicit mutation
 tool follows the normal delegate floor.
 
-On a host where no backend can enforce that box — an ordinary unprivileged Linux
-container without usable bubblewrap — the derived scope **degrades rather than
+On a host where no backend can enforce that box (an ordinary unprivileged Linux
+container without usable bubblewrap), the derived scope **degrades rather than
 refusing the spawn**. The delegate runs with no kernel wrapper; its file tools
 keep the identical write boundary (every `write_file`/`edit_file` outside its own
 scratch dir is denied) and mask the same credential denylist, and its shell is
@@ -72,7 +121,7 @@ the model usually abandoned delegation rather than retrying.
 
 It is not a pure superset of the advisory scope this floor replaced. Routing the
 file tools through the enforcement layer also means they refuse to traverse a
-**symlinked directory**, which an unsandboxed delegate could — the same refusal
+**symlinked directory**, which an unsandboxed delegate could. This is the same refusal
 every enforced mode makes, now paid by a delegate that previously had no sandbox
 at all. A workspace whose ROOT is reached through a symlink is unaffected: reads
 anchor at the worktree, which tolerates a symlinked ancestor. Everything here is
@@ -81,7 +130,7 @@ half is enforced, which half is on its honour, and what its file tools will not
 traverse, and the spawn result the parent reads carries the same warning.
 
 An explicit delegate `sandbox` argument does **not** bypass the structured
-read-only floor, and does **not** get the degrade either — a caller that states
+read-only floor, and does **not** get the degrade either: a caller that states
 the contract is refused rather than silently given a weaker box. `read-only` is
 accepted when it is also compatible with the parent's boundary, while `off`,
 `workspace-write`, and ordinary `restricted` are rejected because they permit
@@ -141,8 +190,8 @@ Both flags are available on `evener` and `evener serve`. `--sandbox-net` is mean
 only when a non-off `--sandbox` mode is set; with `--sandbox off` it is ignored.
 
 When a session starts sandboxed, Evener prints one line to stderr stating exactly
-what is enforced on this host — the backend, the mode, the network decision, that
-credential/secret paths are masked, and how the language caches are served — for
+what is enforced on this host: the backend, the mode, the network decision, that
+credential/secret paths are masked, and how the language caches are served. For
 example:
 
 ```
@@ -160,33 +209,18 @@ unavailable → `private`) is reflected honestly in the line.
 
 ## What the session is told
 
-The model gets the same facts in its system prompt's `<workspace>` block, as a
-short capability preamble: the sandbox mode and network decision, a summary of
-the writable roots, the masked-path count, the scratch directory behind
-`$EVENER_SCRATCH_DIR` (and `$TMPDIR` too, except for an unsandboxed session whose
-file tools are unconfined, which receives a world-usable temp container as
-`$TMPDIR` instead), the cache strategy, the resolved `GOCACHE` /
-`GOMODCACHE`, the toolchain residuals this doc records for the session's mode,
-and two probes (the exit status of `git config --list`, and which of `go`,
-`node`, `rg` are on PATH). An unsandboxed session gets the same block minus the
-sandbox-derived lines. It exists so a session reads its box instead of
-discovering it by failing at it.
+The model gets the same facts in its system prompt's `<workspace>` block: the
+sandbox mode and network decision, the writable roots, the masked-path count, the
+scratch directory behind `$EVENER_SCRATCH_DIR` (and `$TMPDIR`, except for an
+unsandboxed session whose file tools are unconfined, which gets a world-usable
+temp container as `$TMPDIR`), the cache strategy, the resolved `GOCACHE` and
+`GOMODCACHE`, the toolchain residuals on this page that apply to the mode, the
+exit status of `git config --list`, and which of `go`, `node` and `rg` are on
+PATH. An unsandboxed session gets the same block without the sandbox lines.
 
-The same rule governs it: every line is read from the resolved policy, quoted
-from a ruling recorded here, or measured at session start — through the
-session's own execution environment, so what it measures is what a real command
-meets. A probe that cannot run, errors, or times out renders `unprobed`, never
-a guess. Paths and counts only: no environment variable values that could be
-credentials. A probe is reported as the command it ran and that command's exit
-status, never as a broader claim: `git config --list` exiting 0 says the config
-chain is readable, not that every git operation succeeds.
-
-The two probes are **bounded independently and run concurrently**. The git probe
-keeps its 10s bound even though a `restricted` `git` call now costs ~164ms (see
-`restricted` below): the bound is a deadline, not a wait, so it is free on that
-path, and it is still needed on a host where the developer toolchain cannot be
-named and git falls back to the slow `xcrun` shim. Independence means a slow git
-degrades only the git line.
+Each line comes from the resolved policy or is measured at session start in the
+session's own environment. A check that can't run or times out reads `unprobed`.
+No environment variable values that could be credentials are included.
 
 ## Modes
 
@@ -236,28 +270,28 @@ An individual filesystem call already in progress may still block until it retur
 - **`restricted`** is the tightest mode: the model's file tools can only browse and
   write inside the worktree, plus read Evener's own content (installed plugins and
   your skills directory, below). Spawned processes additionally get read-only access to
-  the system roots a process needs to run — `/usr`, `/bin`, `/sbin`, `/lib`,
+  the system roots a process needs to run: `/usr`, `/bin`, `/sbin`, `/lib`,
   `/lib64`, `/etc`, `/opt`, `/nix/store`, and on macOS the developer-toolchain
-  directories below — but not
+  directories below. They do not get
   `/proc`. The distinction is deliberate: the file tools expose what the *model*
   may browse; the kernel layer grants what a *process* needs to execute.
 
-  On macOS the developer-toolchain directories are part of that set, **read-only**
-  (ruled 2026-08-06). They are the active developer directory reported by
-  `xcode-select -p` — widened to its enclosing application bundle, typically
-  `/Applications/Xcode.app` — plus `/Library/Developer/CommandLineTools`. Without
+  On macOS the developer-toolchain directories are part of that set, **read-only**.
+  They are the active developer directory reported by
+  `xcode-select -p` (widened to its enclosing application bundle, typically
+  `/Applications/Xcode.app`), plus `/Library/Developer/CommandLineTools`. Without
   them restricted mode could not run `git` at all: `/usr/bin/git` is an `xcrun`
   shim that execs the real binary out of one of those directories, and neither
   sits under the system roots above. A directory that is absent simply
   contributes nothing; a session never fails to start over one. The grant reaches
-  the spawned layer only — the model's file tools cannot browse the toolchain —
+  the spawned layer only (the model's file tools cannot browse the toolchain),
   it adds nothing to any write surface, and the denylist still wins over it.
 
   The probed directories are treated as untrusted input, because `xcode-select -p`
   honours `$DEVELOPER_DIR`: each candidate passes through the **same shared-tree
   guard** the hook/MCP grant uses (["Never a shared, multi-tenant
   tree"](#hooks-and-mcp-under-a-sandbox)), so a directory at or above your home,
-  the session's worktree, or a temp root — or fewer than two components deep — is
+  the session's worktree, or a temp root, or fewer than two components deep, is
   refused. That is why a `$DEVELOPER_DIR` pointing at `/Users` cannot gut
   `restricted` mode: the denylist alone could not stop it, since it drops roots at
   or *beneath* a masked path and such a root sits above them.
@@ -267,10 +301,10 @@ An individual filesystem call already in progress may still block until it retur
   `fatal: unable to access '<home>/.gitconfig': Operation not permitted`, because
   that config sits under `$HOME` and the mode grants no home read.
 
-  **The user's global git config files are readable in `restricted`, read-only**
-  (ruled 2026-08-07). They are the two files `git-config(1)` names under FILES:
+  **The user's global git config files are readable in `restricted`, read-only**.
+  They are the two files `git-config(1)` names under FILES:
   `$XDG_CONFIG_HOME/git/config` (with `$HOME/.config` standing in for an unset
-  `XDG_CONFIG_HOME`) and `~/.gitconfig` — git reads both when both exist, so both
+  `XDG_CONFIG_HOME`) and `~/.gitconfig`. Git reads both when both exist, so both
   are granted. With them, `git --version` and a full `git commit` succeed under
   `restricted` against the configuration the developer really has.
 
@@ -290,12 +324,12 @@ An individual filesystem call already in progress may still block until it retur
     two config FILES are granted, never `$HOME` and never the `~/.config` or
     `~/.config/git` directories. A file that does not exist contributes nothing and
     never fails session start; a path that names a directory is refused outright.
-    File-exactness is enforced where the candidates are *probed* — a candidate is
-    admitted only if it exists and is not a directory — and not by the shared-tree
+    File-exactness is enforced where the candidates are *probed* (a candidate is
+    admitted only if it exists and is not a directory), not by the shared-tree
     guard, which admits directories by design because the toolchain and hook/MCP
     grants need it to. (This grant is not the only one that may name a path under
     your home directory: the [hook and MCP infrastructure
-    grant](#hooks-and-mcp-under-a-sandbox) can too, deliberately — a plugin
+    grant](#hooks-and-mcp-under-a-sandbox) can too, deliberately: a plugin
     directory under `~/.claude` is the ordinary case. "Nothing else in `$HOME` is
     readable" would therefore be false; what is true is that *this* grant adds
     nothing else.)
@@ -320,7 +354,7 @@ An individual filesystem call already in progress may still block until it retur
     the worktree and cannot browse the config.
 
   Because the config becomes readable, settings in it now take effect inside the
-  sandbox — `rerere.enabled=true`, for instance, makes `git commit` create
+  sandbox. For instance, `rerere.enabled=true` makes `git commit` create
   `<common>/rr-cache`. That is the intended behaviour: the mode runs the
   developer's git, not a blanked-out one.
 
@@ -334,8 +368,7 @@ An individual filesystem call already in progress may still block until it retur
   The project's `.gitignore`, `.gitattributes`, and `.git/info/exclude` are
   unaffected. Move needed rules into the repository, or use `--sandbox off` only
   if you accept removing sandbox confinement. This is a known limitation, not a
-  configuration mistake; see
-  [design discussion](https://github.com/prime-radiant-inc/evener/issues/4234).
+  configuration mistake.
 
   **macOS Git uses the readable developer toolchain directly.** The environment
   floor inserts the active developer directory's `usr/bin` before the first
@@ -359,8 +392,8 @@ receive a warning. The table below describes requested modes, not that fallback.
 
 | Host capability | Modes that run | Otherwise |
 |---|---|---|
-| Linux with a working bubblewrap (unprivileged user namespaces usable) | all modes, `--sandbox-net` on or off | — |
-| macOS with `/usr/bin/sandbox-exec` (present on every stock install) | all modes, `--sandbox-net` on or off | — |
+| Linux with a working bubblewrap (unprivileged user namespaces usable) | all modes, `--sandbox-net` on or off | none |
+| macOS with `/usr/bin/sandbox-exec` (present on every stock install) | all modes, `--sandbox-net` on or off | none |
 | Linux without a usable bubblewrap, Windows, macOS without `sandbox-exec`, any other OS | `off` only | any non-off mode refuses to start |
 
 On Linux, "bubblewrap usable" means more than the binary being present: Evener runs a
@@ -407,7 +440,7 @@ On macOS the floor's check is whether `/usr/bin/sandbox-exec` exists, which
 always answers, so a Mac never starts unconfirmed.
 
 When the host cannot satisfy a requested mode, the refusal is a legible start-time
-error naming the mode and the reason — the session never silently runs unconfined.
+error naming the mode and the reason. The session never silently runs unconfined.
 This holds on resume too: a session persisted with a sandbox mode re-resolves its
 policy against the *current* host at resume time, so a host that can no longer
 enforce the mode fails the resume closed instead of resuming unconfined. The
@@ -453,8 +486,8 @@ those paths.
 
 On Linux, bubblewrap only masks paths that exist on disk at spawn time, so
 Evener pre-creates an absent active MCP OAuth store root with owner-only
-permissions before starting the sandbox — preventing a later OAuth login from
-creating a directory readable inside an already-running sandbox — and refuses
+permissions before starting the sandbox. This prevents a later OAuth login from
+creating a directory readable inside an already-running sandbox. Evener refuses
 startup if a masked MCP OAuth store root is a broken symlink. Inactive fallback
 store roots are created best-effort when writable and still fail startup on a
 broken symlink.
@@ -528,29 +561,29 @@ are not a user configuration surface. The pseudo-filesystem floor (`/proc`,
 
 ## Git config and hooks are read-only
 
-In the writable modes, git's object store works normally — objects, refs, the
+In the writable modes, git's object store works normally: objects, refs, the
 index, logs, and packed-refs are writable, so `commit`, `add`, and `checkout`
 succeed. `rr-cache` is writable too: it is git working state (recorded conflict
 resolutions), it is what `git commit` creates for itself when `rerere.enabled=true`,
-and it carries no directive git reads — so granting it costs nothing that config
+and it carries no directive git reads, so granting it costs nothing that config
 and hook protection depends on. The packed-refs grant also covers the two fixed
 sibling names git rewrites it through (`packed-refs.lock` and `packed-refs.new`,
 renamed into place), so `git pack-refs` and the ref packing a commit triggers work
 too. The two backends reach that outcome differently: Seatbelt names the granted
-entries, while bubblewrap — which grants by mounting, and cannot express "may
-create exactly this filename in a read-only directory" — binds a linked worktree's
+entries, while bubblewrap (which grants by mounting, and cannot express "may
+create exactly this filename in a read-only directory") binds a linked worktree's
 or submodule's shared common `.git` writable as a whole **directory** and re-binds
 the protected surfaces read-only on top of it. The two backends therefore reach
 the same *outcome* through different breadth: inside that shared common dir Linux
-also leaves the metadata nobody named — `HEAD`, `ORIG_HEAD`, `info` — writable,
+also leaves the metadata nobody named (`HEAD`, `ORIG_HEAD`, `info`) writable,
 where macOS denies them. Everything below stays denied on both.
 
 But every git **config and hook** surface is read-only:
 
 - `.git/config`, per-worktree config (`config.worktree`), submodule configs
   (`.git/modules/*/config`), and `.git/hooks`.
-- The two redirect files a git dir carries — `commondir` (which common dir git
-  reads config from) and `gitdir` — are write-denied for the same reason: a
+- The two redirect files a git dir carries, `commondir` (which common dir git
+  reads config from) and `gitdir`, are write-denied for the same reason: a
   repointed `commondir` makes git read an attacker-controlled `core.hooksPath`.
 - In a linked worktree, git's own writes land under
   `<main>/.git/worktrees/<id>/`; the main repo's `.git/config` is read-granted
@@ -562,7 +595,7 @@ filesystem and leaves it there after the session. So Evener pre-creates an absen
 `commondir` holding `.` before pinning it: an empty `commondir` is fatal to git
 forever after, and `.` is both the only content git accepts and exactly what a git
 dir without the file already means (it is its own common dir). No other protected
-surface is pre-created — none has content that could be more correct than the empty
+surface is pre-created: none has content that could be more correct than the empty
 file or directory the mount leaves, and an empty `config`, `config.worktree`,
 `gitdir`, or `hooks` carries no directive.
 
@@ -608,8 +641,8 @@ persistent write roots are redirected into session scratch, as detailed below.
   also depends on each root's filesystem: a root the host refuses as an
   unprivileged overlay lower (one on an overlayfs root, or a network mount; the
   kernel returns EINVAL) is probed once per root and left out of the overlay
-  rather than aborting every spawn, and the cache variables naming it —
-  including npm's and cargo's own defaults under it — go to the session scratch.
+  rather than aborting every spawn, and the cache variables naming it
+  (including npm's and cargo's own defaults under it) go to the session scratch.
   More generally, an npm or cargo cache the overlay does not serve and that no
   persistent write root covers is redirected into the session scratch, so a
   child that resolves its own default (a clean environment with no `HOME`) is
@@ -631,7 +664,7 @@ persistent write roots are redirected into session scratch, as detailed below.
   that spawn gets `GOENV=off`, since reading it would block it too; once the
   file is readable again, spawns read it as usual.
 - Where overlay is unavailable (macOS/Seatbelt, or a bubblewrap without overlay
-  support — including bubblewrap 0.9.0), the cache **degrades to a session-private
+  support, including bubblewrap 0.9.0), the cache **degrades to a session-private
   redirect**: `GOCACHE`, `npm_config_cache`, and `CARGO_HOME` point into the session
   temp (a cold cache), never to a persistent-writable location. GOMODCACHE is
   redirected alongside GOCACHE, because an ambient value can name any directory.
@@ -675,7 +708,7 @@ sandbox root by design), so a `go` invocation inside a sandboxed session logs
 one denied-write line to stderr (`error acquiring upload token: ... operation
 not permitted`) and continues; the command's exit code is unaffected.
 `GOTELEMETRY` was considered as an env-floor fix but is a **report-only** `go
-env` value — the Go toolchain does not read it from the process environment
+env` value: the Go toolchain does not read it from the process environment
 (`go env -w GOTELEMETRY=off` itself fails with "GOTELEMETRY cannot be
 modified"), so setting it in the floor would have been a no-op. The only ways
 to actually silence the line are a per-session `HOME` redirect or granting a
@@ -684,7 +717,7 @@ than the problem warrants. Evener leaves the warning visible rather than set an
 ineffective environment variable.
 
 ssh-agent and gpg-agent Unix sockets are not bind-mounted into the sandbox, and
-spawned commands inherit no Evener file descriptors beyond stdio — not Evener's live
+spawned commands inherit no Evener file descriptors beyond stdio: not Evener's live
 LLM-API connection, not a credential fd.
 
 ## Network
@@ -696,10 +729,10 @@ tools that default to deny.)
 On macOS, `restricted` mode with `net=on` narrows outbound further: a spawned
 process may use TCP and UDP, reach the mDNSResponder resolver socket
 (`/private/var/run/mDNSResponder`), and connect to AF_UNIX sockets only under its
-granted read roots — never every socket on the host. A socket under a masked
+granted read roots, never every socket on the host. A socket under a masked
 path (for example a gpg-agent socket in `~/.gnupg` inside the worktree) stays
 unreachable even when its read root is granted. `read-only` and
-`workspace-write` keep the permissive-with-warnings outbound policy (#4224).
+`workspace-write` keep the permissive-with-warnings outbound policy.
 
 `--sandbox-net off` governs the **tool plane**:
 
@@ -708,7 +741,7 @@ unreachable even when its read root is granted. `read-only` and
   macOS uses Seatbelt network restrictions. This can break tests that start or
   connect to a local server. MCP server subprocesses retain network access;
   see [Hooks and MCP under a sandbox](#hooks-and-mcp-under-a-sandbox).
-- Evener-process tool egress — `web_fetch` and `web_search` — is disabled with a
+- Evener-process tool egress (`web_fetch` and `web_search`) is disabled with a
   legible error. These are model-directed egress and stay refused under net=off
   regardless of the MCP network exception.
 - Provider-native web egress (server-side web search or fetch the provider runs for
@@ -717,25 +750,23 @@ unreachable even when its read root is granted. `read-only` and
   cannot inspect.
 
 What `--sandbox-net off` does **not** touch: the LLM inference traffic itself. The
-agent still talks to its model — `net=off` never promised otherwise.
+agent still talks to its model; `net=off` never promised otherwise.
 
 ## Denials
 
 A denied operation returns a **typed, legible error** the model can reason about
 (the tool, the mode, and the offending path by basename), not a silent failure or a
-retry loop. In-process file-tool denials know the exact path; kernel denials are
-attributed best-effort from the command and its output-so-far. Every denial carries
-a redaction contract — `sandbox.DeniedError.Redacted` reduces the path to a
-basename, or to `<denied>` for a secret surface — so nothing that logs a denial
-records the file contents or a full secret path. (No audit sink is wired yet.)
+retry loop. File-tool denials know the exact path; for spawned processes the path
+is a best guess from the command and its output. A redacted denial keeps only the
+basename, or `<denied>` for a secret path, so a log of it holds no file contents
+or full secret path. There is no audit log of denials.
 
 In a non-interactive session a denial is final. In an interactive root session with a
 UI client attached (subscribed to the thread), a `read_file`, `write_file`, or
 `edit_file` denial for being outside the sandbox's roots can be escalated to a
-human-gated approval card — "Allow" / "Deny" in the web UI or the native app —
+human-gated approval card ("Allow" / "Deny" in the web UI or the native app)
 that blocks the tool call until answered
-(`evener/sandbox/escalation/requested` → `evener/sandbox/escalation/resolve`, see
-[docs/appwire-protocol.md](appwire-protocol.md)). Shell/kernel denials, `apply_patch`,
+(see the [client protocol](appwire-protocol.md)). Shell/kernel denials, `apply_patch`,
 the browse tools, and a masked/git-protected/symlinked/escape denial all stay final,
 exactly as a non-interactive session. The model can never trigger, approve, or
 observe an approval: the escalation and its resolution never enter session history.
@@ -775,16 +806,16 @@ their persisted policy against the current host. See
 
 ## Hooks and MCP under a sandbox
 
-Hooks and MCP servers are session **infrastructure**, so they work in every mode
-(ruled 2026-08-06). The session's configured hook and MCP-server paths join the
-spawned layer's **read/exec** surface in all modes — including `restricted`, whose
+Hooks and MCP servers are session **infrastructure**, so they work in every mode.
+The session's configured hook and MCP-server paths join the
+spawned layer's **read/exec** surface in all modes, including `restricted`, whose
 spawned processes otherwise read only the worktree. Without this, a hook script
 installed in the plugin cache died with exit 126, "Operation not permitted", and
 took the session's first steering input with it.
 
 - **Hook commands** (SessionStart, PreToolUse, PostToolUse, …) run under the session
   sandbox, same as any model-authored spawned process, with their configured paths
-  granted — including staying network-severed under `net=off`.
+  granted, including staying network-severed under `net=off`.
 - **stdio MCP servers** are spawned under the session sandbox. Trusted
   configuration layers can add read/exec roots for their programs and scripts;
   project configuration cannot. Filesystem confinement, the exec floor, and file
@@ -793,16 +824,16 @@ took the session's first steering input with it.
   launch authorized them.
 
 The network exception is granted to **launch-authorized** MCP servers only. An
-MCP server is trusted infrastructure — and so keeps egress under `net=off` when a
-model-authored spawn would lose it — when its config comes from a layer the model
+MCP server is trusted infrastructure, and so keeps egress under `net=off` when a
+model-authored spawn would lose it, when its config comes from a layer the model
 cannot write (the global config, `--mcp-config` files, `--mcp` inline specs, or a
 plugin directory), **or** when it is a project server the launch read and
 authorized:
 
 - **Launch-authorized project MCP servers keep the network exception.** The
   launch is the trust decision: the user started a session against this
-  repository's `.evener/mcp.json`, so the entries it read at startup — and only
-  those, matched per server by their own bytes — are the ones the exception
+  repository's `.evener/mcp.json`, so the entries it read at startup, and only
+  those, matched per server by their own bytes, are the ones the exception
   covers. A server whose entry is unchanged since that read keeps it, including
   when the same committed file resolves in a linked worktree of the same
   repository.
@@ -816,7 +847,7 @@ authorized:
     are dialled by Evener's own process, which no sandbox wraps, so nothing else
     could withhold the host network from them.
   - **stdio entries run under ordinary sandbox confinement.** They are still
-    admitted — their local tools work — but with the ordinary confinement rather
+    admitted (their local tools work), but with the ordinary confinement rather
     than the trusted-infrastructure carve-out, so `net=off` severs their egress
     (`--unshare-net` on Linux, the Seatbelt deny rule on macOS) while local
     tooling keeps working.
@@ -828,13 +859,13 @@ The grant is tightly bounded:
 
 - **Config-derived, never a glob.** The roots come from the plugin directories this
   session actually loads (`--plugin-dir` plus the enabled plugin registry) and the
-  stdio MCP servers this session actually configures — not from a
+  stdio MCP servers this session actually configures, not from a
   `~/.claude/plugins/*`-shaped pattern, which would both grant caches the session
   never loads and miss anything configured elsewhere.
 - **Only inputs the model cannot write.** MCP servers are read from the *trusted*
   layers only: the global config, `--mcp-config` files, and `--mcp` inline specs.
   The per-project layer (`<git root>/.evener/mcp.json`) is **excluded**, because it
-  sits inside the model's own write surface — a grant derived from it would let a
+  sits inside the model's own write surface: a grant derived from it would let a
   session widen its own box (plant the file, spawn a delegate with
   `sandbox=restricted`, read whatever you named), breaking the rule that the policy
   is fixed for the life of the session. This exclusion is only about filesystem
@@ -848,7 +879,7 @@ The grant is tightly bounded:
 - **Spawned layer only.** This grant gives the file tools no browse access to a hook
   or MCP path.
 - **The denylist still wins.** A hook or MCP path at or under a masked path is not
-  granted, and a denylisted subtree inside a granted path stays masked — the
+  granted, and a denylisted subtree inside a granted path stays masked: the
   pseudo-filesystem floor and the credential denylist are authoritative over this
   grant as over every other, except for Evener's own content (see the denylist
   section), which is how an installed plugin's hooks run from the plugin store.
@@ -868,7 +899,7 @@ contributes the directory holding it (an interpreter resolves a script's
 neighbours). A directory named directly as an argument grants nothing.
 
 A hook or server path the sandbox cannot safely serve fails that hook or server, not
-the session — the same outcome as before this grant existed. A failed SessionStart
+the session, the same outcome as before this grant existed. A failed SessionStart
 hook surfaces as one summarized warning line naming the hook and its exit code; its
 raw stderr never becomes the model's opening context.
 
@@ -879,7 +910,7 @@ Three boundary edges are deliberately documented as open rather than claimed clo
 - **A pre-existing hardlink** inside the worktree, or inside the read-only
   plugin and skills carve-out, to an out-of-tree secret is *readable* through it
   (path-based masking cannot see that two names share an inode). Nothing Evener
-  installs creates one: plugin installs clone or copy file contents. A *write* through such a hardlink does not propagate to the original —
+  installs creates one: plugin installs clone or copy file contents. A *write* through such a hardlink does not propagate to the original:
   the file tools write atomically via temp-plus-rename, which replaces the name with
   a fresh inode. This read residual is out of the [threat model](#threat-model).
 - **On Linux, a protected surface pinned into existence stays on disk.** bubblewrap
@@ -887,7 +918,7 @@ Three boundary edges are deliberately documented as open rather than claimed clo
   mountpoint is real, so an absent `config.worktree` or `gitdir` under a write root
   comes back as an empty file and an absent `hooks` as an empty directory, both
   surviving the session. Every one of those residues is inert to git, and the one
-  that would not be — `commondir` — is pre-created holding `.` instead. The tidy
+  that would not be, `commondir`, is pre-created holding `.` instead. The tidy
   alternative, leaving the surface unpinned, is exactly what the write denial
   exists to prevent, so the litter is accepted rather than removed.
 - **Daemon-socket masking is a targeted list** (docker, podman, containerd, dbus).
@@ -899,7 +930,7 @@ Three boundary edges are deliberately documented as open rather than claimed clo
 
 When Code Mode (`run_code`) runs JavaScript in the hidden `_code-worker`
 subprocess, Evener wraps that worker in a dedicated zero-filesystem,
-zero-network OS sandbox independent of the session's shell policy — bubblewrap
+zero-network OS sandbox independent of the session's shell policy: bubblewrap
 on Linux (an empty tmpfs root with only the worker binary read-only, plus
 minimal loader library dirs for dynamically linked builds, and `--unshare-net`)
 and Seatbelt (`sandbox-exec`) on macOS. Every filesystem or host action flows
@@ -914,13 +945,13 @@ The macOS backend is Seatbelt (`/usr/bin/sandbox-exec`), driven from the same po
 model as bubblewrap so all modes are expressible; caches are always served
 session-private (there is no overlay on macOS), and the `sandbox-exec` path is
 hard-coded as a PATH-injection defense. A host without `/usr/bin/sandbox-exec`
-refuses an explicitly requested sandbox mode — the same
+refuses an explicitly requested sandbox mode, the same
 [fail-closed floor](#the-fail-closed-floor) as a Linux host without usable bubblewrap.
 
 Seatbelt policies canonicalize every granted and denied root through symlink and
-firmlink resolution (`/tmp` → `/private/tmp` is pinned by test). Seatbelt judges the
+firmlink resolution (`/tmp` → `/private/tmp`). Seatbelt judges the
 path a process *actually names*, so a read root reached through a symlink is granted
-under **both** spellings — its canonical target and its literal name — otherwise a
+under **both** spellings (its canonical target and its literal name); otherwise a
 dotfile-managed `~/.gitconfig` would be denied at the link even with its target
 granted. The literal spelling is an alias, not extra reach: granting a symlink's own
 name alone does not make an ungranted (or masked) target readable through it, which
@@ -929,14 +960,12 @@ is verified against the real kernel. Per-worktree Git config denies
 root-scoped Seatbelt rules seeded from the common Git directory's `worktrees/`
 root rather than enumerating every worktree individually; this protects
 worktrees created mid-session from session start, while any symlink-escaped
-config path keeps its own per-path deny. A live parity
-suite runs the generated profiles under the real `sandbox-exec` when
-`EVENER_SEATBELT_LIVE=1` is set.
+config path keeps its own per-path deny.
 
 ## Related
 
-- [docs/developing-evener/worktrees.md](developing-evener/worktrees.md) — the worktree model that backs delegate
+- [docs/developing-evener/worktrees.md](developing-evener/worktrees.md): the worktree model that backs delegate
   isolation.
-- [Environment variables](environment-variables.md) — the environment variables Evener reads.
-- [docs/subagent-runtime-contracts.md](subagent-runtime-contracts.md) — the runtime
+- [Environment variables](environment-variables.md): the environment variables Evener reads.
+- [docs/subagent-runtime-contracts.md](subagent-runtime-contracts.md): the runtime
   contracts subagents, plugins, and hooks operate under.

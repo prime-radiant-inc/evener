@@ -1,0 +1,89 @@
+// Builds the interactive demo and the stills the site shows of it, into the
+// staged public directory. Run after prepare.mjs, which clears that directory.
+// The stills come from the bundle just built, so they always show the workspace
+// the demo runs.
+import { execFile } from "node:child_process";
+import { mkdir, stat } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { chromium } from "@playwright/test";
+import { site } from "./prepare.mjs";
+
+const frontend = path.join(site, "../cmd/evener-hub/frontend");
+const publicDir = path.join(site, ".generated/public");
+const demoDir = path.join(publicDir, "demo");
+const stillsDir = path.join(publicDir, "stills");
+const ORIGIN = "http://demo.localhost";
+
+async function buildDemo() {
+  const vite = path.join(frontend, "node_modules/vite/bin/vite.js");
+  await stat(vite).catch(() => {
+    throw new Error(
+      "The demo needs the frontend install: run `make web-preflight` from the repository root.",
+    );
+  });
+  await promisify(execFile)(
+    process.execPath,
+    [vite, "build", "--config", "scripts/site-demo.vite.config.mjs", "--outDir", demoDir, "--emptyOutDir"],
+    { cwd: frontend, maxBuffer: 32 * 1024 * 1024 },
+  );
+}
+
+async function openDemo(browser, theme, viewport) {
+  const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: theme });
+  // The bundle is static, so it is served from disk without a listener.
+  await page.route(`${ORIGIN}/**`, (route) =>
+    route.fulfill({ path: path.join(publicDir, new URL(route.request().url()).pathname) }),
+  );
+  await page.goto(`${ORIGIN}/demo/index.html?theme=${theme}`);
+  await page.getByRole("radio").first().waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  return page;
+}
+
+// The finished session, with its edit open: a failing check, the change, the
+// same check passing.
+async function captureEvidence(browser, theme) {
+  const page = await openDemo(browser, theme, { width: 1000, height: 1000 });
+  await page.getByText("Fix rounding on the printed").first().click();
+  await page.getByText("3 steps").click();
+  await page.getByRole("button", { name: "Edited tidewatch/printing.py" }).click();
+  // Off the list, so its hover card closes before the capture.
+  await page.mouse.move(990, 700);
+  await page.evaluate(() => document.activeElement?.blur());
+  const request = await page.getByText("The printed schedule says").boundingBox();
+  const answer = await page.getByText("One line changed in").boundingBox();
+  await page.locator("[role=tooltip], [data-popover]").waitFor({ state: "detached" });
+  const top = request.y - 48;
+  await page.screenshot({
+    path: path.join(stillsDir, `evidence-${theme}.png`),
+    clip: { x: 284, y: top, width: 716, height: answer.y + answer.height + 24 - top },
+  });
+}
+
+async function captureStills() {
+  await mkdir(stillsDir, { recursive: true });
+  const browser = await chromium.launch({ channel: process.env.DOCS_BROWSER_CHANNEL || undefined });
+  try {
+    await Promise.all(
+      ["light", "dark"].flatMap((theme) => [
+        captureEvidence(browser, theme),
+        openDemo(browser, theme, { width: 1160, height: 700 }).then((page) =>
+          page.screenshot({ path: path.join(stillsDir, `workspace-${theme}.png`) }),
+        ),
+        openDemo(browser, theme, { width: 390, height: 700 }).then((page) =>
+          page.screenshot({ path: path.join(stillsDir, `phone-${theme}.png`) }),
+        ),
+      ]),
+    );
+  } finally {
+    await browser.close();
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await buildDemo();
+  await captureStills();
+  console.log(`Built the demo and its stills in ${publicDir}.`);
+}
