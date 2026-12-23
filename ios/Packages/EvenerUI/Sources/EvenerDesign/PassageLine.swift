@@ -8,7 +8,8 @@ public enum PassageAttribute: AttributedStringKey {
 }
 
 /// The part of a drawn text from its start through the line that holds its
-/// tagged run. The bottom of these bounds is the bottom of that line.
+/// tagged run. The bottom of these bounds is the bottom of that line. In a
+/// code block they are as wide as the block must be to show the run's end.
 public struct PassageLine: PreferenceKey {
     public static let defaultValue: Anchor<CGRect>? = nil
 

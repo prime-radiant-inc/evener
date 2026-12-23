@@ -18,6 +18,11 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
     /// delivers several notifications as one block.
     public let noticeFragment: Int?
     private let passageStart: Int
+    /// Where the occurrence is in the text it was found in, in UTF-16 units.
+    public var utf16Range: Range<Int> {
+        let start = passageStart + before.utf16.count
+        return start..<(start + matched.utf16.count)
+    }
     public var anchor: String { "find:\(id.block):\(id.occurrence)" }
     public var afterAnchor: String { anchor + "-after" }
     /// The interactive row beside the passage, shared by occurrences in that row.
@@ -48,7 +53,7 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
         let source = returns.isEmpty ? original : original.replacingOccurrences(of: "\r\n", with: "\n")
         let shown = source == rendered ? nil : ShownCharacters(text, source: source)
         return matches.map { match in
-            var start = match.passageStart + match.before.utf16.count
+            var start = match.utf16Range.lowerBound
             start -= returns.prefix { $0 < start }.count
             let end = start + match.matched.utf16.count
             guard end <= source.utf16.count else { return nil }

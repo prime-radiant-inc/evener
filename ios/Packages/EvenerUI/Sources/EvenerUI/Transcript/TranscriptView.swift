@@ -211,9 +211,10 @@ private struct TranscriptPage: View {
     }
     /// Ends this view's standing as a reader of older pages.
     @State private var stopReading: (@MainActor () -> Void)?
-    /// The point the block of the match Find left shares with the page, so
-    /// the match's line is in sight.
-    @State private var keptMatchRest: (anchor: String, point: UnitPoint)?
+    /// The point a match's block shares with the page where the block is
+    /// taller, so the match's line is in sight. Find's bar and the keyboard
+    /// leave another room, so it holds only while Find is as it was.
+    @State private var matchRest: (anchor: String, finding: Bool, point: UnitPoint)?
 
     // A line of prose is comfortable to about seventy characters. The
     // column grows with the text size, so the count holds at every size.
@@ -589,7 +590,7 @@ private struct TranscriptPage: View {
     }
 
     private func revealMeasuredPassage(_ anchor: String, resting: UnitPoint?) {
-        keptMatchRest = resting.map { (anchor, $0) }
+        matchRest = resting.map { (anchor: anchor, finding: presentation.find != nil, point: $0) }
         if presentation.find != nil { show(anchor) }
         else if let resting { position.scrollTo(id: anchor, anchor: resting) }
         else { showBoardHit() }
@@ -602,11 +603,13 @@ private struct TranscriptPage: View {
     }
 
     private func openingAlignment(for anchor: String) -> UnitPoint {
+        if let matchRest, matchRest.anchor == anchor, matchRest.finding == (presentation.find != nil) {
+            return matchRest.point
+        }
         if presentation.find?.selected?.anchor == anchor
             || (presentation.boardHitAnchor != nil && presentation.readingPassage?.anchor == anchor) {
             return .center
         }
-        if let keptMatchRest, keptMatchRest.anchor == anchor { return keptMatchRest.point }
         return .top
     }
 
@@ -705,14 +708,16 @@ private struct TranscriptPage: View {
         }
     }
 
-    /// Brings the block Find is on to the middle of the screen.
+    /// Brings the match Find is on to the middle of the screen.
     private func show(_ blockID: String) {
         // The person asked to go there, so the end no longer holds them,
         // even when Reduce Motion makes the move a still jump.
         opening = blockID
         presentation.leftEnd()
         presentation.settled(on: blockID)
-        withAnimation(reduceMotion ? nil : .default) { position.scrollTo(id: blockID, anchor: .center) }
+        withAnimation(reduceMotion ? nil : .default) {
+            position.scrollTo(id: blockID, anchor: openingAlignment(for: blockID))
+        }
     }
 
     /// The name this view asks for older pages under.
@@ -786,6 +791,7 @@ private struct TranscriptList: View {
     /// its block shares with the room, where the block is taller than that.
     private struct PassageLayout: Equatable {
         let anchor: String
+        let finding: Bool
         let standsApart: Bool
         var resting: CGFloat?
         var room: CGFloat?
@@ -831,7 +837,9 @@ private struct TranscriptList: View {
         let measured = measuredInline?.anchor == selected?.anchor ? measuredInline : nil
         let standsApart = inline != nil && measuresInline
             && PassagePlacement.standsApart(blockHeight: measured?.height, room: viewportHeight)
-        let layout = passageLayout(of: selected, standsApart: standsApart, measured: inline == nil ? nil : measured)
+        // Code is one piece while Find is open too.
+        let restsByLine = !measuresInline && inline != nil || selectedIndex.map { blocks[$0].isCode } == true
+        let layout = passageLayout(of: selected, standsApart: standsApart, measured: restsByLine ? measured : nil)
         let runs = division.divide(blocks, at: selectedIndex)
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(runs.above) { block in row(displayed(block), words: words) }
@@ -879,15 +887,15 @@ private struct TranscriptList: View {
     }
 
     /// How the page rests on `match`; nil once the reader has scrolled away
-    /// from a match Find left. That match rests by its line, in the room the
-    /// heading and the composer leave as they come back.
+    /// from a match Find left. A block `measured` for it rests by the
+    /// match's line, in the room the bars and the keyboard leave, until the
+    /// reader scrolls.
     private func passageLayout(
         of match: TranscriptMatch?, standsApart: Bool, measured: MeasuredPassage?
     ) -> PassageLayout? {
         guard let match else { return nil }
-        var layout = PassageLayout(anchor: match.anchor, standsApart: standsApart)
-        guard activePassageAnchor == nil else { return layout }
-        guard match.anchor == heldAnchor else { return nil }
+        var layout = PassageLayout(anchor: match.anchor, finding: presentation.find != nil, standsApart: standsApart)
+        guard match.anchor == heldAnchor else { return activePassageAnchor == nil ? nil : layout }
         if let measured, let line = measured.line, let viewportHeight,
            let resting = PassagePlacement.resting(line: line, blockHeight: measured.height, room: viewportHeight) {
             layout.resting = resting
@@ -911,16 +919,12 @@ private struct TranscriptList: View {
         let passage = FindPassage(result: match, includesContext: !useExactAnchor, isCurrent: true, words: words)
             .frame(maxWidth: .infinity, alignment: .leading)
         let time = TranscriptTime(timestamp: navigating ? block.timestamp : nil)
-        if let inline, !useExactAnchor {
-            inline
-                .equatable()
-                .backgroundPreferenceValue(PassageLine.self) { line in
-                    GeometryReader { proxy in
-                        let measured = MeasuredPassage(
-                            anchor: match.anchor, height: proxy.size.height, line: line.map { proxy[$0].maxY })
-                        Color.clear.onChange(of: measured, initial: true) { measuredInline = measured }
-                    }
-                }
+        if block.isCode {
+            measuring(CodeMatchRow(block: block, match: match, words: words, navigating: navigating,
+                                   scope: scope, shelf: shelf, openImage: openImage), match: match)
+                .id(match.anchor)
+        } else if let inline, !useExactAnchor {
+            measuring(inline.equatable(), match: match)
                 .id(match.anchor)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("find.passage")
@@ -976,6 +980,17 @@ private struct TranscriptList: View {
         }
     }
 
+    /// `row`, which reports the `PassageLine` of `match`, measured as it is drawn.
+    private func measuring(_ row: some View, match: TranscriptMatch) -> some View {
+        row.backgroundPreferenceValue(PassageLine.self) { line in
+            GeometryReader { proxy in
+                let measured = MeasuredPassage(
+                    anchor: match.anchor, height: proxy.size.height, line: line.map { proxy[$0].maxY })
+                Color.clear.onChange(of: measured, initial: true) { measuredInline = measured }
+            }
+        }
+    }
+
     private func inlinePassage(_ block: TranscriptBlock, match: TranscriptMatch, words: String) -> TranscriptBlockView? {
         switch block.content {
         case .prose(let reply):
@@ -1000,7 +1015,6 @@ private struct TranscriptList: View {
         case .prose(let reply):
             switch reply.row?.content {
             case .paragraph(let text): return canSplit(text) ? .prose : nil
-            case .codeBlock: return finding ? .code : nil
             default: return finding ? .prose : nil
             }
         case .row(let row, _):
@@ -1028,11 +1042,10 @@ private struct TranscriptList: View {
     }
 
     private enum PassageStyle: ViewModifier {
-        case code, prose, message
+        case prose, message
 
         func body(content: Content) -> some View {
             switch self {
-            case .code: content.textStyle(.code).readingCodeSize()
             case .prose: content.textStyle(.prose)
             case .message: content.textStyle(.message)
             }

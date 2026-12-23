@@ -3066,20 +3066,46 @@ final class TranscriptTests: EvenerUITestCase {
         checkTimeAtPassage(findReplyPassage("reconciliation"))
     }
 
-    func testPullingAtAShortCodeExcerptDuringFind() {
+    /// A match in sight in a code block is marked there: the block is the
+    /// passage and carries the time, and nothing is repeated under it.
+    func testPullingAtACodeBlockWithItsMatchInSightDuringFind() {
         let query = "bulk_replay_cap"
         let passage = findReplyPassage(query)
         let code = waitFor(element("markdown.codeLines", holding: query))
         let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
+        let holding = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", query))
+        waitUntil("the block is the passage, and nothing else has the match") {
+            holding.count == 1 && passage.exists && passage.frame.insetBy(dx: -1, dy: -1).contains(code.frame)
+        }
+        waitUntilStill(passage, "Find came to rest")
+        shot("find-code-match-in-sight", wholeScreen: true)
         checkTimeAtPassage(passage)
-        let sourceTop = code.frame.minY - 50
-        let excerptTop = passage.frame.minY
-        XCTAssertLessThan(code.frame.minY, excerptTop)
-        XCTAssertFalse(clocks.allElementsBoundByIndex.contains { (sourceTop..<(excerptTop - 12)).contains($0.frame.minY) })
         tap("find.done")
         waitUntilGone(element("find.field"))
         XCTAssertTrue(code.exists)
         XCTAssertFalse(clocks.allElementsBoundByIndex.contains { abs($0.frame.minY - passage.frame.minY) < 12 })
+    }
+
+    /// A code block cut to its first lines stays in one piece around a match
+    /// past them, with the match's line under it. Showing the whole block
+    /// moves the mark into it, and the block stays open.
+    func testFindKeepsALongCodeBlockWholeWithTheLineItCutsOffUnderIt() {
+        let query = "last_replay"
+        let passage = findReplyPassage(query)
+        waitUntilStill(passage, "Find came to rest")
+        shot("find-code-line-under-its-block", wholeScreen: true)
+        let expand = element("markdown.block.expand")
+        XCTAssertTrue(expand.exists, "the block is not in one piece")
+        XCTAssertLessThanOrEqual(expand.frame.maxY, passage.frame.minY + 1)
+
+        let line = passage.frame.height
+        visibleTranscriptAction("markdown.block.expand", searchEarlier: true).tap()
+        let holding = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", query))
+        waitUntil("the open block is the passage, with nothing under it") {
+            holding.count == 1 && passage.exists && passage.frame.height > line * 4
+        }
+        waitUntilStill(passage, "the open block came to rest")
+        shot("find-code-match-in-its-open-block", wholeScreen: true)
     }
 
     private func findReplyPassage(_ query: String) -> XCUIElement {

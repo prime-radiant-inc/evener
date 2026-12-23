@@ -1,10 +1,10 @@
-import EvenerDesign
 import EvenerMarkdown
 import Foundation
 import SwiftUI
 import Testing
 import UIKit
 @testable import EvenerCore
+@testable import EvenerDesign
 @testable import EvenerUI
 
 /// A text with a match marked in it says which of its lines the match is
@@ -13,6 +13,11 @@ import UIKit
 struct PassageLineTests {
     private static let lineCount = 12
     private static let lines = (1...lineCount).map { "Stage \($0) checked" }.joined(separator: "\n")
+
+    private struct Drawn: Equatable {
+        let line: CGRect?
+        let size: CGSize
+    }
 
     private func match(_ words: String, in source: String) throws -> TranscriptMatch {
         try #require(TranscriptMatch.occurrences(of: words, in: source, block: "block").first)
@@ -24,17 +29,15 @@ struct PassageLineTests {
         return MarkdownRowView(try #require(row.marking(match)))
     }
 
-    /// The bottom of the match's line in `view` on screen, and the view's height.
-    private func reported(by view: some View) throws -> (line: CGFloat, height: CGFloat) {
-        var reported: (line: CGFloat, height: CGFloat)?
+    /// `view` on screen in a column 320 points wide, with what it reports as
+    /// the line of its match once its layout has settled.
+    private func drawn(_ view: some View) throws -> Drawn {
+        var drawn: Drawn?
         let controller = UIHostingController(rootView: view
             .backgroundPreferenceValue(PassageLine.self) { line in
                 GeometryReader { proxy in
-                    let bottom = line.map { proxy[$0].maxY }
-                    let height = proxy.size.height
-                    Color.clear.onChange(of: bottom, initial: true) {
-                        if let bottom { reported = (bottom, height) }
-                    }
+                    let now = Drawn(line: line.map { proxy[$0] }, size: proxy.size)
+                    Color.clear.onChange(of: now, initial: true) { drawn = now }
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -43,33 +46,57 @@ struct PassageLineTests {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        for _ in 0..<20 where reported == nil {
+        for _ in 0..<10 {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             controller.view.layoutIfNeeded()
         }
-        return try #require(reported)
+        return try #require(drawn)
     }
 
-    private func expectLine(_ number: Int, of reported: (line: CGFloat, height: CGFloat)) {
-        let lineHeight = reported.height / CGFloat(Self.lineCount)
-        #expect(abs(reported.line - lineHeight * CGFloat(number)) < lineHeight / 2)
+    private func expectLine(_ number: Int, of drawn: Drawn) throws {
+        let line = try #require(drawn.line)
+        let lineHeight = drawn.size.height / CGFloat(Self.lineCount)
+        #expect(abs(line.maxY - lineHeight * CGFloat(number)) < lineHeight / 2)
     }
 
     @Test(arguments: [1, 7, 12]) func aReplysParagraphSaysWhichLineItsMatchIsOn(line: Int) throws {
         let match = try match("Stage \(line) ", in: Self.lines)
-        expectLine(line, of: try reported(by: paragraph(Self.lines, marking: match)))
+        try expectLine(line, of: drawn(paragraph(Self.lines, marking: match)))
     }
 
     @Test(arguments: [1, 7, 12]) func aSentMessageSaysWhichLineItsMatchIsOn(line: Int) throws {
         let match = try match("Stage \(line) ", in: Self.lines)
-        expectLine(line, of: try reported(by: SessionMarkdownText(Self.lines, keptMatch: match)))
+        try expectLine(line, of: drawn(SessionMarkdownText(Self.lines, keptMatch: match)))
     }
 
     /// The lines of a paragraph break where its width ends, not where its
     /// source does.
     @Test func theLastWordOfAWrappedParagraphIsOnItsLastLine() throws {
         let source = String(repeating: "Every reservation settles before the next batch. ", count: 12) + "Rollout"
-        let measured = try reported(by: paragraph(source, marking: match("Rollout", in: source)))
-        #expect(abs(measured.line - measured.height) < 1)
+        let drawn = try drawn(paragraph(source, marking: match("Rollout", in: source)))
+        #expect(abs(try #require(drawn.line).maxY - drawn.size.height) < 1)
+    }
+
+    /// The line of `words` in a code block holding `code`.
+    private func line(of words: String, inCode code: String) throws -> CGRect? {
+        let match = try match(words, in: code)
+        return try drawn(CodeBlockView(code: code, language: "js").environment(\.codePassage, match.utf16Range)).line
+    }
+
+    @Test func aCodeBlockSaysWhereAMatchIsOnlyAmongTheLinesItShows() throws {
+        let code = (1...40).map { "step_\($0)();" }.joined(separator: "\n")
+        let first = try #require(line(of: "step_1()", inCode: code))
+        let third = try #require(line(of: "step_3()", inCode: code))
+        #expect(third.maxY > first.maxY)
+        #expect(try line(of: "step_30()", inCode: code) == nil)
+    }
+
+    /// A match that runs off a code block's side needs more width than the
+    /// block has, whatever stands on the lines above it.
+    @Test func aCodeBlockSaysHowWideItMustBeToShowAMatch() throws {
+        let code = "const near = 1\nconst far = \"\(String(repeating: "a", count: 120))\"\nconst last = 2"
+        #expect(try #require(line(of: "near", inCode: code)).width < 320)
+        #expect(try #require(line(of: "aaa\"", inCode: code)).width > 320)
+        #expect(try #require(line(of: "last", inCode: code)).width < 320)
     }
 }

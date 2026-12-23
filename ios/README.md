@@ -291,7 +291,9 @@ Tap the result count beside the query to
 search the whole conversation, including older pages, thoughts and collapsed
 tool output. Find distinguishes repeated occurrences and keeps the selected
 passage in view when you close it. In a paragraph, a heading or a message you
-sent, the match stays marked where it is until you read on. Matches
+sent, the match stays marked where it is until you read on. In a code block it
+is marked where it is too; if the block cuts its line off or the line runs past
+the side, the line stands under the block. Matches
 inside a recorded agent receipt show the field and matching value. Offline,
 Previous and Next cycle through downloaded matches. Find marks results as
 partial when more history or item text remains on the hub. The open results
