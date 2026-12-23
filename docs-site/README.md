@@ -35,7 +35,7 @@ before either command. `DOCS_BROWSER_CHANNEL=chrome npx playwright test` selects
 an installed Chrome for the browser suite only; it does not replace that prerequisite.
 
 The browser suite starts and stops its own preview server. It answers the demo's
-question on the home page and full screen, switches setup routes, copies a
+question on the home page and full screen, copies a
 command, pipes the published installer into `sh`, and checks page widths,
 navigation, keyboard focus, local search and the AppWire table.
 It also builds an isolated two-page fixture with the production theme and checks
