@@ -186,25 +186,25 @@
       "source": "docs/evener-hub.md",
       "path": "docs/evener-hub.md",
       "title": "Run the hub",
-      "group": "Run the hub"
+      "group": "Operate"
     },
     {
       "source": "docs/evener-hub-remote-operations.md",
       "path": "docs/evener-hub-remote-operations.md",
       "title": "Remote machines",
-      "group": "Run the hub"
+      "group": "Operate"
     },
     {
       "source": "UPGRADING.md",
       "path": "docs/upgrading.md",
       "title": "Upgrading",
-      "group": "Run the hub"
+      "group": "Operate"
     },
     {
       "source": "docs/troubleshooting.md",
       "path": "docs/troubleshooting.md",
       "title": "Troubleshooting",
-      "group": "Run the hub"
+      "group": "Operate"
     },
     {
       "source": "docs/cli.md",

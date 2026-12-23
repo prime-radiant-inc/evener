@@ -2,6 +2,7 @@
 import AccessModes from "./AccessModes.vue";
 import CopyCommand from "./CopyCommand.vue";
 import DemoStage from "./DemoStage.vue";
+import Still from "./Still.vue";
 import { INSTALL } from "./install.mjs";
 </script>
 
@@ -59,8 +60,12 @@ import { INSTALL } from "./install.mjs";
         <p><a href="/docs/daily-work.html">A day with Evener</a></p>
       </div>
       <figure class="ev-still">
-        <img class="ev-light" src="/stills/evidence-light.png" width="720" height="560" loading="lazy" alt="A finished session: the failing print test, a one-line diff in printing.py, the same tests passing, and the agent's summary." />
-        <img class="ev-dark" src="/stills/evidence-dark.png" width="720" height="560" loading="lazy" alt="A finished session: the failing print test, a one-line diff in printing.py, the same tests passing, and the agent's summary." />
+        <Still
+          name="evidence"
+          :width="716"
+          :height="584"
+          alt="A finished session: the failing print test, a one-line diff in printing.py, the same tests passing, and the agent's summary."
+        />
       </figure>
     </section>
 

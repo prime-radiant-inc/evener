@@ -1,51 +1,114 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import { test, expect } from "@playwright/test";
 
-test("evener.org landing page, install switcher, screenshot tabs, and product pages work cleanly", async ({
+const PRODUCT_PAGES = ["/", "/surfaces.html", "/capabilities.html", "/install.html", "/security.html"];
+
+function collectErrors(page) {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  return errors;
+}
+
+// Answers the waiting agent and follows its work until the composer is free.
+async function answerAgent(workspace) {
+  const options = workspace.getByRole("radio");
+  const stop = workspace.getByTestId("composer-stop");
+  await options.first().check();
+  // The question card's only button sends the answers.
+  await options.first().locator("xpath=ancestor::*[.//button][1]//button").click();
+  await expect(options).toHaveCount(0);
+  await expect(stop).toBeVisible();
+  await expect(stop).toHaveCount(0, { timeout: 20_000 });
+}
+
+test("the home page demo starts on request, plays an answered question through, and follows the color scheme", async ({
   page,
 }) => {
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-
+  const errors = collectErrors(page);
   await page.goto("/");
-  await expect(page.locator("h1")).toBeVisible();
-
-  // Interactive install command switcher separates prepare/review from run
-  const install = page.getByTestId("install-widget");
-  await expect(install).toBeVisible();
-  const installTabs = install.getByRole("tab");
-  await expect(installTabs).toHaveCount(3);
-  await expect(installTabs.nth(0)).toHaveAttribute("aria-selected", "true");
-  await expect(install.getByTestId("install-prepare")).toContainText("less evener-install.sh");
-  await expect(install.getByTestId("install-prepare")).not.toContainText("sh evener-install.sh");
-  await expect(install.getByTestId("install-run")).toContainText("EVENER_INSTALL_VERSION=snapshot");
-  await installTabs.nth(1).click();
-  await expect(installTabs.nth(1)).toHaveAttribute("aria-selected", "true");
-  await expect(install.getByTestId("install-run")).toContainText("EVENER_INSTALL_VERSION=latest");
-
-  // Interactive UI showcase tabs load real captured images
-  const showcase = page.getByTestId("showcase-window");
-  const shotImg = showcase.locator("img");
-  await expect(shotImg).toBeVisible();
-  const initialSrc = await shotImg.getAttribute("src");
-  const showcaseTabs = page.getByRole("tablist", { name: "Interface walkthrough" }).getByRole("tab");
-  await expect(showcaseTabs).toHaveCount(4);
-  await showcaseTabs.nth(0).click();
-  await expect(shotImg).not.toHaveAttribute("src", initialSrc);
+  const demo = page.getByTestId("demo");
+  await expect(demo.locator("iframe")).toHaveCount(0);
   await expect
-    .poll(() => shotImg.evaluate((el) => el.complete && el.naturalWidth > 0))
+    .poll(() => demo.locator("img:visible").evaluate((image) => image.complete && image.naturalWidth > 0))
     .toBe(true);
 
-  // Navigate across all product pages with zero page errors and zero overflow
-  for (const route of ["/surfaces.html", "/capabilities.html", "/install.html", "/security.html"]) {
-    await page.goto(route);
-    await expect(page.locator("h1")).toBeVisible();
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-    ).toBe(true);
-  }
+  await demo.locator("figcaption a").click();
+  await expect(page).toHaveURL(/\/$/);
+  await answerAgent(demo.frameLocator("iframe"));
 
+  const scheme = () => demo.frameLocator("iframe").locator("html").getAttribute("data-theme");
+  const before = await scheme();
+  await page.locator(".VPNavBarAppearance .VPSwitchAppearance").click();
+  await expect.poll(scheme).not.toBe(before);
   expect(errors).toEqual([]);
 });
+
+test("a phone opens the demo full screen, and Back returns to the site", async ({ page }) => {
+  const errors = collectErrors(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByTestId("demo").locator("figcaption a").click();
+  await expect(page).toHaveURL(/\/try\.html$/);
+  await answerAgent(page.frameLocator("iframe"));
+  await page.goBack();
+  await expect(page.getByTestId("demo")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("setup shows different steps for each way of reaching a model", async ({ page }) => {
+  await page.goto("/install.html");
+  const options = page.getByRole("radio");
+  const count = await options.count();
+  expect(count).toBeGreaterThan(1);
+  const seen = new Set();
+  for (let index = 0; index < count; index++) {
+    await options.nth(index).check();
+    seen.add(await page.getByTestId("model-route").innerText());
+  }
+  expect(seen.size).toBe(count);
+});
+
+test("the copy button copies the command beside it", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  const command = page.locator(".ev-command").first();
+  await command.getByRole("button").click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe(await command.locator("code").innerText());
+});
+
+test("the published installer is the repository's, and piping it to sh runs it", async ({ request }) => {
+  const published = await (await request.get("/install.sh")).text();
+  expect(published).toBe(await readFile(new URL("../../install.sh", import.meta.url), "utf8"));
+  // A relative prefix is refused before anything is downloaded, which shows the
+  // piped script ran without reaching the network.
+  const home = await mkdtemp(path.join(os.tmpdir(), "install-pipe-"));
+  try {
+    const child = promisify(execFile)("sh", [], { env: { PATH: process.env.PATH, HOME: home, PREFIX: "relative" } });
+    child.child.stdin.end(published);
+    await expect(child).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("relative") });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+for (const width of [320, 390, 768, 1280]) {
+  test(`product pages fit a ${width}px viewport`, async ({ page }) => {
+    const errors = collectErrors(page);
+    await page.setViewportSize({ width, height: 844 });
+    for (const route of PRODUCT_PAGES) {
+      await page.goto(route);
+      await expect(page.locator("h1")).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    expect(errors).toEqual([]);
+  });
+}
 
 test("desktop keyboard navigation and local search use evener.org /docs/ routes", async ({
   page,
@@ -78,18 +141,10 @@ test("desktop keyboard navigation and local search use evener.org /docs/ routes"
   expect(errors).toEqual([]);
 });
 
-test("mobile navigation fits the viewport on home, product pages, and docs", async ({
+test("mobile docs navigation opens the collapsed reference and fits the viewport", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const route of ["/", "/surfaces.html", "/capabilities.html", "/install.html", "/security.html"]) {
-    await page.goto(route);
-    expect(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= innerWidth,
-      ),
-    ).toBe(true);
-  }
   await page.goto("/docs/index.html");
   expect(
     await page.evaluate(
@@ -97,10 +152,11 @@ test("mobile navigation fits the viewport on home, product pages, and docs", asy
     ),
   ).toBe(true);
   await page.getByRole("button", { name: "Menu", exact: true }).click();
-  await page
-    .locator(".VPSidebar")
-    .getByRole("link", { name: "AppWire protocol", exact: true })
-    .click();
+  const sidebar = page.locator(".VPSidebar");
+  const appwire = sidebar.locator('a[href="/docs/reference/appwire.html"]');
+  await expect(appwire).toBeHidden();
+  await sidebar.locator(".VPSidebarItem.collapsed .caret").click();
+  await appwire.click();
   await expect(page).toHaveURL(/\/docs\/reference\/appwire/);
   expect(
     await page.evaluate(

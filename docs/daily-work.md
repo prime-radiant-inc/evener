@@ -219,7 +219,10 @@ affects other browsers that have not chosen a local view. If the hub cannot
 accept a change, the screen reports it inline and keeps the previous value.
 Shortcut changes work the same way: a second browser shows them after it syncs.
 
-## Captured walkthrough
+<a id="captured-walkthrough"></a>
+
+<details>
+<summary>Screenshots of these controls in use</summary>
 
 These screenshots come from runs against a scripted test provider.
 
@@ -256,3 +259,5 @@ These screenshots come from runs against a scripted test provider.
 **Verified.** An interrupted marker precedes the continuation request and the report that `continued.json` was written.
 
 ![Daily web verified checkpoint](assets/tutorials/daily/web/verified.png)
+
+</details>

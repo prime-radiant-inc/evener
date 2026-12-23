@@ -1,6 +1,7 @@
 <script setup>
 import { nextTick, ref } from "vue";
 import DemoFrame from "./DemoFrame.vue";
+import Still from "./Still.vue";
 
 const running = ref(false);
 const frame = ref(null);
@@ -17,7 +18,8 @@ async function start(event) {
 </script>
 
 <template>
-  <figure class="ev-demo" data-testid="demo">
+  <!-- vp-raw: VitePress's router otherwise follows the link before start() can keep it here. -->
+  <figure class="ev-demo vp-raw" data-testid="demo">
     <figcaption>
       <a v-if="!running" class="ev-button" href="/try.html" @click="start">Try it: answer this agent</a>
       <span>
@@ -28,10 +30,8 @@ async function start(event) {
     <div class="ev-demo-stage">
       <DemoFrame v-if="running" ref="frame" />
       <a v-else class="ev-demo-poster" href="/try.html" tabindex="-1" aria-hidden="true" @click="start">
-        <img class="ev-light ev-wide" src="/stills/workspace-light.png" width="1160" height="700" loading="lazy" alt="" />
-        <img class="ev-dark ev-wide" src="/stills/workspace-dark.png" width="1160" height="700" loading="lazy" alt="" />
-        <img class="ev-light ev-narrow" src="/stills/phone-light.png" width="390" height="700" loading="lazy" alt="" />
-        <img class="ev-dark ev-narrow" src="/stills/phone-dark.png" width="390" height="700" loading="lazy" alt="" />
+        <span class="ev-wide"><Still name="workspace" :width="1160" :height="700" /></span>
+        <span class="ev-narrow"><Still name="phone" :width="390" :height="700" /></span>
       </a>
     </div>
   </figure>

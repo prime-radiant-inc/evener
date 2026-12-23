@@ -129,11 +129,10 @@ input:focus-visible,
 .VPNavBar.has-sidebar .content-body {
   background-color: var(--ev-surface-0) !important;
 }
-.VPNavBar.has-sidebar,
-.VPNavBar:not(.home) {
+.VPNavBar:not(.has-sidebar) {
   border-bottom: 1px solid var(--ev-edge);
 }
-.VPNavBar .divider {
+.VPNavBar:not(.has-sidebar) .divider {
   display: none;
 }
 .VPNavBarTitle .title {
@@ -230,12 +229,7 @@ input:focus-visible,
   font-size: clamp(1.6rem, 2.6vw, 2.1rem);
   line-height: 1.18;
 }
-.ev-page p,
-.ev-page ul,
-.ev-page ol,
-.ev-page dl,
-.ev-page dd,
-.ev-page figure {
+:where(.ev-page) :where(p, ul, ol, dl, dd, figure) {
   margin: 0;
 }
 .ev-page a:not(.ev-demo-poster) {
@@ -599,16 +593,10 @@ html:not(.dark) .ev-dark,
   .ev-wide {
     display: none;
   }
-  html:not(.dark) .ev-light.ev-narrow,
-  .dark .ev-dark.ev-narrow {
+  .ev-narrow {
     display: block;
   }
   .ev-hero {
     padding-top: 40px;
-  }
-}
-@media (max-width: 420px) {
-  .ev-try-bar h1 {
-    display: none;
   }
 }
