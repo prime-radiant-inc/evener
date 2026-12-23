@@ -344,6 +344,7 @@ no router (reserved).
 | `evener/settings/overview` | hub | [EmptyParams](#emptyparams) | [SettingsOverviewResponse](#settingsoverviewresponse) | Returns the settings overview field bag: hub/runtime, storage, agent roster, and probed MCP servers — the five template-only settings sections' data. |
 | `evener/settings/transcriptDisplay/get` | hub | [EmptyParams](#emptyparams) | [TranscriptDisplayDefaults](#transcriptdisplaydefaults) | Reads the canonical Desktop and Mobile transcript-display defaults. |
 | `evener/settings/transcriptDisplay/patch` | hub | [TranscriptDisplayDefaultsPatchParams](#transcriptdisplaydefaultspatchparams) | [TranscriptDisplayPatchResponse](#transcriptdisplaypatchresponse) | Updates one transcript-display default using an expected revision and returns the canonical value. |
+| `evener/settings/speech/set` | hub | [SpeechSettingsSetParams](#speechsettingssetparams) | [SpeechSettings](#speechsettings) | Selects the provider and model for draft transcription or turns it off with two empty fields. |
 | `evener/settings/keybindings/get` | hub | [EmptyParams](#emptyparams) | [KeybindingsOverrides](#keybindingsoverrides) | Reads the canonical user keybinding overrides (version, revision, rules). |
 | `evener/settings/keybindings/patch` | hub | [KeybindingsPatchParams](#keybindingspatchparams) | [KeybindingsOverrides](#keybindingsoverrides) | Replaces the user keybinding overrides using an expected revision and returns the canonical value. |
 | `evener/settings/agentsDoc/get` | hub | [EmptyParams](#emptyparams) | [AgentsDocResponse](#agentsdocresponse) | Reads the personal AGENTS.md under the user config root: its path, whether it exists, and its content. |
@@ -419,6 +420,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `evener/sandbox/escalation/resolved` | [SandboxEscalationResolved](#sandboxescalationresolved) | A previously-raised sandbox escalation left the pending set — resolved, turn-interrupted, or cleared by session close (M7); every OTHER subscribed client clears its now-stale copy of the card. |
 | `evener/acp/permissions/changed` | [ACPPermissionsChangedParams](#acppermissionschangedparams) | Replace the pending ACP permission cards for this thread. |
 | `evener/settings/transcriptDisplay/changed` | [TranscriptDisplayChangedParams](#transcriptdisplaychangedparams) | Broadcast after a transcript-display default changes; carries the layout, revision, and canonical configuration. |
+| `evener/settings/speech/changed` | [SpeechSettings](#speechsettings) | Broadcast after the Hub dictation selection changes. |
 | `evener/settings/keybindings/changed` | [KeybindingsOverrides](#keybindingsoverrides) | Broadcast after the user keybinding overrides change; carries the revision and canonical rules. |
 | `evener/settings/agentsDoc/changed` | [AgentsDocResponse](#agentsdocresponse) | Broadcast after the personal AGENTS.md is written; carries the new path, existence, and content. |
 | `evener/host/notification` | [HostNotificationParams](#hostnotificationparams) | Re-emits one host-owned config notification to the controller's browser clients tagged with the source host (component 07a); local notifications keep their unwrapped methods. This is the Go-side fan-out contract: the client-side unwrapping into host-scoped stores is component 07b, and no Go-side consumer exists here. |
@@ -5433,6 +5435,7 @@ Underlying Go kind: `string` (no struct fields).
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
+| `speech` | \*[appwire.SpeechSettings](#speechsettings) | yes |  |
 | `version` | string | yes |  |
 | `commit` | string | yes |  |
 | `buildChannel` | string | yes |  |
@@ -5542,6 +5545,26 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `commands` | [][appwire.CommandDescriptor](#commanddescriptor) |  |  |
 | `skills` | [][appwire.EvenerSkillInfo](#evenerskillinfo) | yes |  |
+
+
+### `SpeechSettings`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `revision` | uint64 |  |  |
+| `provider` | string |  |  |
+| `model` | string |  |  |
+| `available` | bool |  |  |
+| `wireModel` | string | yes |  |
+
+
+### `SpeechSettingsSetParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `expectedRevision` | uint64 |  |  |
+| `provider` | string |  |  |
+| `model` | string |  |  |
 
 
 ### `SubagentTally`
