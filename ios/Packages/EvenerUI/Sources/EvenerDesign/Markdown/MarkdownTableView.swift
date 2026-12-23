@@ -18,6 +18,7 @@ struct MarkdownTableView: View {
     @Environment(\.markdownInk) private var ink
     @Environment(\.markdownLinks) private var links
     @Environment(\.wrapsToolContent) private var wraps
+    @Environment(\.contentGround) private var ground
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -28,7 +29,7 @@ struct MarkdownTableView: View {
             } else if wraps {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 0, alignment: .topLeading), count: columns), spacing: 0) { cells }
             } else {
-                SidewaysScroll(ground: Theme.paper) {
+                SidewaysScroll(ground: ground) {
                     TableLayout(columns: columns, widestCell: widestCell + columnGap) { cells }
                 }
             }

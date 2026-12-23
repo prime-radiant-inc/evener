@@ -202,6 +202,7 @@ private struct BlockUnderRow: ViewModifier {
         content
             .padding(.horizontal, callBlockInset)
             .background(Theme.inset, in: shape)
+            .environment(\.contentGround, Theme.inset)
             // A changed line's tint runs to the block's edges and stops at
             // its corners.
             .clipShape(shape)

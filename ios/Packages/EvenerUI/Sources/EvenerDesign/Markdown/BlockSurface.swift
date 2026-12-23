@@ -81,6 +81,8 @@ extension EnvironmentValues {
     /// Tool evidence follows the width of the reading column, even for
     /// command output, file contents and Markdown nested inside a result.
     @Entry public var wrapsToolContent = false
+    /// What the content sits on, which a wide table fades into at its edges.
+    @Entry public var contentGround = Theme.paper
 
     /// Whether code, diff and output blocks show every line at once, with
     /// no preview and no control to show the rest.
