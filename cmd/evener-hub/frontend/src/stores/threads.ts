@@ -103,6 +103,7 @@ import {
 } from "@evener/appwire-client/state/mutation";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { createStore } from "zustand/vanilla";
 import { releaseSubagentRows } from "../panes/session/transcript/tools/subagentModuleStore";
 import {
@@ -9913,6 +9914,32 @@ export function useConversationModel(ref: string): ThreadModel | undefined {
     const model = state.threads.get(ref);
     return model && (conversationSnapshots.get(model) ?? model);
   });
+}
+
+// Transcript updates must not disturb a draft. Press handlers independently
+// check the live thread before dispatching a command or submitting input.
+export function useComposerModel(ref: string) {
+  return useThreadsStore(
+    useShallow((state) => {
+      const thread = state.threads.get(ref);
+      if (!thread) return undefined;
+      return {
+        harness: thread.harness,
+        parentRef: thread.parentRef,
+        status: thread.status,
+        capabilities: thread.capabilities,
+        capabilitySource: thread.capabilitySource,
+        resumeRequired: thread.resumeRequired,
+        resumeOnlyFoldable: thread.resumeOnlyFoldable,
+        queue: thread.queue,
+        diagnostics: thread.diagnostics,
+        skills: thread.skills,
+        tasks: thread.tasks,
+        goal: thread.goal,
+        activeTurnId: thread.activeTurnId,
+      };
+    }),
+  );
 }
 
 /**
