@@ -143,6 +143,73 @@ describe("per-delta projection work", () => {
     }
   });
 
+  test("a tail append and its later edit retain the settled prefix", () => {
+    const projector = createTranscriptProjector();
+    let model = hydratedTranscript(12);
+    const before = projector.project(model, CONFIG);
+    model = applyNotification(
+      model,
+      {
+        method: "history/updated",
+        params: {
+          threadId: "thr_incremental",
+          ref: "ref_incremental",
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: "inc", length: 13 },
+          turns: [{ id: "turn-appended", status: "completed", version: 1, itemsView: "" }],
+          items: [
+            {
+              type: "agentMessage",
+              id: "item-turn-appended-0",
+              turnId: "turn-appended",
+              text: "first tail item",
+              status: "completed",
+              position: { entry: 12, item: 0 },
+            },
+          ],
+        },
+      } as AnyNotification,
+      1002,
+    );
+    const appended = projector.project(model, CONFIG);
+    expect(appended.turns[0]).toBe(before.turns[0]);
+    expect(appended.turns.slice(0, 12).every((turn, index) => turn === before.turns[index])).toBe(true);
+    expect(appended).toEqual(projectThread(model, CONFIG));
+    expect(appended.anchors.at(-1)?.sourceIndex).toBe(36);
+
+    model = applyNotification(
+      model,
+      {
+        method: "history/updated",
+        params: {
+          threadId: "thr_incremental",
+          ref: "ref_incremental",
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: "inc", length: 14 },
+          turns: [],
+          items: [
+            {
+              type: "agentMessage",
+              id: "item-turn-appended-1",
+              turnId: "turn-appended",
+              text: "second tail item",
+              status: "completed",
+              position: { entry: 13, item: 0 },
+            },
+          ],
+        },
+      } as AnyNotification,
+      1003,
+    );
+    const edited = projector.project(model, CONFIG);
+    expect(edited.turns[0]).toBe(appended.turns[0]);
+    expect(edited.turns.slice(0, 12).every((turn, index) => turn === appended.turns[index])).toBe(true);
+    expect(edited).toEqual(projectThread(model, CONFIG));
+    expect(edited.anchors.at(-1)?.sourceIndex).toBe(37);
+  });
+
   test("an out-of-order item insert falls back to a full projection with the right rank order", () => {
     const projector = createTranscriptProjector();
     let model = openStream(hydratedTranscript(5));
@@ -269,13 +336,187 @@ describe("per-delta projection work", () => {
       1004,
     );
     const settled = projector.project(model, CONFIG);
-    // Settling replaces the streamed item's identity, so the position-sorted
-    // document really does change and the full path is right. What the reader
-    // sees must not: same projected turns, same text, same order.
+    // Settling replaces the streamed item's identity, so the live turn is
+    // re-projected. The settled prefix's ranks and projected turns stand.
+    expect(settled.turns[0]).toBe(streamed.turns[0]);
     expect(settled).toEqual(projectThread(model, CONFIG));
     expect(settled.turns.map((turn) => turn.id)).toEqual(streamed.turns.map((turn) => turn.id));
     const settledLive = settled.turns.at(-1)?.entries.at(-1);
     expect(settledLive?.item.text).toBe("done");
+  });
+
+  test("a later turn's interleaved item shifts an earlier turn's rank", () => {
+    const first = hydrateThread(
+      {
+        thread: {
+          id: "thr_interleaved",
+          sessionId: "sess_interleaved",
+          preview: "interleaved",
+          ephemeral: false,
+          modelProvider: "test",
+          createdAt: 1,
+          updatedAt: 1,
+          status: { type: "active" },
+          cwd: "/tmp/project",
+          cliVersion: "1.0.0",
+          source: "evener",
+          evener: { ref: "ref_interleaved", capabilities: {}, queue: { revision: 0 } },
+          turns: [
+            {
+              id: "turn-a",
+              status: "completed",
+              version: 1,
+              itemsView: "",
+              items: [
+                {
+                  type: "agentMessage",
+                  id: "a-0",
+                  turnId: "turn-a",
+                  text: "a0",
+                  status: "completed",
+                  position: { entry: 0, item: 0 },
+                },
+                {
+                  type: "agentMessage",
+                  id: "a-2",
+                  turnId: "turn-a",
+                  text: "a2",
+                  status: "completed",
+                  position: { entry: 2, item: 0 },
+                },
+              ],
+            },
+            {
+              id: "turn-b",
+              status: "completed",
+              version: 1,
+              itemsView: "",
+              items: [
+                {
+                  type: "agentMessage",
+                  id: "b-1",
+                  turnId: "turn-b",
+                  text: "b1",
+                  status: "completed",
+                  position: { entry: 1, item: 0 },
+                },
+              ],
+            },
+          ],
+        },
+        items: [],
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: "inc", length: 3 },
+      } as never,
+      "ref_interleaved",
+      1000,
+    );
+    const projector = createTranscriptProjector();
+    const before = projector.project(first, CONFIG);
+    expect(before.anchors.map((anchor) => [anchor.id, anchor.sourceIndex])).toEqual([
+      ["a-0", 0],
+      ["a-2", 2],
+      ["b-1", 1],
+    ]);
+    const updated = applyNotification(
+      first,
+      {
+        method: "history/updated",
+        params: {
+          threadId: "thr_interleaved",
+          ref: "ref_interleaved",
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: "inc", length: 4 },
+          turns: [],
+          items: [
+            {
+              type: "agentMessage",
+              id: "b-1",
+              version: 2,
+              turnId: "turn-b",
+              text: "b1 moved",
+              status: "completed",
+              position: { entry: 3, item: 0 },
+            },
+          ],
+        },
+      } as AnyNotification,
+      1001,
+    );
+    const next = projector.project(updated, CONFIG);
+    expect(next).toEqual(projectThread(updated, CONFIG));
+    expect(next.anchors.map((anchor) => [anchor.id, anchor.sourceIndex])).toEqual([
+      ["a-0", 0],
+      ["a-2", 1],
+      ["b-1", 2],
+    ]);
+  });
+
+  test("duplicate item identities keep later projections correct", () => {
+    const projector = createTranscriptProjector();
+    let model = hydratedTranscript(2);
+    projector.project(model, CONFIG);
+    model = applyNotification(
+      model,
+      {
+        method: "history/updated",
+        params: {
+          threadId: "thr_incremental",
+          ref: "ref_incremental",
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: "inc", length: 3 },
+          turns: [{ id: "turn-collide", status: "completed", version: 1, itemsView: "" }],
+          items: [
+            {
+              type: "agentMessage",
+              id: "item-collide",
+              transcriptKey: "item-turn-0-0",
+              turnId: "turn-collide",
+              text: "duplicate identity",
+              status: "completed",
+              position: { entry: 2, item: 0 },
+            },
+          ],
+        },
+      } as AnyNotification,
+      1002,
+    );
+    const collided = projector.project(model, CONFIG);
+    expect(collided).toEqual(projectThread(model, CONFIG));
+    // A payload edit to the earlier item now needs its own rank, not the
+    // duplicated identity's later rank.
+    model = applyNotification(
+      model,
+      {
+        method: "history/updated",
+        params: {
+          threadId: "thr_incremental",
+          ref: "ref_incremental",
+          bootGeneration: "1",
+          epoch: 1,
+          snapshot: { incarnation: "inc", length: 4 },
+          turns: [],
+          items: [
+            {
+              type: "agentMessage",
+              id: "item-turn-0-0",
+              version: 2,
+              turnId: "turn-0",
+              text: "updated prefix item",
+              status: "completed",
+              position: { entry: 0, item: 0 },
+            },
+          ],
+        },
+      } as AnyNotification,
+      1003,
+    );
+    const updated = projector.project(model, CONFIG);
+    expect(updated).toEqual(projectThread(model, CONFIG));
+    expect(updated.anchors[0]).toMatchObject({ id: "item-turn-0-0", sourceIndex: 0 });
   });
 
   test("a rebuilt turn that changes which round key it claims does not leave a later reused turn stale", () => {
