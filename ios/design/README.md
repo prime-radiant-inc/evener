@@ -719,7 +719,6 @@ the same change.
 | A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` cuts a list only for a call that did not fail) |
 | A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
 | A long code block that holds a match stays in one piece: a match in sight is marked where it is, and one the block cuts off or hides at its side has its line under the block (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
-| Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | It does while the card is the transcript's last item. With round timings, token counts or estimated cost shown, the failed turn's numbers come under its card, the transcript ends no higher, and the button rests over the card's lower edge (`TranscriptView.swift`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
 | While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | Neither steps aside; the card keeps its options, with Next or Send under them |
 
@@ -906,10 +905,10 @@ The builders and the designer made these calls; most are on no board.
   above the "Full details" row, with loading and tap-to-zoom.
 - At accessibility sizes a path on a call's line is drawn one part per line,
   each cut in the middle if too long, and VoiceOver reads it whole.
-- While a failed turn's card is the transcript's last item and Needs you
-  floats over the transcript, the transcript ends higher by the button's
-  height and its clearance, so the button rests under the card and never on
-  Retry.
+- While the transcript ends in a failed turn's card, or in that turn's
+  numbers under the card, and Needs you floats over the transcript, the
+  transcript ends higher by the button's height and its clearance, so the
+  button rests under both and never on Retry or the numbers.
 - At accessibility sizes a count line's parts wrap whole, and a part that
   starts a line has no dot.
 - At accessibility sizes a failed step that does not fit one line gives its

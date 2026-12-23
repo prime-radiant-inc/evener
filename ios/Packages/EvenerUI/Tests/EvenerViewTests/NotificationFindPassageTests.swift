@@ -228,7 +228,7 @@ private struct NotificationFindScrollHarness: View {
 }
 
 @MainActor
-private func findScrollView(in view: UIView) -> UIScrollView? {
+func findScrollView(in view: UIView) -> UIScrollView? {
     if let scroll = view as? UIScrollView { return scroll }
     for child in view.subviews {
         if let scroll = findScrollView(in: child) { return scroll }
