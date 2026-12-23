@@ -50,6 +50,18 @@ async function openHub(speech: SpeechSettings) {
   return { fake, region, ui, provider, save, user: userEvent.setup() };
 }
 
+test("a reconnect refreshes the provider list once while editing the model", async () => {
+  const { fake, ui, user } = await openHub(enabled);
+  const model = ui.getByRole<HTMLInputElement>("textbox");
+  await user.type(model, "-2");
+  const listings = () => fake.calls.filter((call) => call.method === "evener/instance/list").length;
+  const before = listings();
+  await act(async () => fake.emitStateChange("reconnecting"));
+  await act(async () => fake.emitStateChange("ready"));
+  expect(listings() - before).toBe(1);
+  expect(ui.getByRole<HTMLInputElement>("textbox").value).toBe("custom-speech-2");
+});
+
 test("a gateway with a different default chat protocol can send a speech model choice for Hub validation", async () => {
   const { fake, ui, provider, save, user } = await openHub(off);
   expect(new Set(Array.from(provider.options, (opt) => opt.value))).toEqual(new Set(["", "mixed", "lunaroute"]));

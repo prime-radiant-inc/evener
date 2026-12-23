@@ -54,13 +54,9 @@ func speechProvider(cfg hubcore.WebConfig, selected hubcore.SpeechSelection) (sp
 	if disabled, ok := reg.InstanceDisabled(name); !ok || disabled {
 		return speechTarget{}, false
 	}
-	reference := name + "/" + id
+	reference := (registry.Ref{Instance: name, Model: id}).String()
 	model, err := reg.ResolveListing(reference)
 	if err != nil || model.Instance != name || model.ModelID != id || !isOpenAIProtocol(model.Protocol) {
-		return speechTarget{}, false
-	}
-	gate, err := reg.ResolveGateCredential(name, reference)
-	if err != nil || gate.Credential.Source == "" || gate.Credential.Source == "none" {
 		return speechTarget{}, false
 	}
 	switch model.Transport.Auth {
@@ -76,8 +72,14 @@ func speechProvider(cfg hubcore.WebConfig, selected hubcore.SpeechSelection) (sp
 	if err != nil || base.Hostname() == "" || base.User != nil || base.Fragment != "" {
 		return speechTarget{}, false
 	}
-	ip, _ := netip.ParseAddr(base.Hostname())
-	if base.Scheme != "https" && (base.Scheme != "http" || !ip.IsLoopback()) {
+	if base.Scheme != "https" {
+		ip, _ := netip.ParseAddr(base.Hostname())
+		if base.Scheme != "http" || !ip.IsLoopback() {
+			return speechTarget{}, false
+		}
+	}
+	gate, err := reg.ResolveGateCredential(name, reference)
+	if err != nil || gate.Credential.Source == "" || gate.Credential.Source == "none" {
 		return speechTarget{}, false
 	}
 	return speechTarget{
@@ -112,7 +114,13 @@ func (v *voiceService) transcribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer v.transcribing.Store(false)
-	pcm, err := io.ReadAll(http.MaxBytesReader(w, r.Body, speechMaxBytes))
+	var recording bytes.Buffer
+	if r.ContentLength > 0 && r.ContentLength <= speechMaxBytes {
+		// Leave room for ReadFrom's final EOF check without copying the clip.
+		recording.Grow(int(r.ContentLength) + bytes.MinRead)
+	}
+	_, err = recording.ReadFrom(http.MaxBytesReader(w, r.Body, speechMaxBytes))
+	pcm := recording.Bytes()
 	if err == nil {
 		_ = control.SetReadDeadline(time.Time{})
 	} else {

@@ -24,12 +24,9 @@ import (
 
 func speechTestConfig(t *testing.T, gateway string) (hubcore.WebConfig, *credentials.Store) {
 	t.Helper()
-	dir := t.TempDir()
+	store := newTestCredentialsStore(t)
+	dir := filepath.Dir(store.Path())
 	path := writeProvidersToml(t, dir, "[providers.lunaroute]\nbase = \"openai-compatible\"\nbase_url = \""+gateway+"/v1\"\n")
-	store, err := credentials.LoadStore(filepath.Join(dir, "credentials.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := store.Set("lunaroute", "test-provider-key"); err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,7 @@ import { Button, Card, FormRow, InlineNotice, Input, Select, type SelectOption }
 import { settingsURL } from "../settingsHost";
 import styles from "./hub.module.css";
 import { SectionStatus } from "./sectionStatus";
+import { useConnectedEffect } from "./useConnectedEffect";
 
 const WHISPER = "whisper-large-v3";
 type Draft = Pick<SpeechSettings, "revision" | "provider" | "model">;
@@ -37,9 +38,7 @@ export function HubSpeech({ saved }: { saved: SpeechSettings }) {
     if (!dirty) setDraft(null);
   }, [dirty]);
 
-  useEffect(() => {
-    if (ready && client) void fetch();
-  }, [client, ready, fetch]);
+  useConnectedEffect(fetch, [fetch]);
 
   useEffect(
     () =>
