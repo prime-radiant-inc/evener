@@ -33,12 +33,18 @@ import { INSTALL } from "./install.mjs";
       <h2>Agents keep working after you close the tab</h2>
       <div class="ev-prose">
         <p>
-          When you come back, everything the agent did while you were away is in the conversation.
+          When you come back, everything the agent did while you were away is in the conversation. If
+          Evener's own agent hits a usage limit and the provider says when it resets, the session waits,
+          then carries on by itself.
         </p>
         <p>
           You can add other Apple silicon Macs and x64 Linux machines over SSH. A session on one of those
           keeps going with your laptop shut. If you want to answer agents from your phone, run Evener on a machine
           that stays on and reach it over your private network.
+        </p>
+        <p>
+          There's no Evener account, and your sessions don't pass through a server of ours. Your browser or
+          phone connects straight to your machine.
         </p>
         <p>
           <a href="/docs/concepts.html">How Evener works</a>
