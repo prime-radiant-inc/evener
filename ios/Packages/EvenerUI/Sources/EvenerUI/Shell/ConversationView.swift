@@ -168,7 +168,7 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                 // Dragging the transcript down takes the keyboard with it.
                 .scrollDismissesKeyboard(.interactively)
                 // The draft and its actions sit inside the keyboard's safe area.
-                .safeAreaBar(edge: .bottom, spacing: 0) {
+                .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let region = arrangement.dockRegion(
                         showsDock: showsDock, holdsOnlyTheQueue: holdsOnlyTheQueue,
                         holdsContentWhenDivided: holdsStopWhenDivided)
