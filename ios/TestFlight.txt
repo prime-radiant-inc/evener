@@ -2,6 +2,8 @@ Hyphens and quotes now stay as you type them, everywhere in Evener. The iPhone k
 
 Find now marks a match inside a diff in a reply, on the line where it is. Before, it showed the matching line under the diff. Try it: search for a word in the changed lines of a diff.
 
-Known issues: Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. Right after you close Find on a word near the end of a conversation, the first step you open can jump up by its own height. Fold it and it goes back. A code block inside a list or a quote can still fold as you step through its matches.
+When you close Find near the end of a conversation and open a step, the step now stays where you tapped it. Before, it could jump up by its own height. Try it: search for a word in the last reply, close Find, and open the step above it.
+
+Known issues: Inside a diagram, Find still shows the matching line under the diagram. At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. A code block inside a list or a quote can still fold as you step through its matches.
 
 Evener requires iOS 27.1 or later.
