@@ -205,6 +205,7 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		return nil, err
 	}
 	env := execenv.NewLocalExecutionEnvironment(opts.cwd)
+	env.LoginPATH, env.LoginPATHProbeError = execenv.LoginShellPATHProbe()
 	memoryStateRoot, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		memoryStateRoot = ""

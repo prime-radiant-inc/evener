@@ -599,6 +599,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 		reg.Remove("delegate")
 		reg.Remove("delegate_send")
 		reg.Remove("manage_worktree")
+		reg.SetResultToolName("")
 		if s.cfg.ToolsOnlyChild {
 			// Delegated ACP children run discrete parent-driven generations
 			// without an autonomous inter-run wake loop, so job_watch cannot

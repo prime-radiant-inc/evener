@@ -382,6 +382,13 @@ const repetitionNudgePrefix = "You have now made this same call and received the
 // as a session loops; stating the real count lets a long loop read as
 // escalating rather than repeating the same "twice" wording forever.
 func repetitionNudgeText(count int, resultToolName string) string {
+	return repetitionNudgeTextForMode(count, resultToolName, false)
+}
+
+func repetitionNudgeTextForMode(count int, resultToolName string, noResultTool bool) string {
+	if noResultTool {
+		return fmt.Sprintf(repetitionNudgePrefix+"%d times. Stop repeating. %s", count, EndTurnToWait(""))
+	}
 	if strings.TrimSpace(resultToolName) == "" {
 		resultToolName = DefaultResultToolName
 	}

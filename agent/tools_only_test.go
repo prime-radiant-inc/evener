@@ -7,14 +7,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestToolsOnlySessionLifecycleAndToolDispatch(t *testing.T) {
@@ -172,12 +173,9 @@ func TestToolsOnlySessionLifecycleAndToolDispatch(t *testing.T) {
 	}
 
 	// Background shell AND task_list daemon steering both trigger SetNotifyFunc.
-	woken := make(chan struct{}, 8)
+	var wakeCount atomic.Int64
 	sess.SetNotifyFunc(func() {
-		select {
-		case woken <- struct{}{}:
-		default:
-		}
+		wakeCount.Add(1)
 	})
 	taskRes, err := sess.InvokeExternalTool(t.Context(), "call-task-1", "task_list", json.RawMessage(`{"add":[{"description":"Check steering wakeup","prompt":"Verify steering wake"}]}`))
 	if err != nil || taskRes.IsError {
@@ -187,11 +185,9 @@ func TestToolsOnlySessionLifecycleAndToolDispatch(t *testing.T) {
 	if err != nil || taskStartRes.IsError {
 		t.Fatalf("InvokeExternalTool(task_list start): res=%+v err=%v", taskStartRes, err)
 	}
-	select {
-	case <-woken:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for task_list steering wake notification")
-	}
+	testwait.Until(t, "task_list steering wake notification", func() bool {
+		return wakeCount.Load() > 0
+	})
 	var taskNotifs []ExternalNotification
 	sess.DrainExternalNotifications(func(n ExternalNotification) error {
 		taskNotifs = append(taskNotifs, n)
@@ -200,30 +196,26 @@ func TestToolsOnlySessionLifecycleAndToolDispatch(t *testing.T) {
 	if len(taskNotifs) == 0 {
 		t.Fatal("expected task_list steering notification to drain")
 	}
+	beforeShellWakes := wakeCount.Load()
 	shRes, err := sess.InvokeExternalTool(t.Context(), "call-sh-1", "mcp__evener__shell", json.RawMessage(`{"command":"printf 'BG_DONE_MARKER'","mode":"background"}`))
 	if err != nil || shRes.IsError {
 		t.Fatalf("InvokeExternalTool(shell background): res=%+v err=%v", shRes, err)
 	}
-	select {
-	case <-woken:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for background shell wake notification")
+	// ToolsOnly sessions have no communicate tool; background reminders must not instruct it.
+	if strings.Contains(shRes.Output, "communicate") {
+		t.Fatalf("ToolsOnly background shell output must not instruct communicate: %q", shRes.Output)
 	}
 	var notifs []ExternalNotification
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Until(t, "background shell completion notification", func() bool {
+		if wakeCount.Load() <= beforeShellWakes {
+			return false
+		}
 		sess.DrainExternalNotifications(func(n ExternalNotification) error {
 			notifs = append(notifs, n)
 			return nil
 		})
-		if len(notifs) > 0 {
-			break
-		}
-		select {
-		case <-woken:
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
+		return len(notifs) > 0
+	})
 	if len(notifs) == 0 || notifs[0].Kind != events.SteeringKindNotification || !strings.Contains(notifs[0].Text, "BG_DONE_MARKER") {
 		t.Fatalf("expected %q carrying BG_DONE_MARKER, got %+v", events.SteeringKindNotification, notifs)
 	}
@@ -286,12 +278,8 @@ func TestToolsOnlyChildEnforcesSubagentIsolation(t *testing.T) {
 
 func TestInvokeExternalToolRefusesNativeSession(t *testing.T) {
 	t.Parallel()
-	workDir := t.TempDir()
-	sess, err := NewSession(nil, provider.NewOpenAIProfile("gpt-5"), execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
-		testOnly: testConfig{skipGitSnapshot: true},
-	})
-	if err == nil {
-		sess.Close()
-		t.Fatal("expected native NewSession(nil client) to fail")
+	sess := newTestSession(t)
+	if _, err := sess.InvokeExternalTool(t.Context(), "call-native-1", "read_file", json.RawMessage(`{"file_path":"sample.txt"}`)); !errors.Is(err, ErrNotToolsOnlySession) {
+		t.Fatalf("InvokeExternalTool on native session err = %v, want ErrNotToolsOnlySession", err)
 	}
 }

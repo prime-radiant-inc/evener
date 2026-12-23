@@ -693,6 +693,7 @@ func marshalShellToolResult(res shellResult, maxChars, maxLines int, turnEndsPro
 		DroppedBytes:    res.DroppedBytes,
 		TurnEndsProcess: turnEndsProcess,
 		ResultToolName:  resultToolName,
+		NoResultTool:    resultToolName == "",
 	}
 	if res.RunningInBackground {
 		out.Mode = string(shellModeBackground)
@@ -981,15 +982,27 @@ func formatShellResult(out shellToolResult) string {
 // buffering, automatic job-notification surfacing, and the exact waiting
 // contract for both one-shot and persistent sessions.
 func formatBackgroundShellReminder(out shellToolResult, promoted bool) string {
-	resultTool := out.ResultToolName
-	if resultTool == "" {
-		resultTool = tool.DefaultResultToolName
-	}
 	var lead string
 	if promoted {
 		lead = "Still running (not failed; quiet output is often stdout/pipe buffering)."
 	} else {
 		lead = fmt.Sprintf("Running in background (log job:%s).", out.JobID)
+	}
+	if out.NoResultTool {
+		if out.TurnEndsProcess {
+			return fmt.Sprintf(
+				`%s One-shot: unwatched jobs stop at turn end. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or end your turn without calling a tool (no sleep/polling/killing). Use output_match instead to wake when ready.`,
+				lead, out.JobID,
+			)
+		}
+		return fmt.Sprintf(
+			`%s Completion notifies and wakes you automatically; do other work or end your turn without calling a tool instead of sleep/polling/killing.`,
+			lead,
+		)
+	}
+	resultTool := out.ResultToolName
+	if resultTool == "" {
+		resultTool = tool.DefaultResultToolName
 	}
 	if out.TurnEndsProcess {
 		return fmt.Sprintf(
@@ -1042,6 +1055,9 @@ type shellToolResult struct {
 	// ResultToolName is the session's active result tool name for background
 	// reminder copy; presentation-only and never serialized.
 	ResultToolName string `json:"-"`
+	// NoResultTool marks a ToolsOnly session that has no result tool so
+	// background reminders tell the model to end its turn without calling a tool.
+	NoResultTool bool `json:"-"`
 }
 
 func shellStringPtrOrNil(s string) *string {
