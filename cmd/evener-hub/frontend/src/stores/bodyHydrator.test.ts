@@ -418,7 +418,13 @@ describe("BodyHydrator", () => {
         return Reflect.get(target, property, receiver);
       },
     });
-    const sibling = bodyOf(wireItem(2, "", { turnId: "turn_2" }));
+    let siblingReads = 0;
+    const sibling = new Proxy(bodyOf(wireItem(2, "", { turnId: "turn_2" })), {
+      get(target, property, receiver) {
+        siblingReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
     const history = { id: "turn_1", status: "completed", items: [countedPrior] };
     const reply = (text: string) => bodyOf(wireItem(3, text, { turnId: "turn_2", status: "inProgress" }));
     const tail = { id: "turn_2", status: "inProgress", items: [sibling, reply("a")] };
@@ -429,11 +435,20 @@ describe("BodyHydrator", () => {
     expect(previous[0]?.items[0]?.text).toBe("BODY_1");
     expect(previous[1]?.items[0]?.text).toBe("BODY_2");
     const update = { ...tail, items: [sibling, reply("ab")] };
+    siblingReads = 0;
     const streamed = layerHydratedTurns([history, update], hydrator);
     expect(streamed[1]?.items[1]?.text).toBe("ab");
     expect(streamed[0]).toBe(previous[0]);
     expect(streamed[1]?.items[0]).toBe(previous[1]?.items[0]);
+    expect.soft(siblingReads).toBe(0);
     expect(layerHydratedTurns(turns, hydrator)).toBe(previous);
+
+    hydrator.remember([reply("abc")]);
+    siblingReads = 0;
+    const recorded = layerHydratedTurns([history, { ...update }], hydrator);
+    expect(recorded[1]?.items[1]?.text).toBe("abc");
+    expect(recorded[1]?.items[0]).toBe(previous[1]?.items[0]);
+    expect.soft(siblingReads).toBe(0);
 
     priorItemReads = 0;
     hydrator.remember([bodyOf(wireItem(2, "BODY_2_LATEST", { turnId: "turn_2", version: 9 }))]);
