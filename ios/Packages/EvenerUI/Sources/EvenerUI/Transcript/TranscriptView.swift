@@ -211,6 +211,9 @@ private struct TranscriptPage: View {
     }
     /// Ends this view's standing as a reader of older pages.
     @State private var stopReading: (@MainActor () -> Void)?
+    /// The point the block of the match Find left shares with the page, so
+    /// the match's line is in sight.
+    @State private var keptMatchRest: (anchor: String, point: UnitPoint)?
 
     // A line of prose is comfortable to about seventy characters. The
     // column grows with the text size, so the count holds at every size.
@@ -358,11 +361,11 @@ private struct TranscriptPage: View {
                                    },
                                    questionAnswered: activeQuestion != nil ? decisionMade : nil,
                                    focusAnswer: { goToEnd(animated: false) }, openImage: { viewing = $0 },
-                                   viewportHeight: viewportHeight, heldAnchor: opening, revealPassage: { anchor in
-                        revealMeasuredPassage(anchor)
+                                   viewportHeight: viewportHeight, heldAnchor: opening, revealPassage: { anchor, resting in
+                        revealMeasuredPassage(anchor, resting: resting)
                         if presentation.find == nil {
                             // The anchor may now belong to a new passage view.
-                            scroll.scrollTo(anchor, anchor: openingAlignment(for: anchor))
+                            scroll.scrollTo(anchor, anchor: resting ?? openingAlignment(for: anchor))
                         }
                     })
                     Color.clear
@@ -585,8 +588,10 @@ private struct TranscriptPage: View {
             }
     }
 
-    private func revealMeasuredPassage(_ anchor: String) {
+    private func revealMeasuredPassage(_ anchor: String, resting: UnitPoint?) {
+        keptMatchRest = resting.map { (anchor, $0) }
         if presentation.find != nil { show(anchor) }
+        else if let resting { position.scrollTo(id: anchor, anchor: resting) }
         else { showBoardHit() }
     }
 
@@ -601,6 +606,7 @@ private struct TranscriptPage: View {
             || (presentation.boardHitAnchor != nil && presentation.readingPassage?.anchor == anchor) {
             return .center
         }
+        if let keptMatchRest, keptMatchRest.anchor == anchor { return keptMatchRest.point }
         return .top
     }
 
@@ -755,18 +761,35 @@ private struct TranscriptList: View {
     let viewportHeight: CGFloat?
     /// The target the transcript holds in place until the person scrolls.
     let heldAnchor: String?
-    let revealPassage: (String) -> Void
+    /// Shows a passage; a match Find left comes with the point its block and
+    /// the page share at rest.
+    let revealPassage: (String, UnitPoint?) -> Void
     @FocusState private var questionFocused: Bool
     /// A short source can wrap past the readable viewport at large sizes.
-    @State private var measuredInline: (anchor: String, height: CGFloat)?
-    /// The passage that stood apart from its block when last held.
-    @State private var retainedExcerptAnchor: String?
+    @State private var measuredInline: MeasuredPassage?
     @State private var division = RowDivision()
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.markdownLinks) private var links
     /// A passage Find shows inside an open action group stands past it.
     private let column = MarkColumn()
+
+    /// The block a match is marked in, as drawn: its height, and how far
+    /// down it the match's line ends.
+    private struct MeasuredPassage: Equatable {
+        let anchor: String
+        let height: CGFloat
+        let line: CGFloat?
+    }
+
+    /// What decides where the page rests on a passage. `resting` is the point
+    /// its block shares with the room, where the block is taller than that.
+    private struct PassageLayout: Equatable {
+        let anchor: String
+        let standsApart: Bool
+        var resting: CGFloat?
+        var room: CGFloat?
+    }
 
     static let approvalID = "transcript.activeApproval"
 
@@ -800,22 +823,21 @@ private struct TranscriptList: View {
         let inline = selectedIndex.flatMap { index in
             selected.flatMap { match in
                 let block = displayed(blocks[index])
-                return block.searchText.count <= 480 ? inlinePassage(block, match: match, words: words) : nil
+                // The match Find left is marked in its block, however long.
+                return !measuresInline || block.searchText.count <= 480
+                    ? inlinePassage(block, match: match, words: words) : nil
             }
         }
-        // Closing Find brings back the heading and the composer, so a passage
-        // still held there is measured against the room they leave.
-        let held = selected.flatMap { measuresInline || $0.anchor == heldAnchor ? $0 : nil }
-        let standsApart = inline != nil && PassagePlacement.standsApart(
-            blockHeight: measuredInline?.anchor == selected?.anchor ? measuredInline?.height : nil,
-            room: viewportHeight, isHeld: held != nil, stoodApart: retainedExcerptAnchor == selected?.anchor)
-        let passageLayout = held.map { (standsApart ? "excerpt-" : "inline-") + $0.anchor }
+        let measured = measuredInline?.anchor == selected?.anchor ? measuredInline : nil
+        let standsApart = inline != nil && measuresInline
+            && PassagePlacement.standsApart(blockHeight: measured?.height, room: viewportHeight)
+        let layout = passageLayout(of: selected, standsApart: standsApart, measured: inline == nil ? nil : measured)
         let runs = division.divide(blocks, at: selectedIndex)
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(runs.above) { block in row(displayed(block), words: words) }
             if let selected, let index = selectedIndex {
                 matchedRow(displayed(blocks[index]), match: selected, words: words, finding: find != nil,
-                           inline: inline, useExactAnchor: standsApart, navigating: measuresInline, measuring: held != nil)
+                           inline: inline, useExactAnchor: standsApart, navigating: measuresInline)
             } else if let block = runs.match {
                 row(block, words: words)
             }
@@ -841,21 +863,37 @@ private struct TranscriptList: View {
         }
         .multilineTextAlignment(.leading)
         .scrollTargetLayout()
+        // A passage apart from its block goes back into it to be measured
+        // anew. One marked in its block measures itself.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
-            measuredInline = nil
+            if standsApart { measuredInline = nil }
         }
-        .onChange(of: bodyFont.pointSize) { measuredInline = nil }
-        .onChange(of: comfortableSpacing) { measuredInline = nil }
-        .onChange(of: presentation.boardHitReveals) { retainedExcerptAnchor = nil }
-        .task(id: passageLayout) {
-            guard let held, shownPassage?.anchor == held.anchor else { return }
-            // Closing Find restores the row's controls around the same target.
-            retainedExcerptAnchor = standsApart ? held.anchor : nil
-            guard standsApart else { return }
+        .onChange(of: bodyFont.pointSize) { if standsApart { measuredInline = nil } }
+        .onChange(of: comfortableSpacing) { if standsApart { measuredInline = nil } }
+        .task(id: layout) {
+            guard let layout, layout.standsApart || layout.resting != nil else { return }
             await Task.yield()
-            guard !Task.isCancelled, shownPassage?.anchor == held.anchor else { return }
-            revealPassage(held.anchor)
+            guard !Task.isCancelled, shownPassage?.anchor == layout.anchor else { return }
+            revealPassage(layout.anchor, layout.resting.map { UnitPoint(x: 0.5, y: $0) })
         }
+    }
+
+    /// How the page rests on `match`; nil once the reader has scrolled away
+    /// from a match Find left. That match rests by its line, in the room the
+    /// heading and the composer leave as they come back.
+    private func passageLayout(
+        of match: TranscriptMatch?, standsApart: Bool, measured: MeasuredPassage?
+    ) -> PassageLayout? {
+        guard let match else { return nil }
+        var layout = PassageLayout(anchor: match.anchor, standsApart: standsApart)
+        guard activePassageAnchor == nil else { return layout }
+        guard match.anchor == heldAnchor else { return nil }
+        if let measured, let line = measured.line, let viewportHeight,
+           let resting = PassagePlacement.resting(line: line, blockHeight: measured.height, room: viewportHeight) {
+            layout.resting = resting
+            layout.room = viewportHeight
+        }
+        return layout
     }
 
     private func row(_ block: TranscriptBlock, words: String, anchor: String? = nil, showsTime: Bool = true) -> some View {
@@ -868,7 +906,7 @@ private struct TranscriptList: View {
 
     @ViewBuilder private func matchedRow(
         _ block: TranscriptBlock, match: TranscriptMatch, words: String, finding: Bool,
-        inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool, measuring: Bool
+        inline: TranscriptBlockView?, useExactAnchor: Bool, navigating: Bool
     ) -> some View {
         let passage = FindPassage(result: match, includesContext: !useExactAnchor, isCurrent: true, words: words)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -876,9 +914,11 @@ private struct TranscriptList: View {
         if let inline, !useExactAnchor {
             inline
                 .equatable()
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if measuring {
-                        measuredInline = (match.anchor, height)
+                .backgroundPreferenceValue(PassageLine.self) { line in
+                    GeometryReader { proxy in
+                        let measured = MeasuredPassage(
+                            anchor: match.anchor, height: proxy.size.height, line: line.map { proxy[$0].maxY })
+                        Color.clear.onChange(of: measured, initial: true) { measuredInline = measured }
                     }
                 }
                 .id(match.anchor)

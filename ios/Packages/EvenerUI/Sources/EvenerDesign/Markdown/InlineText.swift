@@ -17,7 +17,9 @@ struct InlineText: View {
     @Environment(\.markdownLinks) private var links
 
     var body: some View {
-        Text(InlineStyling.styled(links(text), in: style, codeSize: codeSize, textScale: textScale, codeScale: codeScale))
+        let styled = InlineStyling.styled(links(text), in: style, codeSize: codeSize, textScale: textScale, codeScale: codeScale)
+        Text(styled)
+            .passageLine(in: styled)
             .textStyle(style)
             .foregroundStyle(ink)
             .tint(Theme.accentInk)

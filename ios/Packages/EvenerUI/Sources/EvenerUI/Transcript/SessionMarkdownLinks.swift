@@ -93,6 +93,7 @@ struct SessionMarkdownText: View {
             text[run.range].swiftUI.underlineStyle = Text.LineStyle(pattern: .solid, color: linkInk)
         }
         return Text(text)
+            .passageLine(in: text)
             .textStyle(style)
             .tint(linkInk)
             .textSelection(.enabled)
@@ -108,6 +109,7 @@ struct SessionMarkdownText: View {
         for case let range? in TranscriptMatch.inlineRanges(of: matches, in: text, markdownSource: source) {
             text[range].swiftUI.backgroundColor = Theme.onFill
             text[range].swiftUI.foregroundColor = Theme.accentFill
+            if keptMatch != nil { text[range][PassageAttribute.self] = true }
         }
         return text
     }

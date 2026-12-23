@@ -15,6 +15,7 @@ extension AttributedString {
         var marked = self
         marked[range].swiftUI.backgroundColor = ground
         if let ink { marked[range].swiftUI.foregroundColor = ink }
+        marked[range][PassageAttribute.self] = true
         return marked
     }
 

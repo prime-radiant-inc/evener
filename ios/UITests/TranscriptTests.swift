@@ -2945,12 +2945,30 @@ final class TranscriptTests: EvenerUITestCase {
         closeFind.tap()
         waitUntilGone(field)
         let editor = waitFor("dock.field")
+        // The match is marked in its paragraph's last lines, so the end of
+        // the paragraph is what has to show.
         waitUntil("the exact match remains in view after closing Find") {
-            let frame = passage.frame
+            let end = passage.frame.maxY
             let header = self.element("conversation.heading")
-            return header.exists && passage.isHittable && frame.minY >= max(header.frame.maxY, transcript.frame.minY)
-                && frame.maxY <= editor.frame.minY
+            return header.exists && end > max(header.frame.maxY, transcript.frame.minY) && end <= editor.frame.minY
         }
+        shot("find-paragraph-largest-text-closed", wholeScreen: true)
+    }
+
+    /// A paragraph Find cuts up to show its match is whole again once Find
+    /// closes: the match is marked in it, and nothing is repeated under it.
+    func testClosingFindMarksTheMatchInsideALongParagraph() {
+        let word = "reconciliation"
+        let passage = findReplyPassage(word)
+        let excerpt = passage.frame.height
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        let holding = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", word))
+        waitUntil("the whole paragraph holds the match, and nothing else does") {
+            holding.count == 1 && passage.exists && passage.frame.height > excerpt * 2
+        }
+        waitUntilStill(passage, "the paragraph came to rest")
+        shot("find-long-paragraph-closed", wholeScreen: true)
     }
 
     /// A message that shows whole while Find is open, and no longer does once
@@ -3001,11 +3019,11 @@ final class TranscriptTests: EvenerUITestCase {
         closeFind.tap()
         waitUntilGone(field)
         let matchIsInView: @MainActor () -> Bool = {
-            let frame = passage.frame
-            // XCTest fails the test if asked whether an element with no point
-            // on screen can be tapped, so the frames are compared first.
-            return heading.exists && editor.exists
-                && frame.minY >= heading.frame.maxY && frame.maxY <= editor.frame.minY && passage.isHittable
+            // The match is marked on the message's last line, so the end of
+            // the message is what has to show.
+            guard heading.exists, editor.exists, passage.exists else { return false }
+            let end = passage.frame.maxY
+            return end > heading.frame.maxY + line && end <= editor.frame.minY
         }
         waitUntil("the match is between the heading and the composer after closing Find", matchIsInView)
         shot("find-message-closed", wholeScreen: true)
