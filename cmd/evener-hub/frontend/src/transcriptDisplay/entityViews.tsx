@@ -18,7 +18,7 @@ import {
   type SessionActivitySnapshot,
   type TurnModel,
 } from "@evener/appwire-client";
-import { createContext, type ReactNode, useContext, useEffect } from "react";
+import { createContext, type ReactNode, use, useContext, useEffect } from "react";
 
 /** Builds the entity map a surface can share from evidence it already holds:
  * the session-activity snapshot, plus a transcript's optional turns and live
@@ -84,8 +84,8 @@ export function EntityViewsProvider({
 
 /** Returns the entity views available here, or undefined when no provider owns
  * them (a direct render, or a surface outside the transcript subtree). */
-export function useEntityViews(): ReadonlyMap<string, EntityView> | undefined {
-  return useContext(EntityViewsContext);
+export function useEntityViews(enabled = true): ReadonlyMap<string, EntityView> | undefined {
+  return enabled ? use(EntityViewsContext) : undefined;
 }
 
 export function useEntityOwnerRef(): string | undefined {

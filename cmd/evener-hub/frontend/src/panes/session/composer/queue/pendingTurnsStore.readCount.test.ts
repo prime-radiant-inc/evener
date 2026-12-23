@@ -13,6 +13,7 @@
 
 import type { Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { provenanceChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { subagentResumedOpenNotification } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { IDBDatabase, IDBFactory } from "fake-indexeddb";
@@ -255,7 +256,7 @@ test("a press that lands before the process dies leaves exactly one recoverable 
 });
 
 test.each([false, true])(
-  "streamed text, delegates and jobs leave pending history and storage untouched (pending row: %s)",
+  "updates without delivery evidence leave pending history and storage untouched (pending row: %s)",
   async (hasPendingRow) => {
     const ref = "ref_a";
     const key = "stream:r1/0:agentMessage";
@@ -386,9 +387,11 @@ test.each([false, true])(
     );
     await flushPendingTurnsProjectionForTests();
     expect(threadsStore.getState().threads.get(ref)?.jobsTreeRevision).toBe(7);
+    act(() => fake.emitNotification(provenanceChangedNotification({ ref, threadId: "thread_a" }, 1)));
+    await flushPendingTurnsProjectionForTests();
+    expect(threadsStore.getState().threads.get(ref)?.conversationProvenance?.revision).toBe(1);
     expect(reads).not.toHaveBeenCalled();
-    expect(tx).not.toHaveBeenCalled();
-    expect(historyReads).toBe(0);
+    expect({ transactions: tx.mock.calls.length, historyReads }).toEqual({ transactions: 0, historyReads: 0 });
     expect(renders).toBe(0);
     expect(displayedTurn("turn_0")).toBe(old);
     expect(displayedTurn("turn_1")?.items.find((item) => item.overlayKey === key)?.text).toBe("x".repeat(11));
