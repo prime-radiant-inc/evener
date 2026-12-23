@@ -93,6 +93,7 @@ struct ImageStrip: View {
     // One image is shown large enough to read; several share a row.
     @ScaledMetric(relativeTo: .body) private var single: CGFloat = 200
     @ScaledMetric(relativeTo: .body) private var several: CGFloat = 120
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         let height = images.count == 1 ? single : several
@@ -101,6 +102,7 @@ struct ImageStrip: View {
                 ScrollView(.horizontal) {
                     strip(height: height)
                         .frame(minWidth: proxy.size.width, alignment: .trailing)
+                        .disabled(!isEnabled)
                 }
                 .modifier(SidewaysPan())
             }
