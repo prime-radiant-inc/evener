@@ -61,4 +61,31 @@ struct TurnFailureRowTests {
         #expect(failures.map(\.turnId) == ["turn-1", "turn-2"])
         #expect(failures.map(\.isRetryableFailure) == [false, true])
     }
+
+    /// The failed turn's own numbers belong to its end; anything else after
+    /// the failure is a new end.
+    @Test func aTranscriptEndsInARetryableFailureWithOrWithoutTheTurnsNumbers() {
+        func numbers(_ turn: String) -> TranscriptRow {
+            TranscriptRow(id: "metrics:\(turn)", content: .metrics(durationMs: 1_000, usage: nil, cost: nil), turnId: turn)
+        }
+        var failed = makeTurn([], id: "turn-1", status: "failed", error: TurnError(message: "The model provider is overloaded"))
+        failed.durationMs = 1_000
+        var timed = TranscriptVerbosity.intent
+        timed.advanced.roundTimings = true
+        let card = TranscriptTimelineCache().timeline(turns: [failed], verbosity: .intent)
+        let cardAndNumbers = TranscriptTimelineCache().timeline(turns: [failed], verbosity: timed)
+        #expect(cardAndNumbers.count == card.count + 1)
+        func ends(_ rows: [TranscriptRow], retryable: String? = "turn-1") -> Bool {
+            TranscriptBlock.arrange(rows: rows, verbosity: timed, retryableFailureTurnId: retryable, reply: { _ in nil })
+                .endsInRetryableFailure
+        }
+
+        #expect(ends(card))
+        #expect(ends(cardAndNumbers))
+        #expect(!ends([]))
+        #expect(!ends([numbers("turn-1")]))
+        #expect(!ends(cardAndNumbers, retryable: nil))
+        #expect(!ends(card + [numbers("turn-2")]))
+        #expect(!ends(cardAndNumbers + [TranscriptRow(id: "note", content: .note(text: "Go on"), turnId: "turn-1")]))
+    }
 }

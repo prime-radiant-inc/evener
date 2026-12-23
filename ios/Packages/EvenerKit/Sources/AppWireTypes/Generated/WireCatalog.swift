@@ -824,6 +824,11 @@ extension WireMethod where Params == TranscriptDisplayDefaultsPatchParams, Resul
     public static var evenerSettingsTranscriptDisplayPatch: WireMethod<TranscriptDisplayDefaultsPatchParams, TranscriptDisplayPatchResponse> { WireMethod<TranscriptDisplayDefaultsPatchParams, TranscriptDisplayPatchResponse>("evener/settings/transcriptDisplay/patch") }
 }
 
+extension WireMethod where Params == SpeechSettingsSetParams, Result == SpeechSettings {
+    /// Selects the provider and model for draft transcription or turns it off with two empty fields.
+    public static var evenerSettingsSpeechSet: WireMethod<SpeechSettingsSetParams, SpeechSettings> { WireMethod<SpeechSettingsSetParams, SpeechSettings>("evener/settings/speech/set") }
+}
+
 extension WireMethod where Params == NoParams, Result == KeybindingsOverrides {
     /// Reads the canonical user keybinding overrides (version, revision, rules).
     public static var evenerSettingsKeybindingsGet: WireMethod<NoParams, KeybindingsOverrides> { WireMethod<NoParams, KeybindingsOverrides>("evener/settings/keybindings/get") }
@@ -1162,6 +1167,11 @@ extension WireNotification where Params == ACPPermissionsChangedParams {
 extension WireNotification where Params == TranscriptDisplayChangedParams {
     /// Broadcast after a transcript-display default changes; carries the layout, revision, and canonical configuration.
     public static var evenerSettingsTranscriptDisplayChanged: WireNotification<TranscriptDisplayChangedParams> { WireNotification<TranscriptDisplayChangedParams>("evener/settings/transcriptDisplay/changed") }
+}
+
+extension WireNotification where Params == SpeechSettings {
+    /// Broadcast after the Hub dictation selection changes.
+    public static var evenerSettingsSpeechChanged: WireNotification<SpeechSettings> { WireNotification<SpeechSettings>("evener/settings/speech/changed") }
 }
 
 extension WireNotification where Params == KeybindingsOverrides {

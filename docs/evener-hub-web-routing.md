@@ -12,6 +12,9 @@ health, and subscription-debug surfaces.
 - `/doc/file` serves one session document in two representations: `format=raw`
   is the capped head a doc pane renders, `format=download` is the whole file a
   client saves or hands to another app. `/doc/image` serves document images.
+- `POST /api/speech/transcribe` accepts a private recording for
+  [push-to-talk dictation](product/dictation.md). It shares the voice
+  transport and authentication checks and bypasses HTTP corpus recording.
 - `/api/health` and `/api/debug/subscriptions` expose health and subscription
   diagnostics.
 

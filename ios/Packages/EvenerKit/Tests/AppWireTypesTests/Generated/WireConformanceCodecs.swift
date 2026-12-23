@@ -1063,6 +1063,10 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SpawnSlashCatalogParams.self, from: json)
     case "SpawnSlashCatalogResponse":
         return try reencode(SpawnSlashCatalogResponse.self, from: json)
+    case "SpeechSettings":
+        return try reencode(SpeechSettings.self, from: json)
+    case "SpeechSettingsSetParams":
+        return try reencode(SpeechSettingsSetParams.self, from: json)
     case "StaleEntryBinding":
         return try reencode(StaleEntryBinding.self, from: json)
     case "StaleEntryErrorData":
@@ -1671,6 +1675,8 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<NoParams, TranscriptDisplayDefaults>.evenerSettingsTranscriptDisplayGet, named: method, from: json)
     case "evener/settings/transcriptDisplay/patch":
         return try decodeParams(WireMethod<TranscriptDisplayDefaultsPatchParams, TranscriptDisplayPatchResponse>.evenerSettingsTranscriptDisplayPatch, named: method, from: json)
+    case "evener/settings/speech/set":
+        return try decodeParams(WireMethod<SpeechSettingsSetParams, SpeechSettings>.evenerSettingsSpeechSet, named: method, from: json)
     case "evener/settings/keybindings/get":
         return try decodeParams(WireMethod<NoParams, KeybindingsOverrides>.evenerSettingsKeybindingsGet, named: method, from: json)
     case "evener/settings/keybindings/patch":
@@ -2040,6 +2046,8 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<NoParams, TranscriptDisplayDefaults>.evenerSettingsTranscriptDisplayGet, named: method, from: json)
     case "evener/settings/transcriptDisplay/patch":
         return try decodeResult(WireMethod<TranscriptDisplayDefaultsPatchParams, TranscriptDisplayPatchResponse>.evenerSettingsTranscriptDisplayPatch, named: method, from: json)
+    case "evener/settings/speech/set":
+        return try decodeResult(WireMethod<SpeechSettingsSetParams, SpeechSettings>.evenerSettingsSpeechSet, named: method, from: json)
     case "evener/settings/keybindings/get":
         return try decodeResult(WireMethod<NoParams, KeybindingsOverrides>.evenerSettingsKeybindingsGet, named: method, from: json)
     case "evener/settings/keybindings/patch":
@@ -2186,6 +2194,8 @@ func decodeNotificationParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireNotification<ACPPermissionsChangedParams>.evenerAcpPermissionsChanged, named: method, from: json)
     case "evener/settings/transcriptDisplay/changed":
         return try decodeParams(WireNotification<TranscriptDisplayChangedParams>.evenerSettingsTranscriptDisplayChanged, named: method, from: json)
+    case "evener/settings/speech/changed":
+        return try decodeParams(WireNotification<SpeechSettings>.evenerSettingsSpeechChanged, named: method, from: json)
     case "evener/settings/keybindings/changed":
         return try decodeParams(WireNotification<KeybindingsOverrides>.evenerSettingsKeybindingsChanged, named: method, from: json)
     case "evener/settings/agentsDoc/changed":
@@ -2744,6 +2754,8 @@ func generatedTypeNamesAreUnambiguous() {
     let _: Source? = nil
     let _: SpawnSlashCatalogParams? = nil
     let _: SpawnSlashCatalogResponse? = nil
+    let _: SpeechSettings? = nil
+    let _: SpeechSettingsSetParams? = nil
     let _: StaleEntryBinding? = nil
     let _: StaleEntryErrorData? = nil
     let _: SteeringKind? = nil

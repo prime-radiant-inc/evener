@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"primeradiant.com/evener/appwire"
@@ -61,11 +62,12 @@ type voiceArmResponse struct {
 }
 
 type voiceService struct {
-	web     *WebServer
-	mu      sync.Mutex
-	journal *hubcore.VoiceJournal
-	closed  bool
-	sockets map[string]*voiceBridge
+	web          *WebServer
+	transcribing atomic.Bool
+	mu           sync.Mutex
+	journal      *hubcore.VoiceJournal
+	closed       bool
+	sockets      map[string]*voiceBridge
 }
 
 func (v *voiceService) store() (*hubcore.VoiceJournal, error) {
@@ -134,6 +136,8 @@ func (v *voiceService) handler() http.Handler {
 			return
 		}
 		switch r.URL.Path {
+		case "/api/speech/transcribe":
+			v.transcribe(w, r)
 		case "/api/voice/arm":
 			v.arm(w, r)
 		case "/api/voice/disarm":

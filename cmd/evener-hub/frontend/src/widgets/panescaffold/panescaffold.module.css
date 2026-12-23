@@ -20,7 +20,7 @@
  * whenever a collapsed corner control occupies their top row; outside desktop
  * collapsed states or beneath visible Dockview tabs both insets are 0px and the
  * zero-height pseudo-element paints nothing. */
-.pane:not(:has(> .header))::before {
+.pane:not([data-has-header])::before {
   content: "";
   display: block;
   flex: none;
@@ -62,8 +62,8 @@
  * The marker comes from PaneScaffold's existing scaffoldMarker, so the header
  * opts in without a new layout prop. Settings keeps the default inset because
  * its title belongs to the nav column, not the content column. */
-.pane:has(> .body[data-pane-scaffold^="session:"]) > .header,
-.pane:has(> .body[data-pane-scaffold="spawn"]) > .header {
+.pane[data-pane-scaffold-root^="session:"] > .header,
+.pane[data-pane-scaffold-root="spawn"] > .header {
   padding-left: max(var(--space-5), var(--collapsed-rail-inset, 0px), calc((100% - var(--session-measure)) / 2));
   padding-right: max(var(--space-5), var(--collapsed-overview-inset, 0px), calc((100% - var(--session-measure)) / 2));
 }
@@ -175,7 +175,7 @@
 @media (max-width: 899px),
   (display-mode: standalone),
   (pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1000px) and (max-height: 700px) {
-  :where(html:not(:has([data-desktop-workspace]))) {
+  :where(html:not([data-workspace-viewport="desktop"])) {
     .desktopTitle {
       display: none;
     }
@@ -224,7 +224,7 @@
      * the padded footer: this is the session composer's shape, keyed the same
      * way as the Duo-cover rule below. Panes carrying an .edgeFooter (narrow
      * desktop Dockview popouts keep StatusBar) stay in flow above it. */
-    .pane:has(> .body[data-pane-scaffold^="session:"]):not(:has(> .edgeFooter)) {
+    .pane[data-pane-scaffold-root^="session:"]:not([data-has-edge-footer]) {
       position: relative;
       /* Keep .pane a true non-scroller (superseding .pane's overflow: hidden
        * fallback): once .footer is positioned inside .pane, focusing a control
@@ -233,7 +233,7 @@
       overflow: clip;
     }
 
-    .pane:has(> .body[data-pane-scaffold^="session:"]):not(:has(> .edgeFooter)) > .footer {
+    .pane[data-pane-scaffold-root^="session:"]:not([data-has-edge-footer]) > .footer {
       position: absolute;
       inset-inline: 0;
       bottom: 0;
@@ -242,7 +242,7 @@
       pointer-events: none;
     }
 
-    .pane:has(> .body[data-pane-scaffold^="session:"]):not(:has(> .edgeFooter)) > .footer > * {
+    .pane[data-pane-scaffold-root^="session:"]:not([data-has-edge-footer]) > .footer > * {
       pointer-events: auto;
     }
 
@@ -263,7 +263,7 @@
 }
 
 @media (min-width: 440px) and (max-width: 500px) and (max-aspect-ratio: 3 / 4) {
-  .pane:has(> .body[data-pane-scaffold^="session:"]):not(:has(> .edgeFooter)) > .footer {
+  .pane[data-pane-scaffold-root^="session:"]:not([data-has-edge-footer]) > .footer {
     padding: var(--space-1) var(--space-2);
     padding-bottom: var(--dock-clearance);
   }

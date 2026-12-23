@@ -83,7 +83,7 @@ function applyResync<M extends ThreadModel>(model: M, params: ThreadResyncParams
 }
 
 // Pending projections read the thread's queue, status, mutations and delivery
-// identities. Text appends and delegate updates leave those inputs unchanged.
+// identities. Text appends and metadata without delivery changes leave those inputs unchanged.
 // Neither the key nor a spread copy retains a model.
 const pendingProjectionKeys = new WeakMap<ThreadModel, object>();
 
@@ -277,7 +277,7 @@ export function applyNotification<M extends ThreadModel>(
   const next =
     defer && (appended || (base !== model && folded.turns === base.turns)) ? deferDeltaDisplay(folded) : folded;
   const textKind = appended && n.params.field === "text" ? model.overlay?.[n.params.key]?.kind : undefined;
-  if (textKind === "stream" || textKind === "preview" || n.method === "evener/delegate/updated") {
+  if (textKind === "stream" || textKind === "preview" || notificationPreservesConversation(n.method, model, next)) {
     pendingProjectionKeys.set(next, pendingProjectionKey(model));
   }
   if (!next.modelRetry || !notificationTargetsThread(n, model)) return publicModel<M>(next);
@@ -320,6 +320,22 @@ export function applyOverlayEndForTranscriptHandoff<M extends ThreadModel>(
   return publicModel<M>(next);
 }
 
+const ACTIVITY_ONLY_METHODS: ReadonlySet<string> = new Set([
+  "evener/job/started",
+  "evener/job/finished",
+  "evener/delegate/updated",
+  "evener/jobs/treeUpdated",
+]);
+
+/** The reader and pending rows use only the retired input IDs from provenance.
+ * The live model still publishes every revision and frame time. */
+export function notificationPreservesConversation(method: string, before: ThreadModel, after: ThreadModel): boolean {
+  if (method !== "thread/conversation-provenance/changed") return ACTIVITY_ONLY_METHODS.has(method);
+  const previous = before.conversationProvenance?.retiredInputs ?? [];
+  const current = after.conversationProvenance?.retiredInputs ?? [];
+  return previous.length === current.length && previous.every((id, index) => id === current[index]);
+}
+
 // The known thread-scalar notifications: applyNotificationToThread's own case
 // for each just restamps one scalar field (and lastFrameAt), never `turns`.
 // History/updated, the overlay/* cases (which do touch turns),
@@ -341,10 +357,7 @@ const THREAD_SCALAR_ONLY_METHODS: ReadonlySet<string> = new Set([
   "evener/acp/permissions/changed",
   "evener/sandbox/escalation/requested",
   "evener/sandbox/escalation/resolved",
-  "evener/job/started",
-  "evener/job/finished",
-  "evener/delegate/updated",
-  "evener/jobs/treeUpdated",
+  ...ACTIVITY_ONLY_METHODS,
   "evener/thread/modelRetry",
 ]);
 

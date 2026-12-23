@@ -60,6 +60,7 @@ type WebConfig struct {
 	MachineRoots              []string                 // the hub's own machine's project roots (hub.toml's top-level roots), reported in ServerInfo so a client can show them beside a host's; nil means none
 	TranscriptDisplayStore    *TranscriptDisplayStore  // hub-authoritative Desktop/Mobile transcript-display defaults; nil → load from HubStateRoot
 	TranscriptDisplayStoreErr error                    // diagnostic returned while loading the injected store; retained for startup diagnostics
+	SpeechStore               *SpeechStore             // Hub-wide dictation selection; nil → load from HubStateRoot
 	KeybindingsStore          *KeybindingsStore        // hub-authoritative user keybinding overrides; nil → load from HubStateRoot
 	KeybindingsStoreErr       error                    // diagnostic returned while loading the injected store; retained for startup diagnostics
 	CreationStore             *CreationStore           // durable thread/start idempotency journal; nil → load from HubStateRoot

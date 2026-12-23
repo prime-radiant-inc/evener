@@ -89,6 +89,9 @@ public struct FavoriteSetResponse: Codable, Hashable, Sendable {
 }
 
 public struct FeatureSet: Codable, Hashable, Sendable {
+    /// SpeechTranscriptionV1 offers POST /api/speech/transcribe for a private
+    /// text draft. It requires no session or active voice binding.
+    public var speechTranscriptionV1: Bool
     public var voicePresentationContextV1: Bool
     /// VoiceArmV1 marks a hub that stamps ThreadCapabilities.VoiceArm, its
     /// per-session answer to whether the iPhone may offer voice now. A client
@@ -131,6 +134,7 @@ public struct FeatureSet: Codable, Hashable, Sendable {
     public var navigationProjectSort: Bool
 
     public init(
+        speechTranscriptionV1: Bool = false,
         voicePresentationContextV1: Bool = false,
         voiceArmV1: Bool = false,
         conversationProvenance: Bool = false,
@@ -157,6 +161,7 @@ public struct FeatureSet: Codable, Hashable, Sendable {
         hostProvisionV1: Bool = false,
         navigationProjectSort: Bool = false
     ) {
+        self.speechTranscriptionV1 = speechTranscriptionV1
         self.voicePresentationContextV1 = voicePresentationContextV1
         self.voiceArmV1 = voiceArmV1
         self.conversationProvenance = conversationProvenance
@@ -185,6 +190,7 @@ public struct FeatureSet: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case speechTranscriptionV1
         case voicePresentationContextV1
         case voiceArmV1
         case conversationProvenance
@@ -218,6 +224,7 @@ public struct FeatureSet: Codable, Hashable, Sendable {
             return
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.speechTranscriptionV1 = try container.decodeIfPresent(Bool.self, forKey: .speechTranscriptionV1) ?? false
         self.voicePresentationContextV1 = try container.decodeIfPresent(Bool.self, forKey: .voicePresentationContextV1) ?? false
         self.voiceArmV1 = try container.decodeIfPresent(Bool.self, forKey: .voiceArmV1) ?? false
         self.conversationProvenance = try container.decodeIfPresent(Bool.self, forKey: .conversationProvenance) ?? false
@@ -247,6 +254,9 @@ public struct FeatureSet: Codable, Hashable, Sendable {
 
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        if self.speechTranscriptionV1 {
+            try container.encode(self.speechTranscriptionV1, forKey: .speechTranscriptionV1)
+        }
         if self.voicePresentationContextV1 {
             try container.encode(self.voicePresentationContextV1, forKey: .voicePresentationContextV1)
         }

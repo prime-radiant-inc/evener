@@ -116,7 +116,7 @@ body{margin:0}
 <p class="m" style="margin-top: 24px; margin-bottom: 8px">9:50 PM</p>
 <div class="r f" style="margin-top: -8px"><span class="t">Goal restated</span></div>
 </div>
-<div style="display: flex; flex-direction: column; gap: 6px; padding-top: 12px"><p class="w">A time: 24 above, 8 below.</p><p class="w">A new day or the unread line: 32 above.</p><p class="w">A turn's numbers: 8 under the turn's last line.</p><p class="w">A bubble's own caption: 4 under the bubble, at the trailing edge.</p></div>
+<div style="display: flex; flex-direction: column; gap: 6px; padding-top: 12px"><p class="w">A time: 24 above, 8 below.</p><p class="w">A new day or the unread line: 32 above.</p><p class="w">A turn's numbers: 8 under the turn's last line.</p><p class="w">A turn that shows only its numbers: the turn gap above them, as any new turn has (board 2).</p><p class="w">A bubble's own caption: 4 under the bubble, at the trailing edge.</p></div>
 <div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>Markers are the only 13 pt lines in the list.</b> They sit on the voice edge and separate; they are not rows and take no slot. Why: with notices promoted to rows, 13 pt now means one thing here.</p><p class="w">A turn's numbers (round timings, token counts, cost) were 15 pt in <code>inkSecondary</code>. They are a marker now, shown only when the Diagnostics switches are on.</p></div>
 </div>
 
@@ -163,7 +163,7 @@ body{margin:0}
 <div style="display: flex; justify-content: flex-end; margin-top: 4px"><button class="btn go">Retry</button></div>
 </div></div>
 <div class="ph sp"><div class="r f"><span class="dia" role="img" aria-label="Failed"></span><span class="k red">Turn failed</span><span class="t">The model provider is overloaded</span></div></div>
-<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A failed turn that can be retried is a card</b>, the same card the Board's deck shows for it. Why: it needs the person exactly as a question does, and the hairline cap was a fourth container style. Older failed turns are a row with the diamond.</p><p class="w">Decided: a card, because retrying is an action. The hairline cap goes.</p></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><p class="w"><b>A failed turn that can be retried is a card</b>, the same card the Board's deck shows for it. Why: it needs the person exactly as a question does, and the hairline cap was a fourth container style. Older failed turns are a row with the diamond.</p><p class="w">Decided: a card, because retrying is an action. The hairline cap goes.</p><p class="w">With the Diagnostics switches on, the turn's numbers sit 8 under the card, and Needs you rests under the numbers (board 17).</p></div>
 </div>
 
 <div class="e" style="border-top: 0; padding: 28px 0 8px"><p class="m">Alternative</p><p class="m">Drawn</p><p class="m"><br></p><p class="m">Trade-off</p></div>

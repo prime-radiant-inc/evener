@@ -6,15 +6,12 @@
 // `refresh()` - do not change this surface without checking both sibling
 // streams' tests, which are written against it directly.
 //
-// Unlike threads.ts, this store never holds a persistent client subscription
-// to go stale on reconnect: the client port handed to the package resolves
-// connectionStore's CURRENT client fresh, at request time, so there is no
-// wiring to move to a new client after a reconnect. Caching, in-flight
-// dedup and the failed-refresh-keeps-data rule all live in the package.
+// The port resolves the current client at request time. The package owns
+// caching, in-flight deduplication and keeping data after refresh failures.
 
-import { createHubOverviewStore, type HubOverviewState } from "@evener/appwire-client";
+import { createHubOverviewStore, type HubOverviewState, type SpeechSettings } from "@evener/appwire-client";
 import { useStore } from "zustand";
-import { connectedClientPort, onConnectionReplacedOrRecovered } from "./connection";
+import { connectedClientPort, onConnectionNotification, onConnectionReplacedOrRecovered } from "./connection";
 
 export type SettingsOverviewStoreState = HubOverviewState;
 
@@ -49,7 +46,39 @@ export function markSettingsOverviewStale(): void {
   stale = true;
 }
 
-onConnectionReplacedOrRecovered(markSettingsOverviewStale);
+// A save or broadcast can arrive during an overview read. Publish it
+// immediately and keep the newest revision until that older read settles.
+let speechDuringRead: SpeechSettings | undefined;
+onConnectionReplacedOrRecovered(() => {
+  speechDuringRead = undefined;
+  markSettingsOverviewStale();
+});
+
+export function applySpeechSettings(speech: SpeechSettings): void {
+  const { data, loading } = settingsOverviewStore.getState();
+  const hub = data?.hub;
+  if (loading && (!speechDuringRead || speech.revision > speechDuringRead.revision)) speechDuringRead = speech;
+  if (!hub?.speech || speech.revision <= hub.speech.revision) return;
+  settingsOverviewStore.setState({ data: { ...data, hub: { ...hub, speech } } });
+}
+
+settingsOverviewStore.subscribe(({ loading }) => {
+  if (loading || !speechDuringRead) return;
+  const speech = speechDuringRead;
+  speechDuringRead = undefined;
+  applySpeechSettings(speech);
+});
+
+onConnectionNotification((n) => {
+  if (n.method === "evener/settings/speech/changed") applySpeechSettings(n.params);
+  if (n.method !== "evener/auth/updated") return;
+  const { loading, data } = settingsOverviewStore.getState();
+  if (!loading && !data?.hub?.speech?.provider) return;
+  markSettingsOverviewStale();
+  // During the first read the editor is not mounted yet. The overview
+  // store coalesces refreshes into one read following the pending one.
+  if (loading) loadSettingsOverview();
+});
 
 /** loadSettingsOverview reads the overview, or re-reads it when the cache is
  * stale. fetch() is fetch-once, so the re-read is the only thing that can

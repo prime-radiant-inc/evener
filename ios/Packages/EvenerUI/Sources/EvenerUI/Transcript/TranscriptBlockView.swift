@@ -358,6 +358,9 @@ private struct ReplyRowView: View {
             )
                 .equatable()
                 .drawsMermaidDiagrams()
+                // Touch and hold belongs to the menu, whose Select text…
+                // opens a sheet to pick a range in.
+                .markdownSelectionDisabled()
                 .contextMenu {
                     MessageQuoteMenu(passage: passage, source: { prose.messageText })
                     ReplyMenu(reply: prose.reply)

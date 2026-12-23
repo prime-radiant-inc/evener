@@ -1,3 +1,15 @@
 .root {
   composes: stack5 from "../../../styles/surface.module.css";
 }
+
+.speech {
+  composes: stack3 from "../../../styles/surface.module.css";
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}

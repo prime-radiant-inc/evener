@@ -1,4 +1,4 @@
-<!-- title: The Board at the largest text size | width: 1800 | height: 2750 | dark: yes | dark-title: The Board at the largest text size, dark | dark-width: 1800 | dark-height: 1025 -->
+<!-- title: The Board at the largest text size | width: 1800 | height: 2888 | dark: yes | dark-title: The Board at the largest text size, dark | dark-width: 1800 | dark-height: 1025 -->
 <div class="sheet L" style="width: {W}px; height: {H}px">
 <h1 class="T" data-light-only>The Board at the largest text size</h1>
 <h1 class="T" data-dark-only>The Board at the largest text size, dark</h1>
@@ -9,6 +9,8 @@
 <ul class="ul">
 <li><b>A card's state line holds only the mark and the state word.</b> Project and age move to a label line under the reason. Why: beside "Failed", the project and the age wrap onto lines of their own above the title.</li>
 <li><b>A row's age leaves the title line</b> and joins the row's last line. The pulse trace does the same. Why: at 40 pt the title needs the full width.</li>
+<li><b>A needs-you row gives its state word a line of its own.</b> Project and age are the row's last line, in caption, as on every other row. Why: beside the word the age does not fit, and it wraps onto a line that starts with a dot. This holds at every accessibility size, so a row's shape never depends on how long its project's name is.</li>
+<li><b>No line starts with a dot.</b> If a project and its age do not fit on one line, the age goes under the project without its dot, as a count line's parts do.</li>
 <li><b>A title stops at three lines on a card and two on a row.</b> Why: with no limit, a long title pushes the reason and the buttons down the screen. Decided; see the right.</li>
 <li><b>The jump menu reads "Sections".</b> Why: "Jump to section" wrapped onto two lines at size 5. It would fit at size 3; the short label stays. The strip is a menu at every accessibility size.</li>
 <li><b>A button takes the full width and may wrap.</b> Why: "Turn on notifications" does not fit on one line at 40 pt.</li>
@@ -77,13 +79,13 @@
 <div class="pr">
 <div class="none" data-today>No capture of Board rows at this size in the 2026-12-17 set.</div>
 <div class="ph sp ax" style="padding-top:8px">
-<div class="lr"><span class="dot"></span><p class="ti hv c2">Add offline support for tide tables</p><p class="l2"><b class="amb">Question</b> · tidewater · 20m</p></div>
+<div class="lr"><span class="dot"></span><p class="ti hv c2">Add offline support for tide tables</p><p class="l2"><b class="amb">Question</b></p><p class="l3">tidewater · 20m</p></div>
 <div class="lr"><span class="ring"></span><p class="ti c2">Stream invoice exports instead of buffering them</p><p class="l2 c1">Read the export handler</p><div class="row"><p class="l3 gap">ledgerline</p>@@pulse-a@@</div></div>
 <div class="lr"><span class="un"></span><p class="ti hv c2">Fix dead-letter replays that drop signatures</p><p class="l2 c2">Committed as 4e1b7c2 on fix/replay-signatures. The budget change for replays is still open.</p><p class="l3">harbor · 52m</p></div>
 </div>
 </div>
 <ul class="ul lo">
-<li>A needs-you row, a working row and an unread recent row. Each keeps its mark in the mark column and stacks everything else under the title.</li>
+<li>A needs-you row, a working row and an unread recent row. Each keeps its mark in the mark column and stacks the rest under the title in one order: what it says, then where and when.</li>
 <li>The one-line "what it is doing" stays one line and is cut; the recent preview keeps two.</li>
 </ul>
 </section>

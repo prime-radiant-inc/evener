@@ -69,6 +69,7 @@ import {
   LOCAL_HOST,
   mergeOlderItemPage,
   mutationErrorData,
+  notificationPreservesConversation,
   notificationRoutingKey,
   pruneBackgroundHistoryBodies,
   readDisposition,
@@ -6943,9 +6944,8 @@ function settleResumeOnlyOffShutdown(previous: ThreadModel, updated: ThreadModel
   return invalidateResumeOnlyForReconnect(updated);
 }
 
-// A delegate frame changes only delegates, jobsUpdatedAt and lastFrameAt.
-// The reader and composer share the same conversation snapshot across a run
-// of these frames. Keep one base per live model, never a chain of revisions.
+// The reader and composer share one snapshot across activity-only frames.
+// Keep one base per live model, never a chain of revisions.
 const conversationSnapshots = new WeakMap<ThreadModel, ThreadModel>();
 
 function foldCanonicalNotification(
@@ -6958,7 +6958,7 @@ function foldCanonicalNotification(
   const display = isEntryTranscriptBackgroundOnly(model.ref) ? "onRead" : "immediate";
   const folded = applyNotification(model, notification, now, display);
   const updated = settleResumeOnlyOffShutdown(previous, folded, endedRefs);
-  if (notification.method === "evener/delegate/updated" && updated !== model) {
+  if (updated !== model && notificationPreservesConversation(notification.method, model, updated)) {
     conversationSnapshots.set(updated, conversationSnapshots.get(model) ?? model);
   }
   return { model: updated, endedResumeOnly: endedRefs.includes(model.ref) };
@@ -7225,7 +7225,7 @@ function handleNotification(n: AnyNotification): void {
       // carry found a vanished entry: the replacement that proves it landed
       // comes from the authoritative read, not from this frame.
       if (consumed.length > 0 || carried) {
-        if (runtime) {
+        if (runtime && consumed.length > 0) {
           const pending = pendingConsumedSettlements.get(settlementRef) ?? new Set<string>();
           for (const id of consumed) pending.add(id);
           pendingConsumedSettlements.set(settlementRef, pending);
@@ -7241,7 +7241,7 @@ function handleNotification(n: AnyNotification): void {
     } else {
       let retireIds = mutationIdentities;
       let retainIds: string[] = [];
-      if (!acceptedFrame) {
+      if (!acceptedFrame && mutationIdentities.length > 0) {
         const transcriptIds = settledModel ? transcriptMutationIds(settledModel) : undefined;
         const queueIds = new Set(settledModel?.queue?.clientMutationIds ?? []);
         retireIds = transcriptIds ? mutationIdentities.filter((id) => transcriptIds.has(id)) : [];
@@ -7270,7 +7270,14 @@ function handleNotification(n: AnyNotification): void {
       // queue frame, so this is where its retained copy has to settle. The
       // build's own authority gates the answer: a stale snapshot proves
       // nothing about an input that is still waiting.
-      if (runtime && settledModel && n.method === "thread/conversation-provenance/changed" && settlementRef) {
+      if (
+        runtime &&
+        settledModel &&
+        n.method === "thread/conversation-provenance/changed" &&
+        (settledModel.conversationProvenance?.retiredInputs.length ||
+          pendingConsumedSettlements.has(settlementRef) ||
+          consumedQueueRows.has(settlementRef))
+      ) {
         // The registry is the carried row's only home. A cancellation arrives
         // here and nowhere else, so it must prune directly rather than wait
         // for a read that may never come.

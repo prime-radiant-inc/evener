@@ -1,5 +1,6 @@
 import "../../testing/cloneableBlob";
 import { MAX_FILE_BYTES, type ThreadReadResponse } from "@evener/appwire-client";
+import { provenanceChangedNotification } from "@evener/appwire-client/testing/notifications";
 import {
   subagentCallItems,
   subagentResumedFinishedNotification,
@@ -118,9 +119,7 @@ afterEach(() => {
   }
 });
 
-test("direct delegate updates keep the live card current without scanning unchanged rows", async ({
-  onTestFinished,
-}) => {
+test("activity and provenance stay current without scanning unchanged rows", async ({ onTestFinished }) => {
   vi.restoreAllMocks();
   vi.useFakeTimers(FAKE_CLOCK_ONLY);
   const rowHeights = [80, 0];
@@ -173,17 +172,29 @@ test("direct delegate updates keep the live card current without scanning unchan
   onTestFinished(() => scans.mockRestore());
   const cadence = within(screen.getByTestId("pane-cadence-slot"));
   const ticks = () => cadence.getByTestId("cadence-trace").querySelectorAll("rect").length;
-  const previous = ticks();
-  await act(async () => client.emitNotification(subagentResumedFinishedNotification()));
-  expect(status()).toBe("done");
-  expect(ticks()).toBe(previous + 1);
-  expect.soft(scans.mock.calls.length).toBe(0);
-  scans.mockClear();
-  await act(async () => client.emitNotification(subagentResumedOpenNotification()));
-  expect(status()).toBe("done");
-  expect(ticks()).toBe(previous + 2);
-  expect.soft(scans.mock.calls.length).toBe(0);
-  scans.mockClear();
+  const job = { jobId: "shell-1", jobType: "shell", status: "running", outputBytes: 0 };
+  const owner = { threadId: "root", ref };
+  const updates = [
+    subagentResumedFinishedNotification(),
+    subagentResumedOpenNotification(),
+    { method: "evener/job/started", params: { ...owner, job } },
+    { method: "evener/jobs/treeUpdated", params: { ...owner, revision: 7 } },
+    { method: "evener/job/finished", params: { ...owner, job: { ...job, status: "completed" } } },
+    provenanceChangedNotification(owner, 1),
+    provenanceChangedNotification(owner, 2),
+  ] as const;
+  for (const update of updates) {
+    const previous = ticks();
+    await act(async () => client.emitNotification(update));
+    expect(status()).toBe("done");
+    expect(ticks()).toBe(previous + 1);
+    if (update.method === "evener/jobs/treeUpdated") {
+      expect(threadsStore.getState().threads.get(ref)?.jobsTreeRevision).toBe(7);
+    }
+    expect.soft(scans.mock.calls.length, update.method).toBe(0);
+    scans.mockClear();
+  }
+  expect(threadsStore.getState().threads.get(ref)?.conversationProvenance?.revision).toBe(2);
   rowHeights[0] = 180;
   await act(async () => geometry.notify());
   expect(scans.mock.calls.length).toBeGreaterThan(0);

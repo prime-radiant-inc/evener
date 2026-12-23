@@ -640,6 +640,7 @@ func TestThreadNotificationsRequireAuthoritativeRoutingIdentity(t *testing.T) {
 		NotifyEvenerPluginUpdated:                    true,
 		NotifyEvenerNavigationInvalidated:            true,
 		NotifyEvenerSettingsTranscriptDisplayChanged: true,
+		NotifyEvenerSettingsSpeechChanged:            true,
 		NotifyEvenerSettingsKeybindingsChanged:       true,
 		NotifyEvenerSettingsAgentsDocChanged:         true,
 		// mcpServer/oauthLogin/completed is host-wide: sign-in completion names

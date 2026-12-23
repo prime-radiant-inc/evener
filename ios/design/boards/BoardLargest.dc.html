@@ -212,7 +212,7 @@ body{margin:0}
 .tk.wr tbody th{white-space:normal;width:48%}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1800px; height: 2750px">
+<div class="sheet L" style="width: 1800px; height: 2888px">
 <h1 class="T" data-light-only>The Board at the largest text size</h1>
 <p class="lede" data-light-only>Build this with board 16. This is the Board at the app's largest text size. <b>The app's text stops growing at iOS accessibility size 3,</b> where body text is 40 pt on a 402 pt screen; at sizes 4 and 5 the app draws size 3. Nothing new is added for this size. <b>Each row gives its width to its title, and the things that sat beside the title move under it.</b> Sizes are the system's own for this setting: 48, 43, 40, 36 and 33. The captures of today are at size 5, from before the text stopped at size 3.</p>
 <div class="pans lo">
@@ -221,6 +221,8 @@ body{margin:0}
 <ul class="ul">
 <li><b>A card's state line holds only the mark and the state word.</b> Project and age move to a label line under the reason. Why: beside "Failed", the project and the age wrap onto lines of their own above the title.</li>
 <li><b>A row's age leaves the title line</b> and joins the row's last line. The pulse trace does the same. Why: at 40 pt the title needs the full width.</li>
+<li><b>A needs-you row gives its state word a line of its own.</b> Project and age are the row's last line, in caption, as on every other row. Why: beside the word the age does not fit, and it wraps onto a line that starts with a dot. This holds at every accessibility size, so a row's shape never depends on how long its project's name is.</li>
+<li><b>No line starts with a dot.</b> If a project and its age do not fit on one line, the age goes under the project without its dot, as a count line's parts do.</li>
 <li><b>A title stops at three lines on a card and two on a row.</b> Why: with no limit, a long title pushes the reason and the buttons down the screen. Decided; see the right.</li>
 <li><b>The jump menu reads "Sections".</b> Why: "Jump to section" wrapped onto two lines at size 5. It would fit at size 3; the short label stays. The strip is a menu at every accessibility size.</li>
 <li><b>A button takes the full width and may wrap.</b> Why: "Turn on notifications" does not fit on one line at 40 pt.</li>
@@ -295,13 +297,13 @@ body{margin:0}
 <div class="pr">
 <div class="none" data-today>No capture of Board rows at this size in the 2026-12-17 set.</div>
 <div class="ph sp ax" style="padding-top:8px">
-<div class="lr"><span class="dot"></span><p class="ti hv c2">Add offline support for tide tables</p><p class="l2"><b class="amb">Question</b> · tidewater · 20m</p></div>
+<div class="lr"><span class="dot"></span><p class="ti hv c2">Add offline support for tide tables</p><p class="l2"><b class="amb">Question</b></p><p class="l3">tidewater · 20m</p></div>
 <div class="lr"><span class="ring"></span><p class="ti c2">Stream invoice exports instead of buffering them</p><p class="l2 c1">Read the export handler</p><div class="row"><p class="l3 gap">ledgerline</p><span class="pt" aria-hidden="true"><i class="z"></i><i class="z"></i><i style="height:8px;opacity:.5"></i><i class="z"></i><i style="height:12px;opacity:.7"></i><i style="height:6px;opacity:.85"></i><i style="height:18px"></i></span></div></div>
 <div class="lr"><span class="un"></span><p class="ti hv c2">Fix dead-letter replays that drop signatures</p><p class="l2 c2">Committed as 4e1b7c2 on fix/replay-signatures. The budget change for replays is still open.</p><p class="l3">harbor · 52m</p></div>
 </div>
 </div>
 <ul class="ul lo">
-<li>A needs-you row, a working row and an unread recent row. Each keeps its mark in the mark column and stacks everything else under the title.</li>
+<li>A needs-you row, a working row and an unread recent row. Each keeps its mark in the mark column and stacks the rest under the title in one order: what it says, then where and when.</li>
 <li>The one-line "what it is doing" stays one line and is cut; the recent preview keeps two.</li>
 </ul>
 </section>
@@ -350,7 +352,7 @@ body{margin:0}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":2750}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":2888}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};

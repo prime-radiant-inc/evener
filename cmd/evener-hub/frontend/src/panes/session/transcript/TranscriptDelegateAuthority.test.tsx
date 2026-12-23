@@ -1,4 +1,4 @@
-import { makeTranscriptDisplayConfig, type ThreadModel } from "@evener/appwire-client";
+import { type ItemModel, makeTranscriptDisplayConfig, type ThreadModel } from "@evener/appwire-client";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import {
   subagentResumedDelegatesResponse,
@@ -42,19 +42,43 @@ afterEach(() => {
   resetWorkspaceStoreForTests();
 });
 
-test("inline delegate activity updates without remeasuring an unchanged transcript", async ({ onTestFinished }) => {
-  const geometry = installTranscriptGeometry(() => ({ width: 700, viewportHeight: 500, rowHeights: [80, 0] }));
+test("inline activity updates only the affected tool without remeasuring the transcript", async ({
+  onTestFinished,
+}) => {
+  const geometry = installTranscriptGeometry(() => ({ width: 700, viewportHeight: 500, rowHeights: [80, 80, 0] }));
   onTestFinished(() => geometry.restore());
   const client = activityClient();
   let delegate = activityDelegate({ delegateId: "dlg_work" });
   const model = seedCurrentDelegate(activityRef, delegate.delegateId, "running", undefined, {
     transcriptRef: delegate.childRef,
   });
+  const output = JSON.stringify({
+    delegate_id: delegate.delegateId,
+    transcript_ref: delegate.childRef,
+    status: "running",
+  });
+  let delegateReads = 0;
   const receipt = {
     ...subagentWireStep("call_delegate_1"),
-    output: JSON.stringify({ delegate_id: delegate.delegateId, transcript_ref: delegate.childRef, status: "running" }),
+    get output() {
+      delegateReads++;
+      return output;
+    },
   };
-  model.turns = [{ id: receipt.turnId, status: "completed", items: [receipt] }];
+  let fileReads = 0;
+  const file: ItemModel = {
+    id: "read",
+    turnId: receipt.turnId,
+    type: "commandExecution",
+    text: "",
+    status: "completed",
+    get toolName() {
+      fileReads++;
+      return "read_file";
+    },
+    argumentsJSON: JSON.stringify({ file_path: "example.txt" }),
+  };
+  model.turns = [{ id: receipt.turnId, status: "completed", items: [file, receipt] }];
   client.on("evener/thread/delegates/list", () => ({
     context: activityContext(),
     scope: "subtree",
@@ -76,7 +100,12 @@ test("inline delegate activity updates without remeasuring an unchanged transcri
   await act(async () => geometry.notify());
   const status = () => screen.getByTestId("delegate-status-word").getAttribute("data-kind");
   expect(status()).toBe("running");
+  expect(screen.getAllByTestId("tool-call-item")).toHaveLength(2);
+  expect(fileReads).toBeGreaterThan(0);
+  expect(delegateReads).toBeGreaterThan(0);
   expect(measurements).toBeGreaterThan(0);
+  fileReads = 0;
+  delegateReads = 0;
   measurements = 0;
   const target = { ref: activityRef, threadId: "owner" };
   client.on("evener/thread/activity/read", ({ scope }) => {
@@ -87,11 +116,15 @@ test("inline delegate activity updates without remeasuring an unchanged transcri
   await act(async () => client.emitNotification(activityChangedNotification(target, ["summary"])));
   expect(sessionActivitySnapshot(client, activityRef, "session")?.summary?.jobs.active).toBe(1);
   expect.soft(measurements).toBe(0);
+  expect.soft(delegateReads).toBe(0);
+  expect.soft(fileReads).toBe(0);
+  fileReads = 0;
   measurements = 0;
   delegate = { ...delegate, status: "completed", outcome: "done", terminal: true, projectionRevision: 2 };
   await act(async () => client.emitNotification(activityChangedNotification(target, ["delegates"])));
   expect(status()).toBe("done");
   expect(measurements).toBe(0);
+  expect(fileReads).toBe(0);
 });
 
 test.each([

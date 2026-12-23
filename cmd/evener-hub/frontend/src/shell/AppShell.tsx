@@ -5,7 +5,15 @@
 import type { AppwireClientLike, NavigationSessionLocation } from "@evener/appwire-client";
 import { ACTIONS } from "@evener/appwire-client";
 import { isNavigationUnavailable, isSettledGone } from "@evener/appwire-client/state/navigation";
-import { type MutableRefObject, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import {
+  type MutableRefObject,
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { keybindingsRegistry } from "../keybindings/appRegistry";
 import { isEditableTarget } from "../keybindings/dispatcher";
 import { MotionProvider } from "../motion";
@@ -582,6 +590,15 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   }, [locationFailed, locationGone, locationRef, locationResource, navigationMode]);
   const [viewportReady, setViewportReady] = useState(false);
   const viewport = useTranscriptDisplayStore((state) => state.viewport);
+  // The Sessions drawer portals outside the shell. Give it the same CSS
+  // viewport before layout effects measure rows, without a document-wide :has().
+  useInsertionEffect(() => {
+    const root = document.documentElement;
+    root.dataset.workspaceViewport = viewport;
+    return () => {
+      delete root.dataset.workspaceViewport;
+    };
+  }, [viewport]);
   useLayoutEffect(() => {
     // Module initialization can precede the shell mount. Publish that initial
     // drift through preparation too, never select a host from a live snapshot.

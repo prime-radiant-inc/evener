@@ -245,7 +245,7 @@ smallest step is 2.
 
 | Step | Points | Used for | `EvenerDesign` |
 |---|---|---|---|
-| xxs | 2 | Between the lines of one row (board 15) | `Space.xxs` |
+| xxs | 2 | Between the lines of one row; `xs` at the accessibility sizes (board 15) | `Space.xxs` |
 | xs | 4 | Under a section title; between a label and its value (board 15); prose to a row (board 2) | `Space.xs` |
 | s | 8 | Between the parts of a card; between cards in the dock; between a mark and words (board 15) | `Space.s` |
 | m | 12 | Above and below a row's words; between two buttons (board 15) | `Space.m` |
@@ -425,7 +425,8 @@ The Board, search, and every list in Session details use one row (board
   supporting line 15 on 20, the caption 13 on 18.
 - The trailing end of the title line holds one short fact in `caption`: an
   age, a count, a state.
-- Height: 12 above and below the words, 2 between lines, never under 44.
+- Height: 12 above and below the words, 2 between lines (4 at the
+  accessibility sizes), never under 44.
 - No icon inside the words. A glyph goes in the mark column or nowhere.
 - On the Board, the density setting makes the space above and below a row
   12 or 8 (board 16).
@@ -697,6 +698,7 @@ the same change.
 | No warning chip and no tint grounds (board 2) | `SignalChip` and `Signal.tint` |
 | Status marks: dot 11, diamond 9 square, ring 11 with 1.8 stroke | `StatusMark` side 13 with proportional shapes (see the marks table) |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
+| At the accessibility sizes a Needs you row's state word has its own line, its project and age are the last one, and no line starts with a dot (board 21) | They share one line, which wraps, so the age can start a line with its dot (`BoardSessionRow.swift`) |
 | Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions, 7 between mark and state word. `DockCardHeader` (question, approval and harness permission cards): 7 between mark and state word. `TranscriptApproval` and `AcpPermissionDock`: 12 between parts |
 | One chevron, `TextStyle.mark` | `NeedsYouCard`'s chevron is `.caption` semibold |
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size, so a button is full width only where its call site widens the label. Retry on the Board's failed card (`FailedCard` in `BoardDeck.swift`) is one that still hugs |
@@ -706,7 +708,7 @@ the same change.
 | A message to an agent is a link row (board 4) | `AgentLink` covers `delegate` and `delegate_send` only. A call of the retired `job_send_message` is a step that shows its arguments |
 | At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
-| Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
+| Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
 | Identifiers is a link row (board 19) | `IdentifiersFold` (`EvidenceBody.swift`) opens the ids in place under a fold row (`FoldLine`) |
 | A message's subject line is its recipient's name, and a message sent with the retired `job_send_message` is a message like any other (board 19) | `CallSubject` (`EvenerCore/Transcript/CallSubject.swift`) names a message's recipient only through the agent `SessionScope.inlineAgents(for:)` resolves for the call. A `delegate_send` that resolves no agent has no subject line and names its recipient as a "To" title in the body (`EvidenceBody.swift`), which may be an id. `ToolSummary` maps only `delegate_send` to `.message`; `job_send_message` falls to `.job(toolName:operation:)` (its `job_` prefix), so its page is titled "Used a tool" and its subject is the raw tool name, though `InlineAgentResolver` resolves its recipient for the Agent row. A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
@@ -714,10 +716,9 @@ the same change.
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
-| A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` cuts a list only for a call that did not fail) |
+| A failed call's result that is not words shows its first three items and says what was left out (board 3) | Its short form can still hide an error nested inside a list item or inside another object: an item with a title shows only its title and status, and a nested object shows its first field and counts the rest (`ToolValueContent`). The whole result is on Full details |
 | A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
 | A long code block that holds a match stays in one piece: a match in sight is marked where it is, and one the block cuts off or hides at its side has its line under the block (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
-| Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | It does while the card is the transcript's last item. With round timings, token counts or estimated cost shown, the failed turn's numbers come under its card, the transcript ends no higher, and the button rests over the card's lower edge (`TranscriptView.swift`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
 | While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | Neither steps aside; the card keeps its options, with Next or Send under them |
 
@@ -894,6 +895,10 @@ The builders and the designer made these calls; most are on no board.
   six lines of text at most, keeping the last three (a long line is not
   counted again), with terminal escapes not
   shown raw. The whole error is on the details page.
+- An opened failed call whose result is not all words keeps the last lines of
+  its words by that same rule, and puts the result's own top-level `error`,
+  `stderr` and `message` fields first, in that order, with the other fields
+  after them in their usual order. The details page keeps its usual order.
 - A path or command on a call's line never shows a character that is not in
   it.
 - An opened call with no target heads its block with the tool's name alone.
@@ -904,10 +909,10 @@ The builders and the designer made these calls; most are on no board.
   above the "Full details" row, with loading and tap-to-zoom.
 - At accessibility sizes a path on a call's line is drawn one part per line,
   each cut in the middle if too long, and VoiceOver reads it whole.
-- While a failed turn's card is the transcript's last item and Needs you
-  floats over the transcript, the transcript ends higher by the button's
-  height and its clearance, so the button rests under the card and never on
-  Retry.
+- While the transcript ends in a failed turn's card, or in that turn's
+  numbers under the card, and Needs you floats over the transcript, the
+  transcript ends higher by the button's height and its clearance, so the
+  button rests under both and never on Retry or the numbers.
 - At accessibility sizes a count line's parts wrap whole, and a part that
   starts a line has no dot.
 - At accessibility sizes a failed step that does not fit one line gives its
@@ -922,8 +927,7 @@ The builders and the designer made these calls; most are on no board.
   are there to count.
 - In a read-only transcript of another agent, touch and hold on a message
   or a notice offers Select text… beside Copy and Share, with no Quote in
-  reply. Board 3 still says "Copy and Share only" there; the code follows
-  this ruling until the board is redrawn.
+  reply.
 
 ## Changing the design
 

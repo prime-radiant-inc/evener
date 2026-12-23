@@ -880,8 +880,10 @@ test("crossing desktop → mobile → desktop preserves a focused panel and its 
   const setMobile = installSwitchableViewport();
   window.history.pushState({}, "", "/s/local:s1");
   installLocationForRoute("local:s1");
-  render(<AppShell client={new FakeClient("ready")} />);
+  const { unmount } = render(<AppShell client={new FakeClient("ready")} />);
   await screen.findByText(/loading transcript/i);
+  const root = document.documentElement;
+  expect.soft(root.dataset.workspaceViewport).toBe("desktop");
 
   let panelId!: string;
   act(() => {
@@ -893,6 +895,7 @@ test("crossing desktop → mobile → desktop preserves a focused panel and its 
 
   act(() => setMobile(true));
   expect(await screen.findByRole("status", { name: "Loading session panel" })).toBeTruthy();
+  expect.soft(root.dataset.workspaceViewport).toBe("mobile");
   expect(workspaceStore.getState().focusedPaneId).toBe(panelId);
   // The scaffold header is display:none below 900px - StackHost's top-bar
   // Back is the VISIBLE mobile return path, wired to the parent session for
@@ -904,8 +907,10 @@ test("crossing desktop → mobile → desktop preserves a focused panel and its 
     // Still the mobile host, after the event but before React commits it.
     // DockRegion's shared lazy payload mounts DockHost immediately at commit.
     expect(getDockviewApi()).toBeNull();
+    expect.soft(root.dataset.workspaceViewport).toBe("mobile");
   });
   await waitFor(() => expect(getDockviewApi()?.panels.some((panel) => panel.id === panelId)).toBe(true));
+  expect.soft(root.dataset.workspaceViewport).toBe("desktop");
   expect(workspaceStore.getState().focusedPaneId).toBe(panelId);
   expect(getDockviewApi()).not.toBeNull();
 
@@ -916,6 +921,8 @@ test("crossing desktop → mobile → desktop preserves a focused panel and its 
   expect(
     workspaceStore.getState().panes.find((pane) => pane.id === workspaceStore.getState().focusedPaneId)?.type,
   ).toBe("session");
+  unmount();
+  expect(root.dataset.workspaceViewport).toBeUndefined();
 });
 
 // --- a session tap dismisses the Sessions drawer as the tap's own intent ---
