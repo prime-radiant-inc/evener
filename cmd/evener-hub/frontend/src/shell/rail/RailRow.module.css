@@ -146,7 +146,7 @@
  * query so fine-pointer desktops with a touch screen, and browsers that
  * report no hover capability for a mouse, keep reveal-on-hover. */
 @media (pointer: coarse) and (hover: none) {
-  :global(:root):not(:has(:global([data-mobile]))) .railRow.flatSession .actions,
+  :global(:root):not([data-workspace-viewport="mobile"]) .railRow.flatSession .actions,
   .railRow.flatSession .actions {
     opacity: 1;
     visibility: visible;
@@ -198,7 +198,7 @@
   }
 }
 
-:global(:root):has(:global([data-mobile])) .rightSlot {
+:global(:root)[data-workspace-viewport="mobile"] .rightSlot {
   position: static;
   display: flex;
   align-items: center;
@@ -206,7 +206,7 @@
   margin-left: auto;
 }
 
-:global(:root):has(:global([data-mobile])) .actions {
+:global(:root)[data-workspace-viewport="mobile"] .actions {
   opacity: 1;
   visibility: visible;
 }
@@ -608,11 +608,11 @@
  * independently of pointer capability; the mobile drawer keeps its own
  * spacing. */
 @media (min-width: 900px) {
-  :global(:root):not(:has(:global([data-mobile]))) .bandRow {
+  :global(:root):not([data-workspace-viewport="mobile"]) .bandRow {
     padding-left: 0;
   }
 
-  :global(:root):not(:has(:global([data-mobile]))) .bandRowFlat {
+  :global(:root):not([data-workspace-viewport="mobile"]) .bandRowFlat {
     padding-left: var(--space-2);
   }
 }
@@ -624,28 +624,28 @@
  * pointers keep their tap-floor sizing, and touch layouts keep the
  * always-visible menu. */
 @media (min-width: 900px) {
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession {
     position: relative;
     padding-left: var(--space-1);
   }
 
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .chevronButton {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .chevronButton {
     margin-block-start: var(--space-1);
   }
 
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .sessionTitleButton {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .sessionTitleButton {
     padding-block: var(--space-1);
   }
 
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .titleLine {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .titleLine {
     padding-right: var(--space-6);
   }
 
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatMeta {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .flatMeta {
     margin-block-start: 0;
   }
 
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .rightSlot {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .rightSlot {
     position: absolute;
     right: 0;
     top: 50%;
@@ -657,15 +657,15 @@
   /* Keep the floating trigger programmatically focusable at rest: a hidden
    * visibility box cannot take focus back from a dialog's focus return, so
    * hide it with opacity and let pointer events fall through to the row. */
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .actions {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .actions {
     visibility: visible;
     pointer-events: none;
     transition: opacity var(--motion-duration-hover) var(--motion-easing-standard);
   }
 
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .actions:focus-within,
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .actions:has([data-open="true"]),
-  :global(:root):not(:has(:global([data-mobile]))) .railRow.flatSession:hover .actions {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .actions:focus-within,
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .actions:has([data-open="true"]),
+  :global(:root):not([data-workspace-viewport="mobile"]) .railRow.flatSession:hover .actions {
     pointer-events: auto;
   }
 }
@@ -673,7 +673,7 @@
 /* A coarse pointer's menu trigger grows to the tap floor even at desktop
  * width, so the whole reading target reserves that much trailing room. */
 @media (min-width: 900px) and (any-pointer: coarse) {
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .titleLine {
+  :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .titleLine {
     padding-right: var(--tap-min);
   }
 }

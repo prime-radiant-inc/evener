@@ -213,8 +213,7 @@
   --collapsed-overview-inset: 0px;
 }
 
-:where(html:not(:has([data-single-pane])))
-  .dockview-theme-evener
+.dockview-theme-evener:where(:not([data-single-pane] *))
   .dv-groupview:has(> .dv-tabs-and-actions-container:not([style*="display: none"]))
   > .dv-tabs-and-actions-container {
   min-height: min(
@@ -225,8 +224,7 @@
   padding-right: var(--collapsed-overview-inset, 0px);
 }
 
-:where(html:not(:has([data-single-pane])))
-  .dockview-theme-evener
+.dockview-theme-evener:where(:not([data-single-pane] *))
   .dv-groupview:has(> .dv-tabs-and-actions-container:not([style*="display: none"]))
   > .dv-content-container {
   --collapsed-rail-inset: 0px;
