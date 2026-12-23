@@ -1,8 +1,10 @@
-import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
-import { makeTranscriptDisplayConfig, projectThread } from "@evener/appwire-client";
+import type { ItemModel, ThreadModel, TranscriptProjection, TurnModel } from "@evener/appwire-client";
+import { createTranscriptProjector, makeTranscriptDisplayConfig, projectThread } from "@evener/appwire-client";
 import { describe, expect, test } from "vitest";
 import "./tools";
 import {
+  createTranscriptRowPlanner,
+  type TranscriptBodyRow,
   transcriptAnchorEntriesForRows,
   transcriptEligibleDisclosureIdsForRows,
   transcriptFirstRowIndexForTurn,
@@ -811,5 +813,387 @@ describe("transcript row indexes and disclosure ids", () => {
     // hides from the inventory.
     expect(openOnly).toContain("thought_1");
     expect(openOnly).not.toContain(group.id);
+  });
+});
+
+describe("createTranscriptRowPlanner row reuse", () => {
+  const quietYield = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+
+  function expectMatchesFreshRows(
+    rows: readonly TranscriptBodyRow[],
+    projection: TranscriptProjection,
+    showSeenDividerTurnId?: string,
+  ): void {
+    expect(rows).toEqual(transcriptRowsForProjection(projection, showSeenDividerTurnId));
+  }
+
+  test("keeps independent prior rows stable while the tail streams and exposes updated tail items", () => {
+    const config = preset("chat", { promptEvents: false });
+    const firstTurn = turn("turn_1", [
+      item("prompt_1", "systemMessage", { eventKind: "system_prompt", text: "session prompt" }),
+      item("user_1", "userMessage", { text: "start" }),
+      item("reply_1", "agentMessage", { text: "settled" }),
+    ]);
+    const streamingItem = item("tail_1", "agentMessage", {
+      turnId: "turn_2",
+      text: "",
+      status: "inProgress",
+      pendingText: ["streaming"],
+    });
+    const streamingTurn = turn("turn_2", [streamingItem], { status: "inProgress" });
+    const projector = createTranscriptProjector();
+    const plan = createTranscriptRowPlanner();
+    const beforeProjection = projector.project(threadWith([firstTurn, streamingTurn]), config);
+    const beforeRows = plan(beforeProjection);
+
+    expect(beforeProjection.turns[0]?.entries.map((entry) => entry.item.id)).toEqual(["user_1", "reply_1"]);
+    expect(beforeRows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
+    expectMatchesFreshRows(beforeRows, beforeProjection);
+
+    const settledTailItem = item("tail_1", "agentMessage", {
+      turnId: "turn_2",
+      text: "streamed answer",
+      status: "completed",
+    });
+    const settledTailTurn = turn("turn_2", [settledTailItem]);
+    const afterProjection = projector.project(threadWith([firstTurn, settledTailTurn]), config);
+    expect(afterProjection.turns[0]).toBe(beforeProjection.turns[0]);
+    expect(afterProjection.turns[1]).not.toBe(beforeProjection.turns[1]);
+
+    const afterRows = plan(afterProjection);
+    expect(afterRows[0]).toBe(beforeRows[0]);
+    expect(afterRows[1]).toBe(beforeRows[1]);
+    const tailRow = afterRows[2];
+    expect(tailRow?.kind).toBe("item");
+    if (tailRow?.kind !== "item") throw new Error("expected a tail item row");
+    expect(tailRow.item).toBe(afterProjection.turns[1]?.entries[0]?.item);
+    expect(tailRow.item.text).toBe("streamed answer");
+    expectMatchesFreshRows(afterRows, afterProjection);
+  });
+
+  test("replans a changed turn while keeping its neighbors and updated source item for anchors", () => {
+    const config = preset("full");
+    const leadTurn = turn("turn_1", [item("user_1", "userMessage", { text: "hello" })]);
+    const thoughtTurnBefore = turn("turn_2", [
+      item("thought_2", "reasoning", {
+        turnId: "turn_2",
+        transcriptKey: "key-thought-2",
+        status: "completed",
+        reasoningSummaries: [],
+        bodyOmitted: true,
+        outlineMeta: { thoughtPreview: "A preview" },
+      }),
+    ]);
+    const tailTurn = turn("turn_3", [item("reply_3", "agentMessage", { text: "waiting" })]);
+    const projector = createTranscriptProjector();
+    const plan = createTranscriptRowPlanner();
+    const beforeProjection = projector.project(threadWith([leadTurn, thoughtTurnBefore, tailTurn]), config);
+    const beforeRows = plan(beforeProjection);
+
+    expect(beforeRows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
+    expectMatchesFreshRows(beforeRows, beforeProjection);
+
+    const hydratedTurn = turn("turn_2", [
+      item("thought_2", "reasoning", {
+        turnId: "turn_2",
+        transcriptKey: "key-thought-2",
+        status: "completed",
+        reasoningSummaries: [["Full thought body"]],
+        bodyOmitted: false,
+      }),
+    ]);
+    const afterProjection = projector.project(threadWith([leadTurn, hydratedTurn, tailTurn]), config);
+    expect(afterProjection.turns[0]).toBe(beforeProjection.turns[0]);
+    expect(afterProjection.turns[2]).toBe(beforeProjection.turns[2]);
+
+    const afterRows = plan(afterProjection);
+    expect(afterRows[0]).toBe(beforeRows[0]);
+    expect(afterRows[2]).toBe(beforeRows[2]);
+    const thoughtRow = afterRows[1];
+    expect(thoughtRow?.kind).toBe("item");
+    if (thoughtRow?.kind !== "item") throw new Error("expected a hydrated thought row");
+    expect(thoughtRow.item).toBe(afterProjection.turns[1]?.entries[0]?.item);
+    expect(thoughtRow.item.bodyOmitted).not.toBe(true);
+    expect(thoughtRow.item.reasoningSummaries).toEqual([["Full thought body"]]);
+    const thoughtAnchor = transcriptAnchorEntriesForRows(afterRows).find((anchor) => anchor.id === "key-thought-2");
+    expect(thoughtAnchor?.sourceItemId).toBe("thought_2");
+    expect(transcriptEligibleDisclosureIdsForRows(afterRows, afterProjection)).toContain("key-thought-2");
+    expectMatchesFreshRows(afterRows, afterProjection);
+  });
+
+  test("replans a retried turn so its failure end cap and source state update", () => {
+    const config = preset("chat");
+    const leadTurn = turn("turn_1", [item("user_1", "userMessage", { text: "go" })]);
+    const failedTurn = turn("turn_2", [item("user_2", "userMessage", { text: "retry me" })], {
+      status: "failed",
+      error: { message: "provider failed" },
+    });
+    const projector = createTranscriptProjector();
+    const plan = createTranscriptRowPlanner();
+    const beforeProjection = projector.project(threadWith([leadTurn, failedTurn]), config);
+    const beforeRows = plan(beforeProjection);
+
+    expect(beforeRows.map((row) => row.kind)).toEqual(["item", "item", "turnFooter"]);
+    const failedFooter = beforeRows[2];
+    expect(failedFooter?.kind === "turnFooter" && failedFooter.showFailureEndCap).toBe(true);
+    expectMatchesFreshRows(beforeRows, beforeProjection);
+
+    const retriedTurn = turn("turn_2", failedTurn.items, { status: "completed" });
+    const afterProjection = projector.project(threadWith([leadTurn, retriedTurn]), config);
+    expect(afterProjection.turns[0]).toBe(beforeProjection.turns[0]);
+    expect(afterProjection.turns[1]).not.toBe(beforeProjection.turns[1]);
+
+    const afterRows = plan(afterProjection);
+    expect(afterRows[0]).toBe(beforeRows[0]);
+    expect(afterRows.map((row) => row.kind)).toEqual(["item", "item"]);
+    const retriedRow = afterRows[1];
+    expect(retriedRow?.kind).toBe("item");
+    if (retriedRow?.kind !== "item") throw new Error("expected a retried item row");
+    expect(retriedRow.item).toBe(afterProjection.turns[1]?.entries[0]?.item);
+    expectMatchesFreshRows(afterRows, afterProjection);
+  });
+
+  test("keeps cross-turn action grouping authoritative across tail edits", () => {
+    const config = preset("intent");
+    const leadTurn = turn("turn_1", [readCall("call_1", "turn_1")]);
+    const betweenTurn = turn("turn_2", [item("tail", "agentMessage", { turnId: "turn_2", text: "between" })]);
+    const projector = createTranscriptProjector();
+    const plan = createTranscriptRowPlanner();
+    const firstProjection = projector.project(threadWith([leadTurn, betweenTurn]), config);
+    const firstRows = plan(firstProjection);
+
+    expect(firstRows.map((row) => row.kind)).toEqual(["intentGroup", "item"]);
+    expectMatchesFreshRows(firstRows, firstProjection);
+
+    const editedTurn = turn("turn_2", [item("tail", "agentMessage", { turnId: "turn_2", text: "edited between" })]);
+    const editedProjection = projector.project(threadWith([leadTurn, editedTurn]), config);
+    expect(editedProjection.turns[0]).toBe(firstProjection.turns[0]);
+    const editedRows = plan(editedProjection);
+    expect(editedRows[0]).toBe(firstRows[0]);
+    expectMatchesFreshRows(editedRows, editedProjection);
+
+    const joinedTurn = turn("turn_2", [readCall("tail", "turn_2")]);
+    const joinedProjection = projector.project(threadWith([leadTurn, joinedTurn]), config);
+    expect(joinedProjection.turns[0]).toBe(firstProjection.turns[0]);
+    const joinedRows = plan(joinedProjection);
+    expect(joinedRows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const joinedGroup = joinedRows[0];
+    if (joinedGroup?.kind !== "intentGroup") throw new Error("expected a cross-turn action group");
+    expect(joinedGroup.id).toBe("intent-group:intent:call_1");
+    expect(joinedGroup.entries.map((entry) => entry.item.id)).toEqual(["call_1", "tail"]);
+    expect(joinedGroup.sourceTurnIds).toEqual(["turn_1", "turn_2"]);
+    expect(joinedRows[0]).not.toBe(firstRows[0]);
+    expectMatchesFreshRows(joinedRows, joinedProjection);
+
+    const retriedTurn = turn("turn_2", [readCall("tail", "turn_2", { output: "updated output" })]);
+    const retriedProjection = projector.project(threadWith([leadTurn, retriedTurn]), config);
+    expect(retriedProjection.turns[0]).toBe(joinedProjection.turns[0]);
+    const retriedRows = plan(retriedProjection);
+    const retriedGroup = retriedRows[0];
+    if (retriedGroup?.kind !== "intentGroup") throw new Error("expected a cross-turn action group");
+    expect(retriedGroup.entries[1]?.item.output).toBe("updated output");
+    expectMatchesFreshRows(retriedRows, retriedProjection);
+
+    const splitTurn = turn("turn_2", [item("tail", "agentMessage", { turnId: "turn_2", text: "done" })]);
+    const splitProjection = projector.project(threadWith([leadTurn, splitTurn]), config);
+    const splitRows = plan(splitProjection);
+    expect(splitRows.map((row) => row.kind)).toEqual(["intentGroup", "item"]);
+    expectMatchesFreshRows(splitRows, splitProjection);
+  });
+
+  test("splits a cross-turn group when a hidden middle turn becomes visible", () => {
+    const config = preset("intent", { promptEvents: false });
+    const leadTurn = turn("turn_1", [readCall("call_1", "turn_1")]);
+    const hiddenTurn = turn("turn_2", [
+      item("middle", "systemMessage", { turnId: "turn_2", eventKind: "system_prompt", text: "prompt" }),
+    ]);
+    const tailTurn = turn("turn_3", [readCall("call_2", "turn_3")]);
+    const projector = createTranscriptProjector();
+    const plan = createTranscriptRowPlanner();
+    const beforeProjection = projector.project(threadWith([leadTurn, hiddenTurn, tailTurn]), config);
+
+    expect(beforeProjection.turns[1]?.entries).toEqual([]);
+    const beforeRows = plan(beforeProjection);
+    expect(beforeRows.map((row) => row.kind)).toEqual(["intentGroup"]);
+    const beforeGroup = beforeRows[0];
+    if (beforeGroup?.kind !== "intentGroup") throw new Error("expected a cross-turn action group");
+    expect(beforeGroup.entries.map((entry) => entry.item.id)).toEqual(["call_1", "call_2"]);
+    expect(beforeGroup.sourceTurnIds).toEqual(["turn_1", "turn_3"]);
+    expectMatchesFreshRows(beforeRows, beforeProjection);
+
+    const visibleTurn = turn("turn_2", [item("middle", "agentMessage", { turnId: "turn_2", text: "now visible" })]);
+    const afterProjection = projector.project(threadWith([leadTurn, visibleTurn, tailTurn]), config);
+    expect(afterProjection.turns[0]).toBe(beforeProjection.turns[0]);
+
+    const afterRows = plan(afterProjection);
+    expect(afterRows.map((row) => row.kind)).toEqual(["intentGroup", "item", "intentGroup"]);
+    const groups = afterRows.filter((row) => row.kind === "intentGroup");
+    expect(groups.map((group) => group.sourceTurnIds)).toEqual([["turn_1"], ["turn_3"]]);
+    expectMatchesFreshRows(afterRows, afterProjection);
+  });
+
+  test("keeps quiet group changes authoritative as quiet tails join and leave", () => {
+    const config = preset("chat");
+    const firstQuiet = turn("turn_1", [quietYield("quiet_1")]);
+    const secondQuiet = turn("turn_2", [quietYield("quiet_2")]);
+    const messageTurn = turn("turn_3", [item("tail", "agentMessage", { turnId: "turn_3", text: "visible" })]);
+    const projector = createTranscriptProjector();
+    const plan = createTranscriptRowPlanner();
+    const beforeProjection = projector.project(threadWith([firstQuiet, secondQuiet, messageTurn]), config);
+    const beforeRows = plan(beforeProjection);
+
+    expect(beforeRows.map((row) => row.kind)).toEqual(["quietYieldGroup", "item"]);
+    const beforeGroup = beforeRows[0];
+    if (beforeGroup?.kind !== "quietYieldGroup") throw new Error("expected a quiet group");
+    expect(beforeGroup.sourceTurnIds).toEqual(["turn_1", "turn_2"]);
+    expect(beforeGroup.quietCount).toBe(2);
+    expect(beforeGroup.separatorTurn).toBeUndefined();
+    expectMatchesFreshRows(beforeRows, beforeProjection);
+
+    const quietTail = turn("turn_3", [quietYield("tail")]);
+    const joinedProjection = projector.project(threadWith([firstQuiet, secondQuiet, quietTail]), config);
+    expect(joinedProjection.turns[0]).toBe(beforeProjection.turns[0]);
+    expect(joinedProjection.turns[1]).toBe(beforeProjection.turns[1]);
+    const joinedRows = plan(joinedProjection);
+    expect(joinedRows.map((row) => row.kind)).toEqual(["quietYieldGroup"]);
+    const joinedGroup = joinedRows[0];
+    if (joinedGroup?.kind !== "quietYieldGroup") throw new Error("expected a quiet group");
+    expect(joinedGroup.sourceTurnIds).toEqual(["turn_1", "turn_2", "turn_3"]);
+    expect(joinedGroup.quietCount).toBe(3);
+    expect(joinedGroup.separatorTurn).toBe(quietTail);
+    expect(joinedRows[0]).not.toBe(beforeRows[0]);
+    expectMatchesFreshRows(joinedRows, joinedProjection);
+
+    const splitProjection = projector.project(threadWith([firstQuiet, secondQuiet, messageTurn]), config);
+    expect(splitProjection.turns[0]).toBe(beforeProjection.turns[0]);
+    const splitRows = plan(splitProjection);
+    expect(splitRows.map((row) => row.kind)).toEqual(["quietYieldGroup", "item"]);
+    const splitGroup = splitRows[0];
+    if (splitGroup?.kind !== "quietYieldGroup") throw new Error("expected a quiet group");
+    expect(splitGroup.sourceTurnIds).toEqual(["turn_1", "turn_2"]);
+    expect(splitGroup.separatorTurn).toBeUndefined();
+    expectMatchesFreshRows(splitRows, splitProjection);
+  });
+
+  test("re-splits a thought across a quiet coalescing boundary when its neighbor changes", () => {
+    const config = preset("intent");
+    const leadingQuiet = turn("turn_1", [quietYield("quiet_1")]);
+    const quietThoughtTurn = turn("turn_2", [
+      quietYield("quiet_2"),
+      item("thought_2", "reasoning", { turnId: "turn_2", reasoningSummaries: [["a thought"]] }),
+    ]);
+    const callTurn = turn("turn_3", [readCall("call_3", "turn_3")]);
+    const projector = createTranscriptProjector();
+    const plan = createTranscriptRowPlanner();
+    const beforeProjection = projector.project(threadWith([leadingQuiet, quietThoughtTurn, callTurn]), config);
+    const beforeRows = plan(beforeProjection);
+
+    expect(beforeRows.map((row) => row.kind)).toEqual(["quietYieldGroup", "intentGroup"]);
+    const beforeGroup = beforeRows[0];
+    if (beforeGroup?.kind !== "quietYieldGroup") throw new Error("expected a quiet group");
+    expect(beforeGroup.entries.map((entry) => entry.item.id)).toEqual(["quiet_1", "quiet_2", "thought_2"]);
+    const beforeCall = beforeRows[1];
+    if (beforeCall?.kind !== "intentGroup") throw new Error("expected the call's action group");
+    expect(beforeCall.sourceTurnIds).toEqual(["turn_3"]);
+    expectMatchesFreshRows(beforeRows, beforeProjection);
+
+    const visibleLead = turn("turn_1", [item("quiet_1", "agentMessage", { turnId: "turn_1", text: "visible" })]);
+    const afterProjection = projector.project(threadWith([visibleLead, quietThoughtTurn, callTurn]), config);
+    expect(afterProjection.turns[1]).toBe(beforeProjection.turns[1]);
+    const afterRows = plan(afterProjection);
+    expect(afterRows.map((row) => row.kind)).toEqual(["item", "item", "intentGroup"]);
+    const group = afterRows[2];
+    if (group?.kind !== "intentGroup") throw new Error("expected a cross-turn action group");
+    expect(group.entries.map((entry) => entry.item.id)).toEqual(["thought_2", "call_3"]);
+    expect(group.sourceTurnIds).toEqual(["turn_2", "turn_3"]);
+    expectMatchesFreshRows(afterRows, afterProjection);
+  });
+
+  test("re-splits cross-turn action groups at a changed seen divider without stale rows", () => {
+    const config = preset("intent");
+    const firstTurn = turn("turn_1", [readCall("call_1", "turn_1")]);
+    const secondTurn = turn("turn_2", [readCall("call_2", "turn_2")]);
+    const tailTurn = turn("turn_3", [item("tail", "agentMessage", { turnId: "turn_3", text: "done" })]);
+    const projection = projectThread(threadWith([firstTurn, secondTurn, tailTurn]), config);
+    const plan = createTranscriptRowPlanner();
+    const undividedRows = plan(projection);
+
+    expect(undividedRows.map((row) => row.kind)).toEqual(["intentGroup", "item"]);
+    expectMatchesFreshRows(undividedRows, projection);
+
+    const dividedRows = plan(projection, "turn_2");
+    expect(dividedRows.map((row) => row.kind)).toEqual(["intentGroup", "seenDivider", "intentGroup", "item"]);
+    expect(dividedRows.at(-1)).toBe(undividedRows.at(-1));
+    expect(transcriptSeenDividerRowIndex(dividedRows, "turn_2")).toBe(1);
+    expectMatchesFreshRows(dividedRows, projection, "turn_2");
+
+    const mergedRows = plan(projection);
+    expect(mergedRows.map((row) => row.kind)).toEqual(["intentGroup", "item"]);
+    const mergedGroup = mergedRows[0];
+    if (mergedGroup?.kind !== "intentGroup") throw new Error("expected a cross-turn action group");
+    expect(mergedGroup.entries.map((entry) => entry.item.id)).toEqual(["call_1", "call_2"]);
+    expect(mergedGroup.sourceTurnIds).toEqual(["turn_1", "turn_2"]);
+    expect(mergedRows.at(-1)).toBe(dividedRows.at(-1));
+    expectMatchesFreshRows(mergedRows, projection);
+  });
+
+  test("reuses rows for equal metadata values and replans when metadata changes", () => {
+    const config = preset("chat");
+    const firstTurn = turn("turn_1", [item("user_1", "userMessage", { text: "hello" })], { durationMs: 1500 });
+    const secondTurn = turn("turn_2", [item("reply_2", "agentMessage", { text: "done" })], {
+      durationMs: 2500,
+    });
+    const projection = projectThread(threadWith([firstTurn, secondTurn]), config);
+    const plan = createTranscriptRowPlanner();
+    const initialRows = plan(projection);
+
+    expect(initialRows.map((row) => row.kind)).toEqual(["item", "item"]);
+
+    const clonedMetadata = { ...projection, metadata: { ...projection.metadata } };
+    const clonedRows = plan(clonedMetadata);
+    expect(clonedRows[0]).toBe(initialRows[0]);
+    expect(clonedRows[1]).toBe(initialRows[1]);
+    expectMatchesFreshRows(clonedRows, clonedMetadata);
+
+    const timedProjection = { ...projection, metadata: { ...projection.metadata, roundTimings: true } };
+    const timedRows = plan(timedProjection);
+    expect(timedRows.map((row) => row.kind)).toEqual(["item", "turnFooter", "item", "turnFooter"]);
+    expect(timedRows[0]).not.toBe(initialRows[0]);
+    expectMatchesFreshRows(timedRows, timedProjection);
+
+    const untimedProjection = { ...projection, metadata: { ...projection.metadata, roundTimings: false } };
+    const untimedRows = plan(untimedProjection);
+    expect(untimedRows.map((row) => row.kind)).toEqual(["item", "item"]);
+    expectMatchesFreshRows(untimedRows, untimedProjection);
+  });
+
+  test("replans system group rows when hook exit metadata changes", () => {
+    const config = preset("full", { hookExits: "all" });
+    const notice = (id: string, transcriptKey: string, eventKind: string, extra: Partial<ItemModel> = {}) =>
+      item(id, "systemMessage", {
+        turnId: "turn_1",
+        transcriptKey,
+        text: `${id} notice`,
+        eventKind,
+        ...extra,
+      });
+    const first = notice("system_1", "key-1", "environment");
+    const hook = notice("system_2", "key-2", "hook_completed", { exitCode: 1 });
+    const third = notice("system_3", "key-3", "environment");
+    const projection = projectThread(threadWith([turn("turn_1", [first, hook, third])]), config);
+    const plan = createTranscriptRowPlanner();
+    const groupedRows = plan(projection);
+
+    expect(groupedRows.map((row) => row.kind)).toEqual(["systemGroup"]);
+    expectMatchesFreshRows(groupedRows, projection);
+
+    const compactHookProjection: TranscriptProjection = {
+      ...projection,
+      metadata: { ...projection.metadata, hookExits: "none" },
+    };
+    const splitRows = plan(compactHookProjection);
+    expect(splitRows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
+    expect(splitRows[0]).not.toBe(groupedRows[0]);
+    expectMatchesFreshRows(splitRows, compactHookProjection);
   });
 });

@@ -11,7 +11,14 @@
 // item's transcript key, never the projector's transferable
 // `round:<id>:<type>` display key, so a prepend cannot hand a key to a
 // different reply.
-import type { ItemModel, ProjectedEntry, ProjectedTurn, TranscriptProjection, TurnModel } from "@evener/appwire-client";
+import type {
+  ItemModel,
+  ProjectedEntry,
+  ProjectedTurn,
+  TranscriptMetadataVisibility,
+  TranscriptProjection,
+  TurnModel,
+} from "@evener/appwire-client";
 import {
   APPROVAL_DECISION_EVENT_KIND,
   attentionWarningNotice,
@@ -425,10 +432,12 @@ function intentSegments(
 ): {
   segmentByEntry: ReadonlyMap<string, IntentSegment>;
   spannedTurnIndexes: ReadonlySet<number>;
+  crossTurnTurnIndexes: ReadonlySet<number>;
 } {
   const flat = projection.turns.flatMap((turn, turnIndex) => turn.entries.map((entry) => ({ entry, turnIndex, turn })));
   const segmentByEntry = new Map<string, IntentSegment>();
   const spannedTurnIndexes = new Set<number>();
+  const crossTurnTurnIndexes = new Set<number>();
   const displayedFor = (item: (typeof flat)[number]) => displayedTurns[item.turnIndex] ?? displayedTurn(item.turn);
 
   const shouldSplit = (previous: number, current: number): boolean => {
@@ -504,6 +513,9 @@ function intentSegments(
       for (let span = segment.firstTurnIndex + 1; span < segment.lastTurnIndex; span += 1) {
         spannedTurnIndexes.add(span);
       }
+      if (segment.firstTurnIndex !== segment.lastTurnIndex) {
+        for (const turnIndex of sourceTurnIndexes) crossTurnTurnIndexes.add(turnIndex);
+      }
       for (const item of run) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
     };
     for (let index = cursor; index < end; index += 1) {
@@ -519,7 +531,7 @@ function intentSegments(
     addSegment();
     cursor = end;
   }
-  return { segmentByEntry, spannedTurnIndexes };
+  return { segmentByEntry, spannedTurnIndexes, crossTurnTurnIndexes };
 }
 
 // ---- per-turn blocks -------------------------------------------------------
@@ -764,32 +776,107 @@ function seenDividerInsertionIndex(rows: readonly TranscriptBodyRow[], boundaryI
   return next >= 0 ? next : rows.length;
 }
 
-export function transcriptRowsForProjection(
+// ---- planner reuse ---------------------------------------------------------
+
+function sameMetadata(left: TranscriptMetadataVisibility, right: TranscriptMetadataVisibility): boolean {
+  return (
+    left.roundTimings === right.roundTimings &&
+    left.tokenCounts === right.tokenCounts &&
+    left.estimatedCost === right.estimatedCost &&
+    left.systemEvents === right.systemEvents &&
+    left.promptEvents === right.promptEvents &&
+    left.hookExits === right.hookExits
+  );
+}
+
+interface CachedTurnBlock {
+  readonly turnIndex: number;
+  readonly turn: ProjectedTurn;
+  readonly metadata: TranscriptMetadataVisibility;
+  readonly block: TurnBlockPlan;
+}
+
+interface RowPlannerState {
+  readonly displayedByTurn: WeakMap<ProjectedTurn, TurnModel>;
+  readonly quietByTurn: WeakMap<ProjectedTurn, QuietBlock | null>;
+  /** Only turns no cross-turn intent segment touches: grouping is re-derived
+   * every call, so a turn in (or spanned by) such a segment has inputs from
+   * other turns and is never stored here. */
+  turnBlocks: readonly (CachedTurnBlock | undefined)[];
+}
+
+function createRowPlannerState(): RowPlannerState {
+  return {
+    displayedByTurn: new WeakMap(),
+    quietByTurn: new WeakMap(),
+    turnBlocks: [],
+  };
+}
+
+function displayedTurnFor(state: RowPlannerState, turn: ProjectedTurn): TurnModel {
+  const cached = state.displayedByTurn.get(turn);
+  if (cached !== undefined) return cached;
+  const displayed = displayedTurn(turn);
+  state.displayedByTurn.set(turn, displayed);
+  return displayed;
+}
+
+function quietBlockFor(state: RowPlannerState, turn: ProjectedTurn): QuietBlock | undefined {
+  const cached = state.quietByTurn.get(turn);
+  if (cached !== undefined) return cached ?? undefined;
+  const quiet = quietWakeEntries(turn) ?? null;
+  state.quietByTurn.set(turn, quiet);
+  return quiet ?? undefined;
+}
+
+function planTranscriptRows(
+  state: RowPlannerState,
   projection: TranscriptProjection,
-  showSeenDividerTurnId?: string,
+  showSeenDividerTurnId: string | undefined,
 ): readonly TranscriptBodyRow[] {
   const boundaryIndex =
     showSeenDividerTurnId === undefined ? -1 : projection.turns.findIndex((turn) => turn.id === showSeenDividerTurnId);
-  const displayedTurns = projection.turns.map(displayedTurn);
-  const quietBlocks = projection.turns.map(quietWakeEntries);
+  const displayedTurns = projection.turns.map((turn) => displayedTurnFor(state, turn));
+  const quietBlocks = projection.turns.map((turn) => quietBlockFor(state, turn));
   const { plans: quietPlans, coalescedTurns } = planQuietCoalescing(projection.turns, quietBlocks, boundaryIndex);
-  const { segmentByEntry, spannedTurnIndexes } = intentSegments(
+  const { segmentByEntry, spannedTurnIndexes, crossTurnTurnIndexes } = intentSegments(
     projection,
     displayedTurns,
     boundaryIndex,
     coalescedTurns,
   );
-  const blocks = projection.turns.map((turn, turnIndex) =>
-    planTurn(
-      projection,
-      turn,
-      turnIndex,
-      displayedTurns[turnIndex] ?? displayedTurn(turn),
-      quietBlocks[turnIndex],
-      segmentByEntry,
-      spannedTurnIndexes,
-    ),
-  );
+  const turnBlocks: (CachedTurnBlock | undefined)[] = new Array(projection.turns.length);
+  const blocks = projection.turns.map((turn, turnIndex) => {
+    // Grouping is always derived fresh above; a turn in a cross-turn intent
+    // segment (or spanned by one) is never cached. Every other turn's block
+    // depends only on this turn, its index and the projection metadata.
+    const independent = !crossTurnTurnIndexes.has(turnIndex) && !spannedTurnIndexes.has(turnIndex);
+    const cached = state.turnBlocks[turnIndex];
+    let block: TurnBlockPlan;
+    if (
+      independent &&
+      cached !== undefined &&
+      cached.turn === turn &&
+      cached.turnIndex === turnIndex &&
+      sameMetadata(cached.metadata, projection.metadata)
+    ) {
+      block = cached.block;
+    } else {
+      block = planTurn(
+        projection,
+        turn,
+        turnIndex,
+        displayedTurns[turnIndex] ?? displayedTurnFor(state, turn),
+        quietBlocks[turnIndex],
+        segmentByEntry,
+        spannedTurnIndexes,
+      );
+    }
+    if (independent) {
+      turnBlocks[turnIndex] = { turnIndex, turn, metadata: projection.metadata, block };
+    }
+    return block;
+  });
 
   const rows: TranscriptBodyRow[] = [];
   const pushTurnBlock = (turnIndex: number) => {
@@ -833,7 +920,28 @@ export function transcriptRowsForProjection(
     rows.splice(insertion, 0, divider);
   }
 
+  state.turnBlocks = turnBlocks;
   return rows;
+}
+
+export type TranscriptRowPlanner = (
+  projection: TranscriptProjection,
+  showSeenDividerTurnId?: string,
+) => readonly TranscriptBodyRow[];
+
+/** One stateful row planner per transcript surface. It keeps its last
+ * projection's independent turn blocks only; a pane that renders a different
+ * thread must not share it. */
+export function createTranscriptRowPlanner(): TranscriptRowPlanner {
+  const state = createRowPlannerState();
+  return (projection, showSeenDividerTurnId) => planTranscriptRows(state, projection, showSeenDividerTurnId);
+}
+
+export function transcriptRowsForProjection(
+  projection: TranscriptProjection,
+  showSeenDividerTurnId?: string,
+): readonly TranscriptBodyRow[] {
+  return planTranscriptRows(createRowPlannerState(), projection, showSeenDividerTurnId);
 }
 
 // ---- anchors, disclosure ids, and turn indexes -----------------------------
