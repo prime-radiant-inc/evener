@@ -2194,6 +2194,16 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("quote.text")
     }
 
+    /// A link in a reply takes a tap. Touch and hold on it still opens the
+    /// app's menu alone, as on the words around it.
+    func testHoldingALinkInAReplyOpensOneMenu() {
+        launch("-demo", "idle", "-session", "working")
+        let link = waitFor(app.links["task:4"])
+        waitUntilStill(link, "the reply is at rest")
+        link.press(forDuration: 1.2)
+        _ = checkOnlyTheAppsMenuOpened("transcript-reply-link-one-menu")
+    }
+
     /// Waits for the menu a touch and hold opened to come to rest, checks
     /// that the system's edit menu is not open too, and returns the menu's
     /// Select text… item.
