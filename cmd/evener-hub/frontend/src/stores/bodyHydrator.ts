@@ -93,7 +93,25 @@ interface PendingBodyRequest {
 interface ResidentBody {
   item: ItemModel;
   bytes: number;
+  token: number;
   layers?: WeakMap<ItemModel, ItemModel>;
+}
+
+interface BodyLayerDependency {
+  transcriptKey: string;
+  token: number | undefined;
+}
+
+interface TurnLayer {
+  layered: TurnModel;
+  revision: number;
+  bodies: readonly BodyLayerDependency[];
+}
+
+interface ListLayer {
+  layered: TurnModel[];
+  revision: number;
+  turns: readonly TurnLayer[];
 }
 
 export interface BodyHydratorOptions {
@@ -483,12 +501,14 @@ export class BodyHydrator {
   readonly #storageStallMs: number;
   readonly #now: () => number;
   readonly #bodies = new Map<string, ResidentBody>();
-  // Immutable turns and lists survive streaming deltas. An admission or
-  // eviction can change their contents even before a batch notifies readers.
+  // Weakly held layered views. A body mutation bumps #bodyRevision; a cached
+  // turn stays reusable while the resident bodies it was layered from still
+  // match its recorded dependencies.
   #view?: {
-    lists: WeakMap<readonly TurnModel[], TurnModel[]>;
-    turns: WeakMap<TurnModel, TurnModel>;
+    lists: WeakMap<readonly TurnModel[], ListLayer>;
+    turns: WeakMap<TurnModel, TurnLayer>;
   };
+  #bodyRevision = 0;
   readonly #bodyBytes = new WeakMap<ItemModel, number>();
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
@@ -576,17 +596,55 @@ export class BodyHydrator {
     this.#view ??= { lists: new WeakMap(), turns: new WeakMap() };
     const view = this.#view;
     const cached = view.lists.get(turns);
-    if (cached) return cached;
+    if (cached !== undefined && this.#listLayerCurrent(cached)) return cached.layered;
+    const layers: TurnLayer[] = [];
     const next = layerRows(turns, (turn) => {
       const held = view.turns.get(turn);
-      if (held) return held;
-      const items = layerRows(turn.items, (item) => this.layerItem(item, false));
-      const layered = items === turn.items ? turn : { ...turn, items };
-      view.turns.set(turn, layered);
-      return layered;
+      if (held !== undefined && this.#turnLayerCurrent(held)) {
+        layers.push(held);
+        return held.layered;
+      }
+      const layer = this.#layerTurn(turn);
+      view.turns.set(turn, layer);
+      layers.push(layer);
+      return layer.layered;
     });
-    view.lists.set(turns, next);
+    view.lists.set(turns, { layered: next, revision: this.#bodyRevision, turns: layers });
     return next;
+  }
+
+  #listLayerCurrent(layer: ListLayer): boolean {
+    if (layer.revision === this.#bodyRevision) return true;
+    for (const turn of layer.turns) {
+      if (!this.#turnLayerCurrent(turn)) return false;
+    }
+    layer.revision = this.#bodyRevision;
+    return true;
+  }
+
+  #turnLayerCurrent(layer: TurnLayer): boolean {
+    if (layer.revision === this.#bodyRevision) return true;
+    for (const dependency of layer.bodies) {
+      if (this.#bodies.get(dependency.transcriptKey)?.token !== dependency.token) return false;
+    }
+    layer.revision = this.#bodyRevision;
+    return true;
+  }
+
+  #layerTurn(turn: TurnModel): TurnLayer {
+    const bodies: BodyLayerDependency[] = [];
+    const items = layerRows(turn.items, (item) => {
+      const transcriptKey = item.transcriptKey;
+      if (transcriptKey !== undefined) {
+        bodies.push({ transcriptKey, token: this.#bodies.get(transcriptKey)?.token });
+      }
+      return this.layerItem(item, false);
+    });
+    return {
+      layered: items === turn.items ? turn : { ...turn, items },
+      revision: this.#bodyRevision,
+      bodies,
+    };
   }
 
   pin(category: BodyPinCategory, transcriptKey: string): void {
@@ -730,7 +788,7 @@ export class BodyHydrator {
       changed = true;
     }
     if (changed) {
-      this.#view = undefined;
+      this.#bodyRevision += 1;
       this.#notify();
     }
   }
@@ -913,12 +971,13 @@ export class BodyHydrator {
       bytes = byteLength(JSON.stringify(item));
       this.#bodyBytes.set(item, bytes);
     }
+    this.#bodyRevision += 1;
+    const token = this.#bodyRevision;
     if (existing !== undefined) {
       this.#bytes -= existing.bytes;
       this.#bodies.delete(transcriptKey);
     }
-    this.#bodies.set(transcriptKey, { item, bytes });
-    this.#view = undefined;
+    this.#bodies.set(transcriptKey, { item, bytes, token });
     this.#bytes += bytes;
     this.#enforceCaps();
     return true;
