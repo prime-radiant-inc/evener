@@ -1241,8 +1241,9 @@ final class TranscriptTests: EvenerUITestCase {
             waitUntilStill(call, "the transcript is at rest")
             let details = first("transcript.step.evidence", in: call)
             XCTAssertFalse(details.exists, "opening \(opening): the call is already open")
+            // The closed call's tap area reaches over the top of the row after it.
             let after = onScreen(NSPredicate(format: "identifier BEGINSWITH %@ AND label != ''", "transcript.row."))
-                .first { $0.frame.minY >= call.frame.maxY }
+                .first { $0.frame.minY >= call.frame.midY }
             let next = try XCTUnwrap(after, "opening \(opening): no row follows the call on screen").label
             call.buttons["transcript.step"].firstMatch.tap()
             // Unasked while it opens: a query of the screen lays the list
@@ -1255,9 +1256,10 @@ final class TranscriptTests: EvenerUITestCase {
             XCTAssertFalse(first("tool.showMore", in: call).exists, "opening \(opening): the result can grow in place")
             XCTAssertLessThan(call.frame.height, area.height, "opening \(opening): the call is taller than the screen")
             // What the call opened to can push the row after it under the
-            // dock. Reading on by that much brings the row back.
+            // dock. Reading on to the end brings the row back. Flicked: a slow
+            // drag can become a touch and hold, which selects a word.
             if call.frame.maxY > area.maxY - 60 {
-                drag(transcript, by: area.maxY - 60 - call.frame.maxY)
+                transcript.swipeUp()
                 waitUntilStill(call, "the transcript is at rest after reading on")
             }
             XCTAssertTrue(call.exists && call.frame.intersects(area), "opening \(opening): the call left the screen")
