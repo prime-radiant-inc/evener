@@ -896,8 +896,8 @@ The builders and the designer made these calls; most are on no board.
   shown raw. The whole error is on the details page.
 - An opened failed call whose result is not all words keeps the last lines of
   its words by that same rule, and puts an object's own `error`, `stderr` and
-  `message` fields first, in that order. The details page keeps the recorded
-  order.
+  `message` fields first, in that order, with the other fields after them in
+  their usual order. The details page keeps its usual order.
 - A path or command on a call's line never shows a character that is not in
   it.
 - An opened call with no target heads its block with the tool's name alone.
