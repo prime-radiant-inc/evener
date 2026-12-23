@@ -616,6 +616,7 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/settings/keybindings/get":         false,
 		"evener/settings/keybindings/patch":       false,
 		"evener/settings/overview":                false,
+		"evener/settings/speech/set":              false, // only the local Hub owns its dictation destination
 		"evener/settings/transcriptDisplay/get":   false,
 		"evener/settings/transcriptDisplay/patch": false,
 		"evener/spawn/slashCatalog":               true, // discovery: the host's pre-session slash catalog
