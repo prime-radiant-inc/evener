@@ -545,8 +545,8 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	}
 	_ = s.closeAttachedTranscript()
 
-	// Export ATIF trajectory if configured (root session only, after transcript flush).
-	if s.cfg.ExportATIFPath != "" && s.stateDir != "" && s.cfg.spawn.depth == 0 {
+	// Export ATIF trajectory, after the transcript flush.
+	if s.exportsATIF() {
 		tpath := schema.SessionTranscriptPath(s.stateDir, s.id)
 		if err := exportATIF(tpath, s.cfg.ExportATIFPath, s.cfg.ExportATIFProviderHandles); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("ATIF export failed: %v", err)})
@@ -561,6 +561,13 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	// live process might still owe, and a reporting probe must not read this
 	// one as dead-looking until none of it can run anymore.
 	s.releaseSessionLivelock()
+}
+
+// exportsATIF reports whether closing this session writes an ATIF trajectory:
+// an export path was asked for, there is a transcript to build it from, and this
+// is a root session (delegates inherit the path but are never exported).
+func (s *Session) exportsATIF() bool {
+	return s.cfg.ExportATIFPath != "" && s.stateDir != "" && s.cfg.spawn.depth == 0
 }
 
 // releaseForRetirement releases only process-local runtime resources and

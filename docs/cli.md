@@ -223,7 +223,7 @@ runtime meaning across flags.
 | `--share-task-store` | `false` | share task list between parent and child sessions |
 | `--result-tool-name` | `""` | override the result tool name (default: communicate) |
 | `--reasoning-effort` | `""` | reasoning effort level: minimal\|low\|medium\|high\|xhigh\|max\|none |
-| `--export-atif` | `""` | export ATIF v1.7 trajectory to this path on session close |
+| `--export-atif` | `""` | export ATIF v1.7 trajectory to this path on session close. Only a session that will export records OpenAI's per-item `usage.attribution` in its transcript, so turns recorded without this option export without it |
 | `--export-atif-provider-handles` | `""` | ATIF provider handle export mode: redacted\|raw-local (default: redacted) |
 | `--context-strategy` | `""` | context management strategy: compact\|session-log\|ooda (default: compact) |
 | `--compact-at-percent` | `0` | context-window percent at which automatic compaction triggers, 20-100 (default: 90) |

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -4343,6 +4344,19 @@ func assistantHistoryMessage(message llm.Message) llm.Message {
 	return message
 }
 
+// recordedUsage is the part of a response's usage that a turn keeps. The
+// per-item attribution OpenAI attaches names every item in the context, and only
+// the ATIF export reads it, so only a session that exports records it. The raw
+// map is shared with the response, so it is copied before the key is dropped.
+func (s *Session) recordedUsage(u llm.Usage) llm.Usage {
+	if _, ok := u.Raw["attribution"]; !ok || s.exportsATIF() {
+		return u
+	}
+	u.Raw = maps.Clone(u.Raw)
+	delete(u.Raw, "attribution")
+	return u
+}
+
 // appendAssistantTurn appends an assistant turn that carries the full response
 // metadata (usage stats and response ID) alongside the message content.
 func (s *Session) appendAssistantTurn(resp llm.Response, finalAttempt ModelAttemptMetadata) error {
@@ -4357,7 +4371,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		Kind:                            schema.TurnAssistant,
 		Message:                         assistantHistoryMessage(resp.Message),
 		Timestamp:                       s.sclock().Now().UTC(),
-		Usage:                           resp.Usage,
+		Usage:                           s.recordedUsage(resp.Usage),
 		ResponseID:                      resp.ID,
 		ResponseIDHash:                  finalAttempt.ResponseIDHash,
 		ResponseProvider:                resp.Provider,
