@@ -472,9 +472,11 @@ historical window. S02's transcript and sidebar share that coverage and keep
 explicit paging available.
 
 S05's [transcript projector](../../appwire-client/typescript/transcriptProjector.ts)
-tracks source order across live updates. S02 owns per-pane row grouping,
-disclosure, measurement and editor state. Its time readouts and draft controls
-update independently of the [transcript](session-activity.md#client-lifetimes).
+tracks source order across live updates. It can reuse entries within the last
+active turn when that turn owns the ordered end of the document. S02 layers
+[resident bodies](history-content.md) over display rows and owns per-pane
+grouping, disclosure, measurement and editor state. Its time readouts and draft
+controls update independently of the [transcript](session-activity.md#client-lifetimes).
 
 ## Hub, hosts and sessions
 

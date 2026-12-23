@@ -105,7 +105,7 @@ interface BodyLayerDependency {
 interface TurnLayer {
   layered: WeakRef<TurnModel>;
   revision: number;
-  bodies: readonly BodyLayerDependency[];
+  bodies: readonly (BodyLayerDependency | undefined)[];
 }
 
 interface ListLayer {
@@ -471,10 +471,10 @@ export function layerHydratedTurns(turns: readonly TurnModel[], hydrator: BodyHy
   return hydrator?.layerTurns(turns) ?? (turns as TurnModel[]);
 }
 
-function layerRows<T>(rows: readonly T[], layer: (row: T) => T): T[] {
+function layerRows<T>(rows: readonly T[], layer: (row: T, index: number) => T): T[] {
   let next: T[] | undefined;
   rows.forEach((row, index) => {
-    const layered = layer(row);
+    const layered = layer(row, index);
     if (layered !== row) {
       next ??= rows.slice();
       next[index] = layered;
@@ -514,6 +514,7 @@ export class BodyHydrator {
   #view?: {
     lists: WeakMap<readonly TurnModel[], ListLayer>;
     turns: WeakMap<TurnModel, TurnLayer>;
+    lastTurn?: WeakRef<TurnModel>;
   };
   #bodyRevision = 0;
   readonly #bodyBytes = new WeakMap<ItemModel, number>();
@@ -608,6 +609,7 @@ export class BodyHydrator {
       if (layered !== undefined) return layered;
     }
     const layers: TurnLayer[] = [];
+    let lastFresh: TurnModel | undefined;
     const next = layerRows(turns, (turn) => {
       const held = view.turns.get(turn);
       if (held !== undefined) {
@@ -619,9 +621,11 @@ export class BodyHydrator {
       }
       const fresh = this.#layerTurn(turn);
       view.turns.set(turn, fresh.layer);
+      lastFresh = turn;
       layers.push(fresh.layer);
       return fresh.layered;
     });
+    if (lastFresh) view.lastTurn = new WeakRef(lastFresh);
     view.lists.set(turns, { layered: new WeakRef(next), revision: this.#bodyRevision, turns: layers });
     return next;
   }
@@ -643,20 +647,35 @@ export class BodyHydrator {
     if (layered === undefined) return undefined;
     if (layer.revision !== this.#bodyRevision) {
       for (const dependency of layer.bodies) {
-        if (this.#bodies.get(dependency.transcriptKey)?.token !== dependency.token) return undefined;
+        if (!this.#bodyMatches(dependency)) return undefined;
       }
       layer.revision = this.#bodyRevision;
     }
     return layered;
   }
 
+  #bodyMatches(dependency: BodyLayerDependency | undefined): boolean {
+    return dependency === undefined || this.#bodies.get(dependency.transcriptKey)?.token === dependency.token;
+  }
+
   #layerTurn(turn: TurnModel): LayeredTurn {
-    const bodies: BodyLayerDependency[] = [];
-    const items = layerRows(turn.items, (item) => {
-      const transcriptKey = item.transcriptKey;
-      if (transcriptKey !== undefined) {
-        bodies.push({ transcriptKey, token: this.#bodies.get(transcriptKey)?.token });
+    // A streaming turn is a new object even when only its final item changed.
+    // Keep dependencies aligned with the source slots, including unkeyed rows.
+    const source = this.#view?.lastTurn?.deref();
+    const prior = source && this.#view?.turns.get(source);
+    const rendered = prior?.layered.deref();
+    const bodies: (BodyLayerDependency | undefined)[] = [];
+    const items = layerRows(turn.items, (item, index) => {
+      if (prior && rendered && source?.items[index] === item) {
+        const dependency = prior.bodies[index];
+        if (prior.revision === this.#bodyRevision || this.#bodyMatches(dependency)) {
+          bodies[index] = dependency;
+          return rendered.items[index] ?? item;
+        }
       }
+      const transcriptKey = item.transcriptKey;
+      bodies[index] =
+        transcriptKey === undefined ? undefined : { transcriptKey, token: this.#bodies.get(transcriptKey)?.token };
       return this.layerItem(item, false);
     });
     const layered = items === turn.items ? turn : { ...turn, items };

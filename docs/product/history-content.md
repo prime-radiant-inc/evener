@@ -646,10 +646,19 @@ shared planner; a preview replay cannot shorten complete text.
 As a reply streams, the [shared client](../../appwire-client/typescript/transcriptHistory.ts)
 checks which recorded rows to show once per item list. Merging new items or
 reclaiming bodies replaces the list, so the next view reflects the change.
-The browser reuses unchanged turns and messages while their bodies stay
-resident. Reading the whole transcript to build the view
-doesn't promote every body in the eviction order. A new live fragment or a
-replacement body, even at the same version, takes effect on the next render.
+The browser layers bodies onto the displayed messages for the reader, Find,
+search and pending questions. The recorded outline supplies paging positions.
+An anchored notice can shift a message's display slot without changing that
+position. Unchanged messages keep their resident bodies as a reply grows.
+Building the view doesn't promote every body in the eviction order. A new live
+fragment or a replacement body, even at the same version, takes effect on the
+next render.
+
+When only the final active turn changes and its items occupy the last document
+positions in order, the [projector](../../appwire-client/typescript/transcriptProjector.ts)
+keeps the unchanged entries and anchors. It rechecks the boundary item because
+a thought can stop being live when the next message arrives. If turns interleave
+or items move, document order still determines each anchor's position.
 Folded groups keep their summaries and Find targets but build their detail
 rows only when opened.
 

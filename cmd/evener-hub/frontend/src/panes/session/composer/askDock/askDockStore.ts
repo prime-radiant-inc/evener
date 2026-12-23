@@ -10,9 +10,10 @@
 // the package's askDock module.
 import { type AskDockState, type AskDockThreads, createAskDockStore, type ThreadModel } from "@evener/appwire-client";
 import { useStore } from "zustand";
-import { type BodyHydrator, layerHydratedTurns } from "../../../../stores/bodyHydrator";
+import type { BodyHydrator } from "../../../../stores/bodyHydrator";
 import { outlineHydratorFor } from "../../../../stores/outlineTranscriptSync";
 import { changedThreadRefs, threadsStore } from "../../../../stores/threads";
+import { hydrateThreadModel } from "../../transcript/bodyHydration";
 
 export type { AskAnswerState, AskDockRefState, AskDockState, SendBatchOutcome } from "@evener/appwire-client";
 export { nextUnansweredKey } from "@evener/appwire-client";
@@ -23,10 +24,7 @@ export const askDockStore = createAskDockStore({ send: (ref, text) => threadsSto
 // up full option details (including recommended flags and ordering) both when
 // a thread arrives and when an asynchronous body fetch completes later.
 function hydrateForAskDock(ref: string, model: ThreadModel): ThreadModel {
-  const hydrator = outlineHydratorFor(ref);
-  if (hydrator === undefined || model.askPending !== true) return model;
-  const turns = layerHydratedTurns(model.turns, hydrator);
-  return turns === model.turns ? model : { ...model, turns };
+  return model.askPending === true ? hydrateThreadModel(model, outlineHydratorFor(ref)) : model;
 }
 
 const askHydratorSubscriptions = new Map<string, { hydrator: BodyHydrator; unsubscribe: () => void }>();

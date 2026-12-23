@@ -36,23 +36,13 @@ export function useBodyHydratorRevision(hydrator: BodyHydrator | undefined): num
 }
 
 /**
- * Layers resident hydrated bodies onto a thread model without mutating either.
- * Returns the original reference when no item had a resident body to layer.
+ * Render and search the display turns. The recorded outline supplies paging
+ * positions, so it needs no second body pass at different notice offsets.
  */
 export function hydrateThreadModel(model: ThreadModel, hydrator: BodyHydrator | undefined): ThreadModel {
   if (hydrator === undefined) return model;
   const turns = layerHydratedTurns(model.turns, hydrator);
-  const historyTurns = model.history === undefined ? undefined : layerHydratedTurns(model.history.turns, hydrator);
-  const turnsChanged = turns !== model.turns;
-  const historyChanged = model.history !== undefined && historyTurns !== model.history.turns;
-  if (!turnsChanged && !historyChanged) return model;
-  return {
-    ...model,
-    turns,
-    ...(model.history === undefined || historyTurns === undefined
-      ? {}
-      : { history: { ...model.history, turns: historyTurns } }),
-  };
+  return turns === model.turns ? model : { ...model, turns };
 }
 
 /**

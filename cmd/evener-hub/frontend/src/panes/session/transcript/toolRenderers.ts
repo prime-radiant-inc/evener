@@ -271,7 +271,8 @@ const DEFAULT_DESCRIPTOR: ResolvedToolRendererDescriptor = {
   body: defaultToolBody,
 };
 
-const registry: ResolvedToolRendererDescriptor[] = [];
+const exactRenderers = new Map<string, ResolvedToolRendererDescriptor>();
+const predicateRenderers: ResolvedToolRendererDescriptor[] = [];
 
 // The ONE place the default is resolved: a descriptor that omits summary
 // inherits DEFAULT_DESCRIPTOR's own here, at registration, so a summary-less
@@ -279,7 +280,13 @@ const registry: ResolvedToolRendererDescriptor[] = [];
 // same stored object on every call, with no per-call work. A descriptor that
 // carries its own summary is stored unchanged.
 export function registerToolRenderer(d: ToolRendererDescriptor): void {
-  registry.push(hasSummary(d) ? d : { ...d, summary: DEFAULT_DESCRIPTOR.summary });
+  const renderer = hasSummary(d) ? d : { ...d, summary: DEFAULT_DESCRIPTOR.summary };
+  const { match } = renderer;
+  if (typeof match === "string") {
+    if (!exactRenderers.has(match)) exactRenderers.set(match, renderer);
+  } else {
+    predicateRenderers.push(renderer);
+  }
 }
 
 function hasSummary(d: ToolRendererDescriptor): d is ResolvedToolRendererDescriptor {
@@ -315,18 +322,13 @@ function collectArgStrings(value: unknown, into: string[]): void {
   }
 }
 
-// toolRendererFor mirrors legacy renderer-tools.js's own toolRendererFor
-// name (renderer-tools.js:17-19). Exact-string matches are checked across
-// the WHOLE registry before any predicate, so a specific descriptor
-// (e.g. "job_stop") always wins over a broader family predicate
-// (e.g. name.startsWith("job_")) regardless of registration order; among
-// same-kind matches (two predicates, or two identical exact strings), the
-// first-registered one wins. Falls back to DEFAULT_DESCRIPTOR, never throws
-// - an unregistered tool name is an everyday case (most tools have no
-// dedicated descriptor until T3 lands), not a bug.
+// Exact names (job_stop) outrank family predicates (job_*). Within each
+// kind the first registration wins. Only registered names enter the map.
 export function toolRendererFor(toolName: string): ResolvedToolRendererDescriptor {
-  const exact = registry.find((d) => d.match === toolName);
+  const exact = exactRenderers.get(toolName);
   if (exact) return exact;
-  const predicate = registry.find((d) => typeof d.match === "function" && d.match(toolName));
-  return predicate ?? DEFAULT_DESCRIPTOR;
+  for (const renderer of predicateRenderers) {
+    if (typeof renderer.match === "function" && renderer.match(toolName)) return renderer;
+  }
+  return DEFAULT_DESCRIPTOR;
 }

@@ -12,14 +12,18 @@ import type {
 import {
   backgroundJobIdOf,
   htmlDisplayID,
+  hydrateThread,
   itemIsIdentityOnly,
   itemTextPresence,
   markItemIdentityOnly,
   markItemTextOmitted,
   parseMemoryContext,
   wireItemToModel,
+  withDisplay,
 } from "@evener/appwire-client";
+import { wireThread } from "@evener/appwire-client/testing/notifications";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { hydrateThreadModel } from "../panes/session/transcript/bodyHydration";
 import {
   BODY_HYDRATOR_MAX_BATCH,
   BODY_HYDRATOR_MAX_CONCURRENT,
@@ -408,6 +412,45 @@ describe("BodyHydrator", () => {
     expect(next[0]?.items[0]?.text).toBe("BODY_1");
   });
 
+  test("the display and its recorded outline do not take turns rehydrating the same message", () => {
+    const { hydrator } = makeHydrator();
+    const turnId = "turn_1";
+    const notice = {
+      key: "notice:1",
+      kind: "notice",
+      turnId,
+      anchor: at(0),
+      item: { id: "n", turnId, type: "systemMessage" },
+    };
+    const thread = wireThread("ref_1", {
+      turns: [{ id: turnId, itemsView: "outline", items: [wireItem(1, "")], status: "inProgress" }],
+    });
+    const model = hydrateThread(
+      { thread, overlay: [notice], snapshot: { incarnation: "inc_1", length: 2 } },
+      "ref_1",
+      1,
+    );
+    if (!model.history) throw new Error("missing history");
+    hydrator.remember([bodyOf(wireItem(1))]);
+    const layer = vi.spyOn(hydrator, "layerItem");
+    const first = hydrateThreadModel(model, hydrator);
+    expect(first.turns[0]?.items[1]?.text).toBe("BODY_1");
+    expect.soft(first.history).toBe(model.history);
+    const stream = {
+      key: "stream:1",
+      kind: "stream",
+      turnId,
+      item: { id: "s", turnId, type: "agentMessage", text: "a" },
+    };
+    const live = withDisplay(model, model.history, { notice, stream });
+    const next = hydrateThreadModel(live, hydrator);
+    expect(next.turns[0]?.items[1]).toBe(first.turns[0]?.items[1]);
+    expect(next.turns[0]?.items[2]?.text).toBe("a");
+    expect(layer.mock.calls.filter(([item]) => item.transcriptKey === "tk1")).toHaveLength(1);
+    hydrator.remember([bodyOf(wireItem(1, "new"))]);
+    expect(hydrateThreadModel(live, hydrator).turns[0]?.items[1]?.text).toBe("new");
+  });
+
   test("streaming a reply reuses hydrated history and the settled items beside it", () => {
     const { hydrator } = makeHydrator();
     const prior = bodyOf(wireItem(1, ""));
@@ -418,7 +461,13 @@ describe("BodyHydrator", () => {
         return Reflect.get(target, property, receiver);
       },
     });
-    const sibling = bodyOf(wireItem(2, "", { turnId: "turn_2" }));
+    let siblingReads = 0;
+    const sibling = new Proxy(bodyOf(wireItem(2, "", { turnId: "turn_2" })), {
+      get(target, property, receiver) {
+        siblingReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
     const history = { id: "turn_1", status: "completed", items: [countedPrior] };
     const reply = (text: string) => bodyOf(wireItem(3, text, { turnId: "turn_2", status: "inProgress" }));
     const tail = { id: "turn_2", status: "inProgress", items: [sibling, reply("a")] };
@@ -429,11 +478,26 @@ describe("BodyHydrator", () => {
     expect(previous[0]?.items[0]?.text).toBe("BODY_1");
     expect(previous[1]?.items[0]?.text).toBe("BODY_2");
     const update = { ...tail, items: [sibling, reply("ab")] };
+    siblingReads = 0;
     const streamed = layerHydratedTurns([history, update], hydrator);
     expect(streamed[1]?.items[1]?.text).toBe("ab");
     expect(streamed[0]).toBe(previous[0]);
     expect(streamed[1]?.items[0]).toBe(previous[1]?.items[0]);
+    expect.soft(siblingReads).toBe(0);
     expect(layerHydratedTurns(turns, hydrator)).toBe(previous);
+
+    hydrator.remember([reply("abc")]);
+    siblingReads = 0;
+    const recorded = layerHydratedTurns([history, { ...update }], hydrator);
+    expect(recorded[1]?.items[1]?.text).toBe("abc");
+    expect(recorded[1]?.items[0]).toBe(previous[1]?.items[0]);
+    expect.soft(siblingReads).toBe(0);
+
+    siblingReads = 0;
+    const refreshed = layerHydratedTurns([{ ...history }, { ...update }], hydrator);
+    expect(refreshed[0]?.items[0]?.text).toBe("BODY_1");
+    expect(refreshed[1]?.items[0]).toBe(previous[1]?.items[0]);
+    expect(siblingReads).toBe(0);
 
     priorItemReads = 0;
     hydrator.remember([bodyOf(wireItem(2, "BODY_2_LATEST", { turnId: "turn_2", version: 9 }))]);

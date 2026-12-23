@@ -70,6 +70,39 @@ test("an exact match does not leak to a different, unregistered tool name", () =
   expect(toolRendererFor("tt_exact_b_other").summary(item())).not.toBe("exact b");
 });
 
+test("lookups use the first exact registration without rereading exact names on hits or misses", () => {
+  const fallback = toolRendererFor("tt_unknown");
+  let reads = 0;
+  const first = {
+    get match() {
+      reads++;
+      return "tt_indexed";
+    },
+    summary: fallback.summary,
+  };
+  registerToolRenderer(first);
+  registerToolRenderer({ match: "tt_indexed" });
+
+  reads = 0;
+  expect(toolRendererFor("tt_indexed")).toBe(first);
+  expect(toolRendererFor("tt_other")).toBe(fallback);
+  expect(reads).toBe(0);
+});
+
+test("a name follows live predicates until an exact renderer registers", () => {
+  const name = "tt_late";
+  const fallback = toolRendererFor(name);
+  let enabled = true;
+  const family = { match: (tool: string) => enabled && tool === name, summary: fallback.summary };
+  registerToolRenderer(family);
+  expect(toolRendererFor(name)).toBe(family);
+  enabled = false;
+  expect(toolRendererFor(name)).toBe(fallback);
+  enabled = true;
+  registerToolRenderer({ match: name, body: DummyBody });
+  expect(toolRendererFor(name).body).toBe(DummyBody);
+});
+
 test("registerToolRenderer with a predicate match resolves for any matching tool name (job_* family)", () => {
   registerToolRenderer({ match: (name) => name.startsWith("tt_job_"), summary: (i) => `job:${i.toolName}` });
   expect(toolRendererFor("tt_job_read_output").summary(item({ toolName: "tt_job_read_output" }))).toBe(
