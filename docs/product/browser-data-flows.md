@@ -190,7 +190,8 @@ for the background queue.
    stops at the first matching item for a single update. A second lookup in
    the same turn builds an identity index for the rest of the merge. Display
    order stays separate from identity.
-   A resync or gap can request another read. `history/updated` publishes a
+   A resync or gap can request another read. A superseded reply cannot
+   authorize a cache write. `history/updated` publishes a
    recorded replacement before `overlay/end` retires its live preview.
    [Overlay notices](history-content.md#live-overlay-notice-placement) wait for
    their anchors. In scrollback, notices follow their recorded neighbors;
@@ -207,8 +208,10 @@ for the background queue.
    batches writes after publication, keyed by origin, ref and incarnation.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
    in memory. After commit the shared model keeps the latest 40 cached items
-   and any saved prefix that only exists in memory. Each pane can page into the
-   prefix at the oldest cached row. If a write fails, readers keep their
+   and any saved prefix that only exists in memory. A pane already showing a
+   larger opening page keeps it in its own window. On remount, a live pane
+   can show the current tail immediately; a detached pane restores its anchor.
+   Each pane can page into the prefix at the oldest cached row. If a write fails, readers keep their
    pages. New page requests skip disk until the cache recovers from the
    committed cut.
    Quota pressure sheds optional detail before whole cold sessions. Clear-cache

@@ -284,12 +284,33 @@ function useTranscriptInternal(
     // A background owner can commit edits while this reader is unmounted.
     if (!session || saved?.storedAuthority === session.storedAuthority) return saved;
   });
-  const held = forThisView(page);
+  // A write can trim the shared tail before this pane has asked for a page.
+  // Carry only the range this view actually displayed, never a replacement.
+  const displayed = useRef<{ viewId: string; turns: TurnModel[] } | undefined>(undefined);
+  const previous = displayed.current;
+  const trimmed =
+    !page &&
+    session &&
+    previous?.viewId === viewId &&
+    tail?.history &&
+    session.tailTrims.get(previous.turns) === tail.history.turns
+      ? holdPage(session, viewId, previous.turns, false, "fill")
+      : undefined;
+  const held = forThisView(page) ?? trimmed;
   // A remount can precede the cache open. Keep the pane's range until hydration
   // and avoid consuming its capture against a tail that lacks the anchor.
-  const [retained, setRetained] = useState(() => (held ? undefined : view?.getReaderPage()));
+  const [retained, setRetained] = useState(() => {
+    if (held) return;
+    const saved = view?.getReaderPage();
+    // A live fill has no reading position to restore over a newer warm tail.
+    if (saved?.offEnd || saved?.hasNewer || view?.getCapture()?.followingBottom === false) return saved;
+  });
   const restoring =
     retained?.session.ref === ref && retained.viewId === view?.id && (!tail || session) ? retained : undefined;
+  useLayoutEffect(() => {
+    displayed.current = !restoring && !held && tail?.history ? { viewId, turns: tail.history.turns } : undefined;
+    if (trimmed) setPage(trimmed);
+  }, [restoring, held, viewId, tail?.history, trimmed]);
   useLayoutEffect(() => view?.setReaderPage(held ?? restoring), [view, held, restoring]);
   useLayoutEffect(() => {
     if (!restoring) {

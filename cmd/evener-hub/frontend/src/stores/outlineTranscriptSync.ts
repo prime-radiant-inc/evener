@@ -427,6 +427,10 @@ export interface OutlineSession {
   /** Only a requested page refused by storage may appear before it commits. */
   prefetchedOlder: Map<string, { response: ThreadTurnsListResponse; requested: boolean }>;
   readerPageSize: number;
+  /** A live batch can postpone the first trim of a newly read window. */
+  untrimmedReadLength?: number;
+  /** Identify a trim without keeping the wider window alive for unmounted readers. */
+  readonly tailTrims: WeakMap<TurnModel[], TurnModel[]>;
   readonly readers: Set<(changes?: { items: ItemModel[]; turns: TurnModel[] }) => void>;
   pending: PendingLive;
   paused: boolean;
@@ -1068,6 +1072,7 @@ function ensureSession(input: {
     pendingOlder: new Map(),
     prefetchedOlder: new Map(),
     readerPageSize: OUTLINE_ITEM_LIMIT,
+    tailTrims: new WeakMap(),
     readers: new Set(),
     pending: {
       items: new Map(),
@@ -1452,6 +1457,7 @@ async function commitOutlineReadNow(
       session.prefetchedOlder.clear();
     }
     session.paused = false;
+    session.untrimmedReadLength = authority.snapshotLength;
     publishCommitted(session, write, keepsPaging ? input.response.olderCursor : undefined);
   } else if (outcome !== "session-missing" && outcome !== "source-authority" && outcome !== "ignored") {
     pauseOutlineSession(session, input.client, outcome);

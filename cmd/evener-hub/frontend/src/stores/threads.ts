@@ -4544,11 +4544,10 @@ async function readThreadHydration(
   const fixtureNotifications = pending.notifications.slice();
   const cutModel = withoutResolvedEscalations(ref, pending, model);
   const heldSnapshotLength = params.heldSnapshot?.length;
-  if (outlineProtocolEnabled(client) && !isDiscardedReadResult(pending, cutModel)) {
-    // Authorize the in-memory session synchronously so the display and live
-    // capture never wait for disk; only the durable write waits for the fence
-    // the attempt's lookup captured, and a lookup that yielded none stays a
-    // miss instead of borrowing a later one.
+  if (outlineProtocolEnabled(client) && stillOwned() && !isDiscardedReadResult(pending, cutModel)) {
+    // A superseded reply must not replace the cache or retire a reader's page.
+    // Check the attempt now: a successful publication can retire it before
+    // the durable write gets its fence, while the ref still has an owner.
     void commitOutlineRead({
       client,
       ref,
@@ -10053,6 +10052,8 @@ function installOutlineCacheHooks(): void {
   setOutlineWriteSuppressionReader(outlineWritesSuppressed);
   setOutlineCommitListener((session, coveredCursor) => {
     const { ref, storedAuthority, olderCursor, oldest, outlineComplete, pending } = session;
+    const state = threadsStore.getState();
+    const current = state.threads.get(ref);
     const trim = (model: ThreadModel | undefined, limit: number) => {
       const history = model?.history;
       if (
@@ -10065,6 +10066,7 @@ function installOutlineCacheHooks(): void {
       )
         return;
       const saved = historyFallback(model.servingFacts);
+      const readLength = history.readLength ?? history.length;
       // A wider disk window and a prefetch both cover the read's older edge.
       // A live append changes the tail, but doesn't supersede that read.
       const advanced =
@@ -10072,7 +10074,7 @@ function installOutlineCacheHooks(): void {
         coveredCursor !== undefined &&
         model.olderCursor === coveredCursor &&
         coveredCursor !== olderCursor &&
-        (history.readLength ?? history.length) <= storedAuthority.snapshotLength &&
+        readLength <= storedAuthority.snapshotLength &&
         (outlineComplete || olderCursor !== undefined)
           ? withOlderFrontier(model, olderCursor)
           : undefined;
@@ -10080,11 +10082,14 @@ function installOutlineCacheHooks(): void {
         return advanced;
       // The saved prefix has no copy on disk for a reader to page back to.
       const turns = limitOutlineTurns(history.turns, limit, "newest", saved ? oldest : undefined);
+      if (model === current && readLength === session.untrimmedReadLength) {
+        session.untrimmedReadLength = undefined;
+        if (turns !== history.turns) session.tailTrims.set(history.turns, turns);
+      }
       if (turns !== history.turns) return withDisplay(advanced ?? model, { ...history, turns }, model.overlay ?? {});
       return advanced;
     };
-    const state = threadsStore.getState();
-    const thread = trim(state.threads.get(ref), TRANSCRIPT_ITEM_PAGE_SIZE);
+    const thread = trim(current, TRANSCRIPT_ITEM_PAGE_SIZE);
     const watched = trim(
       state.watchedThreads.get(ref),
       watchIncludeTurns.get(ref) === true ? OUTLINE_ITEM_LIMIT : TRANSCRIPT_ITEM_PAGE_SIZE,

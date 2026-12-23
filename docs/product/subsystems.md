@@ -178,6 +178,8 @@ For [browser transcript paging](history-content.md#browser-transcript-cache),
 **S02** owns each pane's reading direction and keeps automatic fill at the live
 end. **S10** owns the shared outline range, its committed older cursor and the
 outstanding page read that serves both prefetch and scrollback.
+When **S10** trims the shared tail after a write, **S02** keeps the opening
+page in each pane that already displayed it.
 
 For [history serving facts](history-content.md#serving-facts-and-status-comparison),
 **S10** owns saved-index coverage and the execution frontier of each immutable
