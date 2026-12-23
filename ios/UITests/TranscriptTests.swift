@@ -2529,6 +2529,8 @@ final class TranscriptTests: EvenerUITestCase {
         for _ in 0..<12 { transcript.swipeUp(velocity: .fast) }
 
         type("Walk me through the replay path once more", into: "dock.field")
+        // Send rises with the keyboard, and a tap on its way up misses it.
+        waitForKeyboard()
         tap("dock.send")
 
         // Flick the transcript back and forth while the reply streams.
