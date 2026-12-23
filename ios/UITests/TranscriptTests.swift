@@ -2871,6 +2871,73 @@ final class TranscriptTests: EvenerUITestCase {
         try openCall(call)
     }
 
+    /// The match moves past a call on screen as the word grows: from the last
+    /// reply, under the call, to the only words above it that go on matching.
+    /// The call opens once Find closes.
+    func testACallOnScreenOpensAfterTheMatchMovesPastItWhileTyping() throws {
+        openLongConversation()
+        waitUntilGone(element("transcript.jumpToLatest"))
+        let call = try XCTUnwrap(calls(below: readableArea().minY).last, "no call is on screen")
+        let row = element(call)
+        tap("conversation.find")
+        waitForKeyboard()
+        let field = waitFor("find.field")
+        let passage = element("find.passage")
+        for letter in "Committ" { field.typeText(String(letter)) }
+        waitUntil("the match is under the call") { passage.exists && passage.frame.minY >= row.frame.maxY - 1 }
+        shot("match-under-a-call")
+        for letter in "ing" { field.typeText(String(letter)) }
+        waitUntil("the match is above the call") { passage.exists && passage.frame.maxY <= row.frame.minY + 1 }
+        shot("match-above-a-call")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitUntilStill(row, "the call came to rest")
+        shot("call-the-match-moved-past")
+        try openCall(call)
+    }
+
+    /// Next and Previous reach a match many screens from the reader, whose
+    /// row the list has let go.
+    func testFindReachesAMatchFarFromTheReaderEitherWay() {
+        openLongConversation()
+        let transcript = waitFor("transcript")
+        tap("conversation.find")
+        type("first deliveries", into: "find.field")
+        let passage = element("find.passage")
+        let controls = waitFor("find.field").frame.union(waitFor("find.done").frame)
+        let inSight: @MainActor () -> Bool = {
+            guard passage.exists else { return false }
+            let keyboard = self.app.keyboards.firstMatch
+            let bottom = keyboard.exists ? keyboard.frame.minY : transcript.frame.maxY
+            return passage.frame.minY >= controls.maxY && passage.frame.maxY <= bottom
+        }
+        waitUntil("the match before the live end is in sight", inSight)
+        // Which match Find is on; the passage itself does not say.
+        let count = waitFor("find.count")
+        let later = count.label
+        tap("find.previous")
+        waitUntil("the match before it is in sight") { count.label != later && inSight() }
+        let earlier = count.label
+
+        for _ in 0..<8 { transcript.swipeDown(velocity: .fast) }
+        waitUntilGone(passage)
+        shot("find-far-above-the-next-match")
+        tap("find.next")
+        waitUntil("the next match is in sight") { count.label == later && inSight() }
+        waitUntilStill(passage, "the next match came to rest")
+        XCTAssertTrue(inSight(), "the next match did not stay in sight")
+        shot("find-next-from-far-above")
+
+        for _ in 0..<8 { transcript.swipeUp(velocity: .fast) }
+        waitUntilGone(passage)
+        shot("find-far-below-the-previous-match")
+        tap("find.previous")
+        waitUntil("the previous match is in sight") { count.label == earlier && inSight() }
+        waitUntilStill(passage, "the previous match came to rest")
+        XCTAssertTrue(inSight(), "the previous match did not stay in sight")
+        shot("find-previous-from-far-below")
+    }
+
     /// The side of a mark's box at the default text size; the rail runs down
     /// its middle.
     private static let markSide: CGFloat = 14
