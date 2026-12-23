@@ -277,6 +277,55 @@ describe("createTranscriptAnchorPlanner anchor reuse", () => {
     expect(next).toEqual(reference);
   });
 
+  test("a text delta reuses retained quiet-group anchors without rereading members", () => {
+    const quietYield = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+    const quietA = turn("turn_q1", [quietYield("quiet_1")]);
+    const quietB = turn("turn_q2", [quietYield("quiet_2")]);
+    const historyTurn = turn("turn_1", [
+      item("user_1", "userMessage", { text: "start" }),
+      item("reply_1", "agentMessage", { text: "settled" }),
+    ]);
+    const streamingTurn = (pendingText: string[]) =>
+      turn("turn_2", [item("tail_1", "agentMessage", { status: "inProgress", pendingText })], {
+        status: "inProgress",
+      });
+    const config = preset("chat", { promptEvents: false });
+    const projector = createTranscriptProjector();
+    const planRows = createTranscriptRowPlanner();
+    const projection = projector.project(
+      threadWith([quietA, quietB, historyTurn, streamingTurn(["streaming"])]),
+      config,
+    );
+    const rows = planRows(projection);
+    const plan = createTranscriptAnchorPlanner();
+    const first = plan(rows);
+    const changedProjection = projector.project(
+      threadWith([quietA, quietB, historyTurn, streamingTurn(["streaming more"])]),
+      config,
+    );
+    const changedRows = planRows(changedProjection);
+    const reference = transcriptAnchorEntriesForRows(changedRows);
+    const quietGroup = changedRows[0];
+    if (quietGroup?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
+    const member = quietGroup.entries[0];
+    if (member === undefined) throw new Error("expected a quiet-yield member");
+    const sourceIndex = member.sourceIndex;
+    let quietReads = 0;
+    Object.defineProperty(member, "sourceIndex", {
+      configurable: true,
+      get() {
+        quietReads += 1;
+        return sourceIndex;
+      },
+    });
+
+    const next = plan(changedRows);
+    const readsAfterPlan = quietReads;
+    expect(next).toBe(first);
+    expect(readsAfterPlan).toBe(0);
+    expect(next).toEqual(reference);
+  });
+
   test("rebuilds anchors for a same-count row reorder", () => {
     const first = turn("turn_1", [item("user_1", "userMessage", { text: "one" })]);
     const second = turn("turn_2", [item("user_2", "userMessage", { text: "two" })]);

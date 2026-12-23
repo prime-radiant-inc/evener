@@ -899,18 +899,20 @@ export function transcriptRowsForProjection(
 
 // ---- anchors, disclosure ids, and turn indexes -----------------------------
 
+function itemAnchorEntry(row: TranscriptItemRow, index: number): TranscriptAnchorEntry {
+  return {
+    id: stableEntryKey(row.entry),
+    sourceIndex: row.entry.sourceIndex,
+    index,
+    isMessage: row.entry.kind === "item" && row.entry.isMessage,
+    sourceItemId: sourceItemIdFor(row.entry),
+  };
+}
+
 function anchorEntriesForRow(row: TranscriptBodyRow, index: number): TranscriptAnchorEntry[] {
   switch (row.kind) {
     case "item":
-      return [
-        {
-          id: stableEntryKey(row.entry),
-          sourceIndex: row.entry.sourceIndex,
-          index,
-          isMessage: row.entry.kind === "item" && row.entry.isMessage,
-          sourceItemId: sourceItemIdFor(row.entry),
-        },
-      ];
+      return [itemAnchorEntry(row, index)];
     case "toolRun": {
       const first = row.run.entries[0];
       if (first === undefined) return [];
@@ -977,41 +979,65 @@ export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[
   return rows.flatMap((row, index) => anchorEntriesForRow(row, index));
 }
 
-function sameAnchorEntry(left: TranscriptAnchorEntry, right: TranscriptAnchorEntry): boolean {
-  if (
-    left.id !== right.id ||
-    left.sourceIndex !== right.sourceIndex ||
-    left.index !== right.index ||
-    left.isMessage !== right.isMessage ||
-    left.sourceItemId !== right.sourceItemId ||
-    left.rowKey !== right.rowKey
-  ) {
-    return false;
-  }
-  const leftMembers = left.members;
-  const rightMembers = right.members;
-  if (leftMembers === rightMembers) return true;
-  if (leftMembers === undefined || rightMembers === undefined) return false;
+function sameItemAnchorEntry(left: TranscriptAnchorEntry, right: TranscriptAnchorEntry): boolean {
   return (
-    leftMembers.length === rightMembers.length && leftMembers.every((member, index) => member === rightMembers[index])
+    left.id === right.id &&
+    left.sourceIndex === right.sourceIndex &&
+    left.index === right.index &&
+    left.isMessage === right.isMessage &&
+    left.sourceItemId === right.sourceItemId
   );
 }
 
-function sameAnchorEntries(left: readonly TranscriptAnchorEntry[], right: readonly TranscriptAnchorEntry[]): boolean {
+function sameOrderedEntries(previous: readonly ProjectedEntry[], current: readonly ProjectedEntry[]): boolean {
   return (
-    left.length === right.length &&
-    left.every((entry, index) => {
-      const other = right[index];
-      return other !== undefined && sameAnchorEntry(entry, other);
-    })
+    previous === current ||
+    (previous.length === current.length && previous.every((entry, index) => entry === current[index]))
   );
+}
+
+function sameAnchorInputs(previousRow: TranscriptBodyRow, row: TranscriptBodyRow, index: number): boolean {
+  switch (previousRow.kind) {
+    case "item":
+      return (
+        row.kind === "item" && sameItemAnchorEntry(itemAnchorEntry(previousRow, index), itemAnchorEntry(row, index))
+      );
+    case "toolRun":
+      return (
+        row.kind === "toolRun" &&
+        previousRow.run.id === row.run.id &&
+        sameOrderedEntries(previousRow.run.entries, row.run.entries)
+      );
+    case "intentGroup":
+      return (
+        row.kind === "intentGroup" && previousRow.id === row.id && sameOrderedEntries(previousRow.entries, row.entries)
+      );
+    case "quietYieldGroup":
+      return (
+        row.kind === "quietYieldGroup" &&
+        previousRow.id === row.id &&
+        sameOrderedEntries(previousRow.entries, row.entries)
+      );
+    case "systemGroup":
+      return (
+        row.kind === "systemGroup" &&
+        previousRow.id === row.id &&
+        previousRow.disclosureKey === row.disclosureKey &&
+        sameOrderedEntries(previousRow.entries, row.entries)
+      );
+    case "turnFooter":
+    case "seenDivider":
+      return row.kind === previousRow.kind;
+  }
 }
 
 /** One stateful anchor planner per transcript surface. A row object the row
  * planner reused is unchanged and needs no reread; any other row reuses the
- * previous anchor array only when the shared row derivation produces the same
- * entries. It retains only its last rows and anchor array, so a pane that
- * renders a different thread must not share it. */
+ * previous anchor array only when its stable anchor inputs still agree. A
+ * rewrapped group keeps its key and ordered entry references; any uncertain
+ * change falls back to the reference derivation. It retains only its last rows
+ * and anchor array, so a pane that renders a different thread must not share
+ * it. */
 export function createTranscriptAnchorPlanner(): typeof transcriptAnchorEntriesForRows {
   let previousRows: readonly TranscriptBodyRow[] | undefined;
   let previousAnchors: readonly TranscriptAnchorEntry[] | undefined;
@@ -1028,7 +1054,7 @@ export function createTranscriptAnchorPlanner(): typeof transcriptAnchorEntriesF
             unchanged = false;
             break;
           }
-          if (!sameAnchorEntries(anchorEntriesForRow(previousRow, index), anchorEntriesForRow(row, index))) {
+          if (!sameAnchorInputs(previousRow, row, index)) {
             unchanged = false;
             break;
           }
