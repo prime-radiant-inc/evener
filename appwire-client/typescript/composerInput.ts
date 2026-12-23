@@ -195,7 +195,7 @@ function translateAndAssembleInput(
  * skill selections append AFTER the ordinary text/attachment conversion, in
  * selection order: a skill item is canonical-only ({type: "skill", name}), so
  * the user's original prose rides its own item and a selection never
- * replaces or edits it (docs/skills.md's "Canonical skill input on AppWire").
+ * replaces or edits it (docs/appwire-protocol.md's "Explicit skill and command input").
  */
 export function buildInput(
   text: string,

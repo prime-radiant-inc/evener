@@ -21,6 +21,26 @@ const (
 	trackedHubSource = "cmd/evener-hub/frontend/src/leak.js"
 )
 
+// TestGitleaksAllowlistsBuiltSiteDemo covers the documentation site's build,
+// which embeds a minified build of the same frontend under two gitignored
+// directories. Tracked site sources beside them stay scanned.
+func TestGitleaksAllowlistsBuiltSiteDemo(t *testing.T) {
+	t.Parallel()
+
+	paths := gitleaksAllowlistPaths(t)
+	for path, allowed := range map[string]bool{
+		"docs-site/.generated/public/demo/webassets/Settings-WrzTXr0W.js": true,
+		"docs-site/.vitepress/dist/demo/webassets/Settings-WrzTXr0W.js":   true,
+		"docs-site/.vitepress/config.mjs":                                 false,
+		"docs-site/.vitepress/theme/components/install.mjs":               false,
+		"docs-site/scripts/build-demo.mjs":                                false,
+	} {
+		if got := anyGitleaksPathMatches(t, paths, path); got != allowed {
+			t.Errorf("path %q: allowlisted=%v, want %v", path, got, allowed)
+		}
+	}
+}
+
 // TestGitleaksAllowlistsBuiltFrontendDist pins #3199. `make lint`'s secret-scan
 // walks the whole working tree, so a web build's minified chunks under the
 // hub's gitignored frontend/dist/ made gitleaks' generic-api-key rule fire on

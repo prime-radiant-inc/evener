@@ -604,7 +604,7 @@ func notDeliveredUpdate(err error) *delegateUpdateDelivery {
 //
 // The promise the warning can make about managed jobs depends on whether the
 // session outlives the turn. Where it does, the warning complements
-// docs/job-control.md's notification contract rather than duplicating it —
+// docs/internals/job-control.md's notification contract rather than duplicating it —
 // those jobs remain notification-armed and report on their own when they
 // finish.
 //

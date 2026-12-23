@@ -1,7 +1,7 @@
 # job-shell-lifecycle: foreground inline, background launch-and-return, max_runtime kill, complete-or-handle + output window
 
 **What this covers**: the shell tool's whole job-capable lifecycle
-(`docs/job-control.md`, "Existing shell/bash tool"). Shell's wait knob is
+(`docs/internals/job-control.md`, "Existing shell/bash tool"). Shell's wait knob is
 `mode`, not `max_wait_ms` — omitted `mode` defaults to foreground and returns
 when the command finishes (promoting to a durable job only if it outlives the
 session command timeout); `mode: "background"` starts it and returns a

@@ -8,7 +8,7 @@
 # are preserved, including port zero. No URL is guessed or installed as config.
 # Requires Node/npm, already required by make build-hub's frontend build.
 # Build replacement remains make build-hub's job. A failed restart does not
-# roll back the built file or delete endpoint evidence. See the remote runbook.
+# roll back the built file or delete endpoint evidence. See docs/internals/evener-hub-endpoints.md.
 # Build output is private, not printed. A failed build retains a named bounded
 # diagnostic file, remove its private directory after inspection. Success cleans it.
 set -euo pipefail

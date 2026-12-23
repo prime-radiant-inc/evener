@@ -57,7 +57,9 @@ const (
 	// A reasoning row's stored thought preview now reads Markdown as the web
 	// formatter does and clips with an ellipsis, so a v24 outline would keep
 	// the old plain preview.
-	projectionID = "transcript-read-model-v25"
+	// A job_send_message row's stored outline now names the agent its stripped
+	// state recorded, so a v25 outline would leave the row without one.
+	projectionID = "transcript-read-model-v26"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).

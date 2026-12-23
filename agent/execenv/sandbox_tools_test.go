@@ -551,7 +551,7 @@ func TestWriteConfinedToWritableRoots(t *testing.T) {
 // TestWriteFileReachesSessionScratch: the per-session scratch directory
 // (sandbox.SessionScratch, provisioned by EnableSandbox and exported to spawned
 // processes as $TMPDIR/$EVENER_SCRATCH_DIR) must also be writable AND readable back
-// through the file tools in every enforced mode — docs/sandboxing.md documents
+// through the file tools in every enforced mode — docs/internals/sandbox-internals.md documents
 // "temp only" (read-only) and "worktree + temp" (workspace-write/restricted) as
 // part of the file-tool grant, not just the kernel-wrapped spawned-process layer.
 // Regression coverage for kata g8q6: a model's write_file into its own session

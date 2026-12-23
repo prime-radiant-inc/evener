@@ -2,7 +2,7 @@
 
 Status: Proposed evergreen spec. This is doc 10 for subagent management and replaces the skipped declarative workflow-template spec. Evener already has task/template design coverage and plugin agent task seeds; this spec defines the cross-cutting runtime contracts that docs 6-9 depend on instead of adding another workflow-template layer.
 
-> **Historical design record:** Parts of these contracts have shipped. Child `delegate` availability is allowance-gated, not depth-gated; `job_watch` remains available at allowance zero, subject to tool policy and watch-source permissions. Rule 5 and the "stripped by depth" note below describe the pre-recursion design. For current behavior, use [job control](../job-control.md#delegation-allowance-recursive-delegation) and [subagent runtime contracts](../subagent-runtime-contracts.md). This document preserves the proposed contracts, acceptance criteria, and test matrix.
+> **Historical design record:** Parts of these contracts have shipped. Child `delegate` availability is allowance-gated, not depth-gated; `job_watch` remains available at allowance zero, subject to tool policy and watch-source permissions. Rule 5 and the "stripped by depth" note below describe the pre-recursion design. For current behavior, use [job control](../internals/job-control.md#delegation-allowance-recursive-delegation) and [subagent runtime contracts](../internals/subagent-runtime-contracts.md). This document preserves the proposed contracts, acceptance criteria, and test matrix.
 
 ## Purpose
 

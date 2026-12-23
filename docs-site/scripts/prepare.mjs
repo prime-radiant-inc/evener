@@ -50,15 +50,18 @@ async function local(root, file) {
     throw new Error(`Outside repository: ${file}`);
   return resolved;
 }
+function plainText(node) {
+  let text = "";
+  visit(node, (n) => {
+    if (n.type === "text" || n.type === "inlineCode") text += n.value;
+  });
+  return text;
+}
 export function headings(tree) {
   const ids = new Set();
   const slugger = new GithubSlugger();
   visit(tree, "heading", (node) => {
-    let text = "";
-    visit(node, (n) => {
-      if (n.type === "text" || n.type === "inlineCode") text += n.value;
-    });
-    ids.add(slugger.slug(text));
+    ids.add(slugger.slug(plainText(node)));
   });
   visit(tree, "html", (node) => {
     const html = load(node.value, {}, false);
@@ -68,6 +71,18 @@ export function headings(tree) {
     }
   });
   return ids;
+}
+const DESCRIPTION_LIMIT = 160;
+// A page's description is its opening paragraph, cut at the last sentence that
+// fits (or the last word, when even the first sentence is too long).
+export function describe(tree) {
+  const paragraph = tree.children.find((node) => node.type === "paragraph");
+  if (!paragraph) return "";
+  const text = plainText(paragraph).replace(/\s+/g, " ").trim();
+  if (text.length <= DESCRIPTION_LIMIT) return text;
+  const head = text.slice(0, DESCRIPTION_LIMIT);
+  const sentence = head.match(/^.*[.!?](?=\s)/);
+  return sentence ? sentence[0] : `${head.slice(0, head.lastIndexOf(" ", DESCRIPTION_LIMIT - 1))}…`;
 }
 export async function prepare({
   root = path.dirname(site),
@@ -112,6 +127,10 @@ export async function prepare({
       throw new Error(`Invalid sitePage row: ${JSON.stringify(row)}`);
     sitePages.set(row.source, row);
     routes.add(row.path);
+  }
+  for (const row of manifest.files || []) {
+    safe(row.source);
+    safe(row.path);
   }
   if (!routes.has("index.md")) throw new Error("Publication needs index.md");
   const trees = new Map();
@@ -172,6 +191,7 @@ export async function prepare({
     return `${repository}/${info.isDirectory() ? "tree" : "blob"}/main/${encodePath(target)}${query}${hash}`;
   }
   const output = new Map();
+  const descriptions = new Map();
   for (const row of pages.values()) {
     const original = await tree(row.source);
     if (
@@ -179,6 +199,8 @@ export async function prepare({
         .length !== 1
     )
       throw new Error(`Expected one H1: ${row.source}`);
+    const description = describe(original);
+    descriptions.set(row, description);
     const imageReferences = new Set();
     visit(original, "imageReference", (node) => {
       imageReferences.add(node.identifier);
@@ -221,7 +243,9 @@ export async function prepare({
         );
       output.set(
         kind === "site" ? row.path : `public/markdown/${row.path}`,
-        processor.stringify(document),
+        (kind === "site" && description
+          ? `---\ndescription: ${JSON.stringify(description)}\n---\n\n`
+          : "") + processor.stringify(document),
       );
     }
   }
@@ -231,7 +255,7 @@ export async function prepare({
   }
   output.set(
     "public/llms.txt",
-    `# Evener\n\n> Documentation for main at ${origin}.\n\n${[...pages.values()].map((row) => `- [${row.title}](${origin}${base}markdown/${encodePath(row.path)})`).join("\n")}\n`,
+    `# Evener\n\n> Documentation for main at ${origin}.\n\n${[...pages.values()].map((row) => `- [${row.title}](${origin}${base}markdown/${encodePath(row.path)})${descriptions.get(row) ? `: ${descriptions.get(row)}` : ""}`).join("\n")}\n`,
   );
   // Only this generated destination is replaced, after every source passes validation.
   await rm(out, { recursive: true, force: true });
@@ -245,6 +269,11 @@ export async function prepare({
       path.join(out, "public"),
       { recursive: true },
     );
+  }
+  for (const row of manifest.files || []) {
+    const destination = path.join(out, "public", row.path);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await copyFile(await local(root, row.source), destination);
   }
   for (const asset of assets) {
     safe(asset);

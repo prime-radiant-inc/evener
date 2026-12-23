@@ -123,6 +123,7 @@ type toolDeps struct {
 	// request (note + instructions + reload selection) and current pressure to
 	// the handler.
 	requestSkillCompaction func(ctx context.Context, note, instructions string, selection schema.SkillReloadSelection) (uint64, error)
+	externalCompaction     func(ctx context.Context, req ExternalCompactionRequest) (string, error)
 	pressure               func() float64
 	hasFoldableHistory     func() bool
 
@@ -417,6 +418,7 @@ func newToolDeps(s *Session) *toolDeps {
 			fetch: s.webFetch,
 		},
 		requestSkillCompaction:            s.requestSkillCompaction,
+		externalCompaction:                s.cfg.ExternalCompaction,
 		pressure:                          s.contextPressure,
 		hasFoldableHistory:                s.hasFoldableHistory,
 		skillInventory:                    s.skillInventorySnapshot,
@@ -553,8 +555,10 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 			return err
 		}
 	}
-	if err := registerDelegateTool(reg, s); err != nil {
-		return err
+	if !s.cfg.ToolsOnly {
+		if err := registerDelegateTool(reg, s); err != nil {
+			return err
+		}
 	}
 	if s.modelSnapshot != nil {
 		if _, inline := inlineModelSnapshot(*s.modelSnapshot); !inline {
@@ -566,12 +570,17 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	registerTaskTools(reg, deps)
 	registerGoalTools(reg, deps)
 	registerNotesTools(reg, deps)
-	registerWorktreeTool(reg, deps)
-	registerCompactTool(reg, deps)
+	if !s.cfg.ToolsOnly {
+		registerWorktreeTool(reg, deps)
+		registerCompactTool(reg, deps)
+	} else if !s.cfg.ToolsOnlyChild && s.cfg.ExternalCompaction != nil {
+		registerCompactTool(reg, deps)
+	}
 	registerWebTools(reg, deps)
 	// ask_user is root-only and interactive-only (spec §7 point 1): invisible,
-	// not merely disabled, when nobody can answer and in every subagent.
-	if s.hasHumanPartnerToAsk() {
+	// not merely disabled, when nobody can answer, in every subagent, and in
+	// ToolsOnly ACP sessions where the harness asks the user directly in prose.
+	if !s.cfg.ToolsOnly && s.hasHumanPartnerToAsk() {
 		registerAskTool(reg, s, deps)
 	}
 	registerSkillTool(reg, deps)
@@ -582,6 +591,26 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	}
 	if err := registerCodeModeTools(reg, s); err != nil {
 		return err
+	}
+	if s.cfg.ToolsOnly {
+		// External ACP harnesses own assistant replies and end turns via ACP
+		// stopReason rather than Evener's communicate tool, ACP delegation is
+		// hosted by acpdelegate rather than native in-process LLM subagents,
+		// and external vendor processes keep a fixed launch cwd rather than
+		// swapping worktrees mid-session. Remove any profile-seeded
+		// placeholders so registry, prompts, and MCP stay aligned.
+		reg.Remove(tool.DefaultResultToolName)
+		reg.Remove("delegate")
+		reg.Remove("delegate_send")
+		reg.Remove("manage_worktree")
+		reg.SetResultToolName("")
+		if s.cfg.ToolsOnlyChild {
+			// Delegated ACP children run discrete parent-driven generations
+			// without an autonomous inter-run wake loop, so job_watch cannot
+			// wake them asynchronously.
+			reg.Remove("job_watch")
+		}
+		return nil
 	}
 	// The result tool registers LAST so its own registration sees every other
 	// intrinsic tool: a ResultToolName that names one of them is a collision,

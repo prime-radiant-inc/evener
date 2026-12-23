@@ -6,9 +6,9 @@ conflict.
 
 Several have shipped in part or in full. The durable, current contracts are:
 
-- [`docs/subagent-runtime-contracts.md`](../subagent-runtime-contracts.md) — what
+- [`docs/internals/subagent-runtime-contracts.md`](../internals/subagent-runtime-contracts.md) — what
   survives a delegate run and how reports reach the parent.
-- [`docs/job-control.md`](../job-control.md) — launch, observation, waiting, and
+- [`docs/internals/job-control.md`](../internals/job-control.md) — launch, observation, waiting, and
   stopping, including delegation allowance.
 
 Read those first. These documents remain for the reasoning, the rejected

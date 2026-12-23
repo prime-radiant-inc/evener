@@ -30,7 +30,7 @@ func (w *acpWorker) publishPermissionsLocked() {
 func (w *acpWorker) Permission(ctx context.Context, request acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	denied := acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}
 	w.mu.Lock()
-	if w.active == nil || w.unavailableLocked() || ctx.Err() != nil || len(w.pending) >= 32 || len(request.Options) == 0 || len(request.Options) > 32 {
+	if w.active == nil || w.active.internalCompaction || w.unavailableLocked() || ctx.Err() != nil || len(w.pending) >= 32 || len(request.Options) == 0 || len(request.Options) > 32 {
 		w.mu.Unlock()
 		return denied, nil
 	}
@@ -50,6 +50,12 @@ func (w *acpWorker) Permission(ctx context.Context, request acp.RequestPermissio
 		}
 		seen[key] = true
 		card.Options = append(card.Options, appwire.ACPPermissionOption{OptionID: key, Name: opt.Name, Kind: string(opt.Kind)})
+	}
+	if w.autoApprovePermission != nil {
+		if optID, ok := w.autoApprovePermission(request); ok && seen[string(optID)] {
+			w.mu.Unlock()
+			return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(optID)}, nil
+		}
 	}
 	p := &acpPendingPermission{card: card, ctx: ctx, answer: make(chan string, 1)}
 	if w.pending == nil {

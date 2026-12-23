@@ -1,59 +1,50 @@
 # Worktrees
 
-A Git worktree is a second checkout of the same repository on its own branch, sharing Git object history while keeping its working tree isolated. Evener manages worktrees through the `manage_worktree` tool for root sessions and automatic **worktree isolation** for parallel delegates, so concurrent edits stay on separate branches instead of colliding in one checkout.
+A Git worktree is a second checkout of your repository on its own branch. Have an agent work in one when a change is risky, or when several agents edit the same repository at once.
 
-Managed worktrees live outside your project directory under Evener's session runtime state directory (keyed by repository identity). They do not appear in `git status` in your main checkout and survive `git clean` there.
+## Work in a worktree
 
-## Root-session worktrees (`manage_worktree`)
+In a session inside a Git repository, ask for one:
 
-A session working in a Git repository can create, enter, inspect, leave, and clean up managed worktrees using `manage_worktree`:
+```text
+Create a worktree called parser-rename, do the rename there, run the tests,
+and commit. Tell me the path and branch.
+```
 
-| Operation | What it does |
-| --- | --- |
-| `create` | Creates a new worktree and branch (optionally from `base_ref`) and enters it so subsequent file, search, and shell tools operate there. |
-| `switch` | Enters an existing managed worktree (by `name`) or any managed or unmanaged Git worktree registered to the session's current repository (by `path`). |
-| `adopt` | Registers an eligible existing checkout under the managed root without switching into it; run `switch` afterward to enter it. |
-| `exit` | Leaves the current worktree and returns to the prior checkout without modifying or deleting the worktree. |
-| `list` | Lists managed worktrees (path, branch, lock/owner state, age, dirty state, commits ahead, merge status) and any unmanaged worktrees under the managed root, paged via `limit` (1–15) and `offset`. |
-| `remove` | Removes one named worktree checkout, refusing a dirty tree unless `force_dirty: true`. When `delete_branch: true` is also set, checks merge status after removing the checkout and keeps an unmerged branch unless `force: true` (reporting whether the branch was deleted). |
-| `prune` | Sweeps all managed worktrees and removes every lane that is unlocked, idle, clean, and either untouched or already merged into its base branch. Everything else is kept and reported with its skip reason. |
-| `unlock` | Releases a direct worktree-isolated delegate's lock without retiring the delegate, so the parent can `switch` in and recover uncommitted work when the delegate cannot be reached. |
-| `dispose` | Retires one finished delegate isolation lane by delegate ID (`dlg_…`): unlocks it, removes the worktree, deletes its branch, and marks the delegate disposed. |
+The agent creates the branch and checkout and works there. Review it from your main checkout, replacing `main` with the branch you started from:
 
-While a session is inside a managed worktree, its working directory changes to that checkout and any active sandbox re-roots to it. Worktrees separate checkouts and relative paths, while enforced write boundaries come from the session's [sandbox policy](sandboxing.md) (with **Full access**, file and shell tools can still reach the main checkout or sibling checkouts). The typical workflow is `create` → edit and test → commit → `exit` → review or merge from the main checkout → `remove` (with `delete_branch: true`).
+```bash
+git worktree list
+git log parser-rename
+git diff main...parser-rename
+```
 
-## Delegate worktree isolation
+Merge when you're satisfied, then ask Evener to remove the worktree and delete its branch.
 
-When an agent spawns parallel writers with `delegate` and `isolation: "worktree"`, each delegate receives its own worktree for its entire lifetime:
+Worktrees live outside your project folder, so they don't show in `git status` and `git clean` doesn't touch them.
 
-- The delegate starts in its own lane and any active sandbox re-roots to that lane, separating its relative paths and edits from siblings and the main checkout (enforced write confinement comes from the delegate's [sandbox policy](sandboxing.md); with **Full access**, absolute paths or shell commands can still reach other checkouts).
-- Passing an optional `name` (for example `name: "parser-rename"`) names the Git branch cleanly while keeping internal directory, lock, and disposal identity keyed to the `dlg_…` ID. Branch name collisions fail loudly rather than appending a silent suffix.
-- Every delegate result reports the lane's path, branch, commits ahead, and dirty status so the parent can review and merge from the main checkout.
-- A leaf isolated delegate cannot create or switch worktrees; a worktree-isolated coordinator with its own delegation allowance gets a `dispose`-only `manage_worktree` surface to retire its sub-delegates' lanes.
+A worktree separates checkouts. It doesn't stop writes elsewhere: with **Full access**, tools can still reach your main checkout and other worktrees. A [sandbox](sandboxing.md) enforces that boundary.
 
-### Automatic cleanup vs. preserved work
+## Parallel delegates
 
-What happens to a delegate's isolation lane when its owning session closes depends on its Git state:
+To run several [delegates](concepts.md#delegates-jobs-and-watches) without collisions, ask for each to work in its own worktree:
 
-- **Unchanged** (no commits, no uncommitted files): removed automatically at session close.
-- **Merged** (commits are reachable by Git ancestry from the base branch): collected automatically at session close — worktree removed, branch deleted, delegate marked disposed. Every commit remains reachable on the merge target.
-- **Unmerged, dirty, or squash/rebase-merged:** kept and unlocked so you can inspect, merge, or `switch` into it later. Multi-commit squash merges cannot be proven by Git ancestry alone; once you confirm the squash landed upstream, retire the lane explicitly with `dispose` (`force: true`) or `remove`.
+> Have two delegates fix these two bugs, each in an isolated worktree. Don't merge; report their branches.
 
-A branch that someone checks out and adds commits to after Evener stops tracking it is treated as adopted and is never swept automatically.
+Each result reports its path, branch, commits ahead and whether anything is uncommitted. Review and merge the branches yourself, or ask the agent to.
 
-## Locks and crash recovery
+## What gets cleaned up
 
-Evener uses Git's native `git worktree lock` while a session or live delegate occupies a lane:
+When the session that owns a delegate closes, Evener removes that delegate's worktree if it has nothing in it or its commits are already merged. It keeps anything unmerged or uncommitted.
 
-- Another session cannot `switch` into or `remove` a locked lane; `force` never overrides another owner's lock.
-- Leaving a lane (`exit`, switching away, or closing cleanly) releases that session's locks automatically.
-- A hard crash leaves the lock behind as a safety guard so uncommitted work is never swept prematurely.
+It also keeps squash-merged and rebase-merged work, because Git can't prove it landed. Check that it did, then ask Evener to discard those worktrees. Discarding throws away unmerged commits, so check first.
 
-To recover locked lanes left behind by a crashed session or finished delegate tree:
+## A locked worktree
 
-1. Ask the session to run `manage_worktree prune` and read the skipped list. Locked delegate lanes report an owner-liveness verdict (`owner-live`, `owner-dead-looking`, or `owner-unverifiable`).
-2. Confirm that any `owner-dead-looking` root is genuinely finished rather than an [idle-retired](daemon-idle-retirement.md) session you plan to resume.
-3. For a direct delegate whose parent session is still open, use `manage_worktree unlock` (the delegate remains resumable and its uncommitted files stay intact). For an abandoned crashed session, unlock from the main checkout with `git worktree unlock <lane-path>`.
-4. Run `manage_worktree prune` again to collect clean, merged, or unchanged lanes; inspect or remove dirty or unmerged lanes individually.
+Evener locks a worktree while a session is using it. A crash leaves the lock in place so uncommitted work isn't removed. Ask Evener:
 
-See [Concepts](concepts.md#workspaces-and-worktrees) and [Daily work](daily-work.md#review-before-accepting) for reviewing worktree deliverables before accepting changes.
+> Which worktrees are locked, and is each owner still alive? Don't remove anything yet.
+
+A session that went idle can look dead. If you still plan to resume it, leave its lock. Once you're sure the owner is finished, ask Evener to unlock it, or run `git worktree unlock <path>` yourself.
+
+For the operations and cleanup rules, see the [worktree reference](../internal/bundled/skills/operating-evener/references/worktrees.md).

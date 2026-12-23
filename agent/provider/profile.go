@@ -34,6 +34,60 @@ type Profile struct {
 	// profile was cloned from, not the named model, so they cannot vouch for
 	// what that model sees.
 	rowFactsInherited bool
+	// externalToolResultImages marks a profile built for an external ACP harness
+	// whose MCP client accepts inline image tool-result blocks.
+	externalToolResultImages bool
+}
+
+// ExternalHarnessProfileOptions configures a synthetic Profile used when a
+// ToolsOnly Session serves Evener's tool surface and system prompt to an
+// external ACP harness.
+type ExternalHarnessProfileOptions struct {
+	HarnessID        string
+	ToolNameMap      map[string]string
+	DocFiles         []string
+	ToolResultImages bool
+}
+
+// NewExternalHarnessProfile constructs a Profile for an external ACP harness
+// without touching the embedded LLM registry. It exposes Evener's full exact-
+// editing + directory-listing tool set and applies ToolNameMap to model-facing
+// prompt and tool-wire names.
+func NewExternalHarnessProfile(opts ExternalHarnessProfileOptions) *Profile {
+	model := strings.TrimSpace(opts.HarnessID)
+	if model == "" {
+		model = "external"
+	}
+	modalities := []string{"text"}
+	if opts.ToolResultImages {
+		modalities = append(modalities, "image")
+	}
+	res := registry.Resolved{
+		Instance: "acp",
+		ModelID:  model,
+		Model:    registry.Model{ID: model},
+		Surface:  "external",
+		Caps: registry.Caps{
+			InputModalities: modalities,
+		},
+	}
+	docs := cloneStringSlice(opts.DocFiles)
+	if len(docs) == 0 {
+		docs = []string{"AGENTS.md"}
+	}
+	var nameMap map[string]string
+	if len(opts.ToolNameMap) > 0 {
+		nameMap = maps.Clone(opts.ToolNameMap)
+	}
+	p := &Profile{
+		res:                      res,
+		registry:                 EmbeddedRegistry(),
+		docFiles:                 docs,
+		toolNameMap:              nameMap,
+		externalToolResultImages: opts.ToolResultImages,
+	}
+	p.toolDefs = toolDefinitionsForCapabilities(geminiStyleCapabilities, nil)
+	return p
 }
 
 // FromResolved wraps a resolved record. r re-resolves for WithModel and
@@ -404,6 +458,9 @@ func (p *Profile) AcceptsDocumentInput(doc *llm.DocumentData) bool {
 // evidence the named model sees media, so the skip requires the model's own
 // row.
 func (p *Profile) SeesToolResultMedia(mediaType string) bool {
+	if p.externalToolResultImages && strings.HasPrefix(strings.ToLower(strings.TrimSpace(mediaType)), "image/") {
+		return true
+	}
 	return !p.rowFactsInherited && llm.RowSeesToolResultMedia(p.res, mediaType)
 }
 

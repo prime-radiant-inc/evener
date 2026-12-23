@@ -2,7 +2,7 @@
 
 Status: Optional assessment / decision document. This is not a committed feature spec. We are explicitly unsure that Evener needs a tree-native history API now; the preferred outcome may be to keep the current fork lineage metadata and defer any new API until a Hub/TUI/CLI/SDK consumer needs it.
 
-> **Evergreen pointer:** the shipped lineage baseline this assessment inventories (fork vs subagent metadata, `ParentSessionID`/`DivergenceTurn`/parent-stored `ForkLabel`, `find_session_transcripts(children_of)` with its `kind` discriminator) is documented as current reality in [`../subagent-runtime-contracts.md`](../subagent-runtime-contracts.md) ("History and lineage"). The session-tree API remains deferred per this doc's Option A.
+> **Evergreen pointer:** the shipped lineage baseline this assessment inventories (fork vs subagent metadata, `ParentSessionID`/`DivergenceTurn`/parent-stored `ForkLabel`, `find_session_transcripts(children_of)` with its `kind` discriminator) is documented as current reality in [`../subagent-runtime-contracts.md`](../internals/subagent-runtime-contracts.md) ("History and lineage"). The session-tree API remains deferred per this doc's Option A.
 
 ## Purpose
 

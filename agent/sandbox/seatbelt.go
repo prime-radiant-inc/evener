@@ -560,7 +560,7 @@ func buildAllowRule(action string, rootKeys []string) string {
 // TCP/UDP, the mDNSResponder resolver socket, and a unix-socket grant
 // per read root (the params the file-read allow already defines, so no read-root
 // path text enters the policy). Read-only and workspace-write keep the blanket
-// allow byte-for-byte; the ruling is documented in docs/sandboxing.md.
+// allow byte-for-byte; the ruling is documented in docs/internals/sandbox-internals.md.
 // net=off returns "" — the base's (deny default) then blocks all egress with no
 // explicit deny.
 func networkSection(rp ResolvedPolicy, readKeys []string) string {

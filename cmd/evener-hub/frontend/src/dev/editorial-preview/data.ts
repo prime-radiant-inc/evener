@@ -1,4 +1,5 @@
 import type { EvenerDelegateInfo, ThreadItem, ThreadReadResponse } from "@evener/appwire-client";
+import type { FixtureSummary } from "../fixtureHub";
 
 export const PARENT = "local:editorial-parent";
 export const CHILD = "local:editorial-child";
@@ -28,17 +29,7 @@ const capabilities = {
   sharedNotes: true,
   rename: false,
 };
-export interface EditorialSummary {
-  ref: string;
-  title: string;
-  kind: string;
-  state: string;
-  live: boolean;
-  children: never[];
-  ask_pending?: boolean;
-  approval_pending?: boolean;
-}
-export const summaries: EditorialSummary[] = [
+export const summaries: FixtureSummary[] = [
   { ref: PARENT, title: "Editorial fixture parent", kind: "session", state: "idle", live: true, children: [] },
   { ref: CHILD, title: "Editorial fixture child", kind: "subagent", state: "idle", live: true, children: [] },
   {

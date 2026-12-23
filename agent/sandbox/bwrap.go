@@ -98,7 +98,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// A read-anywhere mode also re-binds the root session's scratch tree holding
 	// the session tmp. Its file tools read that tree, and delegates are routinely
 	// handed files from their parent's scratch, so the shell must see it too. The
-	// rest of the host /tmp stays private for its Unix sockets (docs/sandboxing.md
+	// rest of the host /tmp stays private for its Unix sockets (docs/internals/sandbox-internals.md
 	// explains the private /tmp in its Modes section).
 	//
 	// Accepted residual, documented there too: a read-only bind does not block

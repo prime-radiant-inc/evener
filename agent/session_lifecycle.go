@@ -520,6 +520,9 @@ func (s *Session) processRuntimeInput(ctx context.Context, p *provenance.Causal)
 }
 
 func (s *Session) processInputKindWithProvenance(ctx context.Context, input string, images []ImageAttachment, kind EntryKind, inputProvenance *provenance.Causal) (string, error) {
+	if s.cfg.ToolsOnly {
+		return "", ErrToolsOnlySession
+	}
 	release, admissionErr := s.beginRetirementMutation("turn")
 	if admissionErr != nil {
 		return "", admissionErr

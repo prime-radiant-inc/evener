@@ -609,7 +609,7 @@ sends drain at owner-loop boundaries. The `jm.send` delivery closure (the jobMan
 Session upcall that performed delivery) was **deleted**, which makes the deadlock
 structurally inexpressible: an observation path has no path back into session mutation, so
 it can only persist intent and wake. The canonical rule is documented in
-`docs/architecture.md` § "Ownership and mailboxes".
+`docs/internals/architecture.md` § "Ownership and mailboxes".
 
 What adversarial review corrected in this note's analysis:
 

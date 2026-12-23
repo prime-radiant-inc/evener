@@ -1,95 +1,59 @@
 # Memory
 
-Memory lets Evener carry useful preferences and project decisions into later sessions. It is selected knowledge, not a transcript of everything you said, and it is not authority to act against your current request.
+Memory carries your preferences and project decisions into later sessions. Use it for things a future session needs and can't work out from the code.
 
-Evener stores each topic in a Markdown file called a **memory page** with a `when` frontmatter line stating when a future session needs it, plus auto-stamped `updated` and `by` fields. It generates a read-only `MEMORY.md` **index** of page paths and `when` cues to help the agent find relevant topics.
+## Ask Evener to remember something
 
-Use memory for context that a later session needs but cannot reliably infer from the code. Keep task status in the conversation or task list, and keep credentials out of both. Interactive root sessions preload memory tools automatically, and opted-in [external ACP harnesses](external-harnesses.md#opt-a-harness-into-evener-mcp-tools-and-delegation) can read and write the same host memory over Evener's MCP bridge.
-
-## Choose the right scope
-
-| Scope | What belongs there | Example |
-| --- | --- | --- |
-| Personal | Preferences and environment facts that apply across projects on this host | You prefer reports to distinguish checks run from checks recommended |
-| Project | Decisions, constraints, and conventions specific to the bound project | Why an integration must retain its existing wire format |
-
-Personal memory is host-owned, not a cloud-synchronized account profile. Project memory follows the project's identity; linked Git worktrees share the main checkout's identity. A remote host has its own storage. Do not assume a note saved locally has appeared on another host.
-
-## Ask Evener to remember a decision
-
-Tell the main session what should persist and why. For example:
+Say what should persist and why:
 
 ```text
-Remember this project decision: retain the current export column order
-because the accounting importer addresses columns by position. Record
-the reason, not just the current order.
+Remember this project decision: keep the current export column order
+because the accounting importer reads columns by position.
 ```
 
-Ask for confirmation of the scope and page path when the distinction matters. A statement that the agent “will remember” is weaker evidence than an actual saved page. Not every observation deserves a note: code that can be reread, general programming advice, and the status of today's task usually belong elsewhere.
+The agent saves a page, a Markdown file with a line saying when a future session needs it. Ask for the page path to confirm it was written.
 
-Delegates can read and search memory, but cannot write, edit, or delete its pages. They report useful findings to their parent session, which decides what to save. A read-only workspace role can still permit the main session to write memory; workspace access and memory access are separate capabilities.
+| Scope | What belongs there |
+| --- | --- |
+| Personal | Preferences and environment facts for all projects on this host |
+| Project | Decisions and conventions for this project, shared by its worktrees |
 
-## Read and correct what is saved
+Memory stays on the host that wrote it. It doesn't sync to your other machines.
 
-You can ask the main session to inspect its memory:
+Interactive sessions can write memory even when their workspace access is read-only. [External harnesses](external-harnesses.md#opt-a-harness-into-evener-mcp-tools-and-delegation) you opt in can read and write it too. Delegates can only read it.
+
+Keep credentials and task status out of memory. A note approves nothing and grants no access, and your current request always comes first.
+
+## Check and correct it
+
+Ask what's saved, and correct stale notes:
 
 ```text
-Read the project memory about exports. Show the saved decision and its
-page path, then compare it with the current implementation before using it.
+Read the project memory about exports. The importer now reads headers by
+name, so remove the column-order rule and record the new reason.
 ```
 
-Correct a stale note directly:
-
-```text
-The importer now reads headers by name. Update the project memory to
-remove the old column-order constraint and record the new reason.
-```
-
-Evener supplies bounded personal and project indexes to the model. Topic pages are read when needed; every page is not loaded into every request. The `MEMORY.md` index is generated from each page's `when` frontmatter line (alongside auto-stamped `updated` and `by` metadata). `memory_write` updates topic pages using `when` and `content` and refuses direct edits to `MEMORY.md`.
-
-At the **Tools** transcript detail level and above, the transcript may show a collapsed **Refreshed my memory** row (with a separate **Source** fold) when the session receives initial index context or delta updates on later turns. It does not appear in **Chat** or **Intent** presets. That row records an observation; it does not mean the agent reread every topic page or verified every claim. Current evidence should override an obsolete note.
-
-## Garden and reorganize memory
-
-When memory pages accumulate or grow large (over 4 KiB), invoke the bundled **`gardening-memory`** skill (`/gardening-memory` in the composer, or ask the agent to run it). It guides the agent to merge duplicates, prune stale facts, split oversized pages, and tighten `when` cues without dropping active decisions. The skill is available only in sessions that can write memory (it is hidden from delegates and memory-disabled sessions).
-
-## Opt out of memory for a session
-
-If you want a session to neither read nor write memory (for example, clean benchmarks or sensitive throwaway work), disable memory at launch:
-
-- **CLI:** pass `--disable-memory` to one-shot `evener` or `evener serve`.
-- **Web and iPhone:** turn off **Memory** (`memory_enabled`) in launch defaults or **New session → Advanced**.
-
-Disabling memory removes memory tools, omits memory index injection and guidance, and hides `gardening-memory`. Opt-out is sticky across resume and compaction: resuming an existing session can turn memory off, but cannot re-enable memory on a session started without it.
+When pages pile up, run `/gardening-memory` to merge duplicates and prune stale facts.
 
 ## Forget a note
 
-Ask for the specific page or fact to be removed and verify the resulting page content or deletion:
+Ask for the page or fact to be removed, and check what's left.
 
-```text
-Remove the obsolete export column-order rule from project memory. Keep
-unrelated decisions. Report which page changed and what remains.
-```
+Deleting a note stops future sessions reading it. It doesn't erase it from a running session's context, old transcripts or the model provider's copies. If you saved a secret, rotate it.
 
-Removing a memory page prevents future reads of that stored page. It does not retract text already included in an active model context, erase historical transcripts, or delete provider-side copies. If sensitive information was saved, handle the exposure separately; deleting a note is not a substitute for rotating a leaked credential.
+## Turn memory off
 
-## Where memory lives
+To start a session that neither reads nor writes memory:
 
-The default state root is `${XDG_STATE_HOME:-$HOME/.local/state}/evener`. `XDG_STATE_HOME` is an optional environment variable that selects where applications store persistent state; when unset, Evener uses `~/.local/state/evener`. Under that root:
+- **Command line:** pass `--disable-memory`.
+- **Web and iPhone:** turn off **Memory** in launch defaults or in the new session's advanced options.
 
-```text
-memory/                         personal pages
-projects/<Project.ID>/memory/    project pages
-```
+The choice lasts for that session, including after you resume it. Stored notes are kept, and tools with access to your files can still read them.
 
-`<Project.ID>` is the resolved project identifier, not a path you should guess from the repository's display name. Ask the session for its bound page path when locating a note.
+## Where it lives
 
-Session history overrides such as `--state-dir` or `EVENER_STATE_DIR` do not relocate memory. Deleting a project's sessions does not remove its memory directory. Keep that distinction in mind when cleaning up state or moving between hosts.
+Pages are ordinary files under `~/.local/state/evener` (or `$XDG_STATE_HOME/evener`), in `memory/` for personal notes and `projects/<id>/memory/` for project notes. You can read and back them up. Don't edit a page while an agent is editing it.
 
-These are ordinary host files, so they can be inspected and backed up. Avoid editing the same page concurrently with an agent. Do not treat copying a live state directory as a guaranteed consistent backup of all Evener state. The [configuration guide](configuration.md) and [troubleshooting guide](troubleshooting.md) cover the wider operational context.
+Deleting a project's sessions doesn't delete its memory.
 
-## What memory is not
-
-Memory does not grant shell access, network access, or permission to bypass an approval. It does not replace versioned project instructions, an extension's procedure, or an acceptance test. A saved approval is not permission for a future action.
-
-Use [extensions](extensions.md) for reusable procedures, [daily work](daily-work.md) for tracking current tasks, and [concepts](concepts.md) to distinguish memory from transcripts and workspace files. The [memory tool reference](tools/memory.md) gives exact tool behavior, page formats, and limits.
+For storage and settings details, see the [memory reference](../internal/bundled/skills/operating-evener/references/memory.md).

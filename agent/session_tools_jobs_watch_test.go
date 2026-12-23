@@ -55,7 +55,7 @@ func TestJobWatchToolConfiguresWatch(t *testing.T) {
 		t.Fatalf("job_watch state = %s, want watching true", watchJSON)
 	}
 	// The contract's install example shows replaced_existing explicitly false,
-	// not omitted (docs/job-control.md § job_watch result).
+	// not omitted (docs/internals/job-control.md § job_watch result).
 	if !strings.Contains(watchJSON, `"replaced_existing":false`) {
 		t.Fatalf("job_watch state = %s, want explicit replaced_existing:false", watchJSON)
 	}

@@ -94,6 +94,13 @@ func (s *Session) JobOutputPage(jobID string, beforeBytes *int64, maxBytes int64
 	return wirePage, found, err
 }
 
+type closedJobStoreError struct {
+	wire error
+}
+
+func (e closedJobStoreError) Error() string   { return e.wire.Error() }
+func (e closedJobStoreError) Unwrap() []error { return []error{e.wire, jobstore.ErrStoreClosed} }
+
 func jobOutputPageResult(page jobstore.OutputWindowSnapshot, found bool, err error) (JobOutputPage, bool, error) {
 	if err != nil {
 		switch {
@@ -101,6 +108,8 @@ func jobOutputPageResult(page jobstore.OutputWindowSnapshot, found bool, err err
 			return JobOutputPage{}, found, appwire.JobOutputPruned(page.RetainedStart, page.TotalBytes)
 		case errors.Is(err, jobstore.ErrInvalidOffset):
 			return JobOutputPage{}, found, appwire.InvalidParams("invalid job output beforeBytes")
+		case errors.Is(err, jobstore.ErrStoreClosed):
+			return JobOutputPage{}, found, closedJobStoreError{wire: appwire.Unavailable(err.Error())}
 		default:
 			return JobOutputPage{}, found, appwire.Unavailable(err.Error())
 		}

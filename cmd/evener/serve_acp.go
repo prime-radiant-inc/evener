@@ -14,6 +14,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -121,9 +122,6 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	// One TaskStore per serve root: the resume seed reads this incarnation's
 	// cursor and every surface mutation publishes from the same one.
 	tasks := taskpkg.NewTaskStore(stateDir, id)
-	// The private MCP service lives exactly as long as this worker's session.
-	var surfaces *acpMCPService
-	defer func() { surfaces.Close() }()
 	var removeOwnerEntry func()
 	defer func() {
 		if w.store != nil {
@@ -138,6 +136,14 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			removeOwnerEntry()
 		}
 	}()
+	// Registered after the store/rendezvous defer so LIFO teardown closes
+	// surfaces (draining in-flight MCP calls) and fullHost (tearing down jobs
+	// and execenv) BEFORE releasing the session livelock on every exit path.
+	var fullHost *acpFullHost
+	defer func() { fullHost.Close() }()
+	var surfaces *acpMCPService
+	defer func() { surfaces.Close() }()
+	var surfaceEver, fullEver, fullRevoked, delegationEver bool
 	// Never start a different vendor session when an old session ID is missing.
 	if resume != "" {
 		w.store, err = acpbridge.Open(stateDir, id, profileID, cwd)
@@ -148,8 +154,13 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// The store's livelock proves the previous worker is gone: end the
 		// vendor it left running before this worker spawns its own.
 		acpbridge.ReapVendorGroup(stateDir, id)
+		// Seed delegationEver before open() so an early profile-lookup failure
+		// on history-only resume still reconciles saved children and serves
+		// persisted child job lookups.
+		if meta, metaErr := schema.LoadSessionMeta(stateDir, id); metaErr == nil {
+			delegationEver = len(meta.MCPChildrenEnabled) > 0
+		}
 	}
-	var surfaceEver, delegationEver bool
 	var admittedChildren []string
 	var delegateAllowlist []string
 	var launch acpLaunchProgress
@@ -166,6 +177,8 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		launch.profile, launch.resolved = profile, true
 		w.turnObservation = profile.TurnObservation(root)
 		var servers []acp.McpServer
+		var resumedMeta schema.SessionMeta
+		var hasResumedMeta bool
 		if resume != "" {
 			// A restored root keeps the surface binding it was started with;
 			// the current overlay never grants tools to a previously started
@@ -175,13 +188,18 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			if err != nil {
 				return nil, err
 			}
+			resumedMeta, hasResumedMeta = meta, true
 			surfaceEver = meta.MCPToolsEnabled
+			fullEver = meta.MCPMode == acpprofile.MCPModeFull
+			fullRevoked = fullEver && !profile.FullToolsMode()
 			delegationEver = len(meta.MCPChildrenEnabled) > 0
 			delegateAllowlist = acpMCPChildrenIntersection(meta.MCPChildrenEnabled, profile.MCPChildren())
-			if surfaceEver || delegationEver {
+			if surfaceEver || fullEver || delegationEver {
 				surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{
 					surfaceEver:       surfaceEver,
 					surfaceRevoked:    surfaceEver && !profile.MCPToolsEnabled(),
+					fullEver:          fullEver,
+					fullRevoked:       fullRevoked,
 					delegationEver:    delegationEver,
 					delegationRevoked: delegationEver && len(delegateAllowlist) == 0,
 				}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit, w.daemonSteer)
@@ -194,18 +212,60 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 					return nil, err
 				}
 			}
-		} else if profile.MCPToolsEnabled() || len(profile.MCPChildren()) > 0 {
+		} else if profile.FullToolsMode() || profile.MCPToolsEnabled() || len(profile.MCPChildren()) > 0 {
+			fullEver = profile.FullToolsMode()
 			surfaceEver = profile.MCPToolsEnabled()
 			delegationEver = len(profile.MCPChildren()) > 0
 			admittedChildren = profile.MCPChildren()
 			delegateAllowlist = admittedChildren
-			surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{surfaceEver: surfaceEver, delegationEver: delegationEver}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit, w.daemonSteer)
+			surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{
+				surfaceEver:    surfaceEver,
+				fullEver:       fullEver,
+				delegationEver: delegationEver,
+			}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit, w.daemonSteer)
 			if err != nil {
 				return nil, err
 			}
 			servers, err = evenerMCPServers(surfaces)
 			if err != nil {
 				return nil, err
+			}
+		}
+		if fullEver {
+			var externalCompaction func(ctx context.Context, req agent.ExternalCompactionRequest) (string, error)
+			if !fullRevoked {
+				externalCompaction = w.handleExternalCompaction
+			}
+			fullHost, err = openACPFullHost(acpFullHostOptions{
+				ctx:                  ctx,
+				profile:              profile,
+				cwd:                  cwd,
+				stateDir:             stateDir,
+				sessionID:            id,
+				memoryProjectID:      resumedMeta.Config.MemoryProjectID,
+				tasks:                tasks,
+				updateMeta:           surfaces.updateMetaThroughStore,
+				resumed:              resume != "",
+				externalChildSession: w.liveChildFullHostSession,
+				externalCompaction:   externalCompaction,
+				emit:                 w.emit,
+				diagOut:              deps.diagnosticOut(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			if hasResumedMeta {
+				humanNote := resumedMeta.HumanNote
+				if canonical, err := acpHumanNote(stateDir, id, resumedMeta.HumanNote); err == nil {
+					humanNote = canonical
+				}
+				fullHost.session.SyncExternalNotes(humanNote, resumedMeta.AgentNote, resumedMeta.SessionURLs)
+				fullHost.session.SyncExternalSkills(resumedMeta.Skills)
+			}
+			surfaces.bindFullHost(fullHost.session)
+			w.unwrapTool = fullHost.adapter.unwrapToolCall
+			if !fullRevoked {
+				w.autoApprovePermission = fullHost.adapter.autoApprovePermission
 			}
 		}
 		vendorID := ""
@@ -216,6 +276,22 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 		}
 		cmd := profile.NewCommand(ctx, cwd)
+		var launchSpec acpFullLaunchSpec
+		if fullEver && fullHost != nil {
+			sessionDir, dirErr := schema.SessionDir(stateDir, id)
+			if dirErr != nil {
+				return nil, dirErr
+			}
+			tools := fullHostMCPTools(fullHost.session)
+			if delegationEver {
+				tools = append(tools, acpMCPDelegationTools()...)
+			}
+			var prepErr error
+			launchSpec, prepErr = fullHost.adapter.prepareLaunch(cmd, profile, sessionDir, id, fullHost.session.SystemPrompt(), tools)
+			if prepErr != nil {
+				return nil, prepErr
+			}
+		}
 		launch.env = cmd.Env
 		initial, err := initialConfigOptions(configOptions)
 		if err != nil {
@@ -224,7 +300,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		startup, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
 		launch.opened = true
-		child, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w, profile.Secrets(cmd), initial...)
+		child, err := acpclient.OpenWithOptions(startup, cmd, cwd, vendorID, servers, w, profile.Secrets(cmd), acpclient.OpenOptions{
+			InitialConfig:    initial,
+			SystemPrompt:     launchSpec.SystemPrompt,
+			SessionMeta:      launchSpec.SessionMeta,
+			EnableCompaction: launchSpec.EnableCompaction && !fullRevoked,
+		})
 		if err != nil {
 			if child != nil {
 				// Open kept the handle because its close could not confirm exit.
@@ -247,6 +328,18 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	child, openErr := open()
 	resumeFailure, resumeFailed := launch.reportOutcome(ctx, deps.diagnosticOut(), profileID, resume, cwd, diagnosticFile, openErr)
 	if openErr != nil && resume == "" {
+		// Fresh full-mode launches create <stateDir>/sessions/<id> (jobs/ and
+		// agy-stage/) before acpclient.Open; remove that uncommitted directory
+		// after closing fullHost so failed/refused starts leave no orphans.
+		surfaces.Close()
+		surfaces = nil
+		fullHost.Close()
+		fullHost = nil
+		if fullEver && w.store == nil {
+			if sessionDir, dirErr := schema.SessionDir(stateDir, id); dirErr == nil {
+				_ = os.RemoveAll(sessionDir)
+			}
+		}
 		startErr := fmt.Errorf("start ACP profile %q: %w", profileID, openErr)
 		if errors.Is(openErr, acpclient.ErrStartAuthRequired) {
 			_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve:", startErr)
@@ -263,6 +356,21 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		return startErr
 	}
 	harnessBound := child != nil && openErr == nil
+	if !harnessBound {
+		// History-only resume serves saved state read-only; close the unused
+		// private MCP socket and ToolsOnly host immediately so no listener,
+		// user MCP subprocess, or background goroutine leaks for the lifetime
+		// of the read-only thread. If open() failed before openACPFullHost
+		// could run ToolsOnlyResume, still reap any orphaned background jobs.
+		reconciledRootJobs := fullHost != nil
+		surfaces.Close()
+		surfaces = nil
+		fullHost.Close()
+		fullHost = nil
+		if resume != "" && !reconciledRootJobs {
+			_ = agent.ReconcileLostJobs(stateDir, id)
+		}
+	}
 	if child != nil {
 		defer func() {
 			closeErr := child.Close()
@@ -295,16 +403,19 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 		// Persist the surfaces this binding started with, so a resume keeps
 		// them and a plain ACP start records neither.
-		if surfaceEver || delegationEver {
+		if surfaceEver || fullEver || delegationEver {
 			meta, err := schema.LoadSessionMeta(stateDir, id)
 			if err != nil {
 				return err
 			}
-			meta.MCPToolsEnabled = surfaceEver
+			meta.MCPToolsEnabled = surfaceEver || fullEver
+			if fullEver {
+				meta.MCPMode = acpprofile.MCPModeFull
+			}
 			if delegationEver {
 				meta.MCPChildrenEnabled = admittedChildren
 			}
-			if surfaceEver {
+			if surfaceEver || fullEver {
 				meta.Config.MemoryProjectID = resolveMemoryProjectID(execenv.NewLocalExecutionEnvironment(cwd), deps.diagnosticOut())
 			}
 			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
@@ -312,11 +423,14 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 		}
 	}
-	if surfaces != nil && delegationEver {
+	if delegationEver {
 		// The controller is bound before the surface commits, beside the store
 		// the surface reads: a committed delegation call never finds it nil.
 		driver := deps.newDelegateDriver(stateDir, cwd).bindWorker(w)
 		driver.diagnosticOut = deps.diagnosticOut()
+		driver.fullMode = fullEver
+		driver.fullRevoked = fullRevoked
+		driver.listen = deps.listen
 		controller, controllerErr := acpdelegate.New(acpdelegate.Options{
 			StateDir:       stateDir,
 			OwnerSessionID: id,
@@ -367,15 +481,17 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	mcpToolsEnabled := surfaceEver
 	mcpDelegationEnabled := delegationEver
-	if !mcpToolsEnabled && !mcpDelegationEnabled && resume != "" {
-		// A resumed root that opted in keeps its human-verb and task surfaces
-		// even when the harness could not be restored: the persisted opt-in
-		// outlives the profile that recorded it, and the verbs below serve
-		// the saved state through the headless journal and the file-backed
+	mcpFullMode := fullEver
+	if (!mcpToolsEnabled || !mcpDelegationEnabled || !mcpFullMode) && resume != "" {
+		// A resumed root that opted in keeps its human-verb, task, and activity
+		// surfaces even when the harness could not be restored: the persisted
+		// opt-in outlives the profile that recorded it, and the verbs below
+		// serve the saved state through the headless journal and file-backed
 		// stores, not through the harness.
 		if meta, err := schema.LoadSessionMeta(stateDir, id); err == nil {
-			mcpToolsEnabled = meta.MCPToolsEnabled
-			mcpDelegationEnabled = len(meta.MCPChildrenEnabled) > 0
+			mcpToolsEnabled = mcpToolsEnabled || meta.MCPToolsEnabled
+			mcpDelegationEnabled = mcpDelegationEnabled || len(meta.MCPChildrenEnabled) > 0
+			mcpFullMode = mcpFullMode || meta.MCPMode == acpprofile.MCPModeFull
 		}
 	}
 	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, MCPDelegationEnabled: mcpDelegationEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
@@ -401,6 +517,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			} else {
 				agentNote = meta.AgentNote
 			}
+			if fullHost != nil {
+				fullHost.session.SyncExternalHumanNote(response.Note)
+			}
 			w.emit(events.New(events.NotesUpdatedData{HumanNote: response.Note, AgentNote: agentNote}))
 			w.kickInput()
 			return response, nil
@@ -410,7 +529,15 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			if err != nil {
 				return false, err
 			}
-			removed, err := store.RemoveSessionURL(clientMutationID, urlID)
+			remove := func() (bool, error) {
+				return store.RemoveSessionURL(clientMutationID, urlID)
+			}
+			var removed bool
+			if fullHost != nil {
+				removed, err = fullHost.session.RunExternalURLRemove(urlID, remove)
+			} else {
+				removed, err = remove()
+			}
 			if err != nil || !removed {
 				return removed, err
 			}
@@ -494,7 +621,11 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		srv.SeedAppResumeState(seed)
 	}
 	w.srv.Store(srv)
+	w.mu.Lock()
 	w.child = child
+	w.mu.Unlock()
+	w.surfaces = surfaces
+	w.fullHost = fullHost
 	// A resumed worker re-admits every child its journal holds; project each
 	// one's descendant row now so an idle child stays readable by its own ref
 	// and subscribable before a follow-up binds its vendor session.
@@ -526,19 +657,20 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			w.drainDelegates()
 		}
 	})
-	if mcpDelegationEnabled {
-		// The hosted children's reads are addressed through this root: the
-		// activity, delegate, job and watch collections all resolve here.
+	if mcpDelegationEnabled || mcpFullMode {
+		// The root's full-mode jobs/watches and any hosted children's reads
+		// are addressed through this root: activity, delegate, job and watch
+		// collections all resolve here (including retained reads on history-only
+		// resumed full-mode sessions).
 		w.installActivityHooks(srv)
-		// A reconciled controller closes a saved child's resumability even
-		// without a harness session; only a session this worker established
-		// makes the single-run stop real.
-		if w.delegates.Load() != nil {
-			w.installPermanentDelegateStop(srv)
-			if harnessBound {
-				w.installDelegateStops(srv)
-			}
-		}
+		srv.SetJobOutputFunc(w.jobOutputPage)
+		srv.SetJobGetFunc(w.jobGet)
+	}
+	if w.delegates.Load() != nil || fullHost != nil {
+		w.installPermanentDelegateStop(srv)
+	}
+	if mcpDelegationEnabled && w.delegates.Load() != nil && harnessBound {
+		w.installDelegateStops(srv)
 	}
 	srv.SetClientMutationStatusFunc(w.clientMutationStatus)
 	srv.SetClientMutationProjectionFunc(w.queueProjection)
@@ -559,6 +691,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		Interrupt: w.interrupt,
 	})
 	srv.SetACPPermissionResolver(w.resolvePermission)
+	if fullHost != nil {
+		srv.SetSandboxEscalationResolveFunc(fullHost.session.ResolveSandboxEscalation)
+	}
 	if resume != "" && !resumeFailed {
 		// A restored session supersedes the failure an earlier binding left,
 		// and a failed resume that built no diagnostic must not leave that
@@ -601,6 +736,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	w.startNextLocked()
 	w.publishQueueLocked()
 	w.mu.Unlock()
+	// Start background job/watch/steering notification draining only after
+	// w.child, srv, permission/escalation resolvers, rendezvous registration,
+	// and exit observation are all installed.
+	if child != nil && fullHost != nil && !fullRevoked {
+		fullHost.startNotifications(w.daemonSteer, deps.diagnosticOut(), id)
+	}
 	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, w.closeAndReleaseStore)
 }
 

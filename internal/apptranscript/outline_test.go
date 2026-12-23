@@ -1399,6 +1399,37 @@ func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
 	}
 }
 
+// A saved conversation still holds sends made with job_send_message. Its
+// target is a job id, so once the recorded state is stripped only the outline
+// can say which agent the message went to.
+func TestStripToOutlineKeepsTheAgentOfALegacySend(t *testing.T) {
+	raw, err := json.Marshal(map[string]any{
+		"delegate_id":    "dlg_7",
+		"transcript_ref": "local:child",
+		"status":         "completed",
+		"response":       strings.Repeat("x", 4096),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped := StripToOutline(appwire.ThreadItem{
+		Type:          "commandExecution",
+		ToolName:      "job_send_message",
+		ArgumentsJSON: `{"target":"job_3","message":"audit the parser"}`,
+		Raw:           raw,
+	})
+	if !stripped.BodyOmitted || len(stripped.Raw) != 0 {
+		t.Fatalf("BodyOmitted = %v with %d raw bytes, want the state stripped", stripped.BodyOmitted, len(stripped.Raw))
+	}
+	if stripped.OutlineMeta == nil || stripped.OutlineMeta.Delegate == nil {
+		t.Fatalf("OutlineMeta = %+v, want the agent kept", stripped.OutlineMeta)
+	}
+	delegate := stripped.OutlineMeta.Delegate
+	if delegate.DelegateID != "dlg_7" || delegate.TranscriptRef != "local:child" || delegate.PromptPreview != "audit the parser" {
+		t.Fatalf("delegate = %+v, want the recorded agent and the message", delegate)
+	}
+}
+
 func TestExtractOutlineMetaContentAlias(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -160,6 +160,7 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 		p.ID = id
 		p.Args = slices.Clone(p.Args)
 		p.mcpTools = policies[id].tools
+		p.mcpMode = policies[id].mode
 		p.mcpChildren = policies[id].children
 		dir := filepath.Join(root, "harnesses", id, "bin")
 		var shadowed []Candidate

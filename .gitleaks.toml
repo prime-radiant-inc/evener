@@ -106,6 +106,10 @@ paths = [
   # Scoped to the built output path: tracked frontend sources, including
   # anything beside the dist, remain scanned.
   '''cmd/[^/]*/frontend/dist/''',
+  # The documentation site embeds a build of that same frontend, so its two
+  # gitignored output directories hold the same minified chunks.
+  '''docs-site/\.generated/''',
+  '''docs-site/\.vitepress/dist/''',
   # iOS build products under ios/ are gitignored output (ios/.gitignore:
   # build/, .build/, DerivedData/). A simulator build writes byte-identical
   # copies of the vendored Mermaid bundle and the Go-generated pairing-vector

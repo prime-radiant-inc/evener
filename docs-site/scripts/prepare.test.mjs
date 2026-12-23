@@ -234,3 +234,23 @@ test("resolves entity-encoded HTML ids to percent-encoded source and rendered fr
   );
   await assert.rejects(checkBuilt(built, { pages: [{ path: "index.md" }] }));
 });
+test("publishes named files at their own routes and describes each page from its opening paragraph", async (t) => {
+  const { root, manifest, out } = await fixture(t);
+  await writeFile(path.join(root, "setup.sh"), "echo hi\n");
+  await writeFile(
+    path.join(root, "docs/described.md"),
+    `# Described\n\nOpening \`code\` with a [link](described.md). ${"More words follow here. ".repeat(20)}\n\nSecond paragraph.\n`,
+  );
+  manifest.files = [{ source: "setup.sh", path: "setup.sh" }];
+  manifest.pages.push({ source: "docs/described.md", path: "described.md", title: "Described", group: "Start" });
+  await prepare({ root, manifest, out });
+  assert.equal(await readFile(path.join(out, "public/setup.sh"), "utf8"), "echo hi\n");
+  const staged = await readFile(path.join(out, "described.md"), "utf8");
+  const description = JSON.parse(staged.match(/^---\ndescription: (.*)\n---\n/)[1]);
+  assert.match(description, /^Opening code with a link\. /);
+  assert.ok(description.length <= 160);
+  assert.ok(description.endsWith("."));
+  assert.doesNotMatch(await readFile(path.join(out, "public/markdown/described.md"), "utf8"), /^---/);
+  manifest.files = [{ source: "../setup.sh", path: "setup.sh" }];
+  await assert.rejects(prepare({ root, manifest, out }));
+});

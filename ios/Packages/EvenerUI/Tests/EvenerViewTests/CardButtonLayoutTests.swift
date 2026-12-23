@@ -87,6 +87,22 @@ struct CardButtonLayoutTests {
         return try frame(filledWith: Theme.accent, in: card, size: size)
     }
 
+    /// How tall a Needs-you card is with `actions` under its words.
+    private func cardHeight(actions: some View) -> CGFloat {
+        let card = EvenerDesign.NeedsYouCard(state: Text(verbatim: "word"), session: Text(verbatim: "word")) {
+            Color.clear.frame(height: 20)
+        } actions: {
+            actions
+        }
+        return UIHostingController(rootView: card.frame(width: Self.width).environment(\.dynamicTypeSize, .large))
+            .sizeThatFits(in: CGSize(width: Self.width, height: CGFloat.greatestFiniteMagnitude)).height
+    }
+
+    @Test func aCardsActionsStandEightUnderItsWords() {
+        let added = cardHeight(actions: Color.clear.frame(height: 40)) - cardHeight(actions: EmptyView())
+        #expect(abs(added - (40 + Space.s)) < 0.5)
+    }
+
     @Test(arguments: [DynamicTypeSize.accessibility1, .accessibility3])
     func atAccessibilitySizesAnApprovalsButtonsFillTheCardWithThePrimaryFirst(size: DynamicTypeSize) async throws {
         let (allow, deny) = try await approvalButtons(size: size)

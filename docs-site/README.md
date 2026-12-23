@@ -8,6 +8,7 @@ Use Node 22 or newer. Run from the repository root:
 
 ```sh
 npm --prefix docs-site ci
+npm --prefix cmd/evener-hub/frontend ci
 (cd docs-site && npx playwright install chromium)
 npm --prefix docs-site run check
 npm --prefix docs-site run build
@@ -18,6 +19,9 @@ Open `http://127.0.0.1:4173/`. The Pages artifact is
 **`docs-site/.vitepress/dist/`**. It contains HTML for the product pages and `/docs/`,
 local-search data, `markdown/` exports, and `llms.txt`.
 No hosted search service is used.
+
+`npm --prefix docs-site run dev` builds the demo once, then serves the site with
+live reload.
 
 For browser checks after building:
 
@@ -30,11 +34,25 @@ The check and build commands also run tests that launch Chromium, so install it
 before either command. `DOCS_BROWSER_CHANNEL=chrome npx playwright test` selects
 an installed Chrome for the browser suite only; it does not replace that prerequisite.
 
-The browser suite starts and stops its own preview server. It checks mobile
-width, navigation, keyboard focus, local search and the AppWire table.
+The browser suite starts and stops its own preview server. It answers the demo's
+question on the home page and full screen, switches setup routes, copies a
+command, pipes the published installer into `sh`, and checks page widths,
+navigation, keyboard focus, local search and the AppWire table.
 It also builds an isolated two-page fixture with the production theme and checks
 actual Mermaid SVG output on initial load, client navigation and browser back.
 Fixture pages never enter the publication manifest or the Pages artifact.
+
+## The demo and its pictures
+
+The demo at `/demo/` is the real browser workspace from
+`cmd/evener-hub/frontend`, running against an in-memory hub with a scripted
+story. `src/dev/site-demo/` holds the story and `site-demo.html` is its entry.
+There is no model and no server behind it, and the page says so.
+
+`scripts/build-demo.mjs` builds it into `.generated/public/demo/`, then opens it
+in Chromium and captures `stills/*.png` in both themes. The product pages show
+those stills until a visitor starts the demo, so the pictures always match the
+interface in the same commit. Neither is committed.
 
 ## Publication manifest
 
@@ -47,10 +65,13 @@ Fixture pages never enter the publication manifest or the Pages artifact.
       "source": "docs/index.md",
       "path": "index.md",
       "title": "Documentation",
-      "group": "Get started"
+      "group": "Start"
     }
   ],
-  "assets": ["docs/images/example.png"]
+  "assets": ["docs/images/example.png"],
+  "files": [{ "source": "install.sh", "path": "install.sh" }],
+  "standalone": ["demo/index.html"],
+  "collapsedGroups": ["Reference"]
 }
 ```
 
@@ -58,6 +79,9 @@ Fixture pages never enter the publication manifest or the Pages artifact.
 - `path`: unique staged Markdown path, with one `index.md` homepage.
 - `title`: navigation and `llms.txt` label.
 - `group`: sidebar section. Manifest order controls groups and pages.
+- `files`: repository files served byte for byte at `path`, such as the installer.
+- `standalone`: built HTML that is not a VitePress page. The build check requires it.
+- `collapsedGroups`: sidebar groups that start closed.
 - `assets`: explicit repository-relative files to publish under `assets/`.
 
 Only listed pages enter the renderer and search. Linked source files and
@@ -65,7 +89,7 @@ unpublished documents stay in the repository, not the artifact. Do not add
 plans, research, screenshots or mockups merely because a chapter links to them.
 
 The manifest publishes the product pages (`sitePages`: `/`, `/surfaces.html`,
-`/capabilities.html`, `/install.html`, `/security.html`) alongside the user guides
+`/capabilities.html`, `/install.html`, `/security.html`, `/try.html`) alongside the user guides
 and generated AppWire reference under `/docs/` (`pages`, with `docs/index.md` at
 `/docs/index.html`). Update the manifest when adding or removing a public chapter
 or site page. The builder validates structure and links; authors must keep product

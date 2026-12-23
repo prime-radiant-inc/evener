@@ -31,6 +31,15 @@ test("checks rendered pages, fragments, root-based assets and export membership"
     '<h1 id="ok">X</h1><a href="/docs/index.html#ok">x</a><a href="/index.html">home</a>',
   );
   await checkBuilt(root, manifest);
+  // A standalone page is allowed, required once declared, and its links are checked.
+  manifest.standalone = ["demo/index.html"];
+  await assert.rejects(checkBuilt(root, manifest));
+  await mkdir(path.join(root, "demo"));
+  await writeFile(path.join(root, "demo/index.html"), '<script src="/demo/absent.js"></script>');
+  await assert.rejects(checkBuilt(root, manifest));
+  await writeFile(path.join(root, "demo/index.html"), '<script src="/demo/app.js"></script>');
+  await writeFile(path.join(root, "demo/app.js"), "");
+  await checkBuilt(root, manifest);
   await writeFile(path.join(root, "secret.html"), "<h1>Secret</h1>");
   await assert.rejects(checkBuilt(root, manifest));
 });

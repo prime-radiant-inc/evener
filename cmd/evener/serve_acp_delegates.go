@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -18,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
+	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -58,6 +62,13 @@ type acpDelegateDriver struct {
 	worker *acpWorker
 	// diagnosticOut is where a launch diagnostic that could not be saved is noted.
 	diagnosticOut io.Writer
+	// fullMode launches delegated children with their own ToolsOnly Evener host
+	// and private MCP server so subagents run through Evener tools as well.
+	// fullRevoked keeps children isolated while refusing tool execution when
+	// the parent's full mode was revoked on resume.
+	fullMode    bool
+	fullRevoked bool
+	listen      func(context.Context, string, string) (net.Listener, error)
 
 	mu       sync.Mutex
 	children map[string]*acpDelegateChild
@@ -82,10 +93,14 @@ type acpDelegateSpawn struct {
 type acpDelegateChild struct {
 	// sessionID keys the child's archive, its vendor-group claim and its
 	// transcript lineage; the registry key stays the delegate id.
-	sessionID string
-	session   *acpclient.Session
-	store     *acpbridge.Store
-	observer  *acpDelegateObserver
+	sessionID  string
+	session    *acpclient.Session
+	store      *acpbridge.Store
+	observer   *acpDelegateObserver
+	fullHost   *acpFullHost
+	surfaces   *acpMCPService
+	unwrapTool func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
+	promptLive *atomic.Bool
 	// promptMu orders a run's start against a stop: a run that has not sent
 	// its prompt yet can only be stopped by the cancel it reads there.
 	promptMu      sync.Mutex
@@ -144,13 +159,27 @@ func acpDelegateRefusal(err error) error {
 	}
 }
 
-// installPermanentDelegateStop binds the owned delegate's permanent close. A
-// reconciled controller serves it for a saved child even when this worker
-// established no harness session.
+// installPermanentDelegateStop binds evener/jobs/stop for owned ACP delegates
+// and, in full-tools mode, for live Evener background shell jobs on the root
+// or any resident full-mode delegated child.
 func (w *acpWorker) installPermanentDelegateStop(srv *server.Server) {
 	controller := w.delegates.Load()
 	srv.SetJobStopFunc(func(ctx context.Context, request appwire.SessionStopRequest) (appwire.SessionStopResponse, error) {
-		if request.Job != nil || request.OwnedDelegate == nil {
+		if request.Job != nil {
+			owner := w.liveJobOwnerSession(request.Job.JobID)
+			if owner == nil {
+				if w.fullHost == nil {
+					return appwire.SessionStopResponse{}, appwire.InvalidParams("this thread stops delegated children only")
+				}
+				owner = w.fullHost.session
+			}
+			res, err := owner.StopJobForManager(ctx, *request.Job)
+			if err != nil {
+				return appwire.SessionStopResponse{}, err
+			}
+			return appwire.SessionStopResponse{Job: &res}, nil
+		}
+		if request.OwnedDelegate == nil {
 			return appwire.SessionStopResponse{}, appwire.InvalidParams("this thread stops delegated children only")
 		}
 		if controller == nil {
@@ -190,11 +219,12 @@ func (w *acpWorker) installDelegateStops(srv *server.Server) {
 // acpDelegateObserver keeps the current run's trailing-text capture. It holds a
 // swappable pointer so a follow-up run reads only its own text.
 type acpDelegateObserver struct {
-	mu      sync.Mutex
-	capture *acpTrailingText
-	updates *acpUpdates
-	breach  chan acpBreach
-	store   *acpbridge.Store
+	mu          sync.Mutex
+	capture     *acpTrailingText
+	updates     *acpUpdates
+	breach      chan acpBreach
+	store       *acpbridge.Store
+	autoApprove func(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
 }
 
 // begin starts one run's observation: its trailing text, its bounded activity
@@ -239,14 +269,25 @@ func (o *acpDelegateObserver) Update(_ context.Context, n acp.SessionNotificatio
 	return nil
 }
 
-// Permission denies every request: a delegated child has no human to answer it.
-// The refusal leaves one bounded SYSTEM observation in the child's transcript,
-// so the auto-cancel is auditable without reaching the root's permission
-// surface.
+// Permission auto-approves requests scoped strictly to Evener's own MCP server
+// when configured by a full-mode adapter, and denies every other request: a
+// delegated child has no human to answer vendor prompts. Each refusal leaves
+// one bounded SYSTEM observation in the child's transcript, so the auto-cancel
+// is auditable without reaching the root's permission surface.
 func (o *acpDelegateObserver) Permission(_ context.Context, r acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	o.mu.Lock()
 	store := o.store
+	autoApprove := o.autoApprove
 	o.mu.Unlock()
+	if autoApprove != nil && len(r.Options) > 0 && len(r.Options) <= 32 {
+		if optID, ok := autoApprove(r); ok && optID != "" {
+			for _, offered := range r.Options {
+				if offered.OptionId == optID && offered.Name != "" {
+					return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(optID)}, nil
+				}
+			}
+		}
+	}
 	if store != nil {
 		_ = store.RecordSystemObservation(fmt.Sprintf(
 			"auto-cancelled a delegated child's permission request for tool call %q: a delegated child has no human to answer it",
@@ -399,10 +440,12 @@ func (d *acpDelegateDriver) ReconcileChild(_ context.Context, child acpdelegate.
 	if d.child(child.ChildID) != nil {
 		return true, nil
 	}
-	// A departed worker can leave its vendor group alive; end it before the
-	// archive is reopened so no stale process writes while a torn turn is
-	// repaired. A deleted child still needs this reap before its open is refused.
+	// A departed worker can leave its vendor group or full-mode background
+	// shell jobs alive; reap both before the archive is reopened so no stale
+	// process writes while a torn turn is repaired. A deleted child still needs
+	// this reap before its open is refused.
 	acpbridge.ReapVendorGroup(d.stateDir, child.ChildSessionID)
+	_ = agent.ReconcileLostJobs(d.stateDir, child.ChildSessionID)
 	store, err := d.openChildStore(child)
 	if errors.Is(err, schema.ErrSessionDeleted) {
 		return false, nil
@@ -481,14 +524,103 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	}
 	// The command runs under Background: a child is resident across requests.
 	cmd := profile.NewCommand(context.Background(), child.WorkingDir)
-	observer := &acpDelegateObserver{store: store}
-	session, err := acpclient.Open(startup, cmd, child.WorkingDir, vendorID, []acp.McpServer{}, observer, profile.Secrets(cmd))
+	mcpServers := []acp.McpServer{}
+	var (
+		childFullHost *acpFullHost
+		childSurfaces *acpMCPService
+		childTasks    *taskpkg.TaskStore
+		unwrapTool    func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
+		autoApprove   func(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
+		launchSpec    acpFullLaunchSpec
+		promptLive    = &atomic.Bool{}
+	)
+	cleanupFull := func() {
+		childSurfaces.Close()
+		childFullHost.Close()
+	}
+	if d.fullMode {
+		if _, adapterErr := acpFullAdapterFor(profile); adapterErr == nil {
+			listenFn := d.listen
+			if listenFn == nil {
+				listenFn = func(lctx context.Context, network, address string) (net.Listener, error) {
+					var lc net.ListenConfig
+					return lc.Listen(lctx, network, address)
+				}
+			}
+			childTasks = taskpkg.NewTaskStore(d.stateDir, child.ChildSessionID)
+			if resume {
+				_ = childTasks.Load()
+			}
+			var fullErr error
+			childSurfaces, fullErr = startACPMCPService(context.Background(), listenFn, acpMCPPolicy{fullEver: true, fullRevoked: d.fullRevoked}, promptLive.Load, nil, child.WorkingDir, d.stateDir, child.ChildSessionID, childTasks, d.childEmitter(child.ChildSessionID), nil)
+			if fullErr != nil {
+				return fail(fullErr)
+			}
+			childSurfaces.bindStore(store)
+			var parentMemoryProjectID string
+			if meta, err := schema.LoadSessionMeta(d.stateDir, child.ParentSessionID); err == nil {
+				parentMemoryProjectID = meta.Config.MemoryProjectID
+			}
+			childFullHost, fullErr = openACPFullHost(acpFullHostOptions{
+				ctx:             context.Background(),
+				profile:         profile,
+				cwd:             child.WorkingDir,
+				stateDir:        d.stateDir,
+				sessionID:       child.ChildSessionID,
+				memoryProjectID: parentMemoryProjectID,
+				tasks:           childTasks,
+				updateMeta:      store.UpdateMeta,
+				isChild:         true,
+				resumed:         resume,
+				treeRootID:      child.JobTreeRootSessionID,
+				emit:            d.childEmitter(child.ChildSessionID),
+				diagOut:         d.diagnosticOut,
+			})
+			if fullErr != nil {
+				cleanupFull()
+				return fail(fullErr)
+			}
+			if resume {
+				if childMeta, err := schema.LoadSessionMeta(d.stateDir, child.ChildSessionID); err == nil {
+					childFullHost.session.SyncExternalNotes(childMeta.HumanNote, childMeta.AgentNote, childMeta.SessionURLs)
+					childFullHost.session.SyncExternalSkills(childMeta.Skills)
+				}
+			}
+			childSurfaces.bindFullHost(childFullHost.session)
+			unwrapTool = childFullHost.adapter.unwrapToolCall
+			if !d.fullRevoked {
+				autoApprove = childFullHost.adapter.autoApprovePermission
+			}
+			childDir, dirErr := schema.SessionDir(d.stateDir, child.ChildSessionID)
+			if dirErr != nil {
+				cleanupFull()
+				return fail(dirErr)
+			}
+			var prepErr error
+			launchSpec, prepErr = childFullHost.adapter.prepareLaunch(cmd, profile, childDir, child.ChildSessionID, childFullHost.session.SystemPrompt(), fullHostMCPTools(childFullHost.session))
+			if prepErr != nil {
+				cleanupFull()
+				return fail(prepErr)
+			}
+			mcpServers, fullErr = evenerMCPServers(childSurfaces)
+			if fullErr != nil {
+				cleanupFull()
+				return fail(fullErr)
+			}
+		}
+	}
+	observer := &acpDelegateObserver{store: store, autoApprove: autoApprove}
+	session, err := acpclient.OpenWithOptions(startup, cmd, child.WorkingDir, vendorID, mcpServers, observer, profile.Secrets(cmd), acpclient.OpenOptions{
+		SystemPrompt: launchSpec.SystemPrompt,
+		SessionMeta:  launchSpec.SessionMeta,
+	})
 	if err != nil {
 		if session != nil {
 			// Open kept the handle because its close could not confirm exit, so
 			// the stop owns that close.
-			d.retainBindAbort(child.ChildID, &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer})
+			d.retainBindAbort(child.ChildID, &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer, fullHost: childFullHost, surfaces: childSurfaces, unwrapTool: unwrapTool, promptLive: promptLive})
 		} else {
+			cleanupFull()
 			_ = store.Close()
 		}
 		if errors.Is(context.Cause(startup), context.Canceled) {
@@ -500,17 +632,21 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	if pgid, started, ok := session.ProcessIdentity(); ok {
 		if err := acpbridge.SaveVendorGroup(d.stateDir, child.ChildSessionID, pgid, started); err != nil {
 			_ = session.Close()
+			cleanupFull()
 			return fail(err)
 		}
 	}
 	if err := store.SetVendorID(session.ID()); err != nil {
 		_ = session.Close()
+		cleanupFull()
 		return fail(err)
 	}
 	if err := store.SetSupportsResume(session.SupportsResume()); err != nil {
 		_ = session.Close()
+		cleanupFull()
 		return fail(err)
 	}
+	childSurfaces.markCommitted()
 	// The history hooks and the child's row must exist before any turn is
 	// recorded: a subscriber that arrives first still covers the first entry.
 	if d.worker != nil {
@@ -518,14 +654,21 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 			hooks := srv.TranscriptHistoryHooks(child.ChildSessionID)
 			store.SetHistoryHooks(hooks.Recorded, hooks.Published)
 		}
-		d.worker.publishChild(child.ChildSessionID, events.New(events.SessionStartData{
+		startData := events.SessionStartData{
 			WorkingDir: child.WorkingDir,
 			ACPHarness: child.Harness,
 			Restored:   resume,
 			State:      appwire.ThreadStatusIdle,
-		}))
+		}
+		if childTasks != nil {
+			epoch, rev := childTasks.PublicationCursor()
+			startData.TaskStoreOwnerSessionID = child.ChildSessionID
+			startData.TaskPublicationEpoch = epoch
+			startData.TaskPublicationRevision = rev
+		}
+		d.worker.publishChild(child.ChildSessionID, events.New(startData))
 	}
-	live := &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer, runArmed: !resume}
+	live := &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer, fullHost: childFullHost, surfaces: childSurfaces, unwrapTool: unwrapTool, promptLive: promptLive, runArmed: !resume}
 	d.mu.Lock()
 	if startup.Err() != nil {
 		d.mu.Unlock()
@@ -580,6 +723,13 @@ func (d *acpDelegateDriver) run(ctx context.Context, child acpdelegate.Child, li
 	}
 	updates := newACPUpdates(receipt.TurnID, d.childEmitter(child.ChildSessionID), live.store.Append)
 	updates.limitObservedActivity(acpObservedActivityLimit)
+	if live.unwrapTool != nil {
+		updates.setToolUnwrapper(live.unwrapTool)
+	}
+	if live.promptLive != nil {
+		live.promptLive.Store(true)
+		defer live.promptLive.Store(false)
+	}
 	d.publishChild(child.ChildSessionID, events.New(events.ExecutionStartedData{TurnID: receipt.TurnID}))
 	// The generation's archive settles with its ending, whatever path ends it,
 	// and the root's subscribers see the execution end exactly once.
@@ -606,16 +756,45 @@ func (d *acpDelegateDriver) run(ctx context.Context, child acpdelegate.Child, li
 	}()
 	breach := make(chan acpBreach, 1)
 	live.observer.begin(capture, updates, breach)
-	live.promptMu.Lock()
-	if live.cancelPending {
-		live.cancelPending = false
+	var (
+		results  <-chan acpclient.PromptResult
+		startErr error
+		canceled bool
+	)
+	startPrompt := func(notices []agent.ExternalNotification) error {
+		promptText := child.Brief
+		if len(notices) > 0 {
+			parts := make([]string, 0, len(notices)+1)
+			for _, note := range notices {
+				if text := strings.TrimSpace(note.Text); text != "" {
+					parts = append(parts, text)
+				}
+			}
+			if len(parts) > 0 {
+				promptText = strings.Join(append(parts, child.Brief), "\n\n")
+			}
+		}
+		live.promptMu.Lock()
+		if live.cancelPending {
+			live.cancelPending = false
+			live.promptMu.Unlock()
+			canceled = true
+			return errSpawnCancelled
+		}
+		results, startErr = live.session.StartPrompt(ctx, promptText)
 		live.promptMu.Unlock()
+		return startErr
+	}
+	if childHost := d.liveChildFullHost(child.ChildSessionID); childHost != nil {
+		_ = childHost.DrainExternalNotificationsBatch(startPrompt)
+	} else {
+		_ = startPrompt(nil)
+	}
+	if canceled {
 		return acpdelegate.Ending{Status: acpdelegate.OutcomeCancelled, Reason: "parent_interrupt"}, nil
 	}
-	results, err := live.session.StartPrompt(ctx, child.Brief)
-	live.promptMu.Unlock()
-	if err != nil {
-		return acpdelegate.Ending{Status: acpdelegate.OutcomeFailed, Reason: "unavailable", Error: err.Error()}, nil //nolint:nilerr // a failed prompt start is a classified Ending the controller journals, not an operational error
+	if startErr != nil {
+		return acpdelegate.Ending{Status: acpdelegate.OutcomeFailed, Reason: "unavailable", Error: startErr.Error()}, nil //nolint:nilerr // a failed prompt start is a classified Ending the controller journals, not an operational error
 	}
 	deadline := time.NewTimer(acpDelegateRunDeadline)
 	defer deadline.Stop()
@@ -789,6 +968,15 @@ func (d *acpDelegateDriver) retire(childID string, live *acpDelegateChild) error
 		// Wait for any active prompt goroutine (unblocked by session.Close) to
 		// flush observations and settle acp.json before closing the store.
 		live.runWG.Wait()
+		live.surfaces.Close()
+		// Detach live.fullHost under d.mu before closing it so activity and
+		// job-inspection lookups never observe a closed child session even
+		// when closeSession failed and kept live in d.children for retry.
+		d.mu.Lock()
+		childHost := live.fullHost
+		live.fullHost = nil
+		d.mu.Unlock()
+		childHost.Close()
 		live.storeErr = live.store.Close()
 		if d.worker != nil && !d.worker.shuttingDown.Load() {
 			d.worker.publishChild(live.sessionID, events.New(events.SessionEndData{}))
@@ -840,9 +1028,17 @@ func (d *acpDelegateDriver) publishChild(threadID string, event events.SessionEv
 	}
 }
 
-// childEmitter routes one run's observed events onto its child's own thread.
+// childEmitter routes one run's observed events onto its child's own thread,
+// while forwarding root-targeted SessionActivityChanged invalidations onto the
+// root worker's stream so subtree activity subscribers refresh live.
 func (d *acpDelegateDriver) childEmitter(threadID string) func(events.SessionEvent) {
 	return func(event events.SessionEvent) {
+		if d.worker != nil && event.Kind == events.EventSessionActivityChanged {
+			if data, ok := event.Data.(events.SessionActivityChangedData); ok && data.ThreadID == d.worker.id {
+				d.worker.emit(event)
+				return
+			}
+		}
 		d.publishChild(threadID, event)
 	}
 }
@@ -880,16 +1076,140 @@ func (w *acpWorker) publishDelegateTransition(data events.DelegateUpdatedData) {
 	srv.RecordAppEvent(change)
 }
 
+// liveChildFullHost returns the live ToolsOnly *agent.Session for a resident
+// delegated child identified by its ChildSessionID, or nil if none is resident.
+func (d *acpDelegateDriver) liveChildFullHost(sessionID string) *agent.Session {
+	if d == nil || sessionID == "" {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, live := range d.children {
+		if live != nil && live.sessionID == sessionID && live.fullHost != nil {
+			return live.fullHost.session
+		}
+	}
+	return nil
+}
+
+// liveChildFullHosts snapshots all currently resident full-mode child sessions.
+func (d *acpDelegateDriver) liveChildFullHosts() []*agent.Session {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []*agent.Session
+	for _, live := range d.children {
+		if live != nil && live.fullHost != nil {
+			out = append(out, live.fullHost.session)
+		}
+	}
+	return out
+}
+
+func (w *acpWorker) liveChildFullHostSession(sessionID string) *agent.Session {
+	return w.driver.liveChildFullHost(sessionID)
+}
+
+// liveJobOwnerSession finds which live ToolsOnly session (root or resident
+// full-mode delegated child) owns jobID.
+func (w *acpWorker) liveJobOwnerSession(jobID string) *agent.Session {
+	if w.fullHost != nil {
+		if _, found, _ := w.fullHost.session.JobGet(jobID); found {
+			return w.fullHost.session
+		}
+	}
+	for _, child := range w.driver.liveChildFullHosts() {
+		if _, found, _ := child.JobGet(jobID); found {
+			return child
+		}
+	}
+	return nil
+}
+
+// persistedChildSessionIDs returns the ChildSessionIDs recorded in this root's
+// delegate controller, used as a fallback for retired/history-only job lookups.
+func (w *acpWorker) persistedChildSessionIDs() []string {
+	controller := w.delegates.Load()
+	if controller == nil {
+		return nil
+	}
+	var ids []string
+	for _, child := range controller.Children() {
+		if ref, err := appwire.ParseRef(child.ThreadRef); err == nil && ref.ThreadID != "" {
+			ids = append(ids, ref.ThreadID)
+		}
+	}
+	return ids
+}
+
+// jobGet answers evener/jobs/get across the live full-mode root, any live
+// full-mode delegated child, and persisted disk journals (for retired children
+// or history-only resumed roots).
+func (w *acpWorker) jobGet(jobID string) (appwire.JobActivityJob, bool, error) {
+	if w.fullHost != nil {
+		if job, found, err := w.fullHost.session.JobGet(jobID); found || (err != nil && !agent.IsJobStoreClosed(err)) {
+			return job, found, err
+		}
+	}
+	for _, child := range w.driver.liveChildFullHosts() {
+		if job, found, err := child.JobGet(jobID); found || (err != nil && !agent.IsJobStoreClosed(err)) {
+			return job, found, err
+		}
+	}
+	if job, found, err := agent.LoadSessionJobGet(w.stateDir, w.id, jobID, nil); found || err != nil {
+		return job, found, err
+	}
+	for _, childID := range w.persistedChildSessionIDs() {
+		if job, found, err := agent.LoadSessionJobGet(w.stateDir, childID, jobID, nil); found || err != nil {
+			return job, found, err
+		}
+	}
+	return appwire.JobActivityJob{}, false, nil
+}
+
+// jobOutputPage answers evener/jobs/output across the live full-mode root, any
+// live full-mode delegated child, and persisted disk logs.
+func (w *acpWorker) jobOutputPage(jobID string, beforeBytes *int64, maxBytes int64) (appwire.JobOutputPage, bool, error) {
+	if w.fullHost != nil {
+		if page, found, err := w.fullHost.session.JobOutputPage(jobID, beforeBytes, maxBytes); found || (err != nil && !agent.IsJobStoreClosed(err)) {
+			return page, found, err
+		}
+	}
+	for _, child := range w.driver.liveChildFullHosts() {
+		if page, found, err := child.JobOutputPage(jobID, beforeBytes, maxBytes); found || (err != nil && !agent.IsJobStoreClosed(err)) {
+			return page, found, err
+		}
+	}
+	if page, found, err := agent.LoadSessionJobOutputPage(w.stateDir, w.id, jobID, beforeBytes, maxBytes, nil); found || err != nil {
+		return page, found, err
+	}
+	for _, childID := range w.persistedChildSessionIDs() {
+		if page, found, err := agent.LoadSessionJobOutputPage(w.stateDir, childID, jobID, beforeBytes, maxBytes, nil); found || err != nil {
+			return page, found, err
+		}
+	}
+	return appwire.JobOutputPage{}, false, nil
+}
+
 // installActivityHooks answers the four session-activity routes and the
-// thread-list tally on this ACP root. The retained loaders resolve either the
-// root or one delegated child from the addressed ref's own saved state.
+// thread-list tally on this ACP root. When a live full-mode root host exists,
+// it serves both root and delegated-child activity through the shared root
+// index with live runtime lookup for resident children; cold threads fall back
+// to retained state on disk.
 func (w *acpWorker) installActivityHooks(srv *server.Server) {
 	srv.SetThreadActivityReadFunc(func(ctx context.Context, params appwire.SessionActivityReadParams) (appwire.SessionActivitySummary, error) {
 		id, err := w.activitySessionID(params.Ref)
 		if err != nil {
 			return appwire.SessionActivitySummary{}, err
 		}
-		summary, err := agent.LoadSessionActivitySummary(ctx, w.stateDir, id, params)
+		var summary appwire.SessionActivitySummary
+		if w.fullHost != nil {
+			summary, err = w.fullHost.session.ActivitySummary(ctx, params)
+		} else {
+			summary, err = agent.LoadSessionActivitySummary(ctx, w.stateDir, id, params)
+		}
 		if err != nil {
 			return appwire.SessionActivitySummary{}, err
 		}
@@ -919,12 +1239,18 @@ func (w *acpWorker) installActivityHooks(srv *server.Server) {
 		if err != nil {
 			return appwire.SessionJobsResponse{}, err
 		}
+		if w.fullHost != nil {
+			return w.fullHost.session.ListActivityJobs(ctx, params)
+		}
 		return agent.LoadSessionActivityJobs(ctx, w.stateDir, id, params)
 	})
 	srv.SetThreadWatchesListFunc(func(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionWatchesResponse, error) {
 		id, err := w.activitySessionID(params.Ref)
 		if err != nil {
 			return appwire.SessionWatchesResponse{}, err
+		}
+		if w.fullHost != nil {
+			return w.fullHost.session.ListActivityWatches(ctx, params)
 		}
 		return agent.LoadSessionActivityWatches(ctx, w.stateDir, id, params)
 	})

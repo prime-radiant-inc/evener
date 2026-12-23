@@ -1,0 +1,137 @@
+# Running a hub: reference
+
+Exact facts for configuring and diagnosing an Evener hub. [Evener hub](https://evener.org/docs/evener-hub.html) is the guide for people.
+
+## What needs the user's decision
+
+Changing the listen address, setting `public_url` or putting a proxy in front, showing the sign-in link, creating or rotating tokens, pairing devices, and stopping or restarting a hub are the user's decisions. Ask before doing any of them. A hub you are running inside may be hosting your own session.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `evener hub [--config PATH] [--addr HOST:PORT] [--evener PATH] [--wait-lock DURATION]` | Starts the hub. `--evener` selects the binary for session processes (default: `evener` on `PATH`). |
+| `evener hub endpoint --json [--config PATH] [--addr HOST:PORT]` | Reports `stopped`, `starting`, `running` or `unavailable`, the config path, and the bound address. Starts nothing and reads no credential. |
+| `evener hub login-url [--config PATH]` | Prints the private sign-in link. Anyone who has it can sign in. |
+| `evener hub restart [--config PATH] [--addr HOST:PORT] [--timeout DURATION]` | Execs the binary at the hub's launch path in place and waits for the new process. Session processes keep running. |
+| `evener hub attach --stdio [--config PATH] [--hub-url http://127.0.0.1:PORT]` | Run on the hub's machine. Carries AppWire messages between the running hub's loopback listener and stdin/stdout, one JSON message per line. It never starts a hub. A controller runs it over SSH. |
+
+Run `endpoint`, `login-url` and `restart` as the service user with the service's config path and XDG environment, or they select a different hub.
+
+`evener hub restart` needs a loopback origin. For a hub bound only to a private network address, the user restarts it from **Settings → Hub**.
+
+## Listener and origins
+
+The listener is chosen in this order: `--addr`, `EVENER_HUB_LISTEN_ADDR`, `addr` in `hub.toml`, then `127.0.0.1:9180`. A variable or flag that is present but empty is an error. Port `0` picks a free port, which can change on each start.
+
+`public_url` is the origin the hub advertises in sign-in links and pairing invitations: `http://host[:port]` or `https://host[:port]`, with no path, query or credentials. It changes neither the listener nor TLS. The hub serves plain HTTP and its cookie is not marked `Secure`, so a TLS proxy has to add `Secure`, proxy WebSockets, and keep `/auth/` paths out of public access logs.
+
+Every route needs the hub token except `/auth/<token>`, `/api/health`, `/api/device-pairing` and the app icons. Scripts send `Authorization: Bearer <token>`. `mobile_base_url` and `EVENER_HUB_ADDR` are retired and refused: use `public_url` and `EVENER_HUB_LISTEN_ADDR` (server) or `EVENER_HUB_URL` (client).
+
+## Files
+
+State root: `$XDG_STATE_HOME/evener`, or `~/.local/state/evener`. Config root: `$XDG_CONFIG_HOME/evener`, or `~/.config/evener`. `hub_state_root` in `hub.toml` moves the hub's state root and requires local disk.
+
+| Path | Holds |
+| --- | --- |
+| `<hub_state_root>/auth-token` | The hub token. Created with mode `0600` if missing. An existing file's mode is not repaired. Read once at startup. |
+| `<hub_state_root>/hub.lock` | One hub per state root. Never delete it to clear a lock error. |
+| `<hub_state_root>/schedules/` | Scheduled jobs. |
+| `<hub_state_root>/attached-hosts/state.json` | Remote hosts to reconnect at startup. |
+| `<state root>/run/` | One rendezvous file and log per live session process. The files contain tokens. |
+| `<state root>/projects/*` | Saved sessions and project state. |
+| `<state root>/index.db` | Archive, favorite, pin and seen marks. `index.db.session-search.db` beside it can be rebuilt. |
+| `<config root>/AGENTS.md` | The user's standing instructions, loaded by new sessions. |
+| `<config root>/skills`, `plugins` | User extension folders. |
+
+Moving `hub_state_root` does not move `run_dir`, `state_glob`, `past_index_db` or the config and credential files.
+
+## hub.toml
+
+Location: `<config root>/hub.toml`, or `--config`. The file is optional. A path named with `--config` must exist. Restart the hub after editing. Paths are literal (no `$HOME` expansion). Keep it mode `0600`. The hub rewrites the file when hosts change in Settings, and comments and formatting are lost.
+
+```toml
+addr = "127.0.0.1:9180"
+hub_state_root = "/var/lib/evener/state/evener"
+run_dir = "/var/lib/evener/state/evener/run"
+state_glob = "/var/lib/evener/state/evener/projects/*"
+past_index_db = "/var/lib/evener/state/evener/index.db"
+spawn_timeout = "30s"
+api_log = false
+```
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `addr` | `"127.0.0.1:9180"` | Listener. |
+| `public_url` | unset | Advertised origin. |
+| `hub_name` | hostname without `.local` | Name shown to clients, up to 64 characters. |
+| `hub_state_root` | state root | Token, lock, schedules, host records. |
+| `run_dir` | `<state root>/run` | Rendezvous files and session logs. |
+| `state_glob` | `<state root>/projects/*` | Where saved sessions are indexed from. A relative glob matches from the hub's working directory. |
+| `past_index_db` | `<state root>/index.db` | Past-session index. |
+| `past_index_rebuild_interval` | `"60s"` | Index refresh. |
+| `past_results_per_page` | `50` | Page size. |
+| `spawn_timeout` | `"30s"` | Time allowed for a session process to start. |
+| `daemon_idle_timeout` | `"1h"` | Idle retirement of session processes. `"0s"` disables it. Applies to processes started afterward. |
+| `daemon_nice` | `0` | Niceness `0` to `19` for session processes and the commands they run. |
+| `resume_killed_sessions_on_boot` | `false` | At boot, resume sessions whose processes died with the previous hub. An unattended resume can repeat a tool call that already had an effect, so this is the user's choice. |
+| `api_log` | `false` | Record full provider requests and responses for new sessions. Grows fast and contains private content. A launch setting that sets `api_log` wins. |
+| `plugin_auto_upgrade` | `true` | Background upgrades for plugins that opted in. |
+| `plugin_auto_upgrade_interval` | `"12h"` | How often to check. |
+| `navigation_cache_bytes` | 64 MiB | Cache for sidebar updates. |
+| `roots` | unset | Project root folders on the hub's machine, shown to clients. |
+| `host_probe_timeout` | `"10s"` | Deadline for one remote-host health check. |
+| `host_min_free_space_bytes` | 512 MiB | Free space needed to report healthy. |
+| `host_tombstone_retention` | `"168h"` | How long removed hosts are remembered. |
+
+Write durations as strings. A bare integer means nanoseconds: `daemon_idle_timeout`, `host_probe_timeout` and `host_tombstone_retention` refuse it, others accept it silently. Retired `status_poll_interval` and other `host_*` retention keys are ignored with a warning. `codex_sources` and `codex_launches` stop startup until removed.
+
+`[[hosts]]` entries are covered in `use_skill(skill_name="operating-evener", doc="references/remote-hosts.md")`.
+
+## Running under a service manager
+
+The service user should own the repositories and Evener's config. A service does not see variables exported in a login shell, so set provider variables and XDG paths in the service definition or an env file only that user can read.
+
+systemd:
+
+```ini
+[Service]
+ExecStart=/usr/local/bin/evener hub --config /etc/evener/hub.toml
+KillMode=process
+```
+
+Without `KillMode=process`, the default `control-group` makes `systemctl restart` kill every running session mid-turn. The hub logs a warning once when it detects this. A supervisor that signals a whole process group should instead send `kill -TERM <hub-pid>`, wait for exit, then start the replacement, with `--wait-lock 30s` if they can overlap.
+
+Supervisor and redirected logs never contain the sign-in link. Use `evener hub login-url`.
+
+## Session processes
+
+Stopping the hub leaves session processes running, and they keep the binary they started with. To move a session to a new build, the user chooses **Shut down** in its actions menu (the composer's **Stop** only interrupts a turn), then resumes it.
+
+Leave files in `run_dir` alone. For one suspected stale rendezvous file, confirm its PID is an Evener session process that is no longer alive, then remove only that file and keep the logs.
+
+## Checks
+
+```sh
+curl -fsS http://127.0.0.1:9180/api/health
+```
+
+Health says nothing about provider credentials. For a source build, check `"web_app_built": true`; a plain `go build` omits the web app, and every page returns `503` while health still answers. Build with `make build`.
+
+To confirm which build a session runs, match the PID in its rendezvous file against the process's start time and executable path. `evener --version` alone does not prove a running process was replaced.
+
+## Updates from Settings
+
+**Settings → Hub**, **Updates**: **Update and restart** downloads the selected channel (Release or Snapshot), verifies the SHA-256 against the release's `checksums.txt`, installs into the prefix the hub was launched from, and restarts. The checksums are not signed. Published builds exist for linux/amd64 and darwin/arm64. A hub launched from outside a managed installation cannot be replaced this way.
+
+## Verifying a token rotation
+
+The user rotates by stopping the hub, moving `auth-token` aside and starting the hub again. The hub has to stay stopped in between: `systemctl --user stop UNIT` for a user unit (also disable any timer or socket that starts it), or `launchctl bootout "gui/$(id -u)/LABEL"` for a launchd job (`kickstart -k` restarts it at once). `/api/health` needs no token, so it proves nothing. Check `/api/debug/subscriptions` instead: it must answer `401` with the old token and `200` with the new one. Pass the tokens from the files without printing them or putting them in command arguments.
+
+## Tracing browser traffic
+
+`evener hub --appwire-trace NEWFILE` records every browser AppWire frame as JSON lines (`timestamp`, `connection`, `event` of `open`, `frame` or `close`, and for frames `direction`, `bytes`, `frame`). The file is mode `0600` and must not exist. It can contain prompts, file contents and keys typed into Settings, so keep it private and turn tracing off afterward.
+
+```sh
+jq -r 'select(.event=="frame") | [.connection,.direction,.bytes,(.frame|fromjson|.method // "response")] | @tsv' "$trace_file"
+```

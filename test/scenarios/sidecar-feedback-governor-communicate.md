@@ -5,7 +5,7 @@ sidecar watches caller communications for an explicit loop trigger and
 reports a concise intervention note. Driving mechanism:
 `delegate(watch_parent:true)` + observer-installed
 `job_watch(source:"parent")` + the observer's terminal
-`communicate(end_turn:true)` callback — see `docs/job-control.md`
+`communicate(end_turn:true)` callback — see `docs/internals/job-control.md`
 "Observer and sidecar composition" and the reference card
 `job-watch-observer-snide-thread.md`.
 
@@ -66,7 +66,7 @@ go run ./cmd/evener doctor transcript "$OBSERVER_REF" --format outline --range l
   or the readiness result cannot report `watching: true`.
 - The alert and the record collapse into one call: the observer's
   terminal `communicate(end_turn=true)` IS the callback
-  (`docs/job-control.md` "`job_watch`" "That terminal communicate is
+  (`docs/internals/job-control.md` "`job_watch`" "That terminal communicate is
   the callback to the parent").
 - The parent's acknowledgement of the callback is itself a
   `communicate` event and re-fires the watch. Bounded by the

@@ -357,7 +357,7 @@ private func activity(
         images: [],
         members: nil
     )
-    if family == .tool, activity.toolName == "delegate_send" { activity.sentMessage = AgentLink.sentWords(item) }
+    if family == .tool, toolFamily(activity.toolName ?? "") == .message { activity.sentMessage = AgentLink.sentWords(item) }
     return activity
 }
 

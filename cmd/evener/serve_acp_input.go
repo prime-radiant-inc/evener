@@ -543,10 +543,14 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 
 	promptText := acpClaimPromptText(claim)
 	stop := make(chan struct{})
+	updates := newACPUpdates(claim.TurnID, w.emit, w.store.Append)
+	if w.unwrapTool != nil {
+		updates.setToolUnwrapper(w.unwrapTool)
+	}
 	run := &acpRun{
 		id:      claim.TurnID,
 		claim:   claim,
-		updates: newACPUpdates(claim.TurnID, w.emit, w.store.Append),
+		updates: updates,
 		done:    make(chan struct{}),
 		stop:    stop,
 	}
@@ -560,6 +564,7 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 	}
 	w.wg.Go(func() {
 		result := w.awaitPrompt(results, stop, 5*time.Second)
+		result = w.maybeRunTurnSeamCompaction(run, result, stop)
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.settleLocked(run, result)

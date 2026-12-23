@@ -46,7 +46,7 @@ func TestRelayCallClosesConnectionAfterResponse(t *testing.T) {
 
 	relay := Relay{addr: sock, grant: "g"}
 	for range 3 {
-		if _, err := relay.Call(t.Context(), "notes_read", json.RawMessage(`{}`)); err != nil {
+		if _, err := relay.Call(t.Context(), CallRequest{Tool: "notes_read", Arguments: json.RawMessage(`{}`)}, nil); err != nil {
 			t.Fatalf("relay.Call: %v", err)
 		}
 	}

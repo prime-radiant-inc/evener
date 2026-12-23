@@ -708,9 +708,10 @@ func (t RegisteredTool) UnmarshalArguments(raw []byte, args *map[string]any) err
 
 // Registry is a concurrency-safe collection of registered tools.
 type Registry struct {
-	mu             sync.RWMutex
-	tools          map[string]RegisteredTool
-	resultToolName string
+	mu                sync.RWMutex
+	tools             map[string]RegisteredTool
+	resultToolName    string
+	resultToolNameSet bool
 
 	// breaker is this dispatch scope's record of repeated identical calls.
 	// One registry per session, so the ledger is per-session; it carries its
@@ -762,31 +763,40 @@ func (r *Registry) Clone() *Registry {
 		}
 	}
 	out.resultToolName = r.resultToolName
+	out.resultToolName = r.resultToolName
+	out.resultToolNameSet = r.resultToolNameSet
 	return out
 }
 
 // SetResultToolName records the session's configured result tool name so
-// breaker nudges name the actual result tool.
+// breaker nudges name the actual result tool. Passing "" marks the session as
+// having no result tool (such as a ToolsOnly ACP host) so nudges instruct the
+// model to end its turn without calling a tool rather than falling back to
+// communicate.
 func (r *Registry) SetResultToolName(name string) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	r.resultToolName = strings.TrimSpace(name)
+	r.resultToolNameSet = true
 	r.mu.Unlock()
 }
 
-func (r *Registry) resultToolNameOrDefault() string {
+func (r *Registry) resultToolForNudge() (string, bool) {
 	if r == nil {
-		return DefaultResultToolName
+		return DefaultResultToolName, false
 	}
 	r.mu.RLock()
-	name := r.resultToolName
+	name, set := r.resultToolName, r.resultToolNameSet
 	r.mu.RUnlock()
-	if name == "" {
-		return DefaultResultToolName
+	if set && name == "" {
+		return "", true
 	}
-	return name
+	if name == "" {
+		return DefaultResultToolName, false
+	}
+	return name, false
 }
 
 // Register validates and stores a tool in the registry. It rejects an invalid
@@ -1124,7 +1134,8 @@ func (r *Registry) executeCall(ctx context.Context, env execenv.ExecutionEnviron
 		case repeatStreak >= breakerThreshold:
 			// Repeats on every subsequent identical result: nothing else
 			// applies pressure once repetition is never parked.
-			appendIntervention(&res, repetitionNudgeText(repeatStreak, r.resultToolNameOrDefault()))
+			resultTool, noResultTool := r.resultToolForNudge()
+			appendIntervention(&res, repetitionNudgeTextForMode(repeatStreak, resultTool, noResultTool))
 		}
 	}
 	return res

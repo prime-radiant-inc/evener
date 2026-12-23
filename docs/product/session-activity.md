@@ -224,7 +224,7 @@ same shared hub subscription path as human clients, with an independent lifetime
 for each subscriber. Replacement or exhausted recovery ends the watch with
 re-registration guidance. A runtime restart likewise ends continuing registrations
 with a notice, even after prior event delivery; reconnect never revives an ended
-watch. See [job control](../job-control.md#manager-observation-evidence).
+watch. See [job control](../internals/job-control.md#manager-observation-evidence).
 
 Opening a session (on the web, a pane opening or the page becoming visible
 with it open) marks it seen through the later of an unseen turn end and motion
@@ -520,7 +520,7 @@ gap can yield a valid empty continuation without claiming completed empty histor
 
 These are read APIs. They do not resume a session, start a provider, repair a
 journal or change lifecycle state. Shell managers, delegate controllers and watch
-managers remain the mutation authorities described by [job control](../job-control.md).
+managers remain the mutation authorities described by [job control](../internals/job-control.md).
 Derived activity indexes are disposable; losing one does not lose the work.
 
 ## Context, counts and incomplete evidence
@@ -1780,7 +1780,7 @@ separate `subagents` resource. Session activity reads supply those details.
 Attention and the existing compact root subagent tally keep their own meanings;
 collection downloads do not establish their authority. See the
 [navigation schema](../../hubapi/navigation.go) and
-[web routing guide](../evener-hub-web-routing.md).
+[web routing guide](../internals/evener-hub-web-routing.md).
 
 The normalized navigation graph stays flat. The separate
 [archived list](../../cmd/evener-hub/navigation_archived_list.go) retains fork

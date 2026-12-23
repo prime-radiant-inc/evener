@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -115,6 +116,7 @@ func fixtureRoot(t *testing.T) string {
 		"cmd/evener-hub/frontend/testing/helper.ts": "process.env.EVENER_TEST_MENTION;\n",
 		"docs/developing-evener/environment.md":     "| `EVENER_READ` | doc |\n",
 		"docs/evener-hub.md":                        "`addr` and\ntimeout = \"5s\"\n",
+		skillReferences + "/hub.md":                 "`dead`\n",
 		"docs/superpowers/plans/dated.md":           "`EVENER_ORPHAN` `dead`\n",
 	})
 }
@@ -243,6 +245,9 @@ func TestHubRowsResolveDefaultsAndSkipRecordTables(t *testing.T) {
 	}
 	if got := byKey["timeout"].DocRow; got != "evener-hub.md" {
 		t.Errorf("timeout doc row = %q, want a key written as an assignment to count as documented", got)
+	}
+	if got := docCell(byKey["dead"].DocRow); !strings.Contains(got, "](../../"+skillReferences+"/hub.md)") {
+		t.Errorf("dead doc cell = %q, want a link from docs/developing-evener to the skill reference", got)
 	}
 	if !slices.Equal(removed, []string{"old_key"}) {
 		t.Errorf("removed = %v", removed)

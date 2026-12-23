@@ -27,6 +27,8 @@ func (s *Session) emitSessionActivityChangedBounded(ctx context.Context, owner s
 		controller.mu.Lock()
 		targets = controller.sessionAncestryLocked(owner)
 		controller.mu.Unlock()
+	} else if s.cfg.ToolsOnlyTreeRootID != "" && s.cfg.ToolsOnlyTreeRootID != owner {
+		targets = append(targets, s.cfg.ToolsOnlyTreeRootID)
 	}
 	if !suppliedCallerBound(ctx) {
 		s.publishSessionActivityChanged(owner, targets, resource)
@@ -74,6 +76,8 @@ func (s *Session) publishSessionActivityChangedContext(ctx context.Context, owne
 	rootID := s.ID()
 	if s.delegateController != nil {
 		rootID = s.delegateController.rootSessionID
+	} else if s.cfg.ToolsOnlyTreeRootID != "" {
+		rootID = s.cfg.ToolsOnlyTreeRootID
 	}
 	sessionActivityIndexes.Lock()
 	index := sessionActivityIndexes.entries[s.stateDir+"\x00"+rootID]

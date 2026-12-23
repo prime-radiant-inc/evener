@@ -4,9 +4,14 @@ Evener is a coding agent that works in your project: it reads files, runs comman
 
 **[Get started](docs/getting-started.md)** to install Evener, connect a model provider, and repair a small program with a check you can run yourself.
 
-These guides track **main**. The first-run guide uses the latest successful snapshot from main; tagged releases can lag the behavior described here.
+```sh
+curl -fsSL https://evener.org/install.sh | sh
+evener hub
+```
 
-Start the service with `evener hub`. Its listener (`--addr`, `EVENER_HUB_LISTEN_ADDR`, or TOML `addr`), a client's destination (`--hub-url` or `EVENER_HUB_URL` where supported), and the advertised `public_url` are separate settings. See [hub endpoints](docs/evener-hub-endpoints.md) for discovery and migration.
+These guides track **main**, and the installer picks the latest tagged release, which can lag them. [Get started](docs/getting-started.md) also covers installing the newest snapshot. To look around first, [try the demo](https://evener.org/try.html).
+
+Start the service with `evener hub`. Its listener (`--addr`, `EVENER_HUB_LISTEN_ADDR`, or TOML `addr`), a client's destination (`--hub-url` or `EVENER_HUB_URL` where supported), and the advertised `public_url` are separate settings. See [hub endpoints](docs/internals/evener-hub-endpoints.md) for discovery and migration.
 
 ## Find your next step
 
@@ -40,3 +45,7 @@ Evener can send project content to your selected model provider and execute tool
 ## Contribute
 
 For source builds, architecture, and test requirements, start with [Developing Evener](docs/developing-evener/README.md). [The subsystem map](docs/product/subsystems.md) connects product behavior to its implementation. User documentation lives in `docs/`; implementation proposals and historical records are not promises of shipped behavior.
+
+## License
+
+Evener is free and released under the [MIT License](LICENSE). It includes code from Kilroy, also under the [MIT License](LICENSE-kilroy).

@@ -37,7 +37,7 @@ origin with no credentials, query, fragment, or non-root path. TOML `public_url`
 advertises an origin without changing either setting. Explicit empty listener or
 client values are invalid, and retired `EVENER_HUB_ADDR` is rejected even when a replacement is set.
 Disposable browser fixtures must remove inherited endpoint settings before
-installing their owned `EVENER_HUB_URL`. See [hub endpoints](../evener-hub-endpoints.md).
+installing their owned `EVENER_HUB_URL`. See [hub endpoints](../internals/evener-hub-endpoints.md).
 
 ## Evener Internals
 

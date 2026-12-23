@@ -6,7 +6,7 @@ fire while that session is IDLE wakes it with no user input, and the
 model receives the notification as a job-notification turn. Run 2: N
 fires against a BUSY session produce N wake tokens but coalesce to the
 latest-frame-wins current frame, rendered once per delivery boundary,
-never one render per fire. Contract anchors: `docs/job-control.md`
+never one render per fire. Contract anchors: `docs/internals/job-control.md`
 "`job_watch`" ("delivers a bounded notification/frame back to that
 watcher. There is no model-facing `send` object"; "coalescing is
 latest-frame-wins by durable key and must not turn a matched condition

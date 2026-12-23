@@ -212,7 +212,7 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 		if visible {
 			meta.SummaryDetail = summary
 		}
-	case "delegate", "delegate_send":
+	case "delegate", "delegate_send", "job_send_message":
 		meta.Delegate = outlineDelegate(item, args)
 	case "job_status", "job_stop":
 		target := envvars.FirstNonEmpty(stringArg(args, "target"), stringArg(args, "job_id"))

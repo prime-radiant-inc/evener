@@ -626,7 +626,7 @@ does not restore ordinary watches or repeating timers.
 [clearUnrestoredActiveWatches](../../agent/jobs.go) clear all active records;
 [watchConfigSnapshot](../../agent/watch_registry.go) retains filters, identities
 and intervals. [noticeUnrestoredWatchEnds](../../agent/watch_expiry.go) handles
-the end notices. The [job-control contract](../job-control.md) distinguishes
+the end notices. The [job-control contract](../internals/job-control.md) distinguishes
 durable registration and delivery records from process-local observation,
 timers and callbacks.
 
@@ -1488,7 +1488,7 @@ These are useful patterns and preservation checks, rather than new fix requests.
   keeps direct warnings and overlay notices quiet at Full and hides them at
   normal detail. The [connection notice](../../agent/session_init.go) describes
   only restored connectivity; failed retries, interruptions and required
-  sign-in remain independently visible. The [MCP architecture](../architecture.md)
+  sign-in remain independently visible. The [MCP architecture](../internals/architecture.md)
   describes the producer and presentation contract.
 - The hub's [provider-file observer](../../cmd/evener-hub/app_provider_reload.go)
   adopts valid repairs and retains the last usable configuration during invalid

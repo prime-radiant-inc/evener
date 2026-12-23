@@ -6,7 +6,7 @@ stuckness note without waking on successful reads. Driving mechanism:
 `delegate(watch_parent:true)` + observer-installed
 `job_watch(source:"parent", events:["assistant.tool"], event_filter:
 {...})` + the observer's terminal `communicate(end_turn:true)` callback
-— see `docs/job-control.md` "Observer and sidecar composition" and the
+— see `docs/internals/job-control.md` "Observer and sidecar composition" and the
 reference card `job-watch-observer-snide-thread.md`.
 
 ## Pre-state
@@ -75,13 +75,13 @@ go run ./cmd/evener doctor transcript "$OBSERVER_REF" --format outline --range l
   or the readiness result cannot report `watching: true` and the parent
   has no watch_id to clear.
 - `event_filter` drops non-matching events before any delivery is
-  recorded (`docs/job-control.md` "`job_watch`" "Non-matching events
+  recorded (`docs/internals/job-control.md` "`job_watch`" "Non-matching events
   do not create a delivery, pending row, notification, or observer
   wake"), so a filtered-out tool call
   leaves no pending row to assert on — the negative here is an absence
   in `evener doctor watches`, bounded by the positive alert.
 - The alert and the record collapse into one call: the observer's
   terminal `communicate(end_turn=true)` IS the callback
-  (`docs/job-control.md` "`job_watch`" "That terminal communicate is
+  (`docs/internals/job-control.md` "`job_watch`" "That terminal communicate is
   the callback to the parent").
 

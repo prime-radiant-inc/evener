@@ -8,12 +8,12 @@
     {
       "source": "docs-site/site/surfaces.md",
       "path": "surfaces.md",
-      "title": "Surfaces"
+      "title": "Clients"
     },
     {
       "source": "docs-site/site/capabilities.md",
       "path": "capabilities.md",
-      "title": "Capabilities"
+      "title": "Features"
     },
     {
       "source": "docs-site/site/install.md",
@@ -23,20 +23,37 @@
     {
       "source": "docs-site/site/security.md",
       "path": "security.md",
-      "title": "Security & Trust"
+      "title": "Security"
+    },
+    {
+      "source": "docs-site/site/try.md",
+      "path": "try.md",
+      "title": "Try Evener"
     }
+  ],
+  "files": [
+    {
+      "source": "install.sh",
+      "path": "install.sh"
+    }
+  ],
+  "standalone": [
+    "demo/index.html"
+  ],
+  "collapsedGroups": [
+    "Reference"
   ],
   "pages": [
     {
       "source": "docs/index.md",
       "path": "docs/index.md",
-      "title": "Documentation",
+      "title": "Overview",
       "group": "Start"
     },
     {
       "source": "docs/getting-started.md",
       "path": "docs/getting-started.md",
-      "title": "Get started",
+      "title": "Your first task",
       "group": "Start"
     },
     {
@@ -46,88 +63,82 @@
       "group": "Start"
     },
     {
+      "source": "docs/connecting-a-provider.md",
+      "path": "docs/connecting-a-provider.md",
+      "title": "Connect a model",
+      "group": "Start"
+    },
+    {
       "source": "docs/daily-work.md",
       "path": "docs/daily-work.md",
       "title": "Daily work",
-      "group": "Use Evener"
+      "group": "Everyday use"
     },
     {
       "source": "docs/worktrees.md",
       "path": "docs/worktrees.md",
       "title": "Worktrees",
-      "group": "Use Evener"
+      "group": "Everyday use"
     },
     {
-      "source": "docs/external-harnesses.md",
-      "path": "docs/external-harnesses.md",
-      "title": "External harnesses (ACP)",
-      "group": "Use Evener"
-    },
-    {
-      "source": "docs/code-mode.md",
-      "path": "docs/code-mode.md",
-      "title": "Code Mode",
-      "group": "Use Evener"
-    },
-    {
-      "source": "docs/html-previews.md",
-      "path": "docs/html-previews.md",
-      "title": "HTML previews",
-      "group": "Use Evener"
-    },
-    {
-      "source": "docs/native-app.md",
-      "path": "docs/native-app.md",
-      "title": "Native app",
-      "group": "Use Evener"
+      "source": "docs/schedules.md",
+      "path": "docs/schedules.md",
+      "title": "Scheduled jobs",
+      "group": "Everyday use"
     },
     {
       "source": "docs/memory.md",
       "path": "docs/memory.md",
       "title": "Memory",
-      "group": "Use Evener"
+      "group": "Everyday use"
+    },
+    {
+      "source": "docs/html-previews.md",
+      "path": "docs/html-previews.md",
+      "title": "HTML previews",
+      "group": "Everyday use"
+    },
+    {
+      "source": "docs/external-harnesses.md",
+      "path": "docs/external-harnesses.md",
+      "title": "Claude Code, Codex and others",
+      "group": "Everyday use"
+    },
+    {
+      "source": "docs/native-app.md",
+      "path": "docs/native-app.md",
+      "title": "iPhone app",
+      "group": "Everyday use"
     },
     {
       "source": "docs/configuration.md",
       "path": "docs/configuration.md",
       "title": "Configuration",
-      "group": "Configure"
-    },
-    {
-      "source": "docs/connecting-a-provider.md",
-      "path": "docs/connecting-a-provider.md",
-      "title": "Connect a provider",
-      "group": "Configure"
+      "group": "Set it up your way"
     },
     {
       "source": "docs/llm-providers.md",
       "path": "docs/llm-providers.md",
-      "title": "Model providers",
-      "group": "Configure"
-    },
-    {
-      "source": "docs/llm-provider-config-and-launch.md",
-      "path": "docs/llm-provider-config-and-launch.md",
-      "title": "Provider configuration reference",
-      "group": "Configure"
+      "title": "Providers and models",
+      "group": "Set it up your way"
     },
     {
       "source": "docs/ollama.md",
       "path": "docs/ollama.md",
       "title": "Local models with Ollama",
-      "group": "Configure"
+      "group": "Set it up your way"
     },
     {
       "source": "docs/sandboxing.md",
       "path": "docs/sandboxing.md",
       "title": "Sandboxing",
-      "group": "Configure"
+      "group": "Set it up your way"
     },
     {
-      "source": "docs/environment-variables.md",
-      "path": "docs/environment-variables.md",
-      "title": "Environment variables",
-      "group": "Configure"
+      "source": "docs/security.md",
+      "path": "docs/security.md",
+      "title": "Security",
+      "group": "Set it up your way"
     },
     {
       "source": "docs/extensions.md",
@@ -138,7 +149,7 @@
     {
       "source": "docs/skills.md",
       "path": "docs/skills.md",
-      "title": "Skills",
+      "title": "Skills and commands",
       "group": "Extend"
     },
     {
@@ -160,94 +171,190 @@
       "group": "Extend"
     },
     {
-      "source": "docs/cli.md",
-      "path": "docs/cli.md",
-      "title": "CLI reference",
-      "group": "Automate and integrate"
+      "source": "docs/code-mode.md",
+      "path": "docs/code-mode.md",
+      "title": "Code Mode",
+      "group": "Extend"
     },
     {
       "source": "docs/automation.md",
       "path": "docs/automation.md",
-      "title": "Automation",
-      "group": "Automate and integrate"
-    },
-    {
-      "source": "docs/schedules.md",
-      "path": "docs/schedules.md",
-      "title": "Scheduled jobs",
-      "group": "Automate and integrate"
+      "title": "Scripts, CI and Managers",
+      "group": "Automate and build"
     },
     {
       "source": "docs/integrations.md",
       "path": "docs/integrations.md",
       "title": "Build an integration",
-      "group": "Automate and integrate"
-    },
-    {
-      "source": "docs/appwire-protocol.md",
-      "path": "docs/reference/appwire.md",
-      "title": "AppWire protocol",
-      "group": "Automate and integrate"
-    },
-    {
-      "source": "docs/subagent-runtime-contracts.md",
-      "path": "docs/subagent-runtime-contracts.md",
-      "title": "Delegate runtime contracts",
-      "group": "Automate and integrate"
-    },
-    {
-      "source": "docs/troubleshooting.md",
-      "path": "docs/troubleshooting.md",
-      "title": "Troubleshooting",
-      "group": "Operate and troubleshoot"
+      "group": "Automate and build"
     },
     {
       "source": "docs/evener-hub.md",
       "path": "docs/evener-hub.md",
       "title": "Run the hub",
-      "group": "Operate and troubleshoot"
-    },
-    {
-      "source": "docs/evener-hub-endpoints.md",
-      "path": "docs/evener-hub-endpoints.md",
-      "title": "Hub endpoints",
-      "group": "Operate and troubleshoot"
+      "group": "Operate"
     },
     {
       "source": "docs/evener-hub-remote-operations.md",
       "path": "docs/evener-hub-remote-operations.md",
-      "title": "Remote operations",
-      "group": "Operate and troubleshoot"
-    },
-    {
-      "source": "docs/daemon-idle-retirement.md",
-      "path": "docs/daemon-idle-retirement.md",
-      "title": "Daemon idle retirement",
-      "group": "Operate and troubleshoot"
-    },
-    {
-      "source": "docs/device-pairing.md",
-      "path": "docs/device-pairing.md",
-      "title": "Device pairing reference",
-      "group": "Operate and troubleshoot"
-    },
-    {
-      "source": "docs/security.md",
-      "path": "docs/security.md",
-      "title": "Security",
-      "group": "Operate and troubleshoot"
-    },
-    {
-      "source": "docs/job-control.md",
-      "path": "docs/job-control.md",
-      "title": "Job control",
-      "group": "Operate and troubleshoot"
+      "title": "Remote machines",
+      "group": "Operate"
     },
     {
       "source": "UPGRADING.md",
       "path": "docs/upgrading.md",
       "title": "Upgrading",
-      "group": "Operate and troubleshoot"
+      "group": "Operate"
+    },
+    {
+      "source": "docs/troubleshooting.md",
+      "path": "docs/troubleshooting.md",
+      "title": "Troubleshooting",
+      "group": "Operate"
+    },
+    {
+      "source": "docs/cli.md",
+      "path": "docs/cli.md",
+      "title": "Command line",
+      "group": "Reference"
+    },
+    {
+      "source": "docs/environment-variables.md",
+      "path": "docs/environment-variables.md",
+      "title": "Environment variables",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/schedules.md",
+      "path": "docs/reference/schedules.md",
+      "title": "Scheduled jobs",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/configuration.md",
+      "path": "docs/reference/configuration.md",
+      "title": "Launch settings",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/providers.md",
+      "path": "docs/reference/providers.md",
+      "title": "Models and providers",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/provider-config.md",
+      "path": "docs/reference/provider-config.md",
+      "title": "providers.toml",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/cloud-providers.md",
+      "path": "docs/reference/cloud-providers.md",
+      "title": "Cloud providers",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/ollama.md",
+      "path": "docs/reference/ollama.md",
+      "title": "Ollama",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/hub.md",
+      "path": "docs/reference/hub.md",
+      "title": "Hub settings",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/remote-hosts.md",
+      "path": "docs/reference/remote-hosts.md",
+      "title": "Remote hosts",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/sandboxing.md",
+      "path": "docs/reference/sandboxing.md",
+      "title": "Sandbox",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/external-harnesses.md",
+      "path": "docs/reference/external-harnesses.md",
+      "title": "External harnesses",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/managers.md",
+      "path": "docs/reference/managers.md",
+      "title": "Manager tools",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/skills.md",
+      "path": "docs/reference/skills.md",
+      "title": "Skills and commands",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/plugins.md",
+      "path": "docs/reference/plugins.md",
+      "title": "Plugins",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/hooks.md",
+      "path": "docs/reference/hooks.md",
+      "title": "Hooks",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/hook-events.md",
+      "path": "docs/reference/hook-events.md",
+      "title": "Hook input and output",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/mcp.md",
+      "path": "docs/reference/mcp.md",
+      "title": "MCP",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/memory.md",
+      "path": "docs/reference/memory.md",
+      "title": "Memory storage",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/worktrees.md",
+      "path": "docs/reference/worktrees.md",
+      "title": "Worktree operations",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/html-previews.md",
+      "path": "docs/reference/html-previews.md",
+      "title": "HTML previews",
+      "group": "Reference"
+    },
+    {
+      "source": "internal/bundled/skills/operating-evener/references/troubleshooting.md",
+      "path": "docs/reference/troubleshooting.md",
+      "title": "Session recovery",
+      "group": "Reference"
+    },
+    {
+      "source": "docs/appwire-protocol.md",
+      "path": "docs/reference/appwire.md",
+      "title": "AppWire protocol",
+      "group": "Reference"
+    },
+    {
+      "source": "docs/device-pairing.md",
+      "path": "docs/device-pairing.md",
+      "title": "Device pairing",
+      "group": "Reference"
     }
   ],
   "assets": [

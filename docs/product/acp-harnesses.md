@@ -193,8 +193,8 @@ Claude uses a different wire format. The check served the repository's [Anthropi
 
 ## Give the harness Evener’s MCP tools
 
-An ACP session starts without Evener’s tools. Opt a profile in with an overlay
-table in the same `acp-harnesses.toml`:
+An ACP session starts in `traditional` mode without Evener’s tools. Opt a
+profile in with an overlay table in the same `acp-harnesses.toml`:
 
 ```toml
 [mcp.pi]
@@ -204,10 +204,100 @@ tools = true
 Settings-managed harnesses opt in through the same table. The overlay attaches
 MCP policy without replacing the profile’s command, private bin directory or
 connector check. A malformed block or an unknown key removes the tools for
-that profile alone and leaves its text sessions working. Start a new session to
-grant tools. Resuming a thread that started without them never adds them.
+that profile alone and leaves its text sessions working; a malformed `mode`
+value falls back to `traditional` without discarding valid `tools` or
+`children` keys. Start a new session to grant tools. Resuming a thread that
+started without them never adds them.
 
-An opted-in session offers ten tools: `notes_read`, `notes_agent_set`,
+### Modes: `traditional` and `full`
+
+Each `[mcp.<id>]` block supports an optional `mode`:
+
+- `mode = "traditional"` (default): the vendor harness owns its own system
+  prompt, built-in tools, and subagents; `tools = true` optionally adds
+  Evener’s ten surface tools (`notes_*`, `urls_*`, `task_list`, `memory_*`),
+  and `children = [...]` optionally adds ACP delegation tools.
+- `mode = "full"`: Evener replaces the vendor harness’s built-in prompt, tools,
+  and subagents with Evener’s native system prompt and full tool registry
+  served over the private `evener` stdio MCP helper. `mode = "full"` implies
+  MCP tools without needing `tools = true`.
+
+```toml
+[mcp.antigravity]
+mode = "full"
+children = ["antigravity"]
+```
+
+In `full` mode, the worker hosts a headless tools-only Evener session (sharing
+Evener’s file, search, shell, job, watch, web fetch, skill, note, URL, task,
+goal, transcript, and memory tools—omitting `communicate` because ACP owns
+replies, omitting `ask_user` because the harness asks questions directly in
+assistant text, omitting `manage_worktree` because external vendor processes
+keep a fixed launch working directory, omitting native `delegate` in favor of
+ACP delegation, and omitting `compact_context` where the harness cannot run
+`/compact` under tool replacement). Long-running full-mode tool calls stream
+MCP progress notifications over the relay instead of timing out after a fixed
+30-second window, and image reads return MCP image content directly.
+
+Full-mode harness adapters:
+
+- **Antigravity (`agy acp`):** Evener stages an isolated custom agent under
+  `<sessionDir>/agy-stage` with `excludeDefaultComponents: true` and an empty
+  `.git` boundary so target-repo instructions are not double-loaded, embeds
+  Evener’s frozen system prompt and tool catalog, launches `agy acp` with
+  `--agent`, `--include-default-customizations=false`, `--add-dir`, and
+  `--dangerously-skip-permissions`, and unwraps `call_mcp_tool` calls targeting
+  `ServerName = "evener"` back into canonical Evener tool names and arguments in
+  live events and the saved transcript. Because `excludeDefaultComponents: true`
+  removes `/compact`, `compact_context` is omitted for Antigravity.
+- **Claude Code (`claude-agent-acp`):** Evener negotiates ACP
+  `clientCapabilities.session.compaction`, verifies that the connector
+  advertises `sessionCapabilities.systemPrompt.mode.override`, and passes
+  Evener’s frozen system prompt via `systemPrompt` (`mode: "override"`) along
+  with `_meta.claudeCode.options` (`tools: []`, `settingSources: []`,
+  `allowedTools: ["mcp__evener__*"]`, `extraArgs: {"strict-mcp-config": null}`) on
+  both `session/new` and `session/resume`, setting `CLAUDE_CODE_EXECUTABLE` to
+  the resolved `claude` binary when not explicitly configured. Observed
+  `mcp__evener__<tool>` calls unwrap back into canonical Evener tool names.
+- **Pi (`pi-acp` with `pi >= 1.10.0`):** Evener stages Evener’s frozen system
+  prompt under `<sessionDir>/pi-stage/system-prompt.txt` and launches the
+  resolved `pi` binary through a staged wrapper (`PI_ACP_PI_BIN`,
+  `PI_ACP_SUBAGENTS=0`) passing `--no-builtin-tools --no-context-files
+  --no-skills --no-prompt-templates --no-extensions -e builtin:mcp --tools
+  'mcp__evener__*' --system-prompt ...`. Observed `mcp__evener__<tool>` calls
+  unwrap back into canonical Evener tool names, and ACP permission requests
+  strictly targeting `mcp__evener__*` tools are auto-approved (preferring
+  `allow_always`, falling back to `allow_once`) on both root sessions and
+  delegated children so Evener’s sandbox and escalation surfaces remain the
+  single approval gate; non-Evener permission requests are never auto-approved.
+
+On harnesses that support compaction (`claude` and `pi`), root `full`-mode
+sessions register `compact_context` using a two-phase turn-seam protocol gated
+on the harness advertising the `compact` command in `available_commands_update`.
+Calling `compact_context` schedules the request for the active turn and
+instructs the model to end its turn; at the `end_turn` seam (and only when Stop
+did not cancel the turn), Evener sends an internal `/compact` turn (suppressing
+its chatter from user transcript rows and emitting a typed `ContextCompaction`
+event) followed by an internal continuation turn carrying `note_to_self` and any
+requested `reload_skills` bodies. Calling `compact_context` with empty
+`note_to_self`, empty `compaction_instructions`, and omitted `reload_skills`
+clears any pending note without requesting compaction (preserving an earlier
+compaction request if one is already scheduled for that turn). Stop cancels the
+active step and drops any pending request, and a restarted worker never runs a
+request from an earlier process.
+
+When a `full`-mode root delegates to a child harness via `children`, harnesses
+that support `full` mode receive their own headless tools-only Evener host and
+private `evener` MCP server under Evener’s subagent tool restrictions (omitting
+memory mutations, URL mutations, `manage_worktree`, `job_watch`, `ask_user`,
+`compact_context`, and nested delegation); other allowlisted harnesses run in
+traditional child mode. Resuming
+a `full`-mode session preserves its mode; if the overlay has since removed
+`mode = "full"`, the binding stays in revoked state and refuses tool calls on
+both the root and any full-mode delegated children while saved history, notes,
+links, and tasks remain readable.
+
+In `traditional` mode, an opted-in session offers ten tools: `notes_read`, `notes_agent_set`,
 `urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`,
 `memory_edit`, `memory_search`, and `memory_delete`. They read and write the
 same session whiteboards and URL list, the same file-backed task store, and the
@@ -283,8 +373,10 @@ A child that fails to start settles its run failed. The reason is the failure
 class and the text is the diagnostic's summary, which the parent reads with
 `delegate_read`. The harness's own output stays in the host record.
 
-Managed Pi disables Atrium’s own subagents. Evener hands a delegated child no
-MCP servers, even when the child uses the same profile as the parent. On
+Managed Pi disables Atrium’s own subagents. In `traditional` mode, Evener hands
+a delegated child no MCP servers, even when the child uses the same profile as
+the parent; in `full` mode, each delegated child receives its own private
+`evener` MCP server backed by a non-interactive tools-only Evener host. On
 resume, a root can start children only from the intersection of its saved and
 current allowlists. Removing a grant still leaves earlier child reports readable.
 

@@ -1,8 +1,8 @@
 # Job control
 
 Use this reference when an agent needs to launch, observe or stop asynchronous
-work. For shell scripting, start with [Automation](automation.md). For client
-requests, start with [Integrations](integrations.md): model-facing tools and
+work. For shell scripting, start with [Automation](../automation.md). For client
+requests, start with [Integrations](../integrations.md): model-facing tools and
 AppWire methods are different interfaces.
 
 This is the exact contract for the shipped runtime on main. The detailed
@@ -111,7 +111,7 @@ When present, `causal` uses the original bounded watch keys and chain, including
 its truncation marker. Recover a missed update by reading the recorded session
 instead of guessing from the last live notification.
 
-In a [Manager session](automation.md#manager-sessions), call
+In a [Manager session](../automation.md#manager-sessions), call
 `job_watch(operation="create", hub={"ref": "local:<workspace>", "events":
 ["communicate"], "completion": true})` to watch the target's recorded observations
 through the Manager's own hub. `status`, `question`, `approval`, and `communicate`
@@ -215,7 +215,7 @@ identified by `job_...`. A **delegate** is a durable child conversation owned by
 the root delegate-tree controller and identified by `dlg_...`. They share
 orientation tools without sharing lifecycle authority or identity.
 
-The [session activity APIs](product/session-activity.md) expose scoped, paged
+The [session activity APIs](../product/session-activity.md) expose scoped, paged
 reads of delegates, shell jobs and receiver-owned watches for clients. They
 project the authorities in this document; they do not start, stop, resume or
 acknowledge work. Navigation carries compact summaries, while activity details
@@ -547,7 +547,7 @@ Defaults and timeout semantics:
 Foreground-wait bounds:
 
 - The foreground wait is the session command timeout (`DefaultCommandTimeoutMS`, 120000 by default), clamped to `MaxCommandTimeoutMS`. Shell has no per-call wait parameter; `mode` selects foreground (wait, then promote), session-owned background, or immediate detached return where the environment supports detaching.
-- These values belong to the internal [session Config](../agent/session_config.go) (`default_command_timeout_ms` and `max_command_timeout_ms`), not job-watch policy or per-call wait arguments. The session default is 120000 ms. These field names are not advertised CLI options.
+- These values belong to the internal [session Config](../../agent/session_config.go) (`default_command_timeout_ms` and `max_command_timeout_ms`), not job-watch policy or per-call wait arguments. The session default is 120000 ms. These field names are not advertised CLI options.
 
 Compatibility runtime-limit bounds:
 
@@ -609,7 +609,7 @@ Shell sandbox denials are final for that call: they do not open an approval card
 or create an `awaiting_permission` job. The current escalation allowlist covers
 only `read_file`, `write_file`, and `edit_file`, where a one-file grant can permit
 a retry. Shell/kernel denials cannot use that grant. Inspect the denial and
-[sandbox policy](sandboxing.md) rather than waiting for a shell approval event.
+[sandbox policy](../sandboxing.md) rather than waiting for a shell approval event.
 
 ### `delegate`
 

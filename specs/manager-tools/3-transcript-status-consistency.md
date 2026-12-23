@@ -145,7 +145,7 @@ that tonight.
   every page shape stamp its identity from the serving
   cut is owned wire work (scope below).
 - **Overlaps.** PR 5662 owns `cmd/evener-hub/session_observation.go`
-  and `docs/job-control.md`; PR 5641 owns the adjacent watch surface. The
+  and `docs/internals/job-control.md`; PR 5641 owns the adjacent watch surface. The
   read path is distinct; both rebase under.
 
 ## Scope

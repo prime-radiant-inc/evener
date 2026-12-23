@@ -71,7 +71,7 @@ func TestRestrictedGrantsGlobalGitConfigToSpawnedOnly(t *testing.T) {
 
 // TestGlobalGitConfigNeverWidensTheWriteSurface pins the READ-ONLY half of the
 // ruling: the grant must leave both layers' write roots and the protected git
-// surfaces byte-identical. The anti-hook-planting argument in docs/sandboxing.md
+// surfaces byte-identical. The anti-hook-planting argument in docs/internals/sandbox-internals.md
 // rests on config being unWRITABLE, not on it being unreadable.
 func TestGlobalGitConfigNeverWidensTheWriteSurface(t *testing.T) {
 	t.Parallel()
