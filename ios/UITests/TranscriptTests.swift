@@ -2898,6 +2898,37 @@ final class TranscriptTests: EvenerUITestCase {
         try openCall(call)
     }
 
+    /// Find matches a call and closes. Opened again, it keeps no match, and
+    /// the words it then finds are in the reply under the call, which puts
+    /// the call above the match. The call opens once Find closes.
+    func testACallFindMatchedOpensAfterALaterMatchLandsUnderIt() throws {
+        openLongConversation()
+        waitUntilGone(element("transcript.jumpToLatest"))
+        let call = try XCTUnwrap(calls(below: readableArea().minY).last, "no call is on screen")
+        let row = element(call)
+        let passage = element("find.passage")
+        tap("conversation.find")
+        // Only the last call's words have these.
+        type("new branch", into: "find.field")
+        waitUntil("the match is the call's") { passage.exists && row.exists && passage.frame.minY >= row.frame.maxY - 1 }
+        shot("match-in-a-call")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+
+        tap("conversation.find")
+        waitUntilGone(passage)
+        // Every beginning of these words is in the last reply, so no match
+        // on the way is the call's.
+        type("still open", into: "find.field")
+        waitUntil("the match is under the call") { passage.exists && row.exists && passage.frame.minY >= row.frame.maxY - 1 }
+        shot("later-match-under-the-call")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitUntilStill(row, "the call came to rest")
+        shot("call-a-later-match-landed-under")
+        try openCall(call)
+    }
+
     /// Next and Previous reach a match many screens from the reader, whose
     /// row the list has let go.
     func testFindReachesAMatchFarFromTheReaderEitherWay() {
