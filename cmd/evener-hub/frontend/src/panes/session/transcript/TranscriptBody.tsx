@@ -42,6 +42,7 @@ import { exchangeOpenersFor } from "./exchangeOpeners";
 import { FlowOverlay } from "./flow/FlowOverlay";
 import { isAtBottom, readScrollMetrics } from "./flow/scrollMetrics";
 import type { CapturedTranscriptView } from "./flow/transcriptViewRegistry";
+import type { UseTranscriptScrollResult } from "./flow/useTranscriptScroll";
 import { useTranscriptViewRegistration } from "./flow/useTranscriptViewRegistration";
 import { readingEntryPoint } from "./flow/viewAnchor";
 import { createRowHeightCache, estimateTranscriptRowHeight, rowHeightCacheKey } from "./rowHeightEstimator";
@@ -276,6 +277,7 @@ export interface TranscriptBodyProps {
    * or that anchor wins the mount race and the landing never happens.
    */
   opensAtRow?: boolean;
+  historyPosition?: UseTranscriptScrollResult["historyPosition"];
   loadOlderRow?: ReactNode;
   liveOverlay?: ReactNode;
   attentionOverlay?: ReactNode;
@@ -405,6 +407,7 @@ export function TranscriptBody({
   hydrator,
   showSeenDividerTurnId,
   opensAtRow = false,
+  historyPosition,
   loadOlderRow,
   liveOverlay,
   attentionOverlay,
@@ -876,7 +879,7 @@ export function TranscriptBody({
 
   const anchorToEnd = !viewRegistration.hasRetainedPlacement() && !opensAtRow;
   const followEnd = !holdsPlace && followingBottom?.() !== false;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: host, view and display changes require placement even with unchanged row keys; callbacks read the committed presentation
+  // biome-ignore lint/correctness/useExhaustiveDependencies: opening, paging, host and display transitions require placement even with unchanged row keys; callbacks read the committed presentation
   const virtualList = useMemo(() => {
     renderWidth.current = portWidth();
     return (
@@ -901,7 +904,7 @@ export function TranscriptBody({
         onLayout={(layout) => callbacks.current.onLayout(layout)}
       />
     );
-  }, [keys, listRef, anchorToEnd, followEnd, estimateSize, viewId, readView, displayViewport, config]);
+  }, [keys, listRef, anchorToEnd, followEnd, historyPosition, estimateSize, viewId, readView, displayViewport, config]);
 
   const list = (
     <section

@@ -288,6 +288,8 @@ export interface UseTranscriptScrollResult {
    * latest. A held place is not the end even where the end is in view, so the
    * list must not follow new output while this is set. */
   holdsPlace: boolean;
+  /** Paging can settle without changing any visible row or scroll offset. */
+  historyPosition: "opening" | "scrollback" | "live";
   markGesture: (readerIntent?: boolean, beforeOffset?: number) => void;
   /** Records that the reader is up in history, for scroll writes this hook
    * cannot observe (the transcript's keyboard chords). Arms the 3-viewport
@@ -1931,6 +1933,7 @@ export function useTranscriptScroll({
     holdPosition,
     releaseHold,
     holdsPlace,
+    historyPosition: openingPending ? "opening" : hasNewer ? "scrollback" : "live",
     captureViewAnchor,
     restoreViewAnchorAfterMeasurement,
   };
