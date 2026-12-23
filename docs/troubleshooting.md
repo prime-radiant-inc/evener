@@ -45,9 +45,9 @@ Use your own model reference for `models inspect`.
 
 The message says no sandbox backend is available, or that bubblewrap is not usable.
 
-**Check:** `bwrap --unshare-user --ro-bind / / true && echo works` on the host that runs the session.
+**Check:** `bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev --argv0 true -- true && echo works` on the host that runs the session.
 
-**Fix:** [set up bubblewrap](sandboxing.md#set-up-bubblewrap-on-linux). Ubuntu 24.04 needs an extra step after installing it. Choosing **Full access** starts the session with no limits at all, so don't use it as a workaround.
+**Fix:** [set up bubblewrap](sandboxing.md#set-up-bubblewrap-on-linux). You need version 0.9.0 or later, and Ubuntu 24.04 needs an extra step after installing it. Choosing **Full access** starts the session with no limits at all, so don't use it as a workaround.
 
 ## A provider is missing
 

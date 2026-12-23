@@ -89,7 +89,7 @@ test("the published installer is the repository's, and piping it to sh runs it",
   // piped script ran without reaching the network.
   const home = await mkdtemp(path.join(os.tmpdir(), "install-pipe-"));
   try {
-    const child = promisify(execFile)("sh", [], { env: { PATH: process.env.PATH, HOME: home, PREFIX: "relative" } });
+    const child = promisify(execFile)("sh", [], { cwd: home, env: { PATH: process.env.PATH, HOME: home, PREFIX: "relative" } });
     child.child.stdin.end(published);
     await expect(child).rejects.toMatchObject({ code: 1 });
     expect(await readdir(home)).toEqual([]);
@@ -114,8 +114,7 @@ for (const width of [320, 390, 768, 1280]) {
 test("desktop keyboard navigation and local search use evener.org /docs/ routes", async ({
   page,
 }) => {
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
+  const errors = collectErrors(page);
   await page.goto("/docs/index.html");
   await page.keyboard.press("Tab");
   await expect(page.locator(":focus")).toHaveAttribute("href", "#VPContent");

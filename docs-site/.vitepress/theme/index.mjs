@@ -1,6 +1,6 @@
 import { MERMAID_FORBID_TAGS, MERMAID_SANITIZE_CONFIG } from "@evener/appwire-client";
 import DOMPurify from "dompurify";
-import DefaultTheme from "vitepress/theme";
+import DefaultTheme from "vitepress/theme-without-fonts";
 import { useData, useRoute } from "vitepress";
 import { defineComponent, h, nextTick, onMounted, watch } from "vue";
 import EvenerHome from "./components/EvenerHome.vue";

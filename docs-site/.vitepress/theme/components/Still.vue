@@ -5,6 +5,8 @@ defineProps({
   width: { type: Number, required: true },
   height: { type: Number, required: true },
   alt: { type: String, default: "" },
+  // For a picture at the top of a page. Still lazy, so the hidden theme never loads.
+  priority: { type: Boolean, default: false },
 });
 </script>
 
@@ -18,5 +20,6 @@ defineProps({
     :height="height"
     :alt="alt"
     loading="lazy"
+    :fetchpriority="priority ? 'high' : undefined"
   />
 </template>

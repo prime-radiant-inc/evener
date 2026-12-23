@@ -43,7 +43,7 @@ The setting is fixed for the life of the session. If Evener can't enforce a mode
 
 ## Set up bubblewrap on Linux
 
-Every mode except `off` needs [bubblewrap](https://github.com/containers/bubblewrap) on the machine that runs the session. macOS needs nothing. On Debian or Ubuntu:
+Every mode except `off` needs [bubblewrap](https://github.com/containers/bubblewrap) 0.9.0 or later on the machine that runs the session. macOS needs nothing. On Debian or Ubuntu:
 
 ```sh
 sudo apt install bubblewrap
@@ -52,10 +52,12 @@ sudo apt install bubblewrap
 Then check that it can do its job:
 
 ```sh
-bwrap --unshare-user --ro-bind / / true && echo works
+bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev --argv0 true -- true && echo works
 ```
 
-If that fails with a permission error on Ubuntu 24.04 or later, AppArmor is blocking the user namespaces bubblewrap needs. Ubuntu's [release notes](https://documentation.ubuntu.com/release-notes/24.04/) describe allowing one program with a profile. For bubblewrap, save this as `/etc/apparmor.d/bwrap`:
+If it reports an unknown option, your version is too old. Ubuntu 22.04 and Debian 12 package an older one, so use a newer release or [build bubblewrap](https://github.com/containers/bubblewrap#installation) yourself.
+
+If it fails with a permission error on Ubuntu 24.04 or later, AppArmor is blocking the user namespaces bubblewrap needs. Ubuntu's [release notes](https://documentation.ubuntu.com/release-notes/24.04/) describe allowing one program with a profile. For bubblewrap, save this as `/etc/apparmor.d/bwrap`:
 
 ```text
 abi <abi/4.0>,

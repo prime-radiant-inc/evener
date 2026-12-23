@@ -1,18 +1,18 @@
 <script setup>
 import { computed, ref } from "vue";
 import CopyCommand from "./CopyCommand.vue";
-import { INSTALL } from "./install.mjs";
+import { INSTALL, INSTALL_URL } from "./install.mjs";
 
-const READ_FIRST = "curl -fsSL https://evener.org/install.sh -o evener-install.sh\nless evener-install.sh\nsh evener-install.sh";
+const READ_FIRST = `curl -fsSL ${INSTALL_URL} -o evener-install.sh\nless evener-install.sh\nsh evener-install.sh`;
 const BUBBLEWRAP = "sudo apt install bubblewrap";
-const SNAPSHOT = "curl -fsSL https://evener.org/install.sh | EVENER_INSTALL_VERSION=snapshot sh";
+const SNAPSHOT = `curl -fsSL ${INSTALL_URL} | EVENER_INSTALL_VERSION=snapshot sh`;
 const SOURCE = "git clone https://github.com/prime-radiant-inc/evener.git\ncd evener\nmake install";
 const FIRST_TASK =
   "Read this repository and explain how its tests are organized and how to run them. Don't change anything.";
 
 const routes = [
-  { id: "anthropic", label: "Anthropic API key", provider: "Anthropic", key: true },
-  { id: "openai", label: "OpenAI API key", provider: "OpenAI", key: true },
+  { id: "anthropic", label: "Anthropic API key", provider: "Anthropic" },
+  { id: "openai", label: "OpenAI API key", provider: "OpenAI" },
   { id: "codex", label: "ChatGPT or Codex subscription" },
   { id: "copilot", label: "GitHub Copilot subscription" },
   { id: "ollama", label: "Ollama, on my own hardware" },
@@ -53,8 +53,8 @@ const route = computed(() => routes.find(({ id }) => id === chosen.value));
         </p>
         <CopyCommand :command="BUBBLEWRAP" />
         <p>
-          Ubuntu 24.04 also needs
-          <a href="/docs/sandboxing.html#set-up-bubblewrap-on-linux">one permission for it</a>.
+          Evener needs version 0.9.0 or later. The packages in Ubuntu 22.04 and Debian 12 are too
+          old, and Ubuntu 24.04 needs one more step. <a href="/docs/sandboxing.html#set-up-bubblewrap-on-linux">Check your setup</a>
         </p>
         <details>
           <summary>Read the script before running it</summary>
@@ -104,7 +104,7 @@ const route = computed(() => routes.find(({ id }) => id === chosen.value));
           </label>
         </fieldset>
         <div class="ev-route" data-testid="model-route" aria-live="polite">
-          <template v-if="route.key">
+          <template v-if="route.provider">
             <p>
               Open <b>New session</b>, select <b>Connect provider</b> and choose
               <b>{{ route.provider }}</b>. Paste your key and select <b>Save and test</b>.

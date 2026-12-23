@@ -41,7 +41,7 @@ To write your own, make a directory with these two files and pass it to `--plugi
 
 Start a new session after you change a hook. To stop using it, leave off `--plugin-dir` or disable the installed plugin. End running sessions before deleting files their hooks may still use. Deleting a declaration does not stop a hook that is already running.
 
-If nothing appears, read the startup warnings, check that the manifest loaded and check the matcher. For tool hooks, [match `Bash`, not `shell`](#the-1-mistake-shell--bash).
+If nothing appears, read the startup warnings, check that the manifest loaded and check the matcher. For tool hooks, [match `Bash`, not `shell`](hooks-reference.md#the-1-mistake-shell--bash).
 
 ## Check or block a tool call
 

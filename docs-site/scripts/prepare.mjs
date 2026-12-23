@@ -50,15 +50,18 @@ async function local(root, file) {
     throw new Error(`Outside repository: ${file}`);
   return resolved;
 }
+function plainText(node) {
+  let text = "";
+  visit(node, (n) => {
+    if (n.type === "text" || n.type === "inlineCode") text += n.value;
+  });
+  return text;
+}
 export function headings(tree) {
   const ids = new Set();
   const slugger = new GithubSlugger();
   visit(tree, "heading", (node) => {
-    let text = "";
-    visit(node, (n) => {
-      if (n.type === "text" || n.type === "inlineCode") text += n.value;
-    });
-    ids.add(slugger.slug(text));
+    ids.add(slugger.slug(plainText(node)));
   });
   visit(tree, "html", (node) => {
     const html = load(node.value, {}, false);
@@ -75,11 +78,7 @@ const DESCRIPTION_LIMIT = 160;
 export function describe(tree) {
   const paragraph = tree.children.find((node) => node.type === "paragraph");
   if (!paragraph) return "";
-  let text = "";
-  visit(paragraph, (node) => {
-    if (node.type === "text" || node.type === "inlineCode") text += node.value;
-  });
-  text = text.replace(/\s+/g, " ").trim();
+  const text = plainText(paragraph).replace(/\s+/g, " ").trim();
   if (text.length <= DESCRIPTION_LIMIT) return text;
   const head = text.slice(0, DESCRIPTION_LIMIT);
   const sentence = head.match(/^.*[.!?](?=\s)/);

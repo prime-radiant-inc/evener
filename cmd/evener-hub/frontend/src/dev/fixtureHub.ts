@@ -12,12 +12,13 @@ import type {
   SessionDelegate,
   Source,
   TaskListResponse,
+  Thread,
   ThreadReadResponse,
   Turn,
   TurnStartParams,
 } from "@evener/appwire-client";
 import { APPWIRE_PROTOCOL_VERSION, METHOD_NAMES } from "@evener/appwire-client";
-import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { FakeClient, failing } from "@evener/appwire-client/testing/fakeClient";
 import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { navigationInvalidatedNotification } from "@evener/appwire-client/testing/notifications";
 
@@ -104,11 +105,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
   const { threads, summaries, parentRefs, project, unsupported } = world;
   if (unsupported !== undefined) {
     // Registered first, so every handler below replaces its own.
-    for (const method of METHOD_NAMES) {
-      client.on(method, () => {
-        throw new Error(unsupported);
-      });
-    }
+    for (const method of METHOD_NAMES) client.on(method, failing(unsupported));
   }
   const projectInfo = {
     key: project.key,
@@ -129,11 +126,12 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
       items: turn.items?.map((item) => ({ version: 1, ...item })),
     }));
   }
-  const read = (ref?: string) => {
+  const held = (ref?: string) => {
     const result = threads.get(ref ?? "");
     if (!result) throw new Error(`Unknown fixture thread: ${ref}`);
-    return structuredClone(result);
+    return result;
   };
+  const read = (ref?: string) => structuredClone(held(ref));
   client.scriptHandshake({
     serverInfo: { name: world.serverName, version: world.version },
     protocolVersion: APPWIRE_PROTOCOL_VERSION,
@@ -223,15 +221,9 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
         throw new Error(`Unexpected fixture navigation: ${JSON.stringify(params)}`);
     }
   });
-  const subscriptions = new Set<string>();
-  client.on("thread/read", (params) => {
-    const snapshot = read(params.ref);
-    if (params.subscribe) subscriptions.add(snapshot.thread.evener.ref);
-    return snapshot;
-  });
+  client.on("thread/read", ({ ref }) => read(ref));
   client.on("thread/unsubscribe", ({ ref, threadId }) => {
-    const snapshot = read(ref ?? `local:${threadId}`);
-    subscriptions.delete(snapshot.thread.evener.ref);
+    held(ref ?? `local:${threadId}`);
     return {};
   });
   client.on("thread/turns/list", ({ ref }) => {
@@ -240,7 +232,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
   });
   // The session location line resolves the branch and origin from
   // the session's cwd; a fixture hub must answer it like every other method the
-  // mounted panes request. A fixture repo URL keeps the forge link renderable.
+  // mounted panes request.
   client.on("evener/git/head", () => world.gitHead);
   client.on("evener/subagentPreview", ({ ref }) => ({
     ref,
@@ -248,7 +240,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
     truncated: false,
   }));
   const activityContext = (ref: string): SessionActivityContext => {
-    const snapshot = read(ref);
+    const { thread } = read(ref);
     const ancestors = [];
     let parent = parentRefs[ref];
     while (parent) {
@@ -258,7 +250,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
     }
     return {
       ref,
-      sessionId: snapshot.thread.sessionId,
+      sessionId: thread.sessionId,
       rootRef: ancestors[0]?.ref ?? ref,
       parentRef: parentRefs[ref],
       ancestors,
@@ -338,9 +330,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
   const hub: FixtureHub = {
     client,
     updateTurn(ref, turn) {
-      const snapshot = threads.get(ref);
-      if (!snapshot) throw new Error(`Unknown fixture thread: ${ref}`);
-      const { thread } = snapshot;
+      const { thread } = held(ref);
       // Every frame outranks the one before it, as recorded history does.
       const version = ++historyLength;
       const versioned: Turn = {
@@ -366,19 +356,26 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
       });
     },
     updateSession(ref, change) {
-      const snapshot = threads.get(ref);
+      const { thread } = held(ref);
       const summary = summaries.find((row) => row.ref === ref);
-      if (!snapshot || !summary) throw new Error(`Unknown fixture session: ${ref}`);
+      if (!summary) throw new Error(`Unknown fixture session: ${ref}`);
       Object.assign(summary, change);
-      snapshot.thread.evener.askPending = summary.ask_pending === true;
-      snapshot.thread.status = { type: summary.state === "active" ? "active" : "idle" };
+      thread.evener.askPending = summary.ask_pending === true;
+      thread.status = { type: summary.state === "active" ? "active" : "idle" };
       client.emitNotification({
         method: "thread/status/changed",
-        params: { ref, threadId: snapshot.thread.id, status: snapshot.thread.status },
+        params: { ref, threadId: thread.id, status: thread.status },
       });
       publishNavigation();
     },
   };
+  const appliedReceipt = (thread: Thread, clientMutationId: string): MutationReceipt => ({
+    clientMutationId,
+    disposition: "applied",
+    projectionState: "reflected",
+    threadId: thread.id,
+    instanceId: thread.evener.instanceId,
+  });
   function completeInput(params: TurnStartParams): { turn: Turn; receipt: MutationReceipt } {
     const previous = applied.get(params.clientMutationId);
     if (previous) return { ...previous, receipt: { ...previous.receipt, disposition: "replayed" } };
@@ -402,14 +399,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
     });
     const result = {
       turn,
-      receipt: {
-        clientMutationId,
-        disposition: "applied",
-        projectionState: "reflected",
-        threadId: thread.id,
-        instanceId: thread.evener.instanceId,
-        turnId: turn.id,
-      },
+      receipt: { ...appliedReceipt(thread, clientMutationId), turnId: turn.id },
     };
     applied.set(clientMutationId, result);
     return result;
@@ -422,15 +412,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
       const ref = params.ref ?? "";
       const { thread } = read(ref);
       interrupt(hub, ref);
-      return {
-        receipt: {
-          clientMutationId: params.clientMutationId,
-          disposition: "applied",
-          projectionState: "reflected",
-          threadId: thread.id,
-          instanceId: thread.evener.instanceId,
-        },
-      };
+      return { receipt: appliedReceipt(thread, params.clientMutationId) };
     });
   }
   client.on("evener/settings/overview", () => ({

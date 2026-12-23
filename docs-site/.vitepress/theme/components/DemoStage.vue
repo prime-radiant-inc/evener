@@ -30,8 +30,8 @@ async function start(event) {
     <div class="ev-demo-stage">
       <DemoFrame v-if="running" ref="frame" />
       <a v-else class="ev-demo-poster" href="/try.html" tabindex="-1" aria-hidden="true" @click="start">
-        <span class="ev-wide"><Still name="workspace" :width="1160" :height="700" /></span>
-        <span class="ev-narrow"><Still name="phone" :width="390" :height="700" /></span>
+        <span class="ev-wide"><Still name="workspace" :width="1160" :height="700" priority /></span>
+        <span class="ev-narrow"><Still name="phone" :width="390" :height="700" priority /></span>
       </a>
     </div>
   </figure>

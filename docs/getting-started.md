@@ -6,7 +6,7 @@ You need:
 
 - A Mac with Apple silicon, or Linux on x64.
 - Git, Python 3, and a terminal.
-- On Linux, a working [bubblewrap](sandboxing.md#set-up-bubblewrap-on-linux). Evener uses it to keep the agent inside the practice project.
+- On Linux, a working [bubblewrap](sandboxing.md#set-up-bubblewrap-on-linux). Evener uses it to limit what the agent can change.
 - A way to reach a model: an API key, a ChatGPT/Codex or GitHub Copilot subscription, or [Ollama](ollama.md) on your own hardware. Hosted models may cost money to use.
 
 <a id="install-evener"></a>

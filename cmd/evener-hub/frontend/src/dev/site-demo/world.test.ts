@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 async function answer(client: ReturnType<typeof createDemoClient>, option: number) {
-  const { thread } = await client.request("thread/read", { includeTurns: true, ref: WAITING });
+  const thread = await read(client);
   const asked = thread.turns?.[0]?.items?.find((item) => item.toolName === "ask_user");
   const { questions } = JSON.parse(asked?.argumentsJson ?? "{}");
   await client.request("turn/start", {

@@ -23,7 +23,7 @@ import { INSTALL } from "./install.mjs";
       </div>
     </section>
 
-    <section class="ev-wrap ev-wrap-demo">
+    <section class="ev-wrap">
       <DemoStage />
     </section>
 
@@ -46,7 +46,7 @@ import { INSTALL } from "./install.mjs";
       </div>
     </section>
 
-    <section class="ev-wrap ev-idea ev-idea-figure">
+    <section class="ev-wrap ev-idea">
       <div class="ev-prose">
         <h2>Read what it did before you accept it.</h2>
         <p>

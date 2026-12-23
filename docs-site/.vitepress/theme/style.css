@@ -14,36 +14,17 @@
   --ev-surface-inset: #f2f4f7;
   --ev-hover-1: #e7eaef;
   --ev-hover-2: #dcdee3;
-  --ev-field: #f1f3f6;
   --ev-edge: #d5d9e0;
   --ev-edge-strong: #a7aeba;
 
   --ev-ink-hi: #1a1d23;
   --ev-ink-mid: #555b66;
   --ev-ink-low: #5c626d;
-
-  --ev-attention: #f59e0b;
-  --ev-alive: #189a4d;
-  --ev-danger: #e3474c;
   --ev-accent: #4f5bf5;
-
-  --ev-attention-ink: #9c4908;
-  --ev-alive-ink: #0f6e36;
-  --ev-danger-ink: #bd1b21;
   --ev-accent-ink: #3a44d6;
-
-  --ev-on-accent: #ffffff;
   --ev-accent-fill: #4f5bf5;
   --ev-on-fill: #ffffff;
-
-  --ev-attention-bg: color-mix(in oklab, var(--ev-attention) 15%, var(--ev-surface-1));
-  --ev-attention-edge: color-mix(in oklab, var(--ev-attention) 40%, var(--ev-edge));
-  --ev-alive-bg: color-mix(in oklab, var(--ev-alive) 15%, var(--ev-surface-1));
-  --ev-alive-edge: color-mix(in oklab, var(--ev-alive) 40%, var(--ev-edge));
-  --ev-danger-bg: color-mix(in oklab, var(--ev-danger) 15%, var(--ev-surface-1));
-  --ev-danger-edge: color-mix(in oklab, var(--ev-danger) 40%, var(--ev-edge));
   --ev-accent-bg: color-mix(in oklab, var(--ev-accent) 13%, var(--ev-surface-1));
-  --ev-accent-edge: color-mix(in oklab, var(--ev-accent) 36%, var(--ev-edge));
 
   --ev-font-sans: "Schibsted Grotesk Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --ev-font-serif: "Source Serif 4 Variable", Georgia, "Times New Roman", serif;
@@ -52,10 +33,7 @@
   --ev-radius-chip: 6px;
   --ev-radius-control: 8px;
   --ev-radius-pane: 12px;
-  --ev-radius-panel: 16px;
   --ev-radius-pill: 999px;
-
-  --ev-shadow-card: 0 1px 2px rgba(17, 18, 20, 0.05), 0 4px 14px rgba(17, 18, 20, 0.04);
   --ev-shadow-raised: 0 12px 32px rgba(17, 18, 20, 0.08), 0 2px 6px rgba(17, 18, 20, 0.04);
 
   /* Map VitePress theme tokens onto Evener tokens */
@@ -88,29 +66,16 @@
   --ev-surface-inset: #191c21;
   --ev-hover-1: #252931;
   --ev-hover-2: #303034;
-  --ev-field: #23272e;
   --ev-edge: #333842;
   --ev-edge-strong: #4c535f;
 
   --ev-ink-hi: #f1f3f6;
   --ev-ink-mid: #b2b7c0;
   --ev-ink-low: #9aa1ac;
-
-  --ev-attention: #f68f3c;
-  --ev-alive: #3dbb72;
-  --ev-danger: #ee5c61;
   --ev-accent: #8a96ff;
-
-  --ev-attention-ink: #f68f3c;
-  --ev-alive-ink: #3dbb72;
-  --ev-danger-ink: #f17478;
   --ev-accent-ink: #96a1ff;
-
-  --ev-on-accent: #111214;
   --ev-accent-fill: #4f5bf5;
   --ev-on-fill: #ffffff;
-
-  --ev-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 18px rgba(0, 0, 0, 0.25);
   --ev-shadow-raised: 0 18px 42px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
@@ -232,13 +197,13 @@ input:focus-visible,
 :where(.ev-page) :where(p, ul, ol, dl, dd, figure) {
   margin: 0;
 }
-.ev-page a:not(.ev-demo-poster) {
+:where(.ev-page) a {
   color: var(--ev-accent-ink);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
-.ev-page a:not(.ev-demo-poster):hover {
+:where(.ev-page) a:hover {
   text-decoration-thickness: 2px;
 }
 .ev-page code,
@@ -305,7 +270,7 @@ input:focus-visible,
   flex: none;
   min-width: 72px;
   min-height: 34px;
-  border-radius: 6px;
+  border-radius: var(--ev-radius-chip);
   background: var(--ev-hover-1);
   color: var(--ev-ink-hi);
   font-size: 0.875rem;
