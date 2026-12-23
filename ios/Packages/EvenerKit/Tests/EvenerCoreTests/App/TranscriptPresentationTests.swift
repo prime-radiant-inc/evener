@@ -1277,6 +1277,22 @@ struct TranscriptPresentationTests {
         #expect(presentation.rowChanges == before + 3)
     }
 
+    @Test func aCodeBlockOpenedInFullStaysOpenUntilFoldedAndCountsAsNoRowChange() async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        let ids = presentation.blocks.filter(isProse).map(\.id)
+        try #require(ids.count > 1)
+        let before = presentation.rowChanges
+
+        presentation.showCodeBlock(ids[0], inFull: true)
+        #expect(presentation.openCodeBlocks.contains(ids[0]))
+        #expect(!presentation.openCodeBlocks.contains(ids[1]))
+        presentation.showCodeBlock(ids[0], inFull: false)
+        #expect(!presentation.openCodeBlocks.contains(ids[0]))
+        #expect(presentation.rowChanges == before)
+        #expect(presentation.isFollowing)
+    }
+
     @Test func aMessageThePersonSendsIsCountedOnce() async throws {
         let (harness, scope) = try await longConversation()
         let presentation = scope.presentation

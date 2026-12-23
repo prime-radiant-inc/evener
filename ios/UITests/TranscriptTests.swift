@@ -3397,6 +3397,39 @@ final class TranscriptTests: EvenerUITestCase {
         shot("find-code-match-in-its-open-block", wholeScreen: true)
     }
 
+    /// A code block the reader opened in full stays open as Find steps from
+    /// one match in it to the next, and after Find closes.
+    func testACodeBlockOpenedInFullStaysOpenAsFindStepsThroughIt() {
+        let query = "busy.replays"
+        openLongConversation()
+        tap("conversation.find")
+        type(query, into: "find.field")
+        // Where typing leaves Find depends on the page, so start at the first match.
+        tap("find.count")
+        waitFor(first("find.result.")).tap()
+        waitFor("find.passage")
+        let code = waitFor(element("markdown.codeLines", holding: query))
+        waitUntilStill(code, "Find came to rest")
+        let cut = code.frame.height
+        visibleTranscriptAction("markdown.block.expand").tap()
+        waitUntil("the block opened") { code.frame.height > cut * 1.3 }
+        waitUntilStill(code, "the open block came to rest")
+        let open = code.frame.height
+
+        let count = waitFor("find.count")
+        let onFirst = count.label
+        tap("find.next")
+        waitUntil("Find is on the next match") { count.label != onFirst }
+        waitUntilStill(code, "the next match came to rest")
+        XCTAssertEqual(code.frame.height, open, accuracy: 1, "stepping to the next match folded the block")
+        shot("find-next-match-in-an-open-code-block", wholeScreen: true)
+
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitUntilStill(code, "the block came to rest after Find closed")
+        XCTAssertEqual(code.frame.height, open, accuracy: 1, "closing Find folded the block")
+    }
+
     private func findReplyPassage(_ query: String) -> XCUIElement {
         openLongConversation()
         tap("conversation.find")
