@@ -906,6 +906,9 @@ The builders and the designer made these calls; most are on no board.
 - In a read-only transcript of another agent, touch and hold on a message
   or a notice offers Select text… beside Copy and Share, with no Quote in
   reply.
+- A scroll back from the live end shorter than the heading's room keeps the
+  large heading. The code measures that room as the whole height of the bars
+  over the transcript, so the heading hides a little later than it must.
 
 ## Changing the design
 

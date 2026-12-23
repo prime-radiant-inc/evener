@@ -7,6 +7,7 @@ On the Board, tap a section count under the hub name to jump to its sessions.
 In a conversation, the title has room to wrap above the transcript. The header
 shows the project when known, or the parent conversation for a delegate.
 Scroll toward earlier messages to hide the heading and make room to read.
+A short scroll back from the latest messages leaves it in place.
 Scroll back toward the latest messages to bring it back.
 While the heading is away, and while Find is open, the bar shows the name.
 In landscape, while the on-screen keyboard is up for a message or an answer,
