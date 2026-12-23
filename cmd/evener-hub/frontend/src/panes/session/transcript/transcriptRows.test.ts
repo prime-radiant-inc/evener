@@ -833,7 +833,7 @@ describe("createTranscriptRowPlanner row reuse", () => {
     readonly turns: readonly TurnModel[];
     readonly kinds: readonly TranscriptBodyRow["kind"][];
     readonly divider?: string;
-    readonly stable?: (rows: readonly TranscriptBodyRow[], previous: readonly TranscriptBodyRow[]) => void;
+    readonly stable?: readonly [currentIndex: number, previousIndex: number][];
     readonly check?: (rows: readonly TranscriptBodyRow[], projection: TranscriptProjection) => void;
   }
 
@@ -852,7 +852,9 @@ describe("createTranscriptRowPlanner row reuse", () => {
       const rows = plan(projection, current.divider);
       expectMatchesFreshRows(rows, projection, current.divider);
       expect(rows.map((row) => row.kind)).toEqual(current.kinds);
-      current.stable?.(rows, previous);
+      for (const [now, before] of current.stable ?? []) {
+        expect(rows.at(now)).toBe(previous.at(before));
+      }
       current.check?.(rows, projection);
       previous = rows;
     }
@@ -879,10 +881,10 @@ describe("createTranscriptRowPlanner row reuse", () => {
         return [
           step([firstTurn, streamingTurn], ["item", "item", "item"]),
           step([firstTurn, settledTurn], ["item", "item", "item"], {
-            stable: (rows, previous) => {
-              expect(rows[0]).toBe(previous[0]);
-              expect(rows[1]).toBe(previous[1]);
-            },
+            stable: [
+              [0, 0],
+              [1, 1],
+            ],
             check: (rows, projection) => {
               expect(rows[2]?.kind === "item" ? rows[2].item : undefined).toBe(projection.turns[1]?.entries[0]?.item);
               expect(rows[2]?.kind === "item" ? rows[2].item.text : undefined).toBe("streamed answer");
@@ -902,7 +904,7 @@ describe("createTranscriptRowPlanner row reuse", () => {
         return [
           step([lead, messageTail("between")], ["intentGroup", "item"]),
           step([lead, messageTail("edited between")], ["intentGroup", "item"], {
-            stable: (rows, previous) => expect(rows[0]).toBe(previous[0]),
+            stable: [[0, 0]],
           }),
           step([lead, callTail()], ["intentGroup"], {
             check: (rows) => expect(groupIds(rows[0])).toEqual(["call_1", "tail"]),
@@ -933,7 +935,7 @@ describe("createTranscriptRowPlanner row reuse", () => {
             check: (rows) => expect(groupIds(rows[1])).toEqual(["call_1", "call_2"]),
           }),
           step([lead, firstCall, visible, lastCall], ["item", "intentGroup", "item", "intentGroup"], {
-            stable: (rows, previous) => expect(rows[0]).toBe(previous[0]),
+            stable: [[0, 0]],
           }),
         ];
       },
@@ -956,11 +958,11 @@ describe("createTranscriptRowPlanner row reuse", () => {
             check: (rows) => expect(groupIds(rows[1])).toEqual(["quiet_1", "quiet_2", "thought_2"]),
           }),
           step([lead, visibleTurn, thoughtTurn, callTurn], ["item", "item", "item", "intentGroup"], {
-            stable: (rows, previous) => expect(rows[0]).toBe(previous[0]),
+            stable: [[0, 0]],
             check: (rows) => expect(groupIds(rows[3])).toEqual(["thought_2", "call_3"]),
           }),
           step([lead, quietTurn, thoughtTurn, quietCallTurn], ["item", "quietYieldGroup"], {
-            stable: (rows, previous) => expect(rows[0]).toBe(previous[0]),
+            stable: [[0, 0]],
             check: (rows) => {
               const group = rows[1];
               expect(group?.kind === "quietYieldGroup" ? group.sourceTurnIds : []).toEqual([
@@ -987,10 +989,10 @@ describe("createTranscriptRowPlanner row reuse", () => {
           step(turns, ["intentGroup", "item"]),
           step(turns, ["intentGroup", "seenDivider", "intentGroup", "item"], {
             divider: "turn_2",
-            stable: (rows, previous) => expect(rows.at(-1)).toBe(previous.at(-1)),
+            stable: [[-1, -1]],
           }),
           step(turns, ["intentGroup", "item"], {
-            stable: (rows, previous) => expect(rows.at(-1)).toBe(previous.at(-1)),
+            stable: [[-1, -1]],
           }),
         ];
       },
@@ -1026,10 +1028,10 @@ describe("createTranscriptRowPlanner row reuse", () => {
             check: (rows) => expect(rows[3]?.kind === "turnFooter" ? rows[3].showFailureEndCap : undefined).toBe(true),
           }),
           step([lead, hydrated, retried, tail], ["item", "item", "item", "item"], {
-            stable: (rows, previous) => {
-              expect(rows[0]).toBe(previous[0]);
-              expect(rows[3]).toBe(previous[4]);
-            },
+            stable: [
+              [0, 0],
+              [3, 4],
+            ],
             check: (rows, projection) => {
               expect(rows[1]?.kind === "item" ? rows[1].item : undefined).toBe(projection.turns[1]?.entries[0]?.item);
               expect(rows[1]?.kind === "item" ? rows[1].item.bodyOmitted : undefined).not.toBe(true);

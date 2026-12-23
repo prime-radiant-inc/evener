@@ -732,8 +732,9 @@ function projectTurns(
     parts.push(part);
     projectedIndex += part.entryCount;
   }
-  for (const [index, turn] of turns.entries()) {
-    if (index < reused.length) continue;
+  for (let index = reused.length; index < turns.length; index += 1) {
+    const turn = turns[index];
+    if (turn === undefined) continue;
     const part = projectTurn(turn, normalized, vector, sourceIndexOf, keyedRounds, projectedIndex);
     parts.push(part);
     projectedIndex += part.entryCount;
