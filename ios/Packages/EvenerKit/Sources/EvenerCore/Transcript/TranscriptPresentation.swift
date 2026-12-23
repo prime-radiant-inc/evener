@@ -100,10 +100,10 @@ public final class TranscriptPresentation {
     /// Rises each time the person sends a message from this phone. A view
     /// away from the live end goes there when it does.
     public private(set) var sends = 0
-    /// Rises each time the person opens or folds something in the transcript,
-    /// or taps Show more. What Find opens by itself and a level change do
-    /// not count.
-    public private(set) var rowChanges = 0
+    /// Called when the person opens or folds something in the transcript, or
+    /// taps Show more, before the rows change. What Find opens by itself and
+    /// a level change do not call it.
+    @ObservationIgnored public var rowsWillChange: () -> Void = {}
 
     @ObservationIgnored private let transcript: SessionTranscript
     @ObservationIgnored private let thread: ThreadStore
@@ -180,7 +180,7 @@ public final class TranscriptPresentation {
     /// Opens what the block folds, or folds it again: an action group, a
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
-        rowChanges += 1
+        rowsWillChange()
         if find != nil, blocks.first(where: { $0.id == blockID })?.isCall == true {
             find?.manuallyToggledCalls.insert(blockID)
         }
@@ -220,7 +220,7 @@ public final class TranscriptPresentation {
     /// The person tapped the Show more at `place` in the opened call's
     /// preview. They are reading that row, so it leaves the live end.
     public func growPreview(_ blockID: String, at place: String) {
-        rowChanges += 1
+        rowsWillChange()
         leftEnd()
         previewGrowth[blockID, default: [:]][place, default: 0] += 1
         saveFolds()
@@ -672,15 +672,22 @@ public final class TranscriptPresentation {
 
     /// Searches the arranged transcript for `query`, ignoring case and
     /// accents. The current match is the first at or after `blockID`, where
-    /// the person is reading, else the last one before it.
+    /// the person is reading, else the last one before it. With no
+    /// `blockID`, or a match's, it starts from the place the person settled
+    /// on.
     public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
         let selected = find?.selected
-        let near = if let blockID, let selected, selected.containsAnchor(blockID) {
-            selected.id.block
-        } else {
-            blockID
+        func block(_ id: String?) -> String? {
+            guard let id else { return nil }
+            if let selected, selected.containsAnchor(id) { return selected.id.block }
+            return blocks.contains { $0.id == id } ? id : nil
         }
+        // With no row named, or only the match Find last closed on, the
+        // search starts from the reading place. Any other row that is no
+        // block, a card or the live end, is below them all.
+        let atReadingPlace = !isFollowing && (blockID.map(TranscriptMatch.isAnchor) ?? true)
+        let near = block(blockID) ?? (atReadingPlace ? block(startBlockID) : nil)
         boardHitUnavailable = false
         stopSearchingEarlier()
         searchFailed = false

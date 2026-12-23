@@ -520,14 +520,6 @@ private struct TranscriptPage: View {
                     pinToEnd()
                 }
             }
-            // A tap that changes the rows is the reader's, as a scroll is, and
-            // lets go of the place held for them. A card keeps its hold:
-            // deciding it is what takes the reader back to the live end.
-            .onChange(of: presentation.rowChanges) {
-                if opening != TranscriptList.approvalID, opening != TranscriptPage.questionID {
-                    opening = nil
-                }
-            }
             .onScrollPhaseChange { previous, phase in
                 self.phase = phase
                 if phase != .idle { readingWindow.follower.scrolls() }
@@ -623,6 +615,7 @@ private struct TranscriptPage: View {
                 goToEnd(animated: false)
             }
             .onAppear {
+                presentation.rowsWillChange = Self.lettingGo(of: $opening, at: $position)
                 // Back reveals the same scroll view. Its reading position
                 // belongs to the person unless they were following the end.
                 if opening == nil, presentation.isFollowing { pinToEnd() }
@@ -635,6 +628,21 @@ private struct TranscriptPage: View {
                 stopReading?()
                 stopReading = nil
             }
+    }
+
+    /// A tap that changes the rows is the reader's, as a scroll is, and lets
+    /// go of the place held for them. A card keeps its hold: deciding it is
+    /// what takes the reader back to the live end.
+    private static func lettingGo(of opening: Binding<String?>, at position: Binding<ScrollPosition>) -> () -> Void {
+        {
+            guard let held = opening.wrappedValue, held != TranscriptList.approvalID,
+                  held != TranscriptPage.questionID else { return }
+            opening.wrappedValue = nil
+            // The position still names the held row. The scroll view would
+            // keep that row still as the rows change, and move the one the
+            // reader tapped.
+            position.wrappedValue = ScrollPosition(idType: String.self)
+        }
     }
 
     private func revealMeasuredPassage(_ anchor: String, resting: UnitPoint?) {

@@ -1249,17 +1249,56 @@ struct TranscriptPresentationTests {
         #expect(!presentation.isFollowing)
     }
 
-    @Test func onlyWhatThePersonOpensFoldsOrGrowsCountsAsTheirRowChange() async throws {
+    /// What the scroll position names once Find has closed on a match.
+    enum NamedRow: CaseIterable { case none, theMatch, aCardBelowTheBlocks }
+
+    @Test(arguments: NamedRow.allCases)
+    func aNewSearchStartsWhereThePersonIsReading(positionNames named: NamedRow) async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("signature", near: nil)
+        let last = try #require(presentation.find?.selected)
+        let match = try #require(presentation.find?.results.first { match in
+            presentation.blocks.contains { $0.id == match.id.block && isProse($0) }
+        })
+        try #require(match.id.block != last.id.block)
+        while presentation.find?.selected != match { presentation.findPrevious() }
+        presentation.leftEnd()
+        presentation.settled(on: match.anchor)
+        presentation.endFind()
+
+        presentation.beginFind()
+        let id: String? = switch named {
+        case .none: nil
+        case .theMatch: match.anchor
+        case .aCardBelowTheBlocks: "card"
+        }
+        presentation.setFindQuery("signature", near: id)
+        let start = named == .aCardBelowTheBlocks ? last : match
+        #expect(presentation.find?.selected?.id.block == start.id.block)
+    }
+
+    @Test func thePageIsToldBeforeWhatThePersonOpensFoldsOrGrows() async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .long))
         let presentation = try #require(hub.conversation).presentation
         try await settled("the transcript is arranged") { presentation.isReady }
-        let before = presentation.rowChanges
+        var toldOfLevel = false
+        presentation.rowsWillChange = { toldOfLevel = true }
         hub.transcriptDisplay.setLocal(.tools)
         try await settled("the transcript uses Tools") { presentation.arrangedVerbosity == .tools }
+        #expect(!toldOfLevel)
         let call = try #require(presentation.blocks.last { $0.isCall })
         func isOpen() -> Bool? { presentation.blocks.first { $0.id == call.id }.flatMap(stepIsOpen) }
         try #require(isOpen() == false)
+        // How the call stood each time the page was told.
+        var told: [Bool?] = []
+        var grown: [Int] = []
+        presentation.rowsWillChange = {
+            told.append(isOpen())
+            grown.append(presentation.previewGrowth(of: call.id, at: "result/0"))
+        }
 
         // The last call's own output holds these words.
         presentation.beginFind()
@@ -1267,14 +1306,15 @@ struct TranscriptPresentationTests {
         #expect(isOpen() == true)
         presentation.endFind(keepingPassage: false)
         #expect(isOpen() == false)
-        #expect(presentation.rowChanges == before)
+        #expect(told.isEmpty)
 
         presentation.toggle(call.id)
-        #expect(presentation.rowChanges == before + 1)
+        #expect(told == [false])
         presentation.growPreview(call.id, at: "result/0")
-        #expect(presentation.rowChanges == before + 2)
+        #expect(told == [false, true])
         presentation.toggle(call.id)
-        #expect(presentation.rowChanges == before + 3)
+        #expect(told == [false, true, true])
+        #expect(grown == [0, 0, 1])
     }
 
     @Test func aCodeBlockOpenedInFullStaysOpenUntilFoldedAndCountsAsNoRowChange() async throws {
@@ -1282,14 +1322,15 @@ struct TranscriptPresentationTests {
         let presentation = scope.presentation
         let ids = presentation.blocks.filter(isProse).map(\.id)
         try #require(ids.count > 1)
-        let before = presentation.rowChanges
+        var told = 0
+        presentation.rowsWillChange = { told += 1 }
 
         presentation.showCodeBlock(ids[0], inFull: true)
         #expect(presentation.openCodeBlocks.contains(ids[0]))
         #expect(!presentation.openCodeBlocks.contains(ids[1]))
         presentation.showCodeBlock(ids[0], inFull: false)
         #expect(!presentation.openCodeBlocks.contains(ids[0]))
-        #expect(presentation.rowChanges == before)
+        #expect(told == 0)
         #expect(presentation.isFollowing)
     }
 

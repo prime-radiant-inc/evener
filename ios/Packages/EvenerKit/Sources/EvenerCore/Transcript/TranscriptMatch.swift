@@ -32,6 +32,11 @@ public struct TranscriptMatch: Identifiable, Hashable, Sendable {
         return "find-row:\(id.block)"
     }
 
+    /// Whether `id` names a match's own row, and not a block.
+    static func isAnchor(_ id: String) -> Bool {
+        id.hasPrefix("find:") || id.hasPrefix("find-row:")
+    }
+
     func containsAnchor(_ anchor: String) -> Bool {
         anchor == self.anchor || anchor == afterAnchor || anchor == sourceAnchor
     }
