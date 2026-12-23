@@ -78,6 +78,14 @@ extension ToolSummary {
             Text("Started an agent", comment: "Evidence page title: the agent handed work to another agent.")
         case .message:
             Text("Sent a message", comment: "Evidence page title: the agent sent a message to another agent.")
+        case .jobWatch(let operation, _):
+            switch operation {
+            case "list": Text("Listed watches", comment: "Evidence page title: the agent listed its watches.")
+            case "inspect": Text("Checked a watch", comment: "Evidence page title: the agent checked a watch.")
+            case "clear": Text("Cleared a watch", comment: "Evidence page title: the agent cleared a watch.")
+            case "create": Text("Set a watch", comment: "Evidence page title: the agent set a watch.")
+            default: Text("Used a tool", comment: "Evidence page title: the agent called a tool, whose own name is on the page.")
+            }
         default:
             evidenceTitle
         }
