@@ -609,6 +609,7 @@ export class BodyHydrator {
       if (layered !== undefined) return layered;
     }
     const layers: TurnLayer[] = [];
+    let lastFresh: TurnModel | undefined;
     const next = layerRows(turns, (turn) => {
       const held = view.turns.get(turn);
       if (held !== undefined) {
@@ -620,10 +621,11 @@ export class BodyHydrator {
       }
       const fresh = this.#layerTurn(turn);
       view.turns.set(turn, fresh.layer);
-      view.lastTurn = new WeakRef(turn);
+      lastFresh = turn;
       layers.push(fresh.layer);
       return fresh.layered;
     });
+    if (lastFresh) view.lastTurn = new WeakRef(lastFresh);
     view.lists.set(turns, { layered: new WeakRef(next), revision: this.#bodyRevision, turns: layers });
     return next;
   }
@@ -667,14 +669,13 @@ export class BodyHydrator {
       if (prior && rendered && source?.items[index] === item) {
         const dependency = prior.bodies[index];
         if (prior.revision === this.#bodyRevision || this.#bodyMatches(dependency)) {
-          bodies.push(dependency);
+          bodies[index] = dependency;
           return rendered.items[index] ?? item;
         }
       }
       const transcriptKey = item.transcriptKey;
-      bodies.push(
-        transcriptKey === undefined ? undefined : { transcriptKey, token: this.#bodies.get(transcriptKey)?.token },
-      );
+      bodies[index] =
+        transcriptKey === undefined ? undefined : { transcriptKey, token: this.#bodies.get(transcriptKey)?.token };
       return this.layerItem(item, false);
     });
     const layered = items === turn.items ? turn : { ...turn, items };

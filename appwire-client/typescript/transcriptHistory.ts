@@ -713,8 +713,8 @@ function overlayDisplayItem(overlayItem: OverlayItem, imageSessionRoute: string 
   // A live (status inProgress) agentMessage/reasoning item renders only from
   // pendingText (AgentMessageItem.tsx, RawItemView.tsx) - pendingText has no
   // wire counterpart (types.gen.ts's ThreadItem carries none), so it never
-  // survives wireItemToModel above and has to be minted here, from the
-  // overlay's own accumulated text, every time this item is displayed.
+  // survives wireItemToModel. Each new overlay fragment supplies the
+  // accumulated text for its display item.
   if (item.status === "inProgress" && item.text) item.pendingText = [item.text];
   displayedOverlayItems.set(overlayItem, { route: imageSessionRoute, item });
   return item;

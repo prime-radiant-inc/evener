@@ -493,6 +493,12 @@ describe("BodyHydrator", () => {
     expect(recorded[1]?.items[0]).toBe(previous[1]?.items[0]);
     expect.soft(siblingReads).toBe(0);
 
+    siblingReads = 0;
+    const refreshed = layerHydratedTurns([{ ...history }, { ...update }], hydrator);
+    expect(refreshed[0]?.items[0]?.text).toBe("BODY_1");
+    expect(refreshed[1]?.items[0]).toBe(previous[1]?.items[0]);
+    expect(siblingReads).toBe(0);
+
     priorItemReads = 0;
     hydrator.remember([bodyOf(wireItem(2, "BODY_2_LATEST", { turnId: "turn_2", version: 9 }))]);
     const next = layerHydratedTurns(turns, hydrator);
