@@ -274,6 +274,51 @@ func TestToolsOnlyChildEnforcesSubagentIsolation(t *testing.T) {
 	if !slices.Contains(defNames, "read_file") || !slices.Contains(defNames, "memory_read") {
 		t.Fatalf("ToolsOnlyChild should retain read_file and memory_read (got %v)", defNames)
 	}
+
+	// Background shell reminders on ToolsOnlyChild must not promise the root's
+	// automatic wake loop or instruct communicate/job_watch.
+	rootSess, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:        true,
+		DisableSubagents: true,
+		testOnly:         testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(ToolsOnly root): %v", err)
+	}
+	defer rootSess.Close()
+	childShell, err := sess.InvokeExternalTool(t.Context(), "child-bg-1", "shell", json.RawMessage(`{"command":"printf 'CHILD_BG'","mode":"background"}`))
+	if err != nil || childShell.IsError {
+		t.Fatalf("child background shell: res=%+v err=%v", childShell, err)
+	}
+	rootShell, err := rootSess.InvokeExternalTool(t.Context(), "root-bg-1", "shell", json.RawMessage(`{"command":"printf 'ROOT_BG'","mode":"background"}`))
+	if err != nil || rootShell.IsError {
+		t.Fatalf("root background shell: res=%+v err=%v", rootShell, err)
+	}
+	stripJobID := func(out string) string {
+		start := strings.Index(out, "<system-reminder>")
+		end := strings.Index(out, "</system-reminder>")
+		if start < 0 || end < start {
+			return ""
+		}
+		rem := out[start:end]
+		if idx := strings.Index(rem, "log job:"); idx >= 0 {
+			if closeIdx := strings.Index(rem[idx:], ")"); closeIdx >= 0 {
+				rem = rem[:idx] + "log job:<id>" + rem[idx+closeIdx:]
+			}
+		}
+		return rem
+	}
+	childRem := stripJobID(childShell.Output)
+	rootRem := stripJobID(rootShell.Output)
+	if childRem == "" || rootRem == "" {
+		t.Fatalf("expected <system-reminder> on both child (%q) and root (%q)", childShell.Output, rootShell.Output)
+	}
+	if childRem == rootRem {
+		t.Fatalf("ToolsOnlyChild background shell reminder must differ from ToolsOnly root wake-loop reminder: both=%q", childRem)
+	}
+	if strings.Contains(childRem, "communicate") || strings.Contains(childRem, "job_watch") {
+		t.Fatalf("ToolsOnlyChild reminder must not instruct unavailable tools: %q", childRem)
+	}
 }
 
 func TestInvokeExternalToolRefusesNativeSession(t *testing.T) {

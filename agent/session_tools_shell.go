@@ -214,7 +214,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 					return "", errors.New("shell jobs require an initialized JobManager")
 				}
 				shellArgs = applyShellTimeoutPolicy(deps, shellArgs)
-				return marshalShellToolResultForMode(runShell(ctx, s.jobManager, se, shellArgs), shellToolResultMaxChars(reg), shellToolResultMaxLines(reg), s.cfg.TurnEndsProcess, s.resultToolName(), s.cfg.ToolsOnly)
+				return marshalShellToolResultForMode(runShell(ctx, s.jobManager, se, shellArgs), shellToolResultMaxChars(reg), shellToolResultMaxLines(reg), s.cfg.TurnEndsProcess, s.resultToolName(), s.cfg.ToolsOnly, s.cfg.ToolsOnlyChild)
 			}
 			return runBufferedShell(ctx, env, deps, shellArgs)
 		},
@@ -673,10 +673,10 @@ func shellToolResultMaxLines(reg *tool.Registry) int {
 }
 
 func marshalShellToolResult(res shellResult, maxChars, maxLines int, turnEndsProcess bool, resultToolName string) (tool.StateResult, error) {
-	return marshalShellToolResultForMode(res, maxChars, maxLines, turnEndsProcess, resultToolName, false)
+	return marshalShellToolResultForMode(res, maxChars, maxLines, turnEndsProcess, resultToolName, false, false)
 }
 
-func marshalShellToolResultForMode(res shellResult, maxChars, maxLines int, turnEndsProcess bool, resultToolName string, noResultTool bool) (tool.StateResult, error) {
+func marshalShellToolResultForMode(res shellResult, maxChars, maxLines int, turnEndsProcess bool, resultToolName string, noResultTool, noAutoWake bool) (tool.StateResult, error) {
 	// complete-or-handle (spec §0.6): within-bound results carry a settle
 	// closure. Apply both layers — ride-whole budget (shellRideWholeBytes)
 	// and tool-result char bound (maxChars) — to decide keep vs discard.
@@ -698,6 +698,7 @@ func marshalShellToolResultForMode(res shellResult, maxChars, maxLines int, turn
 		TurnEndsProcess: turnEndsProcess,
 		ResultToolName:  resultToolName,
 		NoResultTool:    noResultTool,
+		NoAutoWake:      noAutoWake,
 	}
 	if res.RunningInBackground {
 		out.Mode = string(shellModeBackground)
@@ -993,6 +994,9 @@ func formatBackgroundShellReminder(out shellToolResult, promoted bool) string {
 		lead = fmt.Sprintf("Running in background (log job:%s).", out.JobID)
 	}
 	if out.NoResultTool {
+		if out.NoAutoWake {
+			return lead + " Nothing wakes this run automatically; ending your turn finishes this run. Run commands whose results you need in the foreground and deliver your final response only once the results are in."
+		}
 		if out.TurnEndsProcess {
 			return fmt.Sprintf(
 				`%s One-shot: unwatched jobs stop at turn end. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or end your turn without calling a tool (no sleep/polling/killing). Use output_match instead to wake when ready.`,
@@ -1059,6 +1063,9 @@ type shellToolResult struct {
 	// NoResultTool marks a ToolsOnly session that has no result tool so
 	// background reminders tell the model to end its turn without calling a tool.
 	NoResultTool bool `json:"-"`
+	// NoAutoWake marks a ToolsOnlyChild session whose delegated run has no
+	// background wake loop so background reminders never promise an auto-wake.
+	NoAutoWake bool `json:"-"`
 }
 
 func shellStringPtrOrNil(s string) *string {
