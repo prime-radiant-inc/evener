@@ -231,7 +231,8 @@ reply keep `heading1` to `heading4`.
 
 `SectionHeader` takes an optional count. Board 16 shows no count on the
 Board's section headers, because the jump strip carries the counts; search
-results keep theirs.
+results keep theirs, and so does a pinned section, which the strip does not
+count.
 
 At the default text size the boards use only six sizes: 34, 22, 20, 17, 15
 and 13. Board 2 removes five older settings from the transcript: SF at 12
@@ -697,7 +698,6 @@ the same change.
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
 | The current match is marked where it stands, on the accent fill in its block on wash | A reply's code block marks it in the block (`CodeMatchRow`), with the match's line under the block where it is cut off or off its side. A reply's paragraph or heading, and a sent message with its marks reversed, are marked in place: at any length once Find closes, and up to 480 characters while Find is open, unless the block is taller than the room. Lists, quotes and tables are not marked in place. Anything not marked in place shows the match as a `FindPassage` on the accent fill in a wash block, beneath the block once Find closes. While Find is open a block of plain text (a paragraph without links or styling, a message without files) that is over 480 characters or taller than the room is split into plain-text fragments with the passage between them; a sent message split this way gets the passage on the accent fill, not reversed marks. A notification shows `NotificationFindRows`. Other matches inside a code block, a table, a call's text and a notification's text are not marked in place, though Find counts them: `MarkdownRow.marking(_:)` skips code blocks and tables, and `rowContent` (`TranscriptBlockView.swift`) and `NotificationRow`/`FoldedNotice` (`NoticeViews.swift`) never read the query, so each would have to take it |
 | A row opened by a tap stays where it was tapped | After Find closes on a match in the last screenful, the first row opened by a tap rises by its own growth: letting go of the match's place (`opening` in `TranscriptView.swift`) does not stop the scroll view from making that move |
-| A section header shows no count; the jump strip carries them (board 16, which draws no pinned section) | A pinned section's header shows its count (`BoardPinnedSections` in `BoardSections.swift`), because the strip has no place for pinned sections |
 | No tint grounds (board 2) | `Signal.tint` is the ground behind command output that colors its background (`CommandOutputView.swift`) |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
 | At the accessibility sizes a Needs you row's state word has its own line, its project and age are the last one, and no line starts with a dot (board 21) | They share one line, which wraps, so the age can start a line with its dot (`BoardSessionRow.swift`) |
