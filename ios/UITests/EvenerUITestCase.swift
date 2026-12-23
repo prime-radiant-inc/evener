@@ -185,6 +185,8 @@ class EvenerUITestCase: XCTestCase {
 
     /// The transcript extends under the heading, live status and composer.
     /// Start the drag in the gap between them, even with a multiline draft.
+    /// Fast: a slow drag can become a touch and hold, which opens a menu or
+    /// selects a word and leaves the keyboard up.
     func dismissTranscriptKeyboard() {
         let keyboard = app.keyboards.firstMatch
         guard keyboardIsVisible(keyboard) else { return }
@@ -197,7 +199,7 @@ class EvenerUITestCase: XCTestCase {
         let start = transcript.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: frame.width * 0.45, dy: (top + bottom) / 2 - frame.minY))
         let end = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.85))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.1)
         waitUntil("the keyboard has cleared the conversation") {
             !self.keyboardIsVisible(keyboard)
         }
