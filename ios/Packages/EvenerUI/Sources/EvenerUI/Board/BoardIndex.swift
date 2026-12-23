@@ -57,7 +57,6 @@ struct BoardIndex: View {
             .overlay(alignment: .top) { Hairline() }
             .overlay(alignment: .bottom) { Hairline() }
             .padding(.horizontal, Metrics.pageMargin)
-            .padding(.bottom, 18)
         }
     }
 

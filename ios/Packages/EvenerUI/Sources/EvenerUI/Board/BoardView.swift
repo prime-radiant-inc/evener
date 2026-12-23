@@ -236,7 +236,7 @@ private struct BoardContent: View {
                 if !hub.deck.cards.isEmpty, app.offersNotifications {
                     BoardNotificationOffer(app: app)
                         .padding(.horizontal, Metrics.pageMargin)
-                        .padding(.bottom, Space.xl)
+                        .padding(.top, Space.m)
                 }
                 BoardDeck(hub: hub, saysWhenEmpty: hasLive)
                     .id(BoardDestination.needsYou)
