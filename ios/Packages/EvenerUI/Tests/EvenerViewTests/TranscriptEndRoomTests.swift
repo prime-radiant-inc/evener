@@ -1,3 +1,4 @@
+import AppWireTypes
 import EvenerDesign
 import Foundation
 import HubPairing
