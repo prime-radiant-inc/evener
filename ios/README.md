@@ -317,8 +317,8 @@ wrapped lines of rendered text. What a failed call said went wrong is in the
 code style: shown whole up to six lines, and as its last three when it is
 longer, with the whole of it in the full details. A failed call whose result
 holds more than words is cut as a successful call's is, except that its words
-keep their last lines by the same rule and an object's own `error`, `stderr`
-and `message` fields come first, in that order. A watch call shows its
+keep their last lines by the same rule and the result's own top-level `error`,
+`stderr` and `message` fields come first, in that order. A watch call shows its
 watches. The block's last
 row, **Full details**, opens the complete recorded evidence, and says how many
 lines the glance left out, how a command ended and how long it ran, or that
