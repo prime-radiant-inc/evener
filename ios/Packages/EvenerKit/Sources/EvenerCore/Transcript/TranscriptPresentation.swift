@@ -100,6 +100,10 @@ public final class TranscriptPresentation {
     /// Rises each time the person sends a message from this phone. A view
     /// away from the live end goes there when it does.
     public private(set) var sends = 0
+    /// Rises each time the person opens or folds something in the transcript,
+    /// or taps Show more. What Find opens by itself and a level change do
+    /// not count.
+    public private(set) var rowChanges = 0
 
     @ObservationIgnored private let transcript: SessionTranscript
     @ObservationIgnored private let thread: ThreadStore
@@ -172,6 +176,7 @@ public final class TranscriptPresentation {
     /// Opens what the block folds, or folds it again: an action group, a
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
+        rowChanges += 1
         if find != nil, blocks.first(where: { $0.id == blockID })?.isCall == true {
             find?.manuallyToggledCalls.insert(blockID)
         }
@@ -211,6 +216,7 @@ public final class TranscriptPresentation {
     /// The person tapped the Show more at `place` in the opened call's
     /// preview. They are reading that row, so it leaves the live end.
     public func growPreview(_ blockID: String, at place: String) {
+        rowChanges += 1
         leftEnd()
         previewGrowth[blockID, default: [:]][place, default: 0] += 1
         saveFolds()
