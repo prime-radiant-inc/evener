@@ -37,7 +37,7 @@ extension View {
 
     /// Lets touch and hold select this text, unless the Markdown around it
     /// has `markdownSelectionDisabled()`.
-    func markdownSelection() -> some View {
+    public func markdownSelection() -> some View {
         modifier(MarkdownSelection())
     }
 }

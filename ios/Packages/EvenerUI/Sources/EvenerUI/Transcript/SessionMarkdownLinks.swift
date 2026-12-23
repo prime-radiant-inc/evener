@@ -66,7 +66,8 @@ private final class TitleLists {
     func release() { observations = [] }
 }
 
-/// Short Markdown that takes the surrounding session's destinations.
+/// Short Markdown that takes the surrounding session's destinations. Its
+/// text can be selected, except in a view with `markdownSelectionDisabled()`.
 struct SessionMarkdownText: View {
     let source: String
     let style: TextStyle
@@ -74,30 +75,18 @@ struct SessionMarkdownText: View {
     /// The one match marked once Find has closed.
     let keptMatch: TranscriptMatch?
     let linkInk: Color
-    /// Whether touch and hold selects a word. False for words that carry the
-    /// app's own menu, which the same touch opens.
-    let isSelectable: Bool
     @Environment(\.markdownLinks) private var links
 
     init(_ source: String, style: TextStyle = .message, findWords: String = "", keptMatch: TranscriptMatch? = nil,
-         linkInk: Color = Theme.accentInk, isSelectable: Bool = true) {
+         linkInk: Color = Theme.accentInk) {
         self.source = source
         self.style = style
         self.findWords = findWords
         self.keptMatch = keptMatch
         self.linkInk = linkInk
-        self.isSelectable = isSelectable
     }
 
     var body: some View {
-        if isSelectable {
-            words.textSelection(.enabled)
-        } else {
-            words.textSelection(.disabled)
-        }
-    }
-
-    private var words: some View {
         // Marked before links resolve: a bare id's title replaces text that
         // Find's matches are located in.
         var text = links(Self.marked(source, findWords: findWords, keptMatch: keptMatch))
@@ -107,6 +96,7 @@ struct SessionMarkdownText: View {
         return Text(text)
             .textStyle(style)
             .tint(linkInk)
+            .markdownSelection()
     }
 
     /// The rendered source with `keptMatch`, or else each of Find's matches,

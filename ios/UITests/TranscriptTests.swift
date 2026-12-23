@@ -2120,11 +2120,7 @@ final class TranscriptTests: EvenerUITestCase {
     func testHoldingASentMessageOpensOneMenu() {
         openLongConversation()
         scrollBack(to: "transcript.row.user").press(forDuration: 1.2)
-        let select = waitFor("transcript.menu.select")
-        waitUntilStill(select, "the message's menu is at rest")
-        shot("transcript-message-one-menu")
-        // The system's edit menu holds menu items; the app's holds buttons.
-        XCTAssertFalse(app.menuItems.firstMatch.exists, "the system's edit menu opened too")
+        let select = checkOnlyTheAppsMenuOpened("transcript-message-one-menu")
 
         // The same query finds the edit menu where a range is picked.
         select.tap()
@@ -2303,7 +2299,7 @@ final class TranscriptTests: EvenerUITestCase {
         _ name: String, file: StaticString = #filePath, line: UInt = #line
     ) -> XCUIElement {
         let select = waitFor("transcript.menu.select", file: file, line: line)
-        waitUntilStill(select, "the reply's menu is at rest", file: file, line: line)
+        waitUntilStill(select, "the app's menu is at rest", file: file, line: line)
         shot(name)
         // The system's edit menu holds menu items; the app's holds buttons.
         XCTAssertFalse(app.menuItems.firstMatch.exists, "the system's edit menu opened too", file: file, line: line)
