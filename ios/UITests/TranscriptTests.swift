@@ -3042,6 +3042,9 @@ final class TranscriptTests: EvenerUITestCase {
             if dy <= 15 { break }
             drag(transcript, by: min(dy, transcript.frame.height * 0.35), velocity: .fast)
         }
+        // A finger that lands while the page still glides stops the page and
+        // never reaches the code's own sideways scroll.
+        waitUntilStill(code, "the code came to rest")
         shot("code-pan")
         let paragraph = try XCTUnwrap(onScreen("transcript.row.assistant"))
         let clock = try XCTUnwrap(onScreen("transcript.timestamp"))
