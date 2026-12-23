@@ -43,7 +43,7 @@ import { isConfirmedCrashedSession, isTopLevelSession } from "../../../shell/rai
 import { navigate, paneToURL, refParam } from "../../../shell/routing";
 import { SessionMenu, type SessionMenuProps, type SessionMenuTurnVerbs } from "../../../shell/sessionMenu/SessionMenu";
 import { cadenceStateFor } from "../../../shell/sessionStatus";
-import { useIsMobile } from "../../../shell/useIsMobile";
+import { useIsMobile, useMediaQuery } from "../../../shell/useIsMobile";
 import { useWorkspaceStore } from "../../../shell/workspace";
 import { selectLocation } from "../../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../../stores/navigation/shutdownConvergence";
@@ -103,9 +103,6 @@ const CLASS = {
 // fresh [] identity every render.
 const EMPTY_FRAME_TIMES: number[] = [];
 
-// Below this viewport height the session menu cannot hold one more row.
-const FIND_MENU_MIN_VIEWPORT_HEIGHT = 480;
-
 // The cadence and work-time readouts own their clocks so a tick re-renders
 // only those visible time consumers, never the session menu and other
 // controls sharing this chrome. Cadence ticks on NOW_TICK_MS and whole-second
@@ -141,6 +138,7 @@ export function SessionChrome({
   // The collapsed composer menu carries turnVerbs; ConversationBody's recovery fallback does not.
   const headerOwnsInspection = (placement === "composer" || turnVerbs !== undefined) && owningPaneType === "session";
   const isMobile = useIsMobile();
+  const shortMenu = useMediaQuery("(max-height: 479px)");
   const [verbosityOpen, setVerbosityOpen] = useState(false);
   const toasts = useToasts();
   // The Overview menu item's checked state is the sidebar open ON THIS
@@ -326,11 +324,9 @@ export function SessionChrome({
             onOpenVerbosity={() => setVerbosityOpen(true)}
             // The menu must show every item without scrolling on a landscape
             // phone, and it has no row to spare there; Find stays reachable
-            // through the palette. Read when the menu's items are built.
+            // through the palette.
             onFind={
-              headerOwnsInspection || window.innerHeight < FIND_MENU_MIN_VIEWPORT_HEIGHT
-                ? undefined
-                : () => requestFindInSession(sessionRef, { target: paneId })
+              headerOwnsInspection || shortMenu ? undefined : () => requestFindInSession(sessionRef, { target: paneId })
             }
             // The composer's two row mounts carry the turn verbs (the
             // header comment on the prop says why the footer and rail
