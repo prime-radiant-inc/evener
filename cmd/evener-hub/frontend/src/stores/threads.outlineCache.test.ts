@@ -1708,6 +1708,18 @@ describe("cached outline open", () => {
       await act(() => result.current[0].loadOlder());
       expect(result.current[0].hasNewer).toBe(false);
       expect(ids(result.current[0].model)).not.toContain(oldNotice.key);
+      const middle = notice("notice:middle", "turn_old", 59);
+      await act(() => emitOverlayUpsert(client, middle));
+      const first = result.current[0].model?.turns[0];
+      expect(first?.items.at(-1)?.id).toBe(middle.key);
+      const latest = notice("notice:latest", "turn_new", 138);
+      await act(() => emitOverlayUpsert(client, latest));
+      for (const reader of result.current) expect(ids(reader.model)).toContain(latest.key);
+      expect(result.current[0].model?.turns[0]).toBe(first);
+
+      await act(() => emitOverlayUpsert(client, notice(middle.key, "turn_new", 139)));
+      expect(result.current[0].model?.turns[0]?.items.at(-1)?.id).toBe(rows[59]?.id);
+      expect(ids(result.current[0].model)).toContain(middle.key);
       await act(() => result.current[0].loadOlder());
       expect(result.current[0].hasNewer).toBe(true);
       const detached = result.current[0].model;

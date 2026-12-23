@@ -78,7 +78,7 @@ import type { ComposerSourceState } from "./composer/sourceState";
 import { type ComposerSubmission, useBuiltinSubmission } from "./composer/useBuiltinSubmission";
 import { FindBar } from "./find/FindBar";
 import { useFindInSession } from "./find/useFindInSession";
-import { NOW_TICK_MS, SessionNowContext, useNowTick } from "./liveness";
+import { NOW_TICK_MS, SessionNowContext, useNowTick, useSessionNow } from "./liveness";
 import { useMarkSessionSeenOnOpen } from "./markSeen";
 import { NextNeedsYou, useNextNeedsYouMount } from "./NextNeedsYou";
 import { withoutActiveRecoveries } from "./pending/pendingMessageLiveEdge";
@@ -98,7 +98,6 @@ import {
   TranscriptBody,
   transcriptAnchorEntriesForRows,
   transcriptFirstRowIndexForTurn,
-  transcriptRowsForProjection,
   transcriptSeenDividerRowIndex,
   transcriptSourceTurnRowIndexesForRows,
   visiblePosition,
@@ -107,6 +106,7 @@ import { TranscriptDetailControl } from "./transcript/TranscriptDetailControl";
 import { SnapshotSession } from "./transcript/tools/SnapshotWorkspace";
 import { SandboxEscalationOwner, SandboxEscalationRail } from "./transcript/tools/sandboxEscalation";
 import type { TranscriptReadView } from "./transcript/transcriptReadView";
+import { createTranscriptRowPlanner } from "./transcript/transcriptRows";
 import { isDormantTranscript } from "./transcript/transcriptVisibility";
 import { useTranscript } from "./transcript/useTranscript";
 import { useConversationIdentity } from "./useConversationIdentity";
@@ -361,7 +361,6 @@ function LiveConversationBody({
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(ref));
   const isMobile = useIsMobile();
 
-  const now = useNowTick(NOW_TICK_MS);
   // While any question batch is pending, the answering surface is the
   // transcript's trailing row below (scrollable content, not the footer).
   const askPending = useAskDockPending(ref);
@@ -519,9 +518,11 @@ function LiveConversationBody({
   // is handed, or the list it scrolls to would not contain the marker.
   const seenBoundary = useSeenDivider(ref, model, tail);
   const dividerTurnId = seenBoundary.dividerTurnId ?? undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: release the previous session's retained rows on a ref change
+  const planRows = useMemo(createTranscriptRowPlanner, [ref]);
   const renderRows = useMemo(
-    () => (projection ? transcriptRowsForProjection(projection, dividerTurnId) : []),
-    [projection, dividerTurnId],
+    () => (projection ? planRows(projection, dividerTurnId) : []),
+    [planRows, projection, dividerTurnId],
   );
   const anchorEntries = useMemo(() => transcriptAnchorEntriesForRows(renderRows), [renderRows]);
   const sourceTurnRowIndexes = useMemo(() => transcriptSourceTurnRowIndexesForRows(renderRows), [renderRows]);
@@ -736,9 +737,11 @@ function LiveConversationBody({
   // owner yet. One keyed provider keeps the seat's identity through the swap.
   if (deletedRef || !model)
     return (
-      <SnapshotSession key={ref} sessionRef={deletedRef ? ref : undefined} retire={Boolean(deletedRef)}>
-        {render({ state: deletedRef ? "deleted" : "loading", content: null, footer: null, cadence: null })}
-      </SnapshotSession>
+      <SessionNowProvider>
+        <SnapshotSession key={ref} sessionRef={deletedRef ? ref : undefined} retire={Boolean(deletedRef)}>
+          {render({ state: deletedRef ? "deleted" : "loading", content: null, footer: null, cadence: null })}
+        </SnapshotSession>
+      </SessionNowProvider>
     );
 
   // A pending row is mounted content even on a turnless transcript: the
@@ -765,7 +768,6 @@ function LiveConversationBody({
         approvalPending,
         awaitingAnswer: model.awaitingAnswer,
       })}
-      now={now}
     />
   );
 
@@ -851,8 +853,6 @@ function LiveConversationBody({
       <AskDockAnnouncements ref={ref} />
     </div>
   );
-  const transcript = <SessionNowContext.Provider value={now}>{transcriptContent}</SessionNowContext.Provider>;
-
   const attentionDock =
     showDormantSurface && attentionOverlay !== undefined ? (
       <div className={styles.attentionDock} data-testid="attention-dock">
@@ -888,7 +888,7 @@ function LiveConversationBody({
           {attentionDock}
         </>
       ) : (
-        transcript
+        transcriptContent
       )}
     </div>
   );
@@ -896,7 +896,7 @@ function LiveConversationBody({
   const footer = (
     <div className={styles.footer} ref={footerRef}>
       <div className={styles.measure}>
-        <ConversationStatus sessionRef={ref} now={now} />
+        <ConversationStatus sessionRef={ref} />
         {acpPermission && (
           <ACPPermissionCard key={`${ref}:${acpPermission.requestId}`} sessionRef={ref} card={acpPermission} />
         )}
@@ -941,18 +941,30 @@ function LiveConversationBody({
   );
 
   return (
-    <SnapshotSession key={ref} sessionRef={ref} serving={model.imageSessionId}>
-      {render({ state: "live", content, footer, cadence })}
-    </SnapshotSession>
+    <SessionNowProvider>
+      <SnapshotSession key={ref} sessionRef={ref} serving={model.imageSessionId}>
+        {render({ state: "live", content, footer, cadence })}
+      </SnapshotSession>
+    </SessionNowProvider>
   );
 }
 
-function ConversationCadence({ sessionRef, state, now }: { sessionRef: string; state: CadenceState; now: number }) {
+// The single visible clock per mounted conversation. Its children arrive as
+// stable elements from the body's render, so a tick only re-renders the
+// context consumers that display time - never the transcript list owner.
+function SessionNowProvider({ children }: { children: React.ReactNode }) {
+  const now = useNowTick(NOW_TICK_MS);
+  return <SessionNowContext.Provider value={now}>{children}</SessionNowContext.Provider>;
+}
+
+function ConversationCadence({ sessionRef, state }: { sessionRef: string; state: CadenceState }) {
+  const now = useSessionNow();
   const frameTimes = useThreadsStore((s) => s.frameTimes.get(sessionRef) ?? EMPTY_FRAME_TIMES);
   return <Cadence state={state} frameTimes={frameTimes} now={now} />;
 }
 
-function ConversationStatus({ sessionRef, now }: { sessionRef: string; now: number }) {
+function ConversationStatus({ sessionRef }: { sessionRef: string }) {
+  const now = useSessionNow();
   const model = useThreadsStore((state) => state.threads.get(sessionRef));
   const reconciliationFailed = useThreadsStore((state) => state.mutationReconciliationFailures.has(sessionRef));
   if (!model) return null;

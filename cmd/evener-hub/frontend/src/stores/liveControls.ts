@@ -28,7 +28,7 @@ import { sendDrivenModel, threadsStore } from "./threads";
 
 export type SessionControl = keyof SessionControls["reason"];
 
-export function controlsFor(model: ThreadModel): SessionControls {
+export function controlsFor(model: Pick<ThreadModel, "status" | "capabilities" | "queue">): SessionControls {
   return sessionControls(model.status.type, model.capabilities, model.queue?.depth ?? 0);
 }
 

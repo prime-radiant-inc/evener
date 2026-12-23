@@ -46,6 +46,7 @@ import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import type { SessionZoomParams } from "../../zoom/intent";
 import { resetFindRequestsForTests, useFindRequest } from "../find/findRequest";
+import { FAKE_CLOCK_ONLY } from "../sessionTestUtils";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { installMobileViewport } from "../testing/mobileViewport";
 import "../../sessionPanels";
@@ -187,6 +188,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   resetFindRequestsForTests();
   resetActivitySidebarStoreForTests();
   resetFocusedActivityScopeForTests();
@@ -207,6 +209,54 @@ afterEach(() => {
 test("renders nothing for a ref with no tracked model yet (defensive - Session.tsx never mounts this before hydration in practice)", () => {
   const { container } = render(<SessionChrome ref="untracked_ref" />);
   expect(container.firstChild).toBeNull();
+});
+
+test("the work-time readout advances on its own clock without waiting for activity", async () => {
+  vi.useFakeTimers(FAKE_CLOCK_ONLY);
+  const clockStart = 1_800_000_000_000;
+  vi.setSystemTime(clockStart);
+  const ref = "local:ref_clock";
+  const fake = connectFakeClient();
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "active" },
+      evener: {
+        ref,
+        capabilities: CAPABILITIES,
+        queue: { revision: 0 },
+        workMillis: 30_000,
+        activeTurnStartedAt: clockStart - 10_000,
+      },
+    }),
+  );
+  await threadsStore.getState().ensureThread(ref);
+  setLocation(ref);
+  const other = locationWithSession("local:ref_elsewhere");
+  let unrelatedReads = 0;
+  navigationStore.setState((state) => {
+    const resources = new Map(state.resources);
+    const current = resources.get(keyID({ kind: "location", ref }));
+    if (!current) throw new Error("Missing session location");
+    const key = { kind: "location", ref: other.ref } as const;
+    resources.set(keyID(key), {
+      ...current,
+      key,
+      get data() {
+        unrelatedReads++;
+        return other;
+      },
+    });
+    return { resources };
+  });
+  unrelatedReads = 0;
+  render(<SessionChromeView ref={ref} placement="composer" />);
+  const workTime = () => Number.parseInt(screen.getByTestId("status-row-work-time").textContent ?? "", 10);
+  expect(workTime()).toBe(40);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(workTime()).toBe(41);
+  expect(unrelatedReads).toBe(0);
 });
 
 test("composes the status row and the session menu once the ref's thread is tracked", async () => {
@@ -437,27 +487,36 @@ test("SessionChrome keeps the menu entry count-free even when an outcome is omit
   expect(screen.queryByRole("menuitem", { name: "Tasks" })).toBeNull();
 });
 
-test("Session actions asks this pane's conversation to open Find, except where the menu has no room for the row", async () => {
+test("Session actions offers Find as soon as the mounted menu has room for its row", async ({ onTestFinished }) => {
+  vi.useFakeTimers(FAKE_CLOCK_ONLY);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const short = Object.assign(new EventTarget(), { matches: true });
+  vi.stubGlobal("innerHeight", 460);
+  vi.stubGlobal("matchMedia", (query: string) => (query === "(max-height: 479px)" ? short : { matches: false }));
   const user = userEvent.setup();
   const fake = connectFakeClient();
   fake.on("thread/read", () => readResponse("ref_find"));
   await threadsStore.getState().ensureThread("ref_find");
   const asked = renderHook(() => useFindRequest("ref_find", "p1"));
-  const first = render(<SessionChrome ref="ref_find" paneId="p1" />);
+  render(<SessionChrome ref="ref_find" paneId="p1" placement="composer" />);
+  await settleActivityDiscovery("ref_find");
 
   await user.click(screen.getByRole("button", { name: "Session actions" }));
+  const compactRows = screen.getAllByRole("menuitem").length;
+  await user.keyboard("{Escape}");
+  await act(async () => {
+    vi.stubGlobal("innerHeight", 520);
+    window.dispatchEvent(new Event("resize"));
+    short.matches = false;
+    short.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  await user.click(screen.getByRole("button", { name: "Session actions" }));
+  expect(screen.getAllByRole("menuitem")).toHaveLength(compactRows + 1);
   await user.click(screen.getByRole("menuitem", { name: /find/i }));
   expect(asked.result.current).toBeDefined();
-  act(() => resetFindRequestsForTests());
-  first.unmount();
-
-  // A landscape phone: every menu row must fit without scrolling.
-  vi.stubGlobal("innerHeight", 390);
-  render(<SessionChrome ref="ref_find" paneId="p1" />);
-  await user.click(screen.getByRole("button", { name: "Session actions" }));
-  expect(screen.getByRole("menuitem", { name: /rename/i })).toBeTruthy();
-  expect(screen.queryByRole("menuitem", { name: /find/i })).toBeNull();
-  vi.unstubAllGlobals();
 });
 
 test("header Find asks the owning pane's conversation to open Find", async () => {

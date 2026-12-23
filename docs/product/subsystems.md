@@ -463,6 +463,17 @@ Activity resource rows share one padding inset at each row or disclosure summary
 boundary. See [session activity](session-activity.md#client-lifetimes) for the
 presentation and retained-row recovery contracts.
 
+S05's [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
+refreshes jobs through the last displayed identity. It bounds the final request
+by the displayed jobs still missing, so new arrivals don't silently grow the
+historical window. S02's transcript and sidebar share that coverage and keep
+explicit paging available.
+
+S05's [transcript projector](../../appwire-client/typescript/transcriptProjector.ts)
+tracks source order across live updates. S02 owns per-pane row grouping,
+disclosure, measurement and editor state. Its time readouts and draft controls
+update independently of the [transcript](session-activity.md#client-lifetimes).
+
 ## Hub, hosts and sessions
 
 S06 groups projects by archive status. The browser, React Native and iPhone

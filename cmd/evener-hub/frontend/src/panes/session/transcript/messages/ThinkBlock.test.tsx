@@ -107,6 +107,26 @@ test("is memoized: the comparator ignores turn identity but tracks the current-t
   );
 });
 
+test.each([false, true])("settled thoughts skip earlier items on append, compact=%s", (compact) => {
+  let earlierReads = 0;
+  const earlier = {
+    ...item(),
+    get id() {
+      earlierReads++;
+      return "earlier";
+    },
+  };
+  const think = item({ status: compact ? "inProgress" : "completed", reasoningSummaries: [["settled"]] });
+  const items = [earlier, think, item({ id: "later" })];
+  const props = { item: think, live: compact, contentFree: compact, contentFreeLive: false };
+  const view = render(<ThinkBlock {...props} turn={{ ...turn, items }} />);
+  const disclosure = screen.getByRole("group");
+  earlierReads = 0;
+  view.rerender(<ThinkBlock {...props} turn={{ ...turn, items: [...items, item({ id: "next" })] }} />);
+  expect(screen.getByRole("group")).toBe(disclosure);
+  expect(earlierReads).toBe(0);
+});
+
 test("the reader's open state keys by the round display key, surviving the recorded item's new id", () => {
   const streaming = item({ id: "stream:r1/0:reasoning", status: "inProgress", reasoningSummaries: [["kept open"]] });
   const view = renderTools(

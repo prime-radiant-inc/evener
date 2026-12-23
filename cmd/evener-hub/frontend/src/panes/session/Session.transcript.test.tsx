@@ -14,6 +14,7 @@ import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
+import * as SessionChromeModule from "./chrome/SessionChrome";
 import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
 import { askPendingStatusChanged } from "./composer/askDock/askDockTestUtils";
 import * as ComposerModule from "./composer/Composer";
@@ -97,6 +98,9 @@ afterEach(() => {
 // --- Composer / SessionChrome placement ----------------------------------
 
 test("mounts Composer with inline session controls and no standalone footer chrome", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
+  onTestFinished(stubSessionSlots);
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
 
@@ -106,9 +110,9 @@ test("mounts Composer with inline session controls and no standalone footer chro
     </ClientProvider>,
   );
 
-  const composer = await screen.findByTestId("composer-slot");
+  const composer = await screen.findByTestId("composer-form");
   const footer = screen.getByTestId("pane-footer");
-  expect(composer.textContent).toBe("ref_a");
+  expect(composer.closest("[data-composer]")?.getAttribute("data-composer")).toBe("ref_a");
   expect(within(composer).getByTestId("session-chrome-inline")).toBeTruthy();
   expect(within(footer).queryByTestId("session-chrome")).toBeNull();
 });
@@ -125,6 +129,134 @@ test("mounts Composer even when the transcript is empty (no turns yet) - the com
 
   await screen.findByTestId("empty-state");
   expect(await screen.findByTestId("composer-slot")).toBeTruthy();
+});
+
+test("transcript changes leave the editor alone while status and draft changes reach it", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
+  onTestFinished(stubSessionSlots);
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const target = { threadId: "thr_ref_a", ref: "ref_a" };
+  const submittedInputs: unknown[] = [];
+  fake.on("thread/read", () =>
+    versionedReadResponse("ref_a", {
+      turns: [
+        {
+          id: "turn_1",
+          status: "inProgress",
+          itemsView: "full",
+          items: [{ id: "item_1", turnId: "turn_1", type: "userMessage", text: "opening", status: "completed" }],
+        },
+      ],
+    }),
+  );
+  fake.on("turn/start", (params) => {
+    submittedInputs.push(params.input);
+    return {
+      receipt: appliedReceipt(params.clientMutationId, "thr_ref_a"),
+      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+    };
+  });
+
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+
+  const editor = await screen.findByRole("textbox");
+  await flushPendingTurnsProjectionForTests();
+
+  // SkillEditor syncs its DOM (including minHeight) in a layout effect on
+  // every editor commit. Leaving a marker untouched through a frame proves
+  // the mounted composer and editor did not commit during that frame.
+  const marker = "137px";
+  editor.style.minHeight = marker;
+
+  await act(async () => {
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        ...target,
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: "inc-1", length: 2 },
+        turns: [{ id: "turn_2", status: "completed", version: 1, itemsView: "" }],
+        items: [
+          {
+            type: "agentMessage",
+            id: "item_2",
+            turnId: "turn_2",
+            text: "settled-token",
+            status: "completed",
+            position: { entry: 2, item: 0 },
+          },
+        ],
+      },
+    });
+  });
+  await screen.findByText("settled-token");
+  expect(editor.style.minHeight).toBe(marker);
+  const stream = (roundId: string, text: string) => {
+    const streamId = `${roundId}/0`;
+    const key = `stream:${streamId}:agentMessage`;
+    const turnId = "turn_1";
+    const item = { type: "agentMessage", id: key, turnId, roundId, text, status: "inProgress" };
+    fake.emitNotification({
+      method: "overlay/upserted",
+      params: { ...target, item: { key, kind: "stream", turnId, roundId, streamId, item } },
+    });
+  };
+  await act(async () => {
+    stream("r1", "stream-token");
+  });
+  await screen.findByText("stream-token");
+  expect(editor.style.minHeight).toBe(marker);
+  await act(async () => {
+    fake.emitNotification({ method: "overlay/end", params: { ...target, roundId: "r1" } });
+  });
+  await waitFor(() => expect(screen.queryByText("stream-token")).toBeNull());
+  expect(editor.style.minHeight).toBe(marker);
+
+  // Positive control: a status frame the composer reads still commits, which
+  // both swaps the control and refreshes the same editor commit witness.
+  act(() => {
+    fake.emitNotification({
+      method: "thread/status/changed",
+      params: {
+        ...target,
+        status: { type: "active" },
+        capabilities: CAPABILITIES,
+        activeTurnId: "turn_1",
+      },
+    });
+  });
+  await screen.findByTestId("composer-stop");
+  expect(screen.queryByTestId("composer-submit")).toBeNull();
+  expect(editor.style.minHeight).not.toBe(marker);
+  act(() => {
+    fake.emitNotification({
+      method: "thread/status/changed",
+      params: { ...target, status: { type: "idle" }, capabilities: CAPABILITIES },
+    });
+  });
+  await screen.findByTestId("composer-submit");
+
+  // Latest input still survives payload-only frames and submits its own text.
+  await user.type(editor, "draft-token");
+  editor.style.minHeight = marker;
+  await act(async () => {
+    stream("r2", "next-stream-token");
+  });
+  await screen.findByText("next-stream-token");
+  expect(screen.getByRole("textbox")).toBe(editor);
+  expect(editor.style.minHeight).toBe(marker);
+  expect(editor.textContent).toContain("draft-token");
+  await user.click(screen.getByTestId("composer-submit"));
+  await waitFor(() => expect(submittedInputs).toHaveLength(1));
+  expect(submittedInputs[0]).toEqual(expect.arrayContaining([{ type: "text", text: "draft-token" }]));
+  await flushPendingTurnsProjectionForTests();
 });
 
 // A real evener session's transcript is never literally turns.length === 0:

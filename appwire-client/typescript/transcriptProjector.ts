@@ -721,12 +721,20 @@ function projectTurns(
   normalized: TranscriptDisplayConfigV1,
   vector: ContentVector,
   sourceIndexOf: (item: ItemModel) => number,
+  reused: readonly TurnProjection[] = [],
 ): TurnProjection[] {
   // Rounds whose first reply already took the round key (see displayKeyFor).
   const keyedRounds = new Set<string>();
   const parts: TurnProjection[] = [];
   let projectedIndex = 0;
-  for (const turn of turns) {
+  for (const part of reused) {
+    for (const key of part.tookRoundKeys) keyedRounds.add(key);
+    parts.push(part);
+    projectedIndex += part.entryCount;
+  }
+  for (let index = reused.length; index < turns.length; index += 1) {
+    const turn = turns[index];
+    if (turn === undefined) continue;
     const part = projectTurn(turn, normalized, vector, sourceIndexOf, keyedRounds, projectedIndex);
     parts.push(part);
     projectedIndex += part.entryCount;
@@ -766,16 +774,17 @@ interface HeldProjection {
  * classification, and every other turn's entries, anchors and disclosure ids
  * all stand: only the streaming turn is re-projected.
  *
- * Correctness rests on four checks, and failing any one falls back to the full
- * derivation (projectThread). That fallback is what makes out-of-order and
- * older-sequence arrivals safe rather than special-cased.
+ * Correctness rests on four checks, and failing any one falls back to a full
+ * derivation. That fallback is what makes out-of-order and older-sequence
+ * arrivals safe rather than special-cased.
  *
  *  1. the config fingerprint is unchanged;
  *  2. the turn list has the same length and the same turn id at every index;
  *  3. every turn that changed still has the same (identity, position) item
  *     sequence, so the position-sorted document - and therefore every global
- *     sourceIndex - is unchanged. An insert, a delete or a move anywhere in a
- *     changed turn fails this and takes the full path;
+ *     sourceIndex - is unchanged. A structural change takes a full rank
+ *     derivation, which still reuses an object-identical prefix until its
+ *     authoritative ranks differ;
  *  4. a reused turn's running projected index still matches its start index,
  *     so its anchors' global indexes stay true.
  *
@@ -815,7 +824,8 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
       return held.projection;
     }
     // A changed turn whose items moved in the position-sorted document
-    // invalidates every rank at or after it, so only the full path is safe.
+    // invalidates every rank at or after it, so only the full rank derivation
+    // is safe; it retains an unchanged prefix whose ranks still match.
     for (let index = firstChanged; index < turns.length; index += 1) {
       const turn = turns[index];
       const cached = previous[index];
@@ -882,7 +892,30 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
     for (const [item, index] of byObject) {
       byIdentity.set(itemRankIdentity(item), index);
     }
-    const parts = projectTurns(model.turns, normalized, vector, (item) => byObject.get(item) ?? 0);
+    const rankByIdentity = byIdentity.size === itemCount ? byIdentity : undefined;
+    const held = this.held;
+    const heldRanks = held?.rankByIdentity;
+    const reused: TurnProjection[] = [];
+    if (held !== undefined && held.configKey === configKey && heldRanks !== undefined && rankByIdentity !== undefined) {
+      let projectedIndex = 0;
+      for (let index = 0; index < model.turns.length && index < held.parts.length; index += 1) {
+        const cached = held.parts[index];
+        const turn = model.turns[index];
+        if (cached === undefined || turn === undefined || cached.turn !== turn) break;
+        let ranksStand = true;
+        for (const item of turn.items) {
+          const identity = itemRankIdentity(item);
+          if (rankByIdentity.get(identity) !== heldRanks.get(identity)) {
+            ranksStand = false;
+            break;
+          }
+        }
+        if (!ranksStand || cached.startIndex !== projectedIndex) break;
+        reused.push(cached);
+        projectedIndex += cached.entryCount;
+      }
+    }
+    const parts = projectTurns(model.turns, normalized, vector, (item) => byObject.get(item) ?? 0, reused);
     const projection = assembleProjection(parts, normalized);
     this.held = {
       configKey,
@@ -892,7 +925,7 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
       parts,
       // A shared identity would make the identity lookup ambiguous; the
       // object-keyed map stays authoritative and reuse is disabled.
-      rankByIdentity: byIdentity.size === itemCount ? byIdentity : undefined,
+      rankByIdentity,
       projection,
     };
     return projection;

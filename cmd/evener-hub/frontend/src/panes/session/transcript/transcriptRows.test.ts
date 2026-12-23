@@ -1,8 +1,10 @@
-import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
-import { makeTranscriptDisplayConfig, projectThread } from "@evener/appwire-client";
+import type { ItemModel, ThreadModel, TranscriptProjection, TurnModel } from "@evener/appwire-client";
+import { createTranscriptProjector, makeTranscriptDisplayConfig, projectThread } from "@evener/appwire-client";
 import { describe, expect, test } from "vitest";
 import "./tools";
 import {
+  createTranscriptRowPlanner,
+  type TranscriptBodyRow,
   transcriptAnchorEntriesForRows,
   transcriptEligibleDisclosureIdsForRows,
   transcriptFirstRowIndexForTurn,
@@ -811,5 +813,287 @@ describe("transcript row indexes and disclosure ids", () => {
     // hides from the inventory.
     expect(openOnly).toContain("thought_1");
     expect(openOnly).not.toContain(group.id);
+  });
+});
+
+describe("createTranscriptRowPlanner row reuse", () => {
+  const quietYield = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+  const groupIds = (row: TranscriptBodyRow | undefined): string[] =>
+    row?.kind === "intentGroup" || row?.kind === "quietYieldGroup" ? row.entries.map((entry) => entry.item.id) : [];
+
+  function expectMatchesFreshRows(
+    rows: readonly TranscriptBodyRow[],
+    projection: TranscriptProjection,
+    showSeenDividerTurnId?: string,
+  ): void {
+    expect(rows).toEqual(transcriptRowsForProjection(projection, showSeenDividerTurnId));
+  }
+
+  interface TransitionStep {
+    readonly turns: readonly TurnModel[];
+    readonly kinds: readonly TranscriptBodyRow["kind"][];
+    readonly divider?: string;
+    readonly stable?: readonly [currentIndex: number, previousIndex: number][];
+    readonly check?: (rows: readonly TranscriptBodyRow[], projection: TranscriptProjection) => void;
+  }
+
+  const step = (
+    turns: readonly TurnModel[],
+    kinds: readonly TranscriptBodyRow["kind"][],
+    extra: Pick<TransitionStep, "divider" | "stable" | "check"> = {},
+  ): TransitionStep => ({ turns, kinds, ...extra });
+
+  function runTransitions(config: ReturnType<typeof preset>, steps: readonly TransitionStep[]): void {
+    const projector = createTranscriptProjector();
+    const plan = createTranscriptRowPlanner();
+    let previous: readonly TranscriptBodyRow[] = [];
+    for (const current of steps) {
+      const projection = projector.project(threadWith([...current.turns]), config);
+      const rows = plan(projection, current.divider);
+      expectMatchesFreshRows(rows, projection, current.divider);
+      expect(rows.map((row) => row.kind)).toEqual(current.kinds);
+      for (const [now, before] of current.stable ?? []) {
+        expect(rows.at(now)).toBe(previous.at(before));
+      }
+      current.check?.(rows, projection);
+      previous = rows;
+    }
+  }
+
+  test.each<{ name: string; config: ReturnType<typeof preset>; steps: () => readonly TransitionStep[] }>([
+    {
+      name: "streaming a tail turn",
+      config: preset("chat", { promptEvents: false }),
+      steps: () => {
+        const firstTurn = turn("turn_1", [
+          item("prompt_1", "systemMessage", { eventKind: "system_prompt", text: "session prompt" }),
+          item("user_1", "userMessage", { text: "start" }),
+          item("reply_1", "agentMessage", { text: "settled" }),
+        ]);
+        const streamingTurn = turn(
+          "turn_2",
+          [item("tail_1", "agentMessage", { status: "inProgress", pendingText: ["streaming"] })],
+          { status: "inProgress" },
+        );
+        const settledTurn = turn("turn_2", [
+          item("tail_1", "agentMessage", { text: "streamed answer", status: "completed" }),
+        ]);
+        return [
+          step([firstTurn, streamingTurn], ["item", "item", "item"]),
+          step([firstTurn, settledTurn], ["item", "item", "item"], {
+            stable: [
+              [0, 0],
+              [1, 1],
+            ],
+            check: (rows, projection) => {
+              expect(rows[2]?.kind === "item" ? rows[2].item : undefined).toBe(projection.turns[1]?.entries[0]?.item);
+              expect(rows[2]?.kind === "item" ? rows[2].item.text : undefined).toBe("streamed answer");
+            },
+          }),
+        ];
+      },
+    },
+    {
+      name: "joining and splitting a cross-turn action group",
+      config: preset("intent"),
+      steps: () => {
+        const lead = turn("turn_1", [readCall("call_1", "turn_1")]);
+        const messageTail = (text: string) => turn("turn_2", [item("tail", "agentMessage", { text })]);
+        const callTail = (output?: string) =>
+          turn("turn_2", [readCall("tail", "turn_2", output === undefined ? {} : { output })]);
+        return [
+          step([lead, messageTail("between")], ["intentGroup", "item"]),
+          step([lead, messageTail("edited between")], ["intentGroup", "item"], {
+            stable: [[0, 0]],
+          }),
+          step([lead, callTail()], ["intentGroup"], {
+            check: (rows) => expect(groupIds(rows[0])).toEqual(["call_1", "tail"]),
+          }),
+          step([lead, callTail("updated output")], ["intentGroup"], {
+            check: (rows, projection) =>
+              expect(rows[0]?.kind === "intentGroup" ? rows[0].entries[1]?.item : undefined).toBe(
+                projection.turns[1]?.entries[0]?.item,
+              ),
+          }),
+          step([lead, messageTail("done")], ["intentGroup", "item"]),
+        ];
+      },
+    },
+    {
+      name: "splitting a cross-turn group when a hidden middle turn becomes visible",
+      config: preset("intent", { promptEvents: false }),
+      steps: () => {
+        const lead = turn("turn_0", [item("lead", "userMessage", { text: "lead" })]);
+        const firstCall = turn("turn_1", [readCall("call_1", "turn_1")]);
+        const hidden = turn("turn_2", [
+          item("middle", "systemMessage", { eventKind: "system_prompt", text: "prompt" }),
+        ]);
+        const lastCall = turn("turn_3", [readCall("call_2", "turn_3")]);
+        const visible = turn("turn_2", [item("middle", "agentMessage", { text: "now visible" })]);
+        return [
+          step([lead, firstCall, hidden, lastCall], ["item", "intentGroup"], {
+            check: (rows) => expect(groupIds(rows[1])).toEqual(["call_1", "call_2"]),
+          }),
+          step([lead, firstCall, visible, lastCall], ["item", "intentGroup", "item", "intentGroup"], {
+            stable: [[0, 0]],
+          }),
+        ];
+      },
+    },
+    {
+      name: "re-grouping quiet turns and a thought boundary",
+      config: preset("intent"),
+      steps: () => {
+        const lead = turn("turn_0", [item("lead", "userMessage", { text: "lead" })]);
+        const quietTurn = turn("turn_1", [quietYield("quiet_1")]);
+        const thoughtTurn = turn("turn_2", [
+          quietYield("quiet_2"),
+          item("thought_2", "reasoning", { reasoningSummaries: [["a thought"]] }),
+        ]);
+        const callTurn = turn("turn_3", [readCall("call_3", "turn_3")]);
+        const visibleTurn = turn("turn_1", [item("quiet_1", "agentMessage", { text: "visible" })]);
+        const quietCallTurn = turn("turn_3", [quietYield("call_3")]);
+        return [
+          step([lead, quietTurn, thoughtTurn, callTurn], ["item", "quietYieldGroup", "intentGroup"], {
+            check: (rows) => expect(groupIds(rows[1])).toEqual(["quiet_1", "quiet_2", "thought_2"]),
+          }),
+          step([lead, visibleTurn, thoughtTurn, callTurn], ["item", "item", "item", "intentGroup"], {
+            stable: [[0, 0]],
+            check: (rows) => expect(groupIds(rows[3])).toEqual(["thought_2", "call_3"]),
+          }),
+          step([lead, quietTurn, thoughtTurn, quietCallTurn], ["item", "quietYieldGroup"], {
+            stable: [[0, 0]],
+            check: (rows) => {
+              const group = rows[1];
+              expect(group?.kind === "quietYieldGroup" ? group.sourceTurnIds : []).toEqual([
+                "turn_1",
+                "turn_2",
+                "turn_3",
+              ]);
+              expect(group?.kind === "quietYieldGroup" ? group.separatorTurn : undefined).toBe(quietCallTurn);
+            },
+          }),
+        ];
+      },
+    },
+    {
+      name: "moving a seen divider across a cross-turn action group",
+      config: preset("intent"),
+      steps: () => {
+        const turns = [
+          turn("turn_1", [readCall("call_1", "turn_1")]),
+          turn("turn_2", [readCall("call_2", "turn_2")]),
+          turn("turn_3", [item("tail", "agentMessage", { text: "done" })]),
+        ];
+        return [
+          step(turns, ["intentGroup", "item"]),
+          step(turns, ["intentGroup", "seenDivider", "intentGroup", "item"], {
+            divider: "turn_2",
+            stable: [[-1, -1]],
+          }),
+          step(turns, ["intentGroup", "item"], {
+            stable: [[-1, -1]],
+          }),
+        ];
+      },
+    },
+    {
+      name: "hydrating and retrying changed turns",
+      config: preset("full"),
+      steps: () => {
+        const lead = turn("turn_1", [item("user_1", "userMessage", { text: "hello" })]);
+        const omitted = turn("turn_2", [
+          item("thought_2", "reasoning", {
+            transcriptKey: "key-thought-2",
+            reasoningSummaries: [],
+            bodyOmitted: true,
+            outlineMeta: { thoughtPreview: "A preview" },
+          }),
+        ]);
+        const failed = turn("turn_3", [item("user_3", "userMessage", { text: "retry me" })], {
+          status: "failed",
+          error: { message: "provider failed" },
+        });
+        const tail = turn("turn_4", [item("reply_4", "agentMessage", { text: "waiting" })]);
+        const hydrated = turn("turn_2", [
+          item("thought_2", "reasoning", {
+            transcriptKey: "key-thought-2",
+            reasoningSummaries: [["Full thought body"]],
+            bodyOmitted: false,
+          }),
+        ]);
+        const retried = turn("turn_3", failed.items, { status: "completed" });
+        return [
+          step([lead, omitted, failed, tail], ["item", "item", "item", "turnFooter", "item"], {
+            check: (rows) => expect(rows[3]?.kind === "turnFooter" ? rows[3].showFailureEndCap : undefined).toBe(true),
+          }),
+          step([lead, hydrated, retried, tail], ["item", "item", "item", "item"], {
+            stable: [
+              [0, 0],
+              [3, 4],
+            ],
+            check: (rows, projection) => {
+              expect(rows[1]?.kind === "item" ? rows[1].item : undefined).toBe(projection.turns[1]?.entries[0]?.item);
+              expect(rows[1]?.kind === "item" ? rows[1].item.bodyOmitted : undefined).not.toBe(true);
+              expect(rows[2]?.kind === "item" ? rows[2].item : undefined).toBe(projection.turns[2]?.entries[0]?.item);
+              const anchor = transcriptAnchorEntriesForRows(rows).find((entry) => entry.id === "key-thought-2");
+              expect(anchor?.sourceItemId).toBe("thought_2");
+              expect(transcriptEligibleDisclosureIdsForRows(rows, projection)).toContain("key-thought-2");
+            },
+          }),
+        ];
+      },
+    },
+  ])("$name matches fresh derivation and keeps independent rows stable", ({ config, steps }) => {
+    runTransitions(config, steps());
+  });
+
+  test("reuses rows for equal metadata values and replans metadata-sensitive rows", () => {
+    const timingsProjection = projectThread(
+      threadWith([
+        turn("turn_1", [item("user_1", "userMessage", { text: "hello" })], { durationMs: 1500 }),
+        turn("turn_2", [item("reply_2", "agentMessage", { text: "done" })], { durationMs: 2500 }),
+      ]),
+      preset("chat"),
+    );
+    const plan = createTranscriptRowPlanner();
+    const initial = plan(timingsProjection);
+    expect(initial.map((row) => row.kind)).toEqual(["item", "item"]);
+    const cloned = { ...timingsProjection, metadata: { ...timingsProjection.metadata } };
+    const clonedRows = plan(cloned);
+    expect(clonedRows[0]).toBe(initial[0]);
+    expectMatchesFreshRows(clonedRows, cloned);
+    const timed = { ...timingsProjection, metadata: { ...timingsProjection.metadata, roundTimings: true } };
+    const timedRows = plan(timed);
+    expect(timedRows.map((row) => row.kind)).toEqual(["item", "turnFooter", "item", "turnFooter"]);
+    expect(timedRows[0]).not.toBe(initial[0]);
+    expectMatchesFreshRows(timedRows, timed);
+
+    const groupedProjection = projectThread(
+      threadWith([
+        turn("turn_1", [
+          item("system_1", "systemMessage", { transcriptKey: "key-1", eventKind: "environment", text: "one" }),
+          item("system_2", "systemMessage", {
+            transcriptKey: "key-2",
+            eventKind: "hook_completed",
+            exitCode: 1,
+            text: "two",
+          }),
+          item("system_3", "systemMessage", { transcriptKey: "key-3", eventKind: "environment", text: "three" }),
+        ]),
+      ]),
+      preset("full", { hookExits: "all" }),
+    );
+    const hookPlan = createTranscriptRowPlanner();
+    const groupedRows = hookPlan(groupedProjection);
+    expect(groupedRows.map((row) => row.kind)).toEqual(["systemGroup"]);
+    const compact: TranscriptProjection = {
+      ...groupedProjection,
+      metadata: { ...groupedProjection.metadata, hookExits: "none" },
+    };
+    const splitRows = hookPlan(compact);
+    expect(splitRows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
+    expect(splitRows[0]).not.toBe(groupedRows[0]);
+    expectMatchesFreshRows(splitRows, compact);
   });
 });

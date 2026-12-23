@@ -11,7 +11,14 @@
 // item's transcript key, never the projector's transferable
 // `round:<id>:<type>` display key, so a prepend cannot hand a key to a
 // different reply.
-import type { ItemModel, ProjectedEntry, ProjectedTurn, TranscriptProjection, TurnModel } from "@evener/appwire-client";
+import type {
+  ItemModel,
+  ProjectedEntry,
+  ProjectedTurn,
+  TranscriptMetadataVisibility,
+  TranscriptProjection,
+  TurnModel,
+} from "@evener/appwire-client";
 import {
   APPROVAL_DECISION_EVENT_KIND,
   attentionWarningNotice,
@@ -425,10 +432,12 @@ function intentSegments(
 ): {
   segmentByEntry: ReadonlyMap<string, IntentSegment>;
   spannedTurnIndexes: ReadonlySet<number>;
+  segmentEnds: ReadonlySet<number>;
 } {
   const flat = projection.turns.flatMap((turn, turnIndex) => turn.entries.map((entry) => ({ entry, turnIndex, turn })));
   const segmentByEntry = new Map<string, IntentSegment>();
   const spannedTurnIndexes = new Set<number>();
+  const segmentEnds = new Set<number>();
   const displayedFor = (item: (typeof flat)[number]) => displayedTurns[item.turnIndex] ?? displayedTurn(item.turn);
 
   const shouldSplit = (previous: number, current: number): boolean => {
@@ -504,6 +513,10 @@ function intentSegments(
       for (let span = segment.firstTurnIndex + 1; span < segment.lastTurnIndex; span += 1) {
         spannedTurnIndexes.add(span);
       }
+      if (segment.firstTurnIndex !== segment.lastTurnIndex) {
+        segmentEnds.add(segment.firstTurnIndex);
+        segmentEnds.add(segment.lastTurnIndex);
+      }
       for (const item of run) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
     };
     for (let index = cursor; index < end; index += 1) {
@@ -519,7 +532,7 @@ function intentSegments(
     addSegment();
     cursor = end;
   }
-  return { segmentByEntry, spannedTurnIndexes };
+  return { segmentByEntry, spannedTurnIndexes, segmentEnds };
 }
 
 // ---- per-turn blocks -------------------------------------------------------
@@ -764,23 +777,47 @@ function seenDividerInsertionIndex(rows: readonly TranscriptBodyRow[], boundaryI
   return next >= 0 ? next : rows.length;
 }
 
-export function transcriptRowsForProjection(
+// ---- planner reuse ---------------------------------------------------------
+
+function sameMetadata(left: TranscriptMetadataVisibility, right: TranscriptMetadataVisibility): boolean {
+  return (
+    left.roundTimings === right.roundTimings &&
+    left.tokenCounts === right.tokenCounts &&
+    left.estimatedCost === right.estimatedCost &&
+    left.systemEvents === right.systemEvents &&
+    left.promptEvents === right.promptEvents &&
+    left.hookExits === right.hookExits
+  );
+}
+
+function planTranscriptRows(
   projection: TranscriptProjection,
-  showSeenDividerTurnId?: string,
-): readonly TranscriptBodyRow[] {
+  showSeenDividerTurnId: string | undefined,
+  previousBlocks?: readonly (TurnBlockPlan | undefined)[],
+): { readonly rows: readonly TranscriptBodyRow[]; readonly blocks: readonly (TurnBlockPlan | undefined)[] } {
   const boundaryIndex =
     showSeenDividerTurnId === undefined ? -1 : projection.turns.findIndex((turn) => turn.id === showSeenDividerTurnId);
-  const displayedTurns = projection.turns.map(displayedTurn);
-  const quietBlocks = projection.turns.map(quietWakeEntries);
+  const displayedTurns: TurnModel[] = [];
+  const quietBlocks: (QuietBlock | undefined)[] = [];
+  const blocks = projection.turns.map((turn, turnIndex) => {
+    const cached = previousBlocks?.[turnIndex];
+    const matched = cached?.turn === turn ? cached : undefined;
+    displayedTurns.push(matched?.displayed ?? displayedTurn(turn));
+    quietBlocks.push(matched ? matched.quiet : quietWakeEntries(turn));
+    return matched;
+  });
   const { plans: quietPlans, coalescedTurns } = planQuietCoalescing(projection.turns, quietBlocks, boundaryIndex);
-  const { segmentByEntry, spannedTurnIndexes } = intentSegments(
+  const { segmentByEntry, spannedTurnIndexes, segmentEnds } = intentSegments(
     projection,
     displayedTurns,
     boundaryIndex,
     coalescedTurns,
   );
-  const blocks = projection.turns.map((turn, turnIndex) =>
-    planTurn(
+  // A cross-turn segment can change either neighbor's content or suppress a
+  // separator between them. Replan all its turns and retain none of them.
+  projection.turns.forEach((turn, turnIndex) => {
+    if (blocks[turnIndex] && !segmentEnds.has(turnIndex) && !spannedTurnIndexes.has(turnIndex)) return;
+    blocks[turnIndex] = planTurn(
       projection,
       turn,
       turnIndex,
@@ -788,8 +825,8 @@ export function transcriptRowsForProjection(
       quietBlocks[turnIndex],
       segmentByEntry,
       spannedTurnIndexes,
-    ),
-  );
+    );
+  });
 
   const rows: TranscriptBodyRow[] = [];
   const pushTurnBlock = (turnIndex: number) => {
@@ -833,7 +870,31 @@ export function transcriptRowsForProjection(
     rows.splice(insertion, 0, divider);
   }
 
-  return rows;
+  for (const turnIndex of segmentEnds) blocks[turnIndex] = undefined;
+  for (const turnIndex of spannedTurnIndexes) blocks[turnIndex] = undefined;
+  return { rows, blocks };
+}
+
+/** One stateful row planner per transcript surface. It keeps its last
+ * projection's independent turn blocks; a pane that renders a different thread
+ * must not share it. */
+export function createTranscriptRowPlanner(): typeof transcriptRowsForProjection {
+  let previousBlocks: readonly (TurnBlockPlan | undefined)[] | undefined;
+  let previousMetadata: TranscriptMetadataVisibility | undefined;
+  return (projection, showSeenDividerTurnId) => {
+    const metadataMatches = previousMetadata !== undefined && sameMetadata(previousMetadata, projection.metadata);
+    const planned = planTranscriptRows(projection, showSeenDividerTurnId, metadataMatches ? previousBlocks : undefined);
+    previousBlocks = planned.blocks;
+    previousMetadata = projection.metadata;
+    return planned.rows;
+  };
+}
+
+export function transcriptRowsForProjection(
+  projection: TranscriptProjection,
+  showSeenDividerTurnId?: string,
+): readonly TranscriptBodyRow[] {
+  return planTranscriptRows(projection, showSeenDividerTurnId).rows;
 }
 
 // ---- anchors, disclosure ids, and turn indexes -----------------------------

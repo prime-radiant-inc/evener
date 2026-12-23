@@ -58,7 +58,8 @@ import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
-import { FAKE_CLOCK_ONLY, readResponse, stubSessionSlots } from "./sessionTestUtils";
+import { NOW_TICK_MS } from "./liveness";
+import { FAKE_CLOCK_ONLY, readResponse, setNavigationTitle, stubSessionSlots } from "./sessionTestUtils";
 
 stubSessionSlots();
 
@@ -122,6 +123,8 @@ afterEach(() => {
 test("activity and provenance stay current without scanning unchanged rows", async ({ onTestFinished }) => {
   vi.restoreAllMocks();
   vi.useFakeTimers(FAKE_CLOCK_ONLY);
+  const clockStart = 1_800_000_000_000;
+  vi.setSystemTime(clockStart);
   const rowHeights = [80, 0];
   const geometry = installTranscriptGeometry(() => ({ width: 700, viewportHeight: 500, rowHeights }));
   const frames = holdReaderFrames();
@@ -131,6 +134,8 @@ test("activity and provenance stay current without scanning unchanged rows", asy
     stubSessionSlots();
   });
   const ref = "local:root";
+  const originalName = "t_7c1";
+  const newName = "t_7c2";
   const client = activityClient();
   const items = subagentCallItems().filter((item) => item.callId === "call_delegate_1");
   for (const item of items) {
@@ -147,6 +152,15 @@ test("activity and provenance stay current without scanning unchanged rows", asy
     return readResponse(ref, {
       id: "root",
       sessionId: "root",
+      name: originalName,
+      status: { type: "active" },
+      evener: {
+        ref,
+        capabilities: CAPABILITIES,
+        queue: { revision: 0 },
+        workMillis: 30_000,
+        activeTurnStartedAt: clockStart - 10_000,
+      },
       turns: [{ id: "turn_1", status: "completed", itemsView: "full", items }],
     });
   });
@@ -195,6 +209,36 @@ test("activity and provenance stay current without scanning unchanged rows", asy
     scans.mockClear();
   }
   expect(threadsStore.getState().threads.get(ref)?.conversationProvenance?.revision).toBe(2);
+  const heading = () => screen.getByRole("heading", { level: 2 }).textContent;
+  const workTime = () => Number.parseInt(screen.getByTestId("status-row-work-time").textContent ?? "", 10);
+  const editor = screen.getByRole("textbox", { name: "Message" });
+  expect(heading()).toBe(originalName);
+  expect(workTime()).toBe(40);
+  act(() => setNavigationTitle("local:unrelated", "t_812"));
+  expect.soft(scans.mock.calls.length, "unrelated navigation publication").toBe(0);
+  expect(heading()).toBe(originalName);
+  expect(status()).toBe("done");
+  await act(async () =>
+    client.emitNotification({
+      method: "evener/thread/name/changed",
+      params: { threadId: "root", ref, name: newName },
+    }),
+  );
+  expect(heading()).toBe(newName);
+  expect(status()).toBe("done");
+  const cadenceXs = () =>
+    Array.from(cadence.getByTestId("cadence-trace").querySelectorAll("rect"), (rect) => rect.getAttribute("x"));
+  const cadenceBefore = cadenceXs();
+  scans.mockClear();
+  // Measure the clock commit before unrelated asynchronous outbox reads finish.
+  act(() => {
+    vi.advanceTimersByTime(NOW_TICK_MS);
+  });
+  expect.soft(scans.mock.calls.length, "visible clock tick").toBe(0);
+  expect(workTime()).toBe(45);
+  expect(cadenceXs()).not.toEqual(cadenceBefore);
+  expect(status()).toBe("done");
+  expect(screen.getByRole("textbox", { name: "Message" })).toBe(editor);
   rowHeights[0] = 180;
   await act(async () => geometry.notify());
   expect(scans.mock.calls.length).toBeGreaterThan(0);

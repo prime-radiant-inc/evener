@@ -43,7 +43,7 @@ import { isConfirmedCrashedSession, isTopLevelSession } from "../../../shell/rai
 import { navigate, paneToURL, refParam } from "../../../shell/routing";
 import { SessionMenu, type SessionMenuProps, type SessionMenuTurnVerbs } from "../../../shell/sessionMenu/SessionMenu";
 import { cadenceStateFor } from "../../../shell/sessionStatus";
-import { useIsMobile } from "../../../shell/useIsMobile";
+import { useIsMobile, useMediaQuery } from "../../../shell/useIsMobile";
 import { useWorkspaceStore } from "../../../shell/workspace";
 import { selectLocation } from "../../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../../stores/navigation/shutdownConvergence";
@@ -51,7 +51,7 @@ import { navigationStore, useNavigationStore } from "../../../stores/navigation/
 import { ownerRetainedRef } from "../../../stores/recoveryFence";
 import { useSessionActivity, useSubagentCounts } from "../../../stores/sessionActivity";
 import { threadsStore, useThreadsStore } from "../../../stores/threads";
-import { Cadence, useToasts } from "../../../widgets";
+import { Cadence, type CadenceState, useToasts } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { requestFindInSession } from "../find/findRequest";
 import { forceStopAndRefresh } from "../forceStop";
@@ -60,7 +60,7 @@ import { navigationSummaryFor } from "../threadTitle";
 import { TranscriptDetailControl } from "../transcript/TranscriptDetailControl";
 import { activityActionLabel } from "./activityFormat";
 import { openSessionOverview } from "./SessionInspectionActions";
-import { StatusRow } from "./StatusRow";
+import { StatusRow, type StatusRowProps } from "./StatusRow";
 import styles from "./sessionchrome.module.css";
 import "../../sessionPanels";
 
@@ -100,12 +100,26 @@ const CLASS = {
 };
 
 // Module-level empty array so a ref with no tracked frames yet doesn't get a
-// fresh [] identity every render (Session.tsx's own frameTimes lookup does
-// the same for the header cadence).
+// fresh [] identity every render.
 const EMPTY_FRAME_TIMES: number[] = [];
 
-// Below this viewport height the session menu cannot hold one more row.
-const FIND_MENU_MIN_VIEWPORT_HEIGHT = 480;
+// The cadence and work-time readouts own their clocks so a tick re-renders
+// only those visible time consumers, never the session menu and other
+// controls sharing this chrome. Cadence ticks on NOW_TICK_MS and whole-second
+// work time on the finer WORK_TICK_MS (a 5s tick would skip four values at a
+// time - liveness.ts's WORK_TICK_MS says why). frameTimes is read here so
+// frame arrivals re-render only the trace; the cadence slot renders at every
+// viewport and its CSS reveals it below the breakpoint.
+function LiveSessionCadence({ sessionRef, state }: { sessionRef: string; state: CadenceState }) {
+  const now = useNowTick(NOW_TICK_MS);
+  const frameTimes = useThreadsStore((s) => s.frameTimes.get(sessionRef) ?? EMPTY_FRAME_TIMES);
+  return <Cadence state={state} frameTimes={frameTimes} now={now} />;
+}
+
+function LiveStatusRow({ sessionRef, model, align }: Omit<StatusRowProps, "now">) {
+  const now = useNowTick(WORK_TICK_MS);
+  return <StatusRow sessionRef={sessionRef} model={model} now={now} align={align} />;
+}
 
 export function SessionChrome({
   ref: sessionRef,
@@ -124,6 +138,7 @@ export function SessionChrome({
   // The collapsed composer menu carries turnVerbs; ConversationBody's recovery fallback does not.
   const headerOwnsInspection = (placement === "composer" || turnVerbs !== undefined) && owningPaneType === "session";
   const isMobile = useIsMobile();
+  const shortMenu = useMediaQuery("(max-height: 479px)");
   const [verbosityOpen, setVerbosityOpen] = useState(false);
   const toasts = useToasts();
   // The Overview menu item's checked state is the sidebar open ON THIS
@@ -134,13 +149,11 @@ export function SessionChrome({
   const subagents = useSubagentCounts(sessionRef);
   const activitySummary = activitySnapshot?.summary;
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(sessionRef));
-  const navigation = useNavigationStore();
-  const locationResource = selectLocation(sessionRef)(navigation);
+  const locationResource = useNavigationStore(selectLocation(sessionRef));
   const location = isNavigationUnavailable(locationResource?.error)
     ? undefined
     : (locationResource?.data as NavigationSessionLocation | undefined);
-  const navigationSession = location?.session;
-  const fallbackSession = navigationSession ?? navigationSummaryFor(sessionRef, navigation);
+  const fallbackSession = useNavigationStore((state) => location?.session ?? navigationSummaryFor(sessionRef, state));
   const eligibleFallback = fallbackSession && isTopLevelSession(fallbackSession);
   const validIdentity =
     typeof fallbackSession?.host_id === "string" &&
@@ -164,24 +177,6 @@ export function SessionChrome({
           pin_section_id: location?.pin_section_id,
         }
       : undefined;
-  // The cadence that used to live in the pane header's cadence slot: the
-  // header is hidden on mobile (2026-07-30-mobile-session-layout-design.md,
-  // decision 3), so the liveness marker relocates here. Rendered always,
-  // revealed only below the breakpoint by .cadenceSlot's own CSS - the same
-  // "panes never ask am I mobile?" rule the header channel follows. Read
-  // from the same store fields Session.tsx reads for the header copy.
-  const frameTimes = useThreadsStore((s) => s.frameTimes.get(sessionRef) ?? EMPTY_FRAME_TIMES);
-  // ConversationBody already runs one useNowTick(NOW_TICK_MS) for the
-  // transcript's own Cadence; this is a second, independent instance for the
-  // footer Cadence (widgets/cadence's own doc comment: "no timers, no
-  // Date.now()" is a rule for the pure prop-driven widgets downstream, not a
-  // ban on more than one clock owner upstream - see liveness.ts's own
-  // useNowTick doc comment: "transient by design").
-  const now = useNowTick(NOW_TICK_MS);
-  // The work-time readouts count whole seconds, so they need their own finer
-  // clock - a 5s tick would skip four values at a time (liveness.ts's
-  // WORK_TICK_MS says why).
-  const workNow = useNowTick(WORK_TICK_MS);
   if (!model) return null;
 
   // Force-stop eligibility mirrors the reach of the retired inline footer
@@ -288,7 +283,7 @@ export function SessionChrome({
       >
         {placement === "composer" ? (
           <div className={CLASS.body} data-testid="session-chrome-inline-status">
-            <StatusRow sessionRef={sessionRef} model={model} now={workNow} align={compactRung ? "end" : undefined} />
+            <LiveStatusRow sessionRef={sessionRef} model={model} align={compactRung ? "end" : undefined} />
             {/* The goal chip is gone entirely (Jesse's 2026-09-28 ruling,
                 "drop goal inline in the composer"): the composer row is
                 status and menu alone, and the goal objective stays visible
@@ -301,17 +296,16 @@ export function SessionChrome({
            .right - and with it the "..." menu - always shares this one line. */
           <div className={CLASS.body} data-testid="session-chrome-body">
             <span className={CLASS.cadenceSlot} data-testid="session-chrome-cadence">
-              <Cadence
+              <LiveSessionCadence
+                sessionRef={sessionRef}
                 state={cadenceStateFor(model.status.type, {
                   askPending: model.askPending,
                   approvalPending: model.pendingEscalations.length > 0,
                   awaitingAnswer: model.awaitingAnswer,
                 })}
-                frameTimes={frameTimes}
-                now={now}
               />
             </span>
-            <StatusRow sessionRef={sessionRef} model={model} now={workNow} />
+            <LiveStatusRow sessionRef={sessionRef} model={model} />
           </div>
         )}
         <div className={CLASS.right}>
@@ -330,11 +324,9 @@ export function SessionChrome({
             onOpenVerbosity={() => setVerbosityOpen(true)}
             // The menu must show every item without scrolling on a landscape
             // phone, and it has no row to spare there; Find stays reachable
-            // through the palette. Read when the menu's items are built.
+            // through the palette.
             onFind={
-              headerOwnsInspection || window.innerHeight < FIND_MENU_MIN_VIEWPORT_HEIGHT
-                ? undefined
-                : () => requestFindInSession(sessionRef, { target: paneId })
+              headerOwnsInspection || shortMenu ? undefined : () => requestFindInSession(sessionRef, { target: paneId })
             }
             // The composer's two row mounts carry the turn verbs (the
             // header comment on the prop says why the footer and rail

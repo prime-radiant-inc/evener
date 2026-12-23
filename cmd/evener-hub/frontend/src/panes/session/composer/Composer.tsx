@@ -67,7 +67,7 @@ import {
 } from "../../../stores/liveControls";
 import { prefsStore, usePrefsStore } from "../../../stores/prefs";
 import type { ResumeOnlySignals } from "../../../stores/recoveryFence";
-import { hasQueuedNonSend, useThreadsStore } from "../../../stores/threads";
+import { hasQueuedNonSend, useComposerModel, useThreadsStore } from "../../../stores/threads";
 import {
   Button,
   ConfirmDialog,
@@ -186,8 +186,10 @@ function isComposerOwned(root: HTMLElement, node: Node | null): boolean {
   );
 }
 
+const ComposerSurface = memo(ComposerWithSubmission);
+
 export function Composer(props: ComposerProps) {
-  if (props.submission !== undefined) return <ComposerWithSubmission {...props} submission={props.submission} />;
+  if (props.submission !== undefined) return <ComposerSurface {...props} submission={props.submission} />;
   return <ComposerWithOwnSubmission {...props} />;
 }
 
@@ -218,7 +220,7 @@ function useComposerContainerWidth(ref: RefObject<HTMLDivElement | null>, active
 
 function ComposerWithOwnSubmission(props: ComposerProps) {
   const submission = useBuiltinSubmission(props.source, props.paneId);
-  return <ComposerWithSubmission {...props} submission={submission} />;
+  return <ComposerSurface {...props} submission={submission} />;
 }
 
 function ComposerWithSubmission({
@@ -230,7 +232,7 @@ function ComposerWithSubmission({
   submission,
   onEditingChange,
 }: ComposerProps & { submission: ComposerSubmission }) {
-  const model = useThreadsStore((s) => s.threads.get(ref));
+  const model = useComposerModel(ref);
   const acceptsAttachments = model !== undefined && !hasForeignHarness(model);
   const recoveryRequired = useThreadsStore((s) => s.restartBlockingObligations.has(ref));
   // Delivery-uncertain rows do NOT fence Send here: they clear the resume-only

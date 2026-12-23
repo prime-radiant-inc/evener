@@ -933,11 +933,14 @@ cursors, and a page that never re-publishes an omitted hold leaves it omitted.
 Resolved-session replacement still retires the former evidence together.
 
 Refresh continuations yield for 100 ms between pages and stop when their view
-releases demand or the connection goes offline. The usual refresh rereads the
-displayed extent plus new rows and the final page's overhang. If the old boundary
-row was removed, the existing opaque cursor contract requires walking to the end
-to establish its absence. That worst case can read the whole collection; each
-page remains bounded and observed demand controls the walk.
+releases demand or the connection goes offline. A refresh walks through the last
+displayed row, keeping new arrivals and any rows served alongside that boundary.
+For jobs, once a page overlaps the displayed list, the client asks for at most
+the remaining displayed count on the next page. Starting one job therefore
+doesn't pull an entire page of older jobs into every subsequent refresh. Live
+samples reuse the page's cursor and limit. Explicit paging uses the normal page
+size. If a page no longer overlaps the list, the walk resumes normal pages:
+only reaching the end can establish that the old boundary disappeared.
 
 Transient failures retain useful collection rows and context and retry after 1, 2, 4, 8, 16 and then 30
 seconds, continuing at that cap while observed. Reconnect and explicit refresh
@@ -1594,6 +1597,17 @@ initial collection reads. Closing it releases that demand. This view lifetime do
 cause an `evener/thread/*` activity read for every session in the navigation
 rail; working rows and cards share the separate pulse read, as
 described under [Navigation session status](#navigation-session-status).
+
+In the web reader, a change at the live end can reuse earlier projected turns
+when their source order and display settings still match. Each pane reuses
+independent rows and recomputes groups that cross a changed turn. A new
+disclosure elsewhere leaves a settled row alone. Expanding a group still shows
+its current contents, and the list measures changes in row size.
+
+Clock ticks update the visible time and cadence readouts. Title changes in
+other sessions leave the reader in place. Incoming transcript text leaves the
+draft editor and its measured height alone. The composer observes changes to
+its own controls and checks the live thread again before sending.
 
 Interactive root sessions write entity references as Markdown links with
 human-readable labels: `job:<id>` for a shell job, `task:<id>` for a task,
