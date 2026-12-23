@@ -401,8 +401,10 @@ final class DockTests: EvenerUITestCase {
         let queued = waitFor(element("dock.waiting.row", holding: message))
         waitFor("dock.stop")
         shot("dock-queued")
-        // The actions stand at the card's trailing edge.
-        XCTAssertEqual(waitFor("dock.waiting.more").frame.maxX, queued.frame.maxX, accuracy: 1)
+        // The actions stand as far inside the card's trailing edge as its
+        // words do inside the leading one.
+        let card = waitFor("dock.waiting").frame
+        XCTAssertEqual(card.maxX - waitFor("dock.waiting.more").frame.maxX, queued.frame.minX - card.minX, accuracy: 1)
 
         // Steer now takes it out of the queue and into the turn.
         tap("dock.waiting.steerNow")
