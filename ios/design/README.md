@@ -707,11 +707,9 @@ the same change.
 | At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
 | "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
-| A page about a job or a watch names it (board 19) | A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
+| A page about a job or a watch names it (board 19) | An agent or a watch named by an id outside the first page of the session's agents or watches gets no subject line: the hub has no read for one agent or one watch, and the page asks for no more pages. A job outside its first page is read by its id (`JobLookup`) |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; no one view lays out the lines |
-| A failed call's result that is not words shows its first three items and says what was left out (board 3) | Its short form can still hide an error nested inside a list item or inside another object: an item with a title shows only its title and status, and a nested object shows its first field and counts the rest (`ToolValueContent`). The whole result is on Full details |
-| A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
 | A code block that holds a match stays in one piece, and a match in sight is marked where it is (board 18) | A block drawn as a diff or as a diagram is not marked: `DiffView` and `MermaidBlockView` report no `PassageLine`, so the match's line is always under the block (`CodeMatchRow`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
 | While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | At the accessibility text sizes neither steps aside, and the card keeps its options, with Next or Send under them (`typingInShortWindow` in `ConversationView.swift`) |
@@ -879,8 +877,12 @@ The builders and the designer made these calls; most are on no board.
   shown raw. The whole error is on the details page.
 - An opened failed call whose result is not all words keeps the last lines of
   its words by that same rule, and puts the result's own top-level `error`,
-  `stderr` and `message` fields first, in that order, with the other fields
-  after them in their usual order. The details page keeps its usual order.
+  `stderr` and `message` fields first, in that order, then the fields that
+  hold one of those deeper down, with the other fields after them in their
+  usual order. The same order holds inside each of them, and items of a list
+  that hold an error take its places first. An item with a title shows the
+  error under it, and a value too deep to list shows the error in place of
+  its count. The details page keeps its usual order.
 - A path or command on a call's line never shows a character that is not in
   it.
 - An opened call with no target heads its block with the tool's name alone.

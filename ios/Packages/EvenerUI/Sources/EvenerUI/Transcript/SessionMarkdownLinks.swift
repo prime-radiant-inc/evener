@@ -105,7 +105,8 @@ struct SessionMarkdownText: View {
     /// rendered text does not show, such as one in a link's address, marks
     /// nothing.
     static func marked(_ source: String, findWords: String, keptMatch: TranscriptMatch? = nil) -> AttributedString {
-        let matches = keptMatch.map { [$0] } ?? TranscriptMatch.occurrences(of: findWords, in: source, block: "")
+        let matches = keptMatch.map { [$0] }
+            ?? TranscriptMatch.occurrences(of: findWords, in: MarkdownLinks.searchable(source), block: "")
         var text = MarkdownLinks.inline(source, tracksSource: !matches.isEmpty)
         for case let range? in TranscriptMatch.inlineRanges(of: matches, in: text, markdownSource: source) {
             text[range].swiftUI.backgroundColor = Theme.onFill

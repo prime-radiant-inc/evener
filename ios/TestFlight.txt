@@ -1,8 +1,12 @@
-Pulling sideways on code that is wider than the screen now scrolls the code. It sometimes did nothing, or pulled out the message times instead. Try it: open a reply with a long line of code, put a finger on the code and pull left, several times and at different speeds.
+When a step fails with a structured result, the step now shows the error even when it is buried inside a list or another value, next to the name of the item that failed. Before, the error could be left out, and you had to open Full details to find it. Try it: open a step marked failed whose result is a list of fields.
 
-When a step fails, its error now wraps, so you can read what went wrong without opening Full details. Each line of the error gets up to three lines on screen. Try it: open a step marked failed and read its error.
+In older conversations, a message to an agent now looks like a message, and takes you to the agent when the app can find it. It used to look like a step about a job. Try it: open a conversation from before June 18, 2026 where one agent wrote to another, and tap the message.
 
-Code and tables inside an opened step now scroll sideways, as they do in a reply. Try it: open a step where the agent sent a message with code in it, and pull the code left.
+A page about a job now names its command even in a session with many jobs. Try it: in a long session, open a step that checked on an early job, then Full details.
+
+Find now matches words on either side of a line break inside inline code in a message you sent.
+
+A wide table in a question now fades into its card at the edge, and the gap above Retry on a failed turn matches the rest of the card.
 
 Known issues: At the accessibility text sizes on an iPhone, the buttons on the second line of Find do nothing; leave the conversation to close Find. Right after you close Find on a word near the end of a conversation, the first step you open can jump up by its own height. Fold it and it goes back. A code block inside a list or a quote can still fold as you step through its matches.
 

@@ -32,6 +32,28 @@ public enum MarkdownLinks {
         }
     }
 
+    /// `source` as Find reads a sent message: a line break inside inline code,
+    /// which `inline` draws as a space, is a space, and then every CRLF is a
+    /// LF. Any other source is returned as it is.
+    public static func searchable(_ source: String) -> String {
+        // Find reads every sent message on each key, and few need parsing.
+        guard source.contains("`"), source.contains(where: \.isNewline) else { return source }
+        let lines = source.replacingOccurrences(of: "\r\n", with: "\n")
+        let text = inline(lines, tracksSource: true)
+        var result = ""
+        var copied = lines.startIndex
+        var changed = false
+        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            guard let position = run.markdownSourcePosition, let span = Range<String.Index>(position, in: lines),
+                  span.lowerBound >= copied, lines[span].contains(where: \.isNewline) else { continue }
+            result += lines[copied..<span.lowerBound]
+            result += String(lines[span].map { $0.isNewline ? " " : $0 })
+            copied = span.upperBound
+            changed = true
+        }
+        return changed ? result + lines[copied...] : source
+    }
+
     /// Inline prose in a message bubble, question or notice keeps the author's line breaks.
     public static func inline(_ source: String, tracksSource: Bool = false) -> AttributedString {
         // Foundation's source positions drift by one for each CRLF before them.

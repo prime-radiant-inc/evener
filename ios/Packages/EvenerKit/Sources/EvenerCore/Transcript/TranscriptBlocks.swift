@@ -787,7 +787,7 @@ extension TranscriptRow {
     func searchText(isOpen: Bool) -> String {
         switch content {
         case .user(let message):
-            return message.text
+            return MarkdownLinks.searchable(message.text)
         case .note(let text):
             return text
         case .assistant(let message):

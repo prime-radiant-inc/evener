@@ -166,7 +166,8 @@ struct ToolResultContent: View {
     let parts: [ToolPayload.Part]
     var compact = false
     /// The call failed, so a compact preview shows what went wrong: the last
-    /// lines of its words, and a structured value's error fields first.
+    /// lines of its words, and a structured value's errors first, however
+    /// deep they stand.
     var failed = false
     var rendersTerminalOutput = false
     /// How a literal result sits in the page. The conversation's opened step
@@ -243,12 +244,14 @@ struct ToolField: View {
     let key: String
     let value: JSONValue
     var compact = false
+    var errorFirst = false
     var depth = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: ToolValueContent.label(key)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-            ToolValueContent(value: value, compact: compact, depth: depth + 1, field: key).previewPlace(key)
+            ToolValueContent(value: value, compact: compact, errorFirst: errorFirst, depth: depth + 1, field: key)
+                .previewPlace(key)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tool.field." + key)
@@ -260,8 +263,9 @@ struct ToolField: View {
 struct ToolValueContent: View {
     let value: JSONValue
     var compact = false
-    /// This object's own fields that say what went wrong come before its
-    /// others. The values inside it keep their order.
+    /// A failed call's preview: at every depth, what says what went wrong is
+    /// listed first, and an item or a count that would leave out an error
+    /// shows its words.
     var errorFirst = false
     var depth = 0
     var field: String?
@@ -274,7 +278,7 @@ struct ToolValueContent: View {
             if fields.isEmpty { Text("No fields").textStyle(.supporting) }
             else {
                 let listed = Self.listedKeys(fields)
-                let shown = errorFirst ? Self.errorKeysFirst(listed) : listed
+                let shown = errorFirst ? FailedResult.orderedKeys(listed, in: fields) : listed
                 let context = shown.count == fields.count ? [] : fields.keys.filter { Self.identityKeys.contains($0) }.sorted()
                 collection(count: shown.count, leftOut: PreviewLeftOut.fields) { visible in
                     ForEach(shown.prefix(visible), id: \.self) { key in
@@ -297,14 +301,16 @@ struct ToolValueContent: View {
         case .array(let items):
             if items.isEmpty { Text("No items").textStyle(.supporting) }
             else { collection(count: items.count, leftOut: PreviewLeftOut.items) { visible in
-                ForEach(0..<visible, id: \.self) { index in
-                    if index > 0 { Divider().accessibilityHidden(true) }
+                let entries = errorFirst ? FailedResult.listed(items, limit: visible) : Array(0..<visible)
+                ForEach(entries, id: \.self) { index in
+                    if index != entries.first { Divider().accessibilityHidden(true) }
                     if case .object(let fields) = items[index],
                        let heading = Self.titleKeys.first(where: { fields[$0]?.stringValue?.isEmpty == false }),
                        let title = fields[heading]?.stringValue {
                         record(title: title, heading: heading, fields: fields).previewPlace(String(index))
                     } else {
-                        ToolValueContent(value: items[index], compact: compact, depth: depth + 1).previewPlace(String(index))
+                        ToolValueContent(value: items[index], compact: compact, errorFirst: errorFirst, depth: depth + 1)
+                            .previewPlace(String(index))
                     }
                 }
             } }
@@ -331,7 +337,7 @@ struct ToolValueContent: View {
     static let identityKeys = LaunchReceiptFields.recordIdentityKeys
 
     private func property(_ key: String, _ child: JSONValue) -> some View {
-        ToolField(key: key, value: child, compact: compact, depth: depth)
+        ToolField(key: key, value: child, compact: compact, errorFirst: errorFirst, depth: depth)
     }
 
     /// Put what the record describes before its bookkeeping fields. Unknown
@@ -348,18 +354,13 @@ struct ToolValueContent: View {
         return primary.isEmpty ? keys : primary
     }
 
-    /// `keys` with those that say what went wrong ahead of the rest.
-    private static func errorKeysFirst(_ keys: [String]) -> [String] {
-        let first = ["error", "stderr", "message"].filter(keys.contains)
-        return first + keys.filter { !first.contains($0) }
-    }
-
     @ViewBuilder private func record(title: String, heading: String, fields: [String: JSONValue]) -> some View {
         let status = fields["status"]?.stringValue
         let rest = fields.filter { $0.key != heading && !(status != nil && $0.key == "status") }
         let label = VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: title).textStyle(.rowTitle).lineLimit(compact ? 2 : nil)
             if let status { Text(verbatim: Self.label(status)).textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
+            if errorFirst, let words = FailedResult.errorWords(in: .object(rest)) { ToolProse(source: words, compact: compact) }
         }
         if compact || rest.isEmpty { label }
         else {
@@ -379,7 +380,8 @@ struct ToolValueContent: View {
         let window = EntryWindow(
             of: value, compact: compact, depth: depth, expanded: showAll.count > 0, more: showMore.count)
         if window.collapsed {
-            if compact { Text("\(count) items").textStyle(.caption) }
+            if errorFirst, let words = FailedResult.errorWords(in: value) { ToolProse(source: words, compact: compact) }
+            else if compact { Text("\(count) items").textStyle(.caption) }
             else { Button("Show \(count) items") { showAll.grow() }.accessibilityIdentifier("tool.showMore") }
         } else {
             VStack(alignment: .leading, spacing: compact ? 4 : 9) {
