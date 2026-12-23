@@ -1233,6 +1233,22 @@ struct TranscriptPresentationTests {
         #expect(scope.transcript.readingAnchor == nil)
     }
 
+    @Test func growingAPreviewLeavesTheLiveEnd() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        harness.app.router.open(DemoHub.ref(of: .long))
+        let presentation = try #require(hub.conversation).presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("the transcript uses Tools") { presentation.arrangedVerbosity == .tools }
+        let call = try #require(presentation.blocks.last(where: \.isCall))
+        presentation.toggle(call.id)
+        try #require(presentation.isFollowing)
+
+        presentation.growPreview(call.id, at: "result/0")
+
+        #expect(!presentation.isFollowing)
+    }
+
     @Test func aMessageThePersonSendsIsCountedOnce() async throws {
         let (harness, scope) = try await longConversation()
         let presentation = scope.presentation
