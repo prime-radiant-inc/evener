@@ -66,7 +66,8 @@ private final class TitleLists {
     func release() { observations = [] }
 }
 
-/// Short, selectable Markdown that takes the surrounding session's destinations.
+/// Short Markdown that takes the surrounding session's destinations. Its
+/// text can be selected, except in a view with `markdownSelectionDisabled()`.
 struct SessionMarkdownText: View {
     let source: String
     let style: TextStyle
@@ -95,7 +96,7 @@ struct SessionMarkdownText: View {
         return Text(text)
             .textStyle(style)
             .tint(linkInk)
-            .textSelection(.enabled)
+            .markdownSelection()
     }
 
     /// The rendered source with `keptMatch`, or else each of Find's matches,

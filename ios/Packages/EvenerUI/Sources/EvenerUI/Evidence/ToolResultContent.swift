@@ -165,6 +165,9 @@ private struct PreviewLeftOutLine: View {
 struct ToolResultContent: View {
     let parts: [ToolPayload.Part]
     var compact = false
+    /// The call failed, so a compact preview shows what went wrong: the last
+    /// lines of its words, and a structured value's error fields first.
+    var failed = false
     var rendersTerminalOutput = false
     /// How a literal result sits in the page. The conversation's opened step
     /// keeps it plain; an evidence page sets it in an inset block.
@@ -177,6 +180,10 @@ struct ToolResultContent: View {
         VStack(alignment: .leading, spacing: compact ? 4 : 12) {
             ForEach(0..<count, id: \.self) { index in
                 switch parts[index] {
+                case .text(let text) where compact && failed, .literal(let text) where compact && failed:
+                    CallPreviewLinesView(
+                        preview: CallPreviewLines(text: text, of: .error, rendersTerminalOutput: true),
+                        identifier: "tool.errorLines")
                 case .text(let text):
                     ToolProse(source: text, compact: compact).previewPlace(String(index))
                 case .completionReceipt(let text):
@@ -204,7 +211,7 @@ struct ToolResultContent: View {
                     }
                     .previewPlace(String(index))
                 case .value(let value):
-                    ToolValueContent(value: value, compact: compact).previewPlace(String(index))
+                    ToolValueContent(value: value, compact: compact, errorFirst: compact && failed).previewPlace(String(index))
                 case .image(let image):
                     EvidenceImages(scope: scope, images: [image])
                 case .attachment(let kind, let mimeType, let uri, let name):
@@ -254,6 +261,9 @@ struct ToolField: View {
 struct ToolValueContent: View {
     let value: JSONValue
     var compact = false
+    /// This object's own fields that say what went wrong come before its
+    /// others. The values inside it keep their order.
+    var errorFirst = false
     var depth = 0
     var field: String?
     private var showMore = ShowMoreSteps("more")
@@ -264,7 +274,8 @@ struct ToolValueContent: View {
         case .object(let fields):
             if fields.isEmpty { Text("No fields").textStyle(.supporting) }
             else {
-                let shown = Self.listedKeys(fields)
+                let listed = Self.listedKeys(fields)
+                let shown = errorFirst ? Self.errorKeysFirst(listed) : listed
                 let context = shown.count == fields.count ? [] : fields.keys.filter { Self.identityKeys.contains($0) }.sorted()
                 collection(count: shown.count, leftOut: PreviewLeftOut.fields) { visible in
                     ForEach(shown.prefix(visible), id: \.self) { key in
@@ -336,6 +347,12 @@ struct ToolValueContent: View {
         let keys = orderedKeys(fields)
         let primary = keys.filter { !identityKeys.contains($0) }
         return primary.isEmpty ? keys : primary
+    }
+
+    /// `keys` with those that say what went wrong ahead of the rest.
+    private static func errorKeysFirst(_ keys: [String]) -> [String] {
+        let first = ["error", "stderr", "message"].filter(keys.contains)
+        return first + keys.filter { !first.contains($0) }
     }
 
     @ViewBuilder private func record(title: String, heading: String, fields: [String: JSONValue]) -> some View {

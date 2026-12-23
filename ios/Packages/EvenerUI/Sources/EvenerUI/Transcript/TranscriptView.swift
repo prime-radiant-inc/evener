@@ -368,8 +368,9 @@ private struct TranscriptPage: View {
                     })
                     Color.clear
                         // A failed turn's card has Retry where the floating
-                        // Needs you button rests, so it ends above the button.
-                        .frame(height: 16 + (presentation.blocks.last?.isRetryableFailure == true ? triageReach : 0))
+                        // Needs you button rests, so the card, and the turn's
+                        // numbers when they show under it, end above the button.
+                        .frame(height: 16 + (presentation.blocks.endsInRetryableFailure ? triageReach : 0))
                         .id(TranscriptPage.endID)
                         .accessibilityHidden(true)
                 }

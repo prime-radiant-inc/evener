@@ -209,8 +209,9 @@ public final class TranscriptPresentation {
     }
 
     /// The person tapped the Show more at `place` in the opened call's
-    /// preview.
+    /// preview. They are reading that row, so it leaves the live end.
     public func growPreview(_ blockID: String, at place: String) {
+        leftEnd()
         previewGrowth[blockID, default: [:]][place, default: 0] += 1
         saveFolds()
     }
