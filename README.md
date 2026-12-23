@@ -45,3 +45,7 @@ Evener can send project content to your selected model provider and execute tool
 ## Contribute
 
 For source builds, architecture, and test requirements, start with [Developing Evener](docs/developing-evener/README.md). [The subsystem map](docs/product/subsystems.md) connects product behavior to its implementation. User documentation lives in `docs/`; implementation proposals and historical records are not promises of shipped behavior.
+
+## License
+
+Evener is free and released under the [MIT License](LICENSE). It includes code from Kilroy, also under the [MIT License](LICENSE-kilroy).

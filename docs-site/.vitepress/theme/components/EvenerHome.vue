@@ -18,7 +18,7 @@ import { INSTALL } from "./install.mjs";
         </p>
         <CopyCommand :command="INSTALL" />
         <p class="ev-fine">
-          For Apple silicon Macs and x64 Linux. At first you can only open it on the
+          Free and MIT licensed. For Apple silicon Macs and x64 Linux. At first you can only open it on the
           computer it's installed on.
           <a href="/install.html">Setup steps</a>
         </p>
@@ -130,7 +130,7 @@ import { INSTALL } from "./install.mjs";
         installing Evener to running that test yourself.
       </p>
       <CopyCommand :command="INSTALL" />
-      <p class="ev-fine">You'll need to connect a model, and hosted ones may cost money.</p>
+      <p class="ev-fine">Evener is free. You'll need to connect a model, and hosted ones may cost money.</p>
     </section>
 
     <section class="ev-wrap ev-name">
