@@ -10,7 +10,9 @@ Closing the draft has no effect on a session.
 1. Check the Hub's [provider connections](../connecting-a-provider.md). Use
    the existing LunaRoute instance and its saved API key. If you need an
    instance, configure it in the Hub user's `providers.toml` and connect the
-   key under that name in Settings.
+   key under that name in Settings. You can leave `whisper-large-v3` out of
+   the model list. An explicit disable for that model blocks transcription.
+   The default chat model does not choose the speech transport.
 
    ```toml
    [providers.lunaroute]
@@ -35,7 +37,9 @@ off. This leaves the provider connection available for other uses.
 ## Data flow
 
 Enabling dictation allows authenticated clients to submit audio to the
-configured provider, which may charge for requests. The Hub wraps the samples
+configured provider, which may charge for requests. Recordings whose peak
+amplitude stays below 0.5% of full scale return an empty draft locally to
+avoid charging for silence. For other recordings, the Hub wraps the samples
 in a WAV file in memory and posts it to the provider's
 [`/audio/transcriptions` endpoint](https://docs.lunaroute.com/api/audio-transcriptions/)
 using `whisper-large-v3` and JSON output. Provider credentials stay on the
@@ -59,7 +63,10 @@ Send raw, uncompressed mono signed 16-bit little-endian PCM at 16 kHz with
 and be between 2 and 960,000 bytes inclusive (up to 30 seconds). Omit WAV
 headers, session metadata and provider options. A successful response has
 HTTP 200, an explicit `Content-Length` and only `{"text":"…"}`. Empty text
-means the provider returned no speech.
+means the recording was quiet or the provider returned no speech. The Hub
+trims surrounding whitespace. Uploads have a 30-second deadline and provider
+calls have a 25-second deadline. Cancelling the request stops the Hub from
+waiting on the provider.
 
 | HTTP | Meaning | Recovery |
 | --- | --- | --- |

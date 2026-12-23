@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -301,5 +303,58 @@ disabled = true`, false},
 				t.Errorf("credential commands = %d, want %d", commands.Load(), calls)
 			}
 		})
+	}
+}
+
+func TestSpeechCancellationReleasesAdmission(t *testing.T) {
+	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
+	deadline, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	started, canceled, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			_, _ = io.Copy(io.Discard, r.Body)
+			close(started)
+			select {
+			case <-r.Context().Done():
+				close(canceled)
+			case <-deadline.Done():
+			}
+			return
+		}
+		_, _ = io.WriteString(w, `{"text":"ok"}`)
+	}))
+	defer gateway.Close()
+	cfg, _ := speechTestConfig(t, gateway.URL)
+	handler := newTestWebServerWithConfig(t, cfg).Handler()
+	ctx, cancel := context.WithCancel(deadline)
+	defer cancel()
+	record := func(ctx context.Context) int {
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "https://hub.example/api/speech/transcribe", bytes.NewReader([]byte{0, 128}))
+		r.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+		r.Header.Set("Content-Type", "application/octet-stream")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	await := func(signal chan struct{}) {
+		t.Helper()
+		select {
+		case <-signal:
+		case <-deadline.Done():
+			t.Fatal(deadline.Err())
+		}
+	}
+	go func() { record(ctx); close(returned) }()
+	await(started)
+	if record(deadline) != 429 || calls.Load() != 1 {
+		t.Error("second upload admitted while busy")
+	}
+	cancel()
+	await(returned)
+	await(canceled)
+	if record(deadline) != 200 || calls.Load() != 2 {
+		t.Error("admission unavailable after cancellation")
 	}
 }
