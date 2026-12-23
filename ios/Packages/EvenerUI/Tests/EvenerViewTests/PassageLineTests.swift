@@ -85,8 +85,8 @@ struct PassageLineTests {
 
     @Test func aCodeBlockSaysWhereAMatchIsOnlyAmongTheLinesItShows() throws {
         let code = (1...40).map { "step_\($0)();" }.joined(separator: "\n")
-        let first = try #require(line(of: "step_1()", inCode: code))
-        let third = try #require(line(of: "step_3()", inCode: code))
+        let first = try #require(try line(of: "step_1()", inCode: code))
+        let third = try #require(try line(of: "step_3()", inCode: code))
         #expect(third.maxY > first.maxY)
         #expect(try line(of: "step_30()", inCode: code) == nil)
     }
@@ -95,8 +95,8 @@ struct PassageLineTests {
     /// block has, whatever stands on the lines above it.
     @Test func aCodeBlockSaysHowWideItMustBeToShowAMatch() throws {
         let code = "const near = 1\nconst far = \"\(String(repeating: "a", count: 120))\"\nconst last = 2"
-        #expect(try #require(line(of: "near", inCode: code)).width < 320)
-        #expect(try #require(line(of: "aaa\"", inCode: code)).width > 320)
-        #expect(try #require(line(of: "last", inCode: code)).width < 320)
+        #expect(try #require(try line(of: "near", inCode: code)).width < 320)
+        #expect(try #require(try line(of: "aaa\"", inCode: code)).width > 320)
+        #expect(try #require(try line(of: "last", inCode: code)).width < 320)
     }
 }
