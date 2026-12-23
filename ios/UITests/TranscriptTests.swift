@@ -85,9 +85,10 @@ final class TranscriptTests: EvenerUITestCase {
         for _ in 0..<swipes {
             if let found = onScreen(identifier) { return found }
             // A fling can carry a short transcript past every match to its
-            // top. Once one is prepared, drag by less than a screen instead.
+            // top. Once one is prepared, drag by less than a screen instead,
+            // fast: a slow drag can become a touch and hold.
             if element(identifier).exists {
-                drag(transcript, by: readableArea().height * 0.75)
+                drag(transcript, by: readableArea().height * 0.75, velocity: .fast)
             } else {
                 transcript.swipeDown()
             }
@@ -319,7 +320,7 @@ final class TranscriptTests: EvenerUITestCase {
         }
         defer { sample.invalidate() }
         // Finding the matching clock and capturing its pixels can span several snapshots.
-        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 4)
+        start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 4)
         XCTAssertFalse(sample.isValid)
     }
 
@@ -2316,7 +2317,7 @@ final class TranscriptTests: EvenerUITestCase {
             transcript.swipeDown()
         }
         let image = visibleTranscriptAction("transcript.image", searchEarlier: true)
-        drag(transcript, by: readableArea().midY - image.frame.minY)
+        drag(transcript, by: readableArea().midY - image.frame.minY, velocity: .fast)
         shot("transcript-image")
         let message = try XCTUnwrap(onScreen("transcript.row.user"))
         let margin = message.frame.minX
@@ -3601,12 +3602,13 @@ final class TranscriptTests: EvenerUITestCase {
         shot("heading-folded-reading")
     }
 
-    /// Drags the transcript `dy` points vertically, slowly enough that the
-    /// list is following the finger rather than coasting.
-    private func drag(_ transcript: XCUIElement, by dy: CGFloat) {
+    /// Drags the transcript `dy` points vertically and holds before lifting,
+    /// so the list stops where the finger does rather than coasting. Slow
+    /// unless told otherwise, so the list follows the finger.
+    private func drag(_ transcript: XCUIElement, by dy: CGFloat, velocity: XCUIGestureVelocity = .slow) {
         let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
-                   withVelocity: .slow, thenHoldForDuration: 0.15)
+                   withVelocity: velocity, thenHoldForDuration: 0.15)
     }
 
     /// Flicks the transcript `dy` points vertically at speed, lifting the
