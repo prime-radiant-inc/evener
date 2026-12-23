@@ -369,6 +369,8 @@ private struct ReadOnlyTranscript: View {
 
     var body: some View {
         TranscriptView(scope: scope)
+            // With no dock here, the transcript draws what waits.
+            .onAppear { scope.transcript.dockShowsWaiting = false }
             .sessionMarkdownLinks(scope: scope)
             .environment(\.messageQuotes, MessageQuoteActions(
                 scope: scope, quoteFocus: nil, selecting: $selecting, quoteFailed: nil))

@@ -112,10 +112,10 @@ struct ConversationDock: View {
             }
         }
         // The transcript draws what waits while the cards here are not to
-        // be seen.
+        // be seen. A dock that leaves does not say so: the one replacing it
+        // may already have appeared.
         .onAppear { scope.transcript.dockShowsWaiting = showsWaiting }
         .onChange(of: showsWaiting) { scope.transcript.dockShowsWaiting = showsWaiting }
-        .onDisappear { scope.transcript.dockShowsWaiting = false }
         .padding(.horizontal, Metrics.pageMargin)
         .padding(.top, Self.topInset)
         .padding(.bottom, Self.bottomInset)

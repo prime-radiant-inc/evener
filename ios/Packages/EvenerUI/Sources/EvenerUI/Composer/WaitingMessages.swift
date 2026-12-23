@@ -431,7 +431,6 @@ private struct WaitingRow: View {
                     .accessibilityIdentifier("dock.waiting.more")
                 }
             }
-            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
