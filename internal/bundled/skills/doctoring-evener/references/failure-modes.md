@@ -108,8 +108,8 @@ and be honest where `doctor_evener` cannot yet confirm one directly.
 
 | Symptom | What it is | Confirm with |
 |---|---|---|
-| A coordinator stops reacting ("deaf coordinator"); turns stall | the agent loop is wedged or a watch-outbox drain stalled (`docs/architecture.md` level-by-level coordinator / single-hop forwarding) | `doctor_evener` `transcript <sel>` with `format: outline` (last turns) + `doctor_evener` `watches <sel>` (undrained pending); root-cause is partly live-only — say so |
-| A shell job or stable delegate shows `runtime_lost` / `supervision_lost` | the runtime vanished (`docs/job-control.md` status/reason) | `doctor_evener` `jobs <sel>` reads shell JobRecords and stable delegate aggregates without repairing either journal |
+| A coordinator stops reacting ("deaf coordinator"); turns stall | the agent loop is wedged or a watch-outbox drain stalled (`docs/internals/architecture.md` level-by-level coordinator / single-hop forwarding) | `doctor_evener` `transcript <sel>` with `format: outline` (last turns) + `doctor_evener` `watches <sel>` (undrained pending); root-cause is partly live-only — say so |
+| A shell job or stable delegate shows `runtime_lost` / `supervision_lost` | the runtime vanished (`docs/internals/job-control.md` status/reason) | `doctor_evener` `jobs <sel>` reads shell JobRecords and stable delegate aggregates without repairing either journal |
 | `legacy_delegate_state` | retired delegate activation JobRecords remain in `jobs.jsonl`; flag-day restore must refuse them | `doctor_evener` `jobs <sel>` reports the exact fail-closed code and IDs; do not migrate or delete the evidence |
 | `legacy_delegate_watch_state` | a watch still addresses a retired delegate activation job | `doctor_evener` `jobs <sel>` reports the exact fail-closed code and watch IDs; start from fresh compatible state |
 | A hook blocked or failed a tool | `hook_blocked` / `hook_failed` (`docs/hooks.md`) | not yet a `doctor_evener` view — read the transcript turn; emit category `hook_blocked`/`hook_failed` |

@@ -127,7 +127,7 @@ func TestCommunicate_EndTurnWarningIsHonestInOneShot(t *testing.T) {
 
 // TestCommunicate_EndTurnWarningKeepsTheServeContract pins the other side: a
 // session that outlives its turn genuinely does report background jobs later,
-// so docs/job-control.md's notification contract is correct there and the
+// so docs/internals/job-control.md's notification contract is correct there and the
 // warning must keep saying so.
 func TestCommunicate_EndTurnWarningKeepsTheServeContract(t *testing.T) {
 	t.Parallel()

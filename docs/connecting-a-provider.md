@@ -136,4 +136,4 @@ Cancelling does not undo anything already saved on the host. If you cancel durin
 
 Open **Settings → Providers & credentials** to edit, rename, sign out, replace or clear a stored key, remove a connection or set the default. From the connect dialog, expand **Already configured access on this host?** and select **Manage existing connections**.
 
-For where credentials are stored and which source wins, see [credentials and launch behavior](llm-provider-config-and-launch.md) and [credential resolution](llm-providers.md#credential-resolution-order). Next, [do your daily work](daily-work.md) or use `instance/model` with the [CLI](cli.md).
+For where credentials are stored and which source wins, see [credentials and launch behavior](internals/llm-provider-config-and-launch.md) and [credential resolution](llm-providers.md#credential-resolution-order). Next, [do your daily work](daily-work.md) or use `instance/model` with the [CLI](cli.md).

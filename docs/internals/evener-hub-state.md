@@ -24,7 +24,7 @@ local**. Network-backed FUSE can evade this check. Darwin requires the OS
 that flag can be refused. Persistence is separate from locality: choose private,
 persistent local storage for durable hub state, not a temporary filesystem.
 The requirement covers the selected hub root only
-([`CheckStorage`](../cmd/evener-hub/internal/hostlock/storage.go) is called on
+([`CheckStorage`](../../cmd/evener-hub/internal/hostlock/storage.go) is called on
 `hub_state_root` alone): SSH-connected managed hosts and project/session
 directories matched by `state_glob` on network storage are not refused by it.
 

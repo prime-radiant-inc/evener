@@ -9,7 +9,7 @@ line so the observer sees it is reacting to its own influence. The loop
 is bounded by the runaway fuse, but the gradient line is designed to
 make the participants stand down first — this card's PASS run ended
 with the agents disengaging and clearing the watch themselves.
-Contract anchor: `docs/job-control.md` "Observer and sidecar
+Contract anchor: `docs/internals/job-control.md` "Observer and sidecar
 composition", `delegate(watch_parent:true)`, `job_watch(source:"parent")`,
 and the observer callback (`communicate(end_turn:true)`).
 

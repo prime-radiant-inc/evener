@@ -72,7 +72,7 @@ func TestBundledAgentToolListsNameRegisteredTools(t *testing.T) {
 // was not updated: with no job_status and no read_transcript, a coordinator
 // that starts a job can never see the job's state or its output, and the
 // delegate result is the only evidence it ever gets. Those two tools are the
-// landed replacement surface (docs/job-control.md, "Reading job output").
+// landed replacement surface (docs/internals/job-control.md, "Reading job output").
 func TestCoordinatorWorkflowCoordinatorCanReadAJob(t *testing.T) {
 	t.Parallel()
 	coord := coordinatorWorkflowAgentForTest(t, "coordinator")

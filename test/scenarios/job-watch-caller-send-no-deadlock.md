@@ -84,7 +84,7 @@ executed by plan Phase 5.2 (`docs/superpowers/plans/2026-06-11-watch-mailbox.md`
   the loop instead — `TestJobWatchSelfSourceSelfKindInstalls`
   (`agent/job_watch_loopguard_test.go#TestJobWatchSelfSourceSelfKindInstalls`). Falsification: an
   `invalid_request` here means the create-time guard came back, which
-  contradicts the contract as it now reads — `docs/job-control.md`
+  contradicts the contract as it now reads — `docs/internals/job-control.md`
   "`job_watch`" "nothing is rejected at creation for being a potential
   feedback loop. The loop is bounded at runtime instead".
 - Step 4 is ACCEPTED: the delegate result reports `watching: true` and

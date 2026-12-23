@@ -58,7 +58,7 @@ their rows because their models.dev `family` doesn't otherwise imply it (the
 tool calls through OpenRouter, define a user entry with
 `base = "openrouter", protocol = "anthropic"` and a model glob pinning
 `surface = "anthropic"` (the `orclaude` recipe in
-["Upgrading from the old schema"](llm-provider-config-and-launch.md#upgrading-from-the-old-schema)).
+["Upgrading from the old schema"](internals/llm-provider-config-and-launch.md#upgrading-from-the-old-schema)).
 Surface is derived from the model row's family, with overlay pins where a
 vendor wants a surface its family doesn't imply, so it survives any routing;
 the provider's surface applies only where the row says nothing at all (no
@@ -449,7 +449,7 @@ openai/gpt-5.6` work on a machine with no key set.
 | `cerebras` | `CEREBRAS_API_KEY` | `CEREBRAS_BASE_URL` (`https://api.cerebras.ai/v1`) | `default_model = gpt-oss-120b`, `cheap_model = gpt-oss-120b` |
 | `togetherai` | `TOGETHER_API_KEY` — **not** `TOGETHERAI_API_KEY`; the instance id and the key variable don't match | `TOGETHERAI_BASE_URL` (`https://api.together.ai/v1`) | registry id is `togetherai` (no dash), not `together`; `default_model = moonshotai/Kimi-K3`, `cheap_model = openai/gpt-oss-20b` |
 | `moonshotai` | `MOONSHOT_API_KEY` | `MOONSHOTAI_BASE_URL` (`https://api.moonshot.ai/v1`) | `default_model = kimi-k3`, `cheap_model = kimi-k2.6` |
-| `kimi-for-coding` | `KIMI_API_KEY` (meaning changed at the flag day — see ["Upgrading from the old schema"](llm-provider-config-and-launch.md#upgrading-from-the-old-schema)) | `KIMI_FOR_CODING_BASE_URL` (`https://api.kimi.com/coding/v1`) | anthropic protocol, surface `anthropic`; sends `Headers["User-Agent"] = "claude-cli/2.1.177 (external, cli)"` (Kimi's coding-plan endpoint 403s any other User-Agent); `default_model = k3`, `cheap_model = kimi-for-coding` |
+| `kimi-for-coding` | `KIMI_API_KEY` (meaning changed at the flag day — see ["Upgrading from the old schema"](internals/llm-provider-config-and-launch.md#upgrading-from-the-old-schema)) | `KIMI_FOR_CODING_BASE_URL` (`https://api.kimi.com/coding/v1`) | anthropic protocol, surface `anthropic`; sends `Headers["User-Agent"] = "claude-cli/2.1.177 (external, cli)"` (Kimi's coding-plan endpoint 403s any other User-Agent); `default_model = k3`, `cheap_model = kimi-for-coding` |
 | `minimax` | `MINIMAX_API_KEY` | `MINIMAX_BASE_URL` (`https://api.minimax.io/anthropic/v1`) | anthropic protocol, surface `anthropic`; `default_model = MiniMax-M3`, `cheap_model = MiniMax-M3.1-Flash` |
 | `zai-coding-plan` | `ZHIPU_API_KEY` (the same key as `zai`) | `ZAI_CODING_PLAN_BASE_URL` (`https://api.z.ai/api/coding/paas/v4`) | `thinking_format = zai`; `default_model = glm-5.3`, `cheap_model = glm-5.3-flash` |
 | `google-vertex-anthropic` | none — `gcp-adc`, or a credential JSON stored under the instance name (see below) | n/a — host derived from `GOOGLE_VERTEX_LOCATION` | also needs `GOOGLE_VERTEX_PROJECT` to exist at all; surface `anthropic`, family `claude`; `default_model = claude-opus-5`, `cheap_model = claude-haiku-4-5@20251001` |
@@ -788,7 +788,7 @@ Load rules, enforced with errors that name the instance and key:
 
 The current schema rejects `type`, `api_style`, `quirks`, `[instances.*]`, and
 `compat`. For replacements and changes to missing-variable handling, see
-["Upgrading from the old schema"](llm-provider-config-and-launch.md#upgrading-from-the-old-schema).
+["Upgrading from the old schema"](internals/llm-provider-config-and-launch.md#upgrading-from-the-old-schema).
 
 ### Credential resolution order
 
@@ -1395,7 +1395,7 @@ transcript marker.
 
 ## See also
 
-- [`llm-provider-config-and-launch.md`](llm-provider-config-and-launch.md) —
+- [`llm-provider-config-and-launch.md`](internals/llm-provider-config-and-launch.md) —
   credentials store, provider env-var reference, OpenAI OAuth, and the hub →
   `launch-check` → `evener serve` process model.
 - [`ollama.md`](ollama.md) — running Evener against a local Ollama server.

@@ -81,7 +81,7 @@ evener providers list --help
 
 Use `evener doctor` to inspect saved state, then fix the setup or runtime failure. Do not remove the sandbox to get an unattended run through.
 
-For a long-running application, see [AppWire integration](integrations.md). For background jobs and delegates, see [Job control](job-control.md).
+For a long-running application, see [AppWire integration](integrations.md). For background jobs and delegates, see [Job control](internals/job-control.md).
 
 ## Scheduled jobs
 

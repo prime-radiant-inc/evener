@@ -53,7 +53,7 @@ If you check out one of these branches after Evener stops tracking it and add co
 Evener locks a worktree with `git worktree lock` while a session or delegate is using it. Another session can't switch into or remove it, even with `force`. Leaving or closing a session releases its locks. A crash leaves them in place so uncommitted work isn't removed.
 
 1. Ask the session to run `manage_worktree prune` and read what it skipped. Locked delegate worktrees are reported as `owner-live`, `owner-dead-looking` or `owner-unverifiable`.
-2. Make sure an `owner-dead-looking` owner is really finished. An [idle-retired](daemon-idle-retirement.md) session that you plan to resume can look that way.
+2. Make sure an `owner-dead-looking` owner is really finished. An [idle-retired](internals/daemon-idle-retirement.md) session that you plan to resume can look that way.
 3. If the delegate's parent session is still open, use `unlock`; the delegate stays resumable and its files stay. For a crashed session you're abandoning, run `git worktree unlock <path>` from your main checkout.
 4. Run `prune` again. Inspect whatever it still keeps, one at a time.
 

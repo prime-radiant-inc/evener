@@ -1,6 +1,6 @@
 # job-stop-and-children: shell stop confirms and retains output
 
-**What this covers**: `job_stop` semantics from `docs/job-control.md`
+**What this covers**: `job_stop` semantics from `docs/internals/job-control.md`
 "`job_stop`" and the nested-stop rules in "Nested jobs". (a) A
 confirmed stop of a running shell job lands `cancelled` /
 `stopped_by_parent` ("If stop is confirmed, terminal status is

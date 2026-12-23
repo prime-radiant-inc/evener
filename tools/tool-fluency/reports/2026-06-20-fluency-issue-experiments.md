@@ -707,7 +707,7 @@ Changes:
   requests.
 - Put the `*** Begin Patch` / `*** End Patch` envelope requirement on the
   `apply_patch.patch` parameter.
-- Updated `docs/job-control.md` so examples no longer imply
+- Updated `docs/internals/job-control.md` so examples no longer imply
   `include_excerpt=true` is valid for `target="caller"`.
 
 Verification:

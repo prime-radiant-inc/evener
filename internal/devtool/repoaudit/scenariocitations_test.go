@@ -36,7 +36,7 @@ func TestScenarioSourceCitationNeedleReadsEveryCompiledExtension(t *testing.T) {
 	}
 	// An anchorless path is a mention, not a citation — "the package was
 	// extracted out of `cmd/evener-tui/pending.go`" names a file on purpose.
-	for _, mention := range []string{"`Composer.tsx`", "`docs/job-control.md:940`", "`fixture.tsx.snap:12`"} {
+	for _, mention := range []string{"`Composer.tsx`", "`docs/internals/job-control.md:940`", "`fixture.tsx.snap:12`"} {
 		if m := scenarioSourceCitation.FindStringSubmatch(mention); m != nil {
 			t.Fatalf("the source-citation needle read %s as a citation: %v", mention, m)
 		}

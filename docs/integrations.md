@@ -107,7 +107,7 @@ Omitting `beforeBytes` reads the latest page; explicit zero is not omission. The
 
 A request timeout stops waiting for its response; it does not prove the server rejected the operation or cancel the underlying turn. The TypeScript client defaults ordinary requests to 30 seconds and gives `thread/resume` a longer completion-owned budget. Closing a client is not a substitute for a session stop command.
 
-Use `turn/interrupt` for running turn control and the catalog's job/delegate controls for those resources. Inspect the response and subsequent state; a stop request is not proof that all children are already terminal. Model-facing `job_stop` semantics are described in [Job control](job-control.md), not inferred from a socket close.
+Use `turn/interrupt` for running turn control and the catalog's job/delegate controls for those resources. Inspect the response and subsequent state; a stop request is not proof that all children are already terminal. Model-facing `job_stop` semantics are described in [Job control](internals/job-control.md), not inferred from a socket close.
 
 Retry only when the outcome permits it:
 

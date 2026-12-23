@@ -1,7 +1,7 @@
 # job-list-and-recovery: filters, newest-first order, the short-job race, and list-as-reorientation
 
 **What this covers**: `job_list` as authoritative durable inventory
-(`docs/job-control.md` "`job_list`"). (a) `status[]` and `type[]`
+(`docs/internals/job-control.md` "`job_list`"). (a) `status[]` and `type[]`
 filters select exactly the matching records; (b) results are
 newest-first — `started_at` descending, tie-broken by `job_id`
 ("Results are sorted by `started_at` descending, tie-broken by

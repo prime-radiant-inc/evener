@@ -1,7 +1,7 @@
 # job-restart-durability: kill -9 mid-job; restart reconciles stopped/runtime_lost, retains output, notifies exactly once
 
 **What this covers**: the durable-substrate headline of
-`docs/job-control.md` — jobs survive a Evener process death as durable
+`docs/internals/job-control.md` — jobs survive a Evener process death as durable
 records even though running processes do not ("Summary" "Running
 processes are not required to survive a Evener process restart";
 "Design principles" "No automatic process resume after restart").

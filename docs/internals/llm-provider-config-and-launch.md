@@ -1,6 +1,6 @@
 # Credentials and provider launch behavior
 
-**Connecting your first provider?** Follow [Connecting a provider](connecting-a-provider.md)
+**Connecting your first provider?** Follow [Connecting a provider](../connecting-a-provider.md)
 for the New session → connection → model → Start walkthrough.
 
 How Evener stores provider credentials, signs you in to OpenAI, and how the
@@ -8,9 +8,9 @@ How Evener stores provider credentials, signs you in to OpenAI, and how the
 
 Companion docs:
 
-- [`llm-providers.md`](llm-providers.md) — the registry architecture: layers,
+- [`llm-providers.md`](../llm-providers.md) — the registry architecture: layers,
   instances, resolution, wire protocols.
-- [`ollama.md`](ollama.md) — the `ollama` provider and its env-var discovery.
+- [`ollama.md`](../ollama.md) — the `ollama` provider and its env-var discovery.
 
 ## Overview
 
@@ -19,7 +19,7 @@ Companion docs:
 | Credentials store | `<config-root>/credentials.toml` (chmod 600) | TOML | API keys, keyed by **instance name** |
 | OpenAI OAuth record | `<state-root>/auth/<instance>.json` (chmod 600) | JSON | OpenAI ChatGPT/Codex OAuth tokens, per instance — the default instance is now `openai-codex`, not `openai` |
 | GitHub Copilot OAuth record | `<state-root>/auth/github-copilot/<instance>.json` (chmod 600) | JSON | GitHub Copilot subscription tokens and account identity, per instance |
-| Providers config | `<config-root>/providers.toml` | TOML | instance descriptors: `base`, transport, protocol, surface, caps, and optional `headers`/`credential_headers`/model overrides (see [`llm-providers.md`](llm-providers.md#providerstoml)) |
+| Providers config | `<config-root>/providers.toml` | TOML | instance descriptors: `base`, transport, protocol, surface, caps, and optional `headers`/`credential_headers`/model overrides (see [`llm-providers.md`](../llm-providers.md#providerstoml)) |
 | Process environment | n/a | env vars | fallback / base URLs / tuning |
 
 ### Instance availability
@@ -92,9 +92,9 @@ no-replay boundary is exact: an attempt is committed — and high-level retries
 stop — once a nonempty normalized payload (text, reasoning, tool-call
 arguments, object delta) or an explicitly content-bearing provider passthrough
 has been forwarded
-([`streamEventCommitsAttempt`](../llm/stream_generate.go)). Adapters mark the
+([`streamEventCommitsAttempt`](../../llm/stream_generate.go)). Adapters mark the
 passthrough frames that carry model output by setting
-[`ContentBearing`](../llm/stream.go) on the `StreamEvent`; control and
+[`ContentBearing`](../../llm/stream.go) on the `StreamEvent`; control and
 lifecycle frames leave it false. A raw provider event the adapter cannot
 classify — unknown or custom `Raw` frames — therefore commits nothing and
 remains retryable: a truncation after such a frame is retried like any other,
@@ -105,7 +105,7 @@ explicitly classified content.
 Image rejections recover automatically as well. When a provider definitively
 rejects a request over its images — an HTTP 400/422 whose message names image
 normalization, classified by
-[`IsImageNormalizationError`](../llm/errors.go) — the chat-completions
+[`IsImageNormalizationError`](../../llm/errors.go) — the chat-completions
 adapter retries the same endpoint and model: first with a color-managed
 conversion of a disposable copy (ICC profile to sRGB, EXIF orientation
 applied), then, if that is rejected too, with a fresh profile-free copy of
@@ -114,7 +114,7 @@ that could only strip the profile makes the reduced color fidelity explicit —
 a caveat part travels beside that image in the request and an
 `image_color_unmanaged` warning is returned with the response. The full
 trigger matrix, repair limits, and per-stage behavior live in
-[Image recovery](llm-providers.md#image-recovery).
+[Image recovery](../llm-providers.md#image-recovery).
 
 ## Credentials store
 
@@ -138,7 +138,7 @@ A section name matches either a curated implicit provider's id (`anthropic`,
 `providers.toml` — the store does not key off a provider *type*.
 
 The store's file entry under the instance name is step 3 of the [credential
-resolution order](llm-providers.md#credential-resolution-order); see that
+resolution order](../llm-providers.md#credential-resolution-order); see that
 doc for the authoritative full order. `ollama`, `none`/`optional-bearer`
 instances, and `oauth-openai-codex` instances need no credentials-store entry
 at all. A `gcp-adc` instance needs none either when application-default
@@ -156,7 +156,7 @@ The loader keeps a literal credential value as written: an `api_key` or
 `credential_headers` entry whose value is the key material itself (not a
 `$VAR` reference or `$(...)` command) loads verbatim, with no rejection,
 warning, or normalization. The grammar is deliberately lax here
-([`TestLiteralCredentialHeaderValueStays`](../llm/registry/instances_test.go)
+([`TestLiteralCredentialHeaderValueStays`](../../llm/registry/instances_test.go)
 pins it): the file is the author's own, and a literal is trusted exactly like
 an `api_key` literal — the no-material rule judges reference defaults,
 never literals.
@@ -164,7 +164,7 @@ never literals.
 There's no separate "credential tag" anymore. The store holds only its file
 layer, keyed by instance name; every environment lookup — the provider's
 `api_key_env` variables and the `<NAME>_API_KEY` rule for custom names — is
-the registry's own job, in the order [`llm-providers.md`](llm-providers.md#credential-resolution-order)
+the registry's own job, in the order [`llm-providers.md`](../llm-providers.md#credential-resolution-order)
 documents. The store never sees a separate lookup table for it.
 
 ## Command expressions in credential values
@@ -228,7 +228,7 @@ The rules that matter in practice:
 ## Environment-variable reference
 
 The complete list — API keys and base URLs together — lives in
-[Environment variables](environment-variables.md).
+[Environment variables](../environment-variables.md).
 The public reference follows `envvars/envvars.go`; provider resolution rules remain in the provider reference.
 
 ## OpenAI OAuth and the Codex transport
@@ -339,7 +339,7 @@ contract.
 
 ## Hub launch / spawn process model
 
-The hub's private [preview preparation](../cmd/evener-hub/app_launch_preview.go)
+The hub's private [preview preparation](../../cmd/evener-hub/app_launch_preview.go)
 owns directory and layer resolution for `plugin/preview` and the blank or
 missing-directory branches of `spawn/slashCatalog`. Blank CWD resolves only
 the user layer and launch overrides. A missing directory uses a disposable
@@ -377,7 +377,7 @@ against the process working directory. After a failed
 provider-file load, children receive a private snapshot of the last good user
 layer if the hub retained one; otherwise they receive no user layer. Project
 overrides still apply with their normal precedence. See
-[provider-file reload](llm-providers.md#providerstoml) for snapshot and startup
+[provider-file reload](../llm-providers.md#providerstoml) for snapshot and startup
 behavior.
 
 `EVENER_CREDENTIALS_CONFIG` names `credentials.toml` explicitly (new
@@ -461,11 +461,11 @@ hub's past-sessions list.
 
 Settings → Providers & credentials shows launch-ready instances. **Connect provider** uses the broader catalogue so you can configure a provider that does not yet have credentials. Editing an implicit instance writes a shadowing entry containing authored changes, not a copy of every displayed default. Removing an override is different from removing the environment variable or OAuth record that creates an implicit instance.
 
-Use the inspector to check the actual endpoint and credential source before changing access. The hub observes provider-file edits every five seconds. Valid edits update settings and future launches; invalid edits retain the last good configuration and block writes. See [provider-file reload](llm-providers.md#providerstoml) for snapshot and startup behavior. This does not promise hot reload of a running session daemon.
+Use the inspector to check the actual endpoint and credential source before changing access. The hub observes provider-file edits every five seconds. Valid edits update settings and future launches; invalid edits retain the last good configuration and block writes. See [provider-file reload](../llm-providers.md#providerstoml) for snapshot and startup behavior. This does not promise hot reload of a running session daemon.
 
 ## Upgrading from the old schema
 
-First run `evener migrate --dry-run --verbose` and review the paths. Stop writers and make a private [backup](security.md#storage-and-backups) before applying `evener migrate`: it converts an old-schema
+First run `evener migrate --dry-run --verbose` and review the paths. Stop writers and make a private [backup](../security.md#storage-and-backups) before applying `evener migrate`: it converts an old-schema
 `providers.toml` in place, keeps the original beside it as
 `providers.toml.pre-registry`, and records every dropped field as a
 `# migrate:` comment. The rest of this section is the by-hand story, for
@@ -483,7 +483,7 @@ not prove that a request is authenticated.
 unknown top-level keys, or an old-schema file (`[instances.*]`, `type`,
 `api_style`, `quirks`, `compat`) — fails the entire file load. The CLI exits
 with a pointer to
-[`docs/superpowers/specs/2026-08-28-provider-registry-design.md`](superpowers/specs/2026-08-28-provider-registry-design.md);
+[`docs/superpowers/specs/2026-08-28-provider-registry-design.md`](../superpowers/specs/2026-08-28-provider-registry-design.md);
 the hub starts with implicit instances only, shows the error as a
 diagnostic in **Settings → Providers & credentials**, launches sessions against
 the implicit set, and refuses instance writes until the file is fixed. By
@@ -491,7 +491,7 @@ contrast, in a valid schema 2 file, an individual broken `[providers.<name>]`
 stanza is isolated so healthy providers stay usable and editable while the
 broken stanza reports its own load error. Fix an old-schema file with
 `evener migrate`, or by hand after preserving an exact private copy of the file. Most users need no
-file at all afterward: implicit providers become available when their required credentials and endpoint variables resolve (see the [provider table](llm-providers.md#the-implicit-provider-list)). `*_BASE_URL` variables cover proxies. Re-create a
+file at all afterward: implicit providers become available when their required credentials and endpoint variables resolve (see the [provider table](../llm-providers.md#the-implicit-provider-list)). `*_BASE_URL` variables cover proxies. Re-create a
 gateway or custom-named instance with `evener providers add … --api-key-env
 NAME` or `--credential-header K=V`; remember an instance with a different
 `base_url` does not inherit vendor key variables the way the old
@@ -499,7 +499,7 @@ NAME` or `--credential-header K=V`; remember an instance with a different
 
 **Default instance ranking changed.** With more than one instance and no
 `default` set, the default now follows `default_order` (the table in
-[`llm-providers.md`](llm-providers.md#the-implicit-provider-list)), then
+[`llm-providers.md`](../llm-providers.md#the-implicit-provider-list)), then
 custom-named entries by sorted name — not the old alphabetical registration
 order. Concretely: `GEMINI_API_KEY` + `OPENAI_API_KEY` set together now
 defaults to `openai`, not `google`. Set `default` explicitly to keep the old
@@ -535,7 +535,7 @@ with the unknown-instance error, which lists available instances. Plugin agent
 
 **Environment variables that changed meaning or disappeared** (this table
 intentionally overlaps
-[Environment variables](environment-variables.md)
+[Environment variables](../environment-variables.md)
 — the registry defines current names):
 
 - `KIMI_API_KEY` now means the Kimi coding plan (`kimi-for-coding`), not
@@ -586,7 +586,7 @@ control at all" on every other model.
 `ollama` or a pseudo-provider whose listing reports no window now has an
 unknown window and budgets against the assumed window. Pin the real window with
 `[providers.ollama.models."llama3.1*"] context_window = 8192` or compaction
-runs against the assumed window (see [`ollama.md`](ollama.md#context-length) for the full
+runs against the assumed window (see [`ollama.md`](../ollama.md#context-length) for the full
 explanation — this is the same fact, not restated differently there).
 
 **`EVENER_PROVIDERS_CONFIG` tri-state.** `export EVENER_PROVIDERS_CONFIG=`
@@ -602,8 +602,8 @@ files are renamed or deleted.
 
 ## See also
 
-- [`llm-providers.md`](llm-providers.md) — the registry: layers, instances,
+- [`llm-providers.md`](../llm-providers.md) — the registry: layers, instances,
   resolution, wire protocols, and the implicit provider table.
-- [`ollama.md`](ollama.md) — running Evener against a local Ollama server.
-- [`superpowers/specs/2026-08-28-provider-registry-design.md`](superpowers/specs/2026-08-28-provider-registry-design.md)
+- [`ollama.md`](../ollama.md) — running Evener against a local Ollama server.
+- [`superpowers/specs/2026-08-28-provider-registry-design.md`](../superpowers/specs/2026-08-28-provider-registry-design.md)
   — the registry design: data model, layers, and resolution.

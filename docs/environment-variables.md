@@ -134,13 +134,13 @@ These are host conventions, not a second Evener configuration file:
 | `SSH_CONNECTION`, `SSH_TTY`, `DISPLAY`, `WAYLAND_DISPLAY` | Headless/graphical login detection |
 | `TMPDIR` | Session-dependent temporary directory, not necessarily private when sandbox is off |
 
-Evener supplies `EVENER_SCRATCH_DIR` to agent subprocesses for private session intermediates. An unsandboxed command's `TMPDIR` can be a world-readable, world-writable temporary container; do not put secrets there. Detached jobs do not retain session scratch. See [Sandboxing](sandboxing.md) and [job control](job-control.md).
+Evener supplies `EVENER_SCRATCH_DIR` to agent subprocesses for private session intermediates. An unsandboxed command's `TMPDIR` can be a world-readable, world-writable temporary container; do not put secrets there. Detached jobs do not retain session scratch. See [Sandboxing](sandboxing.md) and [job control](internals/job-control.md).
 
 ## Credential references are not shell exports
 
-Provider `api_key` and `credential_headers` can reference `$NAME`, `${NAME:-default}`, or approved `$(command)` expressions. This expansion has its own grammar, timeout, and cache. Literal stored keys are not expanded. Ordinary headers and transport variables must not run credential commands. See [credential expressions](llm-provider-config-and-launch.md#command-expressions-in-credential-values).
+Provider `api_key` and `credential_headers` can reference `$NAME`, `${NAME:-default}`, or approved `$(command)` expressions. This expansion has its own grammar, timeout, and cache. Literal stored keys are not expanded. Ordinary headers and transport variables must not run credential commands. See [credential expressions](internals/llm-provider-config-and-launch.md#command-expressions-in-credential-values).
 
-When upgrading an old configuration, check [provider migration](llm-provider-config-and-launch.md#upgrading-from-the-old-schema). For example, `KIMI_API_KEY` means the coding plan, `MOONSHOT_API_KEY` means the platform, and `ZHIPU_API_KEY` replaces old GLM naming. Unsupported old names do not become aliases merely because they remain exported in your shell.
+When upgrading an old configuration, check [provider migration](internals/llm-provider-config-and-launch.md#upgrading-from-the-old-schema). For example, `KIMI_API_KEY` means the coding plan, `MOONSHOT_API_KEY` means the platform, and `ZHIPU_API_KEY` replaces old GLM naming. Unsupported old names do not become aliases merely because they remain exported in your shell.
 
 <a id="tooling-switch-exception"></a>
 

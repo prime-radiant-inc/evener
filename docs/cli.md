@@ -49,13 +49,13 @@ Bare `evener` in a terminal lists the commands and exits 1. An empty piped promp
 
 `hub`, `doctor`, `migrate` and `harness` return their own nonzero codes (`evener harness check` exits 1 when the check fails and 2 for a usage error). A failed one-shot run prints no final result; keep stderr and inspect the saved session before you retry.
 
-`--output-schema` takes inline JSON Schema, not a filename. It replaces the schema of the result tool's `output` field, so validate stdout yourself. For delegate reports, see [Subagent runtime contracts](subagent-runtime-contracts.md#delegate-report-preservation).
+`--output-schema` takes inline JSON Schema, not a filename. It replaces the schema of the result tool's `output` field, so validate stdout yourself. For delegate reports, see [Subagent runtime contracts](internals/subagent-runtime-contracts.md#delegate-report-preservation).
 
 ### Deadlines and background work
 
 `--timeout` covers the whole run, including waiting for background jobs; `0` disables it. It cannot force-kill a stuck process. To do that from a supervisor, send SIGTERM, allow time for cleanup, then send it again. A forced exit can lose saved state and exports.
 
-`--provider-idle-timeout` limits silence from the provider, not total time. `--max-rounds` limits tool rounds per input, not time or spend. Detached processes are not waited for; see [Job control](job-control.md).
+`--provider-idle-timeout` limits silence from the provider, not total time. `--max-rounds` limits tool rounds per input, not time or spend. Detached processes are not waited for; see [Job control](internals/job-control.md).
 
 ## Resume or inspect a saved session
 

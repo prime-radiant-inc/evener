@@ -215,7 +215,7 @@ classification. Unknown Linux filesystem types are admitted, not certified.
 Changing this root does not relocate the independently resolved `run_dir`,
 `state_glob`, `past_index_db` or credentials/config stores. Preserve durable
 state and the token before changing it. See [local hub state and manual
-relocation](evener-hub-state.md) for refusal/recovery, the selective offline
+relocation](internals/evener-hub-state.md) for refusal/recovery, the selective offline
 copy procedure, coordinated upgrades and detection/proof limits.
 
 ## Hub config
@@ -236,7 +236,7 @@ directory name contains glob characters such as brackets.
 Create `hub.toml` when you need to override those paths or the listen
 address. If it already exists, preserve a private copy and edit only the intended fields rather than running this file-creation recipe over it. The shell expands `hub_config` and `hub_state_root` in the heredoc
 before writing the file; TOML itself does not expand shell variables.
-See [hub endpoints](evener-hub-endpoints.md) for listener precedence, port-zero
+See [hub endpoints](internals/evener-hub-endpoints.md) for listener precedence, port-zero
 binding, public origins, and migration from retired settings.
 
 ```bash
@@ -306,7 +306,7 @@ configured timeout. An omitted field and an explicit `0s` are different: only
 
 If a session appears to stop on its own after an idle period, this is the
 expected behavior rather than a failure; sending a message resumes it. See
-[daemon idle retirement](daemon-idle-retirement.md) for the inactivity rules and
+[daemon idle retirement](internals/daemon-idle-retirement.md) for the inactivity rules and
 for how a retired, unavailable, and incompatible daemon differ.
 
 ### Other operator knobs
@@ -403,7 +403,7 @@ not mutate an existing session.
 
 Follow [Connecting a provider](connecting-a-provider.md) for first access. The hub stores literal keys by instance in `credentials.toml`; OAuth records belong to the state root. `openai` and `openai-codex` are distinct connections, not two interchangeable keys for one endpoint.
 
-[Credentials and provider launch behavior](llm-provider-config-and-launch.md) owns storage and subprocess details. [Provider reference](llm-providers.md#credential-resolution-order) owns the exact credential order. Keep both configuration and credential files private, including custom headers and command expressions.
+[Credentials and provider launch behavior](internals/llm-provider-config-and-launch.md) owns storage and subprocess details. [Provider reference](llm-providers.md#credential-resolution-order) owns the exact credential order. Keep both configuration and credential files private, including custom headers and command expressions.
 
 Enable [push-to-talk dictation](product/dictation.md) in **Settings → Hub**
 by choosing a provider instance and transcription model. The Hub uses that
@@ -467,7 +467,7 @@ Its running report includes the actual bound address and local origin, including
 the chosen port for `addr = "0.0.0.0:0"`. A restart can choose another port:
 rediscover rather than cache the old address. `evener hub attach --stdio` uses
 this discovery for authenticated AppWire; `--hub-url` selects a client origin,
-not a listener or permission to start a hub. See [hub endpoints](evener-hub-endpoints.md).
+not a listener or permission to start a hub. See [hub endpoints](internals/evener-hub-endpoints.md).
 
 ### Restarting the hub
 
@@ -921,7 +921,7 @@ saved-history visibility is not proof that old delegates continue.
 5. Restart the intended hub, check health/build, and verify saved-session visibility. Resume only compatible saved state after installing the intended runtime. If restoration rejects legacy state, preserve it for reading and continue in a fresh root as described above.
 6. Verify the session daemon separately from the hub. On the owning host, check its new rendezvous record's PID against the process's start time and executable path. For a direct authenticated AppWire connection to that daemon, `initialize` returns its running build in `serverInfo.version`; compare it with the intended build. A hub health response or `evener --version` alone does not prove that an existing daemon was replaced. Keep rendezvous credentials private.
 
-Keep the pre-upgrade backup until you have checked workspaces and saved sessions. Do not restore over new work or assume an older executable can read newly written state. See [provider migration](llm-provider-config-and-launch.md#upgrading-from-the-old-schema) for renamed instances and changed credential variables.
+Keep the pre-upgrade backup until you have checked workspaces and saved sessions. Do not restore over new work or assume an older executable can read newly written state. See [provider migration](internals/llm-provider-config-and-launch.md#upgrading-from-the-old-schema) for renamed instances and changed credential variables.
 
 ## Operations notes
 

@@ -38,7 +38,7 @@ On startup, human diagnostics identify the configured listener and source, actua
 
 `evener hub login-url [--config PATH]` deliberately writes one browser login link and a newline to stdout, including if you redirect it. Treat that link as a **password**: anyone with it can log in. The command selects a verified running instance, reads its existing `<hub_state_root>/auth-token`, and uses that instance's published `public_url` or actual bound address; edited but un-restarted TOML cannot change the link. It does not start a hub, make a token, open a browser or edit config. If the hub is stopped, unavailable or its token is unreadable, it returns an error without a link.
 
-`evener hub restart [--addr host:port] [--config path] [--timeout duration]` uses the same verified running-endpoint discovery to request an in-place exec restart over the hub's loopback listener and waits until the successor incarnation answers (see [Restarting the hub](evener-hub.md#restarting-the-hub)).
+`evener hub restart [--addr host:port] [--config path] [--timeout duration]` uses the same verified running-endpoint discovery to request an in-place exec restart over the hub's loopback listener and waits until the successor incarnation answers (see [Restarting the hub](../evener-hub.md#restarting-the-hub)).
 
 Discovery reports `running` only after checking the held lock, a bounded private same-user record, a numeric socket assigned to this machine, and token-free `/api/health` on that socket. The health check verifies that the answering process publishes the recorded `boot_id`, start time and bound address on the exact numeric socket recorded for this instance, on this machine. It does not prove that the answering process holds the bearer token. The record generation must remain unchanged. `public_url` is never a probe target. A specific interface remains the local origin; wildcard IPv4 and IPv6 use their same-family loopback address. A scoped IPv6 bind has no portable local origin and is reported unavailable for automatic discovery rather than being rewritten. A client that will send an automatically selected token must repeat the token-free check on **each authenticated connection itself**, drain the health response, then reuse that exact open connection for its authenticated request. A separate probe followed by a new unchecked connection is not sufficient.
 
@@ -56,7 +56,7 @@ Ensure, automatic deploy, explicit deploy and restart resolve the selected execu
 
 When the selected endpoint reports `stopped`, explicit connect or restart launches a detached `evener hub` process and waits until `evener hub endpoint --json` reports `running` with the expected build. `[[hosts]].addr` and the internal `HubListenAddr` option are listener overrides only for that fresh ad-hoc start; the per-host value wins. When the endpoint reports `starting`, reconnect waits and retries without spawning a duplicate process. Hosts supervised by systemd or launchd with custom unit environments should be started via their own service manager when stopped rather than relying on SSH unit-file scraping. Port zero may assign a new destination on each start. Failed starts and unfinished deployments retain selected intent for revalidation and retry in the manager's memory, not as durable operation storage. An unrelated listener neither authorizes nor blocks the selected lifecycle by port alone.
 
-The [disposable SSH lifecycle check](evener-hub-remote-operations.md#disposable-ssh-lifecycle-check)
+The [disposable SSH lifecycle check](../evener-hub-remote-operations.md#disposable-ssh-lifecycle-check)
 covers default and explicit config selection, custom state roots, wildcard
 listeners and a forced port-zero successor-port change. It independently checks
 the selected process/socket and post-restart authenticated traffic while an
@@ -90,7 +90,7 @@ cannot supply that evidence. A stopped selected job can start with a stopped
 report and capable installed image. Unknown ownership/capability refuses
 without build/restart; unsupported images require manual migration. An
 interrupted kickstart is successful only if successor verification succeeds.
-See [the operations runbook](evener-hub-remote-operations.md#worktree-launchd-deployment)
+See [the operations runbook](../evener-hub-remote-operations.md#worktree-launchd-deployment)
 for bounds, recovery evidence and failure-state reporting. Build failures retain
 bounded stdout/stderr in a named owner-only temporary file, never in console
 output; remove its private directory after inspection. Successful builds remove

@@ -216,7 +216,7 @@ Installed plugin defaults affect new sessions. A created session retains resolve
 | Provider file in hub | External edits observed on a five-second notice interval; valid edits adopted, invalid edits retain last good configuration and block writes |
 | Provider file invalid at hub startup | Implicit instances only until repaired |
 | Direct CLI provider settings | Loaded by that invocation |
-| Credential commands | Cached per expression; not rerun on every token, see [credential expressions](llm-provider-config-and-launch.md#command-expressions-in-credential-values) |
+| Credential commands | Cached per expression; not rerun on every token, see [credential expressions](internals/llm-provider-config-and-launch.md#command-expressions-in-credential-values) |
 | Installed plugins | Change defaults for new sessions; do not mutate a running session |
 
 Do not infer live-session reload from a settings page updating. If a provider change must apply to a long-running daemon, finish or stop its work and start a new session deliberately.

@@ -73,7 +73,7 @@ Set the window your server is configured for in `providers.toml`. This example d
 context_window = 8192
 ```
 
-This changes Evener's budget, not Ollama's `num_ctx`. If the server's window is smaller than Evener's budget, compaction can start too late and you'll hit context-limit errors. If you relied on the older built-in defaults, see [upgrading from the old schema](llm-provider-config-and-launch.md#upgrading-from-the-old-schema).
+This changes Evener's budget, not Ollama's `num_ctx`. If the server's window is smaller than Evener's budget, compaction can start too late and you'll hit context-limit errors. If you relied on the older built-in defaults, see [upgrading from the old schema](internals/llm-provider-config-and-launch.md#upgrading-from-the-old-schema).
 
 ## Environment variables
 
@@ -119,5 +119,5 @@ llmcall --provider ollama --model llama3.1:8b "Write a haiku about goroutines."
 ## See also
 
 - [Provider and model reference](llm-providers.md)
-- [Credentials and provider launch behavior](llm-provider-config-and-launch.md)
+- [Credentials and provider launch behavior](internals/llm-provider-config-and-launch.md)
 - [Environment variables](environment-variables.md)

@@ -100,7 +100,7 @@ Open **Overview** with the **Show Overview** button at the right edge (on a phon
 - A finished delegate may not have had its changes merged. A command that exits zero may not have tested what you meant.
 - To stop a whole effort, say whether that includes delegates and detached processes.
 
-A shell job can keep running after the agent answers, and after **Stop**. Shutting the session down stops its shell processes. A process deliberately started as **detached** survives that, so agree on how to find and stop it before you ask for one. See [job control](job-control.md#restart-behavior) for the exact rules.
+A shell job can keep running after the agent answers, and after **Stop**. Shutting the session down stops its shell processes. A process deliberately started as **detached** survives that, so agree on how to find and stop it before you ask for one. See [job control](internals/job-control.md#restart-behavior) for the exact rules.
 
 To read a file the agent mentions, click its link in a reply, a tool row or **Overview → Links**. It opens beside the conversation, with **Rendered**, **Raw** and **Download**.
 

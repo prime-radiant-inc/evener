@@ -25,10 +25,10 @@ Evener runs coding agents on your own machines and gives you one place to follow
 ## Look something up
 
 - [Command line](cli.md) and [environment variables](environment-variables.md)
-- [Configuration](configuration.md), [providers and models](llm-providers.md) and [provider configuration](llm-provider-config-and-launch.md)
+- [Configuration](configuration.md), [providers and models](llm-providers.md) and [provider configuration](internals/llm-provider-config-and-launch.md)
 - [Hooks](hooks-reference.md), [skills and commands](skills-reference.md), [MCP](mcp-reference.md) and [Managers](managers.md)
-- [Hub runbook](evener-hub.md), [hub endpoints](evener-hub-endpoints.md), [device pairing](device-pairing.md) and [idle retirement](daemon-idle-retirement.md)
-- [AppWire protocol](appwire-protocol.md), [job control](job-control.md) and [delegate contracts](subagent-runtime-contracts.md)
+- [Hub runbook](evener-hub.md), [hub endpoints](internals/evener-hub-endpoints.md), [device pairing](device-pairing.md) and [idle retirement](internals/daemon-idle-retirement.md)
+- [AppWire protocol](appwire-protocol.md), [job control](internals/job-control.md) and [delegate contracts](internals/subagent-runtime-contracts.md)
 - [Upgrading](../UPGRADING.md)
 
 ## Work on Evener itself

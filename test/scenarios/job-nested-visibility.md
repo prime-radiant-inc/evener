@@ -1,7 +1,7 @@
 # job-nested-visibility: forwarded nested jobs list, read, and stop through the parent-visible job_id
 
 **What this covers**: nested shell jobs started by a delegate
-(`docs/job-control.md` "Nested jobs"). (a) The parent sees the
+(`docs/internals/job-control.md` "Nested jobs"). (a) The parent sees the
 nested job ONLY via `job_list(include_nested=true)` (`job_list`
 "Default `include_nested=false`"; "Nested jobs" "Parent-visible job
 lists may include nested jobs when `include_nested=true`"), with

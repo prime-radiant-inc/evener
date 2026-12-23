@@ -9,7 +9,7 @@ wire protocol that instance speaks.
 - [`docs/llm-providers.md`](../docs/llm-providers.md) — the five nouns
   (protocol, transport, provider, model, surface), how the layers merge, and
   the request lifecycle.
-- [`docs/llm-provider-config-and-launch.md`](../docs/llm-provider-config-and-launch.md)
+- [`docs/internals/llm-provider-config-and-launch.md`](../docs/internals/llm-provider-config-and-launch.md)
   — credentials store, the provider env-var reference, OpenAI OAuth, and how
   the hub spawns `evener serve` / `evener launch-check`.
 

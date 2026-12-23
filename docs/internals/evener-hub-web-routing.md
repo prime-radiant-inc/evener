@@ -2,18 +2,18 @@
 
 Evener Hub serves the SPA shell for page navigation. The browser reads session
 data and performs mutations over the authenticated AppWire connection at `/rpc`.
-The [HTTP mux](../cmd/evener-hub/web.go) retains document, image, asset, auth,
+The [HTTP mux](../../cmd/evener-hub/web.go) retains document, image, asset, auth,
 health, and subscription-debug surfaces.
 
 - Deep-linkable page routes include `/`, `/new`, `/s/:ref`, `/thread/:ref`,
   `/settings`, `/settings/:section`, and `/credentials`.
 - `/s/:ref/images/:sha` serves session images through the
-  [session route handler](../cmd/evener-hub/web_workspace.go).
+  [session route handler](../../cmd/evener-hub/web_workspace.go).
 - `/doc/file` serves one session document in two representations: `format=raw`
   is the capped head a doc pane renders, `format=download` is the whole file a
   client saves or hands to another app. `/doc/image` serves document images.
 - `POST /api/speech/transcribe` accepts a private recording for
-  [push-to-talk dictation](product/dictation.md). It shares the voice
+  [push-to-talk dictation](../product/dictation.md). It shares the voice
   transport and authentication checks and bypasses HTTP corpus recording.
 - `/api/health` and `/api/debug/subscriptions` expose health and subscription
   diagnostics.
@@ -34,14 +34,14 @@ swapping in a server-rendered HTML partial.
   `section`, `pin_catalog`, `pin_section`, `catalog`, `project`,
   `project_page`, and `location` resources provide bounded rows and ownership
   details. The canonical request shapes, pagination rules, and response
-  envelope are maintained in the [AppWire navigation resource matrix](developing-evener/agentic-testing.md).
+  envelope are maintained in the [AppWire navigation resource matrix](../developing-evener/agentic-testing.md).
   Representation version 3 carries flat session summaries with compact activity
   counts. Session delegate, shell-job and watch collections use the session
-  activity methods in the [AppWire catalog](appwire-protocol.md); a navigation
+  activity methods in the [AppWire catalog](../appwire-protocol.md); a navigation
   `location` remains a placement lookup. The separate `evener/archived/list`
   path retains bounded inline fork-original conversations and their disclosure;
   the normalized navigation graph stays flat. See the
-  [session activity boundary](product/session-activity.md#navigation-boundary).
+  [session activity boundary](../product/session-activity.md#navigation-boundary).
 - `evener/favorite/set` — set or clear a project's favorite (Pinned) decision;
   the typed method retains the explicit rejection for obsolete session-shaped
   favorite requests.
@@ -55,11 +55,11 @@ swapping in a server-rendered HTML partial.
 Project identity includes the full working directory; equally named directories
 at different paths remain distinct projects. Source identity keeps projects on
 different machines distinct. The
-[navigation projection](../cmd/evener-hub/navigation_projection.go) owns the
+[navigation projection](../../cmd/evener-hub/navigation_projection.go) owns the
 bounded resources and project tiers used by the client.
 
 For a session absent from the navigation index, the
-[navigation service](../cmd/evener-hub/navigation_service.go) resolves its
+[navigation service](../../cmd/evener-hub/navigation_service.go) resolves its
 placement through an indexed top-level row. A local session's current identity
 can resolve to its stable workspace row, including after the daemon exits.
 Child and fork locations retain their requested identity and nested placement.
@@ -72,7 +72,7 @@ nested-owner path. Nested refs and callers without that fact keep the
 location-first path, so a nested session still opens beside its owner instead
 of landing in main.
 
-The route holds its [placement](product/browser-data-flows.md#finding-a-session)
+The route holds its [placement](../product/browser-data-flows.md#finding-a-session)
 until the requested ref changes or the route unmounts. A visible session pane
 shares that placement without another read, so the parent's pin controls stay
 current when a child opens beside it. A rail reveal releases its claim when
@@ -98,7 +98,7 @@ receipt. Clients reconcile the returned invalidation targets through AppWire.
 ## Session snapshot and live delivery
 
 For a live local `thread/read`,
-[`mergePastThreadForRead`](../cmd/evener-hub/app_threadread.go) fills missing
+[`mergePastThreadForRead`](../../cmd/evener-hub/app_threadread.go) fills missing
 metadata from the saved session. Non-nil live tasks and diagnostics are
 authoritative, including empty values: the merge does not load their saved
 counterparts. In particular, live diagnostics bypass saved delegate-journal and
@@ -107,7 +107,7 @@ saved fallbacks, and saved turns are projected only when requested and the live
 read supplied none. Remote reads never merge this hub's local saved state.
 
 When a local read fails because daemon ownership may have changed, the
-[thread read handler](../cmd/evener-hub/app_rpc.go) refreshes discovery. If that
+[thread read handler](../../cmd/evener-hub/app_rpc.go) refreshes discovery. If that
 refresh establishes a usable local route, the same request retries its live
 read once. A child discovered by this refresh can therefore return its live
 boot generation and deliver later child-qualified events on the first
@@ -122,9 +122,9 @@ saved-history fallback eligibility, including when the one retry fails. This
 recovery never launches or resumes a daemon, replays mutations, or retries a
 remote ref against local saved state.
 
-The [hub relay](../cmd/evener-hub/app_relay.go) shares one canonical upstream
+The [hub relay](../../cmd/evener-hub/app_relay.go) shares one canonical upstream
 connection across a session and its descendant routes. The
-[source relay](../cmd/evener-hub/internal/appsource/relay_session.go) serializes
+[source relay](../../cmd/evener-hub/internal/appsource/relay_session.go) serializes
 reads and keeps the snapshot-to-live acknowledgement barrier.
 
 ```mermaid
@@ -155,7 +155,7 @@ never launch or stop a daemon.
 
 ### Stalled reads
 
-The [dispatcher](../internal/appserver/dispatch.go) takes a snapshot on each
+The [dispatcher](../../internal/appserver/dispatch.go) takes a snapshot on each
 connection's first slot wait, first high-water refusal and first full-queue
 refusal. `refused` names the incoming method. `worker` names the serial request
 or shows `idle`. `worker_phase` distinguishes handling (`handler`), waiting for
@@ -172,8 +172,8 @@ uninterrupted stay in that phase among reads still there. The counts exclude
 the request waiting for a slot. The snapshot omits completed phases.
 
 `targets` counts distinct session addresses, including the source, across
-[thread reads](../cmd/evener-hub/session_tools.go), [turn lists](../cmd/evener-hub/app_rpc.go)
-and [item fetches](../cmd/evener-hub/app_threadread.go). `owners` counts
+[thread reads](../../cmd/evener-hub/session_tools.go), [turn lists](../../cmd/evener-hub/app_rpc.go)
+and [item fetches](../../cmd/evener-hub/app_threadread.go). `owners` counts
 distinct resolved relay roots. Unknown addresses and roots do not count.
 No request IDs, session refs or message content enter the summary.
 
@@ -182,7 +182,7 @@ No request IDs, session refs or message content enter the summary.
   reads directly from the source.
 - `relay` includes waiting for the relay's command gate, `daemon` covers the
   upstream transfer, and `publish` covers route publication and acknowledgement.
-- `subscribe` starts a [source subscription](../cmd/evener-hub/app_relay_start.go).
+- `subscribe` starts a [source subscription](../../cmd/evener-hub/app_relay_start.go).
   `relay_ready` waits for an existing relay to finish starting. For example,
   `targets=1 subscribe=1 relay_ready=15` can mean one subscription holds up
   fifteen other reads of the same session.
@@ -192,7 +192,7 @@ No request IDs, session refs or message content enter the summary.
 
 ## Session document reads
 
-The [document server](../cmd/evener-hub/doc_serve.go) resolves a file against its
+The [document server](../../cmd/evener-hub/doc_serve.go) resolves a file against its
 owning session's current directory for each read. Live reads obtain the current
 daemon descriptor. Archived reads reload session metadata from disk rather than
 using the navigation index's cached directory. Remote text reads route through
@@ -231,7 +231,7 @@ controller forwards the roots its owner announced; it never substitutes its
 own directories. A client can therefore open an absolute path from a remote
 write without guessing where that session ran. Clients bind a link through
 the shared resolver
-([docContent.ts](../appwire-client/typescript/docContent.ts)), which tries the
+([docContent.ts](../../appwire-client/typescript/docContent.ts)), which tries the
 working directory and then the artifacts and scratch roots, so the web
 transcript and the phone's Reader offer the same document for the same link.
 A link that names no root is left an ordinary link rather than promising a
@@ -257,7 +257,7 @@ next read uses its fresh directory without rebuilding the navigation index.
 
 The browser DocPane and native Reader retain the document's captured target and
 owning session during recovery. The shared
-[document read demand](../appwire-client/typescript/documentReadDemand.ts)
+[document read demand](../../appwire-client/typescript/documentReadDemand.ts)
 paces retries while the reader is visible and connected. Hidden or disconnected
 readers preserve demand for re-entry. A text HTTP 404 ends the current paced
 retry series. Reload, reopen, visibility or connection re-entry, and reader

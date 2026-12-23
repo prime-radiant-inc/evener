@@ -263,7 +263,7 @@ Clear, replacement or subscription cancellation stops recovery. Permanent
 request/evidence failures and exhausted retries end the watch explicitly rather
 than guessing. Cancellation checks between reads do not impose a hard wall-clock
 bound on catch-up or underlying OS I/O; see
-[completion evidence](job-control.md#manager-observation-evidence).
+[completion evidence](internals/job-control.md#manager-observation-evidence).
 
 `hub` accepts `cwd`, `model` and `watch`, plus an optional `host` naming any
 host the Manager's hub can reach; an absent host keeps the local default and

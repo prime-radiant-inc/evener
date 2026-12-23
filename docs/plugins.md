@@ -148,7 +148,7 @@ Delegate a review of the current change using the hello-plugin:reviewer role.
 Return the delegate's findings and what it did not check.
 ```
 
-Send this to the agent in a session that can delegate. Check that a delegate starts with that role and returns a report; a reply that only describes a review is not proof. See [job control](job-control.md).
+Send this to the agent in a session that can delegate. Check that a delegate starts with that role and returns a report; a reply that only describes a review is not proof. See [job control](internals/job-control.md).
 
 Roles require `name` and `description`; the Markdown body supplies instructions.
 Optional `model` (default `"inherit"`), `color` (default `"blue"`), `tools`,

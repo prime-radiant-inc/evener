@@ -6,7 +6,7 @@ a scoped reminder when a project rule appears. Driving mechanism:
 `delegate(watch_parent:true)` + observer-installed
 `job_watch(source:"parent", events:["assistant.tool"], event_filter:
 {...})` + the observer's terminal `communicate(end_turn:true)` callback
-— see `docs/job-control.md` "Observer and sidecar composition" and the
+— see `docs/internals/job-control.md` "Observer and sidecar composition" and the
 reference card `job-watch-observer-snide-thread.md`.
 
 ## Pre-state
@@ -104,5 +104,5 @@ go run ./cmd/evener doctor transcript "$OBSERVER_REF" --count delegate_send  # e
   tool `output`.
 - The reminder and the record collapse into one call: the terminal
   `communicate(end_turn=true)` IS the callback
-  (`docs/job-control.md` "`job_watch`" "That terminal communicate is
+  (`docs/internals/job-control.md` "`job_watch`" "That terminal communicate is
   the callback to the parent").

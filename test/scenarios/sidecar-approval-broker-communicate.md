@@ -6,7 +6,7 @@ agent emits an explicit approval request, then package the decision and
 hand it back as an observer callback. Driving mechanism:
 `delegate(watch_parent:true)` + observer-installed
 `job_watch(source:"parent")` + the observer's terminal
-`communicate(end_turn:true)` callback — see `docs/job-control.md`
+`communicate(end_turn:true)` callback — see `docs/internals/job-control.md`
 "Observer and sidecar composition" and the reference card
 `job-watch-observer-snide-thread.md`.
 
@@ -128,7 +128,7 @@ rm -rf "$tmpdir" "$XDG_STATE_HOME"
   or the readiness result cannot report `watching: true`.
 - The packet and the record collapse into one call: the terminal
   `communicate(end_turn=true)` IS the callback
-  (`docs/job-control.md` "`job_watch`" "That terminal communicate is
+  (`docs/internals/job-control.md` "`job_watch`" "That terminal communicate is
   the callback to the parent"). A watch-origin observer job that has
   sent that callback records terminal state without a second owner
   notification ("Notifications" "A watch-origin observer job that

@@ -1,7 +1,7 @@
 # job-notification-semantics: shell terminal notifications are durable and lossless
 
 **What this covers**: terminal notifications for notification-armed shell jobs
-(`docs/job-control.md` "Notifications" and "Shell jobs"). Direct delegate
+(`docs/internals/job-control.md` "Notifications" and "Shell jobs"). Direct delegate
 completion is a separate resource path: it arrives as
 `<delegate-notification delegate_id="dlg_...">` with the delegate session's
 `transcript_ref`; it is not a `job.notification`, `job_type: delegate`, or

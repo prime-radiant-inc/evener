@@ -219,6 +219,12 @@
       "group": "Reference"
     },
     {
+      "source": "internal/bundled/skills/operating-evener/references/schedules.md",
+      "path": "docs/reference/schedules.md",
+      "title": "Scheduled jobs",
+      "group": "Reference"
+    },
+    {
       "source": "docs/managers.md",
       "path": "docs/managers.md",
       "title": "Managers",
@@ -249,45 +255,15 @@
       "group": "Reference"
     },
     {
-      "source": "docs/llm-provider-config-and-launch.md",
-      "path": "docs/llm-provider-config-and-launch.md",
-      "title": "Provider configuration",
-      "group": "Reference"
-    },
-    {
       "source": "docs/appwire-protocol.md",
       "path": "docs/reference/appwire.md",
       "title": "AppWire protocol",
       "group": "Reference"
     },
     {
-      "source": "docs/evener-hub-endpoints.md",
-      "path": "docs/evener-hub-endpoints.md",
-      "title": "Hub endpoints",
-      "group": "Reference"
-    },
-    {
       "source": "docs/device-pairing.md",
       "path": "docs/device-pairing.md",
       "title": "Device pairing",
-      "group": "Reference"
-    },
-    {
-      "source": "docs/job-control.md",
-      "path": "docs/job-control.md",
-      "title": "Job control",
-      "group": "Reference"
-    },
-    {
-      "source": "docs/subagent-runtime-contracts.md",
-      "path": "docs/subagent-runtime-contracts.md",
-      "title": "Delegate contracts",
-      "group": "Reference"
-    },
-    {
-      "source": "docs/daemon-idle-retirement.md",
-      "path": "docs/daemon-idle-retirement.md",
-      "title": "Idle retirement",
       "group": "Reference"
     }
   ],

@@ -37,7 +37,7 @@ A **fork** starts a separate conversation from a point in an earlier one. It doe
 - A **job** is a shell command tracked separately from the current turn.
 - A **watch** wakes the agent on an event, a match in output, or a timer. It does nothing while its host is offline.
 
-The session's **Overview** shows all of them. See [Daily work](daily-work.md#follow-delegated-and-background-work) to follow them and [job control](job-control.md) for their lifetimes.
+The session's **Overview** shows all of them. See [Daily work](daily-work.md#follow-delegated-and-background-work) to follow them and [job control](internals/job-control.md) for their lifetimes.
 
 ## Session states
 

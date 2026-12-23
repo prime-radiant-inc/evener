@@ -5,7 +5,7 @@ sees a content-bearing draft frame and reports a severity-ranked
 finding without becoming a second author. Driving mechanism:
 `delegate(watch_parent:true)` + observer-installed
 `job_watch(source:"parent")` + the observer's terminal
-`communicate(end_turn:true)` callback — see `docs/job-control.md`
+`communicate(end_turn:true)` callback — see `docs/internals/job-control.md`
 "Observer and sidecar composition" and the reference card
 `job-watch-observer-snide-thread.md`.
 
@@ -73,7 +73,7 @@ go run ./cmd/evener doctor transcript "$OBSERVER_REF" --count delegate_send  # e
   or the readiness result cannot report `watching: true`.
 - The finding and the record collapse into one call: the observer's
   terminal `communicate(end_turn=true)` IS the callback
-  (`docs/job-control.md` "`job_watch`" "That terminal communicate is
+  (`docs/internals/job-control.md` "`job_watch`" "That terminal communicate is
   the callback to the parent").
 - The draft body is capped at 1000 characters inside the frame's
   `event: message:` field (`maxMessageChars` in

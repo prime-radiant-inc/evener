@@ -997,5 +997,5 @@ config path keeps its own per-path deny.
 - [docs/developing-evener/worktrees.md](developing-evener/worktrees.md): the worktree model that backs delegate
   isolation.
 - [Environment variables](environment-variables.md): the environment variables Evener reads.
-- [docs/subagent-runtime-contracts.md](subagent-runtime-contracts.md): the runtime
+- [docs/internals/subagent-runtime-contracts.md](internals/subagent-runtime-contracts.md): the runtime
   contracts subagents, plugins, and hooks operate under.
