@@ -28,8 +28,8 @@ struct HubUpdatesView: View {
                         Text("This build does not support installing updates from Settings.")
                     }
                     if updates.nextAction == .restart {
-                        Button("Restart to apply", systemImage: "arrow.clockwise") { confirmation = .restart }
-                            .buttonStyle(.borderedProminent).controlSize(.large)
+                        Button("Restart to apply") { confirmation = .restart }
+                            .buttonStyle(.ink)
                             .accessibilityIdentifier("hubUpdates.restart")
                     }
                     if updates.canInstall {
@@ -133,17 +133,17 @@ struct HubUpdatesView: View {
 
     @ViewBuilder private func installActions(restart: Bool) -> some View {
         if restart {
-            Button("Update and restart", systemImage: "arrow.down.circle") { confirmation = .installAndRestart }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+            Button("Update and restart") { confirmation = .installAndRestart }
+                .buttonStyle(.ink)
                 .accessibilityIdentifier("hubUpdates.installAndRestart")
             if !updates.combinedUpdate {
                 Button("Install without restarting") { Task { await updates.install(restart: false) } }
                     .accessibilityIdentifier("hubUpdates.install")
             }
         } else {
-            Button("Install update", systemImage: "arrow.down.circle") {
+            Button("Install update") {
                 Task { await updates.install(restart: false) }
-            }.buttonStyle(.borderedProminent).controlSize(.large)
+            }.buttonStyle(.ink)
                 .accessibilityIdentifier("hubUpdates.install")
         }
     }
