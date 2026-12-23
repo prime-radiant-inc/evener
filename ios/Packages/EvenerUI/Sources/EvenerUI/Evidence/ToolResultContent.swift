@@ -235,7 +235,6 @@ struct ToolResultContent: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .environment(\.wrapsToolContent, true)
     }
 }
 
