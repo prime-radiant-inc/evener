@@ -208,6 +208,19 @@ public final class SessionActivityStore {
         await request(resource, .page, explicit: true)?.value
     }
 
+    /// Whether the connection is ready for a read.
+    public var isConnected: Bool { hub.isConnected }
+
+    /// One of this session's jobs, read by its id and kept out of `jobs`,
+    /// whose pages are the list's own. Nil when the hub gives none.
+    func readJob(_ id: String) async -> JobActivityJob? {
+        guard !disposed, hub.isConnected,
+              let job = try? await hub.call(.evenerJobsGet, JobsGetParams(ref: ref, jobId: id)).data,
+              job.jobId == id
+        else { return nil }
+        return job
+    }
+
     public struct ScanID: Equatable, Sendable {
         fileprivate let context: SessionActivityContext
         fileprivate let readGeneration: Int

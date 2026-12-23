@@ -93,6 +93,8 @@ private struct EvidencePage: View, Equatable {
     /// The session's agents, jobs and watches the page names, read while
     /// it is up.
     @State private var observations: [ActivityObservation] = []
+    /// The job the page names that the loaded pages don't hold.
+    @State private var jobLookup = JobLookup()
 
     nonisolated static func == (lhs: EvidencePage, rhs: EvidencePage) -> Bool {
         lhs.scope === rhs.scope && lhs.activity == rhs.activity && lhs.cwd == rhs.cwd
@@ -112,8 +114,17 @@ private struct EvidencePage: View, Equatable {
         // The launched agent can be listed past the pages read so far.
         let agentScan = launched != nil && agentState == nil
             ? scope.delegates.scanID(for: scope.delegates.delegates) : nil
-        let callSubject = CallSubject(summary: summary, evidence: evidence, agent: agents.first,
-                                      session: sessionSubjects(roster: rosterRows))
+        let subjects = sessionSubjects(roster: rosterRows)
+        let callSubject = CallSubject(summary: summary, evidence: evidence, agent: agents.first, session: subjects)
+        let unloadedJob = CallSubject.unloadedJob(summary: summary, evidence: evidence, agent: agents.first,
+                                                  session: subjects)
+        // Asked for only once the list has answered, so a job on its first
+        // page is never asked for on its own.
+        let jobToRead: String? = unloadedJob.flatMap { id -> String? in
+            let list = scope.activity.jobs
+            let answered = list.context != nil || list.read.failure != nil
+            return observedCollections.contains(.jobs) && answered && scope.activity.isConnected ? id : nil
+        }
         let content = EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files,
                                    jobs: jobs, agents: agents, agentState: agentState)
         ScrollViewReader { reader in
@@ -160,6 +171,9 @@ private struct EvidencePage: View, Equatable {
         .task(id: agentScan) {
             if agentScan != nil { await scope.delegates.loadRemaining(.delegates) }
         }
+        .task(id: jobToRead) {
+            if let jobToRead { await jobLookup.read(jobToRead, from: scope.activity) }
+        }
         .onAppear {
             if observations.isEmpty { observations = observedCollections.map(observe) }
         }
@@ -189,7 +203,8 @@ private struct EvidencePage: View, Equatable {
     /// change.
     private func sessionSubjects(roster: [SessionDelegate]) -> SessionSubjects {
         let kinds = observedCollections
-        return SessionSubjects(jobs: kinds.contains(.jobs) ? scope.activity.jobs.rows : [], delegates: roster,
+        let jobs = kinds.contains(.jobs) ? scope.activity.jobs.rows + [jobLookup.job].compactMap { $0 } : []
+        return SessionSubjects(jobs: jobs, delegates: roster,
                                watches: kinds.contains(.watches) ? scope.activity.watches.rows : [])
     }
 

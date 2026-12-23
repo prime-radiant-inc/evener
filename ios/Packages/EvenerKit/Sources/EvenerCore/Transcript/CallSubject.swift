@@ -50,12 +50,38 @@ extension CallSubject {
         self = subject
     }
 
+    /// The job a page must read by its id to name its subject: the call's
+    /// job, or the one its watch watched, when the app has no other name for
+    /// it and none of the loaded jobs has that id.
+    public static func unloadedJob(
+        summary: ToolSummary, evidence: ToolEvidence, agent: InlineAgent?, session: SessionSubjects
+    ) -> String? {
+        guard CallSubject(summary: summary, evidence: evidence, agent: agent, session: session) == nil else {
+            return nil
+        }
+        let id: String?
+        switch summary {
+        case .jobStatus(let job, _), .jobStop(let job, _): id = job
+        case .jobWatch: id = watchRow(evidence)?.row.source
+        default: id = nil
+        }
+        guard let id, id.hasPrefix("job_"), !session.jobs.contains(where: { $0.jobId == id }) else { return nil }
+        return id
+    }
+
+    /// The watch an inspect or a clear was about, as its result records it.
+    private static func watchRow(_ evidence: ToolEvidence) -> (operation: String, row: WatchToolResult.Row)? {
+        guard case .watch(let operation, let state) = evidence, operation == "inspect" || operation == "clear",
+              let row = WatchToolResult(operation: operation, state: state)?.rows.first else { return nil }
+        return (operation, row)
+    }
+
     /// A watch inspected is named by what its result says; a watch cleared,
     /// whose result carries no note, by the one session watch with its id,
     /// else by what its result says it watched.
     private static func watch(_ evidence: ToolEvidence, in session: SessionSubjects) -> CallSubject? {
-        guard case .watch(let operation, let state) = evidence, operation == "inspect" || operation == "clear",
-              let row = WatchToolResult(operation: operation, state: state)?.rows.first else { return nil }
+        guard let found = watchRow(evidence) else { return nil }
+        let (operation, row) = found
         if let note = row.note { return .note(note) }
         if operation == "clear", let id = row.id {
             let matches = session.watches.filter { $0.watch.id == id }
