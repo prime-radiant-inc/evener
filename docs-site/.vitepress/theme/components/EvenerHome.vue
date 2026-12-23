@@ -9,17 +9,16 @@ import { INSTALL } from "./install.mjs";
 <template>
   <main class="ev-page">
     <section class="ev-wrap ev-hero">
-      <h1>A complete coding agent for your own machines</h1>
+      <h1>A coding agent in your browser, running on your own machines</h1>
       <div class="ev-hero-start">
         <p class="ev-lead">
-          Give Evener a task in your project. It reads the code, makes the change, runs the tests and
-          shows you what it did. You work with it in your browser, using the model you choose, and it keeps
-          going when you close the tab.
+          Give Evener a task in your project. It reads the code, makes the change and runs the tests. At each
+          step it says what it's trying to do, and you can open the step to see the command and its output.
         </p>
         <CopyCommand :command="INSTALL" />
         <p class="ev-fine">
-          Free and MIT licensed. For Apple silicon Macs and x64 Linux.
-          <a href="/install.html">Install steps</a>
+          Free and open source, under the MIT license. For Apple silicon Macs and x64 Linux.
+          <a class="ev-nowrap" href="/install.html">Install steps</a>
         </p>
       </div>
     </section>
@@ -30,9 +29,10 @@ import { INSTALL } from "./install.mjs";
 
     <section class="ev-wrap ev-idea">
       <div class="ev-prose">
-        <h2>See what it changed and what it ran</h2>
+        <h2>Read what the agent is doing and why</h2>
         <p>
-          The conversation shows which commands the agent ran, what they printed and what it edited.
+          Each step starts with a line from the agent about what it wants to find out or change. Open the step
+          for the command it ran, what the command printed or the edit it made.
         </p>
         <p>
           If the agent is going the wrong way, send a correction. It gets your message when its current step
@@ -48,6 +48,18 @@ import { INSTALL } from "./install.mjs";
     </section>
 
     <section class="ev-wrap ev-idea">
+      <h2>Choose the model</h2>
+      <div class="ev-prose">
+        <p>
+          Sign in with a ChatGPT/Codex or GitHub Copilot subscription, or use an API key from Anthropic,
+          OpenAI, Google, OpenRouter, DeepSeek, xAI, Mistral or Groq. Amazon Bedrock, Azure and models you
+          run yourself in Ollama work too. A Claude or Gemini subscription won't work with Evener's agent.
+        </p>
+        <p><a href="/docs/connecting-a-provider.html">Connect a model</a></p>
+      </div>
+    </section>
+
+    <section class="ev-wrap ev-idea">
       <h2>Give it work that takes hours</h2>
       <div class="ev-prose">
         <p>
@@ -60,21 +72,9 @@ import { INSTALL } from "./install.mjs";
           says when the limit resets, the session waits, then carries on by itself.
         </p>
         <p>
-          When you come back, what happened while you were away is in the conversation.
+          Closing the tab doesn't stop the agent.
         </p>
         <p><a href="/docs/concepts.html">How Evener works</a></p>
-      </div>
-    </section>
-
-    <section class="ev-wrap ev-idea">
-      <h2>Choose the model</h2>
-      <div class="ev-prose">
-        <p>
-          Sign in with a ChatGPT/Codex or GitHub Copilot subscription, or use an API key from Anthropic,
-          OpenAI, Google, OpenRouter, DeepSeek, xAI, Mistral or Groq. Amazon Bedrock, Azure and models you
-          run yourself in Ollama work too. A Claude or Gemini subscription won't work with Evener's agent.
-        </p>
-        <p><a href="/docs/connecting-a-provider.html">Connect a model</a></p>
       </div>
     </section>
 

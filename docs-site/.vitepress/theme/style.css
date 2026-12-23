@@ -514,7 +514,10 @@ html:not(.dark) .ev-dark,
   }
 }
 @media (max-width: 759px) {
-  .ev-wide {
+  .ev-nowrap {
+  white-space: nowrap;
+}
+.ev-wide {
     display: none;
   }
   .ev-narrow {
