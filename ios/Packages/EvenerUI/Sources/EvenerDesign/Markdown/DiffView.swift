@@ -24,6 +24,10 @@ public struct DiffView: View {
                 DiffFileView(files[index], showsPath: showsPaths)
             }
         }
+        // A kept value is one block's: several files each keep their own.
+        .transformEnvironment(\.keptBlockExpansion) { kept in
+            if files.count > 1 { kept = nil }
+        }
     }
 }
 
@@ -37,7 +41,7 @@ public struct DiffFileView: View {
     private let file: DiffFile
     private let showsPath: Bool
 
-    @State private var isExpanded = false
+    @BlockExpansion private var isExpanded
     @Environment(\.blocksShowEveryLine) private var showsEveryLine
 
     /// - Parameter showsPath: Whether the header names the file's path.

@@ -12,7 +12,7 @@ public struct CodeBlockView: View {
     private let isStreaming: Bool
     private let surface: BlockSurfaceStyle
 
-    @State private var isExpanded = false
+    @BlockExpansion private var isExpanded
     @Environment(\.blocksShowEveryLine) private var showsEveryLine
     @Environment(\.codePassage) private var passage
 

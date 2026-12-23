@@ -115,6 +115,10 @@ public final class TranscriptPresentation {
     /// preview: by `TranscriptBlock.id`, then by the control's place in the
     /// preview. It is kept and reset as folds are.
     public private(set) var previewGrowth: [String: [String: Int]] = [:]
+    /// The code blocks of replies the person opened in full, by
+    /// `TranscriptBlock.id`. Held in memory only: it is not a fold, so it is
+    /// not saved, is no row change and does not leave the live end.
+    public private(set) var openCodeBlocks: Set<String> = []
     /// The phone's count of its own level changes that `opened` and
     /// `previewGrowth` were last checked against.
     @ObservationIgnored private var foldsChecked: Int?
@@ -220,6 +224,16 @@ public final class TranscriptPresentation {
         leftEnd()
         previewGrowth[blockID, default: [:]][place, default: 0] += 1
         saveFolds()
+    }
+
+    /// The person opened the code block `blockID` in full, or cut it to its
+    /// first lines again.
+    public func showCodeBlock(_ blockID: String, inFull: Bool) {
+        if inFull {
+            openCodeBlocks.insert(blockID)
+        } else {
+            openCodeBlocks.remove(blockID)
+        }
     }
 
     // MARK: Where the person is reading
