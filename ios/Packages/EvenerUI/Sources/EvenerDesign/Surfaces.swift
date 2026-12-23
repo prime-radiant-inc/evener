@@ -152,7 +152,7 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
                         .frame(minHeight: detailsLineHeight)
                 }
             } else {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: Space.s) {
                     opening {
                         VStack(alignment: .leading, spacing: Space.s) {
                             heading

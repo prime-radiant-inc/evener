@@ -139,6 +139,7 @@ struct DockCardSurface: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: Radius.surface, style: .continuous)
         content
+            .environment(\.contentGround, Theme.raised)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.raised, in: shape)
             .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 1) }
