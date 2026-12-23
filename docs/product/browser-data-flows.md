@@ -130,7 +130,10 @@ not by visible tab. Several paths can request the same conversation:
 shares membership per client and ref. The first acquisition reads with
 `subscribe: true, replaceSubscription: false`. Concurrent owners wait for
 that transition. Subsequent `read` calls request their own data with
-`subscribe: false`; `ensure` can reuse membership alone. Last release sends
+`subscribe: false`; `ensure` can reuse membership alone. On resync, session
+and subtree activity share one pending `refreshMetadata` read. A new resync
+requires a fresh read, and each scope still owns its activity pages and retries.
+Last release sends
 `thread/unsubscribe` on the ready connection. The [hub relay](../../cmd/evener-hub/app_relay_read.go)
 shares an [upstream connection](../evener-hub-web-routing.md#session-snapshot-and-live-delivery)
 across a root and its descendants. The relay orders notifications around

@@ -22,6 +22,8 @@ export interface ThreadSubscriptionMetadata {
 export interface ThreadSubscriptionLease {
   ensure(): Promise<void>;
   read(params: ThreadSubscriptionReadParams): Promise<ThreadReadResponse>;
+  /** Activity scopes recovering from the same resync share the pending snapshot. */
+  refreshMetadata(): Promise<ThreadReadResponse>;
   metadata(): ThreadSubscriptionMetadata | null;
   /**
    * Marks this lease's pending acquisition as abandoned by its reader. A later
@@ -81,6 +83,11 @@ interface Membership {
   // Reads started before the latest resync cannot admit their snapshots after
   // it; the recovery read is the one that gets to seed the retired answers.
   resyncRevision: number;
+  metadataRefresh?: {
+    response: Promise<ThreadReadResponse>;
+    statusRevision: number;
+    admitted: boolean;
+  };
   // Escalation frames received before or during a read. The snapshot seeds the
   // set and these frame facts overlay it, so a resolved(A) before the response
   // cannot discard a still-pending B from that response.
@@ -90,8 +97,7 @@ interface Membership {
 }
 
 // All owners of a connection join this membership table. Transcript hydration
-// and independent rich reads remain with their callers; only wire membership
-// acquisition and release wait for one another.
+// and independent rich reads remain with their callers.
 class ThreadSubscriptions {
   private members = new Map<string, Membership>();
   private generation = 0;
@@ -120,6 +126,7 @@ class ThreadSubscriptions {
         member.askAuthoritative = false;
         member.awaitingAnswerAuthoritative = false;
         member.resyncRevision = 0;
+        member.metadataRefresh = undefined;
         member.requestedEscalations.clear();
         member.resolvedEscalations.clear();
         member.pendingEscalations.clear();
@@ -244,6 +251,7 @@ class ThreadSubscriptions {
       member.askAuthoritative = false;
       member.awaitingAnswerAuthoritative = false;
       member.resyncRevision += 1;
+      member.metadataRefresh = undefined;
     }
   }
 
@@ -279,7 +287,7 @@ class ThreadSubscriptions {
       if (released) throw new Error("Thread subscription lease has been released");
       if (this.client.state !== "ready") throw new Error("Thread subscription connection is not ready");
     };
-    const read = async (params: ThreadSubscriptionReadParams): Promise<ThreadReadResponse> => {
+    const read = async (params: ThreadSubscriptionReadParams, refresh = false): Promise<ThreadReadResponse> => {
       active();
       // A held transition joins (concurrent first reads share one subscribe);
       // a retired one — whose last holder departed while it was pending — is
@@ -287,27 +295,37 @@ class ThreadSubscriptions {
       // request nobody remains to answer for.
       if (held.transition && held.transitionEpoch !== held.retiredEpoch) {
         await held.transition;
-        return read(params);
+        return read(params, refresh);
       }
       if (!held.subscribed) return this.acquireWire(held, params);
       const generation = this.generation;
-      const statusRevision = held.statusRevision;
       const resyncRevision = held.resyncRevision;
-      const response = await this.client.request("thread/read", {
-        ...params,
-        ref,
-        subscribe: false,
-        replaceSubscription: false,
-      });
-      if (!released) this.admitMetadata(held, response, generation, statusRevision, resyncRevision);
-      return response;
+      const pending = (refresh && held.metadataRefresh) || {
+        statusRevision: held.statusRevision,
+        admitted: false,
+        response: this.client.request("thread/read", { ...params, ref, subscribe: false, replaceSubscription: false }),
+      };
+      if (refresh) held.metadataRefresh = pending;
+      try {
+        const response = await pending.response;
+        // The first reader can leave before the reply. Any surviving reader
+        // admits it once, against the status revision at dispatch, not join.
+        if (!released && !pending.admitted) {
+          pending.admitted = true;
+          this.admitMetadata(held, response, generation, pending.statusRevision, resyncRevision);
+        }
+        return response;
+      } finally {
+        if (held.metadataRefresh === pending) held.metadataRefresh = undefined;
+      }
     };
     return {
       ensure: async () => {
         active();
         await this.ensure(held);
       },
-      read,
+      read: (params) => read(params),
+      refreshMetadata: () => read({ includeTurns: false }, true),
       metadata: () => (released || this.client.state !== "ready" ? null : held.metadata),
       retirePendingAcquisition: () => {
         if (released) return;
@@ -319,6 +337,7 @@ class ThreadSubscriptions {
         held.holders -= 1;
         if (held.holders === 0) {
           held.metadata = null;
+          held.metadataRefresh = undefined;
           // The last holder departed while the acquisition is still on the
           // wire: no one remains to consume it, and a reopened reader must
           // not queue behind a request whose owner is gone — it supersedes
