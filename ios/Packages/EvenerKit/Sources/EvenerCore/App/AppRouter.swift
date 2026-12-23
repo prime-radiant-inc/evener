@@ -45,6 +45,9 @@ public enum ConversationPush: Hashable, Sendable {
     case evidence(ref: String, rowKey: String)
     case files(FileWorkspace, directory: String = "")
     case document(WorkingFile)
+    /// The ids a launch recorded. `ref` is the session whose transcript
+    /// holds the launch.
+    case identifiers(ref: String, fields: [String: JSONValue])
 
     fileprivate var conversationRef: String? {
         switch self {
@@ -79,6 +82,7 @@ public enum InspectorPage: Hashable, Sendable {
         case let .conversation(.evidence(ref, _)) where ref == source: nil
         case let .conversation(.files(workspace, _)) where workspace.ref == source: nil
         case let .conversation(.document(file)) where file.ref == source: nil
+        case let .conversation(.identifiers(ref, _)) where ref == source: nil
         default: self
         }
     }

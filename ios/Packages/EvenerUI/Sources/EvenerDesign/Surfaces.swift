@@ -204,7 +204,7 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if open != nil {
                     Image(systemName: "chevron.forward")
-                        .font(.caption.weight(.semibold))
+                        .textStyle(.mark)
                         .foregroundStyle(Theme.inkTertiary)
                         .accessibilityHidden(true)
                 }
@@ -250,7 +250,7 @@ private struct NeedsYouCardHeader: View {
     }
 
     private var stateLabel: some View {
-        HStack(alignment: .center, spacing: 7) {
+        HStack(alignment: .center, spacing: Space.s) {
             // The state word beside it says what the mark says, and more.
             StatusMark(signal)
                 .accessibilityHidden(true)

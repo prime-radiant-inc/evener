@@ -76,7 +76,7 @@ struct ModelCatalogPicker<Header: View>: View {
                         LaunchWords.model(model).textStyle(.rowTitle).foregroundStyle(Theme.ink)
                         if recent || (!model.displayName.isEmpty && model.displayName != model.model) {
                             Text(verbatim: recent ? model.qualifiedID : model.model)
-                                .font(.caption.monospaced()).foregroundStyle(Theme.inkSecondary)
+                                .textStyle(.code).foregroundStyle(Theme.inkSecondary)
                         }
                         let facts = Self.facts(model)
                         if !facts.isEmpty {

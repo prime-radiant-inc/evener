@@ -28,7 +28,7 @@ struct ComparisonCodeView: View {
         .padding(.vertical, 18)
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.inset, in: RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous))
+        .background(Theme.inset, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
         .accessibilityElement()
         .accessibilityLabel(Text("Comparison code", comment: "Accessibility label of the code compared during pairing."))
         .accessibilityValue(Text(spoken))

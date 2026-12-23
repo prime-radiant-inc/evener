@@ -148,7 +148,7 @@ private struct HostEditor: View {
     var body: some View {
         PaperForm {
             SettingsStatus(operation: operation)
-            if let readError { Text(verbatim: readError).font(.caption).foregroundStyle(Theme.inkSecondary) }
+            if let readError { Text(verbatim: readError).textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
             if let row {
                 if !registrationMissing && repairID == nil && row.canReviewUpdate { maintenance(row) }
                 Section("Host") {
@@ -185,6 +185,7 @@ private struct HostEditor: View {
                             HostProvisionView(hub: hub, host: row)
                                 .id(row.incarnationId + "." + String(row.generation))
                         } label: { Label("Provision configuration", systemImage: "shippingbox") }
+                        .listItemTint(Theme.inkTertiary)
                     }
                 }
                 if !review.operations.isEmpty {
@@ -211,7 +212,7 @@ private struct HostEditor: View {
                             if pushed.results.isEmpty { Text("No instances to update.").foregroundStyle(Theme.inkSecondary) }
                             ForEach(pushed.results, id: \.instance) { credential in
                                 LabeledContent(credential.instance, value: credential.action)
-                                if !credential.reason.isEmpty { Text(verbatim: credential.reason).font(.caption).foregroundStyle(Theme.inkSecondary) }
+                                if !credential.reason.isEmpty { Text(verbatim: credential.reason).textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
                             }
                         }
                     }

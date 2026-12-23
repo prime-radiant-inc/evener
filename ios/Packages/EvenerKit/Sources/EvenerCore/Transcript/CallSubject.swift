@@ -40,7 +40,7 @@ extension CallSubject {
         case .jobStatus(let job, _), .jobStop(let job, _):
             subject = agent?.knownName.map(CallSubject.agent) ?? job.flatMap(session.named)
         case .message:
-            subject = agent?.knownName.map(CallSubject.agent)
+            subject = (agent?.knownName ?? summary.recipientName).map(CallSubject.agent)
         case .jobWatch:
             subject = Self.watch(evidence, in: session)
         default:
@@ -65,6 +65,15 @@ extension CallSubject {
             }
         }
         return row.source.flatMap(session.watched)
+    }
+}
+
+extension ToolSummary {
+    /// The name a message's call recorded for its recipient; nil when it
+    /// recorded only an id, and for any other call.
+    public var recipientName: String? {
+        guard case .message(let to?) = self, !isDelegateID(to) else { return nil }
+        return to
     }
 }
 

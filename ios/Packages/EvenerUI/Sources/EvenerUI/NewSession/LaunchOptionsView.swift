@@ -81,6 +81,7 @@ struct LaunchOptionsView: View {
                                 }
                                 .navigationTitle(Text(verbatim: plugin.name))
                             } label: { Label("Plugin contents", systemImage: "list.bullet") }
+                            .listItemTint(Theme.inkTertiary)
                             .accessibilityIdentifier("newSession.plugin.contents." + plugin.name)
                         }
                         ForEach(Array(plugins.diagnostics.enumerated()), id: \.offset) { _, diagnostic in

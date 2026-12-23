@@ -75,7 +75,7 @@ private struct PluginLibraryView: View {
                         VStack(alignment: .leading) {
                             Text(verbatim: entry.plugin)
                             Text(verbatim: [entry.marketplace, entry.version].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(Theme.inkSecondary)
+                                .textStyle(.caption).foregroundStyle(Theme.inkSecondary)
                         }
                     }
                     .accessibilityIdentifier("plugins.installed.\(entry.marketplace).\(entry.plugin)")
@@ -89,6 +89,7 @@ private struct PluginLibraryView: View {
                         MarketplaceDetail(library: library, entry: entry)
                     } label: { Label(entry.name, systemImage: "shippingbox") }
                     .accessibilityIdentifier("plugins.marketplace.\(entry.name)")
+                    .listItemTint(Theme.inkTertiary)
                 }
                 Button { adding = true } label: { Label("Add marketplace", systemImage: "plus") }
             }
@@ -343,7 +344,7 @@ private struct MarketplaceDetail: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: plugin.name)
                             if !plugin.description.isEmpty {
-                                Text(verbatim: plugin.description).font(.caption).foregroundStyle(Theme.inkSecondary).lineLimit(2)
+                                Text(verbatim: plugin.description).textStyle(.caption).foregroundStyle(Theme.inkSecondary).lineLimit(2)
                             }
                         }
                     }

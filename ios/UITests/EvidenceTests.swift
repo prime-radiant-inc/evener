@@ -275,18 +275,21 @@ final class EvidenceTests: EvenerUITestCase {
         let input = waitFor("evidence.assignment")
         let child = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "evidence.go.agent.")).firstMatch
         waitFor(child)
-        // The ids the launch returned fold under one row after the agent.
+        // The ids the launch returned are a page behind one row after the agent.
         let identifiers = waitFor("evidence.identifiers")
         XCTAssertLessThan(state.frame.minY, input.frame.minY)
         XCTAssertLessThan(input.frame.minY, child.frame.minY)
         XCTAssertLessThan(child.frame.minY, identifiers.frame.minY)
         XCTAssertFalse(element("tool.field.delegate_id").exists)
-        identifiers.tap()
-        // One tap shows every id of the launch, with no second fold inside.
-        for key in ["delegate_id", "child_session_id", "transcript_ref"] { waitFor("tool.field." + key) }
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.identifiers").count, 1)
-        XCTAssertFalse(element("tool.identifiers").exists)
         shot("evidence-recorded-fields")
+        identifiers.tap()
+        // The row goes to another page, which shows every id of the launch
+        // with no fold inside.
+        for key in ["delegate_id", "child_session_id", "transcript_ref"] { waitFor("tool.field." + key) }
+        XCTAssertFalse(element("evidence.assignment").exists)
+        XCTAssertFalse(element("tool.identifiers").exists)
+        shot("evidence-identifiers")
+        openEvidence("delegate", in: "waiting")
         tap("evidence.copy")
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "evidence.copyItem").count, 2)
     }

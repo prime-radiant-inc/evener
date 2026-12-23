@@ -54,6 +54,8 @@ struct SettingsSheet: View {
                     } label: { Label("Notifications", systemImage: "bell") }
                     .accessibilityIdentifier("settings.notifications")
                 }
+                // A row's glyph is never the accent: indigo is for what acts.
+                .listItemTint(Theme.inkTertiary)
                 if let hub = app.hub {
                     CurrentHubSection(app: app, hub: hub)
                     DownloadedHistorySection(hub: hub)
@@ -375,6 +377,7 @@ private struct CurrentHubSection: View {
             Text("Current hub", comment: "Settings for the hub this iPhone is using.")
                 .settingsCaption()
         }
+        .listItemTint(Theme.inkTertiary)
     }
 }
 
