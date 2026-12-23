@@ -1,6 +1,7 @@
 ---
 name: operating-evener
 description: Use when your human partner wants to set up, change, extend, or troubleshoot Evener itself, including its models, hub, scheduled jobs, sandbox, memory, skills, plugins, hooks, MCP servers, or other agents running in it.
+user-invocable: false
 ---
 # Operating Evener
 
