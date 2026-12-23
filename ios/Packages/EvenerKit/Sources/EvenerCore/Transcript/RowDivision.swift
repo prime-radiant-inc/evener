@@ -27,4 +27,19 @@ public final class RowDivision {
         below = blocks[(first ?? blocks.endIndex)...]
         return (blocks[..<below.startIndex], nil, below)
     }
+
+    /// The id of the row a block is drawn in.
+    public func rowID(for id: String) -> String {
+        id
+    }
+
+    /// The block drawn in the row with this id.
+    public nonisolated static func blockID(ofRow row: String) -> String {
+        row
+    }
+}
+
+extension TranscriptBlock {
+    /// The id of this block's row when the block is below the match.
+    public var rowIDBelowMatch: String { id }
 }
