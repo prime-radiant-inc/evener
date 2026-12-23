@@ -9,11 +9,12 @@ import { INSTALL } from "./install.mjs";
 <template>
   <main class="ev-page">
     <section class="ev-wrap ev-hero">
-      <h1>A coding agent in your browser, running on your own machines</h1>
+      <h1>An agentic coding studio for all your machines</h1>
       <div class="ev-hero-start">
         <p class="ev-lead">
-          Give Evener a task in your project. It reads the code, makes the change and runs the tests. At each
-          step it says what it's trying to do, and you can open the step to see the command and its output.
+          Evener is a coding agent with the rest of the studio included: helper agents, background jobs,
+          schedules, memory, a sandbox and a browser workspace. They're designed to work together, on your
+          laptop and on every machine you connect to it.
         </p>
         <CopyCommand :command="INSTALL" />
         <p class="ev-fine">
@@ -25,6 +26,45 @@ import { INSTALL } from "./install.mjs";
 
     <section class="ev-wrap">
       <DemoStage />
+    </section>
+
+    <section class="ev-wrap ev-idea">
+      <h2>The tools are built to work together</h2>
+      <div class="ev-prose">
+        <p>
+          Give the agent a large job and it can hand parts of it to helper agents, each with its own
+          conversation, model and Git checkout. It can leave the test suite running in the background and
+          keep editing. When a helper reports back or the tests finish, the agent wakes up and carries on.
+        </p>
+        <p>
+          A scheduled job runs in an ordinary session, so you can open it in the morning, read what the agent
+          did and reply. A Manager is a session that starts, watches and answers other sessions for you.
+        </p>
+        <p>
+          All of this comes with Evener. You don't have to find and fit together plugins to get it.
+        </p>
+        <p><a href="/docs/concepts.html">How Evener works</a></p>
+      </div>
+    </section>
+
+    <section class="ev-wrap ev-idea">
+      <h2>Work on several machines from one window</h2>
+      <div class="ev-prose">
+        <p>
+          Connect your other Apple silicon Macs and x64 Linux machines over SSH, and Evener can install itself
+          on them. Pick a machine when you start a session. The agent runs there, next to the code, and its
+          session appears in the same list as the ones on your laptop.
+        </p>
+        <p>
+          A session on a server keeps going with your laptop shut. A Manager can start and direct work on any
+          machine you've connected.
+        </p>
+        <p>
+          There's no Evener account, and your sessions don't pass through a server of ours. Anything the agent
+          sends to a hosted model goes to that model's provider.
+        </p>
+        <p><a href="/docs/evener-hub-remote-operations.html">Add another machine</a></p>
+      </div>
     </section>
 
     <section class="ev-wrap ev-idea">
@@ -60,25 +100,6 @@ import { INSTALL } from "./install.mjs";
     </section>
 
     <section class="ev-wrap ev-idea">
-      <h2>Give it work that takes hours</h2>
-      <div class="ev-prose">
-        <p>
-          The agent can hand parts of a job to other agents, each with its own conversation, and give them
-          a different model or a separate Git checkout. You can open any of them and read along.
-        </p>
-        <p>
-          The agent can leave a long build or test run going while it does something else, then pick up the
-          result when the command finishes. If you hit a usage limit in a browser session and the provider
-          says when the limit resets, the session waits, then carries on by itself.
-        </p>
-        <p>
-          Closing the tab doesn't stop the agent.
-        </p>
-        <p><a href="/docs/concepts.html">How Evener works</a></p>
-      </div>
-    </section>
-
-    <section class="ev-wrap ev-idea">
       <h2>Add your own instructions and tools</h2>
       <div class="ev-prose">
         <p>
@@ -96,26 +117,6 @@ import { INSTALL } from "./install.mjs";
           <a href="/docs/extensions.html">Extend Evener</a>
           <a href="/docs/memory.html">Memory</a>
         </p>
-      </div>
-    </section>
-
-    <section class="ev-wrap ev-idea">
-      <h2>Run it where your code is</h2>
-      <div class="ev-prose">
-        <p>
-          Evener starts out on one computer. Add other Apple silicon Macs and x64 Linux machines over SSH
-          and use them all from the same browser window. A session on a server keeps going with your laptop
-          shut.
-        </p>
-        <p>
-          To use it from your phone, run Evener on a machine that stays on and reach it over your private
-          network.
-        </p>
-        <p>
-          There's no Evener account, and your sessions don't pass through a server of ours. Anything the agent
-          sends to a hosted model goes to that model's provider.
-        </p>
-        <p><a href="/docs/evener-hub-remote-operations.html">Add another machine</a></p>
       </div>
     </section>
 
@@ -153,7 +154,8 @@ import { INSTALL } from "./install.mjs";
       <ul class="ev-index">
         <li><a href="/docs/schedules.html">Schedules</a>: give the agent the same task every weekday at 9, or on any cron schedule.</li>
         <li><a href="/docs/automation.html">Scripts and CI</a>: run a single task from the command line.</li>
-        <li><a href="/docs/automation.html#manager-sessions">Managers</a>: start a session as a Manager, and it can start, watch and direct others.</li>
+        <li><a href="/docs/automation.html#manager-sessions">Managers</a>: put one session in charge of others.</li>
+        <li><a href="/docs/llm-providers.html#rate-limits-and-usage-limits">Usage limits</a>: if your provider says when a limit resets, a browser session waits and then carries on.</li>
         <li><a href="/docs/worktrees.html">Worktrees</a>: two sessions can work on one repository in separate checkouts.</li>
         <li><a href="/docs/html-previews.html">HTML previews</a>: open a chart or prototype the agent built without leaving the conversation.</li>
         <li><a href="/surfaces.html#iphone-client">iPhone app</a>: follow and answer the agent from your phone. You have to build it from source for now.</li>

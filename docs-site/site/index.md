@@ -1,7 +1,7 @@
 ---
 layout: page
-title: Evener, an open-source coding agent
-description: A free, open-source coding agent you use in your browser and run on your own machines, with the model you choose.
+title: Evener, an agentic coding studio
+description: A free, open-source coding agent with helper agents, background jobs, schedules, memory and a browser workspace built in, for all your machines.
 ---
 
 <EvenerHome />
