@@ -490,7 +490,7 @@ approval leaves a plain row ("Allowed once · …/billing/v2/invoice.proto"),
 and a failed turn leaves a fold row with the diamond.
 
 In code `NeedsYouCard` is the card: raised, a 1 pt hairline edge,
-`Metrics.surfaceCorner`, 16 inside, the mark and state word 7 apart, 8
+`Metrics.surfaceCorner`, 16 inside, the mark and state word 8 apart, 8
 between its header lines and 14 above its actions.
 
 ### Inset blocks
@@ -699,8 +699,7 @@ the same change.
 | Status marks: dot 11, diamond 9 square, ring 11 with 1.8 stroke | `StatusMark` side 13 with proportional shapes (see the marks table) |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
 | At the accessibility sizes a Needs you row's state word has its own line, its project and age are the last one, and no line starts with a dot (board 21) | They share one line, which wraps, so the age can start a line with its dot (`BoardSessionRow.swift`) |
-| Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions, 7 between mark and state word. `DockCardHeader` (question, approval and harness permission cards): 7 between mark and state word. `TranscriptApproval` and `AcpPermissionDock`: 12 between parts |
-| One chevron, `TextStyle.mark` | `NeedsYouCard`'s chevron is `.caption` semibold |
+| Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions. `DockCardHeader` (question, approval and harness permission cards): 7 between mark and state word. `TranscriptApproval` and `AcpPermissionDock`: 12 between parts |
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size, so a button is full width only where its call site widens the label. Retry on the Board's failed card (`FailedCard` in `BoardDeck.swift`) is one that still hugs |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | A long notice has the sent message's menu on touch and hold, folded or opened (board 3) | Only a notice that opens in its own line gets it: `FoldedNotice` (`Transcript/NoticeViews.swift`) attaches `messageMenu` only when `NoticeWords.wholeText` is set. Two kinds get none. A notice whose long text opens beneath a short caption (a compaction summary, handed-over notes, a refreshed memory, a hook's output) opens a body with `textSelection(.enabled)` and no menu, so nothing copies the whole notice. A notification row's folded words (`NotificationRow` in `NoticeViews.swift` calls `FoldedNotice` without `wholeText`) have no menu either |
@@ -710,9 +709,7 @@ the same change.
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
-| Identifiers is a link row (board 19) | `IdentifiersFold` (`EvidenceBody.swift`) opens the ids in place under a fold row (`FoldLine`) |
-| A message's subject line is its recipient's name, and a message sent with the retired `job_send_message` is a message like any other (board 19) | `CallSubject` (`EvenerCore/Transcript/CallSubject.swift`) names a message's recipient only through the agent `SessionScope.inlineAgents(for:)` resolves for the call. A `delegate_send` that resolves no agent has no subject line and names its recipient as a "To" title in the body (`EvidenceBody.swift`), which may be an id. `ToolSummary` maps only `delegate_send` to `.message`; `job_send_message` falls to `.job(toolName:operation:)` (its `job_` prefix), so its page is titled "Used a tool" and its subject is the raw tool name, though `InlineAgentResolver` resolves its recipient for the Agent row. A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
-| Every page title is a short past-tense phrase (board 19) | A watch call's page is titled by `WatchToolWords.summary(operation:result: nil)` (`Evidence/EvidenceWords.swift`, `Transcript/WatchToolRows.swift`), which words the call as a request: "Inspect watch", "Clear watch", "List watches", "Create watch", "Job watch". The same words title a watch row still running in the transcript |
+| A message's subject line is its recipient's name, and a message sent with the retired `job_send_message` is a message like any other (board 19) | A `delegate_send` whose recipient the session cannot resolve and the call recorded only by id has no subject line, and its page shows that id as a "To" title in the body (`EvidenceBody.swift`). `ToolSummary` maps only `delegate_send` to `.message`; `job_send_message` falls to `.job(toolName:operation:)` (its `job_` prefix), so its page is titled "Used a tool" and its subject is the raw tool name, though `InlineAgentResolver` resolves its recipient for the Agent row. A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
@@ -729,7 +726,7 @@ constant that is not a `Radius` step):
 | File | Corner | Board step |
 |---|---|---|
 | `EvenerDesign/Markdown/BlockSurface.swift` (`BlockSurface.corner`, also used by `MermaidBlockView`) | 12 | block |
-| `EvenerDesign/Layout.swift` (`Metrics.surfaceCorner`, used by `Surfaces.swift`, `DockLayout.swift`, `ConnectionState.swift`, `ComparisonCodeView.swift`, `CodeScanner.swift`, `BoardDeck.swift`) | 22 | surface; board 15 replaces it with `Radius.surface` |
+| `EvenerDesign/Layout.swift` (`Metrics.surfaceCorner`, used by `Surfaces.swift`, `DockLayout.swift`, `ConnectionState.swift`, `CodeScanner.swift`, `BoardDeck.swift`) | 22 | surface; board 15 replaces it with `Radius.surface` |
 | `EvenerDesign/Gallery/GalleryConversation.swift` | 17 | |
 | `EvenerDesign/Gallery/GalleryFrameRecorder.swift` | 14 | block, 12 |
 | `EvenerDesign/Gallery/GalleryParts.swift` | 12 and 8 | block for the 12 |
