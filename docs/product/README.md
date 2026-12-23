@@ -31,6 +31,8 @@ changes; keep implementation history in Git and pull requests.
   The daemon owns status;
   web and native show a read-only indication. Ownership stays in the existing session, hub, input,
   history and watch subsystems.
+- [Push-to-talk dictation](dictation.md) covers Hub transcription, LunaRoute
+  setup and client-owned drafts.
 - [Voice conversations](voice.md): standalone native capture and playback,
   scoped hub bindings, durable spoken input and provenance-fenced manager speech.
 - [Session pulse meter](pulse-meter.md): the hub's live per-session activity

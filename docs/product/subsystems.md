@@ -201,6 +201,12 @@ shared client validation, range replacement and fallback accumulation.
 Status/history freshness remains a caller comparison, not a derived server
 verdict.
 
+For [push-to-talk dictation](dictation.md), **S05** advertises the available
+Hub transcription service at initialization. **S06** owns the authenticated
+[recording upload and draft response](../../cmd/evener-hub/speech.go) outside
+the HTTP recorder. **S15** resolves the selected provider and credential.
+Clients own capture and draft review. Only a separate send reaches **S11**.
+
 For [voice conversations](voice.md), **S03** owns native microphone processing,
 local playback and played-sample acknowledgements. That voice module is part of
 the tree but not of the app build: `mobile-native/package.json` excludes

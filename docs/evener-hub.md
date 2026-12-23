@@ -405,6 +405,11 @@ Follow [Connecting a provider](connecting-a-provider.md) for first access. The h
 
 [Credentials and provider launch behavior](llm-provider-config-and-launch.md) owns storage and subprocess details. [Provider reference](llm-providers.md#credential-resolution-order) owns the exact credential order. Keep both configuration and credential files private, including custom headers and command expressions.
 
+For [push-to-talk dictation](product/dictation.md), set
+`EVENER_SPEECH_PROVIDER` to the name of a configured LunaRoute instance in
+the Hub service environment. The Hub uses that instance's credential to
+transcribe short recordings for authenticated clients.
+
 ## Start the hub
 
 Foreground run with logs:
