@@ -41,7 +41,12 @@ type speechTarget struct {
 // instance's default chat model. Neither lookup executes credential commands.
 func speechProvider(cfg hubcore.WebConfig) (speechTarget, bool) {
 	name := envvars.EVENERSpeechProvider.Trimmed()
-	if name == "" || cfg.AuthToken == "" || cfg.Registry == nil || cfg.Registry.LoadError() != nil {
+	if name == "" || cfg.AuthToken == "" || cfg.Registry == nil {
+		return speechTarget{}, false
+	}
+	// A failed reload preserves the effective configuration. A malformed
+	// first load has only implicit providers and cannot choose a recipient.
+	if _, raw, retained := cfg.Registry.RetainedUserConfig(); retained && raw == nil {
 		return speechTarget{}, false
 	}
 	reg := cfg.Registry.Get()
@@ -75,6 +80,12 @@ func speechProvider(cfg hubcore.WebConfig) (speechTarget, bool) {
 		return speechTarget{}, false
 	}
 	return speechTarget{registry: reg, reference: reference, endpoint: base.JoinPath("audio/transcriptions").String()}, true
+}
+
+// Keep one destination for a take. Reloading during upload or credential
+// resolution must not send the clip to a retired or replacement provider.
+func (target speechTarget) current(ctx context.Context, cfg hubcore.WebConfig) bool {
+	return ctx.Err() == nil && cfg.Registry.Get() == target.registry
 }
 
 func (v *voiceService) transcribe(w http.ResponseWriter, r *http.Request) {
@@ -118,8 +129,12 @@ func (v *voiceService) transcribe(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
+	if !target.current(ctx, v.web.cfg) {
+		voiceHTTPError(w, http.StatusServiceUnavailable, "transcription_unavailable")
+		return
+	}
 	req, err := target.request(ctx, pcm)
-	if err != nil {
+	if err != nil || !target.current(ctx, v.web.cfg) {
 		voiceHTTPError(w, http.StatusServiceUnavailable, "transcription_unavailable")
 		return
 	}

@@ -242,6 +242,12 @@ func TestSpeechCapabilityFollowsProviderCredentials(t *testing.T) {
 	}
 	checkSpeechCapability(t, server, cfg.AuthToken, true)
 	postSpeech(t, server, sample, cfg.AuthToken, "application/octet-stream", "", 200)
+	writeProvidersToml(t, cfg.HubStateRoot, "[")
+	if err := cfg.Registry.Reload(); err == nil {
+		t.Fatal("malformed TOML loaded successfully")
+	}
+	checkSpeechCapability(t, server, cfg.AuthToken, true)
+	postSpeech(t, server, sample, cfg.AuthToken, "application/octet-stream", "", 200)
 	writeProvidersToml(t, cfg.HubStateRoot, "[providers.lunaroute]\nbase = \"openai-compatible\"\nbase_url = \""+gateway.URL+"/v1\"\ndisabled = true\n")
 	if err := cfg.Registry.Reload(); err != nil {
 		t.Fatal(err)
@@ -356,5 +362,53 @@ func TestSpeechCancellationReleasesAdmission(t *testing.T) {
 	await(canceled)
 	if record(deadline) != 200 || calls.Load() != 2 {
 		t.Error("admission unavailable after cancellation")
+	}
+}
+
+type speechUpload struct {
+	io.Reader
+	change func()
+}
+
+func (b *speechUpload) Read(dst []byte) (int, error) {
+	if b.change != nil {
+		b.change()
+		b.change = nil
+	}
+	return b.Reader.Read(dst)
+}
+
+func TestSpeechProviderChangesDuringRecording(t *testing.T) {
+	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
+	var delivered atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		delivered.Add(1)
+		_, _ = io.WriteString(w, `{"text":"ok"}`)
+	})
+	first, second := httptest.NewServer(handler), httptest.NewServer(handler)
+	defer first.Close()
+	defer second.Close()
+	for _, tc := range []struct{ name, endpoint, setting string }{
+		{"disabled", first.URL, "disabled = true"},
+		{"moved", second.URL, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := speechTestConfig(t, first.URL)
+			hub := newTestWebServerWithConfig(t, cfg)
+			payload := &speechUpload{Reader: bytes.NewReader([]byte{1, 2}), change: func() {
+				writeProvidersToml(t, cfg.HubStateRoot, "[providers.lunaroute]\nbase = \"openai-compatible\"\nbase_url = \""+tc.endpoint+"/v1\"\n"+tc.setting)
+				if err := cfg.Registry.Reload(); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			r := httptest.NewRequest(http.MethodPost, "https://hub.example/api/speech/transcribe", payload)
+			r.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+			r.Header.Set("Content-Type", "application/octet-stream")
+			reply := httptest.NewRecorder()
+			hub.Handler().ServeHTTP(reply, r)
+			if reply.Code != 503 || delivered.Load() != 0 {
+				t.Errorf("HTTP %d and %d deliveries across provider change", reply.Code, delivered.Load())
+			}
+		})
 	}
 }

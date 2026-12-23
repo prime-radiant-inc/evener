@@ -66,7 +66,11 @@ HTTP 200, an explicit `Content-Length` and only `{"text":"…"}`. Empty text
 means the recording was quiet or the provider returned no speech. The Hub
 trims surrounding whitespace. Uploads have a 30-second deadline and provider
 calls have a 25-second deadline. Cancelling the request stops the Hub from
-waiting on the provider.
+waiting on the provider. A credential command already running in the
+registry finishes independently. The Hub checks cancellation and the
+selected destination again before handing off audio. A provider reload
+during upload or credential resolution invalidates the take. A failed
+reload keeps an existing usable provider configuration active.
 
 | HTTP | Meaning | Recovery |
 | --- | --- | --- |
