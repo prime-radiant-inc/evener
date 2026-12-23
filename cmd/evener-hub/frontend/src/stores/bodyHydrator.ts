@@ -103,15 +103,20 @@ interface BodyLayerDependency {
 }
 
 interface TurnLayer {
-  layered: TurnModel;
+  layered: WeakRef<TurnModel>;
   revision: number;
   bodies: readonly BodyLayerDependency[];
 }
 
 interface ListLayer {
-  layered: TurnModel[];
+  layered: WeakRef<TurnModel[]>;
   revision: number;
   turns: readonly TurnLayer[];
+}
+
+interface LayeredTurn {
+  layer: TurnLayer;
+  layered: TurnModel;
 }
 
 export interface BodyHydratorOptions {
@@ -501,9 +506,11 @@ export class BodyHydrator {
   readonly #storageStallMs: number;
   readonly #now: () => number;
   readonly #bodies = new Map<string, ResidentBody>();
-  // Weakly held layered views. A body mutation bumps #bodyRevision; a cached
-  // turn stays reusable while the resident bodies it was layered from still
-  // match its recorded dependencies.
+  // Layered views are cached under weak source keys, and their derived outputs
+  // are weak references so rooted source outlines cannot retain evicted or
+  // replaced bodies. A body mutation bumps #bodyRevision; a cached turn stays
+  // reusable while the resident bodies it was layered from still match its
+  // recorded dependencies.
   #view?: {
     lists: WeakMap<readonly TurnModel[], ListLayer>;
     turns: WeakMap<TurnModel, TurnLayer>;
@@ -596,42 +603,54 @@ export class BodyHydrator {
     this.#view ??= { lists: new WeakMap(), turns: new WeakMap() };
     const view = this.#view;
     const cached = view.lists.get(turns);
-    if (cached !== undefined && this.#listLayerCurrent(cached)) return cached.layered;
+    if (cached !== undefined) {
+      const layered = this.#currentListLayer(cached);
+      if (layered !== undefined) return layered;
+    }
     const layers: TurnLayer[] = [];
     const next = layerRows(turns, (turn) => {
       const held = view.turns.get(turn);
-      if (held !== undefined && this.#turnLayerCurrent(held)) {
-        layers.push(held);
-        return held.layered;
+      if (held !== undefined) {
+        const layered = this.#currentTurnLayer(held);
+        if (layered !== undefined) {
+          layers.push(held);
+          return layered;
+        }
       }
-      const layer = this.#layerTurn(turn);
-      view.turns.set(turn, layer);
-      layers.push(layer);
-      return layer.layered;
+      const fresh = this.#layerTurn(turn);
+      view.turns.set(turn, fresh.layer);
+      layers.push(fresh.layer);
+      return fresh.layered;
     });
-    view.lists.set(turns, { layered: next, revision: this.#bodyRevision, turns: layers });
+    view.lists.set(turns, { layered: new WeakRef(next), revision: this.#bodyRevision, turns: layers });
     return next;
   }
 
-  #listLayerCurrent(layer: ListLayer): boolean {
-    if (layer.revision === this.#bodyRevision) return true;
-    for (const turn of layer.turns) {
-      if (!this.#turnLayerCurrent(turn)) return false;
+  #currentListLayer(layer: ListLayer): TurnModel[] | undefined {
+    const layered = layer.layered.deref();
+    if (layered === undefined) return undefined;
+    if (layer.revision !== this.#bodyRevision) {
+      for (const turn of layer.turns) {
+        if (this.#currentTurnLayer(turn) === undefined) return undefined;
+      }
+      layer.revision = this.#bodyRevision;
     }
-    layer.revision = this.#bodyRevision;
-    return true;
+    return layered;
   }
 
-  #turnLayerCurrent(layer: TurnLayer): boolean {
-    if (layer.revision === this.#bodyRevision) return true;
-    for (const dependency of layer.bodies) {
-      if (this.#bodies.get(dependency.transcriptKey)?.token !== dependency.token) return false;
+  #currentTurnLayer(layer: TurnLayer): TurnModel | undefined {
+    const layered = layer.layered.deref();
+    if (layered === undefined) return undefined;
+    if (layer.revision !== this.#bodyRevision) {
+      for (const dependency of layer.bodies) {
+        if (this.#bodies.get(dependency.transcriptKey)?.token !== dependency.token) return undefined;
+      }
+      layer.revision = this.#bodyRevision;
     }
-    layer.revision = this.#bodyRevision;
-    return true;
+    return layered;
   }
 
-  #layerTurn(turn: TurnModel): TurnLayer {
+  #layerTurn(turn: TurnModel): LayeredTurn {
     const bodies: BodyLayerDependency[] = [];
     const items = layerRows(turn.items, (item) => {
       const transcriptKey = item.transcriptKey;
@@ -640,10 +659,10 @@ export class BodyHydrator {
       }
       return this.layerItem(item, false);
     });
+    const layered = items === turn.items ? turn : { ...turn, items };
     return {
-      layered: items === turn.items ? turn : { ...turn, items },
-      revision: this.#bodyRevision,
-      bodies,
+      layer: { layered: new WeakRef(layered), revision: this.#bodyRevision, bodies },
+      layered,
     };
   }
 
@@ -789,6 +808,9 @@ export class BodyHydrator {
     }
     if (changed) {
       this.#bodyRevision += 1;
+      // A turn can mix pinned and evicted bodies, so reclaim drops every
+      // cached derivation rather than only the evicted bodies' layers.
+      this.#view = undefined;
       this.#notify();
     }
   }

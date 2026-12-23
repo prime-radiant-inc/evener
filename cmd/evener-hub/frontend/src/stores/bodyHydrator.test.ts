@@ -390,6 +390,24 @@ describe("BodyHydrator", () => {
     expect(layerHydratedTurns(turns, hydrator)[0]?.items[1]?.text).toBe("");
   });
 
+  test("reclaiming unpinned bodies drops cached layers even for pinned turns", () => {
+    const { hydrator } = makeHydrator();
+    const pinnedOutline = bodyOf(wireItem(1, ""));
+    const pinnedBody = bodyOf(wireItem(1));
+    const unpinnedBody = bodyOf(wireItem(2));
+    hydrator.remember([pinnedBody, unpinnedBody]);
+    hydrator.pin("disclosure", "tk1");
+    const turns = [{ id: "turn_1", status: "completed", items: [pinnedOutline] }];
+    const previous = layerHydratedTurns(turns, hydrator);
+    expect(previous[0]?.items[0]?.text).toBe("BODY_1");
+
+    hydrator.evictUnpinned();
+    expect(hydrator.bodyFor(pinnedOutline)).toBeDefined();
+    const next = layerHydratedTurns(turns, hydrator);
+    expect(next[0]).not.toBe(previous[0]);
+    expect(next[0]?.items[0]?.text).toBe("BODY_1");
+  });
+
   test("streaming a reply reuses hydrated history and the settled items beside it", () => {
     const { hydrator } = makeHydrator();
     const prior = bodyOf(wireItem(1, ""));
