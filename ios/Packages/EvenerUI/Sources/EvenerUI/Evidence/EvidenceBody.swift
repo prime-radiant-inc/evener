@@ -130,7 +130,9 @@ struct EvidenceBody: View {
         if let input = payload.input, input != .object([:]) {
             if !payload.outgoingMessage.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    if agents.isEmpty, case .message(let to?) = activity.summary {
+                    // A recorded name heads the page; a bare id is said here.
+                    if agents.isEmpty, activity.summary?.recipientName == nil,
+                       case .message(let to?) = activity.summary {
                         Text("To \(to)").textStyle(.rowTitle).textSelection(.enabled)
                     }
                     ToolResultContent(parts: payload.outgoingMessage, literalSurface: .inset, scope: scope)
