@@ -34,6 +34,9 @@ struct PersonBubble: View, Equatable {
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             SessionMarkdownText(message.text, style: .message, findWords: findWords, keptMatch: keptMatch, linkInk: Theme.onFill)
+                // Touch and hold belongs to the menu, whose Select text…
+                // opens a sheet to pick a range in.
+                .markdownSelectionDisabled()
                 .deliveredMessageBubble()
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: BubbleMetrics.corner, style: .continuous))
                 .messageMenu(text: message.text, fork: forkAction)

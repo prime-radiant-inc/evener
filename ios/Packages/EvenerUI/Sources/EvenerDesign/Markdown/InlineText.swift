@@ -4,7 +4,8 @@ import SwiftUI
 /// A run of inline Markdown set in one of the app's text styles: emphasis
 /// in the style's own italic and bold, code in SF Mono, and links that open.
 ///
-/// Its text can be selected, and held to copy.
+/// Its text can be selected, and held to copy, except in a view with
+/// `markdownSelectionDisabled()`.
 struct InlineText: View {
     let text: AttributedString
     let style: TextStyle
@@ -23,12 +24,41 @@ struct InlineText: View {
             .textStyle(style)
             .foregroundStyle(ink)
             .tint(Theme.accentInk)
-            .textSelection(.enabled)
+            .markdownSelection()
             .streamingCaret(trailsCaret)
     }
 }
 
+extension View {
+    /// Keeps touch and hold from selecting a word of the prose, code and
+    /// diffs in this view. For Markdown that carries the app's own menu,
+    /// which the same touch opens.
+    public func markdownSelectionDisabled() -> some View {
+        environment(\.selectsMarkdown, false)
+    }
+
+    /// Lets touch and hold select this text, unless the Markdown around it
+    /// has `markdownSelectionDisabled()`.
+    public func markdownSelection() -> some View {
+        modifier(MarkdownSelection())
+    }
+}
+
+private struct MarkdownSelection: ViewModifier {
+    @Environment(\.selectsMarkdown) private var isSelectable
+
+    func body(content: Content) -> some View {
+        if isSelectable {
+            content.textSelection(.enabled)
+        } else {
+            content.textSelection(.disabled)
+        }
+    }
+}
+
 extension EnvironmentValues {
+    /// Whether touch and hold selects a word of Markdown, code or a diff.
+    @Entry var selectsMarkdown = true
     /// Standalone Markdown opens external URLs. A session adds its documents and entities.
     @Entry public var markdownLinks: @MainActor @Sendable (AttributedString) -> AttributedString = MarkdownLinks.externalOnly
     /// The ink Markdown prose is set in. A block quote sets its own.

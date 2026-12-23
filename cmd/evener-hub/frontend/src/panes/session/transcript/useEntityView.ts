@@ -74,11 +74,25 @@ export function useEntityView(sessionRef: string, model: ThreadModel, live = fal
     () => sessionEntityViews({ sessionRef: ownerRef, snapshot: null, turns: model.turns }),
     [ownerRef, watchKey],
   );
+  // Summary reads replace the context even when the loaded activity tree is unchanged.
+  const context = snapshot?.context;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the two collections and these context fields feed sessionEntityViews
   const entities = useMemo(() => {
     const current = sessionEntityViews({ sessionRef: ownerRef, snapshot, delegates });
     for (const [id, watch] of watches) current.set(id, watch);
     return current;
-  }, [ownerRef, snapshot, delegates, watches]);
+  }, [
+    ownerRef,
+    snapshot?.jobs,
+    snapshot?.delegates,
+    context?.ref,
+    context?.sessionId,
+    context?.delegateId,
+    context?.ancestryKnown,
+    context?.availability,
+    delegates,
+    watches,
+  ]);
 
   const requestMoreDelegates = useNextPage(snapshot, "delegates", delegatesActivity.loadMore);
   const requestMoreJobs = useNextPage(snapshot, "jobs", jobsActivity.loadMore);
