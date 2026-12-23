@@ -180,7 +180,7 @@ private struct DiffLines: View {
                         .foregroundStyle(Theme.inkSecondary)
                     Text(verbatim: row.text.isEmpty ? (row.kind == .hunk ? "⋯" : " ") : row.text)
                         .foregroundStyle(row.kind == .hunk || row.kind == .note ? Theme.inkSecondary : Theme.ink)
-                        .textSelection(.enabled)
+                        .markdownSelection()
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .font(TextStyle.code.font)
@@ -204,7 +204,7 @@ private struct DiffLines: View {
             ScrollView(.horizontal) {
                 code
                     .foregroundStyle(Theme.ink)
-                    .textSelection(.enabled)
+                    .markdownSelection()
                     .fixedSize()
                     .padding(.trailing, BlockMetrics.inset)
             }

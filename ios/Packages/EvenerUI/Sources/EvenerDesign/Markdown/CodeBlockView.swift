@@ -79,7 +79,7 @@ struct MonospacedLines: View {
     private var lines: some View {
         text.textStyle(.code)
             .foregroundStyle(Theme.ink)
-            .textSelection(.enabled)
+            .markdownSelection()
             .streamingCaret(trailsCaret)
             .padding(padding)
     }
