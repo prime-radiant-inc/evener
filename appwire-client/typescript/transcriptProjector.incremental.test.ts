@@ -4,7 +4,7 @@
 // turns, rows, anchor entries) built per frame, measured by object identity,
 // because that is the work the pane pays per streamed delta - not wall-clock
 // time, which is not a gate-safe oracle.
-import type { AnyNotification, ThreadModel, TranscriptProjection } from "@evener/appwire-client";
+import type { AnyNotification, ItemModel, ThreadModel, TranscriptProjection } from "@evener/appwire-client";
 import {
   applyNotification,
   createTranscriptProjector,
@@ -128,6 +128,135 @@ function rebuilt<T>(previous: readonly T[], next: readonly T[]): number {
 }
 
 describe("per-delta projection work", () => {
+  test("streaming and recording a reply leave the long active turn's prefix alone", () => {
+    const model = historyUpdate(
+      hydratedTranscript(0),
+      1001,
+      Array.from({ length: 750 }, (_, i) => wireMessage(LIVE_TURN_ID, i, 0)),
+    );
+    const prefix = model.turns[0]?.items;
+    if (prefix?.length !== 750) throw new Error("Expected a long turn");
+    const reads = { type: 0, position: 0, transcriptKey: 0 };
+    // The boundary item can be revisited: a tail thought can lose its live status.
+    for (const item of prefix.slice(0, -1)) {
+      for (const field of ["type", "position", "transcriptKey"] as const) {
+        const value = item[field];
+        Object.defineProperty(item, field, {
+          get() {
+            reads[field] += 1;
+            return value;
+          },
+        });
+      }
+    }
+    const appended = openStream(model);
+    const streamed = delta(appended, "DELTA_77", 1002);
+    const reply = { ...wireMessage(LIVE_TURN_ID, 750, 1), roundId: "r1" };
+    const recorded = historyUpdate(streamed, 1003, [reply]);
+    expect(appended.turns[0]?.items.at(-1)?.position).toBeUndefined();
+    expect(streamed.turns[0]?.items.at(-1)?.text).toBe("DELTA_77");
+    expect(recorded.turns[0]?.items.at(-1)?.id).toBe(reply.id);
+
+    const projector = createTranscriptProjector();
+    let previous = projector.project(model, CONFIG);
+    for (const frame of [appended, streamed, recorded]) {
+      const full = projectThread(frame, CONFIG);
+      reads.type = 0;
+      reads.position = 0;
+      reads.transcriptKey = 0;
+      const next = projector.project(frame, CONFIG);
+      expect.soft(reads).toEqual({ type: 0, position: 0, transcriptKey: 0 });
+      expect.soft(rebuilt(previous.turns[0]?.entries ?? [], next.turns[0]?.entries ?? [])).toBeLessThanOrEqual(2);
+      expect.soft(rebuilt(previous.anchors, next.anchors)).toBeLessThanOrEqual(2);
+      expect(next).toEqual(full);
+      previous = next;
+    }
+  });
+
+  test("a persistent early notice tracks the current item while a later reply opens and records", () => {
+    const history = historyUpdate(
+      hydratedTranscript(0),
+      1001,
+      Array.from({ length: 10 }, (_, i) => wireMessage(LIVE_TURN_ID, i, i)),
+    );
+    const key = "notice:1";
+    const notice = {
+      key,
+      kind: "notice",
+      turnId: LIVE_TURN_ID,
+      anchor: { entry: 1, item: 1 << 30, sub: 1 },
+      item: { type: "systemMessage", id: key, turnId: LIVE_TURN_ID, status: "completed", text: "NOTICE_1" },
+    };
+    const model = applyNotification(
+      history,
+      {
+        method: "overlay/upserted",
+        params: { threadId: history.threadId, ref: history.ref, item: notice },
+      } as AnyNotification,
+      1002,
+    );
+    const appended = openStream(model);
+    const recorded = historyUpdate(appended, 1003, [{ ...wireMessage(LIVE_TURN_ID, 10, 10), roundId: "r1" }]);
+    const projector = createTranscriptProjector();
+    for (const frame of [model, appended, recorded]) {
+      const next = projector.project(frame, CONFIG);
+      expect(frame.turns[0]?.items[2]?.id).toBe(key);
+      expect(next.turns[0]?.entries[2]?.item).toBe(frame.turns[0]?.items[2]);
+      expect(next).toEqual(projectThread(frame, CONFIG));
+    }
+  });
+
+  test("an active turn's changing tail keeps current thought, disclosure and round ownership", () => {
+    const projector = createTranscriptProjector();
+    const base = hydratedTranscript(0);
+    const check = (items: ItemModel[], status = "inProgress", config = CONFIG) => {
+      const model = { ...base, turns: [{ id: LIVE_TURN_ID, status, items }] };
+      const next = projector.project(model, config);
+      expect(next).toEqual(projectThread(model, config));
+    };
+    const hidden = { ...wireMessage(LIVE_TURN_ID, 0, 0), type: "systemMessage", eventKind: "system_prompt" };
+    const message = { ...wireMessage(LIVE_TURN_ID, 1, 0), roundId: "r1" };
+    const tool = wireMessage(LIVE_TURN_ID, 2, 0);
+    const thought = { ...wireMessage(LIVE_TURN_ID, 3, 0), type: "reasoning", status: "inProgress", roundId: "r1" };
+    const reply = { ...wireMessage(LIVE_TURN_ID, 4, 0), roundId: "r1" };
+    const prefix = [hidden, message, tool, thought];
+    check(prefix);
+    check([...prefix, reply]);
+    check(prefix);
+    check([hidden, message, { ...tool, toolName: "ask_user" }, thought]);
+    check([hidden, message, tool, { ...thought, status: "failed" }]);
+    check(prefix, "failed");
+    check(prefix, "inProgress", makeTranscriptDisplayConfig({ kind: "preset", level: "full" }));
+    check([hidden]);
+    check([hidden], "failed");
+  });
+
+  test("a single turn falls back on collisions, reorder and backfill without poisoning later ranks", () => {
+    const projector = createTranscriptProjector();
+    const base = hydratedTranscript(0);
+    const first = wireMessage(LIVE_TURN_ID, 0, 1);
+    const second = wireMessage(LIVE_TURN_ID, 1, 2);
+    const third = wireMessage(LIVE_TURN_ID, 2, 3);
+    const duplicate = { ...third, transcriptKey: first.id };
+    const backfill = { ...third, position: { entry: 0, item: 0 } };
+    for (const items of [
+      [first, second],
+      [first, second, duplicate],
+      [first, second],
+      [first, second, third, { ...third, id: "fresh", transcriptKey: third.id }],
+      [first, second, third],
+      [first, third, second],
+      [first, second, third],
+      [first, second, backfill],
+      [first, second, third],
+      [first, second, third, third],
+      [first, second, third],
+    ]) {
+      const model = { ...base, turns: [{ id: LIVE_TURN_ID, status: "inProgress", items }] };
+      expect(projector.project(model, CONFIG)).toEqual(projectThread(model, CONFIG));
+    }
+  });
+
   test("a streamed delta rebuilds only the streaming turn's projection", () => {
     const projector = createTranscriptProjector();
     let model = openStream(hydratedTranscript(40));
