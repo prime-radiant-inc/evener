@@ -127,6 +127,18 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     }
 }
 
+extension [TranscriptBlock] {
+    /// Whether the transcript ends in the failed turn Retry can act on: its
+    /// card is the last block, or only that turn's numbers follow it.
+    public var endsInRetryableFailure: Bool {
+        guard let last else { return false }
+        if last.isRetryableFailure { return true }
+        guard case .row(let row, _) = last.content, case .metrics = row.content, let above = dropLast().last
+        else { return false }
+        return above.isRetryableFailure && above.turnId == last.turnId
+    }
+}
+
 extension TranscriptBlock.Content {
     /// Whether the block is a machinery line: a thought, a call, or an
     /// action group's header.
