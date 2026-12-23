@@ -103,6 +103,25 @@ function delta(model: ThreadModel, text: string, now: number, field = "text", ke
   );
 }
 
+function historyUpdate(model: ThreadModel, now: number, items: object[], turns: object[] = []) {
+  return applyNotification(
+    model,
+    {
+      method: "history/updated",
+      params: {
+        threadId: "thr_incremental",
+        ref: "ref_incremental",
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: "inc", length: (model.history?.length ?? 0) + 1 },
+        turns,
+        items,
+      },
+    } as AnyNotification,
+    now,
+  );
+}
+
 function rebuilt<T>(previous: readonly T[], next: readonly T[]): number {
   const held = new Set(previous);
   return next.filter((entry) => !held.has(entry)).length;
@@ -141,6 +160,30 @@ describe("per-delta projection work", () => {
       model = delta(model, `token${step} `, now);
       expect(projector.project(model, CONFIG)).toEqual(projectThread(model, CONFIG));
     }
+  });
+
+  test("a tail append and its later edit retain the settled prefix", () => {
+    const projector = createTranscriptProjector();
+    let model = hydratedTranscript(3);
+    const before = projector.project(model, CONFIG);
+    model = historyUpdate(
+      model,
+      1002,
+      [wireMessage("turn-appended", 0, 3)],
+      [{ id: "turn-appended", status: "completed", version: 1, itemsView: "" }],
+    );
+    const appended = projector.project(model, CONFIG);
+    expect(appended.turns[0]).toBe(before.turns[0]);
+    expect(appended.turns.slice(0, 3).every((turn, index) => turn === before.turns[index])).toBe(true);
+    expect(appended).toEqual(projectThread(model, CONFIG));
+    expect(appended.anchors.at(-1)?.sourceIndex).toBe(9);
+
+    model = historyUpdate(model, 1003, [wireMessage("turn-appended", 1, 4)]);
+    const edited = projector.project(model, CONFIG);
+    expect(edited.turns[0]).toBe(appended.turns[0]);
+    expect(edited.turns.slice(0, 3).every((turn, index) => turn === appended.turns[index])).toBe(true);
+    expect(edited).toEqual(projectThread(model, CONFIG));
+    expect(edited.anchors.at(-1)?.sourceIndex).toBe(10);
   });
 
   test("an out-of-order item insert falls back to a full projection with the right rank order", () => {
@@ -269,13 +312,58 @@ describe("per-delta projection work", () => {
       1004,
     );
     const settled = projector.project(model, CONFIG);
-    // Settling replaces the streamed item's identity, so the position-sorted
-    // document really does change and the full path is right. What the reader
-    // sees must not: same projected turns, same text, same order.
+    // Settling replaces the streamed item's identity, so the live turn is
+    // re-projected. The settled prefix's ranks and projected turns stand.
+    expect(settled.turns[0]).toBe(streamed.turns[0]);
     expect(settled).toEqual(projectThread(model, CONFIG));
     expect(settled.turns.map((turn) => turn.id)).toEqual(streamed.turns.map((turn) => turn.id));
     const settledLive = settled.turns.at(-1)?.entries.at(-1);
     expect(settledLive?.item.text).toBe("done");
+  });
+
+  test("a later turn's interleaved item shifts an earlier turn's rank", () => {
+    const projector = createTranscriptProjector();
+    let model = hydratedTranscript(2);
+    // Move turn-0's last item after turn-1 so the rank order interleaves.
+    model = historyUpdate(model, 1002, [
+      { ...wireMessage("turn-0", 2, 0), version: 2, position: { entry: 3, item: 0 } },
+    ]);
+    const interleaved = projector.project(model, CONFIG);
+    expect(interleaved.anchors.find((anchor) => anchor.id === "item-turn-0-2")?.sourceIndex).toBe(5);
+    // Move turn-1's first item behind turn-0's last item; turn-0's rank shifts.
+    model = historyUpdate(model, 1003, [
+      { ...wireMessage("turn-1", 0, 1), version: 2, position: { entry: 4, item: 0 } },
+    ]);
+    const next = projector.project(model, CONFIG);
+    expect(next).toEqual(projectThread(model, CONFIG));
+    expect(next.anchors.map((anchor) => [anchor.id, anchor.sourceIndex])).toEqual([
+      ["item-turn-0-0", 0],
+      ["item-turn-0-1", 1],
+      ["item-turn-0-2", 4],
+      ["item-turn-1-0", 5],
+      ["item-turn-1-1", 2],
+      ["item-turn-1-2", 3],
+    ]);
+  });
+
+  test("duplicate item identities keep later projections correct", () => {
+    const projector = createTranscriptProjector();
+    let model = hydratedTranscript(2);
+    const before = projector.project(model, CONFIG);
+    model = historyUpdate(
+      model,
+      1002,
+      [{ ...wireMessage("turn-collide", 0, 2), id: "item-collide", transcriptKey: "item-turn-0-0" }],
+      [{ id: "turn-collide", status: "completed", version: 1, itemsView: "" }],
+    );
+    const collided = projector.project(model, CONFIG);
+    expect(collided.turns[0]).not.toBe(before.turns[0]);
+    expect(collided).toEqual(projectThread(model, CONFIG));
+    // A payload edit to the earlier item still gives it its own rank.
+    model = historyUpdate(model, 1003, [{ ...wireMessage("turn-0", 0, 0), version: 2, text: "updated prefix" }]);
+    const updated = projector.project(model, CONFIG);
+    expect(updated).toEqual(projectThread(model, CONFIG));
+    expect(updated.anchors[0]).toMatchObject({ id: "item-turn-0-0", sourceIndex: 0 });
   });
 
   test("a rebuilt turn that changes which round key it claims does not leave a later reused turn stale", () => {
