@@ -2583,7 +2583,7 @@ final class TranscriptTests: EvenerUITestCase {
 
         let message = "Please check the replay tests again"
         type(message, into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
 
         // Sending brings the person back to the live end, where the message
         // waits and then stands recorded, once.
@@ -2670,7 +2670,7 @@ final class TranscriptTests: EvenerUITestCase {
         // is this test's sign that the reply has ended.
         openLongConversation(measuring: true)
         type("Please check the replay tests again", into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
         waitFor("transcript.measure")
 
         // The reply was followed to its end: its last words are on screen,
@@ -2690,7 +2690,7 @@ final class TranscriptTests: EvenerUITestCase {
     private func comeBackToAnAnswer(verbosity: String? = nil, textSize: UIContentSizeCategory? = nil) {
         let session = openARestingSession(verbosity: verbosity, textSize: textSize)
         type("Summarize where this stands", into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
         // The demo's agent takes seconds to answer, and Back is one tap.
         backToTheBoard()
 
@@ -3492,7 +3492,7 @@ final class TranscriptTests: EvenerUITestCase {
         let continuation = "Read the delivery summary before retrying."
         let message = (lines.prefix(9) + ["Record the checkpoint", continuation] + lines.suffix(5)).joined(separator: "\n")
         type(message, into: "dock.field")
-        tap("dock.send")
+        sendOnceTheKeyboardIsUp()
         waitFor(element("transcript.row.user", holding: continuation))
         dismissTranscriptKeyboard()
         tap("conversation.find")
