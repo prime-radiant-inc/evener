@@ -67,7 +67,7 @@ import {
 } from "../../../stores/liveControls";
 import { prefsStore, usePrefsStore } from "../../../stores/prefs";
 import type { ResumeOnlySignals } from "../../../stores/recoveryFence";
-import { hasQueuedNonSend, useThreadsStore } from "../../../stores/threads";
+import { hasQueuedNonSend, useComposerModel, useThreadsStore } from "../../../stores/threads";
 import {
   Button,
   ConfirmDialog,
@@ -186,9 +186,16 @@ function isComposerOwned(root: HTMLElement, node: Node | null): boolean {
   );
 }
 
-export function Composer(props: ComposerProps) {
+// The surface memo stops a parent transcript commit from rendering the editor
+// when the composer's props are unchanged; the exported wrapper keeps the
+// module's Composer binding a plain function for existing callers.
+const ComposerSurface = memo(function Composer(props: ComposerProps) {
   if (props.submission !== undefined) return <ComposerWithSubmission {...props} submission={props.submission} />;
   return <ComposerWithOwnSubmission {...props} />;
+});
+
+export function Composer(props: ComposerProps) {
+  return <ComposerSurface {...props} />;
 }
 
 /** Measures the composer's own inline width so compact resting chrome keys on
@@ -230,7 +237,7 @@ function ComposerWithSubmission({
   submission,
   onEditingChange,
 }: ComposerProps & { submission: ComposerSubmission }) {
-  const model = useThreadsStore((s) => s.threads.get(ref));
+  const model = useComposerModel(ref);
   const acceptsAttachments = model !== undefined && !hasForeignHarness(model);
   const recoveryRequired = useThreadsStore((s) => s.restartBlockingObligations.has(ref));
   // Delivery-uncertain rows do NOT fence Send here: they clear the resume-only

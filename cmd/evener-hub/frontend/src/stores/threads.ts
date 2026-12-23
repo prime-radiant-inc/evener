@@ -6947,6 +6947,38 @@ function settleResumeOnlyOffShutdown(previous: ThreadModel, updated: ThreadModel
 // Keep one base per live model, never a chain of revisions.
 const conversationSnapshots = new WeakMap<ThreadModel, ThreadModel>();
 
+// The composer reads a bounded set of thread fields: harness, recovery fence,
+// status, capabilities, queue depth, catalogs, goal/task and the active-turn
+// diagnostic. Transcript payload folds replace turns/history/overlay without
+// changing any of those, so keep one base per live model the same way
+// conversationSnapshots does. Wholesale replacement (hydration, deletion)
+// starts from a model no entry maps, so a reload cannot inherit an old base.
+const composerSnapshots = new WeakMap<ThreadModel, ThreadModel>();
+
+function composerFieldsMatch(before: ThreadModel, after: ThreadModel): boolean {
+  return (
+    before.harness === after.harness &&
+    before.parentRef === after.parentRef &&
+    before.status.type === after.status.type &&
+    before.capabilities === after.capabilities &&
+    before.capabilitySource === after.capabilitySource &&
+    before.resumeRequired === after.resumeRequired &&
+    before.resumeOnlyFoldable === after.resumeOnlyFoldable &&
+    before.queue?.depth === after.queue?.depth &&
+    before.diagnostics?.commands === after.diagnostics?.commands &&
+    before.skills === after.skills &&
+    before.tasks?.current?.description === after.tasks?.current?.description &&
+    before.goal?.objective === after.goal?.objective &&
+    before.goal?.status === after.goal?.status &&
+    before.activeTurnId === after.activeTurnId
+  );
+}
+
+function preserveComposerSnapshot(previous: ThreadModel, next: ThreadModel): void {
+  if (previous === next || !composerFieldsMatch(previous, next)) return;
+  composerSnapshots.set(next, composerSnapshots.get(previous) ?? previous);
+}
+
 function foldCanonicalNotification(
   model: ThreadModel,
   notification: AnyNotification,
@@ -6960,6 +6992,7 @@ function foldCanonicalNotification(
   if (updated !== model && notificationPreservesConversation(notification.method, model, updated)) {
     conversationSnapshots.set(updated, conversationSnapshots.get(model) ?? model);
   }
+  if (updated !== model) preserveComposerSnapshot(model, updated);
   return { model: updated, endedResumeOnly: endedRefs.includes(model.ref) };
 }
 
@@ -7095,6 +7128,7 @@ function handleNotification(n: AnyNotification): void {
   // the background-only display prunes them only after the capture has taken
   // its copy.
   const nextThreads = applyThreadUpdates(threads, threadUpdates, (ref, model) => {
+    const previous = threads.get(ref);
     const captured = liveHistory ? captureOutlineHistory(ref, model, threads.get(ref), true) : model;
     if (liveOverlay) captureOutlineOverlay(ref, captured);
     const displayed =
@@ -7118,10 +7152,14 @@ function handleNotification(n: AnyNotification): void {
         if (nextHeld !== held) heldBackgroundOverlays.set(ref, nextHeld);
       }
       const overlay = filterOverlayNotices(displayed.overlay, false);
-      return displayed.history === undefined
-        ? { ...displayed, overlay }
-        : withDisplay(displayed, displayed.history, overlay);
+      const projected =
+        displayed.history === undefined
+          ? { ...displayed, overlay }
+          : withDisplay(displayed, displayed.history, overlay);
+      if (previous !== undefined) preserveComposerSnapshot(previous, projected);
+      return projected;
     }
+    if (previous !== undefined) preserveComposerSnapshot(previous, displayed);
     return displayed;
   });
   const nextWatchedThreads = applyThreadUpdates(watchedThreads, watchedUpdates, (ref, model) => {
@@ -9912,6 +9950,13 @@ export function useConversationModel(ref: string): ThreadModel | undefined {
   return useThreadsStore((state) => {
     const model = state.threads.get(ref);
     return model && (conversationSnapshots.get(model) ?? model);
+  });
+}
+
+export function useComposerModel(ref: string): ThreadModel | undefined {
+  return useThreadsStore((state) => {
+    const model = state.threads.get(ref);
+    return model && (composerSnapshots.get(model) ?? model);
   });
 }
 

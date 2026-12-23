@@ -127,6 +127,178 @@ test("mounts Composer even when the transcript is empty (no turns yet) - the com
   expect(await screen.findByTestId("composer-slot")).toBeTruthy();
 });
 
+test("transcript-only frames leave the mounted composer editor uncommitted while status and draft updates still reach it", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  onTestFinished(stubSessionSlots);
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const submittedInputs: unknown[] = [];
+  fake.on("thread/read", () =>
+    versionedReadResponse("ref_a", {
+      status: { type: "idle" },
+      turns: [
+        {
+          id: "turn_1",
+          status: "inProgress",
+          itemsView: "full",
+          items: [{ id: "item_1", turnId: "turn_1", type: "userMessage", text: "opening", status: "completed" }],
+        },
+      ],
+      evener: { ref: "ref_a", capabilities: CAPABILITIES, queue: { revision: 0 } },
+    }),
+  );
+  fake.on("turn/start", (params) => {
+    submittedInputs.push(params.input);
+    return {
+      receipt: appliedReceipt(params.clientMutationId, "thr_ref_a"),
+      turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+    };
+  });
+
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+
+  const editor = await waitFor(() => {
+    const node = document.querySelector<HTMLElement>('[data-composer="ref_a"] [role="textbox"]');
+    expect(node).not.toBeNull();
+    return node as HTMLElement;
+  });
+  await flushPendingTurnsProjectionForTests();
+
+  // SkillEditor syncs its DOM (including minHeight) in a layout effect on
+  // every editor commit. Leaving a marker untouched through a frame proves
+  // the mounted composer and editor did not commit during that frame.
+  const marker = "137px";
+  editor.style.minHeight = marker;
+
+  const transcriptFrames = [
+    {
+      method: "history/updated",
+      params: {
+        threadId: "thr_ref_a",
+        ref: "ref_a",
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: "inc-1", length: 2 },
+        turns: [{ id: "turn_2", status: "completed", version: 1, itemsView: "" }],
+        items: [
+          {
+            type: "agentMessage",
+            id: "item_2",
+            turnId: "turn_2",
+            text: "settled-token",
+            status: "completed",
+            position: { entry: 2, item: 0 },
+          },
+        ],
+      },
+    } as AnyNotification,
+    {
+      method: "overlay/upserted",
+      params: {
+        threadId: "thr_ref_a",
+        ref: "ref_a",
+        item: {
+          key: "stream:r1/0:agentMessage",
+          kind: "stream",
+          turnId: "turn_1",
+          roundId: "r1",
+          streamId: "r1/0",
+          item: {
+            type: "agentMessage",
+            id: "stream:r1/0:agentMessage",
+            turnId: "turn_1",
+            roundId: "r1",
+            text: "stream-token",
+            status: "inProgress",
+          },
+        },
+      },
+    } as AnyNotification,
+    {
+      method: "overlay/end",
+      params: { threadId: "thr_ref_a", ref: "ref_a", roundId: "r1" },
+    } as AnyNotification,
+  ] as const;
+  await act(async () => {
+    fake.emitNotification(transcriptFrames[0]);
+  });
+  await waitFor(() => expect(screen.getByText("settled-token")).toBeTruthy());
+  expect(editor.style.minHeight).toBe(marker);
+  await act(async () => {
+    fake.emitNotification(transcriptFrames[1]);
+  });
+  await waitFor(() => expect(screen.getByText("stream-token")).toBeTruthy());
+  expect(editor.style.minHeight).toBe(marker);
+  await act(async () => {
+    fake.emitNotification(transcriptFrames[2]);
+  });
+  await waitFor(() => expect(screen.queryByText("stream-token")).toBeNull());
+  expect(editor.style.minHeight).toBe(marker);
+
+  // Positive control: a status frame the composer reads still commits, which
+  // both swaps the control and refreshes the same editor commit witness.
+  act(() => {
+    fake.emitNotification({
+      method: "thread/status/changed",
+      params: {
+        threadId: "thr_ref_a",
+        ref: "ref_a",
+        status: { type: "active" },
+        capabilities: CAPABILITIES,
+        activeTurnId: "turn_1",
+      },
+    } as AnyNotification);
+  });
+  await screen.findByTestId("composer-stop");
+  expect(screen.queryByTestId("composer-submit")).toBeNull();
+  expect(editor.style.minHeight).not.toBe(marker);
+  act(() => {
+    fake.emitNotification({
+      method: "thread/status/changed",
+      params: { threadId: "thr_ref_a", ref: "ref_a", status: { type: "idle" }, capabilities: CAPABILITIES },
+    } as AnyNotification);
+  });
+  await screen.findByTestId("composer-submit");
+
+  // Latest input still survives payload-only frames and submits its own text.
+  await user.type(editor, "draft-token");
+  editor.style.minHeight = marker;
+  await act(async () => {
+    fake.emitNotification({
+      method: "overlay/upserted",
+      params: {
+        threadId: "thr_ref_a",
+        ref: "ref_a",
+        item: {
+          key: "stream:r2/0:agentMessage",
+          kind: "stream",
+          turnId: "turn_1",
+          roundId: "r2",
+          streamId: "r2/0",
+          item: {
+            type: "agentMessage",
+            id: "stream:r2/0:agentMessage",
+            turnId: "turn_1",
+            roundId: "r2",
+            text: "next-stream-token",
+            status: "inProgress",
+          },
+        },
+      },
+    } as AnyNotification);
+  });
+  expect(editor.style.minHeight).toBe(marker);
+  expect(editor.textContent).toContain("draft-token");
+  await user.click(screen.getByTestId("composer-submit"));
+  await waitFor(() => expect(submittedInputs).toHaveLength(1));
+  expect(submittedInputs[0]).toEqual(expect.arrayContaining([{ type: "text", text: "draft-token" }]));
+  await flushPendingTurnsProjectionForTests();
+});
+
 // A real evener session's transcript is never literally turns.length === 0:
 // apptranscript.go's PreludeTurn (or, live, appprojector's bundled
 // SESSION_START announcements) always synthesizes one turn - "turn_system" -
