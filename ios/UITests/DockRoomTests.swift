@@ -40,16 +40,13 @@ final class DockRoomTests: EvenerUITestCase {
     /// Drags the transcript, where a question's card scrolls with the rows,
     /// until the top of `target` shows, a few times at most, and taps it
     /// there: at the largest sizes one option can be taller than the room
-    /// above the dock. The drags run inside the transcript's own body and
-    /// the tap lands clear of the jump pill above the dock, whose glass
-    /// answers a press that starts on it.
+    /// above the dock. The drags run inside the transcript's own body.
     private func scrollDockAndTap(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let transcript = element("transcript")
-        let reached = { self.topShows(target) && self.tapClearOfThePill(target) }
+        let reached = { self.topShows(target) }
         for _ in 0..<8 where !reached() {
             // Up when the target waits below, down when the last drag
-            // carried it past the top bar, both inside the transcript,
-            // never from the pill's band above the dock.
+            // carried it past the top bar, both inside the transcript.
             let lower = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.66))
             let upper = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.44))
             if target.frame.minY < barBottom {
@@ -149,16 +146,8 @@ final class DockRoomTests: EvenerUITestCase {
         return control.frame.maxY <= pill.frame.minY
     }
 
-    /// Whether the center `scrollDockAndTap` taps is clear of the jump pill
-    /// over the transcript's end, whose glass covers the points it spans.
-    /// A pill that is away leaves the center to the transcript alone.
-    private func tapClearOfThePill(_ target: XCUIElement) -> Bool {
-        guard let pill = jumpPill else { return true }
-        return target.frame.midY + 22 <= pill.frame.minY
-    }
-
     /// The pill over the transcript's end, whatever it offers back there.
-    /// Absent while the end is in sight.
+    /// Absent while the end or a card waiting on the person is in sight.
     private var jumpPill: XCUIElement? {
         for identifier in ["transcript.jumpToApproval", "transcript.newBelow", "transcript.jumpToLatest"] {
             let pill = element(identifier)
@@ -228,9 +217,7 @@ final class DockRoomTests: EvenerUITestCase {
     }
 
     /// Scrolls `control` out from under the keyboard with one short drag, in
-    /// the strip a landscape keyboard leaves under the heading. The drag
-    /// stops short of the live end, so the reader stays away from it, which
-    /// the pill shows.
+    /// the strip a landscape keyboard leaves under the heading.
     private func nudgeAboveTheKeyboard(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let start = element("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.42))
         start.press(
@@ -238,7 +225,6 @@ final class DockRoomTests: EvenerUITestCase {
             withVelocity: .slow, thenHoldForDuration: 0.12)
         waitUntilStill(control, "\(control) came to rest after the drag", file: file, line: line)
         XCTAssertTrue(control.isHittable, "\(control) is still under the keyboard", file: file, line: line)
-        XCTAssertNotNil(jumpPill, "the drag reached the live end", file: file, line: line)
     }
 
     /// Waits for the card to show the second question, or the first, and
@@ -264,13 +250,39 @@ final class DockRoomTests: EvenerUITestCase {
         let option = waitFor("dock.question.option.1")
         scrollToControl(option, in: element("transcript"))
         XCTAssertFalse(inSight(element("dock.question.previous")), "the card's header never left the screen")
-        // The pill shows only to a reader who is not following the end.
-        waitUntil("the reader is away from the live end") { self.jumpPill != nil }
+        // The card's last button is below the screen, so the reader is not
+        // at the live end.
+        waitUntil("the reader is away from the live end") { self.isBelowTheScreen("dock.question.send") }
         option.tap()
         assertThePromptShows(ofSecond: true, shot: "room-chosen-next-question")
-        // The second question is taller than the screen, so its end stays
-        // out of sight and only following again would take the pill away.
-        XCTAssertNotNil(jumpPill, "showing the prompt set the reader following the live end")
+        // The second question is taller than the screen: its end is out of
+        // sight unless showing the prompt took the reader back to it.
+        XCTAssertTrue(isBelowTheScreen("dock.question.send"), "showing the prompt left the reader at the live end")
+    }
+
+    /// Whether the element with `identifier` reaches under the bottom of
+    /// the screen.
+    private func isBelowTheScreen(_ identifier: String) -> Bool {
+        let control = element(identifier)
+        return control.exists && control.frame.maxY > app.windows.firstMatch.frame.maxY
+    }
+
+    func testTheWayBackIsAwayWhileTheQuestionsCardIsOnScreen() {
+        launchAtLargestText(Self.twoQuestions, demo: "busy")
+        waitUntilStill(waitFor("dock.question.option.0"), "the question opened on its prompt")
+        XCTAssertTrue(isBelowTheScreen("dock.question.send"), "the reader is at the live end")
+        settle()
+        shot("room-largest-question-no-way-back")
+        XCTAssertNil(jumpPill, "the way back sits over the card")
+
+        // Read back until none of the card is left on screen.
+        let transcript = element("transcript")
+        for _ in 0..<8 where jumpPill == nil {
+            transcript.swipeDown()
+            settle()
+        }
+        XCTAssertNotNil(jumpPill, "no way back from earlier history")
+        XCTAssertFalse(element("dock.question.previous").isHittable, "the way back came with the card on screen")
     }
 
     func testSteppingBetweenQuestionsRevealsEachPrompt() {
@@ -307,8 +319,11 @@ final class DockRoomTests: EvenerUITestCase {
     private func waitOutTheBanner(
         still target: XCUIElement, _ what: String, file: StaticString, line: UInt
     ) {
-        waitUntilGone(element("alert.banner"), file: file, line: line)
-        waitUntilStill(target, what, file: file, line: line)
+        // One that arrives while the target comes to rest moves it again.
+        repeat {
+            waitUntilGone(element("alert.banner"), file: file, line: line)
+            waitUntilStill(target, what, file: file, line: line)
+        } while element("alert.banner").exists
     }
 
     /// Reads back until the card's header, with `step` in it, is low on the

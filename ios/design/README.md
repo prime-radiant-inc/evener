@@ -709,7 +709,6 @@ the same change.
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
-| Jump to latest steps aside while a question card is on screen (boards 17 and 18) | Only an approval card does; over a question card it shows while the end is out of sight (`JumpToLatest` in `TranscriptView.swift`) |
 | A failed call's result that is not words shows its first three items and says what was left out (board 3) | It shows at full length (`InlineToolPreview` cuts a list only for a call that did not fail) |
 | A long error keeps to one line, opens to all its words and has the sent message's menu (board 3) | An error event never folds: `AlertRow` folds only with a title or hint, which it lacks, so all its words show, with no menu |
 | A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
