@@ -908,7 +908,8 @@ The builders and the designer made these calls; most are on no board.
   reply.
 - A scroll back from the live end shorter than the heading's room keeps the
   large heading. The code measures that room as the whole height of the bars
-  over the transcript, so the heading hides a little later than it must.
+  over the transcript, which is two to three times the heading's own, so the
+  heading hides later than it must.
 
 ## Changing the design
 

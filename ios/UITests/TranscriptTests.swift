@@ -3620,7 +3620,7 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// A page up at the first message has nowhere to go, so the heading
-    /// stays.The conversation fits on one screen: both messages are in
+    /// stays. The conversation fits on one screen: both messages are in
     /// view, and a page up changes nothing.
     func testAPageUpAtTheFirstMessageLeavesTheHeadingInPlace() {
         launch("-demo", "-session", "ended")
