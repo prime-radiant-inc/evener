@@ -2317,7 +2317,7 @@ final class TranscriptTests: EvenerUITestCase {
             transcript.swipeDown()
         }
         let image = visibleTranscriptAction("transcript.image", searchEarlier: true)
-        drag(transcript, by: readableArea().midY - image.frame.minY)
+        drag(transcript, by: readableArea().midY - image.frame.minY, velocity: .fast)
         shot("transcript-image")
         let message = try XCTUnwrap(onScreen("transcript.row.user"))
         let margin = message.frame.minX

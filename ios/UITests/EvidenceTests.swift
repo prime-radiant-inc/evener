@@ -11,7 +11,7 @@ final class EvidenceTests: EvenerUITestCase {
         field.tap()
         waitFor(app.keyboards.firstMatch)
         field.typeText(draft)
-        XCTAssertEqual(field.value as? String, draft)
+        waitUntil("\(field) has the typed text") { field.value as? String == draft }
         tap("conversation.overview")
         tap("conversation.overview.details")
         waitFor("sheet.overview.done")
