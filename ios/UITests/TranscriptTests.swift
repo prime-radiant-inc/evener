@@ -2040,6 +2040,24 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(element("transcript.menu.copy"))
     }
 
+    /// Touch and hold on a sent message opens the app's menu alone, with no
+    /// word selected under the system's edit menu. The sheet its Select text…
+    /// opens is where a range is picked, with that edit menu.
+    func testHoldingASentMessageOpensOneMenu() {
+        openLongConversation()
+        scrollBack(to: "transcript.row.user").press(forDuration: 1.2)
+        let select = waitFor("transcript.menu.select")
+        waitUntilStill(select, "the message's menu is at rest")
+        shot("transcript-message-one-menu")
+        // The system's edit menu holds menu items; the app's holds buttons.
+        XCTAssertFalse(app.menuItems.firstMatch.exists, "the system's edit menu opened too")
+
+        // The same query finds the edit menu where a range is picked.
+        select.tap()
+        waitFor("quote.text").coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 27, dy: 27)).doubleTap()
+        waitFor(app.menuItems.firstMatch)
+    }
+
     func testAToolCallOpensItsEvidence() {
         openLongConversation()
         waitFor("transcript").swipeDown()
