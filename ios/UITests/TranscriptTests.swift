@@ -2159,6 +2159,55 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("quote.text")
     }
 
+    /// Touch and hold on a reply's words opens the app's menu alone, with no
+    /// word selected under the system's edit menu. The sheet its Select text…
+    /// opens is where a range is picked, with that edit menu.
+    func testHoldingAReplyOpensOneMenu() throws {
+        openLongConversation()
+        // Prose is a row of plain text; a code block's controls are not.
+        let prose = NSPredicate(format: "identifier == 'transcript.row.assistant' AND elementType == %lu",
+                                XCUIElement.ElementType.staticText.rawValue)
+        waitUntil("a reply is on screen") { !self.onScreen(prose).isEmpty }
+        // The lowest reply shows all its lines at the live end.
+        let reply = try XCTUnwrap(onScreen(prose).last)
+        waitUntilStill(reply, "the reply is at rest")
+        // The middle line, near its start: every line of a paragraph has words there.
+        reply.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 40, dy: 0)).press(forDuration: 1.2)
+        let select = checkOnlyTheAppsMenuOpened("transcript-reply-one-menu")
+
+        // The same query finds the edit menu where a range is picked.
+        select.tap()
+        waitFor("quote.text").coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 27, dy: 27)).doubleTap()
+        waitFor(app.menuItems.firstMatch)
+    }
+
+    /// Code inside a reply is under the reply's menu, as its prose is.
+    func testHoldingACodeBlockInAReplyOpensOneMenu() {
+        openLongConversation()
+        let code = element("markdown.codeLines", holding: scrollBack(to: "markdown.codeLines").label)
+        waitUntilStill(code, "the code is at rest")
+        // On the second line, past its indent: every block in this
+        // conversation has code there.
+        code.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: 30)).press(forDuration: 1.2)
+        checkOnlyTheAppsMenuOpened("transcript-reply-code-one-menu").tap()
+        waitFor("quote.text")
+    }
+
+    /// Waits for the menu a touch and hold opened to come to rest, checks
+    /// that the system's edit menu is not open too, and returns the menu's
+    /// Select text… item.
+    private func checkOnlyTheAppsMenuOpened(
+        _ name: String, file: StaticString = #filePath, line: UInt = #line
+    ) -> XCUIElement {
+        let select = waitFor("transcript.menu.select", file: file, line: line)
+        waitUntilStill(select, "the reply's menu is at rest", file: file, line: line)
+        shot(name)
+        // The system's edit menu holds menu items; the app's holds buttons.
+        XCTAssertFalse(app.menuItems.firstMatch.exists, "the system's edit menu opened too", file: file, line: line)
+        return select
+    }
+
     func testAnImageOpensToTheFullScreen() throws {
         openLongConversation()
         let transcript = waitFor("transcript")
