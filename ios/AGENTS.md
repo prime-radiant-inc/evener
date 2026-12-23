@@ -160,9 +160,10 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
   root rule that every production symbol needs a production caller.
 - Colors come from `EvenerDesign`. No color literals in feature code.
 - Match the roles in `appwire-client/typescript/palette.ts`. Use indigo for
-  primary actions, links and selection, with the fixed indigo fill for delivered
-  messages. Amber means attention, green means working, and red marks failure
-  or a destructive action. Pair status colors with a shape or words.
+  primary actions and links, with the fixed indigo fill for delivered
+  messages. A selected row is wash. Amber means attention, green means working,
+  and red marks failure or a destructive action. Pair status colors with a shape
+  or words.
 - New York (the system serif) for agent prose and large titles, SF for
   controls, SF Mono for code and paths. Use text styles that inherit the
   device's Evener text size. Code, file contents, and output use the code

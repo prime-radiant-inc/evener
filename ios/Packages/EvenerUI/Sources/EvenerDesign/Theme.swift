@@ -47,9 +47,6 @@ public enum Theme {
         light: Tone(0x3A44D6), dark: Tone(0x96A1FF),
         increasedContrastLight: Tone(0x2832A8), increasedContrastDark: Tone(0xBFC7FF)
     )
-    /// The web accent wash leaves room for the working ring to clear 3:1 against the row.
-    public static let selectedRow = Color(light: Tone(0xE1E8FF), dark: Tone(0x2B3041))
-        .mix(with: paper, by: 0.2)
     /// Found text uses the web selection wash with primary ink.
     public static let selection = Color(light: Tone(0xB1C2FF), dark: Tone(0x454C74))
 
@@ -105,7 +102,8 @@ public enum Signal: Hashable, Sendable, CaseIterable {
         }
     }
 
-    /// A quiet ground for a chip that carries the signal's ink.
+    /// A quiet ground behind the words of command output that colors its
+    /// background.
     public var tint: Color {
         switch self {
         case .needsYou: Self.needsYouTint

@@ -191,7 +191,7 @@ In code, `Theme` holds the page and ink colours, and each `Signal` has a
 | `--desk` | `#E9ECF1` | `#060607` | The board's own background behind the phones. | Not an app colour |
 
 `Theme` also carries Increase Contrast variants of most roles, and roles the
-boards do not draw: `onInk`, `selectedRow`, `cameraBackdrop`,
+boards do not draw: `onInk`, `cameraBackdrop`,
 `destructiveAction`, `secondaryAction`, each `Signal`'s `tint`, and
 `Signal.working.ink` (`#0F6E36` light). The boards draw no green words and no
 tinted grounds.
@@ -207,11 +207,11 @@ style.
 | Role | Board token | Face | Text style | Size / leading | Weight | Used for | `EvenerDesign` |
 |---|---|---|---|---|---|---|---|
 | Voice | `prose` | New York | body | 17 / 25.5 | regular | Replies, quiet notes, question prompts. Ink for a reply, `inkSecondary` for a quiet note. | `TextStyle.prose` (same) |
-| Aside | `aside` | New York | subheadline | 15 / 21 | regular; italic on a one-line label | An agent's words not addressed to the person: thoughts, intents, reports between agents, notes. | `TextStyle.aside` (regular, 1.4 leading; no italic variant). `TextStyle.rowAside` sets New York on a row's 20 pt line. |
+| Aside | `aside` | New York | subheadline | 15 / 21 | regular; italic on a one-line label | An agent's words not addressed to the person: thoughts, intents, reports between agents, notes. | `TextStyle.aside` (1.4 leading) and `TextStyle.rowAside` (New York on a row's 20 pt line) are regular; a one-line label adds `.italic()`. |
 | Person | `message` | SF | body | 17 / 23.5 | regular | What the person wrote: bubbles, the composer. | `TextStyle.message` (same) |
 | Row | `row` | SF | subheadline | 15 / 20 | regular | The app's words on a row. Event words in `inkSecondary`, names in `ink`. | `TextStyle.row` (same) |
-| Row, strong | `state` | SF | subheadline | 15 / 20 | semibold | The state word that heads a card. Nowhere else in the transcript. | `TextStyle.state` (sets no leading) |
-| Label | `caption` | SF, tabular digits | footnote | 13 / 18 | regular; semibold for a field name | Times, counts, field names. Never a sentence. | `TextStyle.caption` (sets no leading) |
+| Row, strong | `state` | SF | subheadline | 15 / 20 | semibold | The state word that heads a card. Nowhere else in the transcript. | `TextStyle.state` (same) |
+| Label | `caption` | SF, tabular digits | footnote | 13 / 18 | regular; semibold for a field name | Times, counts, field names. Never a sentence. | `TextStyle.caption` (same) |
 | Code | `code` | SF Mono | footnote | 13 / 19.5 | regular | Paths, commands, output, diffs. Follows the code size. | `TextStyle.code` (same) |
 | Chevron | `mark` | SF Symbols | footnote | 13 | semibold | Every chevron and row glyph, so it scales with the words beside it. | `TextStyle.mark` (same) |
 
@@ -223,7 +223,7 @@ Titles and labels (board 15):
 | A session's or agent's name over its conversation, and on Session info | New York 22 bold; over the conversation, "up to two lines" (board 18) | `TextStyle.heading1`; `ConversationTitle` sets it with `lineLimit(2)` |
 | A section of the Board; an empty state's title | New York 20 semibold | `TextStyle.sectionTitle` |
 | A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Never a second line under it. | The system's |
-| A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | `TextStyle.groupLabel`; in Session details `GroupLabel`, a VoiceOver heading unless `isHeading: false` (a goal's status beside its label) |
+| A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | `TextStyle.groupLabel`, on an 18 pt line; in Session details `GroupLabel`, a VoiceOver heading unless `isHeading: false` (a goal's status beside its label) |
 
 New York is for a name someone gave something, at the top of the screen
 that is about it. SF is for the app naming its own pages. Headings inside a
@@ -343,14 +343,14 @@ working, unread, then the row's glyph.
 
 | Mark | Means | Board drawing | `EvenerDesign` |
 |---|---|---|---|
-| Red diamond | Failed | A 9 pt square turned 45°, corner 1.5, `--red`; 16 pt at the largest size | `StatusMark(.failed)`: square of 0.68 × the mark's side, corner 0.16 × its edge |
-| Amber dot | Needs you: a question, an approval, a warning, a report with concerns | 11 pt circle, `--amber`, 1 pt `--rim` inside; 20 pt at the largest size | `StatusMark(.needsYou)`: circle inset 11.5% from a 13 pt side, rim 0.07 × side |
-| Green ring | Working | 11 pt ring, 1.8 pt stroke, track at 30% of `--green`, a green arc; 3 pt stroke and 20 pt at the largest size | `StatusMark(.working)`: 13 pt side, stroke 0.155 × side, track at 30%, arc of 0.3 turn, one turn in 2.4 s, still under Reduce Motion |
+| Red diamond | Failed | A 9 pt square turned 45°, corner 1.5, `--red`; 16 pt at the largest size | `StatusMark(.failed)`: square of 9/11 of the mark's side (9 pt), corner 0.16 × its edge |
+| Amber dot | Needs you: a question, an approval, a warning, a report with concerns | 11 pt circle, `--amber`, 1 pt `--rim` inside; 20 pt at the largest size | `StatusMark(.needsYou)`: circle of the mark's side, rim 1/11 of it |
+| Green ring | Working | 11 pt ring, 1.8 pt stroke, track at 30% of `--green`, a green arc; 3 pt stroke and 20 pt at the largest size | `StatusMark(.working)`: 11 pt side, stroke 1.8/11 × side, track at 30%, arc of 0.3 turn, one turn in 2.4 s, still under Reduce Motion |
 | Ink dot | Unread | 8 pt circle, `--ink`; 20 pt at the largest size | `UnreadDot`: 8 pt, capped at 12 |
-| Empty, half and filled circles | A task's state (Session details) | 13 pt circles, 1.6 pt `--ink2` stroke | Not in `EvenerDesign`. `TaskRow` (`EvenerUI`'s `Overview/OverviewTasks.swift`) sets SF Symbols in `MarkColumn.glyphFont` |
+| Empty, half and filled circles | A task's state (Session details) | 13 pt circles, 1.6 pt `--ink2` stroke | `TaskMark`, at most 20 pt; a cancelled task's circle is crossed out |
 | Tool glyph | The kind of tool call | 14 pt box in `inkTertiary`, masking the group rail behind it; 20 pt at the largest size | `MarkColumn.glyphFont`, sized to `MarkColumn.markSide` |
 
-`StatusMark` is 13 pt at the default text size and stops at 20.
+`StatusMark` is 11 pt at the default text size and stops at 20.
 
 A task's mark stops at 20 pt at accessibility sizes like every mark, so
 task titles keep the same text edge as every other section (board 20).
@@ -431,9 +431,9 @@ The Board, search, and every list in Session details use one row (board
 - On the Board, the density setting makes the space above and below a row
   12 or 8 (board 16).
 
-In code `MarkedRow` places a mark and content this way. The lines are not
-named in `EvenerDesign`, and `TextStyle.rowTitle` and `TextStyle.supporting`
-set no leading. Session details lays them out in `OverviewRowLines`
+In code `MarkedRow` places a mark and content this way. The lines are set in
+`TextStyle.rowTitle`, `TextStyle.supporting` and `TextStyle.caption`, on those
+leadings. Session details lays them out in `OverviewRowLines`
 (`EvenerUI`'s `Overview/OverviewParts.swift`).
 
 ### End-of-row marks
@@ -490,7 +490,7 @@ approval leaves a plain row ("Allowed once · …/billing/v2/invoice.proto"),
 and a failed turn leaves a fold row with the diamond.
 
 In code `NeedsYouCard` is the card: raised, a 1 pt hairline edge,
-`Metrics.surfaceCorner`, 16 inside, the mark and state word 8 apart, 8
+`Radius.surface`, 16 inside, the mark and state word 8 apart, 8
 between its header lines and 14 above its actions.
 
 ### Inset blocks
@@ -539,10 +539,10 @@ working file's text shows its first 512 KB and says so
 
 Two views draw blocks in code. The block a call opens in the transcript is
 `BlockUnderRow` in `EvenerUI`'s `Transcript/RowSlot.swift`: `Theme.inset`,
-corner 12, 12 at the sides (`Space.m`). Code, diffs and output inside a
+corner `Radius.block`, 12 at the sides (`Space.m`). Code, diffs and output inside a
 reply or on an evidence page sit in `BlockSurface`
-(`Markdown/BlockSurface.swift`): `Theme.inset`, corner 12, 14 at the sides,
-12 at the top when it has no header, with a copy control and a control that
+(`Markdown/BlockSurface.swift`): `Theme.inset`, corner `Radius.block`, 12 at the sides,
+10 at the top when it has no header, with a copy control and a control that
 shows the rest.
 
 ### Folds
@@ -688,18 +688,12 @@ the same change.
 |---|---|
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
-| The first time marker of a new day has 32 above it (board 2) | It has 24 (`TranscriptBlockView.swift`): the code does not tell it from any other time marker |
 | The current match is marked where it stands, on the accent fill in its block on wash | A reply's code block marks it in the block (`CodeMatchRow`), with the match's line under the block where it is cut off or off its side. A reply's paragraph or heading, and a sent message with its marks reversed, are marked in place: at any length once Find closes, and up to 480 characters while Find is open, unless the block is taller than the room. Lists, quotes and tables are not marked in place. Anything not marked in place shows the match as a `FindPassage` on the accent fill in a wash block, beneath the block once Find closes. While Find is open a block of plain text (a paragraph without links or styling, a message without files) that is over 480 characters or taller than the room is split into plain-text fragments with the passage between them; a sent message split this way gets the passage on the accent fill, not reversed marks. A notification shows `NotificationFindRows`. Other matches inside a code block, a table, a call's text and a notification's text are not marked in place, though Find counts them: `MarkdownRow.marking(_:)` skips code blocks and tables, and `rowContent` (`TranscriptBlockView.swift`) and `NotificationRow`/`FoldedNotice` (`NoticeViews.swift`) never read the query, so each would have to take it |
 | A section header shows no count; the jump strip carries them (board 16, which draws no pinned section) | A pinned section's header shows its count (`BoardPinnedSections` in `BoardSections.swift`), because the strip has no place for pinned sections |
-| A block is 12 inside at the sides | `BlockSurface` is 14 (`BlockMetrics.inset`) |
-| `aside` is italic on a one-line label | `aside` and `rowAside` are regular |
-| `state` on a 20 pt line, `caption` on 18; the list row's title on 22 and supporting line on 20; a group label on 18 (`.lab` in `shared.css`) | `state`, `caption`, `rowTitle`, `supporting` and `groupLabel` set no leading |
-| A selected row is wash | `Theme.selectedRow` (`#E1E8FF` light, `#2B3041` dark, mixed 20% with paper). [ios/AGENTS.md](../AGENTS.md) "Look" also gives indigo to selection. |
-| No warning chip and no tint grounds (board 2) | `SignalChip` and `Signal.tint` |
-| Status marks: dot 11, diamond 9 square, ring 11 with 1.8 stroke | `StatusMark` side 13 with proportional shapes (see the marks table) |
+| No tint grounds (board 2) | `Signal.tint` is the ground behind command output that colors its background (`CommandOutputView.swift`) |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
 | At the accessibility sizes a Needs you row's state word has its own line, its project and age are the last one, and no line starts with a dot (board 21) | They share one line, which wraps, so the age can start a line with its dot (`BoardSessionRow.swift`) |
-| Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions. `DockCardHeader` (question, approval and harness permission cards): 7 between mark and state word. `TranscriptApproval` and `AcpPermissionDock`: 12 between parts |
+| Card: 8 between its parts | `NeedsYouCard` has 14 above its actions where they stand under its words |
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size, so a button is full width only where its call site widens the label. Retry on the Board's failed card (`FailedCard` in `BoardDeck.swift`) is one that still hugs |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | A long notice has the sent message's menu on touch and hold, folded or opened (board 3) | Only a notice that opens in its own line gets it: `FoldedNotice` (`Transcript/NoticeViews.swift`) attaches `messageMenu` only when `NoticeWords.wholeText` is set. Two kinds get none. A notice whose long text opens beneath a short caption (a compaction summary, handed-over notes, a refreshed memory, a hook's output) opens a body with `textSelection(.enabled)` and no menu, so nothing copies the whole notice. A notification row's folded words (`NotificationRow` in `NoticeViews.swift` calls `FoldedNotice` without `wholeText`) have no menu either |
@@ -709,10 +703,9 @@ the same change.
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
-| A message's subject line is its recipient's name, and a message sent with the retired `job_send_message` is a message like any other (board 19) | A `delegate_send` whose recipient the session cannot resolve and the call recorded only by id has no subject line, and its page shows that id as a "To" title in the body (`EvidenceBody.swift`). `ToolSummary` maps only `delegate_send` to `.message`; `job_send_message` falls to `.job(toolName:operation:)` (its `job_` prefix), so its page is titled "Used a tool" and its subject is the raw tool name, though `InlineAgentResolver` resolves its recipient for the Agent row. A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
+| A message sent with the retired `job_send_message` is a message like any other, and a page about a job or a watch names it (board 19) | `ToolSummary` maps only `delegate_send` to `.message`; `job_send_message` falls to `.job(toolName:operation:)` (its `job_` prefix), so its page is titled "Used a tool" and its subject is the raw tool name, though `InlineAgentResolver` resolves its recipient for the Agent row. A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
-| The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
-| Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
+| The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; no one view lays out the lines |
 | A failed call's result that is not words shows its first three items and says what was left out (board 3) | Its short form can still hide an error nested inside a list item or inside another object: an item with a title shows only its title and status, and a nested object shows its first field and counts the rest (`ToolValueContent`). The whole result is on Full details |
 | A Find query with a space matches a line break drawn as a space (board 18) | It does in a step's intent. Inline code in a sent message also draws a line break as a space, and there Find searches the message as written (`TranscriptRow.searchText`) |
 | A code block that holds a match stays in one piece, and a match in sight is marked where it is (board 18) | A block drawn as a diff or as a diagram is not marked: `DiffView` and `MermaidBlockView` report no `PassageLine`, so the match's line is always under the block (`CodeMatchRow`) |
@@ -725,22 +718,12 @@ constant that is not a `Radius` step):
 
 | File | Corner | Board step |
 |---|---|---|
-| `EvenerDesign/Markdown/BlockSurface.swift` (`BlockSurface.corner`, also used by `MermaidBlockView`) | 12 | block |
-| `EvenerDesign/Layout.swift` (`Metrics.surfaceCorner`, used by `Surfaces.swift`, `DockLayout.swift`, `ConnectionState.swift`, `CodeScanner.swift`, `BoardDeck.swift`) | 22 | surface; board 15 replaces it with `Radius.surface` |
 | `EvenerDesign/Gallery/GalleryConversation.swift` | 17 | |
-| `EvenerDesign/Gallery/GalleryFrameRecorder.swift` | 14 | block, 12 |
-| `EvenerDesign/Gallery/GalleryParts.swift` | 12 and 8 | block for the 12 |
+| `EvenerDesign/Gallery/GalleryParts.swift` | 8 | |
 | `EvenerDesign/Gallery/GallerySamples.swift` | 21 | |
 | `EvenerUI/Composer/ComposerBar.swift` (the notice over the message box) | 17 | |
-| `EvenerUI/Evidence/EvidenceImages.swift` | 12 | block |
-| `EvenerUI/Shell/CommandPalette.swift` | 12 | block |
-| `EvenerUI/Transcript/MessageBubbles.swift` (`BubbleMetrics.corner`) | 20 | bubble |
-| `EvenerUI/Transcript/RowSlot.swift` (`BlockUnderRow`) | 12 | block |
-| `EvenerUI/Transcript/TranscriptImages.swift` | 12 | block |
-| `EvenerUI/Transcript/TranscriptMeasure.swift` | 14 | block, 12 |
 
-Board 15 moves every literal 14 and 12 to `block`.
-An empty "Board step" means the boards do not name a step for that value.
+The boards name no step for the values left in this table.
 Corners computed from a size (a capsule from half the height, the status
 mark's diamond, the pulse trace's ticks) are left out.
 

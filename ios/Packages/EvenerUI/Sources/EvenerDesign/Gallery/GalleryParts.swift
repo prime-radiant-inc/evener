@@ -49,7 +49,6 @@ private struct PartsSection: View {
             case .composer: ComposerPart()
             case .cards: CardsPart()
             case .banner: BannerPart()
-            case .chips: ChipsPart()
             case .haptics: HapticsPart()
             case .color: ColorPart()
             case .contrast: ContrastPart()
@@ -69,7 +68,6 @@ private extension DesignGallery.Part {
         case .composer: "Composer"
         case .cards: "Needs-you card"
         case .banner: "Banner"
-        case .chips: "Chips"
         case .haptics: "Haptics"
         case .color: "Color"
         case .contrast: "Contrast"
@@ -321,16 +319,6 @@ private struct BannerPart: View {
     }
 }
 
-private struct ChipsPart: View {
-    var body: some View {
-        AdaptiveRow(spacing: 8) {
-            SignalChip(.needsYou, Text(verbatim: "Rate limited"))
-            SignalChip(.working, Text(verbatim: "Working"))
-            SignalChip(.failed, Text(verbatim: "Failed"))
-        }
-    }
-}
-
 private struct HapticsPart: View {
     @State private var resolved = 0
     @State private var needed = 0
@@ -390,7 +378,7 @@ private struct Swatch: View {
     let color: Color
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             shape
                 .fill(color)
@@ -438,8 +426,8 @@ private struct ContrastPart: View {
             ContrastRow(name: "Link on paper", foreground: Theme.accentInk, background: Theme.paper)
             ContrastRow(name: "Link on inset", foreground: Theme.accentInk, background: Theme.inset)
             ContrastRow(name: "Found text", foreground: Theme.ink, background: Theme.selection)
-            ContrastRow(name: "Metadata on selected row", foreground: Theme.inkTertiary, background: Theme.selectedRow)
-            ContrastRow(name: "Working mark on selected row", foreground: Signal.working.mark, background: Theme.selectedRow, minimum: 3)
+            ContrastRow(name: "Metadata on wash", foreground: Theme.inkTertiary, background: Theme.wash)
+            ContrastRow(name: "Working mark on wash", foreground: Signal.working.mark, background: Theme.wash, minimum: 3)
             ContrastRow(name: "Destructive swipe action", foreground: Theme.onFill, background: Theme.destructiveAction)
             ContrastRow(name: "Ink on diff added", foreground: Theme.ink, background: Theme.diffAdded)
             ContrastRow(name: "Ink on diff removed", foreground: Theme.ink, background: Theme.diffRemoved)

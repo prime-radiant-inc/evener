@@ -158,11 +158,16 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
             [user("u1", turnId: "turn_1"), user("u2", turnId: "turn_2"), user("u3", turnId: "turn_3"), user("u4", turnId: "turn_4")],
             turns: turns)
         #expect(shape(rows) == ["time:turn_1", "u1", "u2", "time:turn_3", "u3", "time:turn_4", "u4"])
-        guard case .time(let date) = rows[0].content else {
+        guard case .time(let date, _) = rows[0].content else {
             Issue.record("no marker")
             return
         }
         #expect(date == at(12, 0))
+        // Only the marker on a new day says it starts one.
+        let startsDay = rows.compactMap { row in
+            if case .time(_, let startsDay) = row.content { startsDay } else { nil }
+        }
+        #expect(startsDay == [false, false, true])
     }
 
     @Test func aGapBetweenActionOnlyTurnsLeavesOutTheClockButKeepsTheRunBoundary() {

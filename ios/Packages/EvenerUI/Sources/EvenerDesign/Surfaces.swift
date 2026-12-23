@@ -130,7 +130,7 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.surface, style: .continuous)
         Group {
             if actionsBesideContent, !isStacked {
                 // The heading and the details are one button that opens the
@@ -306,7 +306,7 @@ public struct AlertBanner: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Metrics.surfaceCorner, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.surface, style: .continuous)
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 StatusMark(signal)
@@ -327,26 +327,5 @@ public struct AlertBanner: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: shape)
-    }
-}
-
-/// A small label in a signal's ink on its tint: a warning in the transcript.
-public struct SignalChip: View {
-    private let signal: Signal
-    private let label: Text
-
-    public init(_ signal: Signal, _ label: Text) {
-        self.signal = signal
-        self.label = label
-    }
-
-    public var body: some View {
-        label
-            .textStyle(.caption)
-            .fontWeight(.medium)
-            .foregroundStyle(signal.ink)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(signal.tint, in: Capsule())
     }
 }

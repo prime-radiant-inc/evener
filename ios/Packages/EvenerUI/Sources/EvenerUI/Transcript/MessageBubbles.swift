@@ -8,7 +8,6 @@ import UIKit
 // has recorded it, and an outlined one while it still waits to get there.
 
 private enum BubbleMetrics {
-    static let corner: CGFloat = 20
     /// The least room a bubble leaves on its leading side, so a short message
     /// still reads as the person's bubble at the trailing edge.
     static let leadingRoom: CGFloat = 44
@@ -38,7 +37,7 @@ struct PersonBubble: View, Equatable {
                 // opens a sheet to pick a range in.
                 .markdownSelectionDisabled()
                 .deliveredMessageBubble()
-                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: BubbleMetrics.corner, style: .continuous))
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
                 .messageMenu(text: message.text, fork: forkAction)
             if message.steered {
                 Text("Sent while the agent worked", comment: "Under a message the person steered into a running turn.")
@@ -81,7 +80,7 @@ struct PendingBubble: View, Equatable {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: BubbleMetrics.corner, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous)
         VStack(alignment: .trailing, spacing: 4) {
             VStack(alignment: .leading, spacing: 5) {
                 if !pending.text.isEmpty {
@@ -175,7 +174,7 @@ extension View {
         foregroundStyle(Theme.onFill)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: BubbleMetrics.corner, style: .continuous))
+            .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
     }
 
     /// Copy and Share for a message, on touch and hold. Select text… shows

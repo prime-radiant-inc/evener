@@ -291,7 +291,7 @@ struct BoardRowButtonStyle: ButtonStyle {
         configuration.label
             .background {
                 RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
-                    .fill(isSelected ? Theme.selectedRow : Theme.wash)
+                    .fill(Theme.wash)
                     .padding(.horizontal, 8)
                     .opacity(isSelected || configuration.isPressed ? 1 : 0)
                     .animation(.easeOut(duration: 0.2), value: isSelected)

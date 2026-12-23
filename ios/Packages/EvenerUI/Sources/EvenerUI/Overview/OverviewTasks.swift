@@ -49,14 +49,10 @@ private struct TaskRow: View {
     let task: WireTask
     /// Whether the row opens the task's details.
     var goes = false
-    private let column = MarkColumn()
 
     var body: some View {
         MarkedRow {
-            Image(systemName: symbol)
-                .font(column.glyphFont)
-                .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
-                .accessibilityHidden(true)
+            TaskMark(fill)
         } content: {
             OverviewRowLines(end: goes ? .push : .none) {
                 // Semibold only while it is in progress. A finished task's
@@ -75,12 +71,12 @@ private struct TaskRow: View {
         .accessibilityValue(state)
     }
 
-    private var symbol: String {
+    private var fill: TaskMark.Fill {
         switch task.status {
-        case .done: "checkmark.circle.fill"
-        case .inProgress: "circle.lefthalf.filled"
-        case .cancelled: "xmark.circle"
-        default: "circle"
+        case .done: .full
+        case .inProgress: .half
+        case .cancelled: .crossed
+        default: .empty
         }
     }
 

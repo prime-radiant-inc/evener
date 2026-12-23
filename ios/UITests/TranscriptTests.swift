@@ -3044,7 +3044,7 @@ final class TranscriptTests: EvenerUITestCase {
         for _ in 0..<4 {
             let dy = middle - code.frame.minY
             if dy <= 15 { break }
-            drag(transcript, by: min(dy, transcript.frame.height * 0.35))
+            drag(transcript, by: min(dy, transcript.frame.height * 0.35), velocity: .fast)
         }
         shot("code-pan")
         let paragraph = try XCTUnwrap(onScreen("transcript.row.assistant"))

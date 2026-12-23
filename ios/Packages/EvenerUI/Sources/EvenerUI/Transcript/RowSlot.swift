@@ -198,7 +198,7 @@ private struct BlockUnderRow: ViewModifier {
     private let column = MarkColumn()
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
         content
             .padding(.horizontal, callBlockInset)
             .background(Theme.inset, in: shape)

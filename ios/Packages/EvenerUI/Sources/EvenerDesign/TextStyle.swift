@@ -90,13 +90,13 @@ public struct TextStyle: Sendable {
     /// A session's name in a row or on a card.
     public static let rowTitle = TextStyle(
         font: .system(.body, design: .default, weight: .semibold),
-        lineHeight: nil
+        lineHeight: .multiple(factor: 22.0 / 17)
     )
 
     /// The line under a title that says what is happening or why.
     public static let supporting = TextStyle(
         font: .system(.subheadline, design: .default, weight: .regular),
-        lineHeight: nil
+        lineHeight: .multiple(factor: rowLine)
     )
 
     /// What a row of a conversation's work says. SF a size under a message,
@@ -128,21 +128,23 @@ public struct TextStyle: Sendable {
     /// Pair it with secondary ink, never a signal's.
     public static let groupLabel = TextStyle(
         font: .system(.footnote, design: .default, weight: .semibold),
-        lineHeight: nil
+        lineHeight: .multiple(factor: captionLine)
     )
 
     /// A state word: Question, Approval, Failed. Pair it with a signal's ink.
     public static let state = TextStyle(
         font: .system(.subheadline, design: .default, weight: .semibold),
-        lineHeight: nil
+        lineHeight: .multiple(factor: rowLine)
     )
 
     /// Metadata: ages, counts, notices. Digits keep one width so a ticking
     /// clock does not shift the text beside it.
     public static let caption = TextStyle(
         font: .system(.footnote, design: .default, weight: .regular).monospacedDigit(),
-        lineHeight: nil
+        lineHeight: .multiple(factor: captionLine)
     )
+
+    private static let captionLine: CGFloat = 18.0 / 13
 
     /// The label of a button.
     public static let control = TextStyle(

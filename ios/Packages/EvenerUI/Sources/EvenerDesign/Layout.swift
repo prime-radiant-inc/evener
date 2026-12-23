@@ -20,9 +20,6 @@ public enum Metrics {
 
     /// The smallest tap target.
     public static let minimumTarget: CGFloat = 44
-
-    /// The corner of a raised surface: a card, a banner.
-    public static let surfaceCorner: CGFloat = 22
 }
 
 /// The steps space is set in, at the default text size.
