@@ -66,11 +66,14 @@ struct ComposerTextView: UIViewRepresentable {
                 coordinator.lastModelText = text
             }
             view.updatePills(mentions: mentions(), attachmentRanges: view.text == text ? attachmentRanges() : [], repaint: replaced)
-            // Quoting can move the caret one update after the text arrives.
-            if replaced || (gainingFocus && view.text == text), let selection, case .selection(let range) = selection.indices,
+            // Quoting can move the caret one update after the text arrives,
+            // with or without focus.
+            let moved = selection != coordinator.lastSelection
+            if replaced || ((gainingFocus || moved) && view.text == text), let selection, case .selection(let range) = selection.indices,
                range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex {
                 let desired = view.snappingSelection(NSRange(range, in: text))
                 if view.selectedRange != desired { view.selectedRange = desired }
+                coordinator.lastSelection = selection
             }
         }
         // Moving focus during a view update reenters SwiftUI's responder graph.
@@ -95,8 +98,15 @@ struct ComposerTextView: UIViewRepresentable {
         private(set) var publishingEdit = false
         // An unchanged binding does not replace UIKit's uncommitted text.
         var lastModelText: String?
+        // The selection last reported to the binding or applied from it. The
+        // binding can be older than the person's own caret, so only a value
+        // that differs from this one moves the caret.
+        var lastSelection: TextSelection?
         private var pendingEdit: (result: String, range: NSRange)?
-        init(_ field: ComposerTextView) { self.field = field }
+        init(_ field: ComposerTextView) {
+            self.field = field
+            lastSelection = field.selection
+        }
 
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
             let before = view.text ?? ""
@@ -135,7 +145,9 @@ struct ComposerTextView: UIViewRepresentable {
                 updating = false
             }
             guard let range = Range(view.selectedRange, in: field.text()) else { return }
-            field.selection = TextSelection(range: range)
+            let reported = TextSelection(range: range)
+            lastSelection = reported
+            field.selection = reported
         }
         func textViewDidBeginEditing(_ view: UITextView) { field.focused.wrappedValue = true }
         func textViewDidEndEditing(_ view: UITextView) { field.focused.wrappedValue = false }

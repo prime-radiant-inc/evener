@@ -2093,8 +2093,11 @@ final class TranscriptTests: EvenerUITestCase {
                 && self.app.keyboards.firstMatch.exists
         }
         let quoted = field.value as? String
-        field.typeText("Check this assumption")
-        XCTAssertEqual(field.value as? String, (quoted ?? "") + "Check this assumption")
+        let response = "Check this assumption"
+        field.typeText(response)
+        // `typeText` can return before the field has the last letters.
+        waitUntil("the typed words are in the draft") { (field.value as? String)?.contains(response) == true }
+        XCTAssertEqual(field.value as? String, (quoted ?? "") + response)
     }
 
     func testQuotedTextUsesTheSelectedPassageOfAnAssistantAndUserMessage() throws {
