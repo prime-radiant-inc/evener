@@ -192,6 +192,9 @@ private struct TranscriptPage: View {
     @State private var readingWindow = ReadingWindow()
     @State private var viewportHeight: CGFloat?
     @State private var visibleBlocks: [String] = []
+    /// Where the list divides its rows. A row below the last match has an
+    /// id of its own, so the page asks here for the row a block is in.
+    @State private var division = RowDivision()
     /// Any of the approval card is on screen.
     @State private var approvalInSight = false
     @State private var shelf = TranscriptImageShelf()
@@ -295,7 +298,7 @@ private struct TranscriptPage: View {
                         if presentation.boardHitUnavailable {
                             unavailableBoardHit
                         }
-                        FindBar(presentation: presentation, near: { position.viewID(type: String.self) })
+                        FindBar(presentation: presentation, near: { topID })
                             .id(presentation.findsOpenedWithOwnWords)
                     }
                 } else if presentation.showingLocatedHistory {
@@ -363,13 +366,18 @@ private struct TranscriptPage: View {
         .padding(.horizontal, Metrics.pageMargin)
     }
 
+    /// The block, passage or card at the top of the page.
+    private var topID: String? {
+        position.viewID(type: String.self).map(RowDivision.blockID(ofRow:))
+    }
+
     /// The list, in a column of readable width.
     private var list: some View {
         let demand = presentation.visibleDemand(for: visibleBlocks)
         return ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    TranscriptList(scope: scope, presentation: presentation, shelf: shelf,
+                    TranscriptList(scope: scope, presentation: presentation, shelf: shelf, division: division,
                                    approvalDecided: hasApproval ? decisionMade : nil,
                                    approvalSighted: { sight in
                                        approvalInSight = sight.showing
@@ -413,7 +421,9 @@ private struct TranscriptPage: View {
             },
             .bottom: { goToEnd(animated: false) }
         ])
-        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visibleBlocks = $0 }
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) {
+            visibleBlocks = $0.map(RowDivision.blockID(ofRow:))
+        }
         .task(id: demand) { await presentation.hydrateVisible(demand) }
         // The transcript opens at its live end and stays there while the
         // person does: new content pushes the old up, not off the bottom.
@@ -424,7 +434,7 @@ private struct TranscriptPage: View {
         // does.
         .defaultScrollAnchor(.top, for: .alignment)
         #if DEBUG
-        .modifier(TranscriptMeasurement(presentation: presentation, topID: { position.viewID(type: String.self) }))
+        .modifier(TranscriptMeasurement(presentation: presentation, topID: { topID }))
         #endif
     }
 
@@ -503,7 +513,7 @@ private struct TranscriptPage: View {
                 // Keep the live end in sight or hold the requested passage
                 // as content grows and the list measures its rows.
                 if let opening {
-                    position.scrollTo(id: opening, anchor: openingAlignment(for: opening))
+                    position.scrollTo(id: division.rowID(for: opening), anchor: openingAlignment(for: opening))
                 } else if presentation.isFollowing, phase == .idle {
                     // A finger on the list is the person's: an older page
                     // landing while they drag never pulls them to the end.
@@ -553,7 +563,7 @@ private struct TranscriptPage: View {
                     // Find centers the passage. The neighboring row at the
                     // top of the screen is not the destination to restore.
                     presentation.settled(on: selected.anchor)
-                } else if let top = position.viewID(type: String.self) {
+                } else if let top = topID {
                     // Where the person stops is where they are reading.
                     presentation.settled(on: top)
                 }
@@ -637,7 +647,7 @@ private struct TranscriptPage: View {
     private func showBoardHit() {
         guard let anchor = presentation.boardHitScrollID else { return }
         opening = anchor
-        position.scrollTo(id: anchor, anchor: openingAlignment(for: anchor))
+        position.scrollTo(id: division.rowID(for: anchor), anchor: openingAlignment(for: anchor))
     }
 
     private func openingAlignment(for anchor: String) -> UnitPoint {
@@ -656,7 +666,7 @@ private struct TranscriptPage: View {
     private func restoreReadingPlace() {
         if let block = opening ?? (presentation.isFollowing ? nil : presentation.startBlockID) {
             opening = block
-            position.scrollTo(id: block, anchor: openingAlignment(for: block))
+            position.scrollTo(id: division.rowID(for: block), anchor: openingAlignment(for: block))
         } else if presentation.isFollowing {
             pinToEnd()
         }
@@ -755,7 +765,7 @@ private struct TranscriptPage: View {
         presentation.leftEnd()
         presentation.settled(on: blockID)
         withAnimation(reduceMotion ? nil : .default) {
-            position.scrollTo(id: blockID, anchor: openingAlignment(for: blockID))
+            position.scrollTo(id: division.rowID(for: blockID), anchor: openingAlignment(for: blockID))
         }
     }
 
@@ -796,6 +806,8 @@ private struct TranscriptList: View {
     let scope: SessionScope
     let presentation: TranscriptPresentation
     let shelf: TranscriptImageShelf
+    /// The page's, so that it scrolls to the rows this list draws.
+    let division: RowDivision
     let approvalDecided: (() -> Void)?
     /// Told how much of the approval card the reader can see.
     let approvalSighted: (CardSight) -> Void
@@ -813,7 +825,6 @@ private struct TranscriptList: View {
     @FocusState private var questionFocused: Bool
     /// A short source can wrap past the readable viewport at large sizes.
     @State private var measuredInline: MeasuredPassage?
-    @State private var division = RowDivision()
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.markdownLinks) private var links
@@ -890,7 +901,9 @@ private struct TranscriptList: View {
             } else if let block = runs.match {
                 row(block, words: words)
             }
-            ForEach(runs.below) { block in row(block, words: words) }
+            ForEach(runs.below, id: \.rowIDBelowMatch) { block in
+                row(block, words: words, anchor: block.rowIDBelowMatch)
+            }
             if let approvalDecided, !presentation.showingLocatedHistory {
                 TranscriptApproval(approvals: scope.approvals, decided: approvalDecided, sighted: approvalSighted)
                     // Outermost, so a scroll to the card finds it while the
