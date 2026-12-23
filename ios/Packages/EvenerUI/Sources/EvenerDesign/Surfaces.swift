@@ -196,11 +196,7 @@ public struct NeedsYouCard<Content: View, Actions: View>: View {
     /// The state line and which session.
     private var heading: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // A card with its actions beside the details keeps 8 between
-            // the mark and the state word; the others keep 7.
-            NeedsYouCardHeader(
-                signal: signal, state: state, place: isStacked ? nil : NeedsYouCardPlace(project: project, age: age),
-                markGap: actionsBesideContent ? Space.s : 7)
+            NeedsYouCardHeader(signal: signal, state: state, place: isStacked ? nil : NeedsYouCardPlace(project: project, age: age))
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 session
                     .textStyle(.rowTitle)
@@ -237,8 +233,6 @@ private struct NeedsYouCardHeader: View {
     let signal: Signal
     let state: Text
     let place: NeedsYouCardPlace?
-    /// Between the mark and the state word.
-    let markGap: CGFloat
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -256,7 +250,7 @@ private struct NeedsYouCardHeader: View {
     }
 
     private var stateLabel: some View {
-        HStack(alignment: .center, spacing: markGap) {
+        HStack(alignment: .center, spacing: Space.s) {
             // The state word beside it says what the mark says, and more.
             StatusMark(signal)
                 .accessibilityHidden(true)
