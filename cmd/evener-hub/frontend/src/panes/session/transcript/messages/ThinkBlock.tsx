@@ -427,42 +427,22 @@ function RedactedThinkBlock({
   );
 }
 
-// The compact trace row's live bit: the projector's own bit, stamped on the
-// "thinking" entry from the SOURCE turn, so a successor the level hides still
-// supersedes the thought. Direct leaf renders carry no bit and ask the same
-// shared rule themselves.
-function effectiveCompactLive(props: ItemRenderProps): boolean {
-  if (!props.contentFree) return false;
-  return props.contentFreeLive ?? isLiveCurrentReasoning(props.item, props.turn);
+// Compact rows use the source turn's live bit: even a hidden successor
+// supersedes the thought. Only a potentially live full thought needs to
+// check its position in the displayed turn.
+function thoughtLive({ item, turn, live, contentFree, contentFreeLive, redacted }: ItemRenderProps): boolean {
+  if (contentFree) return contentFreeLive ?? isLiveCurrentReasoning(item, turn);
+  return !redacted && (live || item.status === "inProgress") && isCurrentThought(item, turn.items);
 }
 
-// The memo comparator: ignoringTurn's contract (a fresh turn object on every
-// unrelated delta must not re-render a settled block), plus the turn-derived
-// bits this renderer reads - isCurrentThought and the compact live/settled
-// bit - compared by VALUE, so the single flip that matters re-renders exactly
-// once and every other turn.items append stays skipped. types.ts's ignoringTurn
-// comment demands exactly this of a renderer that starts reading `turn`.
-// The disclosure's stable display key is compared too, because the open state
-// keys by it across the stream -> recorded id change.
+// A new turn object matters only when it changes the rendered live state.
 function thinkBlockPropsEqual(prev: ItemRenderProps, next: ItemRenderProps): boolean {
-  return (
-    ignoringTurn(prev, next) &&
-    isCurrentThought(prev.item, prev.turn.items) === isCurrentThought(next.item, next.turn.items) &&
-    effectiveCompactLive(prev) === effectiveCompactLive(next)
-  );
+  return ignoringTurn(prev, next) && thoughtLive(prev) === thoughtLive(next);
 }
 
-export const ThinkBlock = memo(function ThinkBlock({
-  item,
-  turn,
-  live,
-  sessionRef,
-  displayKey,
-  contentFree,
-  contentFreeLive,
-  redacted,
-  projectedSummary,
-}: ItemRenderProps) {
+export const ThinkBlock = memo(function ThinkBlock(props: ItemRenderProps) {
+  const { item, sessionRef, displayKey, contentFree, redacted, projectedSummary } = props;
+  const isLive = thoughtLive(props);
   const context = useTranscriptRenderContext();
   const disclosure = useTranscriptDisclosure({
     scope: disclosureScopeForSession(context, sessionRef),
@@ -488,7 +468,6 @@ export const ThinkBlock = memo(function ThinkBlock({
   // when "Thinking open by default" is on). Chat filters these entries in the
   // shared projector.
   if (contentFree) {
-    const isLive = effectiveCompactLive({ item, turn, live, sessionRef, displayKey, contentFree, contentFreeLive });
     const paragraphs = joinedReasoningParagraphs(hydratedItem.reasoningSummaries);
     // Empty settled thoughts render nothing (the full grammar's removal rule);
     // a live one keeps its label-alone placeholder until the first chunk. An
@@ -517,7 +496,6 @@ export const ThinkBlock = memo(function ThinkBlock({
       />
     );
   }
-  const isLive = (live || item.status === "inProgress") && isCurrentThought(item, turn.items);
   if (isLive) return <LiveThinkBlock item={hydratedItem} />;
 
   const paragraphs = joinedReasoningParagraphs(hydratedItem.reasoningSummaries);
