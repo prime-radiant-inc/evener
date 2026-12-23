@@ -53,7 +53,7 @@ One file defines one job. The filename without `.toml` is the job ID: it matches
 
 ### Sandbox
 
-Set `sandbox` by editing the file. It is refused with a session ref, and the `schedule` tool cannot set it. Without it, the job uses the policy in `launch.toml`. The [host sandbox floor](https://evener.org/docs/configuration.html#merge-rules) still applies, so `sandbox = "off"` is rejected when `launch.toml` requires something stricter.
+Set `sandbox` by editing the file. It is refused with a session ref, and the `schedule` tool cannot set it. Without it, the job uses the policy in `launch.toml`. The host sandbox floor (`use_skill(skill_name="operating-evener", doc="references/sandboxing.md")`) still applies, so `sandbox = "off"` is rejected when `launch.toml` requires something stricter.
 
 Setting `sandbox = "off"` is the user's decision. While a file sets it, the `schedule` tool also cannot change that job's `prompt`, `cwd`, `model`, `effort`, or `sticky`/`fresh` mode. That limit keeps an agent from redirecting an unsandboxed job, so leave the change to the user unless they ask for it.
 

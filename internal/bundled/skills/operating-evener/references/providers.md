@@ -65,7 +65,7 @@ An **instance** is a named, usable provider: every `[providers.<name>]` entry in
 | `azure` | `AZURE_API_KEY` | needs `AZURE_RESOURCE_NAME` | none: address as `azure/<deployment>` |
 | `ollama` | `OLLAMA_API_KEY`, optional | `OLLAMA_HOST` (default `localhost`) or `OLLAMA_BASE_URL`, which wins | none, and it is never the automatic default |
 
-`kimi-for-coding` sends a fixed `User-Agent` that its endpoint requires. For local models and their context length, see [Ollama](https://evener.org/docs/ollama.html).
+`kimi-for-coding` sends a fixed `User-Agent` that its endpoint requires. For local models and their context length, see `use_skill(skill_name="operating-evener", doc="references/ollama.md")`.
 
 Three protocol-only instances appear whenever their base URL variable is set. They have no default model and a `generic` surface; the key is optional:
 

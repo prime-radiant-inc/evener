@@ -123,4 +123,4 @@ The user reviews and trusts the file in Project settings. Trust is tied to the f
 - A settings page updating does not change a running session. `--resume-with` creates a new session that can pick new plugins; ordinary resume does not reload them.
 - Project and plugin MCP configs refuse command expressions; user and explicit MCP files allow them.
 
-Provider merge rules and credential resolution order are in https://evener.org/docs/llm-providers.html. API clients can use `evener/launch/schema` and `evener/launch/resolve`.
+Provider merge rules and credential resolution order are in `use_skill(skill_name="operating-evener", doc="references/provider-config.md")`. API clients can use `evener/launch/schema` and `evener/launch/resolve`.
