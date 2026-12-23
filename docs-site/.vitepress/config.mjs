@@ -8,8 +8,11 @@ const manifest = JSON.parse(
 );
 const groups = [...new Set(manifest.pages.map((p) => p.group))];
 const hasSitePages = Array.isArray(manifest.sitePages) && manifest.sitePages.length > 0;
+const collapsedGroups = manifest.collapsedGroups || [];
+const origin = "https://evener.org";
 const sidebarGroups = groups.map((group) => ({
   text: group,
+  ...(collapsedGroups.includes(group) ? { collapsed: true } : {}),
   items: manifest.pages
     .filter((p) => p.group === group)
     .map((p) => ({
@@ -22,7 +25,7 @@ export default defineConfig({
   title: "Evener",
   titleTemplate: ":title · Evener",
   description:
-    "A coding agent you can steer, verify, and trust. Browser workspace, native iPhone client, CLI, and multi-host hub.",
+    "A free, open-source coding agent with helper agents, background jobs, schedules, memory and a browser workspace built in, for all your machines.",
   base: "/",
   srcDir: ".generated",
   outDir: ".vitepress/dist",
@@ -33,27 +36,26 @@ export default defineConfig({
         ["meta", { name: "theme-color", content: "#4F5BF5" }],
         ["meta", { property: "og:type", content: "website" }],
         ["meta", { property: "og:site_name", content: "Evener" }],
-        [
-          "meta",
-          {
-            property: "og:title",
-            content: "Evener — A coding agent you can steer, verify, and trust",
-          },
-        ],
-        [
-          "meta",
-          {
-            property: "og:description",
-            content:
-              "Local-first coding agent with a browser workspace, native iPhone client, CLI, multi-host hub, Git worktrees, OS sandboxing, external ACP harnesses, Code Mode, and scheduled jobs.",
-          },
-        ],
         ["meta", { property: "og:image", content: "https://evener.org/og-card.png" }],
         ["meta", { property: "og:image:width", content: "1200" }],
         ["meta", { property: "og:image:height", content: "630" }],
         ["meta", { name: "twitter:card", content: "summary_large_image" }],
       ]
     : [],
+  ...(hasSitePages ? { sitemap: { hostname: origin } } : {}),
+  transformHead({ pageData, title, description }) {
+    if (!hasSitePages || pageData.isNotFound) return [];
+    const url = new URL(
+      pageData.relativePath.replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, ".html"),
+      `${origin}/`,
+    ).href;
+    return [
+      ["link", { rel: "canonical", href: url }],
+      ["meta", { property: "og:url", content: url }],
+      ["meta", { property: "og:title", content: title }],
+      ["meta", { property: "og:description", content: description }],
+    ];
+  },
   vite: {
     publicDir: fileURLToPath(new URL("../.generated/public", import.meta.url)),
     resolve: {
@@ -75,18 +77,14 @@ export default defineConfig({
   themeConfig: {
     ...(hasSitePages ? { logo: "/evener-mark.svg", siteTitle: "evener" } : {}),
     search: { provider: "local" },
+    outline: { level: [2, 3], label: "On this page" },
     nav: hasSitePages
       ? [
-          { text: "Surfaces", link: "/surfaces.html" },
-          { text: "Capabilities", link: "/capabilities.html" },
-          { text: "Install", link: "/install.html" },
+          { text: "Docs", link: "/docs/index.html", activeMatch: "^/docs/" },
+          { text: "Features", link: "/capabilities.html" },
+          { text: "Clients", link: "/surfaces.html" },
           { text: "Security", link: "/security.html" },
-          {
-            text: "Docs",
-            link: "/docs/index.html",
-            activeMatch: "^/docs/",
-          },
-          { text: "llms.txt", link: "/llms.txt", target: "_self" },
+          { text: "Install", link: "/install.html" },
         ]
       : [
           { text: "Documentation", link: "/" },
@@ -102,9 +100,12 @@ export default defineConfig({
           ? `https://github.com/prime-radiant-inc/evener/edit/main/${frontmatter.source}`
           : "",
     },
-    footer: {
-      message: "Coding agent by Prime Radiant. Documentation tracks main.",
-      copyright: "evener.org · Markdown exports and llms.txt included",
+    notFound: {
+      title: "That page isn't here",
+      quote: "It may have moved. Try the search above, or start from the docs.",
+      linkText: "Open the docs",
+      linkLabel: "Open the documentation",
+      ...(hasSitePages ? { link: "/docs/index.html" } : {}),
     },
   },
 });

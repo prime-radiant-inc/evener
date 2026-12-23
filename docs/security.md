@@ -1,139 +1,76 @@
-# Security, privacy, and storage
+# Security
 
-Evener can run commands with your account's access. Sandboxing is off by default. Before giving a session sensitive work, choose its host, provider, sandbox, and extensions deliberately. A prompt asking the agent to be careful is not an access boundary.
+Where your data goes, how to protect your hub and keys, and how to back up what Evener stores. Read this before you give a session sensitive work.
 
-## Know where data goes
-
-```mermaid
-flowchart LR
-  Browser[Browser or phone] --> Hub[Selected host hub]
-  Hub --> Daemon[Session daemon on that host]
-  Daemon --> Provider[Configured model endpoint]
-  Daemon --> Tools[Commands and MCP servers]
-  Daemon --> State[Host session state and logs]
-```
-
-The selected host runs the session and stores its state. Model requests can include prompts, conversation history, tool results, source files, and images. Tools and MCP servers have their own destinations and access. Using a local model does not make network-enabled tools local-only.
-
-Evener's sandbox controls the tool plane; it does not prevent the daemon from contacting the model provider. `EVENER_OFFLINE=1` disables catalog refresh, not model requests or all networking. Provider-side retention, training, and account policies are the provider's responsibility. Review those policies for the endpoint you actually use, including gateways and proxies.
-
-## Protect access
-
-- Keep API keys in the provider connection form, credential store, or a securely supplied process environment. Never put them in prompts, screenshots, shell arguments, shared launch TOML, or ordinary headers.
-- Treat `credentials.toml`, OAuth records, hub authorization URLs, cookies, and rendezvous files as secrets. Credential and new token files are written with mode `0600`; do not assume an existing hub token file's permissions are repaired automatically.
-- The hub capability grants full hub access. It is not a per-user authorization system. Keep the listener on loopback or behind an encrypted, access-controlled connection. Follow [remote access](evener-hub-remote-operations.md).
-- Review credential command expressions before saving them. They execute shell code as the Evener process. Their stdout becomes a credential, but failure diagnostics can contain their stderr; a helper must not print secrets there.
-- Review repository launch settings, plugins, hooks, and MCP servers before enabling them. Repository launch trust is not a blanket security audit of extension code.
-
-If a credential leaks, revoke or rotate it with its issuer first, then replace it in Evener. Deleting a local copy does not revoke access. Do not delete the whole state directory to repair authentication.
-
-For a lost paired device or leaked hub capability, follow the
-[shared-token rotation runbook](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device).
-It requires stopping the hub and reauthorizing every trusted client sharing the
-token. Canceling an invitation or changing the token file alone is insufficient.
+**Evener runs commands with your account's access, doesn't ask before running them, and has sandboxing off by default.** Asking the agent to be careful in a prompt doesn't restrict it.
 
 ## Choose a sandbox
 
-Use `read-only` for review, `workspace-write` for code changes, or `restricted` to narrow reads as well. Pair a non-off mode with network off when tools do not need network access. Check the startup report for the backend and actual policy. Setting a non-off `sandbox` in the host's global `launch.toml` establishes a hub floor that native `thread/start` `launchOverrides.sandbox` cannot weaken. See [Sandboxing](sandboxing.md) for platform limits, secret-path masking, cache behavior, and the degraded read-only delegate exception.
+Use `read-only` for review, `workspace-write` for code changes, or `restricted` to limit reads too. Turn network off when tools don't need it; MCP servers you launched with keep their network access. [Sandboxing](sandboxing.md) covers turning it on, what it hides and what it doesn't protect against.
 
-**`read-only` and `workspace-write` mask Evener's default credential paths.**
-The standard denylist masks Evener's config root, and every sandboxed mode also
-masks the credential-bearing paths under its state root
-(`${XDG_STATE_HOME:-$HOME/.local/state}/evener`): the hub's `auth-token`, OAuth
-records under `auth/`, secrets in `run/`, and MCP OAuth credentials under
-`mcp-oauth/`. They are unreadable by file tools
-and spawned processes, including through a symlink to the state root. The rest
-of the state root stays accessible, since managed delegate worktrees live under
-it. A standalone session masks only its own state root (including
-`<state-dir>/mcp-oauth` when `--state-dir` is used), so a `hub_state_root`
-elsewhere is outside this mask; a hub-spawned session also masks the
-hub-selected root's `auth-token`, `auth/`, `run/`, and `mcp-oauth/`, along with
-the hub-stamped `EVENER_MCP_OAUTH_STORE_ROOT`. `run_dir` is independent
-of both and can place rendezvous credentials outside either mask. Provider and
-MCP OAuth records follow the host's XDG-derived state root
-(`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), not `hub_state_root`. Check
-the effective policy for those paths. Other files outside the masked paths
-remain readable in these modes. `--sandbox-net off` does not stop file-tool
-reads or keep read content out of model context.
+A sandbox doesn't protect against other processes running as your user. It can't take back data already sent to a provider, erase earlier conversation, or make an allowed command harmless. External harnesses such as Claude Code and Codex run outside it.
 
-Sandboxing does not protect against other processes running as your user. It also cannot retract data already sent to a provider, erase earlier conversation, or make an allowed command harmless. An unsandboxed shell retains its normal filesystem access even if a particular tool is unavailable.
+## Know where data goes
+
+The host you pick runs the session and stores its state. Your browser or phone talks to that host's hub.
+
+- **Your model provider** receives prompts, conversation history, tool results, source files and images. That includes anything the session reads. Retention and training follow the provider's policy, so review it for the endpoint you actually use, including gateways and proxies.
+- **Tools and MCP servers** have their own destinations and access. A local model doesn't make network tools local.
+
+The sandbox doesn't stop model requests. `EVENER_OFFLINE=1` stops catalog refreshes only, not model requests or other networking.
+
+## Protect access
+
+- Keep API keys in the provider connection form, the credential store, or a securely supplied environment. Never put them in prompts, screenshots, shell arguments, shared launch files or ordinary headers.
+- Treat `credentials.toml`, sign-in records, hub authorization URLs, cookies and rendezvous files as secrets. Evener writes credentials and new token files with mode `0600`, but doesn't repair the permissions of an existing hub token file.
+- Anyone with the hub token has full access; there are no per-user permissions. Keep the hub on loopback or behind an encrypted, access-controlled connection. See [remote access](evener-hub-remote-operations.md).
+- Review credential command expressions before you save them. They run shell code as Evener. Their output becomes the credential, and their error output can appear in diagnostics, so a helper must not print secrets there.
+- Review a repository's launch settings, plugins, hooks and MCP servers before you enable them. Trusting a repository's launch file is not an audit of its extension code.
+
+## If something leaks
+
+- **An API key or sign-in:** revoke or rotate it with whoever issued it first, then replace it in Evener. Deleting your copy doesn't revoke it. Don't delete the whole state directory to fix a sign-in.
+- **A hub token, or a lost paired phone:** [rotate the hub token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device). You have to stop the hub and sign every trusted client in again. Canceling an invitation or editing the token file alone isn't enough.
+
+<a id="storage-and-backups"></a>
 
 ## Storage and backups
 
-The default config root is `${XDG_CONFIG_HOME:-$HOME/.config}/evener`; the default state root is `${XDG_STATE_HOME:-$HOME/.local/state}/evener`. Overrides can move individual stores. Inventory the effective paths before copying anything.
+By default, settings live in `${XDG_CONFIG_HOME:-$HOME/.config}/evener` and data in `${XDG_STATE_HOME:-$HOME/.local/state}/evener`. Overrides can move individual stores, so check your actual paths before copying.
 
-| Data | Default location | Backup implication |
+| Data | Location | When backing up |
 | --- | --- | --- |
-| Provider, launch, hub, extension configuration | Config root | Preserve authored settings and referenced files |
-| API keys | `credentials.toml` in config root | Encrypt backups and restrict readers |
-| OAuth records | State root `auth/` | Sensitive refresh credentials, may need fresh sign-in on restore |
-| MCP OAuth credentials | State root `mcp-oauth/` | Mode `0600` OAuth tokens and client registrations; treat as secrets and encrypt backups |
-| ACP external harnesses | State root `acp-harnesses.toml` and `acp-harnesses-managed.toml` | Configured external harness definitions and hub-managed harness metadata |
-| Hub capability | State root `auth-token` | A copied token grants access, treat backup as a credential |
-| Saved sessions and project state | State root `projects/` | Preserve full project buckets, not just rendered transcripts |
-| Personal/project memory | Under the owning host's state root | Include it if you expect restored sessions to retain memory |
-| Search index | State root `index.db` | An index is not the transcript source |
-| Runtime discovery and daemon logs | State root `run/` | Can contain bearer tokens, not a portable running-session checkpoint |
-| Repository changes and worktrees | Repository and managed worktree paths | Back up separately from configuration |
+| Provider, launch, hub and extension settings | config directory | keep referenced files too |
+| API keys | `credentials.toml` in the config directory | encrypt, restrict readers |
+| Sign-in records | `auth/` and `mcp-oauth/` in the state directory | treat as secrets; you may need to sign in again after a restore |
+| External harness lists | `acp-harnesses.toml`, `acp-harnesses-managed.toml` in the state directory | |
+| Hub token | `auth-token` in the state directory | a copy grants access |
+| Sessions and project state | `projects/` in the state directory | copy whole project folders |
+| Memory | the state directory | needed if restored sessions should remember |
+| Search index | `index.db` in the state directory | it doesn't replace transcripts |
+| Running-process records and daemon logs | `run/` in the state directory | can hold tokens; can't restore a running session |
+| Your code and worktrees | the repository and worktree paths | back up separately |
 
-There is no verified one-command, transactional backup/restore procedure documented here. Copying a live state directory is **not** guaranteed consistent: daemons can still append transcripts and mutate state while the hub is stopped. A filesystem copy cannot preserve running processes, open connections, or detached external jobs.
+There's no tested one-command backup or restore. Copying a live state directory is **not** guaranteed to be consistent: sessions can keep writing even with the hub stopped. A copy can't preserve running processes, connections or detached jobs.
 
-For a conservative maintenance backup:
+For a careful backup:
 
-1. Record the build version, selected hosts, effective config/state paths, and repository/worktree locations. Do not record secret values in the inventory.
-2. Read the [older-session note](../UPGRADING.md#before-shutting-down-an-older-session) before shutting down an older daemon. Finish work, then use each session's **Shut down** action and confirm its process has exited; the composer's **Stop** is not enough. Check owned jobs and remote hosts too. Stop the hub through its supervisor and prevent automatic restart while copying.
-3. Make a private, encrypted backup of configuration, durable state, referenced extension content, and repositories. Preserve permissions. Follow the backup tool's consistency procedure for SQLite files; do not copy only the main database while ignoring live sidecars.
-4. Verify the backup by restoring to an isolated location with no production listeners or provider credentials active. Check files and saved-session readability before considering a production restore.
+1. Note the Evener version, hosts, config and state paths, and repository locations. Don't write down secret values.
+2. Finish your work, then choose **Shut down** on each session and confirm its process has exited. **Stop** isn't enough. For sessions from an older version, read [this note](../UPGRADING.md#before-shutting-down-an-older-session) first. Check running jobs and remote hosts.
+3. Stop the hub and keep its service manager from restarting it.
+4. Make a private, encrypted backup of the settings, state, extension files and repositories, preserving permissions. Follow your backup tool's procedure for SQLite files; copying only the main database file isn't enough.
+5. Restore to an isolated location, with no live listeners or provider keys, and check that the files and sessions read back.
 
-Restoring old state over newer state can lose work or reintroduce credentials and authorization tokens. Preserve both copies, stop writers, and investigate the specific damaged store rather than overlaying a backup blindly. Do not infer that every older binary can read state written by a newer one.
+To check that a backup's history is readable, follow [Check that a backup restores](troubleshooting.md#check-that-a-backup-restores).
 
-### Rehearse history restoration
+Restoring old state over newer state can lose work or bring back old tokens. Keep both copies, stop everything writing to them, and work out which store is damaged before you overwrite anything. Older Evener versions may not read state written by newer ones.
 
-This provider-free check proves that a consistent backup contains readable
-history. It does **not** prove that an agent can resume, restore a live process,
-or recover workspace files. A full backup includes the configuration, credentials,
-memory, project buckets, referenced files, and repositories listed above.
-Specialized [AgentsView reconstruction](troubleshooting.md#reconstruct-a-lost-transcript)
-is a different operation for missing transcripts.
-
-You need the intended Evener build, a completed backup, enough private disk space,
-and `diff`. Verify the backup tool's checksum manifest before and after the
-rehearsal. Set `backup_bucket` to one **backed-up project bucket** containing
-`sessions/`, not the live project directory. Set `session` to a known saved
-session ID. Keep all output private; transcripts may contain secrets.
-
-```bash
-(
-  set -euo pipefail
-  umask 077
-  rehearsal=$(mktemp -d "${TMPDIR:-/tmp}/evener-history-check.XXXXXX")
-  printf 'Private rehearsal directory: %s\n' "$rehearsal"
-  mkdir "$rehearsal/state"
-  cp -pR "$backup_bucket/." "$rehearsal/state/"
-  diff -qr "$backup_bucket" "$rehearsal/state"
-  evener doctor sessions --state-dir "$rehearsal/state" --json
-  evener doctor transcript "$session" --state-dir "$rehearsal/state" --format outline
-  evener doctor transcript "$session" --state-dir "$rehearsal/state" --range last:10
-  diff -qr "$backup_bucket" "$rehearsal/state"
-)
-```
-
-Require the expected session ID in the listing, no unreadable-session entries,
-and the expected recorded work in the transcript. Both `diff` calls must exit
-zero, and the backup's original hashes must still match. Stop on missing,
-ambiguous, or unreadable history; do not launch a daemon to make the check pass.
-`--state-dir` confines these doctor reads to the copied bucket, without loading a
-hub or making a provider call.
-
-Keep the backup unchanged. The rehearsal directory is disposable after review;
-remove only that directory under your data-retention policy. A production restore
-needs a separate decision about compatibility and newer work. Never copy the
-rehearsal over the live root as the final step of this check.
+<a id="share-diagnostics-safely"></a>
 
 ## Share diagnostics safely
 
-API logging is off by default. Enabling `api_log` or `--api-log on` records full provider request and response bodies in session `.api.jsonl` files. This can include private source, prompts, tool results, and provider handles. Turning logging off stops future recording; it does not remove existing logs.
+API logging is off by default. Turning it on (`api_log` or `--api-log on`) records full provider requests and responses in session `.api.jsonl` files, which can include private source, prompts and tool results. Turning it off doesn't delete existing logs.
 
-Start with metadata, timestamps, build identifiers, and the smallest failing command. Inspect diagnostic output locally before sharing it. Redacted credential fields do not imply that every error, URL, custom header, transcript, or third-party stderr is safe. Hub startup logs include an authorization URL and must remain private.
+Start with timestamps, version numbers and the smallest failing command, and read the output yourself before you share it. Redacted credential fields don't mean every error, URL, header, transcript or third-party error message is safe. Hub startup output can include an authorization link; keep it private.
 
-See [Troubleshooting](troubleshooting.md) for read-only checks and [hub upgrades](evener-hub.md#upgrading-and-migrating-safely) for maintenance steps.
+See [Troubleshooting](troubleshooting.md) for checks that change nothing, and [hub upgrades](evener-hub.md#upgrading-and-migrating-safely) for maintenance.

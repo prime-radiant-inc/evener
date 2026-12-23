@@ -335,7 +335,7 @@ func TestParseCapabilityProbe(t *testing.T) {
 
 // TestCapabilityPreambleGitProbeFailsAloneKeepsToolFacts: the two probes are
 // bounded independently, so a git probe that times out (restricted mode's git
-// costs ~4s per call — docs/sandboxing.md) must leave the PATH and cache
+// costs ~4s per call — docs/internals/sandbox-internals.md) must leave the PATH and cache
 // measurements standing rather than collapsing the whole preamble to
 // "unprobed". Only the git line degrades.
 func TestCapabilityPreambleGitProbeFailsAloneKeepsToolFacts(t *testing.T) {

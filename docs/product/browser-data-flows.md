@@ -58,7 +58,7 @@ It keeps the manifest, Live and Needs You sections, pin and project pages and
 locations in memory. Expansion persists locally. `evener/navigation/read`
 asks the [hub](../../cmd/evener-hub/app_navigation.go) for a shallow projection
 of the roster, saved metadata and organization decisions. A valid base allows
-conditional replies. A known root opens while [location lookup](../evener-hub-web-routing.md#navigation-identity-and-mutations)
+conditional replies. A known root opens while [location lookup](../internals/evener-hub-web-routing.md#navigation-identity-and-mutations)
 confirms placement. A child waits for its owner. [Archived lists](../../appwire-client/typescript/archivedListStore.ts)
 have separate cursor reads and reset on connection replacement or recovery.
 
@@ -135,7 +135,7 @@ and subtree activity share one pending `refreshMetadata` read. A new resync
 requires a fresh read, and each scope still owns its activity pages and retries.
 Last release sends
 `thread/unsubscribe` on the ready connection. The [hub relay](../../cmd/evener-hub/app_relay_read.go)
-shares an [upstream connection](../evener-hub-web-routing.md#session-snapshot-and-live-delivery)
+shares an [upstream connection](../internals/evener-hub-web-routing.md#session-snapshot-and-live-delivery)
 across a root and its descendants. The relay orders notifications around
 snapshot capture. Each downstream ref keeps its own subscription and replies.
 
@@ -186,7 +186,7 @@ for the background queue.
    keep dispatching; once the bounded wait backlog is full the worker waits for a
    slot as backpressure. A browser timeout stops the caller waiting; it does not
    cancel a history read on the hub. After 30 seconds the hub logs a single
-   [snapshot of the occupied slots](../evener-hub-web-routing.md#stalled-reads).
+   [snapshot of the occupied slots](../internals/evener-hub-web-routing.md#stalled-reads).
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
    The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
@@ -313,7 +313,7 @@ for the background queue.
 
 - **Session files.** Opening a path binds a document pane to its session. The
   [reader](../../cmd/evener-hub/frontend/src/panes/doc/useDocumentRead.ts) keys
-  demand by origin, session and reference. The [owning host](../evener-hub-web-routing.md#session-document-reads)
+  demand by origin, session and reference. The [owning host](../internals/evener-hub-web-routing.md#session-document-reads)
   resolves the path against session roots. [Same-origin HTTP](../../cmd/evener-hub/doc_serve.go)
   serves a capped preview or whole download at `/doc/file` and inline images
   at `/doc/image`. The pane renders Markdown or text locally. Reopening or

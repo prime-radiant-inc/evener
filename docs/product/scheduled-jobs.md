@@ -18,7 +18,7 @@ Each hub owns one global schedules directory under its state root
 Definitions and runtime state stay strictly separated:
 
 - **Intent (`<id>.toml`)** is owned by the operator and the Manager `schedule`
-  tool. One file per job; the filename stem (`[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}`)
+  tool. One file per job; the filename stem (`[a-z0-9][a-z0-9._-]{0,63}`)
   is the job's canonical ID. Hand-created files use any valid stem; jobs
   created through `Service.Create` mint `sch_`-prefixed IDs. Disabling a job
   sets `enabled = false` in `<id>.toml` only (no shadow pause in `state.json`),

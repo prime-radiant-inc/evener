@@ -6,7 +6,7 @@ version: 2
 # snapshot channel consume is unchanged — evener_<os>_<arch>.tar.gz,
 # directory-wrapped, the evener binary at the root. `files: []` does not mean
 # an empty file list: goreleaser falls back to its defaults there, so the
-# archive also carries README.md and LICENSE-kilroy. Intentional; install.sh
+# archive also carries README.md, LICENSE and LICENSE-kilroy. Intentional; install.sh
 # reads the binary by name and ignores the rest.
 
 before:

@@ -222,7 +222,7 @@ below). What the night actually exposed, and what this spec fixes:
   fail-closed gate shape the fence needs.
 - **Overlaps.** PR 5641 owns watch-argument surface and
   `docs/automation.md`; PR 5662 owns delivery reliability and
-  `docs/job-control.md`; both rebase under, neither re-litigated. Issue
+  `docs/internals/job-control.md`; both rebase under, neither re-litigated. Issue
   #5666 (status-event loss) predates this and covers the delivery side.
 
 ## Scope

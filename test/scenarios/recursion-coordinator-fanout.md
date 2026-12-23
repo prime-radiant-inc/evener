@@ -1,7 +1,7 @@
 # recursion-coordinator-fanout: a granted coordinator fans out workers; visibility, cascade, and owner-scoped notifications hold
 
 **What this covers**: recursive delegation behind the double opt-in
-(`docs/job-control.md` "Delegation allowance", "Nested jobs",
+(`docs/internals/job-control.md` "Delegation allowance", "Nested jobs",
 "Capacity and discovery requirements") and the owner-scoped drive-down
 notification rule ("Nested jobs" "Terminal attention is owner-scoped.";
 recursion design spec §3/§9/§10). A root with a raised `MaxSubagentDepth` (=2, so
@@ -404,7 +404,7 @@ default).**"); this card only runs with the raised config below.
   not enough. The worker ids to exclude are the ones the coordinator
   reported in `COORDINATOR_SPAWNED`; if the coordinator failed to report
   them, re-run rather than asserting absence against an unknown set.
-- **Drive-down is parent-cadence (design §3 / `docs/architecture.md`
+- **Drive-down is parent-cadence (design §3 / `docs/internals/architecture.md`
   "Drive-down").** The coordinator's notification turn fires at the
   ROOT's loop boundary (the root drives its direct child), so the
   coordinator may receive worker completions a beat after the workers

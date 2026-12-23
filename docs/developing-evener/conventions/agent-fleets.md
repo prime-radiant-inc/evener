@@ -469,14 +469,14 @@ ancestry.
 ## Decision records are normative. Read them before speccing.
 
 Code exploration tells you what the code does, never why. In this repo
-the why is durably recorded: `docs/job-control.md`,
+the why is durably recorded: `docs/internals/job-control.md`,
 `docs/sandboxing.md`, `docs/developing-evener/environment.md`,
 `docs/superpowers/specs/*-design.md`, and `docs/web-ui/decisions.md` are
 normative decision records, and several "obvious bugs" are closed
 questions. A schema-absent-but-still-parsed parameter can mean
 "deliberately removed yesterday," not "undiscoverable capability" — one
 planning session proposed both a `job_wait` tool that
-`docs/job-control.md` explicitly rejects and the re-exposure of a
+`docs/internals/job-control.md` explicitly rejects and the re-exposure of a
 parameter removed the day before, from code reading alone.
 
 Before writing a spec, plan section, or fix for any evener subsystem, find

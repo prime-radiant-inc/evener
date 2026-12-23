@@ -397,7 +397,7 @@ the `evenerfuzz` tag's import path for nothing. `auth` (2,140, one coherent OAut
 package), `execsupport` (1,087, five distinct helpers across 14 importers), and
 `identifier` (699, seven id domains) are coherent. `envvars` (468, a declaration
 table plus `FirstNonEmpty`, zero dependencies) is the only borderline one, and
-merging it would touch `go.work`, `GO_MODULES`, `docs/architecture.md` and two
+merging it would touch `go.work`, `GO_MODULES`, `docs/internals/architecture.md` and two
 `go.mod`s for ~1,100 lines that are already dependency-free. **Verdict:** keep
 all five; do not spend the churn.
 

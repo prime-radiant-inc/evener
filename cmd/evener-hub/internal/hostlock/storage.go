@@ -15,7 +15,7 @@ var ErrNonlocalStorage = errors.New("hub state requires local storage")
 type StorageError struct{ Path, Filesystem string }
 
 func (e *StorageError) Error() string {
-	return fmt.Sprintf("hub state %q is on %s: %v, manually copy durable hub state to local storage before selecting it, see docs/evener-hub-state.md", e.Path, e.Filesystem, ErrNonlocalStorage)
+	return fmt.Sprintf("hub state %q is on %s: %v, manually copy durable hub state to local storage before selecting it, see docs/internals/evener-hub-state.md", e.Path, e.Filesystem, ErrNonlocalStorage)
 }
 func (e *StorageError) Unwrap() error { return ErrNonlocalStorage }
 

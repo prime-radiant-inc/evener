@@ -18,6 +18,42 @@ Reviewers must check screenshots against the tutorial, even when validation
 succeeds. Earlier contradictory sidebar captures must not be selected; use a
 fresh run with the sidebar readiness check.
 
+## What the receipt tour verifies
+
+The receipt CLI and web tours use the real binary, tools and
+Python checker with a loopback scripted HTTP provider, `fake/fake-test-model`.
+They verify the initial failure, the edit and the unchanged checker independently.
+They do not test host installation, live-provider authentication, or model quality.
+Native verification is deferred. The [tour manifest and review process](#review-and-publication)
+record capture revision, source digest, and representation; historical captures
+do not imply a new run on every main revision. CLI images are
+labeled **Rendered command transcript** and retain stdout and stderr separately;
+they do not claim cross-stream timing. Web captures come from the built browser
+client after real UI actions, not a mock conversation. Black rectangles hide the
+temporary workspace path labels without changing the live page's text.
+Run the partial check with
+`node docs-site/scripts/tours/refresh.mjs check --surfaces cli,web --scenario receipt`
+from the source checkout. This command publishes nothing.
+
+## First-provider verification
+
+Contributors can run the empty-configuration browser journey from the checkout
+root after completing the [build setup](building.md) and
+[browser prerequisites](testing.md):
+
+```sh
+EVENER_TUTORIAL_TOURS=1 go test ./cmd/evener-hub -run '^TestTutorialFirstProviderWeb$' -count=1 -timeout=10m
+```
+
+This opt-in check starts with no saved provider or credential. It uses the real
+forms to add an OpenAI-compatible loopback endpoint and a synthetic key, then
+independently reads the saved configuration, verifies authenticated model
+discovery, and checks a completed session and its file output. It uses the real
+hub, runtime, and tools; only the HTTP model provider is scripted. Without the
+opt-in, the test skips; a requested run fails if its prerequisites are missing.
+It produces no provider-setup screenshots and does not qualify external login,
+billing, or live model behavior. Native verification remains deferred.
+
 ## Run serially
 
 Run these contributor commands from the Evener repository root. Use Node 22,

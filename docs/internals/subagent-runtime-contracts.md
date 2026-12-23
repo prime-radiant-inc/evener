@@ -3,7 +3,7 @@
 Use this page to understand what survives a delegate run, how reports reach the
 parent, and which runtime policies apply to child sessions. For tool parameters,
 start with [Job control](job-control.md); for remote clients, use
-[Integrations](integrations.md). These contracts track main.
+[Integrations](../integrations.md). These contracts track main.
 
 ## Read a delegate result correctly
 
@@ -26,8 +26,8 @@ confuse a metadata-only status read with consumption of a result packet.
 This reference covers shipped runtime policy for delegates, plugins, hooks,
 helpers, and lineage. See [job control](job-control.md) for tool parameters,
 results, allowance, and availability; [architecture](architecture.md) for runtime
-mechanics; and the [stable delegate model](subagent-management/11-delegate-resource-model.md)
-for the lifecycle contract. Earlier [design specs](subagent-management/) are
+mechanics; and the [stable delegate model](../subagent-management/11-delegate-resource-model.md)
+for the lifecycle contract. Earlier [design specs](../subagent-management/) are
 historical proposals, not current behavior. Source citations use paths and
 symbols so readers can locate the implementation after line numbers change.
 
@@ -124,13 +124,13 @@ What validation actually runs when evener loads a plugin (`agent/plugin/plugin.g
 - **Plugin name** is required and must be kebab-case (`validatePluginName` / `kebabCaseRe`).
 - **Claude manifest first.** `Load` reads `.claude-plugin/plugin.json` and falls
   back to `.codex-plugin/plugin.json` only when the first is absent, not malformed.
-  See the [plugin package format](plugins.md#package-format-reference).
+  See the [plugin package format](../plugins.md#package-format-reference).
 - **Duplicate plugin names use the first valid manifest.** Session loading uses
   `LoadAllFailSoft`: later manifests with the same name are skipped with a warning,
   even if an unrelated component of the first plugin fails to load.
 - **Agent `name`/`description`** are required non-empty strings (`getString`).
   **`tools`** accepts string lists, comma-separated strings, single tool names,
-  or scalar `all`; see [role metadata and validation](plugins.md#add-a-delegate-role)
+  or scalar `all`; see [role metadata and validation](../plugins.md#add-a-delegate-role)
   for accepted and rejected forms. Claude tool names are mapped to evener canonical
   names at load (`toolname.ImportClaudeToolName`, including `Skill -> use_skill` and
   `mcp__<server>__<tool>` -> sanitized `<server>__<tool>`). `model`/`color` default to `inherit`/`blue`.
@@ -180,7 +180,7 @@ reserved. (`agent/plugin/hooks.go`, `agent/internal/hooks/`.)
   trimmed); otherwise Go RE2. `Bash` does not match `BashOutput`. Matchers run
   against the **Claude** tool name (`shell` → `Bash`); MCP tools are the exception —
   matchers see their registered `<server>__<tool>` name, with no `mcp__` prefix
-  (see [MCP tool names](mcp.md#tool-names-failures-and-teardown)). An invalid regex is skipped
+  (see [MCP tool names](../mcp.md#tool-names-failures-and-teardown)). An invalid regex is skipped
   and diagnosed once at load, not per dispatch.
 - **Matcher targets by event:** tool events (`PreToolUse`, `PostToolUse`,
   `PostToolUseFailure`) match the Claude tool name (MCP tools: their registered
@@ -212,7 +212,7 @@ reserved. (`agent/plugin/hooks.go`, `agent/internal/hooks/`.)
 - **Output routing:** `additionalContext` goes to the model (wrapped as a system
   reminder); `systemMessage` goes to the user only — distinct channels (`routeOutput`).
 - **Verification:** inspect startup warnings for load errors and use the
-  [startup-hook example's explicit warning](hooks.md#add-and-verify-a-startup-hook)
+  [startup-hook example's explicit warning](../hooks.md#add-and-verify-a-startup-hook)
   to confirm execution. Browser `/status` opens Overview's About tab, not a hook
   tier/count display.
 
@@ -266,7 +266,7 @@ characters plus an ellipsis if longer (`agent/internal/hooks/hooks.go`,
 Hooks can also supply `systemMessage` warnings or model context. These messages
 have no dedicated secret-redaction layer. Keep secrets out of hook output and
 inspect warnings and transcripts before sharing them. See
-[hook output routing](hooks.md#what-your-hook-returns).
+[hook output routing](../hooks.md#what-your-hook-returns).
 
 A shared redaction helper and grouped validation issues remain proposals in
 `subagent-management/10-runtime-contracts.md` Contract 3.
@@ -353,7 +353,7 @@ slot (later forks overwrite it).
 ## Where the design specs live
 
 The proposals, target contracts, acceptance criteria, and test matrices behind these
-shipped behaviors are in [`subagent-management/`](subagent-management/):
+shipped behaviors are in [`subagent-management/`](../subagent-management/):
 `06-plugin-agent-validation`, `07-lifecycle-hooks-claude-compat`,
 `08-standalone-llm-calls`, `09-session-tree-history-assessment`, and
 `10-runtime-contracts`. Those are point-in-time design records. The shipped

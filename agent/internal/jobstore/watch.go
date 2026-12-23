@@ -16,7 +16,7 @@ import (
 // It is also the stated limit on match LENGTH: a single match longer than the
 // window is not reported (there is no window that can hold it, and reporting it
 // would depend on how the producer happened to chunk its writes). Documented
-// for the model in the job_watch tool description and docs/job-control.md.
+// for the model in the job_watch tool description and docs/internals/job-control.md.
 const outputMatchWindowBytes = 4096
 
 // maxOutputMatcherScratchBytes bounds the matcher's reusable scratch buffers.

@@ -68,16 +68,23 @@ func underTestdata(rel string) bool {
 	return strings.HasPrefix(rel, "testdata/") || strings.Contains(rel, "/testdata/")
 }
 
+// skillReferences holds the exact settings reference agents load and the site
+// publishes.
+const skillReferences = "internal/bundled/skills/operating-evener/references"
+
 // docDirs are the reference docs a knob's doc row can live in: the top-level
-// guides and the developer docs. The dated design records under docs/superpowers
-// and docs/design are history, not the row a reader should land on.
-var docDirs = []string{"docs", "docs/developing-evener"}
+// guides, the developer docs and the skill references. The dated design records
+// under docs/superpowers and docs/design are history, not the row a reader
+// should land on.
+var docDirs = []string{"docs", "docs/developing-evener", skillReferences}
 
 // preferredDocs are checked first, so a knob several guides mention links to the
 // one that owns it.
 var preferredDocs = []string{
 	"docs/developing-evener/environment.md",
 	"docs/environment-variables.md",
+	skillReferences + "/configuration.md",
+	skillReferences + "/hub.md",
 	"docs/configuration.md",
 	"docs/evener-hub.md",
 }
@@ -99,7 +106,10 @@ func docMention(root string, mentions func(text string) bool) string {
 	}
 	for _, rel := range candidates {
 		if text, err := os.ReadFile(filepath.Join(root, rel)); err == nil && mentions(string(text)) {
-			return strings.TrimPrefix(rel, "docs/")
+			if fromDocs, ok := strings.CutPrefix(rel, "docs/"); ok {
+				return fromDocs
+			}
+			return "../" + rel
 		}
 	}
 	return ""

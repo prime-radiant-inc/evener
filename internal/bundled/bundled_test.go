@@ -3,6 +3,7 @@ package bundled
 import (
 	"errors"
 	"io/fs"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +109,36 @@ func TestCodeModeSkillReferencesBundled(t *testing.T) {
 		if len(strings.TrimSpace(string(raw))) == 0 {
 			t.Fatalf("bundled reference %s is empty", path)
 		}
+	}
+}
+
+var skillReferencePath = regexp.MustCompile("`(references/[a-z-]+\\.md)`")
+
+// An agent loads the documents this skill names, so a name with no document
+// sends it to an error, and a document with no name is never found.
+//
+// Not parallel: Skills reads the package-wide subFS seam.
+func TestOperatingEvenerNamesExactlyItsReferences(t *testing.T) {
+	const name = "operating-evener"
+	meta := bundledMeta(t, Skills(), name+"/SKILL.md")
+	if got := bundledMetaString(t, meta, "name"); got != name {
+		t.Fatalf("skill name=%q, want %q", got, name)
+	}
+	raw, err := fs.ReadFile(Skills(), name+"/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var named []string
+	for _, match := range skillReferencePath.FindAllStringSubmatch(string(raw), -1) {
+		named = append(named, name+"/"+match[1])
+	}
+	slices.Sort(named)
+	shipped, err := fs.Glob(Skills(), name+"/references/*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(named, shipped) {
+		t.Fatalf("SKILL.md names %v, but the skill ships %v", named, shipped)
 	}
 }
 

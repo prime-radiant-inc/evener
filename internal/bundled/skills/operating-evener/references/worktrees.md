@@ -1,0 +1,49 @@
+# Worktree reference
+
+Where managed worktrees live, what each `manage_worktree` operation refuses, when they are removed automatically, and how to recover a locked one. [Worktrees](https://evener.org/docs/worktrees.html) is the short guide for people. The `using-worktrees` skill covers merging.
+
+## Where they live
+
+Managed worktrees sit under Evener's session state directory, outside the project, so they do not show in `git status` and `git clean` does not touch them. A worktree separates checkouts and does not restrict writes: with full access, tools can still reach the main checkout and other worktrees. Only a sandbox enforces that boundary, and the choice of sandbox is the user's.
+
+## Operations
+
+| Operation | Arguments | Behavior |
+| --- | --- | --- |
+| `create` | `name` (also the branch), `base_ref` | Creates a branch and worktree and enters it. A name that collides with an existing branch fails. |
+| `switch` | `name` or `path` | `name` enters a managed worktree; `path` enters any worktree of this repository. |
+| `adopt` | `path` | Brings an eligible existing checkout under management. `switch` to enter it. |
+| `exit` | | Returns to the previous checkout and leaves the worktree as it is. |
+| `list` | `limit` (1 to 15), `offset` | Branch, lock owner, age, uncommitted state, commits ahead, merge status. Follow `next_offset` for more. |
+| `remove` | `name`, `delete_branch`, `force`, `force_dirty` | Refuses uncommitted changes unless `force_dirty`. With `delete_branch`, keeps an unmerged branch unless `force`. |
+| `prune` | `orphaned_delegate_days` | Removes every managed worktree that is unlocked, idle, clean, and either untouched or merged, and says why it kept the rest. |
+| `unlock` | `id` (`dlg_...`) | Releases your own delegate's lock. The delegate stays resumable and its files stay. |
+| `dispose` | `id`, `force`, `force_dirty` | Retires a finished delegate's worktree: unlocks it, removes it, deletes the branch. |
+
+`force` discards unmerged commits and `force_dirty` discards uncommitted changes, so both need the user's consent or proof that the work landed. Neither overrides a lock.
+
+## Delegate worktrees
+
+`isolation: "worktree"` gives a delegate its own worktree for its whole life. An active sandbox moves to that worktree. A delegate in a worktree cannot create or switch worktrees; one with delegates of its own can only `dispose` of theirs. Each result reports the path, branch, commits ahead, and whether there are uncommitted changes.
+
+## When the owning session closes
+
+| Worktree state | Result |
+| --- | --- |
+| No commits and no uncommitted files | Removed |
+| Commits already merged into the base branch | Worktree removed and branch deleted |
+| Unmerged commits or uncommitted files | Kept and unlocked |
+| Squash or rebase merged | Kept and unlocked, because Git ancestry cannot prove it landed |
+
+After checking that squash or rebase merged work is on the target, use `dispose` with `force: true`, or `remove`. A branch that the user checks out and commits to after Evener stops tracking it is theirs, and Evener does not remove it automatically.
+
+## Locked worktrees
+
+A session or delegate holds a `git worktree lock` while it uses a worktree. Leaving or closing the session releases its locks. A crash leaves them, so uncommitted work is not removed.
+
+1. Run `prune` and read what it skipped. A locked delegate worktree is reported as `owner-live`, `owner-dead-looking`, or `owner-unverifiable`.
+2. Confirm that an `owner-dead-looking` owner is finished. An idle-retired session that the user plans to resume can look the same.
+3. If the delegate's parent session is this one, use `unlock`. For a crashed session that the user is abandoning, run `git worktree unlock <path>` from the main checkout.
+4. Run `prune` again and look at anything it still keeps one at a time.
+
+`orphaned_delegate_days` also releases locks on delegate worktrees whose parent session is gone, has disposed them, or has been inactive that long with no live process. It is off by default. Use it only when the user asks.

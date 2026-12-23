@@ -9,8 +9,8 @@
     "test": "node --test scripts/*.test.mjs scripts/tours/*.test.mjs",
     "check": "npm test && node scripts/check.mjs",
     "prepare:docs": "node scripts/prepare.mjs",
-    "build": "npm run check && vitepress build . && node scripts/check-built.mjs",
-    "dev": "npm run prepare:docs && vitepress dev .",
+    "build": "npm run check && node scripts/build-demo.mjs && vitepress build . && node scripts/check-built.mjs",
+    "dev": "npm run prepare:docs && node scripts/build-demo.mjs && vitepress dev .",
     "preview": "vitepress preview ."
   },
   "devDependencies": {

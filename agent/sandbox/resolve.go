@@ -1455,7 +1455,7 @@ func onDiskSpelling(p string) string {
 // (TestEvenerContentRootsRefuseASymlinkWithinTheConfigMask). Masking is by
 // path, so a hard link placed inside a carve-out to a masked file is readable
 // through it, the same documented residual as a hard link in the worktree
-// (docs/sandboxing.md, "Known residuals"); the sandboxed session cannot create
+// (docs/internals/sandbox-internals.md, "Known residuals"); the sandboxed session cannot create
 // one, since it can neither write the carve-out nor see the masked file.
 func unmaskedContentRoots(candidates, masked, configMasks, writeRoots []string, home, worktree string, darwin bool) ([]string, map[string]string, map[string]bool) {
 	// A writable root can alias a content root through a symlink, so overlap is
@@ -1545,7 +1545,7 @@ func (rp ResolvedPolicy) CarveOutResolvesTo(root, resolved string) bool {
 	// These re-checks keep the grant correct when the files around it change;
 	// they are not a defence against another local process rearranging the
 	// user's home mid-session, which the threat model trusts
-	// (docs/sandboxing.md, "Threat model"). Both sides are compared exactly
+	// (docs/internals/sandbox-internals.md, "Threat model"). Both sides are compared exactly
 	// in the filesystem's own spelling (onDiskSpelling): a spelling from the
 	// environment in another letter case or Unicode normalization, or the
 	// macOS firmlink alias, names the same directory, while a different
@@ -1601,7 +1601,7 @@ func carveOutAtSpelling(at, root, resolved string) bool {
 //
 // Evener's own config-mask entries stay exempt even if their targets change
 // mid-session: only another local process could retarget them, and the threat
-// model trusts it (docs/sandboxing.md, "Threat model").
+// model trusts it (docs/internals/sandbox-internals.md, "Threat model").
 //
 // Because it runs on every such check, only the masks that can have come to
 // overlap since admission (which judged every mask by identity) are judged

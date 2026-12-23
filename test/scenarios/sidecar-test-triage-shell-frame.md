@@ -6,7 +6,7 @@ watch frame, and the observer returns a diagnosis without touching the
 parent's jobs. Driving mechanism: `delegate(watch_parent:true)` +
 observer-installed `job_watch(source:"parent", events:["assistant.tool"],
 event_filter:{"tool_name":"shell"})` + the observer's terminal
-`communicate(end_turn:true)` callback — see `docs/job-control.md`
+`communicate(end_turn:true)` callback — see `docs/internals/job-control.md`
 "Observer and sidecar composition".
 
 **Renamed** from `sidecar-test-triage-output-match.md`: it no longer

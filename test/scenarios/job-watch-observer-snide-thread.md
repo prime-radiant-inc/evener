@@ -8,7 +8,7 @@ spawned with `delegate(watch_parent:true)` and installs
 the observer, which writes its note and finishes with a terminal
 `communicate(end_turn:true)` that the parent merely acknowledges — the
 note is commentary, not an instruction. Contract anchor:
-`docs/job-control.md` "Observer and sidecar composition" plus the
+`docs/internals/job-control.md` "Observer and sidecar composition" plus the
 caller-event rail.
 
 ## Pre-state

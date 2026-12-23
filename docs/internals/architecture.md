@@ -2,31 +2,31 @@
 
 How the Evener codebase is organized: which modules exist, what each is for, what
 depends on what, and how to build it. This is the **canonical, living** layout
-reference. The [product subsystem map](product/subsystems.md) connects this
+reference. The [product subsystem map](../product/subsystems.md) connects this
 structure to user journeys, state ownership, and recovery responsibilities.
 
 ## Shape
 
 Evener is a **multi-module Go monorepo** with browser, shared TypeScript, and native
-clients. [go.work](../go.work) is the workspace module inventory; each module's
+clients. [go.work](../../go.work) is the workspace module inventory; each module's
 `go.mod` records its declared dependencies.
 
 | Module | Path | Responsibility |
 | --- | --- | --- |
-| Application | [root](../go.mod) | Binaries, AppWire and HTTP contracts, hub, server, shared application services |
-| Agent | [agent/](../agent/go.mod) | Session engine, tools, jobs, delegates, persistence and schema |
-| LLM | [llm/](../llm/go.mod) | Provider registry, requests, streaming, retries and model metadata |
-| Authentication | [auth/](../auth/go.mod) | OAuth flows and token storage |
-| Environment | [envvars/](../envvars/go.mod) | Environment-variable definitions and user-directory resolution |
-| Execution support | [execsupport/](../execsupport/README.md) | Value expressions, process groups, pipe draining, shell quoting and durable atomic file writes |
-| Identifiers | [identifier/](../identifier/go.mod) | Session, job, mutation and other domain identities |
-| Invariants | [invariant/](../invariant/invariant.go) | Assertions enabled in fuzz builds; no-op assertions in normal builds |
-| Fuzz tooling | [fuzz/](../fuzz/README.md) | Portable generation, oracles and regression-promotion tooling |
+| Application | [root](../../go.mod) | Binaries, AppWire and HTTP contracts, hub, server, shared application services |
+| Agent | [agent/](../../agent/go.mod) | Session engine, tools, jobs, delegates, persistence and schema |
+| LLM | [llm/](../../llm/go.mod) | Provider registry, requests, streaming, retries and model metadata |
+| Authentication | [auth/](../../auth/go.mod) | OAuth flows and token storage |
+| Environment | [envvars/](../../envvars/go.mod) | Environment-variable definitions and user-directory resolution |
+| Execution support | [execsupport/](../../execsupport/README.md) | Value expressions, process groups, pipe draining, shell quoting and durable atomic file writes |
+| Identifiers | [identifier/](../../identifier/go.mod) | Session, job, mutation and other domain identities |
+| Invariants | [invariant/](../../invariant/invariant.go) | Assertions enabled in fuzz builds; no-op assertions in normal builds |
+| Fuzz tooling | [fuzz/](../../fuzz/README.md) | Portable generation, oracles and regression-promotion tooling |
 
 Module separation does not by itself imply application independence. Production
 `agent` code imports both AppWire and root `internal` packages, for example
-[client mutations](../agent/session_client_mutation.go) and
-[skill source recovery](../agent/session_skill_source.go). `llm` uses `auth`,
+[client mutations](../../agent/session_client_mutation.go) and
+[skill source recovery](../../agent/session_skill_source.go). `llm` uses `auth`,
 `envvars`, `execsupport`, `identifier`, and `invariant`; `auth` uses `envvars`
 and `execsupport`. Consult imports and `go.mod` when moving a responsibility
 rather than assuming that a module name is an enforced architectural boundary.
@@ -50,7 +50,7 @@ is the AppWire **server** for the browser, an AppWire **client** to
 each `evener serve` daemon it spawns, and — on a multi-host controller — an
 AppWire **relay** that carries frames to a remote host's hub over `ssh <dest>
 evener hub attach --stdio` (`appwire.StreamTransport`). Navigation and session
-activity reads use AppWire. The [hub HTTP router](../cmd/evener-hub/web.go) serves
+activity reads use AppWire. The [hub HTTP router](../../cmd/evener-hub/web.go) serves
 the application, documents, assets, authentication, health and subscription
 diagnostics; it has no parallel navigation read endpoint. The TypeScript clients
 use the shared AppWire client package.
@@ -70,7 +70,7 @@ Command-specific private code lives under `cmd/<command>/internal/`.
 `evener doctor` and `evener migrate` provide inspection and migration commands.
 `evener-dev` is checkout development tooling and is not installed with the product.
 
-[Session activity](product/session-activity.md) follows the same process
+[Session activity](../product/session-activity.md) follows the same process
 boundaries: the agent projects existing delegate/job/watch authorities, daemon
 and hub handlers route the typed reads, and the shared TypeScript store owns
 observed demand and recovery. Navigation carries compact session summaries.
@@ -96,7 +96,7 @@ module boundaries describe code dependencies within those processes.
 ## Building — the go.work workspace
 
 The repo is a Go workspace (`go.work`, committed). Use `make build` for the
-application executable; [building](developing-evener/building.md) describes the
+application executable; [building](../developing-evener/building.md) describes the
 other development targets. Import paths use `primeradiant.com/evener/…`.
 
 Workspace `use` entries and **versioned `replace` directives in `go.work`** resolve
@@ -104,9 +104,9 @@ sibling modules to checkout paths, including unpublished placeholder versions.
 These replacements are local to the workspace and do not establish external
 module consumability. `./...` resolves **per-module** in a workspace, so lint,
 vet and test gates select their modules explicitly. `GO_MODULES` and
-`FUZZ_GO_MODULES` in the [Makefile](../Makefile) own those lists; the fuzz module
+`FUZZ_GO_MODULES` in the [Makefile](../../Makefile) own those lists; the fuzz module
 has its own gate family. A root-only `go test ./...` does not run sibling module
-suites. See [testing](developing-evener/testing.md) for the selected gate's scope.
+suites. See [testing](../developing-evener/testing.md) for the selected gate's scope.
 
 ## Package boundaries
 
@@ -123,7 +123,7 @@ suites. See [testing](developing-evener/testing.md) for the selected gate's scop
 
 The root `internal/` tree contains shared application services such as
 `appserver`, `apptranscript`, `binresolve`, `credentials`, and `plugins`. Some are
-also consumed by the agent module. Follow the [subsystem map](product/subsystems.md)
+also consumed by the agent module. Follow the [subsystem map](../product/subsystems.md)
 and actual import sites to find each service's owners and consumers; the directory
 alone does not establish whether a change affects just one binary or the agent
 engine as well.
@@ -145,7 +145,7 @@ lower layer imports a higher one.
 - **Engine internals** (`agent/internal/…`, off the public surface) — `contextmgr`
   (context-pressure management: compaction + the pluggable strategies + recall),
   `sessionlog` (the shared session-action-log substrate), `hooks` (the plugin/hook
-  runner — see [`hooks.md`](hooks.md) for authoring), `mcp` (MCP
+  runner — see [`hooks.md`](../hooks.md) for authoring), `mcp` (MCP
   client manager), `atif` (trajectory export).
 - **Facade** — `package agent` itself: `Session` composes all of the above and is the
   only public entry point. Engine sub-packages call *back* into the session through
@@ -453,8 +453,8 @@ projection come from the root delegate journal/controller.
 
 ## Keeping architecture current
 
-Update this reference and the [subsystem map](product/subsystems.md) when module,
+Update this reference and the [subsystem map](../product/subsystems.md) when module,
 process, contract, or recovery ownership changes. Keep the workspace inventory in
 `go.work`, module dependencies in `go.mod`, and gate membership in the Makefile
-consistent. Use [development gates](developing-evener/README.md) for validation;
+consistent. Use [development gates](../developing-evener/README.md) for validation;
 this guide describes structure and does not certify a particular build or release.

@@ -2,7 +2,7 @@
 
 Status: Proposed evergreen spec. Current evener plugin loading supports Claude/Codex-style plugin manifests and markdown agent definitions, but validation is intentionally thin in several places. This spec hardens plugin and plugin-agent validation without changing the successful load path for valid existing plugins.
 
-> **Evergreen pointer:** the validation behavior from this spec that has actually shipped is documented as current reality in [`../subagent-runtime-contracts.md`](../subagent-runtime-contracts.md) ("Plugin and agent loading"). This file is the point-in-time design record; much of what follows is proposed, not built.
+> **Evergreen pointer:** the validation behavior from this spec that has actually shipped is documented as current reality in [`../subagent-runtime-contracts.md`](../internals/subagent-runtime-contracts.md) ("Plugin and agent loading"). This file is the point-in-time design record; much of what follows is proposed, not built.
 
 ## Purpose
 

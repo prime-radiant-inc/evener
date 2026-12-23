@@ -569,7 +569,7 @@ func TestSeatbeltLiveInfraPathIsReadOnly(t *testing.T) {
 // TestSeatbeltLiveInfraGrantNeverUnmasksDenylist proves the denylist still wins
 // over the infrastructure grant, in both overlap shapes: a denylisted subtree
 // INSIDE a granted hook path stays unreadable, and a hook path that IS itself
-// denylisted is not granted at all. docs/sandboxing.md's floor — the denylist is
+// denylisted is not granted at all. docs/internals/sandbox-internals.md's floor — the denylist is
 // authoritative over every allow — must not be dented by session infrastructure.
 func TestSeatbeltLiveInfraGrantNeverUnmasksDenylist(t *testing.T) {
 	requireLiveSeatbelt(t)
@@ -615,7 +615,7 @@ func TestSeatbeltLiveInfraGrantNeverUnmasksDenylist(t *testing.T) {
 // goTelemetryDenialLine is the ONE tolerated stderr line from a sandboxed `go`
 // invocation: Go's telemetry uploader stats/creates a token file under the
 // user's Go config directory, which sits outside every sandbox root by
-// design (see docs/sandboxing.md's "Known residual: Go telemetry noise is not
+// design (see docs/internals/sandbox-internals.md's "Known residual: Go telemetry noise is not
 // suppressed"). GOTELEMETRY is a report-only `go env` value the toolchain
 // never reads back from the process environment — `go env -w
 // GOTELEMETRY=off` itself fails with "GOTELEMETRY cannot be modified" — so
@@ -881,7 +881,7 @@ func runUnderSeatbeltCanon(t *testing.T, rp ResolvedPolicy, cwd string, canon Ca
 
 // TestSeatbeltLiveSymlinkReadRootSpellings pins the safety property the
 // symlink-alias read grant rests on, and is the evidence behind the macOS note in
-// docs/sandboxing.md: the LITERAL link spelling alone grants no reach — an
+// docs/internals/sandbox-internals.md: the LITERAL link spelling alone grants no reach — an
 // ungranted target stays unreadable through the link — so emitting the literal
 // name beside the canonical one is a SPELLING alias and never a widening. The
 // second case pins that a symlink-spelled read root does reach its target once
@@ -979,7 +979,7 @@ func TestSeatbeltLiveGitCredentialsStayMasked(t *testing.T) {
 // TestSeatbeltLiveRestrictedGitWritesStillDenied pins what the READ-ONLY grant
 // must leave untouched: in restricted mode, with the global config readable, every
 // git config and hook WRITE surface is still denied — including the global config
-// file itself. docs/sandboxing.md's anti-hook-planting argument rests on the write
+// file itself. docs/internals/sandbox-internals.md's anti-hook-planting argument rests on the write
 // denial, never on unreadability.
 func TestSeatbeltLiveRestrictedGitWritesStillDenied(t *testing.T) {
 	requireLiveSeatbelt(t)

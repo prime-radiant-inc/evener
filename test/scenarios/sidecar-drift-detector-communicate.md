@@ -6,7 +6,7 @@ content-bearing `communicate` frames and the sidecar's default
 observe/report posture. Driving mechanism: `delegate(watch_parent:true)`
 + observer-installed `job_watch(source:"parent")` + the observer's
 terminal `communicate(end_turn:true)` callback — see
-`docs/job-control.md` "Observer and sidecar composition" and the
+`docs/internals/job-control.md` "Observer and sidecar composition" and the
 reference card `job-watch-observer-snide-thread.md`.
 
 ## Pre-state
@@ -77,7 +77,7 @@ go run ./cmd/evener doctor transcript "$OBSERVER_REF" --format outline --range l
   has no watch_id to clear.
 - The alert and the record collapse into one call now: the observer's
   terminal `communicate(end_turn=true)` IS the callback to the parent
-  (`docs/job-control.md` "`job_watch`" "That terminal communicate is
+  (`docs/internals/job-control.md` "`job_watch`" "That terminal communicate is
   the callback to the parent"). A separate "recorded" message would be
   a second turn, not part of this scenario.
 - The parent's own acknowledgement of the callback is itself a

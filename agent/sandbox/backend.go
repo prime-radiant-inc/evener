@@ -131,7 +131,7 @@ func recreateMissingCacheRoots(rp ResolvedPolicy) {
 // The session scratch is checked once, when the wrapper is built (NewWrapper):
 // a cache link retargeted onto the scratch mid-session would at worst send the
 // session's own scratch writes into the discarded layer, which the threat
-// model leaves to the session (docs/sandboxing.md#threat-model).
+// model leaves to the session (docs/internals/sandbox-internals.md#threat-model).
 func servableCacheRoot(rp ResolvedPolicy, c string) bool {
 	fi, err := os.Stat(c)
 	if err != nil || !fi.IsDir() || landsInPersistentRoot(rp, c) || linksThroughPrivateMount(c) ||
@@ -261,7 +261,7 @@ func (w *Wrapper) Confine(cmd *exec.Cmd, dir string) {
 // binds, exec floor, fd hygiene — EXCEPT the network is never severed, even
 // under a net=off session policy. It exists for trusted-infrastructure spawns:
 // MCP server subprocesses, launched only from config layers the model cannot
-// write (docs/sandboxing.md), get a network carve-out because the config that
+// write (docs/internals/sandbox-internals.md), get a network carve-out because the config that
 // started them is trusted, not model-directed. Model-authored spawned
 // processes (the shell, hooks, rg) must go through Confine, which stays
 // network-severed under net=off — this method must never be used for those.

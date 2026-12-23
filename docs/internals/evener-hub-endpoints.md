@@ -1,5 +1,7 @@
 # Hub listeners and advertised origins
 
+Listener settings, endpoint discovery, the SSH attach bridge and the worktree launchd script. People running a hub read [Evener hub](../evener-hub.md) and [remote hubs](../evener-hub-remote-operations.md).
+
 The hub listener and a client destination are different settings. `evener hub --addr` (or `-addr`) and top-level `addr` in `hub.toml` choose where the server binds. `EVENER_HUB_LISTEN_ADDR` overrides TOML. A client URL is an HTTP(S) origin and does not choose the server listener.
 
 The server resolves the listener in this order: supplied `--addr`/`-addr` > present `EVENER_HUB_LISTEN_ADDR` > present top-level `addr` > `127.0.0.1:9180`. Presence matters: `EVENER_HUB_LISTEN_ADDR=` and `--addr=` fail validation rather than falling back. The listener is `host:port`; port `0` asks the operating system for an available port. Wildcard listeners such as `0.0.0.0:9180` are allowed. The configured address stays the configured address after binding; the bound address may differ if the port was zero.
@@ -38,7 +40,7 @@ On startup, human diagnostics identify the configured listener and source, actua
 
 `evener hub login-url [--config PATH]` deliberately writes one browser login link and a newline to stdout, including if you redirect it. Treat that link as a **password**: anyone with it can log in. The command selects a verified running instance, reads its existing `<hub_state_root>/auth-token`, and uses that instance's published `public_url` or actual bound address; edited but un-restarted TOML cannot change the link. It does not start a hub, make a token, open a browser or edit config. If the hub is stopped, unavailable or its token is unreadable, it returns an error without a link.
 
-`evener hub restart [--addr host:port] [--config path] [--timeout duration]` uses the same verified running-endpoint discovery to request an in-place exec restart over the hub's loopback listener and waits until the successor incarnation answers (see [Restarting the hub](evener-hub.md#restarting-the-hub)).
+`evener hub restart [--addr host:port] [--config path] [--timeout duration]` uses the same verified running-endpoint discovery to request an in-place exec restart over the hub's loopback listener and waits until the successor incarnation answers (see [Restarting the hub](../evener-hub.md#restarting-the-hub)).
 
 Discovery reports `running` only after checking the held lock, a bounded private same-user record, a numeric socket assigned to this machine, and token-free `/api/health` on that socket. The health check verifies that the answering process publishes the recorded `boot_id`, start time and bound address on the exact numeric socket recorded for this instance, on this machine. It does not prove that the answering process holds the bearer token. The record generation must remain unchanged. `public_url` is never a probe target. A specific interface remains the local origin; wildcard IPv4 and IPv6 use their same-family loopback address. A scoped IPv6 bind has no portable local origin and is reported unavailable for automatic discovery rather than being rewritten. A client that will send an automatically selected token must repeat the token-free check on **each authenticated connection itself**, drain the health response, then reuse that exact open connection for its authenticated request. A separate probe followed by a new unchecked connection is not sufficient.
 
@@ -56,12 +58,30 @@ Ensure, automatic deploy, explicit deploy and restart resolve the selected execu
 
 When the selected endpoint reports `stopped`, explicit connect or restart launches a detached `evener hub` process and waits until `evener hub endpoint --json` reports `running` with the expected build. `[[hosts]].addr` and the internal `HubListenAddr` option are listener overrides only for that fresh ad-hoc start; the per-host value wins. When the endpoint reports `starting`, reconnect waits and retries without spawning a duplicate process. Hosts supervised by systemd or launchd with custom unit environments should be started via their own service manager when stopped rather than relying on SSH unit-file scraping. Port zero may assign a new destination on each start. Failed starts and unfinished deployments retain selected intent for revalidation and retry in the manager's memory, not as durable operation storage. An unrelated listener neither authorizes nor blocks the selected lifecycle by port alone.
 
-The [disposable SSH lifecycle check](evener-hub-remote-operations.md#disposable-ssh-lifecycle-check)
-covers default and explicit config selection, custom state roots, wildcard
-listeners and a forced port-zero successor-port change. It independently checks
-the selected process/socket and post-restart authenticated traffic while an
-unrelated default-port hub remains unchanged. This is actual Alpine SSH/ad-hoc
-Linux coverage, not systemd or launchd qualification.
+An explicit Connect (`evener/host/attach`) marks its dial context (`sshconn.WithAcceptNewHostKey`) so the initial `uname -s` preflight probe runs one native `ssh -G -v -E <log>` check and adds `-o StrictHostKeyChecking=accept-new` only when the effective value is `ask` and every loaded config file in OpenSSH's trace is readable and omits `StrictHostKeyChecking` (preserving explicit `ask`, `yes`, and `no` policies while allowing unrelated drop-ins such as `SendEnv`). OpenSSH then honors `ssh_config` and records a never-seen host's first key in the controller account's `known_hosts`, allowing a brand-new machine to be added without editing that file first. Every later command in the same attempt, Manager/thread-list discovery dials, startup and background reconnects, `AttachUnderGate`, and `Plan`'s preflight keep strict verification, and a changed key still fails closed as `ssh-host-key`.
+
+### Disposable SSH lifecycle check
+
+The opt-in `TestHostDeployPipelineContainerE2E` runs real SSH add/attach, fresh
+installation, confirmed deployment and restart against a fresh Alpine container
+per row. It covers a bootstrap listener override, default-path config with a
+custom port, explicit config/custom state root, wildcard binding and port zero.
+It checks process/socket identity, authenticated AppWire marker readback,
+single-use confirmation, operation identities, unchanged config and installation,
+and survival of an unrelated default-port hub. An owned holder keeps the retired
+ephemeral port occupied, forcing the port-zero successor to use a new port.
+
+```sh
+env -u EVENER_SSH_E2E_HOST EVENER_SSH_E2E=1 EVENER_SSH_E2E_DEPLOY=1 EVENER_SSH_E2E_CONTAINER=1 \
+  go test ./cmd/evener-hub -run '^TestHostDeployPipelineContainerE2E$' -count=1 -timeout=160m -v
+```
+
+This writes only to disposable resources and needs a local Docker daemon and
+the test image/toolchain. Ordinary tests skip it. A Docker/tool/platform skip is
+missing live evidence, not a successful SSH journey. The container runs ad-hoc
+Linux hubs, not systemd or launchd. The separate script harness below uses command
+fixtures. Neither check establishes real supervisor behavior or guaranteed retry
+availability under concurrent lock churn.
 
 ## Worktree launchd deployment
 
@@ -90,9 +110,39 @@ cannot supply that evidence. A stopped selected job can start with a stopped
 report and capable installed image. Unknown ownership/capability refuses
 without build/restart; unsupported images require manual migration. An
 interrupted kickstart is successful only if successor verification succeeds.
-See [the operations runbook](evener-hub-remote-operations.md#worktree-launchd-deployment)
-for bounds, recovery evidence and failure-state reporting. Build failures retain
+
+The service definition and environment are never rewritten, and actual ephemeral ports never become listener configuration. Build failures retain
 bounded stdout/stderr in a named owner-only temporary file, never in console
 output; remove its private directory after inspection. Successful builds remove
 it automatically. Treat the file as potentially secret-bearing. The script's
 harness uses disposable command fixtures, not actual macOS or SSH deployment.
+
+Inspection commands have five-second and combined 64-KiB stdout/stderr bounds.
+The build has a 15-minute and 8-MiB combined-output bound; `--timeout` (1–3600
+seconds) bounds successor verification. Console errors omit raw command output.
+Only build stdout/stderr is captured in `build.log` inside a new private
+`evener-deploy-build-*` directory under the operating system temporary directory
+(`TMPDIR` when set). The directory is mode `0700`, the file `0600`, and its path
+is printed before make starts. It may contain secrets: inspect it privately,
+never paste it wholesale into shared logs. Service/environment inspection
+output is not included. Both build streams share the 8-MiB capture limit, in
+arrival order; overflow retains only that prefix and stops the build's process
+group. A deadline also stops that group and retains the available partial log.
+
+On a nonzero build exit, output-limit failure or deadline, the script never
+kickstarts the service and reports build completion as false. The predecessor
+PID shown is the last inspected state, not a promise that the process or disk
+binary is unchanged. There is no rollback. Failed or interrupted builds leave
+the private log for diagnosis until you remove its named directory, or the
+operating system's temporary-file cleanup removes it. No automatic retention
+period is promised. A successful make removes its log and directory immediately,
+even if a later revalidation/restart fails. Diagnostic creation failure refuses
+before make; a diagnostic write failure stops the build and may leave a partial
+file. Failure reports
+the phase, last observed selected PID and whether build/restart completed or
+was attempted; it does not delete endpoint records or user work. Missing
+inspection evidence or an unresolvable launchd/ps representation refuses
+rather than guessing. The disposable test is
+`bash scripts/ops/deploy-hub-endpoint-test.sh` (Python 3 test prerequisite).
+It exercises the actual script under strict command fixtures, not real macOS
+launchd or SSH.

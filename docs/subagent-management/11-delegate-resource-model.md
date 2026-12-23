@@ -2394,8 +2394,8 @@ stop. It is not pre-implemented.
 This document owns the proposed target architecture until implementation
 ships. At merge, current-behavior contracts must also be reflected in:
 
-- docs/architecture.md;
-- docs/job-control.md;
+- docs/internals/architecture.md;
+- docs/internals/job-control.md;
 - the shipped subagent runtime contract;
 - tool reference and bundled-agent guidance;
 - AppWire/TUI/web projection documentation; and

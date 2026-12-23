@@ -1,7 +1,7 @@
 # job-delegate-result-schema: valid results validate, violations report honestly, resumes inherit the schema
 
 **What this covers**: `delegate.result_schema` end to end
-(`docs/job-control.md` § `delegate` `result_schema` rule and
+(`docs/internals/job-control.md` § `delegate` `result_schema` rule and
 § "Reading job output"). (a) A schema-backed delegate that complies
 reports `structured_result` with `structured_result_valid: true` — in
 the terminal notification frame the parent is woken with, and durably in
