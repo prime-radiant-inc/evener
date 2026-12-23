@@ -215,7 +215,7 @@ test("the work-time readout advances on its own clock without waiting for activi
   vi.useFakeTimers(FAKE_CLOCK_ONLY);
   const clockStart = 1_800_000_000_000;
   vi.setSystemTime(clockStart);
-  const ref = "ref_clock";
+  const ref = "local:ref_clock";
   const fake = connectFakeClient();
   fake.on("thread/read", () =>
     readResponse(ref, {
@@ -230,6 +230,25 @@ test("the work-time readout advances on its own clock without waiting for activi
     }),
   );
   await threadsStore.getState().ensureThread(ref);
+  setLocation(ref);
+  const other = locationWithSession("local:ref_elsewhere");
+  let unrelatedReads = 0;
+  navigationStore.setState((state) => {
+    const resources = new Map(state.resources);
+    const current = resources.get(keyID({ kind: "location", ref }));
+    if (!current) throw new Error("Missing session location");
+    const key = { kind: "location", ref: other.ref } as const;
+    resources.set(keyID(key), {
+      ...current,
+      key,
+      get data() {
+        unrelatedReads++;
+        return other;
+      },
+    });
+    return { resources };
+  });
+  unrelatedReads = 0;
   render(<SessionChromeView ref={ref} placement="composer" />);
   const workTime = () => Number.parseInt(screen.getByTestId("status-row-work-time").textContent ?? "", 10);
   expect(workTime()).toBe(40);
@@ -237,6 +256,7 @@ test("the work-time readout advances on its own clock without waiting for activi
     await vi.advanceTimersByTimeAsync(1_000);
   });
   expect(workTime()).toBe(41);
+  expect(unrelatedReads).toBe(0);
 });
 
 test("composes the status row and the session menu once the ref's thread is tracked", async () => {

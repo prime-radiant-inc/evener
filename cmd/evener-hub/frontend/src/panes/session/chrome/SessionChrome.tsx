@@ -151,13 +151,11 @@ export function SessionChrome({
   const subagents = useSubagentCounts(sessionRef);
   const activitySummary = activitySnapshot?.summary;
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(sessionRef));
-  const locationResource = useNavigationStore((state) => selectLocation(sessionRef)(state));
-  const navigationFallback = useNavigationStore((state) => navigationSummaryFor(sessionRef, state));
+  const locationResource = useNavigationStore(selectLocation(sessionRef));
   const location = isNavigationUnavailable(locationResource?.error)
     ? undefined
     : (locationResource?.data as NavigationSessionLocation | undefined);
-  const navigationSession = location?.session;
-  const fallbackSession = navigationSession ?? navigationFallback;
+  const fallbackSession = useNavigationStore((state) => location?.session ?? navigationSummaryFor(sessionRef, state));
   const eligibleFallback = fallbackSession && isTopLevelSession(fallbackSession);
   const validIdentity =
     typeof fallbackSession?.host_id === "string" &&
