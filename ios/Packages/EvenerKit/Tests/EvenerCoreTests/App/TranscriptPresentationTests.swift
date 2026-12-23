@@ -1249,17 +1249,19 @@ struct TranscriptPresentationTests {
         #expect(!presentation.isFollowing)
     }
 
-    @Test func onlyWhatThePersonOpensFoldsOrGrowsCountsAsTheirRowChange() async throws {
+    @Test func thePageIsToldBeforeWhatThePersonOpensFoldsOrGrows() async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .long))
         let presentation = try #require(hub.conversation).presentation
         try await settled("the transcript is arranged") { presentation.isReady }
-        let before = presentation.rowChanges
         hub.transcriptDisplay.setLocal(.tools)
         try await settled("the transcript uses Tools") { presentation.arrangedVerbosity == .tools }
         let call = try #require(presentation.blocks.last { $0.isCall })
         func isOpen() -> Bool? { presentation.blocks.first { $0.id == call.id }.flatMap(stepIsOpen) }
         try #require(isOpen() == false)
+        // How the call stood each time the page was told.
+        var told: [Bool?] = []
+        presentation.rowsWillChange = { told.append(isOpen()) }
 
         // The last call's own output holds these words.
         presentation.beginFind()
@@ -1267,14 +1269,14 @@ struct TranscriptPresentationTests {
         #expect(isOpen() == true)
         presentation.endFind(keepingPassage: false)
         #expect(isOpen() == false)
-        #expect(presentation.rowChanges == before)
+        #expect(told.isEmpty)
 
         presentation.toggle(call.id)
-        #expect(presentation.rowChanges == before + 1)
+        #expect(told == [false])
         presentation.growPreview(call.id, at: "result/0")
-        #expect(presentation.rowChanges == before + 2)
+        #expect(told == [false, true])
         presentation.toggle(call.id)
-        #expect(presentation.rowChanges == before + 3)
+        #expect(told == [false, true, true])
     }
 
     @Test func aCodeBlockOpenedInFullStaysOpenUntilFoldedAndCountsAsNoRowChange() async throws {
@@ -1282,14 +1284,15 @@ struct TranscriptPresentationTests {
         let presentation = scope.presentation
         let ids = presentation.blocks.filter(isProse).map(\.id)
         try #require(ids.count > 1)
-        let before = presentation.rowChanges
+        var told = 0
+        presentation.rowsWillChange = { told += 1 }
 
         presentation.showCodeBlock(ids[0], inFull: true)
         #expect(presentation.openCodeBlocks.contains(ids[0]))
         #expect(!presentation.openCodeBlocks.contains(ids[1]))
         presentation.showCodeBlock(ids[0], inFull: false)
         #expect(!presentation.openCodeBlocks.contains(ids[0]))
-        #expect(presentation.rowChanges == before)
+        #expect(told == 0)
         #expect(presentation.isFollowing)
     }
 

@@ -3344,8 +3344,8 @@ final class TranscriptTests: EvenerUITestCase {
         shot("find-message-turned-back", wholeScreen: true)
     }
 
-    /// Find closes on a match in the last reply. Once the reader has opened a
-    /// step and folded it again, the step is back where it was, and the
+    /// Find closes on a match in the last reply. A step the reader then opens
+    /// stays where they tapped it. Once they have folded it again, the
     /// conversation ends where it ended before Find opened.
     func testAStepOpenedAndFoldedAfterFindClosesLeavesNoSpaceAtTheEnd() throws {
         openLongConversation()
@@ -3372,6 +3372,7 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntil("the step opened") { step.value as? String != folded }
         waitUntilStill(step, "the opened step came to rest")
         shot("after-find-3-opened", wholeScreen: true)
+        XCTAssertEqual(step.frame.minY, top, accuracy: 1, "the opened step is not where it was tapped")
 
         step.tap()
         waitUntil("the step folded") { step.value as? String == folded }
