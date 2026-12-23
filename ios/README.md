@@ -13,7 +13,8 @@ In landscape, while the on-screen keyboard is up for a message or an answer,
 the toolbar and the heading step aside. A question's card keeps the question,
 cut to what fits, your answer or note, and Next or Send beside it. It all comes
 back when the keyboard goes.
-On a Duo the side toolbar stays. Find and a hardware keyboard change nothing.
+On a Duo the side toolbar stays. Nothing steps aside during Find, with a
+hardware keyboard, or at the accessibility text sizes.
 The current activity stays at the top, even when the title scrolls away.
 It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.

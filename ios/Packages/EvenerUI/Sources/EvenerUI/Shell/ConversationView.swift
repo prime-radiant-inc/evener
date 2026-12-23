@@ -53,7 +53,8 @@ struct ConversationView: View {
         let showsStopWhenDivided = offersStop && approvalHidesStop
         // With a short window's room mostly under the on-screen keyboard,
         // the toolbar, the heading and the rest of a question's card give
-        // theirs to what is being written. Find keeps its own layout.
+        // theirs to what is being written. Find keeps its own layout, and so do
+        // the accessibility text sizes, where the short card has not been fitted.
         let typingInShortWindow = verticalSizeClass == .compact && keyboardUp && fieldTyping
             && presentation.find == nil && !typeSize.isAccessibilitySize
         ConversationFrame(

@@ -721,7 +721,7 @@ the same change.
 | A long code block that holds a match stays in one piece: a match in sight is marked where it is, and one the block cuts off or hides at its side has its line under the block (board 18) | Stepping through matches can split the block and put the found line between its parts (`matchedRow` in `TranscriptView.swift`) |
 | Needs you never covers Retry: with the failed turn's card last and the button floating, the transcript ends higher (board 17) | It does while the card is the transcript's last item. With round timings, token counts or estimated cost shown, the failed turn's numbers come under its card, the transcript ends no higher, and the button rests over the card's lower edge (`TranscriptView.swift`) |
 | While typing at accessibility sizes, the heading folds into the toolbar, the model has its own line with effort beside +, attachments are 44 pt, and the box stops at the header (board 28) | The heading folds only when reading back or in Find, effort stacks under the model, attachment thumbnails grow to 96, and the box does not measure its room |
-| While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | Neither steps aside; the card keeps its options, with Next or Send under them |
+| While typing in landscape, the toolbar and heading step aside, and the question card keeps the question, the answer and Next or Send beside it (board 30) | At the accessibility text sizes neither steps aside, and the card keeps its options, with Next or Send under them (`typingInShortWindow` in `ConversationView.swift`) |
 
 Corners set outside the `Radius` scale (every file under
 `ios/Packages/EvenerUI/Sources` that sets one by a number, or by a
