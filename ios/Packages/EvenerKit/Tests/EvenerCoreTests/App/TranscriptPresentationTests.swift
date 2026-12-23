@@ -1249,19 +1249,50 @@ struct TranscriptPresentationTests {
         #expect(!presentation.isFollowing)
     }
 
+    /// What the scroll position names once Find has closed on a match.
+    enum NamedRow: CaseIterable { case none, theMatch }
+
+    @Test(arguments: NamedRow.allCases)
+    func aNewSearchStartsWhereThePersonIsReading(positionNames named: NamedRow) async throws {
+        let (_, scope) = try await longConversation()
+        let presentation = scope.presentation
+        presentation.beginFind()
+        presentation.setFindQuery("signature", near: nil)
+        let last = try #require(presentation.find?.selected)
+        let match = try #require(presentation.find?.results.first { match in
+            presentation.blocks.contains { $0.id == match.id.block && isProse($0) }
+        })
+        try #require(match.id.block != last.id.block)
+        while presentation.find?.selected != match { presentation.findPrevious() }
+        presentation.leftEnd()
+        presentation.settled(on: match.anchor)
+        presentation.endFind()
+
+        presentation.beginFind()
+        presentation.setFindQuery("signature", near: named == .none ? nil : match.anchor)
+        #expect(presentation.find?.selected?.id.block == match.id.block)
+    }
+
     @Test func thePageIsToldBeforeWhatThePersonOpensFoldsOrGrows() async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .long))
         let presentation = try #require(hub.conversation).presentation
         try await settled("the transcript is arranged") { presentation.isReady }
+        var toldOfLevel = false
+        presentation.rowsWillChange = { toldOfLevel = true }
         hub.transcriptDisplay.setLocal(.tools)
         try await settled("the transcript uses Tools") { presentation.arrangedVerbosity == .tools }
+        #expect(!toldOfLevel)
         let call = try #require(presentation.blocks.last { $0.isCall })
         func isOpen() -> Bool? { presentation.blocks.first { $0.id == call.id }.flatMap(stepIsOpen) }
         try #require(isOpen() == false)
         // How the call stood each time the page was told.
         var told: [Bool?] = []
-        presentation.rowsWillChange = { told.append(isOpen()) }
+        var grown: [Int] = []
+        presentation.rowsWillChange = {
+            told.append(isOpen())
+            grown.append(presentation.previewGrowth(of: call.id, at: "result/0"))
+        }
 
         // The last call's own output holds these words.
         presentation.beginFind()
@@ -1277,6 +1308,7 @@ struct TranscriptPresentationTests {
         #expect(told == [false, true])
         presentation.toggle(call.id)
         #expect(told == [false, true, true])
+        #expect(grown == [0, 0, 1])
     }
 
     @Test func aCodeBlockOpenedInFullStaysOpenUntilFoldedAndCountsAsNoRowChange() async throws {

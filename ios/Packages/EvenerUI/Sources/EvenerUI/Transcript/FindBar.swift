@@ -27,6 +27,7 @@ struct FindButton: View {
 struct FindBar: View {
     let presentation: TranscriptPresentation
     /// The block at the top of the transcript, where the search starts from.
+    /// With none it starts from where the person is reading.
     let near: () -> String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

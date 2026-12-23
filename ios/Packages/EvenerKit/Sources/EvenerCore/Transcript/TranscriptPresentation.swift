@@ -672,15 +672,19 @@ public final class TranscriptPresentation {
 
     /// Searches the arranged transcript for `query`, ignoring case and
     /// accents. The current match is the first at or after `blockID`, where
-    /// the person is reading, else the last one before it.
+    /// the person is reading, else the last one before it. When `blockID`
+    /// is no block it is the first from the place the person settled on.
     public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
         let selected = find?.selected
-        let near = if let blockID, let selected, selected.containsAnchor(blockID) {
-            selected.id.block
-        } else {
-            blockID
+        func block(_ id: String?) -> String? {
+            guard let id else { return nil }
+            if let selected, selected.containsAnchor(id) { return selected.id.block }
+            return blocks.contains { $0.id == id } ? id : nil
         }
+        // The scroll position can name no row, or one that is not a block:
+        // the match Find last closed on, or the live end.
+        let near = block(blockID) ?? block(blockID == nil && !isFollowing ? startBlockID : place)
         boardHitUnavailable = false
         stopSearchingEarlier()
         searchFailed = false
