@@ -9,13 +9,26 @@ package struct SidewaysScrolling: PreferenceKey {
     }
 }
 
+/// Lets a horizontal scroll of content wider than its bounds go on scrolling
+/// in a row that is disabled. The page disables its rows as it starts to show
+/// the times, which can come just before the scroll starts under the same
+/// finger. What the scroll holds is enabled with it, so the caller disables
+/// that as its row is.
 package struct SidewaysPan: ViewModifier {
     @State private var dragging = false
+    @State private var isWide = false
+    @Environment(\.isEnabled) private var isEnabled
 
     package init() {}
 
     package func body(content: Content) -> some View {
         content
+            .environment(\.isEnabled, isEnabled || isWide)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.width - geometry.containerSize.width > 1
+            } action: { _, wide in
+                isWide = wide
+            }
             .onScrollPhaseChange { _, phase in dragging = phase == .interacting }
             .preference(key: SidewaysScrolling.self, value: dragging)
             .scrollIndicators(.hidden)
@@ -35,6 +48,7 @@ struct SidewaysScroll<Content: View>: View {
     @ViewBuilder let content: Content
 
     @State private var hidden = Hidden()
+    @Environment(\.isEnabled) private var isEnabled
 
     private struct Hidden: Equatable {
         var leading = false
@@ -45,7 +59,7 @@ struct SidewaysScroll<Content: View>: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            content
+            content.disabled(!isEnabled)
         }
         .modifier(SidewaysPan())
         .onScrollGeometryChange(for: Hidden.self) { geometry in

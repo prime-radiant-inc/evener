@@ -165,6 +165,7 @@ private struct DiffLines: View {
     @ScaledMetric(relativeTo: .footnote) private var lineHeight: CGFloat = 20
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.wrapsToolContent) private var wraps
+    @Environment(\.isEnabled) private var isEnabled
 
     private static let verticalPadding: CGFloat = 6
 
@@ -211,6 +212,7 @@ private struct DiffLines: View {
                     .markdownSelection()
                     .fixedSize()
                     .padding(.trailing, BlockMetrics.inset)
+                    .disabled(!isEnabled)
             }
             .modifier(SidewaysPan())
         }
