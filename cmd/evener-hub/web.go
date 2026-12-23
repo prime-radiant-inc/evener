@@ -155,6 +155,13 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if cfg.TranscriptDisplayStore == nil {
 		cfg.TranscriptDisplayStore, transcriptDisplayStoreErr = hubcore.NewTranscriptDisplayStore(cfg.HubStateRoot)
 	}
+	if cfg.SpeechStore == nil && cfg.HubStateRoot != "" && cfg.AuthToken != "" {
+		store, err := hubcore.NewSpeechStore(cfg.HubStateRoot)
+		if err != nil {
+			hubLogFor(cfg).Warn("dictation settings unavailable", "error", err)
+		}
+		cfg.SpeechStore = store
+	}
 	keybindingsStoreErr := cfg.KeybindingsStoreErr
 	if cfg.KeybindingsStore == nil {
 		cfg.KeybindingsStore, keybindingsStoreErr = hubcore.NewKeybindingsStore(cfg.HubStateRoot)

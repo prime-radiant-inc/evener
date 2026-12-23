@@ -20,19 +20,39 @@ Closing the draft has no effect on a session.
    base_url = "https://gw.lunaroute.com/v1"
    ```
 
-2. Set `EVENER_SPEECH_PROVIDER=lunaroute` in the environment of the process
-   that runs the authenticated Hub. Use your instance name if it differs.
-   [Restart the Hub](../evener-hub.md#restarting-the-hub) with its usual
-   configuration. For a foreground Hub using default settings, run
-   `EVENER_SPEECH_PROVIDER=lunaroute evener hub`.
+2. Open **Settings → Hub** and choose your LunaRoute provider and
+   `whisper-large-v3` as the dictation model. Save the selection. Dictation
+   is off by default. The selection takes effect immediately and survives
+   a restart. Turning it off leaves your chat models and credentials intact.
 3. Reconnect the client. AppWire `initialize` advertises
    `features.speechTranscriptionV1: true` when the selected provider and
    credential are available. Discovery checks the configuration locally.
    It does not call the provider, run a credential command or verify quota.
    Record a short phrase and inspect the returned draft without sending it.
 
-Unset the variable or leave it empty and restart the Hub to turn dictation
-off. This leaves the provider connection available for other uses.
+## Saved destination
+
+Each Hub stores its provider name, exact model ID and revision in
+`speech.json` under the Hub state root. The Hub resolves credentials from
+the provider registry. Changing or removing a credential leaves the chosen
+destination intact. If the provider becomes unavailable, repair that
+connection or select another provider. The Hub never falls back to a chat
+default. A damaged settings file disables the editor and dictation. Preserve
+the file and restore a valid copy, or move it aside before restarting to
+return to the off state.
+
+An authenticated AppWire client reads `hub.speech` in
+`evener/settings/overview`. The object contains `revision`, `provider`,
+`model`, `available` and the optional resolved `wireModel`. If absent,
+the Hub has no editable speech settings. Send `evener/settings/speech/set`
+with `expectedRevision`, `provider` and `model` to replace the choice.
+Two explicit empty strings turn dictation off. A conflicting edit returns
+`CodeConflict`. Read the overview again before submitting another edit.
+The Hub returns the saved settings and broadcasts
+`evener/settings/speech/changed` when the revision changes. Re-read after
+a storage error because the file may have been published before a sync
+failed. Provider changes can alter availability without a new selection
+revision. Refresh the overview after `evener/auth/updated`.
 
 ## Data flow
 
@@ -42,7 +62,7 @@ amplitude stays below 0.5% of full scale return an empty draft locally to
 avoid charging for silence. For other recordings, the Hub wraps the samples
 in a WAV file in memory and posts it to the provider's
 [`/audio/transcriptions` endpoint](https://docs.lunaroute.com/api/audio-transcriptions/)
-using `whisper-large-v3` and JSON output. Provider credentials stay on the
+using the selected model and JSON output. Provider credentials stay on the
 Hub. The Hub requires HTTPS to the provider, allowing HTTP for a loopback IP.
 It refuses redirects and makes no automatic retries.
 
@@ -68,7 +88,7 @@ trims surrounding whitespace. Uploads have a 30-second deadline and provider
 calls have a 25-second deadline. Cancelling the request stops the Hub from
 waiting on the provider. A credential command already running in the
 registry finishes independently. The Hub checks cancellation and the
-selected destination again before handing off audio. A provider reload
+selected destination again before handing off audio. A destination change or provider reload
 during upload or credential resolution invalidates the take. A failed
 reload keeps an existing usable provider configuration active.
 
@@ -78,7 +98,7 @@ reload keeps an existing usable provider configuration active.
 | 401, 403 | Hub authentication, transport or origin check failed | Check the paired connection and Hub address. Pair again if the Hub credential changed. |
 | 429 | One recording is already in flight or the provider is rate limiting | Keep the draft or recording locally and offer a retry after the busy period. |
 | 502, 504 | Provider rejected the request, returned an invalid response or timed out | Check the selected account, model access, quota and connectivity before retrying. The provider may already have processed the clip. |
-| 503 | Transcription is unavailable | Verify the Hub process environment, Hub authentication, provider configuration and saved credential. Reconnect after repairing the provider. |
+| 503 | Transcription is unavailable | Verify the Hub dictation settings, authentication, provider configuration and saved credential. Reconnect after repairing the provider. |
 
 Speech errors carry a short `code` field. Handle a Hub authentication failure
 by HTTP status even when the response has no JSON body. An absent or false
@@ -89,5 +109,5 @@ provider reload or credential update is reflected on the next initialization.
 
 Run `go test ./cmd/evener-hub -run '^TestSpeech' -count=1`. The tests use
 temporary credentials and an in-process HTTP provider on loopback. They check
-the full-size WAV, draft framing, privacy, admission and credential rotation
+the full-size WAV, draft framing, privacy, admission, credential rotation and settings persistence
 without a microphone, external calls or a live session.

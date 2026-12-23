@@ -19,7 +19,7 @@ func TestSpeechSettings(t *testing.T) {
 		_, _ = io.WriteString(w, `{"text":"ok"}`)
 	}))
 	defer gateway.Close()
-	cfg, _ := speechTestConfig(t, gateway.URL)
+	cfg, credentials := speechTestConfig(t, gateway.URL)
 	server := httptest.NewServer(newTestWebServerWithConfig(t, cfg).Handler())
 	defer server.Close()
 	connect := func(hub *httptest.Server) *appwire.Client {
@@ -44,14 +44,18 @@ func TestSpeechSettings(t *testing.T) {
 		t.Fatal("expected opt-in speech")
 	}
 	checkSpeechCapability(t, server, cfg.AuthToken, false)
+	postSpeech(t, server, []byte{1, 2}, cfg.AuthToken, "application/octet-stream", "", 503)
 	var saved appwire.SpeechSettings
 	set := func(params any) error {
+		saved = appwire.SpeechSettings{}
 		return writer.Request(t.Context(), appwire.MethodEvenerSettingsSpeechSet, params, &saved)
 	}
 	for _, params := range []any{
 		map[string]any{"expectedRevision": 0},
 		map[string]any{"provider": "", "model": ""},
 		appwire.SpeechSettingsSetParams{Provider: "lunaroute"},
+		appwire.SpeechSettingsSetParams{Provider: "LUNAROUTE", Model: "custom-speech"},
+		appwire.SpeechSettingsSetParams{Provider: "lunaroute", Model: "custom-*"},
 		appwire.SpeechSettingsSetParams{Provider: "unknown", Model: "custom-speech"},
 		appwire.SpeechSettingsSetParams{Provider: "lunaroute", Model: " custom-speech"},
 	} {
@@ -82,11 +86,18 @@ func TestSpeechSettings(t *testing.T) {
 	if read(writer) != want {
 		t.Error("lost selection after restart")
 	}
+	if err := credentials.Clear("lunaroute"); err != nil {
+		t.Fatal(err)
+	}
+	unavailable := read(writer)
+	if unavailable.Available || unavailable.Provider != want.Provider || unavailable.Model != want.Model || unavailable.Revision != want.Revision {
+		t.Fatalf("lost saved choice during outage: %+v", unavailable)
+	}
 	if err := set(appwire.SpeechSettingsSetParams{ExpectedRevision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if saved != (appwire.SpeechSettings{Revision: 2}) {
-		t.Error("failed to turn off speech")
+		t.Errorf("failed to turn off speech: %+v", saved)
 	}
 	checkSpeechCapability(t, restarted, cfg.AuthToken, false)
 }

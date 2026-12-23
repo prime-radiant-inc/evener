@@ -36,6 +36,20 @@ func speechTestConfig(t *testing.T, gateway string) (hubcore.WebConfig, *credent
 	return hubcore.WebConfig{HubStateRoot: dir, AuthToken: "test-hub-token", Registry: newTestRegistry(t, dir, path, store, nil)}, store
 }
 
+func enabledSpeechConfig(t *testing.T, gateway string) (hubcore.WebConfig, *credentials.Store) {
+	t.Helper()
+	cfg, keys := speechTestConfig(t, gateway)
+	store, err := hubcore.NewSpeechStore(cfg.HubStateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Set(appwire.SpeechSettingsSetParams{Provider: "lunaroute", Model: "whisper-large-v3"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.SpeechStore = store
+	return cfg, keys
+}
+
 func postSpeech(t *testing.T, server *httptest.Server, pcm []byte, token, mediaType, origin string, status int) []byte {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/speech/transcribe", bytes.NewReader(pcm))
@@ -67,12 +81,11 @@ func postSpeech(t *testing.T, server *httptest.Server, pcm []byte, token, mediaT
 }
 
 func TestSpeechTranscribe(t *testing.T) {
-	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	t.Setenv(envvars.EVENERRecordHTTP.Name, "1")
 	pcm := bytes.Repeat([]byte{0, 1, 0xff, 0xfe}, 240000)
 	transcript := strings.Repeat("β", 1500)
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/v1/audio/transcriptions" || r.Header.Get("Authorization") != "Bearer test-provider-key" {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/transcriptions" || r.Header.Get("Authorization") != "Bearer test-provider-key" {
 			t.Error("wrong provider endpoint or credential")
 		}
 		if r.FormValue("model") != "whisper-large-v3" || r.FormValue("response_format") != "json" {
@@ -99,7 +112,7 @@ func TestSpeechTranscribe(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"text": transcript, "internal": "private"})
 	}))
 	defer gateway.Close()
-	cfg, _ := speechTestConfig(t, gateway.URL)
+	cfg, _ := enabledSpeechConfig(t, gateway.URL)
 	server := httptest.NewServer(newTestWebServerWithConfig(t, cfg).Handler())
 	defer server.Close()
 	body := postSpeech(t, server, pcm, cfg.AuthToken, "application/octet-stream", "", 200)
@@ -117,15 +130,12 @@ func TestSpeechAdmission(t *testing.T) {
 		t.Error("unexpected provider request")
 	}))
 	defer gateway.Close()
-	cfg, _ := speechTestConfig(t, gateway.URL)
-	t.Setenv(envvars.EVENERSpeechProvider.Name, "")
+	cfg, _ := enabledSpeechConfig(t, gateway.URL)
 	handler := newTestWebServerWithConfig(t, cfg).Handler()
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	const pcm = "application/octet-stream"
 	sample := []byte{1, 2}
-	postSpeech(t, server, sample, cfg.AuthToken, pcm, "", 503)
-	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	postSpeech(t, server, sample, "wrong", pcm, "", 401)
 	postSpeech(t, server, sample, cfg.AuthToken, pcm, "https://foreign.example", 403)
 	postSpeech(t, server, sample, cfg.AuthToken, "audio/wav", "", 415)
@@ -154,7 +164,6 @@ func TestSpeechAdmission(t *testing.T) {
 }
 
 func TestSpeechProviderResponses(t *testing.T) {
-	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	cases := []struct {
 		name     string
 		status   int
@@ -185,7 +194,7 @@ func TestSpeechProviderResponses(t *testing.T) {
 				_, _ = io.WriteString(w, tc.response)
 			}))
 			defer gateway.Close()
-			cfg, _ := speechTestConfig(t, gateway.URL)
+			cfg, _ := enabledSpeechConfig(t, gateway.URL)
 			server := httptest.NewServer(newTestWebServerWithConfig(t, cfg).Handler())
 			defer server.Close()
 			body := postSpeech(t, server, []byte{1, 2}, cfg.AuthToken, "application/octet-stream", "", tc.want)
@@ -219,7 +228,6 @@ func checkSpeechCapability(t *testing.T, server *httptest.Server, token string, 
 }
 
 func TestSpeechCapabilityFollowsProviderCredentials(t *testing.T) {
-	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer rotated-key" {
 			t.Error("stale credential")
@@ -227,7 +235,7 @@ func TestSpeechCapabilityFollowsProviderCredentials(t *testing.T) {
 		_, _ = io.WriteString(w, `{"text":"ok"}`)
 	}))
 	defer gateway.Close()
-	cfg, store := speechTestConfig(t, gateway.URL)
+	cfg, store := enabledSpeechConfig(t, gateway.URL)
 	server := httptest.NewServer(newTestWebServerWithConfig(t, cfg).Handler())
 	defer server.Close()
 	checkSpeechCapability(t, server, cfg.AuthToken, true)
@@ -257,7 +265,6 @@ func TestSpeechCapabilityFollowsProviderCredentials(t *testing.T) {
 }
 
 func TestSpeechModelSelection(t *testing.T) {
-	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	valueexpr.ResetForTest()
 	t.Cleanup(valueexpr.ResetForTest)
 	var commands atomic.Int32
@@ -288,7 +295,7 @@ disabled = true`, false},
 		{"missing auth header", `auth = "header"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, _ := speechTestConfig(t, gateway.URL)
+			cfg, _ := enabledSpeechConfig(t, gateway.URL)
 			writeProvidersToml(t, cfg.HubStateRoot, "[providers.lunaroute]\nbase = \"openai-compatible\"\nbase_url = \""+gateway.URL+"/v1\"\napi_key = '$(get-test-key)'\n"+tc.settings+"\n")
 			if err := cfg.Registry.Reload(); err != nil {
 				t.Fatal(err)
@@ -313,7 +320,6 @@ disabled = true`, false},
 }
 
 func TestSpeechCancellationReleasesAdmission(t *testing.T) {
-	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	deadline, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
 	started, canceled, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -332,7 +338,7 @@ func TestSpeechCancellationReleasesAdmission(t *testing.T) {
 		_, _ = io.WriteString(w, `{"text":"ok"}`)
 	}))
 	defer gateway.Close()
-	cfg, _ := speechTestConfig(t, gateway.URL)
+	cfg, _ := enabledSpeechConfig(t, gateway.URL)
 	handler := newTestWebServerWithConfig(t, cfg).Handler()
 	ctx, cancel := context.WithCancel(deadline)
 	defer cancel()
@@ -379,7 +385,6 @@ func (b *speechUpload) Read(dst []byte) (int, error) {
 }
 
 func TestSpeechProviderChangesDuringRecording(t *testing.T) {
-	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	var delivered atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		delivered.Add(1)
@@ -390,12 +395,19 @@ func TestSpeechProviderChangesDuringRecording(t *testing.T) {
 	defer second.Close()
 	for _, tc := range []struct{ name, endpoint, setting string }{
 		{"disabled", first.URL, "disabled = true"},
+		{"off", first.URL, ""},
 		{"moved", second.URL, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, _ := speechTestConfig(t, first.URL)
+			cfg, _ := enabledSpeechConfig(t, first.URL)
 			hub := newTestWebServerWithConfig(t, cfg)
 			payload := &speechUpload{Reader: bytes.NewReader([]byte{1, 2}), change: func() {
+				if tc.name == "off" {
+					if _, err := cfg.SpeechStore.Set(appwire.SpeechSettingsSetParams{ExpectedRevision: 1}); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
 				writeProvidersToml(t, cfg.HubStateRoot, "[providers.lunaroute]\nbase = \"openai-compatible\"\nbase_url = \""+tc.endpoint+"/v1\"\n"+tc.setting)
 				if err := cfg.Registry.Reload(); err != nil {
 					t.Fatal(err)

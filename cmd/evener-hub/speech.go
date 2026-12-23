@@ -19,13 +19,11 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
 
 const (
-	speechModel      = "whisper-large-v3"
 	speechSampleRate = 16000
 	speechMaxBytes   = 30 * speechSampleRate * 2
 	speechReplyLimit = 64 << 10
@@ -35,13 +33,16 @@ type speechTarget struct {
 	registry  *registry.Registry
 	reference string
 	endpoint  string
+	wireModel string
+	revision  uint64
 }
 
 // Discovery and uploads select the same speech model, independent of the
 // instance's default chat model. Neither lookup executes credential commands.
-func speechProvider(cfg hubcore.WebConfig) (speechTarget, bool) {
-	name := envvars.EVENERSpeechProvider.Trimmed()
-	if name == "" || cfg.AuthToken == "" || cfg.Registry == nil {
+func speechProvider(cfg hubcore.WebConfig, selected hubcore.SpeechSelection) (speechTarget, bool) {
+	name, id := selected.Provider, selected.Model
+	if name == "" || id == "" || cfg.AuthToken == "" || cfg.Registry == nil ||
+		strings.TrimSpace(id) != id || strings.ContainsAny(id, "*\r\n\t") {
 		return speechTarget{}, false
 	}
 	// A failed reload preserves the effective configuration. A malformed
@@ -53,12 +54,12 @@ func speechProvider(cfg hubcore.WebConfig) (speechTarget, bool) {
 	if disabled, ok := reg.InstanceDisabled(name); !ok || disabled {
 		return speechTarget{}, false
 	}
-	reference := name + "/" + speechModel
+	reference := name + "/" + id
 	model, err := reg.ResolveListing(reference)
-	if err != nil || !isOpenAIProtocol(model.Protocol) {
+	if err != nil || model.Instance != name || model.ModelID != id || !isOpenAIProtocol(model.Protocol) {
 		return speechTarget{}, false
 	}
-	gate, err := reg.ResolveGateCredential(name, speechModel)
+	gate, err := reg.ResolveGateCredential(name, reference)
 	if err != nil || gate.Credential.Source == "" || gate.Credential.Source == "none" {
 		return speechTarget{}, false
 	}
@@ -76,23 +77,26 @@ func speechProvider(cfg hubcore.WebConfig) (speechTarget, bool) {
 		return speechTarget{}, false
 	}
 	ip, _ := netip.ParseAddr(base.Hostname())
-	if base.Scheme != "https" && !(base.Scheme == "http" && ip.IsLoopback()) {
+	if base.Scheme != "https" && (base.Scheme != "http" || !ip.IsLoopback()) {
 		return speechTarget{}, false
 	}
-	return speechTarget{registry: reg, reference: reference, endpoint: base.JoinPath("audio/transcriptions").String()}, true
+	return speechTarget{
+		registry: reg, reference: reference, wireModel: model.WireID, revision: selected.Revision,
+		endpoint: base.JoinPath("audio/transcriptions").String(),
+	}, true
 }
 
 // Keep one destination for a take. Reloading during upload or credential
 // resolution must not send the clip to a retired or replacement provider.
 func (target speechTarget) current(ctx context.Context, cfg hubcore.WebConfig) bool {
-	return ctx.Err() == nil && cfg.Registry.Get() == target.registry
+	return ctx.Err() == nil && cfg.Registry.Get() == target.registry && cfg.SpeechStore.Snapshot().Revision == target.revision
 }
 
 func (v *voiceService) transcribe(w http.ResponseWriter, r *http.Request) {
 	// Leave the deadline in place for net/http's drain on early rejection.
 	control := http.NewResponseController(w)
 	_ = control.SetReadDeadline(time.Now().Add(30 * time.Second))
-	target, ok := speechProvider(v.web.cfg)
+	target, ok := speechProvider(v.web.cfg, v.web.cfg.SpeechStore.Snapshot())
 	if !ok {
 		voiceHTTPError(w, http.StatusServiceUnavailable, "transcription_unavailable")
 		return
@@ -114,8 +118,7 @@ func (v *voiceService) transcribe(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Connection", "close")
 	}
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 		voiceHTTPError(w, http.StatusRequestEntityTooLarge, "audio_too_long")
 		return
 	}

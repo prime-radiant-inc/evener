@@ -89,7 +89,6 @@ var (
 	EVENERRunDir                      = Var{Name: "EVENER_RUN_DIR", Summary: "Rendezvous directory passed by evener-hub to spawned daemons.", Visibility: Internal}
 	EVENERAppsDir                     = Var{Name: "EVENER_APPS_DIR", Summary: "Persistent HTML authoring directory for this session.", Visibility: Internal}
 	EVENERScratchDir                  = Var{Name: "EVENER_SCRATCH_DIR", Summary: "Session-scoped private scratch directory provided to agent subprocesses.", Visibility: Internal}
-	EVENERSpeechProvider              = Var{Name: "EVENER_SPEECH_PROVIDER", Summary: "Hub provider instance for push-to-talk transcription using whisper-large-v3. Unset or empty disables transcription.", Visibility: Public}
 	EVENERStateDir                    = Var{Name: "EVENER_STATE_DIR", Summary: "Overrides the per-invocation project/session state directory (one-shot `evener --state-dir`, hub-spawned daemons, `evener doctor`); does not override the Evener state root (see XDG_STATE_HOME).", Visibility: Public}
 
 	LLMModel    = Var{Name: "LLM_MODEL", Summary: "Model for llmcall when --model is unset; checked before EVENER_MODEL.", Visibility: Public}
@@ -234,7 +233,6 @@ var allVars = []Var{
 	EVENERRunDir,
 	EVENERAppsDir,
 	EVENERScratchDir,
-	EVENERSpeechProvider,
 	EVENERStateDir,
 	LLMModel,
 	LLMProvider,
