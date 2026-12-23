@@ -204,6 +204,7 @@ export class SessionActivityStore {
   private lease: ThreadSubscriptionLease | null = null;
   private disposed = false;
   private generation = 0;
+  private metadataBoundary = 0;
   private readonly jobPages = new WeakMap<JobActivityJob, string>();
   private samplingJobs = false;
   private runtimeThreadId: string | null = null;
@@ -476,6 +477,7 @@ export class SessionActivityStore {
       this.client.onStateChange((state) => {
         if (state === "ready") return;
         this.generation += 1;
+        this.metadataBoundary = this.generation;
         for (const resource of resources) {
           const read = this.reads[resource];
           this.cancelTimer(read);
@@ -1840,6 +1842,8 @@ export class SessionActivityStore {
         // The server may already have emitted a reply before the alias was
         // cleared. It must not publish after this resync boundary.
         this.generation += 1;
+        const generation = this.generation;
+        this.metadataBoundary = generation;
         this.runtimeThreadId = notification.params.threadId;
         // The recovery thread read is newer than any status cached before the
         // interruption, even when it names the same thread.
@@ -1862,7 +1866,6 @@ export class SessionActivityStore {
         // thread being left behind.
         if (!replaced && this.lease) {
           const lease = this.lease;
-          const generation = this.generation;
           // Let every notification listener for this resync run first: the
           // subscription registry advances its resync revision there, so the
           // refresh read is issued against the new boundary.
@@ -1913,21 +1916,20 @@ export class SessionActivityStore {
   }
 
   private refreshThreadMetadata(lease: ThreadSubscriptionLease, generation: number, attempt = 0): void {
-    if (this.disposed || this.lease !== lease) return;
-    if (generation !== this.generation) {
+    const stale = () => {
+      // Resync and reconnect own their own recovery. Only a replacement
+      // activity context needs this read restarted under its new generation.
+      if (this.disposed || this.lease !== lease || generation < this.metadataBoundary) return true;
+      if (generation === this.generation) return false;
       const next = this.generation;
       void Promise.resolve().then(() => this.refreshThreadMetadata(lease, next));
-      return;
-    }
+      return true;
+    };
+    if (stale()) return;
     void lease
-      .read({ includeTurns: false })
+      .refreshMetadata()
       .then((response) => {
-        if (this.disposed || this.lease !== lease) return;
-        if (generation !== this.generation) {
-          const next = this.generation;
-          void Promise.resolve().then(() => this.refreshThreadMetadata(lease, next));
-          return;
-        }
+        if (stale()) return;
         const metadata = lease.metadata();
         if (!metadata) return;
         if (this.state.context && this.state.context.sessionId !== metadata.sessionId) return;
@@ -1945,12 +1947,7 @@ export class SessionActivityStore {
         this.publish({ runtime: this.seedEscalations(metadata) });
       })
       .catch((error: unknown) => {
-        if (this.disposed || this.lease !== lease || permanentError(error)) return;
-        if (generation !== this.generation) {
-          const next = this.generation;
-          void Promise.resolve().then(() => this.refreshThreadMetadata(lease, next));
-          return;
-        }
+        if (permanentError(error) || stale()) return;
         const delay = Math.min(1000 * 2 ** Math.min(attempt, 5), 30000);
         this.clock.setTimeout(() => this.refreshThreadMetadata(lease, generation, attempt + 1), delay);
       });

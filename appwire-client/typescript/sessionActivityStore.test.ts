@@ -465,6 +465,104 @@ test("a resync refreshes thread metadata even when the summary read had failed",
   expect(callsTo(client, "thread/read")).toBe(before + 1);
 });
 
+test.each(["resync", "reconnect"])("session and subtree share one refresh and fence it across %s", async (boundary) => {
+  const client = activityClient();
+  const stores = [owner(client), owner(client, "subtree")];
+  for (const store of stores) store.start();
+  await Promise.all(stores.map((store) => activityState(store, () => store.getSnapshot().runtime !== null)));
+  expect(callsTo(client, "thread/read")).toBe(1);
+
+  const resync = () =>
+    client.emitNotification({ method: "evener/thread/resync", params: { ref: activityRef, threadId: "session" } });
+  const pending = deferred<ThreadReadResponse>();
+  client.on("thread/read", () => pending.promise);
+  resync();
+  await vi.advanceTimersByTimeAsync(0);
+  const refresh = { ref: activityRef, includeTurns: false, subscribe: false, replaceSubscription: false };
+  expect(
+    client.calls
+      .filter(({ method }) => method === "thread/read")
+      .slice(1)
+      .map(({ params }) => params),
+  ).toEqual([refresh]);
+
+  const fresh = threadFixture();
+  client.on("thread/read", () => ({
+    thread: { ...fresh.thread, evener: { ...fresh.thread.evener, askPending: true } },
+  }));
+  if (boundary === "resync") resync();
+  else {
+    client.emitStateChange("reconnecting");
+    client.emitReady();
+  }
+  await Promise.all(
+    stores.map((store) => activityState(store, () => store.getSnapshot().runtime?.askPending === true)),
+  );
+  pending.resolve(threadFixture());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(callsTo(client, "thread/read")).toBe(3);
+  for (const store of stores) expect(store.getSnapshot().runtime?.askPending).toBe(true);
+
+  client.on("thread/read", () => threadFixture());
+  resync();
+  await Promise.all(
+    stores.map((store) => activityState(store, () => store.getSnapshot().runtime?.askPending === false)),
+  );
+  expect(callsTo(client, "thread/read")).toBe(4);
+  expect(stores.map((store) => store.getSnapshot().summary?.scope)).toEqual(["session", "subtree"]);
+});
+
+test.each([false, true])(
+  "the surviving scope recovers after the first resync reader leaves (retry: %s)",
+  async (retry) => {
+    const client = activityClient();
+    const session = owner(client),
+      subtree = owner(client, "subtree");
+    session.start();
+    subtree.start();
+    await activityState(subtree, () => subtree.getSnapshot().runtime !== null);
+    let pending = deferred<ThreadReadResponse>();
+    client.on("thread/read", ({ includeTurns, requestGeneration }) =>
+      includeTurns || requestGeneration ? threadFixture() : pending.promise,
+    );
+    client.emitNotification({ method: "evener/thread/resync", params: { ref: activityRef, threadId: "session" } });
+    await vi.advanceTimersByTimeAsync(0);
+    session.dispose();
+    expect(callsTo(client, "thread/read")).toBe(2);
+    const reader = acquireThreadSubscription(client, activityRef);
+    await Promise.all([
+      reader.read({ includeTurns: true }),
+      reader.read({ includeTurns: false, requestGeneration: 3 }),
+    ]);
+    reader.release();
+    if (retry) {
+      pending.reject(new WireError("temporary failure", -32000, { retryDisposition: "automatic" }));
+      await vi.advanceTimersByTimeAsync(999);
+      expect(callsTo(client, "thread/read")).toBe(4);
+      pending = deferred<ThreadReadResponse>();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(callsTo(client, "thread/read")).toBe(5);
+    }
+    client.emitNotification({
+      method: "thread/status/changed",
+      params: { ref: activityRef, threadId: "session", status: { type: "awaiting" }, askPending: true },
+    });
+    const { thread } = threadFixture();
+    pending.resolve({
+      thread: { ...thread, evener: { ...thread.evener, awaitingAnswer: true } },
+      bootGeneration: "boot-b",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(subtree.bootGeneration).toBe("boot-b");
+    expect(subtree.getSnapshot().runtime).toMatchObject({
+      askPending: true,
+      awaitingAnswer: true,
+      status: { type: "awaiting" },
+    });
+    expect(session.getSnapshot().runtime).toBeNull();
+  },
+);
+
 test("a resync retries recovery metadata after a transient read failure", async () => {
   const client = runtimeClient();
   const store = owner(client);
