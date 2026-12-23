@@ -1,4 +1,4 @@
-# Skills and slash commands
+# Skills and commands
 
 Write a skill to have Evener follow your procedure, or a command to get a full prompt from a short name. Both are Markdown files.
 

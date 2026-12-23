@@ -1,4 +1,4 @@
-# Use a local model with Ollama
+# Local models with Ollama
 
 Run Evener on open models served by [Ollama](https://ollama.com/), on your own machine or one you can reach. You don't need an account or API key.
 

@@ -24,3 +24,17 @@ test("every page at the top of docs/ is published, and internals are not", async
     [],
   );
 });
+
+test("a guide's heading is its sidebar title", async () => {
+  const { pages, collapsedGroups } = JSON.parse(
+    await readFile(path.join(root, "docs-site/publication.json"), "utf8"),
+  );
+  const mismatched = [];
+  for (const page of pages) {
+    if (collapsedGroups.includes(page.group) || page.source === "docs/index.md") continue;
+    const text = await readFile(path.join(root, page.source), "utf8");
+    const heading = text.match(/^# (.+)$/m)?.[1];
+    if (heading !== page.title) mismatched.push({ source: page.source, title: page.title, heading });
+  }
+  assert.deepEqual(mismatched, []);
+});

@@ -1,4 +1,4 @@
-# Use Evener on an iPhone
+# iPhone app
 
 Connect your iPhone to your Evener hub to start sessions, follow them and answer questions while you're away from your computer. The agent runs on the hub's machine, never on the phone.
 
@@ -7,9 +7,9 @@ Connect your iPhone to your Evener hub to start sessions, follow them and answer
 It isn't in the App Store and there's no open TestFlight invitation. Either:
 
 - install the build or TestFlight invitation your organization gives you, or
-- [build it from source](../ios/README.md#build-and-run) on a Mac. The [distribution guide](design/mobile/ios-build-distribution.md) covers signing and TestFlight.
+- [build it from source](../ios/README.md#build-and-run) on a Mac.
 
-It needs an iPhone with iOS 27.1 or later. There's no iPad or Android release and no voice conversations. A separate Playdate client lives in [evener-client-playdate](https://github.com/prime-radiant-inc/evener-client-playdate).
+It needs an iPhone with iOS 27.1 or later. There's no iPad or Android release and no voice conversations.
 
 To look around first, open the app and choose **Explore without a hub**.
 
@@ -26,7 +26,7 @@ Keep authentication on. The app accepts an `http://` address, but plain HTTP is 
 1. On the computer, open **Settings → Clients** in the browser and check that the hub address shown is reachable from your phone.
 2. On the iPhone, choose **Scan pairing code**, allow camera access and scan it.
 
-The phone saves the connection and opens the Board.
+The phone saves the connection and opens the **Board**, its list of sessions.
 
 **Keep this code and its link private.** They give full access to your hub until you [rotate the hub token](evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device).
 
@@ -47,7 +47,7 @@ To pair another device from your phone, use **Settings → Current hub → Pair 
 
 ## Work from the phone
 
-- The **Board** lists your sessions. **Needs you** collects questions, sandbox approvals, warnings and restarts.
+- On the **Board**, **Needs you** collects questions, sandbox approvals, warnings and restarts.
 - Open a session and type to continue it. Tap the compose button on the Board to start one, and check the host and project first.
 - Tap **+** to attach photos or files. Type `@` for workspace files or `/` for skills and commands.
 - Tap a tool step to see its output. The sections menu (**Session details**) has files, agents, jobs, tasks and notes.

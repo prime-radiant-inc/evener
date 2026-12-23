@@ -1,6 +1,6 @@
-# Evener hub
+# Run the hub
 
-Run the hub, keep it running, reach it from your other devices, and upgrade it safely. The hub is the program behind the web app: it starts your sessions and keeps their history. If you're new, start with [Get started](getting-started.md).
+Run the hub, keep it running, reach it from your other devices, and upgrade it safely. The hub is the program behind the web app: it starts your sessions and keeps their history. If you're new, start with [Your first task](getting-started.md).
 
 ## Start the hub
 
@@ -24,7 +24,7 @@ To check that it's up:
 curl -fsS http://127.0.0.1:9180/api/health
 ```
 
-That doesn't test your model provider. To set one up, see [Connecting a provider](connecting-a-provider.md).
+That doesn't test your model provider. To set one up, see [Connect a model](connecting-a-provider.md).
 
 <a id="trust-boundary"></a>
 
@@ -48,9 +48,7 @@ The hub speaks plain HTTP. Don't put it directly on a network you don't trust.
 - **Over a VPN or private network:** firewall the port to the people who should have it, *then* change the listen address.
 - **Behind an HTTPS proxy:** set `public_url` to the `https://` address. Have the proxy mark the cookie `Secure`, pass WebSockets, and keep `/auth/` paths out of its logs.
 
-For machines the hub should run work on, see [Remote hubs](evener-hub-remote-operations.md).
-
-`evener hub attach --stdio`, run on the hub's machine, connects a program's input and output to the running hub. The hub uses it over SSH to reach other machines.
+For machines the hub should run work on, see [Remote machines](evener-hub-remote-operations.md).
 
 ## Keep it running
 

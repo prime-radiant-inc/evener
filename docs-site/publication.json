@@ -77,13 +77,13 @@
     {
       "source": "docs/worktrees.md",
       "path": "docs/worktrees.md",
-      "title": "Parallel work with worktrees",
+      "title": "Worktrees",
       "group": "Everyday use"
     },
     {
       "source": "docs/schedules.md",
       "path": "docs/schedules.md",
-      "title": "Schedules",
+      "title": "Scheduled jobs",
       "group": "Everyday use"
     },
     {
@@ -131,7 +131,7 @@
     {
       "source": "docs/sandboxing.md",
       "path": "docs/sandboxing.md",
-      "title": "Access and sandboxing",
+      "title": "Sandboxing",
       "group": "Set it up your way"
     },
     {
@@ -149,7 +149,7 @@
     {
       "source": "docs/skills.md",
       "path": "docs/skills.md",
-      "title": "Skills",
+      "title": "Skills and commands",
       "group": "Extend"
     },
     {

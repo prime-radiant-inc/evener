@@ -10,7 +10,7 @@ Ask Evener, in a session on the hub's machine:
 
 Say when it should run, which project it's for and what it must not do. Nobody is watching a scheduled run, and Evener doesn't ask before running a command. If a limit has to hold, tell Evener to run the job in a read-only [sandbox](sandboxing.md).
 
-Then open `/schedules` in the browser, or run **Open schedules** from the command palette. Check the next run time, and choose **Run now** to try it.
+Then run **Open schedules** from the command palette (`Cmd+K` or `Ctrl+K`), or open `http://127.0.0.1:9180/schedules`. Check the next run time, and choose **Run now** to try it.
 
 ## Keep the conversation or start fresh
 

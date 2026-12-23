@@ -11,7 +11,7 @@ Evener runs coding agents on your own machines and gives you one place to follow
 - **Run several agents on one repository:** [worktrees](worktrees.md)
 - **Use Claude Code, Codex or another agent:** [external harnesses](external-harnesses.md)
 - **Limit what an agent can touch:** [sandboxing](sandboxing.md) and [security](security.md)
-- **Work on another machine:** [remote hosts](evener-hub-remote-operations.md)
+- **Work on another machine:** [remote machines](evener-hub-remote-operations.md)
 - **Use your phone:** [iPhone app](native-app.md)
 - **Run something every morning:** [scheduled jobs](schedules.md)
 - **Teach it how your team works:** [skills, plugins, hooks and MCP](extensions.md)
@@ -25,6 +25,6 @@ Evener runs coding agents on your own machines and gives you one place to follow
 - [Configuration](configuration.md) and [providers and models](llm-providers.md)
 - [Running a hub](evener-hub.md) and [upgrading](../UPGRADING.md)
 
-Building a client? See [integrations](integrations.md), the [AppWire protocol](appwire-protocol.md) and [device pairing](device-pairing.md). Exact file formats for everything else are under **Reference** in the sidebar. Evener reads the same pages when you ask it to change a setting.
+Building a client? See [integrations](integrations.md), the [AppWire protocol](appwire-protocol.md) and [device pairing](device-pairing.md). Exact file formats are under **Reference** in the sidebar.
 
 Changing Evener's code? See [internals](internals/README.md) and [developing Evener](developing-evener/README.md).

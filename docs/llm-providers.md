@@ -1,6 +1,6 @@
 # Providers and models
 
-Choose which model does your work, switch between them, and know what happens at limits and what you pay. If nothing is connected yet, start with [Connecting a provider](connecting-a-provider.md).
+Choose which model does your work, switch between them, and know what happens at limits and what you pay. If nothing is connected yet, start with [Connect a model](connecting-a-provider.md).
 
 <a id="the-implicit-provider-list"></a>
 
@@ -83,7 +83,7 @@ Your provider bills you, and Evener has no spending limit. Set one with the prov
 
 Session details show token counts and, when the model has a published price, a **Cost** figure marked `~`. It's an estimate from list prices, not your bill. GitHub Copilot models show no cost, though they still count against your plan.
 
-Evener also makes side calls, such as naming sessions, usually with a cheaper model from the same provider. Subagents are billed too.
+Evener also makes side calls, such as naming sessions, usually with a cheaper model from the same provider. Delegates are billed too.
 
 <a id="image-recovery"></a>
 

@@ -9,7 +9,7 @@ Change how new sessions run: the model, reasoning effort, sandbox, limits and ex
 | Defaults for all new sessions on a host | **Settings → Agent setup → Session defaults** |
 | Defaults for one project | the project's menu in the sidebar, **Project settings** |
 | Just one session | the options on **New session** |
-| Models, endpoints and API keys | [Connect a provider](connecting-a-provider.md) |
+| Models, endpoints and API keys | [Connect a model](connecting-a-provider.md) |
 | Plugins | **Extensions → Plugins** |
 | MCP servers | **Settings → Extensions → MCP servers** |
 | Custom agents | **Settings → Agent setup → Agents** |
@@ -54,9 +54,9 @@ Trusting it doesn't audit the plugins or hooks it points to.
 
 <a id="merge-rules"></a>
 
-## The sandbox floor on a single launch
+## Require a sandbox for new sessions
 
-If the host's session defaults set a sandbox other than off, a single launch can match or tighten it, and the hub refuses a weaker one.
+If a host's session defaults turn the sandbox on, choosing a weaker mode on **New session** is refused. You can still choose a stricter one.
 
 ## Keep secrets out of launch settings
 

@@ -1,16 +1,16 @@
-# Remote hubs
+# Remote machines
 
 Run Evener on another machine, on its own or managed from the hub you already use. Sessions run where the code is: files, commands, provider keys and saved history all belong to that machine, not to your laptop.
 
 ## Just one remote machine
 
-Install Evener there ([Get started](getting-started.md)), run `evener hub`, and tunnel to it from your laptop:
+Install Evener there ([Your first task](getting-started.md)), run `evener hub`, and tunnel to it from your laptop:
 
 ```sh
 ssh -N -L 9180:127.0.0.1:9180 you@hubmachine
 ```
 
-Open the sign-in link from the remote machine in your laptop's browser. If port 9180 is busy on your laptop, use `-L 19180:127.0.0.1:9180` and change the port in the link. Then [connect a provider](connecting-a-provider.md) on that machine.
+Open the sign-in link from the remote machine in your laptop's browser. If port 9180 is busy on your laptop, use `-L 19180:127.0.0.1:9180` and change the port in the link. Then [connect a model](connecting-a-provider.md) on that machine.
 
 For other ways in, see [Reach it from another device](evener-hub.md#reach-it-from-another-device).
 

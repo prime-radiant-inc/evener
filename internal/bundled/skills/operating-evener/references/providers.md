@@ -21,6 +21,8 @@ The first lists instances and where each credential comes from. The second shows
 
 These contact remote services: `providers list --check`, `providers probe`, `providers add` (unless `--no-probe`) and `models refresh`. `probe --write` and `add` change `providers.toml`.
 
+`models inspect` resolves credentials, so it runs any `$(command)` in that instance's `api_key` or `credential_headers`. `providers list` without `--check` does not.
+
 ## Commands
 
 | Command | What it does |

@@ -87,7 +87,7 @@ With the network on, macOS `restricted` limits commands to TCP, UDP, the DNS res
 
 ## Hooks and MCP programs
 
-Configured hook and stdio MCP program directories are added to commands' read and execute access in every mode. Project `.evener/mcp.json` adds no roots. Paths at or above the home directory, worktree or a temp root, shallower than two components, or under a masked path are not granted. A hook or server the sandbox can't serve fails alone; the session continues. A `PreToolUse` hook that can't start refuses the tool call it guards.
+Configured hook and stdio MCP program directories are added to commands' read and execute access in every mode. Project `.evener/mcp.json` adds no roots. Paths at or above the home directory, worktree or a temp root, shallower than two components, or under a masked path are not granted. A hook or server the sandbox can't serve fails alone; the session continues. If the sandbox refuses to start a `PreToolUse` hook, the tool call it guards is refused.
 
 ## Delegates
 

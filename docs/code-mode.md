@@ -1,6 +1,6 @@
 # Code Mode
 
-Code Mode lets the agent write JavaScript that calls its tools, so it can search many files or digest huge logs and bring back only the result. Use it for large audits, noisy output or many parallel subagents. For a small edit, leave it off.
+Code Mode lets the agent write JavaScript that calls its tools, so it can search many files or digest huge logs and bring back only the result. Use it for large audits, noisy output or many parallel [delegates](concepts.md#delegates-jobs-and-watches). For a small edit, leave it off.
 
 ## Turn it on
 
@@ -15,14 +15,14 @@ evener --code-mode --model provider/model 'Audit every Go package for unchecked 
 | Flag | Meaning |
 | --- | --- |
 | `--code-mode` | Adds a `run_code` tool next to the usual ones |
-| `--tool-mode code_mode_only` | Turns Code Mode on and routes file, shell and search work through `run_code`. The default is `hybrid`; `direct` is the third value |
-| `--code-llm-model` | Model for the sub-model queries the code makes |
+| `--tool-mode code_mode_only` | Turns Code Mode on and routes file, shell and search work through `run_code`. The default is `hybrid`; `direct` leaves `run_code` out |
+| `--code-llm-model` | Model for the extra calls the code makes |
 
-Those sub-model queries and subagents are extra model calls, so they cost money too.
+The code can call a model and start delegates itself, and those calls cost money too.
 
 ## What you'll see
 
-In the browser, each `run_code` call shows as a code cell with the JavaScript source, the tools, sub-model queries and subagents it ran, timings and output. On iPhone it looks like other tool results.
+In the browser, each `run_code` call shows as a code cell with the JavaScript source, the tools, model calls and delegates it ran, timings and output. On iPhone it looks like other tool results.
 
 ## What the code can touch
 

@@ -121,4 +121,4 @@ Command and skill bodies are sent to the model verbatim, so keep secrets out of 
 
 ## Clients
 
-Programs that drive Evener over AppWire send skill and command selections as input items. See [the AppWire protocol](https://evener.org/docs/appwire-protocol.html).
+Programs that drive Evener over AppWire send skill and command selections as input items. See [the AppWire protocol](https://evener.org/docs/reference/appwire.html).

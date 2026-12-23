@@ -10,7 +10,7 @@ evener --model provider/model "Explain this repository" # run one task in this d
 evener --resume-last "Continue and report what remains" # pick up your last session here
 ```
 
-`evener hub` prints the address to open; see [Get started](getting-started.md). `--resume-last` reuses that session's model.
+`evener hub` prints the address to open; see [Your first task](getting-started.md). `--resume-last` reuses that session's model.
 
 ## Run one task
 
@@ -21,7 +21,7 @@ evener --model provider/model --timeout 2m --max-rounds 8 --sandbox read-only --
 
 **By default the sandbox is off and network access is on.** A prompt is not an access control. Before an unattended run, review project instructions, hooks, plugins and MCP servers, and use a disposable checkout with only the credentials the task needs. If the sandbox can't be set up, the run fails. Don't retry without it.
 
-A new task needs `--model provider/model` or `EVENER_MODEL`; the flag wins. The web app's model choice doesn't apply. For scripts, see [Automate a task](automation.md).
+A new task needs `--model provider/model` or `EVENER_MODEL`; the flag wins. The web app's model choice doesn't apply. For scripts, see [Scripts, CI and Managers](automation.md).
 
 ### Input
 
@@ -82,7 +82,7 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 | Command | Use |
 | --- | --- |
 | `serve` | Run one session's HTTP/AppWire daemon. Default address: `127.0.0.1:9131`. |
-| `hub` | Run the web app and route clients to sessions. Subcommands: `attach`, `endpoint`, `login-url`, `restart`. See [Evener hub](evener-hub.md). |
+| `hub` | Run the web app and route clients to sessions. Subcommands: `attach`, `endpoint`, `login-url`, `restart`. See [Run the hub](evener-hub.md). |
 | `launch-check` | Validate a provider/model before starting work. |
 | `models` | `list`, `inspect`, `refresh`: the model registry. |
 | `providers` | `list`, `probe`, `add`: provider connections. A probe contacts the provider. |

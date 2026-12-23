@@ -135,7 +135,6 @@ MCP servers you launched with **keep network access when the network is off**. T
 - **Sockets in other delegates' scratch.** On Linux, `read-only` and `workspace-write` commands can connect to a socket another delegate of the session left in its temp directory.
 - **Local sockets on macOS.** With the network on, only `restricted` narrows which ones a command can reach.
 - **Other processes running as you.** The sandbox confines the session, not them.
-- **External harnesses.** They run outside Evener's sandbox.
 - **Code Mode on a host with no sandbox support.** Its [JavaScript worker](code-mode.md) then runs unconfined.
 
 Exact grants per mode, cache behavior and macOS differences are in the [sandbox reference](../internal/bundled/skills/operating-evener/references/sandboxing.md).

@@ -1,4 +1,4 @@
-# Security, privacy, and storage
+# Security
 
 Where your data goes, how to protect your hub and keys, and how to back up what Evener stores. Read this before you give a session sensitive work.
 

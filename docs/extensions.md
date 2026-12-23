@@ -22,7 +22,7 @@ Evener also ships with [built-in skills](skills.md#bundled-skills) and two [bund
 
 ## Know what you're trusting
 
-Read its files before you enable it.
+Read an extension's files before you enable it.
 
 - **Plugins, hooks and MCP servers run code.** Installing a plugin means trusting its author.
 - **A repository can bring its own.** Check its `.evener/mcp.json` before you start a session in it: MCP servers listed there run on your machine. Its skills and commands go into the model's context.

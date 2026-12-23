@@ -1,4 +1,4 @@
-# Connect MCP tools
+# MCP servers
 
 Connect an MCP (Model Context Protocol) server to give Evener tools it doesn't have, such as access to a service you use or your own program.
 
@@ -64,7 +64,7 @@ Remove the server's entry and start a new session. There's no per-server disable
 
 ## Try it with the example server
 
-This [echo server](examples/extensions/mcp-server/main.go) contacts nothing. You need Go and the [example checkout](getting-started.md#optional-disposable-exercise). From the checkout root:
+This [echo server](examples/extensions/mcp-server/main.go) contacts nothing. You need Go and the [example checkout](getting-started.md#optional-disposable-exercise). If you deleted it, run `git clone --depth 1 https://github.com/prime-radiant-inc/evener.git evener-docs`. From that directory:
 
 ```bash
 example_dir=$(mktemp -d)

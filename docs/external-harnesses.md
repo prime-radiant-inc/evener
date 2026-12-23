@@ -1,4 +1,4 @@
-# External harnesses
+# Claude Code, Codex and others
 
 Run Claude Code, Codex, Pi, OpenCode, Antigravity or your own agent inside Evener, using the Agent Client Protocol (ACP). The agent picks its own model and tools. You get Evener's browser and iPhone interface, history, **Stop**, queueing, steering and permission prompts.
 

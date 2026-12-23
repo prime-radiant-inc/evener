@@ -49,7 +49,7 @@ If installing or loading fails, run `evener plugin doctor` or ask Evener about t
 
 ## Load a local plugin
 
-To try a plugin from a folder, without installing it, pass `--plugin-dir`, or add the folder under **Plugins → Directories**. With the [example checkout](getting-started.md#optional-disposable-exercise), from the `evener-docs` directory:
+To try a plugin from a folder, without installing it, pass `--plugin-dir`, or add the folder under **Plugins → Directories**. With the [example checkout](getting-started.md#optional-disposable-exercise), from the `evener-docs` directory (`git clone --depth 1 https://github.com/prime-radiant-inc/evener.git evener-docs` if you deleted it):
 
 ```bash
 evener --model provider/model --sandbox read-only --plugin-dir ./docs/examples/extensions/hello-plugin "/hello-plugin:hello world"

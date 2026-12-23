@@ -172,7 +172,7 @@ You can delete `evener-first-task` and `evener-docs` once the session has finish
 <details>
 <summary>Do the same thing from the command line</summary>
 
-The command line doesn't need the hub. From `evener-first-task`, with `provider/model` replaced by a model you have connected:
+The command line doesn't need the hub. From `evener-first-task`, with `provider/model` replaced by a model you have connected (`evener models list` shows them):
 
 ```sh
 evener --model provider/model --timeout 2m --max-rounds 8 --sandbox workspace-write "$(cat <<'PROMPT'

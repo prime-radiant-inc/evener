@@ -1,4 +1,4 @@
-# Integrate with Evener
+# Build an integration
 
 Use AppWire, Evener's WebSocket protocol, when your application needs to list sessions, follow output or control running work. For a one-shot script, the [CLI](automation.md) is enough.
 

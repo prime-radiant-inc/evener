@@ -1,4 +1,4 @@
-# Automate a task
+# Scripts, CI and Managers
 
 Run Evener from a script or CI job and check what it did. For work on a timetable, see [scheduled jobs](#scheduled-jobs). To have one session watch and steer others, start a [Manager](#manager-sessions).
 
@@ -53,7 +53,7 @@ Parse stdout, validate it against the same schema and check the content. A model
 
 ## Handle completion, cancellation and retries
 
-- **Wait for the process to exit.** It can keep working after the first answer while background jobs and subagents finish. Detached processes can outlive it, so don't let an unattended run start them.
+- **Wait for the process to exit.** It can keep working after the first answer while background jobs and delegates finish. Detached processes can outlive it, so don't let an unattended run start them.
 - **Set two deadlines:** `--timeout` and your CI job's. The first SIGINT or SIGTERM asks for a clean stop; a second forces exit and can lose saved state.
 - **A provider usage limit fails the run.** A one-shot run doesn't wait for the reset.
 - **Look before you retry.** Running the same prompt again can repeat commands and external writes. Inspect the session and filesystem, then continue with `--resume SESSION_ID` or start over with the old context with `--resume-with SESSION_ID`. Neither guarantees something happens only once. See [resume a session](cli.md#resume-or-inspect-a-saved-session).

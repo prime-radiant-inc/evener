@@ -19,12 +19,10 @@ Connect on the host that will run your session. In a browser connected to a remo
 
 You need a running [hub](getting-started.md) and a key from your provider.
 
-1. Open **New session**.
-2. Select **Connect provider** and choose your provider. **Show all providers** opens the full list.
+1. Open **New session** and select **Connect provider**. If the button isn't there, this machine already has a provider. Add another under **Settings → Providers & credentials → Connect provider**.
+2. Choose your provider. **Show all providers** opens the full list.
 3. Paste the key itself into **API key** (the key, not an environment variable's name). **Get an API key** takes you to the provider's key page.
 4. Select **Save and test**.
-
-The **Connect provider** button shows only while the host has no usable provider. To add another, go to **Settings → Providers & credentials → Connect provider**.
 
 Evener saves the key on the host and asks the provider for its model list. When that works, the dialog closes and your draft is still there. Check the model and **Effective access**, then select **Start**. The access setting limits what tools can do; instructions in your task don't.
 
