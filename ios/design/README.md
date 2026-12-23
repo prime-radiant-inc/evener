@@ -490,8 +490,8 @@ approval leaves a plain row ("Allowed once · …/billing/v2/invoice.proto"),
 and a failed turn leaves a fold row with the diamond.
 
 In code `NeedsYouCard` is the card: raised, a 1 pt hairline edge,
-`Radius.surface`, 16 inside, the mark and state word 8 apart, 8
-between its header lines and 14 above its actions.
+`Radius.surface`, 16 inside, the mark and state word 8 apart, and 8
+between its parts.
 
 ### Inset blocks
 
@@ -513,8 +513,9 @@ false a line scrolls sideways, where it is true the line wraps.
   `delegate_send` result scroll sideways, as a reply's do. Arguments wrap,
   and a prose result is inline Markdown capped at three lines.
   A wide table fades out at its edge into the environment value
-  `contentGround`: `Theme.inset` in the block a row opens, `Theme.paper`
-  everywhere else.
+  `contentGround`: `Theme.inset` in the block a row opens, `Theme.raised`
+  on a card in the dock, such as a question's, and `Theme.paper` everywhere
+  else.
 - An error's text in an opened call: set in `code`, and "wraps" (board 3).
   Windowing limits how many lines show; a long line wraps to at most three
   drawn lines and is then cut at its end.
@@ -700,7 +701,6 @@ the same change.
 | No tint grounds (board 2) | `Signal.tint` is the ground behind command output that colors its background (`CommandOutputView.swift`) |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
 | At the accessibility sizes a Needs you row's state word has its own line, its project and age are the last one, and no line starts with a dot (board 21) | They share one line, which wraps, so the age can start a line with its dot (`BoardSessionRow.swift`) |
-| Card: 8 between its parts | `NeedsYouCard` has 14 above its actions where they stand under its words |
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size, so a button is full width only where its call site widens the label. Retry on the Board's failed card (`FailedCard` in `BoardDeck.swift`) is one that still hugs |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | A long notice has the sent message's menu on touch and hold, folded or opened (board 3) | Only a notice that opens in its own line gets it: `FoldedNotice` (`Transcript/NoticeViews.swift`) attaches `messageMenu` only when `NoticeWords.wholeText` is set. Two kinds get none. A notice whose long text opens beneath a short caption (a compaction summary, handed-over notes, a refreshed memory, a hook's output) opens a body with `textSelection(.enabled)` and no menu, so nothing copies the whole notice. A notification row's folded words (`NotificationRow` in `NoticeViews.swift` calls `FoldedNotice` without `wholeText`) have no menu either |
