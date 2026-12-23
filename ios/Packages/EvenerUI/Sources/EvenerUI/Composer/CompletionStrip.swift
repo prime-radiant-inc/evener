@@ -176,6 +176,11 @@ struct CompletionStrip: View {
             .font(.subheadline)
             .buttonStyle(.borderless)
             .accessibilityIdentifier("completion.results")
+            .onDisappear {
+                // A later mention never opens on these matches.
+                files = []
+                filesFailed = false
+            }
             .task(id: launchContext) {
                 guard case .launch(let launch) = target, launchContext != nil else { return }
                 launchCatalog = []
@@ -186,9 +191,14 @@ struct CompletionStrip: View {
                 } catch { if !Task.isCancelled { catalogFailed = true } }
             }
             .task(id: token) {
-                files = []
-                filesFailed = false
-                guard token.first == "@" else { return }
+                guard !Task.isCancelled else { return }
+                guard token.first == "@" else {
+                    files = []
+                    filesFailed = false
+                    return
+                }
+                // What is shown stays until this query is answered, so the
+                // list and the box under it hold still between keystrokes.
                 do {
                     try await Task.sleep(for: .milliseconds(100))
                     let query = String(token.dropFirst())
@@ -197,8 +207,16 @@ struct CompletionStrip: View {
                     case .session(let scope): matches = try await scope.fileMatches(query)
                     case .launch(let launch): matches = try await launch.fileMatches(query)
                     }
-                    if !Task.isCancelled { files = matches }
-                } catch { if !Task.isCancelled { filesFailed = true } }
+                    if !Task.isCancelled {
+                        files = matches
+                        filesFailed = false
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        files = []
+                        filesFailed = true
+                    }
+                }
             }
         }
     }
