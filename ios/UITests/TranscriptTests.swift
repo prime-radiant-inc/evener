@@ -1275,7 +1275,9 @@ final class TranscriptTests: EvenerUITestCase {
             let report = waitFor("evidence.error")
             waitUntilStill(report, "the report is drawn")
             let window = app.windows.firstMatch.frame
-            for _ in 0..<40 where report.frame.maxY > window.maxY - 80 { drag(page, by: -400) }
+            // Flicked: a slow drag can become a touch and hold, which opens
+            // the report's menu.
+            for _ in 0..<40 where report.frame.maxY > window.maxY - 80 { page.swipeUp() }
             waitUntilStill(report, "the page is at rest")
             let before = report.frame
             XCTAssertLessThan(before.maxY, window.maxY - 40, "growing \(growing): the report's end is not on screen")
