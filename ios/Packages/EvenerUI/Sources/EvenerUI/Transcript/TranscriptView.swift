@@ -829,6 +829,7 @@ private struct TranscriptList: View {
             if let questionAnswered {
                 QuestionDock(scope: scope, answered: questionAnswered)
                     .focused($questionFocused)
+                    .preference(key: FieldTyping.self, value: questionFocused)
                     .onChange(of: questionFocused) { _, focused in
                         // Release the opening hold on the prompt so the
                         // answer and Send rise with the keyboard.

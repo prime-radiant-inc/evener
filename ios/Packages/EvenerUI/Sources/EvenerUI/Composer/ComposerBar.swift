@@ -65,6 +65,7 @@ struct ComposerBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dock.composer")
         }
+        .preference(key: FieldTyping.self, value: focused)
         .sheet(item: $invoked, onDismiss: {
             if restoreFocusAfterPicker {
                 restoreFocusAfterPicker = false

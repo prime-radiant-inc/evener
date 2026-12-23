@@ -19,11 +19,15 @@ private struct ConversationTitle: ViewModifier {
     /// Whether the transcript has content scrolled up under the heading. The
     /// transcript sets it from its scroll geometry.
     @State private var contentUnderHeading = false
+    @Environment(\.typingInShortWindow) private var typingInShortWindow
     /// How far below the heading the transcript reaches full strength.
     private static let fadeHeight: CGFloat = 30
 
     func body(content: Content) -> some View {
-        let headingShown = showsHeading(readingBack: hidden, finding: scope.presentation.find != nil)
+        // Typing in a short window takes the heading away whatever the
+        // person's scrolling says, and leaves that as it was.
+        let headingShown = !typingInShortWindow
+            && showsHeading(readingBack: hidden, finding: scope.presentation.find != nil)
         // At rest at its top the first row stands clear of the fade, and the
         // transcript's own bar for located history must not be veiled by it.
         let showsFade = headingShown && contentUnderHeading
