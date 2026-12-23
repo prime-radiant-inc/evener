@@ -274,16 +274,17 @@ Full-mode harness adapters:
 On harnesses that support compaction (`claude` and `pi`), root `full`-mode
 sessions register `compact_context` using a two-phase turn-seam protocol gated
 on the harness advertising the `compact` command in `available_commands_update`.
-Calling `compact_context` durably latches the request in
-`<sessionDir>/acp-compaction.json` and instructs the model to end its turn; at
-the `end_turn` seam (and only when Stop did not cancel the turn), Evener sends
-an internal `/compact` turn (suppressing its chatter from user transcript rows
-and emitting a typed `ContextCompaction` event) followed by an internal
-continuation turn carrying `note_to_self` and any requested `reload_skills`
-bodies. Calling `compact_context` with empty `note_to_self`, empty
-`compaction_instructions`, and omitted `reload_skills` clears any pending note
-without requesting compaction. Stop always cancels the active step and clears
-the latch, and resuming after an unclean exit clears any unfinished latch.
+Calling `compact_context` schedules the request for the active turn and
+instructs the model to end its turn; at the `end_turn` seam (and only when Stop
+did not cancel the turn), Evener sends an internal `/compact` turn (suppressing
+its chatter from user transcript rows and emitting a typed `ContextCompaction`
+event) followed by an internal continuation turn carrying `note_to_self` and any
+requested `reload_skills` bodies. Calling `compact_context` with empty
+`note_to_self`, empty `compaction_instructions`, and omitted `reload_skills`
+clears any pending note without requesting compaction (preserving an earlier
+compaction request if one is already scheduled for that turn). Stop cancels the
+active step and drops any pending request, and a restarted worker never runs a
+request from an earlier process.
 
 When a `full`-mode root delegates to a child harness via `children`, harnesses
 that support `full` mode receive their own headless tools-only Evener host and

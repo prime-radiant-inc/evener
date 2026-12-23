@@ -151,7 +151,6 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			return err
 		}
 		w.openInputStore()
-		w.recoverStaleCompactionLatch()
 		// The store's livelock proves the previous worker is gone: end the
 		// vendor it left running before this worker spawns its own.
 		acpbridge.ReapVendorGroup(stateDir, id)

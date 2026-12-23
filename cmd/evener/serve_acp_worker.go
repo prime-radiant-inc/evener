@@ -26,17 +26,16 @@ import (
 )
 
 type acpRun struct {
-	id                     string
-	claim                  agent.HeadlessInputClaim
-	updates                *acpUpdates
-	done                   chan struct{}
-	stop                   chan struct{}
-	harnessExited          bool
-	suppressUpdates        bool
-	internalCompaction     bool
-	compactedThisTurn      bool
-	compactionStatus       acp.CompactionStatus
-	compactionEventEmitted atomic.Bool
+	id                 string
+	claim              agent.HeadlessInputClaim
+	updates            *acpUpdates
+	done               chan struct{}
+	stop               chan struct{}
+	harnessExited      bool
+	suppressUpdates    bool
+	internalCompaction bool
+	compactedThisTurn  bool
+	compactionStatus   acp.CompactionStatus
 }
 
 const acpHarnessExited = "The harness exited. Saved history is available; start a new thread to continue."
@@ -84,7 +83,6 @@ type acpWorker struct {
 	child             *acpclient.Session
 	active            *acpRun
 	pendingCompaction *acpPendingCompaction
-	seenCompactions   map[acp.CompactionId]struct{}
 	dead              bool
 	pending           map[string]*acpPendingPermission
 	nextPermission    uint64
@@ -234,7 +232,6 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	w.emit(events.New(events.ExecutionEndedData{TurnID: run.id, Status: acpWireTurnStatus(status)}))
 	if w.pendingCompaction != nil && w.pendingCompaction.TurnID == run.id {
 		w.pendingCompaction = nil
-		w.clearCompactionLatchFile()
 	}
 	w.active = nil
 	close(run.done)

@@ -658,14 +658,6 @@ func TestACPTurnSeamCompactionLifecycle(t *testing.T) {
 		if err != nil || res1.IsError {
 			t.Fatalf("compact_context: res=%+v err=%v", res1, err)
 		}
-		// Durable latch file must exist on disk.
-		latchPath, err := w.compactionLatchPath()
-		if err != nil {
-			t.Fatalf("compactionLatchPath: %v", err)
-		}
-		if _, err := os.Stat(latchPath); err != nil {
-			t.Fatalf("expected durable latch file %s to exist, err=%v", latchPath, err)
-		}
 		// Second compaction call in the same turn is refused.
 		resDup, err := w.fullHost.session.InvokeExternalTool(t.Context(), "cmp-call-dup", "compact_context", json.RawMessage(`{"note_to_self":"SECOND_CALL"}`))
 		if err != nil || !resDup.IsError {
@@ -681,11 +673,6 @@ func TestACPTurnSeamCompactionLifecycle(t *testing.T) {
 			defer w.mu.Unlock()
 			return w.active == nil
 		})
-
-		// Latch file must be removed after completion.
-		if _, err := os.Stat(latchPath); !os.IsNotExist(err) {
-			t.Fatalf("expected latch file to be removed after settlement, stat err=%v", err)
-		}
 
 		// Verify peer received exactly 3 prompts: user prompt, /compact KEEP_THIS_42, continuation with note+skill.
 		prompts := readPeerPrompts(t, promptLog)
@@ -799,10 +786,12 @@ func TestACPTurnSeamCompactionLifecycle(t *testing.T) {
 			return w.active == nil
 		})
 
-		// Latch file must be cleared and Step 2 continuation must never have been sent.
-		latchPath, _ := w.compactionLatchPath()
-		if _, err := os.Stat(latchPath); !os.IsNotExist(err) {
-			t.Fatalf("expected latch file removed after Stop, stat err=%v", err)
+		// Step 2 continuation must never have been sent and pending compaction must be cleared.
+		w.mu.Lock()
+		remainingPending := w.pendingCompaction
+		w.mu.Unlock()
+		if remainingPending != nil {
+			t.Fatalf("expected pendingCompaction cleared after Stop, got %+v", remainingPending)
 		}
 		prompts := readPeerPrompts(t, promptLog)
 		if len(prompts) != 2 || prompts[1] != "/compact" {
@@ -810,15 +799,26 @@ func TestACPTurnSeamCompactionLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("recover_stale_compaction_latch", func(t *testing.T) {
+	t.Run("clear_only_clears_note_while_keeping_scheduled_compaction", func(t *testing.T) {
 		w := newTestACPWorker(t)
-		if err := w.writeCompactionLatch(&acpPendingCompaction{TurnID: "old-turn", NoteToSelf: "STALE", Phase: "compacting"}); err != nil {
-			t.Fatalf("writeCompactionLatch: %v", err)
+		w.child = new(acpclient.Session)
+		w.compactCommandAvailable.Store(true)
+		w.active = &acpRun{id: "turn-clear-1", done: make(chan struct{})}
+
+		if _, err := w.handleExternalCompaction(t.Context(), agent.ExternalCompactionRequest{
+			NoteToSelf:             "NOTE_TO_DROP",
+			CompactionInstructions: "KEEP_INSTR",
+		}); err != nil {
+			t.Fatalf("schedule compaction: %v", err)
 		}
-		w.recoverStaleCompactionLatch()
-		latchPath, _ := w.compactionLatchPath()
-		if _, err := os.Stat(latchPath); !os.IsNotExist(err) {
-			t.Fatalf("expected stale latch file removed, stat err=%v", err)
+		if _, err := w.handleExternalCompaction(t.Context(), agent.ExternalCompactionRequest{ClearOnly: true}); err != nil {
+			t.Fatalf("clear-only compaction: %v", err)
+		}
+		w.mu.Lock()
+		pending := w.pendingCompaction
+		w.mu.Unlock()
+		if pending == nil || pending.NoteToSelf != "" || pending.CompactionInstructions != "KEEP_INSTR" {
+			t.Fatalf("pendingCompaction = %+v, want cleared note with preserved CompactionInstructions", pending)
 		}
 	})
 
