@@ -66,16 +66,24 @@ afterEach(() => {
   resetTranscriptViewRegistryForTests();
 });
 
-test.each([10, 2])("same-port opening settlement preserves measured placement with %i visible turns", async (count) => {
-  const initial: CapturedTranscriptView = {
-    anchorId: "restored-3-entry",
-    anchorOffset: 0,
-    normalizedOffset: 0,
-    followingBottom: false,
-  };
-  const initialModel: ThreadModel = { ...makeTranscriptPreviewModel(), ref: REF, turns: [EMPTY] };
+test.each([
+  { count: 10, restored: true },
+  { count: 2, restored: true },
+  { count: 2, restored: false },
+])("same-port opening settlement preserves measured placement: %o", async ({ count, restored }) => {
+  const initial: CapturedTranscriptView | undefined = restored
+    ? {
+        anchorId: "restored-3-entry",
+        anchorOffset: 0,
+        normalizedOffset: 0,
+        followingBottom: false,
+      }
+    : undefined;
+  const turns = [...Array.from({ length: count }, (_, index) => restoredTurn(index)), EMPTY];
+  const initialModel: ThreadModel = { ...makeTranscriptPreviewModel(), ref: REF, turns: restored ? [EMPTY] : turns };
   threadsStore.setState({ threads: new Map([[REF, initialModel]]), localOpenings: new Map([[REF, 1]]) });
-  const geometry = { width: 500, viewportHeight: 600, rowHeights: [0] };
+  const heights = Array<number>(count).fill(96);
+  const geometry = { width: 500, viewportHeight: 600, rowHeights: restored ? [0] : heights };
   const external = installTranscriptGeometry(() => geometry);
   const frames = holdReaderFrames();
   const microtasks = holdMeasurementMicrotasks();
@@ -111,6 +119,7 @@ test.each([10, 2])("same-port opening settlement preserves measured placement wi
         readView={view}
         initialViewCapture={initial}
         listRef={listRef}
+        historyPosition={flow.historyPosition}
         onMeasurementsChange={flow.restoreViewAnchorAfterMeasurement}
       />
     );
@@ -137,17 +146,11 @@ test.each([10, 2])("same-port opening settlement preserves measured placement wi
     expect(port.hasAttribute("data-opening-hold")).toBe(true);
     expect(loadOlder).not.toHaveBeenCalled();
 
-    // Every restored turn renders its item row, and this geometry gives each
-    // one the same stubbed height.
-    geometry.rowHeights = [...Array<number>(count).fill(96)];
+    // A disk miss settles the opening without replacing or resizing any row.
+    geometry.rowHeights = heights;
     act(() =>
       threadsStore.setState({
-        threads: new Map([
-          [
-            REF,
-            { ...initialModel, turns: [...Array.from({ length: count }, (_, index) => restoredTurn(index)), EMPTY] },
-          ],
-        ]),
+        ...(restored && { threads: new Map([[REF, { ...initialModel, turns }]]) }),
         localOpenings: new Map(),
       }),
     );
@@ -165,7 +168,7 @@ test.each([10, 2])("same-port opening settlement preserves measured placement wi
       expect(port.querySelector('[data-view-anchor-id="restored-3-entry"]')?.getBoundingClientRect().top).toBe(0);
       expect(loadOlder).not.toHaveBeenCalled();
     } else {
-      expect(loadOlder).toHaveBeenCalled();
+      expect(loadOlder).toHaveBeenCalledTimes(1);
       expect(demandReadiness.every(Boolean)).toBe(true);
     }
   } finally {

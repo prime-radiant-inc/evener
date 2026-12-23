@@ -802,6 +802,7 @@ function LiveConversationBody({
         readView={seat.readView ?? undefined}
         followingBottom={flow.isFollowingBottom}
         holdsPlace={flow.holdsPlace}
+        historyPosition={flow.historyPosition}
         onAnnounceViewChange={(summary) => {
           announcementSequence.current += 1;
           setViewAnnouncement({ text: `Transcript detail: ${summary}`, key: announcementSequence.current });

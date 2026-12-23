@@ -1196,6 +1196,7 @@ describe("cached outline open", () => {
         followingBottom: flow.isFollowingBottom,
         readerScrolledUp: flow.isReaderScrolledUp,
         holdsPlace: flow.holdsPlace,
+        historyPosition: flow.historyPosition,
         onMeasurementsChange: flow.restoreViewAnchorAfterMeasurement,
         onVisiblePosition: transcript.onVisiblePosition,
         loadOlderRow: hasOlder
@@ -1299,6 +1300,27 @@ describe("cached outline open", () => {
     } finally {
       cleanup();
       geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("resumes live follow after paging through hidden Chat rows without a resize", async () => {
+    const reader = await mountPagingReader(20, { from: 0, to: 80 });
+    try {
+      const port = await reader.mount();
+      fireEvent.wheel(port, { deltaY: -100 });
+      await waitFor(() => expect(reader.shown()).toEqual(reader.keys.slice(0, 40)));
+      await waitFor(() => expect(reader.transcript.loadingOlder).toBe(false));
+      expect(reader.flow.isFollowingBottom()).toBe(false);
+      expect(reader.flow.pillVisible).toBe(true);
+      fireEvent.wheel(port, { deltaY: 100 });
+      await waitFor(() => expect(reader.transcript.hasNewer).toBe(false));
+      expect(reader.shown().at(-1)).toBe(reader.keys[79]);
+      expect(reader.flow.isFollowingBottom()).toBe(true);
+      expect(reader.flow.pillVisible).toBe(false);
+    } finally {
+      cleanup();
+      reader.geometry.restore();
       releaseCachedThreadPreview(REF);
     }
   });
