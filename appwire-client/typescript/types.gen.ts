@@ -1420,6 +1420,11 @@ export interface FavoriteSetResponse {
 }
 
 export interface FeatureSet {
+  /**
+   * SpeechTranscriptionV1 offers POST /api/speech/transcribe for a private
+   * text draft. It requires no session or active voice binding.
+   */
+  speechTranscriptionV1?: boolean;
   voicePresentationContextV1?: boolean;
   /**
    * VoiceArmV1 marks a hub that stamps ThreadCapabilities.VoiceArm, its
@@ -5411,6 +5416,7 @@ export interface SettingsAgentEntry {
 }
 
 export interface SettingsHubOverview {
+  speech?: SpeechSettings;
   /**
    * Version is the running hub's version string.
    * Source: web_settings.go settingsData.HubVersion (the package Version constant).
@@ -5646,6 +5652,20 @@ export interface SpawnSlashCatalogParams {
 export interface SpawnSlashCatalogResponse {
   commands: CommandDescriptor[];
   skills?: EvenerSkillInfo[];
+}
+
+export interface SpeechSettings {
+  revision: number;
+  provider: string;
+  model: string;
+  available: boolean;
+  wireModel?: string;
+}
+
+export interface SpeechSettingsSetParams {
+  expectedRevision: number;
+  provider: string;
+  model: string;
 }
 
 export interface SubagentTally {
@@ -7379,6 +7399,7 @@ export const METHOD_NAMES = [
   "evener/settings/overview",
   "evener/settings/transcriptDisplay/get",
   "evener/settings/transcriptDisplay/patch",
+  "evener/settings/speech/set",
   "evener/settings/keybindings/get",
   "evener/settings/keybindings/patch",
   "evener/settings/agentsDoc/get",
@@ -7515,6 +7536,7 @@ export const NOTIFICATION_NAMES = [
   "evener/sandbox/escalation/resolved",
   "evener/acp/permissions/changed",
   "evener/settings/transcriptDisplay/changed",
+  "evener/settings/speech/changed",
   "evener/settings/keybindings/changed",
   "evener/settings/agentsDoc/changed",
   "evener/host/notification",
@@ -8103,6 +8125,7 @@ export interface MethodTypes {
   "evener/settings/overview": { params: EmptyParams; result: SettingsOverviewResponse };
   "evener/settings/transcriptDisplay/get": { params: EmptyParams; result: TranscriptDisplayDefaults };
   "evener/settings/transcriptDisplay/patch": { params: TranscriptDisplayDefaultsPatchParams; result: TranscriptDisplayPatchResponse };
+  "evener/settings/speech/set": { params: SpeechSettingsSetParams; result: SpeechSettings };
   "evener/settings/keybindings/get": { params: EmptyParams; result: KeybindingsOverrides };
   "evener/settings/keybindings/patch": { params: KeybindingsPatchParams; result: KeybindingsOverrides };
   "evener/settings/agentsDoc/get": { params: EmptyParams; result: AgentsDocResponse };
@@ -8173,6 +8196,7 @@ export interface NotificationTypes {
   "evener/sandbox/escalation/resolved": SandboxEscalationResolved;
   "evener/acp/permissions/changed": ACPPermissionsChangedParams;
   "evener/settings/transcriptDisplay/changed": TranscriptDisplayChangedParams;
+  "evener/settings/speech/changed": SpeechSettings;
   "evener/settings/keybindings/changed": KeybindingsOverrides;
   "evener/settings/agentsDoc/changed": AgentsDocResponse;
   "evener/host/notification": HostNotificationParams;

@@ -54,6 +54,7 @@ func settingsHubOverview(cfg hubcore.WebConfig) *appwire.SettingsHubOverview {
 	}
 
 	return &appwire.SettingsHubOverview{
+		Speech:         speechSettings(cfg, cfg.SpeechStore.Snapshot()),
 		Version:        Version,
 		Commit:         buildinfo.GitSHA,
 		BuildChannel:   buildinfo.BuildChannel(),

@@ -1026,12 +1026,36 @@ type SettingsOverviewResponse struct {
 	McpDiscovered *SettingsMCPOverview     `json:"mcpDiscovered,omitempty"`
 }
 
+const (
+	MethodEvenerSettingsSpeechSet     = "evener/settings/speech/set"
+	NotifyEvenerSettingsSpeechChanged = "evener/settings/speech/changed"
+)
+
+// SpeechSettings describes the saved dictation destination and its current
+// availability. Empty provider and model mean dictation is off.
+type SpeechSettings struct {
+	Revision  uint64 `json:"revision"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Available bool   `json:"available"`
+	WireModel string `json:"wireModel,omitempty"`
+}
+
+// SpeechSettingsSetParams replaces the Hub's dictation destination only if
+// no other client has changed the selection since this revision was read.
+type SpeechSettingsSetParams struct {
+	ExpectedRevision uint64 `json:"expectedRevision"`
+	Provider         string `json:"provider"`
+	Model            string `json:"model"`
+}
+
 // SettingsHubOverview is the Settings → General / Settings → Hub section
 // (cmd/evener-hub/templates/partials/settings/{general,hub}.html). Fields
 // mirror cmd/evener-hub/web_settings.go's renderSettingsPartial settingsData
 // construction. General.html's "State dir" row is not a field here — see
 // SettingsStorageOverview.StateDir, which the frontend reads for it instead.
 type SettingsHubOverview struct {
+	Speech *SpeechSettings `json:"speech,omitempty"`
 	// Version is the running hub's version string.
 	// Source: web_settings.go settingsData.HubVersion (the package Version constant).
 	Version string `json:"version,omitempty"`

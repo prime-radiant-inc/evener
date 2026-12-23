@@ -1,5 +1,6 @@
 import { friendlyErrorMessage, type SettingsOverviewResponse } from "@evener/appwire-client";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { deferred } from "@evener/appwire-client/testing/deferred";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { resetConnectionStoreForTests } from "./connection";
@@ -148,6 +149,24 @@ describe("refresh", () => {
 
     await settingsOverviewStore.getState().refresh();
     expect(fake.calls).toHaveLength(2);
+  });
+
+  test("credential changes during the first overview read coalesce into one fresh speech availability check", async () => {
+    const fake = connectReadyFakeClient();
+    const first = deferred<SettingsOverviewResponse>();
+    const speech = { revision: 1, provider: "local", model: "speech-01", available: true };
+    let reads = 0;
+    fake.on("evener/settings/overview", () => {
+      if (++reads === 1) return first.promise;
+      return { hub: { daemonIdleTimeoutMillis: 0, speech: { ...speech, available: false } } };
+    });
+    const pending = settingsOverviewStore.getState().fetch();
+    fake.emitNotification({ method: "evener/auth/updated", params: {} });
+    fake.emitNotification({ method: "evener/auth/updated", params: {} });
+    first.resolve({ hub: { daemonIdleTimeoutMillis: 0, speech } });
+    await pending;
+    await waitFor(() => expect(settingsOverviewStore.getState().data?.hub?.speech?.available).toBe(false));
+    expect(reads).toBe(2);
   });
 
   test("a failed refresh preserves the previously loaded data and surfaces the error", async () => {

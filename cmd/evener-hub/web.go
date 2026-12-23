@@ -155,6 +155,13 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 	if cfg.TranscriptDisplayStore == nil {
 		cfg.TranscriptDisplayStore, transcriptDisplayStoreErr = hubcore.NewTranscriptDisplayStore(cfg.HubStateRoot)
 	}
+	if cfg.SpeechStore == nil && cfg.HubStateRoot != "" && cfg.AuthToken != "" {
+		store, err := hubcore.NewSpeechStore(cfg.HubStateRoot)
+		if err != nil {
+			hubLogFor(cfg).Warn("dictation settings unavailable", "error", err)
+		}
+		cfg.SpeechStore = store
+	}
 	keybindingsStoreErr := cfg.KeybindingsStoreErr
 	if cfg.KeybindingsStore == nil {
 		cfg.KeybindingsStore, keybindingsStoreErr = hubcore.NewKeybindingsStore(cfg.HubStateRoot)
@@ -369,7 +376,7 @@ func (s *WebServer) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Voice requests carry scoped credentials and private microphone data.
 		// They keep their own authentication boundary outside corpus recording.
-		if strings.HasPrefix(r.URL.Path, "/api/voice/") {
+		if strings.HasPrefix(r.URL.Path, "/api/voice/") || strings.HasPrefix(r.URL.Path, "/api/speech/") {
 			voice.ServeHTTP(w, r)
 			return
 		}

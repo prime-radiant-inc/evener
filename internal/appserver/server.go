@@ -388,6 +388,10 @@ func (s *Server) initialize(_ context.Context, params appwire.InitializeParams) 
 			fmt.Sprintf("protocol version %q is incompatible; want %q", params.ProtocolVersion, appwire.ProtocolVersion),
 		)
 	}
+	features := s.cfg.Features
+	if s.cfg.SpeechTranscriptionAvailable != nil {
+		features.SpeechTranscriptionV1 = s.cfg.SpeechTranscriptionAvailable()
+	}
 	capability := s.cfg.Navigation
 	if s.cfg.NavigationCapability != nil {
 		capability = s.cfg.NavigationCapability()
@@ -404,7 +408,7 @@ func (s *Server) initialize(_ context.Context, params appwire.InitializeParams) 
 		},
 		ProtocolVersion: appwire.ProtocolVersion,
 		SourceID:        s.cfg.SourceID,
-		Features:        s.cfg.Features,
+		Features:        features,
 		Navigation:      navigationCapability(capability),
 	}, nil
 }

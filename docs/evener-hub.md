@@ -405,6 +405,11 @@ Follow [Connecting a provider](connecting-a-provider.md) for first access. The h
 
 [Credentials and provider launch behavior](llm-provider-config-and-launch.md) owns storage and subprocess details. [Provider reference](llm-providers.md#credential-resolution-order) owns the exact credential order. Keep both configuration and credential files private, including custom headers and command expressions.
 
+Enable [push-to-talk dictation](product/dictation.md) in **Settings → Hub**
+by choosing a provider instance and transcription model. The Hub uses that
+instance's existing credential for authenticated clients. The saved choice
+is independent of your default chat model.
+
 ## Start the hub
 
 Foreground run with logs:
