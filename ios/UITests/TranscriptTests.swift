@@ -3182,6 +3182,43 @@ final class TranscriptTests: EvenerUITestCase {
         shot("find-message-turned-back", wholeScreen: true)
     }
 
+    /// Find closes on a match in the last reply. Once the reader has opened a
+    /// step and folded it again, the step is back where it was, and the
+    /// conversation ends where it ended before Find opened.
+    func testAStepOpenedAndFoldedAfterFindClosesLeavesNoSpaceAtTheEnd() throws {
+        openLongConversation()
+        let editor = waitFor("dock.field")
+        let last = waitFor(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "still open")).firstMatch)
+        waitUntilGone(element("transcript.jumpToLatest"))
+        waitUntilStill(last, "the conversation opened at its live end")
+        let spaceAtTheEnd = editor.frame.minY - last.frame.maxY
+        shot("after-find-1-live-end", wholeScreen: true)
+
+        tap("conversation.find")
+        type("still open", into: "find.field")
+        waitFor("find.passage")
+        tap("find.done")
+        waitUntilGone(element("find.field"))
+        waitUntilStill(last, "the match came to rest after Find closed")
+        shot("after-find-2-closed", wholeScreen: true)
+
+        let call = try XCTUnwrap(calls(below: readableArea().minY).last, "no step is on screen")
+        let step = element(call).buttons["transcript.step"].firstMatch
+        let folded = try XCTUnwrap(step.value as? String)
+        let top = step.frame.minY
+        step.tap()
+        waitUntil("the step opened") { step.value as? String != folded }
+        waitUntilStill(step, "the opened step came to rest")
+        shot("after-find-3-opened", wholeScreen: true)
+
+        step.tap()
+        waitUntil("the step folded") { step.value as? String == folded }
+        waitUntilStill(step, "the folded step came to rest")
+        shot("after-find-4-folded", wholeScreen: true)
+        XCTAssertEqual(step.frame.minY, top, accuracy: 1, "the folded step is not back where it was")
+        XCTAssertLessThanOrEqual(editor.frame.minY - last.frame.maxY, spaceAtTheEnd + 1, "space follows the last reply")
+    }
+
     func testFindRevealsALateMatchInAMultilineSentMessage() {
         openLongConversation()
         let needle = "Record the verification marker"
