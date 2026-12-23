@@ -863,18 +863,26 @@ final class TranscriptTests: EvenerUITestCase {
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.edit_file."))
             .containing(.any, identifier: file).firstMatch
         let link = call.descendants(matching: .any)[file].firstMatch
-        visibleTranscriptAction(link, named: file)
-        let changed = waitFor(first("transcript.preview.line", in: call))
-        waitUntilStill(link, "the opened edit is in place")
         // The way back to the end floats over the rows just above the dock
-        // and takes the touches there, so the touch below must miss it.
+        // and takes the touches there, so the touch below must miss it. The
+        // drags start beside the words: one that starts on them can become a
+        // touch and hold, which opens a menu over the transcript.
         let low: CGFloat = 18
         let jumpToLatest = element("transcript.jumpToLatest")
-        for _ in 0..<4 where jumpToLatest.exists
-            && jumpToLatest.frame.contains(CGPoint(x: link.frame.midX, y: link.frame.midY + low)) {
-            drag(waitFor("transcript"), by: -80)
-            waitUntilStill(link, "the opened edit is clear of the way back to the end")
+        let inReach = {
+            guard link.exists else { return false }
+            let area = self.readableArea()
+            let touch = CGPoint(x: link.frame.midX, y: link.frame.midY + low)
+            return link.frame.minY >= area.minY && area.contains(touch)
+                && !(jumpToLatest.exists && jumpToLatest.frame.contains(touch))
         }
+        for _ in 0..<16 where !inReach() {
+            let isAbove = link.exists && link.frame.minY < readableArea().minY
+            drag(waitFor("transcript"), by: isAbove ? 240 : -240)
+        }
+        XCTAssertTrue(inReach(), "the edit's link never came into reach")
+        let changed = waitFor(first("transcript.preview.line", in: call))
+        waitUntilStill(link, "the opened edit is in place")
         // The changed lines start right under the call's line and can be
         // selected. A touch low in the link's target, just above them,
         // still opens the file.
