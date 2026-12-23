@@ -27,63 +27,91 @@ struct WaitingMessages: View {
     var body: some View {
         let entries = entries
         if !entries.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                // Above the messages, where a list too tall for the dock
-                // still shows it.
-                if !canRevealDraft, entries.contains(where: { $0.actions.contains(.edit) }) {
-                    Text("Editing waits until you’ve answered.", comment: "Above the waiting messages, whose Edit is off while a question or approval waits.")
-                        .textStyle(.caption)
-                        .foregroundStyle(Theme.inkSecondary)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .accessibilityIdentifier("dock.waiting.editWaits")
-                }
-                if let queue = scope.composer.queuedSteer, entries.count != 1 || entries[0].actions.first != .steerNow {
-                    Button {
-                        do {
-                            try scope.composer.steerQueued(queue)
-                            queueProblem = nil
-                        } catch WaitingMessageError.unavailable {
-                            queueProblem = nil
-                        } catch {
-                            queueProblem = .notSaved
-                        }
-                    } label: {
-                        Label {
-                            if queue.parked { Text("Send all queued messages now") }
-                            else { Text("Steer with all queued messages") }
-                        } icon: {
-                            Image(systemName: "arrow.turn.up.right")
-                        }
-                        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                    }
-                    .disabled(busy != nil)
-                    .accessibilityIdentifier("dock.waiting.steerAll")
-                    .padding(.horizontal, 16)
-                    if let queueProblem { queueProblem.words.padding(.horizontal, 16) }
-                    Hairline().padding(.leading, 16)
-                }
+            VStack(alignment: .leading, spacing: ConversationDock.gap) {
                 ForEach(entries) { entry in
-                    if entry.id != entries.first?.id { Hairline().padding(.leading, 16) }
-                    WaitingRow(
-                        entry: entry, problem: problems[entry.id], disabled: busy != nil,
-                        model: scope.thread.model,
-                        perform: { perform($0, on: entry) })
+                    VStack(alignment: .leading, spacing: 0) {
+                        // On the oldest card, where a list too tall for the
+                        // dock still shows it.
+                        if entry.id == entries.first?.id, !canRevealDraft,
+                            entries.contains(where: { $0.actions.contains(.edit) })
+                        {
+                            Text("Editing waits until you’ve answered.", comment: "Above the waiting messages, whose Edit is off while a question or approval waits.")
+                                .textStyle(.caption)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .padding([.horizontal, .top], 16)
+                                .accessibilityIdentifier("dock.waiting.editWaits")
+                        }
+                        WaitingRow(
+                            entry: entry, problem: problems[entry.id], disabled: busy != nil,
+                            model: scope.thread.model,
+                            perform: { perform($0, on: entry) })
+                    }
+                    .dockCardSurface()
                 }
-                if moreQueued > 0 {
-                    Hairline().padding(.leading, 16)
-                    Text(
-                        "^[\(moreQueued) more message](inflect: true) queued",
-                        comment: "Under the queued messages shown: how many more wait in the queue.")
-                        .textStyle(.caption)
-                        .foregroundStyle(Theme.inkTertiary)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                }
+                queueRow(entries)
             }
-            .dockCardSurface()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dock.waiting")
+        }
+    }
+
+    /// What stands for the whole queue, under its last card: steering all of
+    /// it, and how many messages have no card.
+    @ViewBuilder private func queueRow(_ entries: [WaitingEntry]) -> some View {
+        // One message with its own Steer now needs no second way to say it.
+        let queue =
+            entries.count != 1 || entries[0].actions.first != .steerNow ? scope.composer.queuedSteer : nil
+        if queue != nil || moreQueued > 0 {
+            VStack(alignment: .leading, spacing: 0) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        if let queue { steerAll(queue) }
+                        Spacer(minLength: 0)
+                        moreLine
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let queue { steerAll(queue) }
+                        moreLine
+                    }
+                }
+                if queue != nil, let queueProblem { queueProblem.words.padding(.bottom, 10) }
+            }
+            .padding(.horizontal, 16)
+            .dockCardSurface()
+        }
+    }
+
+    private func steerAll(_ queue: ComposerStore.QueuedSteer) -> some View {
+        Button {
+            do {
+                try scope.composer.steerQueued(queue)
+                queueProblem = nil
+            } catch WaitingMessageError.unavailable {
+                queueProblem = nil
+            } catch {
+                queueProblem = .notSaved
+            }
+        } label: {
+            Label {
+                if queue.parked { Text("Send all queued messages now") }
+                else { Text("Steer with all queued messages") }
+            } icon: {
+                Image(systemName: "arrow.turn.up.right")
+            }
+            .frame(minHeight: Metrics.minimumTarget, alignment: .leading)
+        }
+        .disabled(busy != nil)
+        .accessibilityIdentifier("dock.waiting.steerAll")
+    }
+
+    @ViewBuilder private var moreLine: some View {
+        if moreQueued > 0 {
+            Text(
+                "^[\(moreQueued) more message](inflect: true) queued",
+                comment: "Under the queued messages shown: how many more wait in the queue.")
+                .textStyle(.caption)
+                .foregroundStyle(Theme.inkTertiary)
+                .frame(minHeight: Metrics.minimumTarget)
         }
     }
 
@@ -283,33 +311,18 @@ private struct WaitingRow: View {
 
     @Environment(\.canRevealDraft) private var canRevealDraft
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// The narrowest column a message is still read in beside its buttons.
-    @ScaledMetric(relativeTo: .body) private var narrowestMessage: CGFloat = 150
 
     var body: some View {
-        // Beside the message where there is room; under it where the type
-        // is large or the window narrow. The message counts as fitting once
-        // it has a column wide enough to read in: it wraps, where its own
-        // width on one line would always choose the second arrangement.
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 8) {
-                message
-                    .frame(idealWidth: narrowestMessage)
-                buttons
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                message
-                buttons
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            message
+            buttons
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.vertical, 10)
+        .padding(16)
         .disabled(disabled)
     }
 
     private var message: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 8) {
             if case .row(let row) = entry.source, row.attachmentCount > 0 {
                 if !entry.text.isEmpty { messageText.textStyle(.message).lineLimit(typeSize.isAccessibilitySize ? 4 : 2) }
                 PendingAttachmentLabels(items: row.attachmentItems, count: row.attachmentCount, model: model)

@@ -482,7 +482,8 @@ whole-document and whole-layer writes, so two clients saving at the same
 instant can still overwrite one another.
 
 Queued messages show the names and sizes the hub supplies for staged files.
-Open the waiting list to steer the running turn with all queued messages.
+Each waiting message has its own card above the composer, and a row under the
+last one steers the running turn with all queued messages.
 This leaves any text you are composing in place.
 Available photo previews stay with a message through **Steer now**.
 **Edit** restores the full text and its skill and command selections to the
