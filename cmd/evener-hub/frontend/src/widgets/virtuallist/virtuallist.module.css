@@ -27,6 +27,9 @@
    * measurement, not a design value any token could express. */
   width: 100%;
   position: relative;
+  /* A growing row must not extend the scroll range before the virtualizer
+   * measures it. Otherwise end placement and measurement both move the reader. */
+  overflow-y: clip;
 }
 
 .item {

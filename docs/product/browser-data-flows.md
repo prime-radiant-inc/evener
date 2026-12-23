@@ -220,7 +220,9 @@ for the background queue.
    and a reader asking for the same page share the outstanding request. A stored
    hub page advances the shared cursor without moving other panes. Restoring
    the reading line after a page change does not count as scrolling in either
-   direction. Older lookahead resumes on upward input, and newer lookahead
+   direction. At the live end, a growing row extends the scroll range only
+   when the list commits its measured height. The reader follows that growth
+   once. Older lookahead resumes on upward input, and newer lookahead
    resumes when the reading line moves forward. Automatic fill uses only the
    space left in the live window. When a short pane shows both ends, an upward
    gesture pages back through hidden rows. Returning to the bottom pages
