@@ -512,6 +512,9 @@ false a line scrolls sideways, where it is true the line wraps.
   code, diffs and tables in an outgoing message, a whiteboard note or a
   `delegate_send` result scroll sideways, as a reply's do. Arguments wrap,
   and a prose result is inline Markdown capped at three lines.
+  A wide table fades out at its edge into the environment value
+  `contentGround`: `Theme.inset` in the block a row opens, `Theme.paper`
+  everywhere else.
 - An error's text in an opened call: set in `code`, and "wraps" (board 3).
   Windowing limits how many lines show; a long line wraps to at most three
   drawn lines and is then cut at its end.

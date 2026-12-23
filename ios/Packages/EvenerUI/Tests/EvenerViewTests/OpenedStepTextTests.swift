@@ -105,34 +105,47 @@ struct OpenedStepTextTests {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        // The table is parsed off the main actor, and its fade follows its
-        // first layout.
         func wideTable() -> UIScrollView? {
             scrollers(in: controller.view).first { $0.contentSize.width > $0.bounds.width + 1 }
         }
+        /// Whether the table's last column of pixels is the block's own color
+        /// from top to bottom. The rule under the header runs to the edge, so
+        /// it breaks the column where no fade covers it, as a fade into
+        /// another color does. The fade is not quite whole a pixel from its
+        /// end, which leaves a trace of a letter there.
+        func endsInTheBlock(_ table: UIScrollView) throws -> Bool {
+            let frame = table.convert(table.bounds, to: controller.view)
+            let end = try colors(downFrom: CGPoint(x: frame.maxX - 1, y: frame.minY), height: frame.height, in: controller.view)
+            let block = try colors(downFrom: CGPoint(x: frame.maxX + Space.m / 2, y: frame.minY), height: frame.height, in: controller.view)
+            return zip(end, block).allSatisfy { abs(Int($0) - Int($1)) <= 6 }
+        }
+        // The table is parsed off the main actor and its fade follows its
+        // first layout, and neither says when it is done.
         let deadline = Date().addingTimeInterval(5)
-        while wideTable() == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        let table = try #require(wideTable())
-        try await Task.sleep(for: .milliseconds(200))
-        let frame = table.convert(table.bounds, to: controller.view)
-
-        let atTheFadesEnd = try color(at: CGPoint(x: frame.maxX - 1, y: frame.midY), in: controller.view)
-        let inTheBlock = try color(at: CGPoint(x: frame.maxX + Space.m / 2, y: frame.midY), in: controller.view)
-        #expect(zip(atTheFadesEnd, inTheBlock).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
+        var fades = false
+        while !fades, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            if let table = wideTable() { fades = try endsInTheBlock(table) }
+        }
+        #expect(fades)
     }
 
-    /// The bytes of the one pixel `view` draws at `point`.
-    private func color(at point: CGPoint, in view: UIView) throws -> [UInt8] {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.preferredRange = .standard
-        // By its layers: `drawHierarchy` draws nothing for a window that is
-        // in no scene.
-        let pixel = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format).image { context in
-            context.cgContext.translateBy(x: -point.x.rounded(.down), y: -point.y.rounded(.down))
-            view.layer.render(in: context.cgContext)
+    /// The bytes of the pixels `view` draws in one column, `height` tall, down
+    /// from `point`.
+    private func colors(downFrom point: CGPoint, height: CGFloat, in view: UIView) throws -> [UInt8] {
+        let rows = Int(height.rounded(.down))
+        var bytes = [UInt8](repeating: 0, count: rows * 4)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try #require(CGContext(
+                data: buffer.baseAddress, width: 1, height: rows, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            // UIKit's layers draw from the top down, a bitmap from the bottom up.
+            context.translateBy(x: -point.x.rounded(.down), y: CGFloat(rows) + point.y.rounded(.up))
+            context.scaleBy(x: 1, y: -1)
+            // By its layers: `drawHierarchy` draws nothing for a window that is
+            // in no scene.
+            view.layer.render(in: context)
         }
-        let bytes = Array(try #require(pixel.cgImage?.dataProvider?.data as Data?).prefix(4))
         try #require(bytes.contains { $0 != 0 }, "nothing was drawn")
         return bytes
     }
