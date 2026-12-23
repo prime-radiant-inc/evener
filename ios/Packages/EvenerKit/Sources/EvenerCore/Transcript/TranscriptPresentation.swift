@@ -264,7 +264,14 @@ public final class TranscriptPresentation {
 
     /// A folded group keeps its scroll identity as new calls arrive.
     private var endKey: String? {
-        guard let block = blocks.last else { return nil }
+        // What waits is not news: it comes and goes here with the dock's room.
+        let waits: (TranscriptBlock) -> Bool = {
+            switch $0.content {
+            case .pending, .moreQueued: true
+            default: false
+            }
+        }
+        guard let block = blocks.last(where: { !waits($0) }) else { return nil }
         if case .actionGroup(let tally, _) = block.content { return "\(block.id):\(tally.count)" }
         return block.id
     }
@@ -901,6 +908,7 @@ public final class TranscriptPresentation {
             _ = transcript.loaded
             _ = transcript.displayInstance
             _ = transcript.pending
+            _ = transcript.dockShowsWaiting
             _ = thread.unplacedWarnings
             _ = thread.isConnectionReady
             _ = thread.isReading
@@ -974,7 +982,8 @@ public final class TranscriptPresentation {
             heldByFind: found.held,
             verbosity: transcript.verbosity,
             dividerTurnId: dividerTurnId,
-            pending: showingLocatedHistory ? nil : transcript.pending,
+            pending: showingLocatedHistory
+                ? nil : transcript.pending.inTranscript(dockShowsWaiting: transcript.dockShowsWaiting),
             warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
             // The live tail's failure, wherever it shows: a located window
             // that reaches the end holds the same turn.
@@ -994,7 +1003,7 @@ public final class TranscriptPresentation {
         updateBodyDemand(rows: transcript.searchRows ?? rows, blocks: arranged)
         if let nextPlace { settled(on: nextPlace) }
         if changesDetail { arrangedVerbosity = transcript.verbosity }
-        noticeSends(firstArrangement: !isReady)
+        noticeSends(showingLocatedHistory ? [] : transcript.pending.shown, firstArrangement: !isReady)
         if !isReady {
             isReady = true
             // A person who comes back to a saved place left the end here.
@@ -1113,10 +1122,10 @@ public final class TranscriptPresentation {
 
     /// Counts a message of this phone's own that just began to wait: the
     /// person sent it, and wants to see it go.
-    private func noticeSends(firstArrangement: Bool) {
+    private func noticeSends(_ rows: [PendingRow], firstArrangement: Bool) {
         var waiting = Set<String>()
-        for block in blocks {
-            if case .pending(let row) = block.content, case .pending = row.origin { waiting.insert(row.id) }
+        for row in rows {
+            if case .pending = row.origin { waiting.insert(row.id) }
         }
         if !firstArrangement, !waiting.isSubset(of: ownWaiting) { sends += 1 }
         ownWaiting = waiting

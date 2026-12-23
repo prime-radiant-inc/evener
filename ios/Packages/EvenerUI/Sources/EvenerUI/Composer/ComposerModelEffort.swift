@@ -24,7 +24,7 @@ struct ComposerModelEffort: View {
                 let layout =
                     stacked
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                    : AnyLayout(HStackLayout(alignment: .center, spacing: 0))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
                 layout {
                     HStack(alignment: .center, spacing: 4) {
                         if gauge.ceiling > 0 {
@@ -41,13 +41,6 @@ struct ComposerModelEffort: View {
                         }
                     }
                     if let effort {
-                        if !stacked, name != nil {
-                            Text(verbatim: "·")
-                                .textStyle(.supporting)
-                                .foregroundStyle(Theme.inkTertiary)
-                                .padding(.horizontal, 1)
-                                .accessibilityHidden(true)
-                        }
                         entry(
                             effort.text,
                             accessibility: Text(
@@ -111,7 +104,7 @@ struct ComposerModelEffort: View {
     }
 
     private var chevron: some View {
-        Image(systemName: "chevron.down")
+        Image(systemName: "chevron.up.chevron.down")
             .font(.system(.caption2, design: .default, weight: .semibold))
             .foregroundStyle(Theme.inkTertiary)
             .accessibilityHidden(true)
@@ -149,16 +142,16 @@ private struct ContextIndicator: View {
     let gauge: ContextGauge
     let model: ThreadModel
 
-    @ScaledMetric(relativeTo: .subheadline) private var diameter: CGFloat = 14
+    @ScaledMetric(relativeTo: .subheadline) private var diameter: CGFloat = 16
 
     var body: some View {
         let progress = min(1, max(0, gauge.pressure))
-        let stroke = diameter * (2.6 / 16)
+        let stroke = diameter * (2.0 / 16)
         let inset = diameter / 16
         ZStack {
             Circle()
                 .inset(by: inset)
-                .stroke(Theme.hairline, lineWidth: stroke)
+                .stroke(Theme.wash, lineWidth: stroke)
             Circle()
                 .inset(by: inset)
                 .trim(from: 0, to: progress)

@@ -19,7 +19,8 @@ struct CompletionStrip: View {
 
     @State private var launchCatalog: [CatalogSelection] = []
     @State private var catalogFailed = false
-    @ScaledMetric(relativeTo: .subheadline) private var scaledRowHeight = Metrics.minimumTarget
+    @ScaledMetric(relativeTo: .body) private var scaledRowHeight = Metrics.minimumTarget
+    private let column = MarkColumn()
     @Environment(\.dockRoom) private var dockRoom
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -142,7 +143,7 @@ struct CompletionStrip: View {
                             Button {
                                 _ = replaceToken(with: "/" + action.rawValue + (tokenRange?.upperBound == text.endIndex ? " " : ""))
                             } label: {
-                                row(Label("/" + action.rawValue, systemImage: action.icon))
+                                row(action.icon, Text(verbatim: "/" + action.rawValue))
                             }
                             .accessibilityIdentifier("completion.builtin." + action.rawValue)
                         }
@@ -151,11 +152,11 @@ struct CompletionStrip: View {
                                 let replacement = "/" + item.name + (tokenRange?.upperBound == text.endIndex ? " " : "")
                                 _ = replaceToken(with: replacement, item: item)
                             } label: {
-                                row(Label("/" + item.name, systemImage: item.icon))
+                                row(item.icon, Text(verbatim: "/" + item.name))
                             }
                             .accessibilityIdentifier("completion." + item.identifier)
                         }
-                        if catalogFailed { row(Text("Command catalog unavailable").foregroundStyle(Theme.inkSecondary)) }
+                        if catalogFailed { row(nil, Text("Command catalog unavailable").foregroundStyle(Theme.inkSecondary)) }
                     } else {
                         ForEach(files, id: \.path) { item in
                             Button {
@@ -165,15 +166,15 @@ struct CompletionStrip: View {
                                     try edit(insertion.text, selection: nil)
                                     selection = TextSelection(insertionPoint: insertion.caret)
                                 } catch { problem = .draftNotSaved }
-                            } label: { row(Label(item.path, systemImage: item.kind == "dir" ? "folder" : "doc")) }
+                            } label: { row(item.kind == "dir" ? "folder" : "doc", Text(verbatim: item.path)) }
                             .accessibilityIdentifier("completion.file." + item.path)
                         }
-                        if filesFailed { row(Text("File search unavailable").foregroundStyle(Theme.inkSecondary)) }
+                        if filesFailed { row(nil, Text("File search unavailable").foregroundStyle(Theme.inkSecondary)) }
                     }
                 }
             }
             .frame(height: CGFloat(min(rows, visibleRows)) * rowHeight)
-            .font(.subheadline)
+            .font(.body)
             .buttonStyle(.borderless)
             .accessibilityIdentifier("completion.results")
             .onDisappear {
@@ -221,10 +222,23 @@ struct CompletionStrip: View {
         }
     }
 
-    private func row(_ content: some View) -> some View {
-        content.lineLimit(1)
-            .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
-            .contentShape(Rectangle())
+    /// A glyph in the mark column, then the words on the text edge. A row
+    /// with no glyph keeps its words on that edge.
+    private func row(_ symbol: String?, _ words: some View) -> some View {
+        HStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(column.glyphFont)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(width: column.width, alignment: .leading)
+            words.lineLimit(1)
+        }
+        .foregroundStyle(Theme.ink)
+        .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private func matches(_ name: String, _ query: String) -> Bool {

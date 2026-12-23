@@ -401,6 +401,10 @@ final class DockTests: EvenerUITestCase {
         let queued = waitFor(element("dock.waiting.row", holding: message))
         waitFor("dock.stop")
         shot("dock-queued")
+        // The actions stand as far inside the card's trailing edge as its
+        // words do inside the leading one.
+        let card = waitFor("dock.waiting").frame
+        XCTAssertEqual(card.maxX - waitFor("dock.waiting.more").frame.maxX, queued.frame.minX - card.minX, accuracy: 1)
 
         // Steer now takes it out of the queue and into the turn.
         tap("dock.waiting.steerNow")
@@ -468,7 +472,11 @@ final class DockTests: EvenerUITestCase {
         let model = waitFor("dock.model")
         shot("dock-queued-expanded-composer")
 
+        // It stands under the queue's last card, so it may take a scroll.
         let steer = element("dock.waiting.steerAll")
+        for _ in 0..<3 where !steer.isHittable {
+            element("dock.waiting.row", holding: first).swipeUp()
+        }
         XCTAssertTrue(steer.exists, "steer missing; model \(model.frame) keyboard \(keyboard.frame)")
         XCTAssertTrue(keyboardIsVisible(keyboard), "keyboard \(keyboard.frame)")
         XCTAssertTrue(model.exists, "model missing")
@@ -493,6 +501,10 @@ final class DockTests: EvenerUITestCase {
             waitFor(element("dock.waiting.row", holding: text))
         }
         waitFor("dock.stop")
+        // Steering all of the queue stands under its last card.
+        XCTAssertGreaterThan(
+            waitFor("dock.waiting.steerAll").frame.minY,
+            element("dock.waiting.row", holding: messages[1]).frame.maxY)
         tap("dock.waiting.steerAll")
         for text in messages {
             waitUntilGone(element("dock.waiting.row", holding: text))

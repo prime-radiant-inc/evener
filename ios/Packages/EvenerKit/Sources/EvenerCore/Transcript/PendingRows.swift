@@ -125,8 +125,7 @@ struct QueuedMessageInputs {
     }
 }
 
-/// At most this many queued messages show at the transcript's end; the rest
-/// are counted.
+/// At most this many queued messages show; the rest are counted.
 public let shownQueuedLimit = 3
 
 /// The pending rows to show, and how many queued ones are counted past
@@ -194,6 +193,20 @@ public struct PendingRows: Hashable, Sendable {
         }
         self.shown = shown
         self.moreQueued = max(0, queued - shownQueuedLimit)
+    }
+
+    /// The rows the dock has a card for: every one with something to decide.
+    /// A message on its way has nothing.
+    public var inDock: [PendingRow] { shown.filter { $0.state != .sending } }
+
+    /// What the transcript draws: what the dock is not showing, so each
+    /// message is in one place or the other.
+    public func inTranscript(dockShowsWaiting: Bool) -> PendingRows {
+        guard dockShowsWaiting else { return self }
+        var rows = self
+        rows.shown = shown.filter { $0.state == .sending }
+        rows.moreQueued = 0
+        return rows
     }
 }
 

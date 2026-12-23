@@ -52,7 +52,7 @@ private struct ApprovalCard: View {
 
     var body: some View {
         let words = ApprovalWords(request)
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Space.s) {
             DockCardHeader(
                 signal: .needsYou, state: Text("Approval needed", comment: "State word: the session waits on an approval.")
             ) {

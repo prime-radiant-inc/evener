@@ -26,6 +26,25 @@ struct WaitingMessageDemoTests {
         return (scope, row)
     }
 
+    @Test func aQueuedMessageLeavesTheTranscriptWhileTheDockShowsIt() async throws {
+        let (scope, row) = try await queued("Then update the changelog.")
+        let presentation = scope.presentation
+        func inTranscript() -> Bool {
+            presentation.blocks.contains { $0.id == row.id }
+        }
+        // With no dock to show it, the transcript does.
+        try await settled("the transcript shows it") { inTranscript() }
+        let sends = presentation.sends
+
+        scope.transcript.dockShowsWaiting = true
+        try await settled("the transcript leaves it to the dock") { !inTranscript() }
+
+        // The dock runs out of room. The message returns, and is not a new one.
+        scope.transcript.dockShowsWaiting = false
+        try await settled("the transcript shows it again") { inTranscript() }
+        #expect(presentation.sends == sends)
+    }
+
     @Test func aQueuedMessageIsRemovedFromTheHubsQueue() async throws {
         let (scope, row) = try await queued("Then update the changelog.")
         #expect(scope.composer.actions(for: row).contains(.remove))

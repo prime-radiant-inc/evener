@@ -141,6 +141,11 @@ public final class SessionTranscript {
                            projected: projected)
     }
 
+    /// Whether the dock under this transcript has its cards for waiting
+    /// messages on screen. While it has not, for want of room or of a dock,
+    /// the transcript draws those messages itself.
+    public var dockShowsWaiting = false
+
     // MARK: Where the person was reading
 
     /// The row the person last settled on, by `TranscriptRow.key`; nil is

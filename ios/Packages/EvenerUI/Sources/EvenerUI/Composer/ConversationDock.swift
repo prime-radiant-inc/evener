@@ -111,7 +111,12 @@ struct ConversationDock: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
+        // The transcript draws what waits while the cards here are not to
+        // be seen. A dock that leaves does not say so: the one replacing it
+        // may already have appeared.
+        .onAppear { scope.transcript.dockShowsWaiting = showsWaiting }
+        .onChange(of: showsWaiting) { scope.transcript.dockShowsWaiting = showsWaiting }
+        .padding(.horizontal, Metrics.pageMargin)
         .padding(.top, Self.topInset)
         .padding(.bottom, Self.bottomInset)
         // The triage button floats over the transcript's last line and the
@@ -154,6 +159,10 @@ struct ConversationDock: View {
     /// does with the keyboard up in landscape.
     private var aboveDecisionsRoom: CGFloat? {
         dockHeight.map { max(0, $0 - essentialsHeight - Self.topInset - Self.bottomInset) }
+    }
+
+    private var showsWaiting: Bool {
+        !dockScrollIsCramped(mostHeight: aboveDecisionsRoom, leastHeight: leastScrollHeight)
     }
 
     /// What the dock always keeps: the decisions and the composer, and a few
@@ -200,7 +209,7 @@ struct ConversationDock: View {
     private static let topInset: CGFloat = 4
     private static let bottomInset: CGFloat = 8
     /// The inset the floating triage button carries from the dock's edge.
-    private static let triageEdgeInset: CGFloat = 12
+    private static let triageEdgeInset = Metrics.pageMargin
     /// How far what floats over the transcript clears the dock: the triage
     /// button when no first row shares its line, and the way back to the live
     /// end, which shares that line.

@@ -31,6 +31,12 @@ extension EnvironmentValues {
 /// it holds that `HuggingScroll` shows, scaled with the text.
 let dockScrollLeastHeight: CGFloat = 66
 
+/// Too little room to show even a few lines, as with the keyboard up in
+/// landscape: what `HuggingScroll` holds steps aside.
+func dockScrollIsCramped(mostHeight: CGFloat?, leastHeight: CGFloat) -> Bool {
+    (mostHeight ?? .infinity) < leastHeight
+}
+
 /// Content that takes its own height while there is room for it, and
 /// scrolls once there is not.
 ///
@@ -52,11 +58,10 @@ struct HuggingScroll<Content: View>: View {
 
     var body: some View {
         let tallest = contentHeight.map { min($0, mostHeight ?? $0) }
-        // Too little room to show even a few lines, as with the keyboard up
-        // in landscape: the parts step aside for the transcript until the
-        // room comes back. They stay in place, hidden, so a field keeps
-        // what it holds.
-        let cramped = (mostHeight ?? .infinity) < leastHeight
+        // Cramped, the parts step aside for the transcript until the room
+        // comes back. They stay in place, hidden, so a field keeps what it
+        // holds.
+        let cramped = dockScrollIsCramped(mostHeight: mostHeight, leastHeight: leastHeight)
         ScrollViewReader { proxy in
             ScrollView {
                 content
@@ -175,8 +180,8 @@ struct DockCardHeader<Trailing: View>: View {
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
-        HStack(alignment: .center, spacing: 7) {
-            HStack(alignment: .center, spacing: 7) {
+        HStack(alignment: .center, spacing: Space.s) {
+            HStack(alignment: .center, spacing: Space.s) {
                 StatusMark(signal)
                 state
                     .textStyle(.state)

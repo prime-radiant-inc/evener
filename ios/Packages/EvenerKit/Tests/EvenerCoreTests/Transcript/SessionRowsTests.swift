@@ -398,6 +398,27 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.moreQueued == 2)
     }
 
+    /// Every message that waits is drawn by the dock or by the transcript,
+    /// never both and never neither.
+    @Test(arguments: [true, false]) func aWaitingMessageIsInOnePlace(dockShowsWaiting: Bool) {
+        let inputs = [
+            PendingInput(id: "sending", text: "a", attachmentCount: 0, delivery: .sending),
+            PendingInput(id: "queued", text: "b", attachmentCount: 0, delivery: .queued, kind: .queue),
+            PendingInput(id: "uncertain", text: "c", attachmentCount: 0, delivery: .uncertain),
+        ]
+        // A resting session holds its queue.
+        for status in ["active", "idle"] {
+            let rows = PendingRows(
+                queue: QueueState(depth: 5, ids: ["a", "b", "c", "d", "e"]), statusType: status, pending: inputs)
+            let transcript = rows.inTranscript(dockShowsWaiting: dockShowsWaiting)
+            let dock = dockShowsWaiting ? rows.inDock : []
+            #expect((dock + transcript.shown).map(\.id).sorted() == rows.shown.map(\.id).sorted())
+            // The count of those without a card is told in one place too.
+            #expect(transcript.moreQueued == (dockShowsWaiting ? 0 : rows.moreQueued))
+            if dockShowsWaiting { #expect(transcript.shown.map(\.state) == [.sending]) }
+        }
+    }
+
     @Test func aQueueEntryWithoutAnIdKeysByItsIndex() {
         let rows = PendingRows(queue: QueueState(depth: 1), statusType: "active", pending: [])
         #expect(rows.shown.map(\.id) == ["queue:index-0"])

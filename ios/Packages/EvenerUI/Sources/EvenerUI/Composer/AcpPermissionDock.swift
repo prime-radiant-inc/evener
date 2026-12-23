@@ -85,7 +85,7 @@ private struct AcpPermissionCard: View {
     let unconfirmed: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Space.s) {
             DockCardHeader(
                 signal: .needsYou,
                 state: Text("Permission", comment: "State word: the session waits on a harness permission choice.")
