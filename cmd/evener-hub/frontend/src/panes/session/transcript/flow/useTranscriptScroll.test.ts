@@ -398,6 +398,42 @@ test("temporary end clamping during reflow does not replace the restored reading
   }
 });
 
+test("a downward wheel resumes live follow after the viewport grows to fit the entire history", async () => {
+  const scene = await act(async () => mountReaderScene("hook-fitting-history", [400, 400]));
+  try {
+    await scene.start(0);
+    await act(async () => scene.frames.release());
+    await act(async () => scene.frames.release());
+    scene.geometry.viewportHeight = 1200;
+    await act(async () => scene.external.notify());
+    await act(async () => scene.frames.release());
+    await act(async () => scene.frames.release());
+    const port = scene.port();
+    expect(port.scrollTop).toBe(0);
+    expect(port.scrollHeight).toBeLessThanOrEqual(port.clientHeight);
+    expect(scene.flow().isReaderScrolledUp()).toBe(true);
+    expect(scene.flow().isFollowingBottom()).toBe(false);
+    expect(scene.flow().pillVisible).toBe(true);
+    await act(async () => {
+      port.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true }));
+    });
+    await act(async () => scene.frames.release());
+    const following = scene.flow().isFollowingBottom();
+    const pill = scene.flow().pillVisible;
+    scene.geometry.rowHeights[1] = 1200;
+    await act(async () => scene.external.notify());
+    await act(async () => scene.frames.release());
+    expect(port.scrollHeight - port.clientHeight).toBeGreaterThan(0);
+    expect({ following, pill, gap: port.scrollHeight - port.clientHeight - port.scrollTop }).toEqual({
+      following: true,
+      pill: false,
+      gap: 0,
+    });
+  } finally {
+    scene.dispose();
+  }
+});
+
 test.each(["wheel", "Jump to live"] as const)(
   "%s reaches the true end and keeps following later row growth",
   async (input) => {

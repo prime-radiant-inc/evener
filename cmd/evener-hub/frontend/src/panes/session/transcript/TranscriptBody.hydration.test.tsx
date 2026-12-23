@@ -4,7 +4,7 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { BodyHydrator } from "../../../stores/bodyHydrator";
 import type { VirtualListHandle } from "../../../widgets";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
@@ -62,6 +62,46 @@ function wireBody(item: ItemModel, text: string): ThreadItem {
 afterEach(() => {
   cleanup();
   resetDisclosureStoreForTests();
+});
+
+test("a resident body update refreshes the message without scanning the list", async ({ onTestFinished }) => {
+  const geometry = installTranscriptGeometry(() => ({ width: 500, viewportHeight: 300, rowHeights: [100, 0] }));
+  const hydrator = new BodyHydrator({
+    client: new FakeClient("ready"),
+    incarnation: "inc_1",
+    threadId: "thread_hydration",
+  });
+  onTestFinished(() => {
+    hydrator.close();
+    geometry.restore();
+  });
+  const item = outlinedItem();
+  const body = { ...item, text: "BODY_1", bodyOmitted: false };
+  hydrator.remember([body]);
+  const listRef = createRef<VirtualListHandle>();
+  render(
+    <TranscriptBody
+      model={threadOf([item])}
+      config={preset("tools")}
+      surface="live"
+      disclosureScope="scope"
+      listRef={listRef}
+      hydrator={hydrator}
+    />,
+  );
+  await act(async () => geometry.notify());
+  const sizer = listRef.current?.getScrollElement()?.firstElementChild;
+  if (!sizer) throw new Error("Expected a mounted transcript");
+  expect(sizer.textContent).toContain(body.text);
+  const scans = vi.spyOn(sizer, "querySelectorAll");
+  onTestFinished(() => scans.mockRestore());
+  act(() => hydrator.remember([{ ...body, id: "other", transcriptKey: "tk_other" }]));
+  expect.soft(scans.mock.calls.length, "outside the reader").toBe(0);
+  scans.mockClear();
+  const replacement = { ...body, text: "BODY_2", version: 3 };
+  act(() => hydrator.remember([replacement]));
+  expect(sizer.textContent).toContain(replacement.text);
+  expect(scans.mock.calls.length).toBe(0);
 });
 
 test("hydrates oversized disclosure-less messages inside the visible window and skips collapsed tool rows", async () => {

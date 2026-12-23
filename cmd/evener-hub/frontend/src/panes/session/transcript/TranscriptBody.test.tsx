@@ -1493,30 +1493,39 @@ describe("trailingRow", () => {
   });
 
   test("a rerender keeps the trailing row's identity stable and after every transcript row", async () => {
-    const { rerender } = await act(async () =>
-      render(
-        <TranscriptBody
-          model={fixture}
-          config={preset("tools")}
-          surface="live"
-          disclosureScope="live:trailing-row-stable"
-          trailingRow={{ id: "live-edge", content: <div data-testid="trailing-sentinel">Answer me</div> }}
-        />,
-      ),
+    const config = preset("tools");
+    const heights = [100, 100, 100, 100, 0];
+    const external = installTranscriptGeometry(() => ({ width: 480, viewportHeight: 500, rowHeights: heights }));
+    const first = vi.fn();
+    const current = vi.fn();
+    const body = (version: number, onMeasurementsChange: () => void) => (
+      <TranscriptBody
+        model={fixture}
+        config={config}
+        surface="live"
+        disclosureScope="live:trailing-row-stable"
+        onMeasurementsChange={onMeasurementsChange}
+        trailingRow={{ id: "live-edge", content: <div data-testid="trailing-sentinel" data-version={version} /> }}
+      />
     );
-    const before = screen.getAllByTestId("transcript-row").map((row) => row.getAttribute("data-row-id"));
-    await act(async () =>
-      rerender(
-        <TranscriptBody
-          model={fixture}
-          config={preset("tools")}
-          surface="live"
-          disclosureScope="live:trailing-row-stable"
-          trailingRow={{ id: "live-edge", content: <div data-testid="trailing-sentinel">Answer me</div> }}
-        />,
-      ),
-    );
-    expect(screen.getAllByTestId("transcript-row").map((row) => row.getAttribute("data-row-id"))).toEqual(before);
+    try {
+      const { rerender } = render(body(1, first));
+      await act(async () => external.notify());
+      const before = screen.getAllByTestId("transcript-row").map((row) => row.getAttribute("data-row-id"));
+      const sentinel = screen.getByTestId("trailing-sentinel");
+      first.mockClear();
+      rerender(body(2, current));
+      expect(screen.getAllByTestId("transcript-row").map((row) => row.getAttribute("data-row-id"))).toEqual(before);
+      expect(screen.getByTestId("trailing-sentinel")).toBe(sentinel);
+      expect(sentinel.dataset.version).toBe("2");
+      expect(current).not.toHaveBeenCalled();
+      heights[3] = 240;
+      await act(async () => external.notify());
+      expect(current).toHaveBeenCalled();
+      expect(first).not.toHaveBeenCalled();
+    } finally {
+      external.restore();
+    }
   });
 
   test("omitting trailingRow renders exactly the transcript rows", async () => {
@@ -4031,10 +4040,11 @@ describe("TranscriptBody viewport bindings", () => {
         vi.fn<(first: ThreadItemPosition | undefined, last: ThreadItemPosition | undefined) => void>();
       let following = false;
       const followingBottom = () => following;
+      const config = preset("chat");
       const renderWindow = (model: ThreadModel) => (
         <TranscriptBody
           model={model}
-          config={preset("chat")}
+          config={config}
           surface="live"
           disclosureScope="viewport:bindings"
           listRef={listRef}
@@ -4105,10 +4115,11 @@ describe("TranscriptBody viewport bindings", () => {
         vi.fn<
           (first: ThreadItemPosition | undefined, last: ThreadItemPosition | undefined, measuredEnd?: boolean) => void
         >();
+      const config = preset("chat");
       const renderWindow = (model: ThreadModel) => (
         <TranscriptBody
           model={model}
-          config={preset("chat")}
+          config={config}
           surface="live"
           disclosureScope="viewport:chat-end"
           listRef={listRef}

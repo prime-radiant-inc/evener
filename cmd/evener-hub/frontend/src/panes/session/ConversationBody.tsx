@@ -83,7 +83,7 @@ import { useMarkSessionSeenOnOpen } from "./markSeen";
 import { NextNeedsYou, useNextNeedsYouMount } from "./NextNeedsYou";
 import { withoutActiveRecoveries } from "./pending/pendingMessageLiveEdge";
 import styles from "./session.module.css";
-import { useBodyHydratorRevision, useHydratedThreadModel } from "./transcript/bodyHydration";
+import { useHydratedThreadModel } from "./transcript/bodyHydration";
 import { LivenessLine } from "./transcript/flow/LivenessLine";
 import { LoadOlderRow } from "./transcript/flow/LoadOlderRow";
 import { NewContentPill, newContentPillVisible } from "./transcript/flow/NewContentPill";
@@ -96,7 +96,6 @@ import { SelectionQuote } from "./transcript/SelectionQuote";
 import { createStreamSettlementMap } from "./transcript/stableEntryKey";
 import {
   TranscriptBody,
-  transcriptAnchorEntriesForRows,
   transcriptFirstRowIndexForTurn,
   transcriptSeenDividerRowIndex,
   transcriptSourceTurnRowIndexesForRows,
@@ -106,7 +105,7 @@ import { TranscriptDetailControl } from "./transcript/TranscriptDetailControl";
 import { SnapshotSession } from "./transcript/tools/SnapshotWorkspace";
 import { SandboxEscalationOwner, SandboxEscalationRail } from "./transcript/tools/sandboxEscalation";
 import type { TranscriptReadView } from "./transcript/transcriptReadView";
-import { createTranscriptRowPlanner } from "./transcript/transcriptRows";
+import { createTranscriptAnchorPlanner, createTranscriptRowPlanner } from "./transcript/transcriptRows";
 import { isDormantTranscript } from "./transcript/transcriptVisibility";
 import { useTranscript } from "./transcript/useTranscript";
 import { useConversationIdentity } from "./useConversationIdentity";
@@ -490,7 +489,6 @@ function LiveConversationBody({
     [displayHub, displayLocal, displayViewport],
   );
   const hydrator = useOutlineHydrator(ref);
-  const hydrationRevision = useBodyHydratorRevision(hydrator);
   const hydratedModel = useHydratedThreadModel(model, hydrator);
   // One projector per mounted conversation, so a streamed delta reuses the
   // derivation it already paid for: only the streaming turn is re-projected
@@ -524,7 +522,9 @@ function LiveConversationBody({
     () => (projection ? planRows(projection, dividerTurnId) : []),
     [planRows, projection, dividerTurnId],
   );
-  const anchorEntries = useMemo(() => transcriptAnchorEntriesForRows(renderRows), [renderRows]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: release the previous session's retained anchors on a ref change
+  const planAnchors = useMemo(createTranscriptAnchorPlanner, [ref]);
+  const anchorEntries = useMemo(() => planAnchors(renderRows), [planAnchors, renderRows]);
   const sourceTurnRowIndexes = useMemo(() => transcriptSourceTurnRowIndexesForRows(renderRows), [renderRows]);
   const preparedView = useMemo(
     () =>
@@ -536,10 +536,9 @@ function LiveConversationBody({
             seenDividerTurnId: dividerTurnId,
             settlement,
             settlementMigrations,
-            hydrationRevision,
           }
         : undefined,
-    [projection, renderRows, anchorEntries, dividerTurnId, settlement, settlementMigrations, hydrationRevision],
+    [projection, renderRows, anchorEntries, dividerTurnId, settlement, settlementMigrations],
   );
 
   const openAtUnreadReplies = usePrefsStore((state) => state.openAtUnreadReplies);
@@ -803,6 +802,7 @@ function LiveConversationBody({
         readView={seat.readView ?? undefined}
         followingBottom={flow.isFollowingBottom}
         holdsPlace={flow.holdsPlace}
+        historyPosition={flow.historyPosition}
         onAnnounceViewChange={(summary) => {
           announcementSequence.current += 1;
           setViewAnnouncement({ text: `Transcript detail: ${summary}`, key: announcementSequence.current });

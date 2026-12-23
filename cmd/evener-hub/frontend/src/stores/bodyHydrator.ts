@@ -93,7 +93,30 @@ interface PendingBodyRequest {
 interface ResidentBody {
   item: ItemModel;
   bytes: number;
+  token: number;
   layers?: WeakMap<ItemModel, ItemModel>;
+}
+
+interface BodyLayerDependency {
+  transcriptKey: string;
+  token: number | undefined;
+}
+
+interface TurnLayer {
+  layered: WeakRef<TurnModel>;
+  revision: number;
+  bodies: readonly BodyLayerDependency[];
+}
+
+interface ListLayer {
+  layered: WeakRef<TurnModel[]>;
+  revision: number;
+  turns: readonly TurnLayer[];
+}
+
+interface LayeredTurn {
+  layer: TurnLayer;
+  layered: TurnModel;
 }
 
 export interface BodyHydratorOptions {
@@ -483,12 +506,16 @@ export class BodyHydrator {
   readonly #storageStallMs: number;
   readonly #now: () => number;
   readonly #bodies = new Map<string, ResidentBody>();
-  // Immutable turns and lists survive streaming deltas. An admission or
-  // eviction can change their contents even before a batch notifies readers.
+  // Layered views are cached under weak source keys, and their derived outputs
+  // are weak references so rooted source outlines cannot retain evicted or
+  // replaced bodies. A body mutation bumps #bodyRevision; a cached turn stays
+  // reusable while the resident bodies it was layered from still match its
+  // recorded dependencies.
   #view?: {
-    lists: WeakMap<readonly TurnModel[], TurnModel[]>;
-    turns: WeakMap<TurnModel, TurnModel>;
+    lists: WeakMap<readonly TurnModel[], ListLayer>;
+    turns: WeakMap<TurnModel, TurnLayer>;
   };
+  #bodyRevision = 0;
   readonly #bodyBytes = new WeakMap<ItemModel, number>();
   readonly #pending = new Map<string, PendingBodyRequest>();
   readonly #pins = new Map<BodyPinCategory, Set<string>>();
@@ -576,17 +603,67 @@ export class BodyHydrator {
     this.#view ??= { lists: new WeakMap(), turns: new WeakMap() };
     const view = this.#view;
     const cached = view.lists.get(turns);
-    if (cached) return cached;
+    if (cached !== undefined) {
+      const layered = this.#currentListLayer(cached);
+      if (layered !== undefined) return layered;
+    }
+    const layers: TurnLayer[] = [];
     const next = layerRows(turns, (turn) => {
       const held = view.turns.get(turn);
-      if (held) return held;
-      const items = layerRows(turn.items, (item) => this.layerItem(item, false));
-      const layered = items === turn.items ? turn : { ...turn, items };
-      view.turns.set(turn, layered);
-      return layered;
+      if (held !== undefined) {
+        const layered = this.#currentTurnLayer(held);
+        if (layered !== undefined) {
+          layers.push(held);
+          return layered;
+        }
+      }
+      const fresh = this.#layerTurn(turn);
+      view.turns.set(turn, fresh.layer);
+      layers.push(fresh.layer);
+      return fresh.layered;
     });
-    view.lists.set(turns, next);
+    view.lists.set(turns, { layered: new WeakRef(next), revision: this.#bodyRevision, turns: layers });
     return next;
+  }
+
+  #currentListLayer(layer: ListLayer): TurnModel[] | undefined {
+    const layered = layer.layered.deref();
+    if (layered === undefined) return undefined;
+    if (layer.revision !== this.#bodyRevision) {
+      for (const turn of layer.turns) {
+        if (this.#currentTurnLayer(turn) === undefined) return undefined;
+      }
+      layer.revision = this.#bodyRevision;
+    }
+    return layered;
+  }
+
+  #currentTurnLayer(layer: TurnLayer): TurnModel | undefined {
+    const layered = layer.layered.deref();
+    if (layered === undefined) return undefined;
+    if (layer.revision !== this.#bodyRevision) {
+      for (const dependency of layer.bodies) {
+        if (this.#bodies.get(dependency.transcriptKey)?.token !== dependency.token) return undefined;
+      }
+      layer.revision = this.#bodyRevision;
+    }
+    return layered;
+  }
+
+  #layerTurn(turn: TurnModel): LayeredTurn {
+    const bodies: BodyLayerDependency[] = [];
+    const items = layerRows(turn.items, (item) => {
+      const transcriptKey = item.transcriptKey;
+      if (transcriptKey !== undefined) {
+        bodies.push({ transcriptKey, token: this.#bodies.get(transcriptKey)?.token });
+      }
+      return this.layerItem(item, false);
+    });
+    const layered = items === turn.items ? turn : { ...turn, items };
+    return {
+      layer: { layered: new WeakRef(layered), revision: this.#bodyRevision, bodies },
+      layered,
+    };
   }
 
   pin(category: BodyPinCategory, transcriptKey: string): void {
@@ -730,6 +807,9 @@ export class BodyHydrator {
       changed = true;
     }
     if (changed) {
+      this.#bodyRevision += 1;
+      // A turn can mix pinned and evicted bodies, so reclaim drops every
+      // cached derivation rather than only the evicted bodies' layers.
       this.#view = undefined;
       this.#notify();
     }
@@ -913,12 +993,13 @@ export class BodyHydrator {
       bytes = byteLength(JSON.stringify(item));
       this.#bodyBytes.set(item, bytes);
     }
+    this.#bodyRevision += 1;
+    const token = this.#bodyRevision;
     if (existing !== undefined) {
       this.#bytes -= existing.bytes;
       this.#bodies.delete(transcriptKey);
     }
-    this.#bodies.set(transcriptKey, { item, bytes });
-    this.#view = undefined;
+    this.#bodies.set(transcriptKey, { item, bytes, token });
     this.#bytes += bytes;
     this.#enforceCaps();
     return true;

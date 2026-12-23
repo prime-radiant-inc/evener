@@ -137,6 +137,7 @@ export function mountReaderScene(
             initialViewCapture={initial}
             listRef={listRef}
             followingBottom={flow.isFollowingBottom}
+            historyPosition={flow.historyPosition}
             onMeasurementsChange={flow.restoreViewAnchorAfterMeasurement}
           />
         )}

@@ -1598,11 +1598,17 @@ cause an `evener/thread/*` activity read for every session in the navigation
 rail; working rows and cards share the separate pulse read, as
 described under [Navigation session status](#navigation-session-status).
 
-In the web reader, a change at the live end can reuse earlier projected turns
-when their source order and display settings still match. Each pane reuses
-independent rows and recomputes groups that cross a changed turn. A new
-disclosure elsewhere leaves a settled row alone. Expanding a group still shows
-its current contents, and the list measures changes in row size.
+Each web pane prepares one transcript for the reader, Find and navigation.
+A change at the live end can reuse earlier turns when their bodies, source
+order and display settings still match. The pane recomputes groups that cross
+a changed turn and keeps reading anchors whose inputs still match.
+
+Streamed text and replacement bodies reach mounted rows immediately. A row
+that keeps its size and position needs no new list measurement. A change in
+row order, reading position or measured size lets the list preserve the
+reading line or follow the live end. Expanding a group shows its current
+contents. A newly visible missing body still loads, and a page of hidden
+items can still advance the reader's history boundary.
 
 Clock ticks update the visible time and cadence readouts. Title changes in
 other sessions leave the reader in place. Incoming transcript text leaves the
