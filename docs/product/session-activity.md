@@ -1575,9 +1575,10 @@ observes [session jobs and subtree delegates](../../cmd/evener-hub/frontend/src/
 for inline entity links and controls. Direct `evener/delegate/updated` frames
 also refresh inline cards from the live session, even when the reader holds an
 older page. The page supplies its own turns and watch evidence. The status line
-and cadence read the latest frame times independently. A delegate update leaves
-the reader's conversation snapshot and pending-message delivery evidence intact,
-so neither it nor a collection refresh asks the list to remeasure unchanged rows.
+and cadence read the latest frame times independently. Job starts, finishes,
+job tree revisions and delegate updates leave the reader's conversation snapshot
+and pending-message delivery evidence intact. Neither these frames nor collection
+refreshes ask the list to remeasure unchanged rows.
 The list still observes actual row resizes.
 The provider shares reads with other holders of the same binding. If neither
 collection is already observed, mounting the transcript starts up to two bounded

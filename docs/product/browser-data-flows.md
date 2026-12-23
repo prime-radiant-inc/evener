@@ -33,6 +33,10 @@ flowchart LR
   pane identities, parameters, focus, slots and document bindings. `DockHost`
   restores layout from local storage. Dockview popouts share the workspace;
   new tabs boot their own. `StackHost` owns the mobile stack.
+  AppShell sets `data-workspace-viewport` on the document root before panels
+  measure their layout. The workspace and the portaled Sessions drawer use
+  that same committed viewport. A streaming transcript update cannot change
+  the host by adding or removing a descendant.
 - **Connection.** [useBrowserConnection](../../cmd/evener-hub/frontend/src/shell/useBrowserConnection.ts)
   binds navigation and starts background transcripts. [AppwireClient](../../appwire-client/typescript/client.ts)
   dials `/rpc` on this origin, correlates replies and fans out notifications.

@@ -542,13 +542,12 @@ work and becomes the static working dot under reduced motion. See §5 and
 
 **Signature — the cadence instrument (`<Cadence>` widget):** the full activity treatment used where
 a surface has room and frame evidence: a state dot plus a 64×10px activity
-trace of the last ~60s of frame arrivals as vertical ticks that fade with age. (The plan's
-original sketch said 24×10; implementation landed on 64×10 for tick legibility and every
-consumer + test pins 64 — recorded here so the doc matches the shipped truth.) Working = fresh
+trace of the last ~60s of frame arrivals as vertical ticks that fade with age. As the window
+slides, the trace keeps surviving ticks mounted, including distinct ticks for frames that
+arrive in the same millisecond. Working = fresh
 ticks (alive token); quiet = ticks visibly aging to `--ink-low`; needs-you = dot and trailing
-edge in attention amber; failed = danger. It never animates on its own — it only re-renders
-when frames actually arrive, so a busy agent shows a dense fresh trace and a stalled one shows
-honest decay. **A trace with no in-window frames renders no SVG at all** — the dot alone.
+edge in attention amber; failed = danger. The caller supplies the clock so ticks age even
+when frames stop arriving. **A trace with no in-window frames renders only the dot, no SVG.**
 Props: `{state: "idle"|"working"|"needs-you"|"failed"|"ended", frameTimes: number[], now:
 number}`.
 
@@ -1915,9 +1914,11 @@ six underline tabs stay legible without clipping.
 When either desktop sidebar collapses, its reopen button (`Show sidebar` with
 leading `EvenerMark`, or `Show Overview`) anchors inside the top chrome strip
 (`--collapsed-rail-inset`, `--collapsed-overview-inset`,
-`--collapsed-chip-inset`) instead of pushing `DockHost` inward; headerless panes
-such as Spawn reserve the matching top chrome band via `.pane:not(:has(>
-.header))::before` so no content renders beneath the floating chips.
+`--collapsed-chip-inset`) instead of pushing `DockHost` inward. A visible tab
+strip reserves that space and clears the insets for the content below it.
+`PaneScaffold` marks whether it renders a header. Without tabs, headerless
+panes such as Spawn reserve the same space via `.pane:not([data-has-header])::before`
+so no content renders beneath the floating chips.
 
 At compact desktop widths (such as `900px` to `1120px`), opening Overview checks
 `overviewYieldsRail` using the current Rail width and Overview's pointer-specific

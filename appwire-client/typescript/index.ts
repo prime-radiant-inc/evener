@@ -661,6 +661,7 @@ export type { NotificationRoutingKey } from "./reducer";
 export {
   applyNotification,
   applyOverlayEndForTranscriptHandoff,
+  notificationIsActivityOnly,
   notificationRoutingKey,
   notificationTargetsThread,
   notificationTouchesTranscript,
