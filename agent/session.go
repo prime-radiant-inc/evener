@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -4092,6 +4093,19 @@ func (s *Session) writeTranscriptLocked(t schema.Turn) error {
 	return err
 }
 
+// recordedUsage is the part of a turn's usage that the transcript keeps. The
+// per-item attribution OpenAI attaches names every item in the context, and only
+// the ATIF export reads it, so only a session that exports records it. The raw
+// map is shared with the response, so it is copied before the key is dropped.
+func (s *Session) recordedUsage(u llm.Usage) llm.Usage {
+	if _, ok := u.Raw["attribution"]; !ok || s.exportsATIF() {
+		return u
+	}
+	u.Raw = maps.Clone(u.Raw)
+	delete(u.Raw, "attribution")
+	return u
+}
+
 // recordTranscriptLocked is the one door every session write to its transcript
 // goes through, with attentionMu held: it stamps the entry with the session's
 // configured model, holds a write through any door but the synced one made
@@ -4101,6 +4115,7 @@ func (s *Session) writeTranscriptLocked(t schema.Turn) error {
 // recorded, with no error.
 func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, place transcript.Placement) (transcript.Record, error) {
 	t = s.withEntryModel(t)
+	t.Usage = s.recordedUsage(t.Usage)
 	if door == transcript.DoorSynced {
 		s.mu.Lock()
 		ready := s.transcriptReady
