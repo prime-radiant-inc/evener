@@ -899,80 +899,151 @@ export function transcriptRowsForProjection(
 
 // ---- anchors, disclosure ids, and turn indexes -----------------------------
 
-export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[]): readonly TranscriptAnchorEntry[] {
-  return rows.flatMap((row, index): TranscriptAnchorEntry[] => {
-    switch (row.kind) {
-      case "item":
-        return [
-          {
-            id: stableEntryKey(row.entry),
-            sourceIndex: row.entry.sourceIndex,
-            index,
-            isMessage: row.entry.kind === "item" && row.entry.isMessage,
-            sourceItemId: sourceItemIdFor(row.entry),
-          },
-        ];
-      case "toolRun": {
-        const first = row.run.entries[0];
-        if (first === undefined) return [];
-        return [
-          {
-            id: row.run.id,
-            sourceIndex: first.sourceIndex,
+function anchorEntriesForRow(row: TranscriptBodyRow, index: number): TranscriptAnchorEntry[] {
+  switch (row.kind) {
+    case "item":
+      return [
+        {
+          id: stableEntryKey(row.entry),
+          sourceIndex: row.entry.sourceIndex,
+          index,
+          isMessage: row.entry.kind === "item" && row.entry.isMessage,
+          sourceItemId: sourceItemIdFor(row.entry),
+        },
+      ];
+    case "toolRun": {
+      const first = row.run.entries[0];
+      if (first === undefined) return [];
+      return [
+        {
+          id: row.run.id,
+          sourceIndex: first.sourceIndex,
+          index,
+          isMessage: false,
+          sourceItemId: sourceItemIdFor(first),
+          members: toolRunMemberAliases(row.run),
+        },
+      ];
+    }
+    case "intentGroup":
+    case "quietYieldGroup":
+      return row.entries.map((entry) => ({
+        id: stableEntryKey(entry),
+        sourceIndex: entry.sourceIndex,
+        index,
+        isMessage: false,
+        sourceItemId: sourceItemIdFor(entry),
+        rowKey: row.id,
+      }));
+    case "systemGroup": {
+      // The group's wrapper carries the leader's key, and every mounted
+      // notice carries its own member id. Registering both lets a capture on
+      // a notice follow the same member when a prepend changes the leader,
+      // while the row key names the group's leader for the virtual list.
+      const leader = row.entries[0];
+      if (leader === undefined) return [];
+      const group: TranscriptAnchorEntry = {
+        id: row.disclosureKey,
+        sourceIndex: leader.sourceIndex,
+        index,
+        isMessage: false,
+        sourceItemId: sourceItemIdFor(leader),
+        members: [
+          ...row.entries.map((entry) => `system-group-member:${stableEntryKey(entry)}`),
+          ...row.entries.map((entry) => stableEntryKey(entry)),
+        ],
+        rowKey: row.id,
+      };
+      return [
+        group,
+        ...row.entries.map(
+          (entry): TranscriptAnchorEntry => ({
+            id: `system-group-member:${stableEntryKey(entry)}`,
+            sourceIndex: entry.sourceIndex,
             index,
             isMessage: false,
-            sourceItemId: sourceItemIdFor(first),
-            members: toolRunMemberAliases(row.run),
-          },
-        ];
-      }
-      case "intentGroup":
-      case "quietYieldGroup":
-        return row.entries.map((entry) => ({
-          id: stableEntryKey(entry),
-          sourceIndex: entry.sourceIndex,
-          index,
-          isMessage: false,
-          sourceItemId: sourceItemIdFor(entry),
-          rowKey: row.id,
-        }));
-      case "systemGroup": {
-        // The group's wrapper carries the leader's key, and every mounted
-        // notice carries its own member id. Registering both lets a capture on
-        // a notice follow the same member when a prepend changes the leader,
-        // while the row key names the group's leader for the virtual list.
-        const leader = row.entries[0];
-        if (leader === undefined) return [];
-        const group: TranscriptAnchorEntry = {
-          id: row.disclosureKey,
-          sourceIndex: leader.sourceIndex,
-          index,
-          isMessage: false,
-          sourceItemId: sourceItemIdFor(leader),
-          members: [
-            ...row.entries.map((entry) => `system-group-member:${stableEntryKey(entry)}`),
-            ...row.entries.map((entry) => stableEntryKey(entry)),
-          ],
-          rowKey: row.id,
-        };
-        return [
-          group,
-          ...row.entries.map(
-            (entry): TranscriptAnchorEntry => ({
-              id: `system-group-member:${stableEntryKey(entry)}`,
-              sourceIndex: entry.sourceIndex,
-              index,
-              isMessage: false,
-              sourceItemId: sourceItemIdFor(entry),
-              rowKey: row.id,
-            }),
-          ),
-        ];
-      }
-      default:
-        return [];
+            sourceItemId: sourceItemIdFor(entry),
+            rowKey: row.id,
+          }),
+        ),
+      ];
     }
-  });
+    default:
+      return [];
+  }
+}
+
+export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[]): readonly TranscriptAnchorEntry[] {
+  return rows.flatMap((row, index) => anchorEntriesForRow(row, index));
+}
+
+function sameAnchorEntry(left: TranscriptAnchorEntry, right: TranscriptAnchorEntry): boolean {
+  if (
+    left.id !== right.id ||
+    left.sourceIndex !== right.sourceIndex ||
+    left.index !== right.index ||
+    left.isMessage !== right.isMessage ||
+    left.sourceItemId !== right.sourceItemId ||
+    left.rowKey !== right.rowKey
+  ) {
+    return false;
+  }
+  const leftMembers = left.members;
+  const rightMembers = right.members;
+  if (leftMembers === rightMembers) return true;
+  if (leftMembers === undefined || rightMembers === undefined) return false;
+  return (
+    leftMembers.length === rightMembers.length && leftMembers.every((member, index) => member === rightMembers[index])
+  );
+}
+
+function sameAnchorEntries(left: readonly TranscriptAnchorEntry[], right: readonly TranscriptAnchorEntry[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((entry, index) => {
+      const other = right[index];
+      return other !== undefined && sameAnchorEntry(entry, other);
+    })
+  );
+}
+
+/** One stateful anchor planner per transcript surface. A row object the row
+ * planner reused is unchanged and needs no reread; any other row reuses the
+ * previous anchor array only when the shared row derivation produces the same
+ * entries. It retains only its last rows and anchor array, so a pane that
+ * renders a different thread must not share it. */
+export function createTranscriptAnchorPlanner(): typeof transcriptAnchorEntriesForRows {
+  let previousRows: readonly TranscriptBodyRow[] | undefined;
+  let previousAnchors: readonly TranscriptAnchorEntry[] | undefined;
+  return (rows) => {
+    if (previousRows !== undefined && previousAnchors !== undefined) {
+      if (rows === previousRows) return previousAnchors;
+      if (rows.length === previousRows.length) {
+        let unchanged = true;
+        for (let index = 0; index < rows.length; index += 1) {
+          const row = rows[index];
+          const previousRow = previousRows[index];
+          if (row === previousRow) continue;
+          if (row === undefined || previousRow === undefined) {
+            unchanged = false;
+            break;
+          }
+          if (!sameAnchorEntries(anchorEntriesForRow(previousRow, index), anchorEntriesForRow(row, index))) {
+            unchanged = false;
+            break;
+          }
+        }
+        if (unchanged) {
+          previousRows = rows;
+          return previousAnchors;
+        }
+      }
+    }
+    const anchors = transcriptAnchorEntriesForRows(rows);
+    previousRows = rows;
+    previousAnchors = anchors;
+    return anchors;
+  };
 }
 
 function disclosureIdsForEntry(entry: ProjectedEntry): string[] {

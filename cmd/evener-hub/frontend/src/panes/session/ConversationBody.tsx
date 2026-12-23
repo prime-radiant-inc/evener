@@ -96,7 +96,6 @@ import { SelectionQuote } from "./transcript/SelectionQuote";
 import { createStreamSettlementMap } from "./transcript/stableEntryKey";
 import {
   TranscriptBody,
-  transcriptAnchorEntriesForRows,
   transcriptFirstRowIndexForTurn,
   transcriptSeenDividerRowIndex,
   transcriptSourceTurnRowIndexesForRows,
@@ -106,7 +105,7 @@ import { TranscriptDetailControl } from "./transcript/TranscriptDetailControl";
 import { SnapshotSession } from "./transcript/tools/SnapshotWorkspace";
 import { SandboxEscalationOwner, SandboxEscalationRail } from "./transcript/tools/sandboxEscalation";
 import type { TranscriptReadView } from "./transcript/transcriptReadView";
-import { createTranscriptRowPlanner } from "./transcript/transcriptRows";
+import { createTranscriptAnchorPlanner, createTranscriptRowPlanner } from "./transcript/transcriptRows";
 import { isDormantTranscript } from "./transcript/transcriptVisibility";
 import { useTranscript } from "./transcript/useTranscript";
 import { useConversationIdentity } from "./useConversationIdentity";
@@ -524,7 +523,9 @@ function LiveConversationBody({
     () => (projection ? planRows(projection, dividerTurnId) : []),
     [planRows, projection, dividerTurnId],
   );
-  const anchorEntries = useMemo(() => transcriptAnchorEntriesForRows(renderRows), [renderRows]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: release the previous session's retained anchors on a ref change
+  const planAnchors = useMemo(createTranscriptAnchorPlanner, [ref]);
+  const anchorEntries = useMemo(() => planAnchors(renderRows), [planAnchors, renderRows]);
   const sourceTurnRowIndexes = useMemo(() => transcriptSourceTurnRowIndexesForRows(renderRows), [renderRows]);
   const preparedView = useMemo(
     () =>
