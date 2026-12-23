@@ -61,7 +61,7 @@ func postSpeech(t *testing.T, server *httptest.Server, pcm []byte, token, mediaT
 }
 
 func TestSpeechTranscribe(t *testing.T) {
-	t.Setenv("EVENER_SPEECH_PROVIDER", "lunaroute")
+	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	t.Setenv(envvars.EVENERRecordHTTP.Name, "1")
 	pcm := bytes.Repeat([]byte{0, 1, 0xff, 0xfe}, 240000)
 	transcript := strings.Repeat("β", 1500)
@@ -112,13 +112,13 @@ func TestSpeechAdmission(t *testing.T) {
 	}))
 	defer gateway.Close()
 	cfg, _ := speechTestConfig(t, gateway.URL)
-	t.Setenv("EVENER_SPEECH_PROVIDER", "")
+	t.Setenv(envvars.EVENERSpeechProvider.Name, "")
 	server := httptest.NewServer(newTestWebServerWithConfig(t, cfg).Handler())
 	defer server.Close()
 	const pcm = "application/octet-stream"
 	sample := []byte{1, 2}
 	postSpeech(t, server, sample, cfg.AuthToken, pcm, "", 503)
-	t.Setenv("EVENER_SPEECH_PROVIDER", "lunaroute")
+	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	postSpeech(t, server, sample, "wrong", pcm, "", 401)
 	postSpeech(t, server, sample, cfg.AuthToken, pcm, "https://foreign.example", 403)
 	postSpeech(t, server, sample, cfg.AuthToken, "audio/wav", "", 415)
@@ -132,7 +132,7 @@ func TestSpeechAdmission(t *testing.T) {
 }
 
 func TestSpeechProviderResponses(t *testing.T) {
-	t.Setenv("EVENER_SPEECH_PROVIDER", "lunaroute")
+	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
 	cases := []struct {
 		name     string
 		status   int

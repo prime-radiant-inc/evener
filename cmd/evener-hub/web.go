@@ -369,7 +369,7 @@ func (s *WebServer) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Voice requests carry scoped credentials and private microphone data.
 		// They keep their own authentication boundary outside corpus recording.
-		if strings.HasPrefix(r.URL.Path, "/api/voice/") {
+		if strings.HasPrefix(r.URL.Path, "/api/voice/") || strings.HasPrefix(r.URL.Path, "/api/speech/") {
 			voice.ServeHTTP(w, r)
 			return
 		}
