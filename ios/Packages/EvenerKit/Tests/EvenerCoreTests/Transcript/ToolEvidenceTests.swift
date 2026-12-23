@@ -558,6 +558,14 @@ import Testing
         #expect(subject(send, agent: recipient) == nil)
     }
 
+    @Test func onlyARecordedNameNamesAMessagesRecipient() {
+        #expect(ToolSummary.message(to: "backoff-load-test").recipientName == "backoff-load-test")
+        // An id or a session's ref is an address, not a name.
+        #expect(ToolSummary.message(to: "dlg_load").recipientName == nil)
+        #expect(ToolSummary.message(to: "local:worker").recipientName == nil)
+        #expect(ToolSummary.message(to: nil).recipientName == nil)
+    }
+
     @Test func otherCallsAreNotNamedHere() throws {
         #expect(subject(try wire.step("call_shell_failed"), jobs: [vet]) == nil)
         #expect(subject(try wire.step("call_watch_list"), jobs: [vet]) == nil)
