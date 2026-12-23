@@ -101,14 +101,14 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   // loading face says so. Follows the ref's reads — cleared by the next read
   // that does not fail with the code — so it never outlives the repair.
   const repairingRef = useThreadsStore((state) => state.repairingRefs.has(ref));
-  const navigation = useNavigationStore();
+  const resolvedTitle = useNavigationStore((state) => resolveThreadName(ref, name, state));
 
   // Same fallback chain, and same shared resolver, as DockHost's dockview
   // tab title — the live thread name wins once hydrated, else the rail's
   // tree store title, else the raw ref. Never the raw ref while the deleted
   // state is showing: the ref is the one thing about a gone session that
   // means nothing to a person reading the pane's own header.
-  const title = deletedRef ? "Session deleted" : (resolveThreadName(ref, name, navigation) ?? ref);
+  const title = deletedRef ? "Session deleted" : (resolvedTitle ?? ref);
 
   // Closing follows Settings.tsx's own handleClose seam exactly: navigate()
   // to "/" FIRST, then closePane. AppShell reconciles the CURRENT pathname
