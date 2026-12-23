@@ -61,6 +61,7 @@ private struct ConversationChrome: ViewModifier {
     /// value set at the conversation cannot reach.
     let rail: Bool
     @Environment(AppModel.self) private var app
+    @Environment(\.typingInShortWindow) private var typingInShortWindow
 
     /// The triage queue for the rail, where the system holds the button
     /// beside the conversation's other toolbar actions.
@@ -73,6 +74,8 @@ private struct ConversationChrome: ViewModifier {
         content
             .toolbarTitleDisplayMode(.inline)
             .modifier(TitleAndStateLine(scope: scope))
+            // The rail takes no height, so it stays.
+            .toolbarVisibility(typingInShortWindow && !rail ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
                 TranscriptToolbar(scope: scope)
                 if let entries = needsYou, let next = entries.next {

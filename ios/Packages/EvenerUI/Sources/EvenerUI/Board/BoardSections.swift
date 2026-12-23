@@ -318,13 +318,20 @@ struct BoardProjectRows: View {
                     }
                 } else { BoardRowList(hub: hub, rows: sessions, isNested: true) }
                 if project.moreArchived > 0 {
-                    Button("Archived sessions", systemImage: showingArchive ? "chevron.down" : "chevron.right") {
+                    Button {
                         showingArchive.toggle()
+                    } label: {
+                        FoldLine(words: Text("Archived sessions"), style: .supporting, isOpen: showingArchive)
+                            .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                            .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
+                            .padding(.trailing, Metrics.pageMargin)
+                            .contentShape(Rectangle())
                     }
-                        .textStyle(.supporting).frame(minHeight: Metrics.minimumTarget)
-                        .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
-                        .accessibilityValue(showingArchive ? Text("Expanded") : Text("Collapsed"))
-                        .accessibilityIdentifier("board.project.archive")
+                    .buttonStyle(BoardRowButtonStyle(isSelected: false))
+                    // The chevron in the words is drawing; the value says it.
+                    .accessibilityLabel(Text("Archived sessions"))
+                    .accessibilityValue(showingArchive ? Text("Expanded") : Text("Collapsed"))
+                    .accessibilityIdentifier("board.project.archive")
                     if showingArchive {
                         BoardArchivedSessions(hub: hub, project: project, catalog: catalog, host: host)
                             .id(catalog)
@@ -353,17 +360,10 @@ private struct BoardProjectLabel: View {
 
     var body: some View {
         MarkedRow {
-            Image(systemName: "chevron.right")
-                .font(.system(.footnote, design: .default, weight: .semibold))
-                .foregroundStyle(Theme.inkTertiary)
-                .rotationEffect(.degrees(isOpen ? 90 : 0))
-                .accessibilityHidden(true)
-        } content: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(verbatim: project.name)
-                    .textStyle(.rowTitle)
-                    .fontWeight(.regular)
-                    .foregroundStyle(Theme.ink)
+                FoldLine.text(
+                    Text(verbatim: project.name).fontWeight(.regular).foregroundStyle(Theme.ink),
+                    style: .rowTitle, isOpen: isOpen)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if project.favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(Theme.inkSecondary) }
                 Text(project.sessionCount, format: .number)
@@ -371,7 +371,7 @@ private struct BoardProjectLabel: View {
                     .foregroundStyle(Theme.inkTertiary)
             }
         }
-        .padding(.vertical, 13)
+        .padding(.vertical, Space.m)
         .frame(minHeight: Metrics.minimumTarget)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)

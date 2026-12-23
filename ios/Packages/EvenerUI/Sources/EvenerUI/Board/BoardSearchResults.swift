@@ -177,11 +177,11 @@ private struct BoardSearchRow: View {
                             .fontWeight(state.signal != nil ? .semibold : .regular)
                             // A session shown only to hold its subagents'
                             // matches did not match itself.
-                            .foregroundStyle(found.indirect ? Theme.inkSecondary : Theme.ink)
+                            .foregroundStyle(found.indirect ? Theme.inkTertiary : Theme.ink)
                         if !result.project.isEmpty {
                             Text(verbatim: result.project)
-                                .textStyle(.supporting)
-                                .foregroundStyle(Theme.inkSecondary)
+                                .textStyle(.caption)
+                                .foregroundStyle(Theme.inkTertiary)
                         }
                         if let preview = found.hitPreview {
                             Text(preview.paintingSearchMatches())

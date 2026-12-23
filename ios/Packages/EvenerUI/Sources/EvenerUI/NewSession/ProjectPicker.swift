@@ -202,7 +202,7 @@ private struct PathActions: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.forward")
-                        .font(.footnote.weight(.semibold))
+                        .textStyle(.mark)
                         .foregroundStyle(Theme.inkTertiary)
                         .accessibilityHidden(true)
                 }

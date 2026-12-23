@@ -17,6 +17,11 @@ struct ConversationView: View {
     @State private var quoteFocus = false
     @State private var focusAfterSelection = false
     @State private var quoteFailed = false
+    /// The message box or a field of the question card has the focus.
+    @State private var fieldTyping = false
+    @State private var keyboardUp = false
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let approvals = scope.approvals
@@ -46,6 +51,12 @@ struct ConversationView: View {
             || showsStop || WaitingMessages.hasEntries(in: scope)
         let showsDock = holdsDockContent || needsYou != nil
         let showsStopWhenDivided = offersStop && approvalHidesStop
+        // With a short window's room mostly under the on-screen keyboard,
+        // the toolbar, the heading and the rest of a question's card give
+        // theirs to what is being written. Find keeps its own layout, and so do
+        // the accessibility text sizes, where the short card has not been fitted.
+        let typingInShortWindow = verticalSizeClass == .compact && keyboardUp && fieldTyping
+            && presentation.find == nil && !typeSize.isAccessibilitySize
         ConversationFrame(
             showsDock: showsDock, holdsOnlyTheQueue: !holdsDockContent, holdsStopWhenDivided: showsStopWhenDivided,
             alignsSendWithRail: duoRail && showsComposer
@@ -75,7 +86,12 @@ struct ConversationView: View {
         .onGeometryChange(for: Bool.self) { ConversationRail.sitsBeside($0.safeAreaInsets) } action: { rail in
             duoRail = rail
         }
+        .onPreferenceChange(FieldTyping.self) { fieldTyping = $0 }
+        .onGeometryChange(for: Bool.self) { ScreenKeyboard.isUp($0.safeAreaInsets) } action: { up in
+            keyboardUp = up
+        }
         .conversationChrome(scope: scope, rail: duoRail)
+        .environment(\.typingInShortWindow, typingInShortWindow)
         .sheet(item: $selecting, onDismiss: {
             if focusAfterSelection {
                 focusAfterSelection = false
@@ -106,7 +122,29 @@ enum ConversationRail {
     }
 }
 
+/// Whether the on-screen keyboard is up, as the conversation's own bottom
+/// inset shows it: only the keyboard reaches higher than a tap target, and
+/// a hardware keyboard raises nothing that high.
+enum ScreenKeyboard {
+    static func isUp(_ insets: EdgeInsets) -> Bool {
+        insets.bottom > Metrics.minimumTarget
+    }
+}
+
+/// Set by the message box and the question card while one of their fields
+/// has the focus.
+struct FieldTyping: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 extension EnvironmentValues {
+    /// A message or an answer is being typed on the on-screen keyboard in a
+    /// window of compact height.
+    @Entry var typingInShortWindow = false
     /// A draft action can leave Find or located history, but it can't dismiss a decision.
     @Entry var canRevealDraft = true
     /// What a message's menu can do with its words, from the view that holds the transcript.
@@ -177,7 +215,7 @@ struct ConversationFrame<Transcript: View, Dock: View>: View {
                         // but two points above it when the keyboard lifts both.
                         let bottom = proxy.safeAreaInsets.bottom
                         let besideRail = alignsSendWithRail && region == .bar && bottom >= Metrics.pageMargin
-                        let railAdjustment: CGFloat = bottom > Metrics.minimumTarget ? 2 : -Metrics.pageMargin
+                        let railAdjustment: CGFloat = ScreenKeyboard.isUp(proxy.safeAreaInsets) ? 2 : -Metrics.pageMargin
                         DockRegion(arrangement: region, height: proxy.size.height) { dock }
                             .padding(.bottom, besideRail ? railAdjustment : 0)
                     }

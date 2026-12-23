@@ -9,6 +9,12 @@ shows the project when known, or the parent conversation for a delegate.
 Scroll toward earlier messages to hide the heading and make room to read.
 Scroll back toward the latest messages to bring it back.
 While the heading is away, and while Find is open, the bar shows the name.
+In landscape, while the on-screen keyboard is up for a message or an answer,
+the toolbar and the heading step aside. A question's card keeps the question,
+cut to what fits, your answer or note, and Next or Send beside it. It all comes
+back when the keyboard goes.
+On a Duo the side toolbar stays. Nothing steps aside during Find, with a
+hardware keyboard, or at the accessibility text sizes.
 The current activity stays at the top, even when the title scrolls away.
 It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.
@@ -724,7 +730,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `tool.showMore` | Show more in a tool's result, arguments or message, where it holds more than is shown |
 | `tool.more` | The line that says how many items, fields or results an opened call's short preview leaves out |
 | `evidence.files`, `evidence.jump.file.<index>` | A multi-file patch's changed files and their diff destinations |
-| `evidence.diff`, `evidence.diff.file.<index>`, `evidence.output`, `evidence.code`, `evidence.parameters`, `evidence.page`, `evidence.arguments`, `evidence.image`, `evidence.openPage`, `evidence.identifiers` | The edit diff, each file in a patch, tool output, a search's facts line (its pattern's place and count), evidence actions, and the row that unfolds a launch's ids |
+| `evidence.diff`, `evidence.diff.file.<index>`, `evidence.output`, `evidence.code`, `evidence.parameters`, `evidence.page`, `evidence.arguments`, `evidence.image`, `evidence.openPage`, `evidence.identifiers` | The edit diff, each file in a patch, tool output, a search's facts line (its pattern's place and count), evidence actions, and the row that opens a launch's ids |
 | `evidence.copy`, `evidence.copyItem`, `evidence.share`, `evidence.missing` | The Copy menu and its items; Share; the line shown when the call is gone |
 | `jobLog`, `jobLog.output`, `jobLog.header`, `jobLog.command`, `jobLog.line`, `jobLog.caption`, `jobLog.jumpToEnd`, `jobLog.copy` | A job's log: everything in it, the scroll view that holds it, the command and state, one line of output, a note under or between lines, the button back to the end, the Copy menu |
 | `alert.banner`, `connection.line` | The alert banner; the line that says the hub is out of reach |
