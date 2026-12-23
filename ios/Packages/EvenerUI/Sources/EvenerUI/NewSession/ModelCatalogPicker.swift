@@ -19,7 +19,7 @@ struct ModelCatalogPicker<Header: View>: View {
         PaperList {
             header(searching)
             if let error {
-                Text(verbatim: error).foregroundStyle(Theme.ink)
+                Text(verbatim: error).foregroundStyle(Signal.failed.ink)
             }
             if let catalog {
                 let groups = ModelGroups(models: catalog.data, recent: catalog.recent, diagnostics: catalog.diagnostics, matching: query)

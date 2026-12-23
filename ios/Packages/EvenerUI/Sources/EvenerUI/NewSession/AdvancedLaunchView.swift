@@ -43,7 +43,7 @@ struct AdvancedLaunchView: View {
                     }
                 }
             } else if error == nil { ProgressView() }
-            if let error { Text(verbatim: error).foregroundStyle(Theme.ink) }
+            if let error { Text(verbatim: error).foregroundStyle(Signal.failed.ink) }
             if !values.isEmpty {
                 Section {
                     Button("Clear these overrides", role: .destructive) {
@@ -85,7 +85,7 @@ private struct ResolvedLaunchView: View {
                     .accessibilityIdentifier("newSession.advanced.configuration")
             } else if error == nil { ProgressView() }
             ForEach(diagnostics.indices, id: \.self) { index in Text(verbatim: diagnostics[index].message) }
-            if let error { Text(verbatim: error).foregroundStyle(Theme.ink) }
+            if let error { Text(verbatim: error).foregroundStyle(Signal.failed.ink) }
         }
         .navigationTitle("Resolved configuration")
         .toolbarTitleDisplayMode(.inline)
