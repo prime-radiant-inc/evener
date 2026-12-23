@@ -180,8 +180,8 @@ struct DockCardHeader<Trailing: View>: View {
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
-        HStack(alignment: .center, spacing: 7) {
-            HStack(alignment: .center, spacing: 7) {
+        HStack(alignment: .center, spacing: Space.s) {
+            HStack(alignment: .center, spacing: Space.s) {
                 StatusMark(signal)
                 state
                     .textStyle(.state)

@@ -116,7 +116,7 @@ struct ConversationDock: View {
         .onAppear { scope.transcript.dockShowsWaiting = showsWaiting }
         .onChange(of: showsWaiting) { scope.transcript.dockShowsWaiting = showsWaiting }
         .onDisappear { scope.transcript.dockShowsWaiting = false }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, Metrics.pageMargin)
         .padding(.top, Self.topInset)
         .padding(.bottom, Self.bottomInset)
         // The triage button floats over the transcript's last line and the
@@ -209,7 +209,7 @@ struct ConversationDock: View {
     private static let topInset: CGFloat = 4
     private static let bottomInset: CGFloat = 8
     /// The inset the floating triage button carries from the dock's edge.
-    private static let triageEdgeInset: CGFloat = 12
+    private static let triageEdgeInset = Metrics.pageMargin
     /// How far what floats over the transcript clears the dock: the triage
     /// button when no first row shares its line, and the way back to the live
     /// end, which shares that line.
