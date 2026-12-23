@@ -1240,7 +1240,7 @@ struct TranscriptPresentationTests {
         try await settled("the transcript is arranged") { presentation.isReady }
         hub.transcriptDisplay.setLocal(.tools)
         try await settled("the transcript uses Tools") { presentation.arrangedVerbosity == .tools }
-        let call = try #require(presentation.blocks.last(where: \.isCall))
+        let call = try #require(presentation.blocks.last { $0.isCall })
         presentation.toggle(call.id)
         try #require(presentation.isFollowing)
 
