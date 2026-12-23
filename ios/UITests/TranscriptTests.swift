@@ -10,7 +10,7 @@ final class TranscriptTests: EvenerUITestCase {
 
     /// The elements matching `predicate` that are on screen now, top first.
     /// The transcript runs under its bars, so an element counts only where
-    /// it starts below the navigation bar and above the dock: there a tap
+    /// it starts below the bars at the top and above the dock: there a tap
     /// reaches it and a person sees it.
     private func onScreen(_ predicate: NSPredicate) -> [XCUIElement] {
         let area = readableArea()
@@ -30,8 +30,13 @@ final class TranscriptTests: EvenerUITestCase {
         // The bar across the top; on a Duo's cover the system's vertical bar
         // beside the content is a navigation bar too, and covers nothing.
         let bars = app.navigationBars.allElementsBoundByIndex.filter { $0.exists && $0.frame.width > area.width / 2 }
-        if let bar = bars.first, bar.frame.maxY > area.minY {
-            area = CGRect(x: area.minX, y: bar.frame.maxY, width: area.width, height: area.maxY - bar.frame.maxY)
+        // The session's heading and its live status lie over the rows too,
+        // below that bar. Reading back takes the heading away, and the
+        // status shows only while there is something to say.
+        let headings = [element("conversation.heading"), element("conversation.status")].filter(\.exists)
+        let top = (bars.prefix(1) + headings).map(\.frame.maxY).max() ?? area.minY
+        if top > area.minY {
+            area = CGRect(x: area.minX, y: top, width: area.width, height: max(0, area.maxY - top))
         }
         let dock = element("dock.field")
         if dock.exists, dock.frame.minY < area.maxY {
