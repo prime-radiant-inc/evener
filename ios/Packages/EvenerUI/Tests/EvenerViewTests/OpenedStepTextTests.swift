@@ -1,3 +1,4 @@
+import AppWireTypes
 import EvenerDesign
 import HubPairing
 import SwiftUI
@@ -82,7 +83,7 @@ struct OpenedStepTextTests {
 
     /// A wide table's edge fades into the block a call opens, with no strip of
     /// the page's own color.
-    @Test func aWideTableInAPreviewFadesIntoItsBlock() throws {
+    @Test func aWideTableInAPreviewFadesIntoItsBlock() async throws {
         let app = demo()
         defer { app.leaveDemo() }
         let session = try #require(app.hub).open(DemoHub.ref(of: .working))
@@ -110,9 +111,9 @@ struct OpenedStepTextTests {
             scrollers(in: controller.view).first { $0.contentSize.width > $0.bounds.width + 1 }
         }
         let deadline = Date().addingTimeInterval(5)
-        while wideTable() == nil, Date() < deadline { settle(controller) }
+        while wideTable() == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         let table = try #require(wideTable())
-        settle(controller)
+        try await Task.sleep(for: .milliseconds(200))
         let frame = table.convert(table.bounds, to: controller.view)
 
         let atTheFadesEnd = try color(at: CGPoint(x: frame.maxX - 1, y: frame.midY), in: controller.view)
@@ -120,15 +121,20 @@ struct OpenedStepTextTests {
         #expect(zip(atTheFadesEnd, inTheBlock).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
     }
 
-    /// The bytes of the one pixel drawn at `point`.
+    /// The bytes of the one pixel `view` draws at `point`.
     private func color(at point: CGPoint, in view: UIView) throws -> [UInt8] {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.preferredRange = .standard
-        let pixel = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format).image { _ in
-            view.drawHierarchy(in: view.bounds.offsetBy(dx: -point.x, dy: -point.y), afterScreenUpdates: true)
+        // By its layers: `drawHierarchy` draws nothing for a window that is
+        // in no scene.
+        let pixel = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format).image { context in
+            context.cgContext.translateBy(x: -point.x.rounded(.down), y: -point.y.rounded(.down))
+            view.layer.render(in: context.cgContext)
         }
-        return Array(try #require(pixel.cgImage?.dataProvider?.data as Data?).prefix(4))
+        let bytes = Array(try #require(pixel.cgImage?.dataProvider?.data as Data?).prefix(4))
+        try #require(bytes.contains { $0 != 0 }, "nothing was drawn")
+        return bytes
     }
 
     private func settle(_ controller: UIViewController) {
