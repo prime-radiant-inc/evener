@@ -64,7 +64,7 @@ type askQuestion struct {
 // (Session.Meta already keeps the two concepts apart when writing the flag),
 // a distinct concept from cfg.spawn.parentSessionID.
 func (s *Session) isSubagentSession() bool {
-	return s.cfg.spawn.parentSessionID != "" || s.restoredMetaIsSubagent
+	return s.cfg.spawn.parentSessionID != "" || s.restoredMetaIsSubagent || s.cfg.ToolsOnlyChild
 }
 
 func interactiveRootSession(cfg SessionConfig, subagent bool) bool {

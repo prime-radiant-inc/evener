@@ -363,8 +363,9 @@ type watchArgs struct {
 	SourceGeneration     uint64
 	StableReceiver       bool
 	// ResultTool is the watcher session's result tool name, which validation
-	// errors teach; empty means the default.
-	ResultTool string
+	// errors teach; empty means the default unless NoResultTool is set.
+	ResultTool   string
+	NoResultTool bool
 }
 
 type watchSourceKind int

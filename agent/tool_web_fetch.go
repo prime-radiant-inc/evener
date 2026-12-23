@@ -387,6 +387,21 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 	// content for the bounded raw fallback below.
 	modelContent := runetrim.Cut(readableContent, webFetchMaxContent)
 
+	// ToolsOnly sessions carry no Evener auxiliary LLM provider; return the
+	// bounded converted content directly to the external harness's own model.
+	if s.cfg.ToolsOnly {
+		return webFetchRawFallbackResult(webFetchFallback{
+			reason:      "tools_only_raw_content",
+			content:     readableContent,
+			contentType: contentType,
+			sizeBytes:   sizeBytes,
+			rawPath:     rawPath,
+			mdPath:      mdPath,
+			rawURL:      rawURL,
+			question:    question,
+		}), nil
+	}
+
 	// Call the fast model to answer the question.
 	p := s.currentProfile()
 	auxReq := llm.Request{

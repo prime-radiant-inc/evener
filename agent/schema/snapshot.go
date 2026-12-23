@@ -147,6 +147,10 @@ type SessionMeta struct {
 	// started with its MCP surface tools opted in. It is set once at session
 	// start and persists so a resume keeps the session's surfaces.
 	MCPToolsEnabled bool `json:"mcp_tools_enabled,omitempty"`
+	// MCPMode records the ACP mode ("traditional" or "full") chosen at session
+	// start so resume preserves full-tools hosting without re-evaluating the
+	// overlay to upgrade an older traditional thread.
+	MCPMode string `json:"mcp_mode,omitempty"`
 	// MCPChildrenEnabled is a nonsecret marker recording the harness ids whose
 	// MCP child surfaces this ACP session supplied. It is set once at session
 	// start and persists so a resume keeps the same curated child set.

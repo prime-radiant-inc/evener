@@ -4459,6 +4459,18 @@ func (s *Session) autoSaveMetaLocked() error {
 }
 
 func (s *Session) saveSessionMetaLocked() error {
+	if s.cfg.ToolsOnly {
+		if s.cfg.ExternalUpdateMeta == nil {
+			return nil
+		}
+		_, agentNote, urls, _ := s.notesLiveSnapshot()
+		return s.cfg.ExternalUpdateMeta(func(meta *schema.SessionMeta) {
+			// HumanNote is owned by the external ACP worker's headless mutation
+			// journal; never overwrite it from the ToolsOnly host.
+			meta.AgentNote = agentNote
+			meta.SessionURLs = append([]schema.SessionURL(nil), urls...)
+		})
+	}
 	// The metadata write is the durability point for a notes mutation whose
 	// value is still staged in the live store, so persist the live store.
 	// Meta() reports the published committed cut to readers; handing that to

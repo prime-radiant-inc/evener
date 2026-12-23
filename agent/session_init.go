@@ -439,6 +439,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if err := ValidateCompactAtPercent(cfg.CompactAtPercent); err != nil {
 		return nil, err
 	}
+	if cfg.ToolsOnly && client == nil {
+		client = llm.NewClient()
+	}
 	if err := requireSessionDeps(client, profile, env); err != nil {
 		return nil, err
 	}
@@ -480,12 +483,21 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			_ = client.ReleaseSessionAPILog(sessionID)
 		}
 	}()
-	resolvedProfile, selectedModels, err := resolveStartupModelProfile(client, profile, sessionID, llm.AdapterTimeout{Connect: 10 * time.Second, StreamRead: idleTimeout}, cfg.StartupModelListing)
-	if err != nil {
-		return nil, err
+	var selectedModels liveModelEnumeration
+	if !cfg.ToolsOnly {
+		resolvedProfile, listed, err := resolveStartupModelProfile(client, profile, sessionID, llm.AdapterTimeout{Connect: 10 * time.Second, StreamRead: idleTimeout}, cfg.StartupModelListing)
+		if err != nil {
+			return nil, err
+		}
+		profile = resolvedProfile
+		selectedModels = listed
 	}
-	profile = resolvedProfile
 	cfg.applyDefaults()
+	if cfg.ToolsOnly && strings.TrimSpace(cfg.VisionModel) == "" {
+		// External ACP harnesses receive images natively over MCP and carry no
+		// Evener vision-provider credentials; disable the LLM side-channel.
+		cfg.VisionModel = "off"
+	}
 	store, ownsArtifactStore, artifactStoreErr := resolveArtifactStore(cfg.artifactStore, cfg.artifactStoreInherited)
 	workerPool, ownsCodeWorkerPool := resolveCodeWorkerPool(cfg, env)
 
@@ -602,17 +614,21 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		inheritedBoundary = schema.NewTurn(schema.TurnSteering, llm.User("The conversation above is inherited context from your parent. You are a separate delegate. Use that history as background for the assignment that follows; your own role, tools, permissions, and working directory govern this session."))
 		s.pendingTranscriptTurns = append(s.pendingTranscriptTurns, inheritedBoundary)
 	}
-	s.captureModelAvailability(selectedModels)
+	if !s.cfg.ToolsOnly {
+		s.captureModelAvailability(selectedModels)
+	}
 	s.createdAt = s.sclock().Now().UTC()
 	s.initEnvContext(nil)
-	if err := s.bootstrapDelegateResources(); err != nil {
-		return nil, err
-	}
-	defer func() {
-		if !initComplete {
-			_ = s.closeOwnedDelegateStore()
+	if !s.cfg.ToolsOnly {
+		if err := s.bootstrapDelegateResources(); err != nil {
+			return nil, err
 		}
-	}()
+		defer func() {
+			if !initComplete {
+				_ = s.closeOwnedDelegateStore()
+			}
+		}()
+	}
 	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal)
 	newJM := newJobManager
 	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {
@@ -633,6 +649,28 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		}
 	}()
 	s.wireJobManager(jm)
+	if s.cfg.ToolsOnly && s.cfg.ToolsOnlyResume {
+		if steering, err := loadQueues(s.stateDir, s.id); err != nil {
+			s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
+		} else {
+			s.steeringQueue = daemonSourcedSteering(steering)
+		}
+		if err := jm.reconcileLostJobs(); err != nil {
+			return nil, fmt.Errorf("job reconcile: %w", err)
+		}
+		if err := jm.recoverForwardedTerminalEvents(); err != nil {
+			return nil, fmt.Errorf("nested job recovery: %w", err)
+		}
+		if err := jm.noticeUnrestoredWatchEnds(); err != nil {
+			return nil, fmt.Errorf("watch end notices: %w", err)
+		}
+		if err := s.retryRestoredPendingWatchSends(context.Background()); err != nil {
+			return nil, fmt.Errorf("watch send retry: %w", err)
+		}
+		if err := jm.armPendingTerminalNotifications(); err != nil {
+			return nil, fmt.Errorf("job notifications: %w", err)
+		}
+	}
 
 	promptSources, err := s.initSessionState(cfg.SessionStartKind, true, "")
 	if err != nil {
@@ -663,7 +701,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if agentName == "" {
 		agentName = defaultAgentName
 	}
-	if cfg.NonInteractive && cfg.spawn.parentSessionID == "" {
+	if cfg.NonInteractive && !s.isSubagentSession() {
 		// Root sessions only. Subagent tasks are populated in spawnAgent
 		// where parentTasks from the coordinator's task_list parameter are
 		// available. Populating here with nil parentTasks would leave the
@@ -691,7 +729,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	// just ran had nowhere to write (kata d4es). attachTranscript below is what
 	// releases what they recorded, and it runs on every path, writer or not.
 	var tw *transcript.Writer
-	if s.stateDir != "" {
+	if s.stateDir != "" && !s.cfg.ToolsOnly {
 		var agentTasks []task.Task
 		if s.taskStore != nil {
 			agentTasks = s.taskStore.View()
@@ -752,11 +790,13 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		s.restoreMemoryProjection(s.history)
 	}
 	s.attachTranscript(tw, nil)
-	if err := s.flushPendingDelegateDeliveries(); err != nil {
-		return nil, fmt.Errorf("replay delegate deliveries: %w", err)
-	}
-	if err := s.rearmRootDelegateAttentionFromTranscript(nil); err != nil {
-		return nil, fmt.Errorf("rearm root delegate attention: %w", err)
+	if !s.cfg.ToolsOnly {
+		if err := s.flushPendingDelegateDeliveries(); err != nil {
+			return nil, fmt.Errorf("replay delegate deliveries: %w", err)
+		}
+		if err := s.rearmRootDelegateAttentionFromTranscript(nil); err != nil {
+			return nil, fmt.Errorf("rearm root delegate attention: %w", err)
+		}
 	}
 
 	if err := s.installContextStrategy(); err != nil {
@@ -770,7 +810,11 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	}, promptSources)
 	// Write the initial meta.json so the hub's past index can discover this
 	// session immediately (without waiting for the first completed turn).
-	s.maybeAutoSave()
+	// ToolsOnly sessions defer metadata ownership to their external ACP store
+	// and only persist explicit notes/URL tool mutations.
+	if !s.cfg.ToolsOnly {
+		s.maybeAutoSave()
+	}
 	// Arm the P3 residue-collection open pass (spec §P3): a top-level session on
 	// a local exec env sweeps foreign lane residue laneSweepDelay after it opens.
 	// The method itself no-ops for subagent sessions and non-local envs.
@@ -2156,7 +2200,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		}
 	}
 	if s.delegationAllowance <= 0 {
-		rootSession := s.cfg.spawn.parentSessionID == ""
+		rootSession := !s.isSubagentSession()
 		for _, name := range rootOnlySubagentTools() {
 			// manage_worktree is the root session's own worktree lifecycle,
 			// independent of delegation: a root that turned subagents off
@@ -2283,7 +2327,9 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// owner-liveness REPORTING reads. Root sessions only, non-blocking, and
 	// silent on failure — nothing gates or retries on it (see
 	// acquireSessionLivelock).
-	s.acquireSessionLivelock()
+	if !s.cfg.ToolsOnly {
+		s.acquireSessionLivelock()
+	}
 
 	return s.promptSourceLog, nil
 }

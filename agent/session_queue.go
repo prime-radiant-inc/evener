@@ -425,6 +425,9 @@ func (s *Session) trySteerMessageUnlessSuperseded(entry steeringMessage, publish
 	if entry.Source != events.SteeringSourceUser {
 		s.persistQueuesSnapshot()
 	}
+	if s.cfg.ToolsOnly {
+		s.notify()
+	}
 	return true, nil
 }
 

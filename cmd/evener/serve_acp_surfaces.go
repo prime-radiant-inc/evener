@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -316,19 +317,24 @@ func runACPMCPHelper(_ []string, stdin io.Reader, stdout, _ io.Writer) error {
 	if relay, bound := reviewmcp.RelayFromEnv(); bound {
 		tools, _ = relay.Tools(ctx)
 	}
-	return reviewmcp.ServeStdio(ctx, stdin, stdout, tools, acpMCPCall)
+	return reviewmcp.ServeStdio(ctx, stdin, stdout, tools, acpMCPCallWithMeta)
 }
 
-// acpMCPCall relays one call and serves the worker's answer: a tool result
-// when the worker ran the tool, or the stable protocol error code when the
-// call was refused admission. Without a descriptor binding the helper has
-// nothing to relay, which is itself the binding refusal.
-func acpMCPCall(ctx context.Context, tool string, arguments json.RawMessage) (*mcp.CallToolResult, error) {
+// acpMCPCallWithMeta relays one call (with request _meta and progress
+// streaming) and serves the worker's answer: a tool result when the worker ran
+// the tool, or the stable protocol error code when the call was refused
+// admission. Without a descriptor binding the helper has nothing to relay,
+// which is itself the binding refusal.
+func acpMCPCallWithMeta(ctx context.Context, tool string, arguments json.RawMessage, callCtx reviewmcp.CallContext) (*mcp.CallToolResult, error) {
 	relay, bound := reviewmcp.RelayFromEnv()
 	if !bound {
 		return nil, &jsonrpc.Error{Code: acpMCPBindingRefusalCode, Message: "the evener MCP surface has no binding"}
 	}
-	answer, err := relay.Call(ctx, tool, arguments)
+	answer, err := relay.Call(ctx, reviewmcp.CallRequest{
+		Tool:      tool,
+		Arguments: arguments,
+		Meta:      callCtx.Meta,
+	}, callCtx.Progress)
 	if err != nil {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "the issuing worker did not answer the tool call"}
 	}
@@ -343,6 +349,8 @@ func acpMCPCall(ctx context.Context, tool string, arguments json.RawMessage) (*m
 type acpMCPPolicy struct {
 	surfaceEver       bool
 	surfaceRevoked    bool
+	fullEver          bool
+	fullRevoked       bool
 	delegationEver    bool
 	delegationRevoked bool
 }
@@ -351,12 +359,17 @@ type acpMCPPolicy struct {
 // helper's call is admitted, and only with this binding's grant. The grant is
 // minted for this live binding, kept in memory, and never persisted or logged.
 type acpMCPService struct {
-	dir       string
-	addr      string
-	grant     string
-	server    *http.Server
-	finished  chan struct{}
-	committed atomic.Bool
+	dir        string
+	addr       string
+	grant      string
+	server     *http.Server
+	cancel     context.CancelFunc
+	closeOnce  sync.Once
+	inflightMu sync.Mutex
+	closed     bool
+	inflight   sync.WaitGroup
+	finished   chan struct{}
+	committed  atomic.Bool
 	// policy records the surface and delegation opt-in / revocation flags for
 	// this binding. Revocation refuses calls without hiding advertised tools.
 	policy acpMCPPolicy
@@ -373,6 +386,8 @@ type acpMCPService struct {
 	// store names the worker Store that owns this session's indexed metadata.
 	// It is set once the store opens; a call that arrives earlier finds none.
 	store atomic.Pointer[acpbridge.Store]
+	// fullHost is the headless ToolsOnly Evener session backing ACP mode="full".
+	fullHost atomic.Pointer[agent.Session]
 	// cwd is the session working directory bare URL paths resolve against.
 	cwd string
 	// stateDir and sessionID name the worker's session, so the memory audit
@@ -408,11 +423,15 @@ func startACPMCPService(ctx context.Context, listen func(context.Context, string
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), finished: make(chan struct{}), policy: policy, promptLive: promptLive, activeTurn: activeTurn, cwd: cwd, stateDir: stateDir, sessionID: sessionID, tasks: tasks, emit: emit, steer: steer, audit: newMCPMemoryAuditWriter()}
+	serviceCtx, serviceCancel := context.WithCancel(ctx)
+	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), cancel: serviceCancel, finished: make(chan struct{}), policy: policy, promptLive: promptLive, activeTurn: activeTurn, cwd: cwd, stateDir: stateDir, sessionID: sessionID, tasks: tasks, emit: emit, steer: steer, audit: newMCPMemoryAuditWriter()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /call", s.answerCall)
 	mux.HandleFunc("GET /tools", s.answerTools)
-	s.server = &http.Server{Handler: mux}
+	s.server = &http.Server{
+		Handler:     mux,
+		BaseContext: func(net.Listener) context.Context { return serviceCtx },
+	}
 	go func() {
 		defer close(s.finished)
 		_ = s.server.Serve(listener)
@@ -446,12 +465,33 @@ func (s *acpMCPService) bindDelegates(controller *acpdelegate.Controller) {
 	}
 }
 
+// bindFullHost binds the headless ToolsOnly Evener session that serves all
+// non-delegation tools for an ACP mode="full" binding.
+func (s *acpMCPService) bindFullHost(host *agent.Session) {
+	if s != nil {
+		s.fullHost.Store(host)
+	}
+}
+
+// updateMetaThroughStore routes ToolsOnly session metadata updates (notes and
+// URLs) through the worker's bound acpbridge.Store once open.
+func (s *acpMCPService) updateMetaThroughStore(mutate func(*schema.SessionMeta)) error {
+	if s == nil {
+		return errMemoryMetaUnavailable
+	}
+	applied, err := s.applyMeta(mutate)
+	if !applied {
+		return errMemoryMetaUnavailable
+	}
+	return err
+}
+
 // answerCall admits one grant-checked call and answers with the served tool
 // result or the refusal its state requires. The checks run in one fixed order:
-// a pre-commit binding refuses everything, a surface tool is judged by the
-// surface policy, a starting or sending delegation tool by the delegation
-// policy and a live prompt, a reading or stopping one only by the delegation
-// policy, and every other name is not implemented.
+// a pre-commit binding refuses everything, delegation tools are judged by the
+// delegation policy, full-mode tools route through the ToolsOnly Evener host
+// with NDJSON progress streaming, traditional surface tools are judged by the
+// surface policy, and every other name is not implemented.
 func (s *acpMCPService) answerCall(w http.ResponseWriter, r *http.Request) {
 	if !s.admitsGrant(r) {
 		// A grant this binding does not admit is a binding refusal. Answering
@@ -460,26 +500,19 @@ func (s *acpMCPService) answerCall(w http.ResponseWriter, r *http.Request) {
 		writeMCPRefusal(w, acpMCPBindingRefusalCode)
 		return
 	}
-	var call struct {
-		Tool      string          `json:"tool"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&call); err != nil {
+	// Allow full-mode tool argument payloads up to Evener's 2 MiB tool limit
+	// plus JSON request envelope overhead.
+	var call reviewmcp.CallRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 3<<20)).Decode(&call); err != nil {
 		http.Error(w, "refused", http.StatusBadRequest)
 		return
 	}
+	// Drain any trailing bytes to EOF so net/http starts its background read
+	// and propagates client disconnect / cancellation to r.Context().
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<10))
 	switch {
 	case !s.committed.Load():
 		writeMCPRefusal(w, acpMCPBindingRefusalCode)
-	case acpMCPSurfaceTool(call.Tool):
-		switch {
-		case !s.policy.surfaceEver || s.policy.surfaceRevoked:
-			writeMCPRefusal(w, acpMCPBindingRefusalCode)
-		case s.promptLive != nil && acpMCPCallMutates(call.Tool, call.Arguments) && !s.promptLive():
-			writeMCPRefusal(w, acpMCPLivePromptRefusalCode)
-		case !s.answerSurfaceTool(r.Context(), w, call.Tool, call.Arguments):
-			writeMCPRefusal(w, acpMCPNotImplementedRefusalCode)
-		}
 	case call.Tool == "delegate_start" || call.Tool == "delegate_send":
 		turnID := s.activeParentTurn()
 		switch {
@@ -504,9 +537,184 @@ func (s *acpMCPService) answerCall(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.answerDelegateStop(r.Context(), w, call.Arguments)
 		}
+	case s.policy.fullEver:
+		host := s.fullHost.Load()
+		switch {
+		case s.policy.fullRevoked || host == nil:
+			writeMCPRefusal(w, acpMCPBindingRefusalCode)
+		case !s.hasFullTool(host, call.Tool):
+			writeMCPRefusal(w, acpMCPNotImplementedRefusalCode)
+		case s.promptLive != nil && acpFullToolMutates(call.Tool, call.Arguments) && !s.promptLive():
+			writeMCPRefusal(w, acpMCPLivePromptRefusalCode)
+		default:
+			s.answerFullTool(r.Context(), w, host, call)
+		}
+	case acpMCPSurfaceTool(call.Tool):
+		switch {
+		case !s.policy.surfaceEver || s.policy.surfaceRevoked:
+			writeMCPRefusal(w, acpMCPBindingRefusalCode)
+		case s.promptLive != nil && acpMCPCallMutates(call.Tool, call.Arguments) && !s.promptLive():
+			writeMCPRefusal(w, acpMCPLivePromptRefusalCode)
+		case !s.answerSurfaceTool(r.Context(), w, call.Tool, call.Arguments):
+			writeMCPRefusal(w, acpMCPNotImplementedRefusalCode)
+		}
 	default:
 		writeMCPRefusal(w, acpMCPNotImplementedRefusalCode)
 	}
+}
+
+func (s *acpMCPService) hasFullTool(host *agent.Session, name string) bool {
+	if host == nil || name == "" {
+		return false
+	}
+	for _, def := range host.ExternalToolDefinitions() {
+		if def.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// beginInflight admits one full-mode tool execution into the WaitGroup unless
+// Close has already started, preventing WaitGroup Add/Wait races and any tool
+// execution or audit write after teardown begins.
+func (s *acpMCPService) beginInflight() bool {
+	s.inflightMu.Lock()
+	defer s.inflightMu.Unlock()
+	if s.closed {
+		return false
+	}
+	s.inflight.Add(1)
+	return true
+}
+
+// answerFullTool executes one Evener tool on the ToolsOnly host while
+// streaming periodic NDJSON progress frames so long-running shell or code
+// calls keep MCP progress tokens alive without blocking on a fixed timeout.
+func (s *acpMCPService) answerFullTool(ctx context.Context, w http.ResponseWriter, host *agent.Session, call reviewmcp.CallRequest) {
+	if !s.beginInflight() {
+		writeMCPRefusal(w, acpMCPBindingRefusalCode)
+		return
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			s.inflight.Done()
+		}
+	}()
+	var auditJournal, auditOp, auditPage string
+	if op, isMemMut := acpFullMemoryMutationOp(call.Tool); isMemMut {
+		if args, err := toolArguments(call.Arguments); err == nil {
+			scope := memoryStringArg(args, "scope")
+			rawPath := acpFullMemoryFilePathArg(args)
+			page := ""
+			if rawPath != "" {
+				page = filepath.ToSlash(filepath.Clean(rawPath))
+			}
+			journal, auditErr := s.mcpMemoryAuditAttempt(op, scope, page)
+			if auditErr != nil {
+				writeMCPAnswer(w, toolErrorAnswer(auditErr))
+				return
+			}
+			auditJournal, auditOp, auditPage = journal, op, page
+		}
+	}
+	callID, _ := call.Meta["claudecode/toolUseId"].(string)
+	type execOutcome struct {
+		res agent.ExternalToolResult
+		err error
+	}
+	doneCh := make(chan execOutcome, 1)
+	handedOff = true
+	go func() {
+		defer s.inflight.Done()
+		res, err := host.InvokeExternalTool(ctx, callID, call.Tool, call.Arguments)
+		if auditJournal != "" {
+			outcome := "ok"
+			if err != nil || res.IsError {
+				outcome = "failed"
+			}
+			s.mcpMemoryAuditResult(auditJournal, auditOp, auditPage, outcome)
+		}
+		doneCh <- execOutcome{res: res, err: err}
+	}()
+
+	w.Header().Set("Content-Type", reviewmcp.StreamContentType)
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	flusher, _ := w.(http.Flusher)
+
+	interval := acpFullProgressInterval
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	var tick float64
+	for {
+		select {
+		case out := <-doneCh:
+			var answer reviewmcp.Answer
+			if out.err != nil {
+				answer = toolErrorAnswer(out.err)
+			} else {
+				answer = fullToolResultAnswer(out.res)
+			}
+			_ = enc.Encode(reviewmcp.StreamFrame{Answer: &answer})
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return
+		case <-ticker.C:
+			tick++
+			_ = enc.Encode(reviewmcp.StreamFrame{
+				Progress: &reviewmcp.ProgressUpdate{
+					Progress: tick,
+					Message:  call.Tool + " running",
+				},
+			})
+			if flusher != nil {
+				flusher.Flush()
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func fullToolResultAnswer(res agent.ExternalToolResult) reviewmcp.Answer {
+	result := &mcp.CallToolResult{
+		IsError: res.IsError,
+		Content: []mcp.Content{&mcp.TextContent{Text: res.Output}},
+	}
+	if len(res.ImageData) > 0 && res.ImageMediaType != "" {
+		if strings.HasPrefix(strings.ToLower(res.ImageMediaType), "image/") {
+			result.Content = append(result.Content, &mcp.ImageContent{
+				Data:     res.ImageData,
+				MIMEType: res.ImageMediaType,
+			})
+		} else {
+			uri := "evener://tool-result/" + res.CallID
+			if res.CallID == "" {
+				uri = "evener://tool-result/document"
+			}
+			result.Content = append(result.Content, &mcp.EmbeddedResource{
+				Resource: &mcp.ResourceContents{
+					URI:      uri,
+					MIMEType: res.ImageMediaType,
+					Blob:     res.ImageData,
+				},
+			})
+		}
+	}
+	if len(res.ToolState) > 0 {
+		var stateObj map[string]any
+		if err := json.Unmarshal(res.ToolState, &stateObj); err == nil && stateObj != nil {
+			result.StructuredContent = stateObj
+		}
+	}
+	return reviewmcp.Answer{Result: result}
 }
 
 // answerTools answers the binding's tool list before any commit, so a probe
@@ -518,6 +726,14 @@ func (s *acpMCPService) answerTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if s.policy.fullEver {
+		tools := fullHostMCPTools(s.fullHost.Load())
+		if s.policy.delegationEver {
+			tools = append(tools, acpMCPDelegationTools()...)
+		}
+		_ = json.NewEncoder(w).Encode(tools)
+		return
+	}
 	_ = json.NewEncoder(w).Encode(acpMCPToolsForPolicy(s.policy.surfaceEver, s.policy.delegationEver))
 }
 
@@ -1525,13 +1741,22 @@ func decodeDelegateCursor(cursor, run string) (int, error) {
 	return decoded.Offset, nil
 }
 
-// Close ends the service and its private address; a helper that outlives the
-// worker then has nothing to relay to.
+// Close ends the service, cancels and drains any in-flight tool executions,
+// and removes its private socket directory; it is safe to call more than once.
 func (s *acpMCPService) Close() {
 	if s == nil {
 		return
 	}
-	_ = s.server.Close()
-	<-s.finished
-	_ = os.RemoveAll(s.dir)
+	s.closeOnce.Do(func() {
+		s.inflightMu.Lock()
+		s.closed = true
+		s.inflightMu.Unlock()
+		if s.cancel != nil {
+			s.cancel()
+		}
+		_ = s.server.Close()
+		<-s.finished
+		s.inflight.Wait()
+		_ = os.RemoveAll(s.dir)
+	})
 }
