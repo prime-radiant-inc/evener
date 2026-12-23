@@ -1598,6 +1598,17 @@ cause an `evener/thread/*` activity read for every session in the navigation
 rail; working rows and cards share the separate pulse read, as
 described under [Navigation session status](#navigation-session-status).
 
+In the web reader, a change at the live end can reuse earlier projected turns
+when their source order and display settings still match. Each pane reuses
+independent rows and recomputes groups that cross a changed turn. A new
+disclosure elsewhere leaves a settled row alone. Expanding a group still shows
+its current contents, and the list measures changes in row size.
+
+Clock ticks update the visible time and cadence readouts. Title changes in
+other sessions leave the reader in place. Incoming transcript text leaves the
+draft editor and its measured height alone. The composer observes changes to
+its own controls and checks the live thread again before sending.
+
 Interactive root sessions write entity references as Markdown links with
 human-readable labels: `job:<id>` for a shell job, `task:<id>` for a task,
 `agent:<id>` for a delegate, `session:<source-id>:<session-id>` for a session

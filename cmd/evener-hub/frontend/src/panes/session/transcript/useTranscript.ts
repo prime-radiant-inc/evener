@@ -219,7 +219,8 @@ function useReaderWindow(
     if (!saved || !page || !visible || visible === page || !("session" in visible)) return;
     if (comparePositions(outlineBounds(visible.turns).first, outlineBounds(page.turns).first) < 0) publish(visible);
   }, [saved, page, visible, publish]);
-  return useMemo(() => {
+  const displayed = useRef<ThreadModel | undefined>(undefined);
+  const readerWindow = useMemo(() => {
     const hasNewer = visible?.hasNewer ?? false;
     const { first, last } = outlineBounds(visible?.turns ?? tail?.history?.turns ?? []);
     let model = tail;
@@ -240,12 +241,24 @@ function useReaderWindow(
           ),
         );
       }
-      model = withDisplay(tail, { ...tail.history, turns: visible.turns }, overlay);
+      // The shared tail can lack a notice-bearing turn that this pane still
+      // shows. Compare against the pane's display, keeping only exact matches
+      // of the recorded turn and its overlays within the same image scope.
+      const prior = displayed.current;
+      const source =
+        prior?.ref === tail.ref && prior.threadId === tail.threadId && prior.imageSessionId === tail.imageSessionId
+          ? { ...tail, turns: prior.turns }
+          : tail;
+      model = withDisplay(source, { ...tail.history, turns: visible.turns }, overlay);
     }
     const start = localOldest && (saved?.first ?? localOldest);
     const localKey = first && start && comparePositions(start, first) < 0 ? `local:${positionKey(first)}` : undefined;
     return { model, hasNewer, first, last, localKey, saved };
   }, [tail, localOldest, visible, saved]);
+  useLayoutEffect(() => {
+    displayed.current = readerWindow.model;
+  }, [readerWindow.model]);
+  return readerWindow;
 }
 
 export function useTranscript(
