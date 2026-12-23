@@ -46,6 +46,7 @@ import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import type { SessionZoomParams } from "../../zoom/intent";
 import { resetFindRequestsForTests, useFindRequest } from "../find/findRequest";
+import { FAKE_CLOCK_ONLY } from "../sessionTestUtils";
 import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { installMobileViewport } from "../testing/mobileViewport";
 import "../../sessionPanels";
@@ -187,6 +188,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   resetFindRequestsForTests();
   resetActivitySidebarStoreForTests();
   resetFocusedActivityScopeForTests();
@@ -207,6 +209,34 @@ afterEach(() => {
 test("renders nothing for a ref with no tracked model yet (defensive - Session.tsx never mounts this before hydration in practice)", () => {
   const { container } = render(<SessionChrome ref="untracked_ref" />);
   expect(container.firstChild).toBeNull();
+});
+
+test("the work-time readout advances on its own clock without waiting for activity", async () => {
+  vi.useFakeTimers(FAKE_CLOCK_ONLY);
+  const clockStart = 1_800_000_000_000;
+  vi.setSystemTime(clockStart);
+  const ref = "ref_clock";
+  const fake = connectFakeClient();
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "active" },
+      evener: {
+        ref,
+        capabilities: CAPABILITIES,
+        queue: { revision: 0 },
+        workMillis: 30_000,
+        activeTurnStartedAt: clockStart - 10_000,
+      },
+    }),
+  );
+  await threadsStore.getState().ensureThread(ref);
+  render(<SessionChromeView ref={ref} placement="composer" />);
+  const workTime = () => Number.parseInt(screen.getByTestId("status-row-work-time").textContent ?? "", 10);
+  expect(workTime()).toBe(40);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(workTime()).toBe(41);
 });
 
 test("composes the status row and the session menu once the ref's thread is tracked", async () => {
