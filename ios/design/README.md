@@ -446,7 +446,7 @@ sets every mark in tertiary ink.
 |---|---|---|---|---|
 | Chevron after the words | In the line of text, so it wraps and truncates with the words | Opens here | `chevron.forward` | `TextStyle.mark` |
 | The same chevron turned down | In the same place | Open; tap to close | | `TextStyle.mark` |
-| Chevron at the trailing edge | On the first line, at the trailing edge | Goes to another page. One destination per row. | `chevron.forward` | `TextStyle.mark`. `NeedsYouCard` draws its chevron in `.caption` semibold. |
+| Chevron at the trailing edge | On the first line, at the trailing edge | Goes to another page. One destination per row. | `chevron.forward` | `TextStyle.mark`. |
 | Arrow up and to the right | Trailing edge | Leaves Evener: Safari, another app | `arrow.up.right` | Not in `EvenerDesign` |
 | Up-down chevron after a value | After the value | Picks a value in place | `chevron.up.chevron.down` | Not in `EvenerDesign` |
 | Down chevron after a title | After the title | The title is a menu. Only the hub's name and an agent's name draw it. | | Not in `EvenerDesign` |
