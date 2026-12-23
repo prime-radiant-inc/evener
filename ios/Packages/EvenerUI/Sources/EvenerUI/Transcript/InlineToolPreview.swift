@@ -400,7 +400,6 @@ struct ToolPreviewSection<Content: View>: View {
         VStack(alignment: .leading, spacing: 3) {
             if let title { title.textStyle(.caption).foregroundStyle(Theme.inkSecondary) }
             content
-                .environment(\.wrapsToolContent, true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, 8)

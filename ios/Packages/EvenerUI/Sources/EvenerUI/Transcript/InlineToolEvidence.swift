@@ -134,9 +134,9 @@ struct InlineCommandPreview: Equatable {
 }
 
 /// A call's preview in the code style. A line is cut at the block's edge,
-/// except an error's, which wraps to at most three drawn lines. An added or removed line sits on a tint that runs the
-/// block's whole width, so its marker is not the only thing telling the two
-/// apart.
+/// except an error's, which wraps to at most three drawn lines. An added or
+/// removed line sits on a tint that runs the block's whole width, so its
+/// marker is not the only thing telling the two apart.
 struct CallPreviewLinesView: View {
     let preview: CallPreviewLines
     let identifier: String

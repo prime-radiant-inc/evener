@@ -508,8 +508,10 @@ false a line scrolls sideways, where it is true the line wraps.
 - An opened tool call's preview: code, diffs and command output are set in
   `code` and cut at the edge, one line each: "code lines are cut at the
   edge and no longer wrap" (board 14). `CallPreviewLinesView` cuts them
-  itself and does not read `wrapsToolContent`. Arguments wrap, and a prose
-  result is inline Markdown capped at three lines.
+  itself and does not read `wrapsToolContent`. A preview never sets it, so
+  code, diffs and tables in an outgoing message, a whiteboard note or a
+  `delegate_send` result scroll sideways, as a reply's do. Arguments wrap,
+  and a prose result is inline Markdown capped at three lines.
 - An error's text in an opened call: set in `code`, and "wraps" (board 3).
   Windowing limits how many lines show; a long line wraps to at most three
   drawn lines and is then cut at its end.
@@ -702,7 +704,6 @@ the same change.
 | A message to an agent is a link row (board 4) | `AgentLink` covers `delegate` and `delegate_send` only. A call of the retired `job_send_message` is a step that shows its arguments |
 | At accessibility sizes a row's words wrap to three lines before they are cut (board 13) | One of the conversation's own rows does when it opens in place or goes somewhere. A link row inside what another row opened, or on another screen, and a row with nothing to open or go to, show all their words (`DestinationRow.nameLines`, and `FoldLine.text` and `PlainNotice` in `Transcript/`) |
 | At accessibility sizes each part of a path on a call's line is cut in the middle if it is too long (ruled while building) | `StepInput` (`Transcript/MachineryLines.swift`) wraps a long part by character and cuts nothing |
-| Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
 | A message sent with the retired `job_send_message` is a message like any other, and a page about a job or a watch names it (board 19) | `ToolSummary` maps only `delegate_send` to `.message`; `job_send_message` falls to `.job(toolName:operation:)` (its `job_` prefix), so its page is titled "Used a tool" and its subject is the raw tool name, though `InlineAgentResolver` resolves its recipient for the Agent row. A job or watch named by an id outside the first page of the session's jobs, agents or watches gets no subject line: the page reads only what the activity store has loaded and asks for no more pages |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
