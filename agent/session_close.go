@@ -458,7 +458,9 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	// point once Close runs, so without this the in-memory WorkMillis and
 	// CumulativeUsage are correct but never reach meta.json, and a daemon
 	// restart silently loses them.
-	s.maybeAutoSave()
+	if !s.cfg.ToolsOnly {
+		s.maybeAutoSave()
+	}
 	s.subagents.waitForReconstructions()
 
 	// Mark and stop durable jobs before environment cleanup can reap process

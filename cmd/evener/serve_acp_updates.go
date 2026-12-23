@@ -170,10 +170,20 @@ type acpUpdates struct {
 	breached     acpBreach
 	observedCall int
 	observedMax  int
+	unwrapTool   func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
 }
 
 func newACPUpdates(turnID string, emit func(events.SessionEvent), appendTurn func(string, schema.Turn) error) *acpUpdates {
 	return &acpUpdates{turnID: turnID, emit: emit, appendTurn: appendTurn, calls: make(map[[sha256.Size]byte]*acpObservedCall)}
+}
+
+// setToolUnwrapper installs an optional translator that unwraps a harness's
+// MCP proxy tool call into its canonical Evener tool name and argument JSON
+// before emitting events and recording transcript turns.
+func (p *acpUpdates) setToolUnwrapper(fn func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.unwrapTool = fn
 }
 
 // limitObservedActivity pins the distinct-call ceiling this run may observe.
@@ -399,24 +409,35 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 		p.heldCalls++
 	}
 	c.name, c.title, c.input, c.rawOutput, c.content = name, title, input, raw, content
-	if name == "" {
-		name = title
+	displayName := name
+	displayInput := input
+	if p.unwrapTool != nil {
+		if unwrappedName, unwrappedInput, ok := p.unwrapTool(name, input); ok {
+			displayName = acpDisplayText(unwrappedName)
+			displayInput = unwrappedInput
+			if len(displayInput) > acpItemBytes {
+				displayInput = json.RawMessage(`"[ACP tool input omitted: exceeds observation limit]"`)
+			}
+		}
+	}
+	if displayName == "" {
+		displayName = title
 	}
 	// Evener's native communicate tool has special transcript semantics. A
 	// vendor's homonym is an ordinary observed tool call, never an answer.
-	if name == "communicate" {
-		name = "acp:communicate"
+	if displayName == "communicate" {
+		displayName = "acp:communicate"
 	}
 	tool := c.row.turn.Message.Content[0].ToolCall
-	tool.Name, tool.Arguments = name, input
+	tool.Name, tool.Arguments = displayName, displayInput
 	status, _ := u.Status.Value()
 	terminal := status == acp.ToolCallStatusFailed || status == acp.ToolCallStatusCompleted
 	if !announce && !terminal {
 		return nil
 	}
-	args := string(input)
+	args := string(displayInput)
 	if announce {
-		start := events.New(events.ToolCallStartData{CallID: id, ToolName: name, Description: title, ArgumentsJSON: args})
+		start := events.New(events.ToolCallStartData{CallID: id, ToolName: displayName, Description: title, ArgumentsJSON: args})
 		start.Timestamp = c.row.turn.Timestamp
 		p.emit(start)
 	}
@@ -444,7 +465,7 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 	if err != nil {
 		return err
 	}
-	end := events.ToolCallEndData{CallID: id, ToolName: name, ArgumentsJSON: args, Output: output, ToolState: state}
+	end := events.ToolCallEndData{CallID: id, ToolName: displayName, ArgumentsJSON: args, Output: output, ToolState: state}
 	if failed {
 		end.Error = output
 		if end.Error == "" {
@@ -452,7 +473,7 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 		}
 	}
 	p.emit(events.New(end))
-	msg := llm.ToolResultNamed(id, name, output, failed)
+	msg := llm.ToolResultNamed(id, displayName, output, failed)
 	msg.Content[0].ToolResult.ToolState = state
 	// Native history settles calls against the latest announcing entry.
 	// Store the pair together, keeping both observation timestamps even when

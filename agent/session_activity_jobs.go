@@ -34,6 +34,9 @@ func (read *sessionActivityRead) runtime(id string) *Session {
 	}
 	controller := read.index.controller
 	if controller == nil {
+		if read.root.cfg.ExternalChildSession != nil {
+			return read.root.cfg.ExternalChildSession(id)
+		}
 		return nil
 	}
 	controller.mu.Lock()

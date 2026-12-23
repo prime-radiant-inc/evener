@@ -875,6 +875,10 @@ func taskUpdatedData(summary taskpkg.ListSummary, taskStoreOwnerSessionID string
 
 func (s *Session) getOrCreateTaskStore() *taskpkg.TaskStore {
 	s.taskStoreOnce.Do(func() {
+		if s.cfg.ExternalTaskStore != nil {
+			s.taskStore = s.cfg.ExternalTaskStore
+			return
+		}
 		if s.cfg.spawn.sharedTaskStore != nil {
 			s.taskStore = s.cfg.spawn.sharedTaskStore
 			return

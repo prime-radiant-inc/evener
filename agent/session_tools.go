@@ -97,7 +97,11 @@ var delegationPromptToolNames = []string{
 const delegateReportWholeMaxChars = 50_000
 
 // resultToolName returns the effective name for the communicate tool.
+// ToolsOnly sessions omit communicate so external ACP harnesses own replies.
 func (s *Session) resultToolName() string {
+	if s.cfg.ToolsOnly {
+		return ""
+	}
 	if s.cfg.ResultToolName != "" {
 		return s.cfg.ResultToolName
 	}
@@ -105,6 +109,9 @@ func (s *Session) resultToolName() string {
 }
 
 func (s *Session) resultToolNameOverride() string {
+	if s.cfg.ToolsOnly {
+		return ""
+	}
 	if s.cfg.ResultToolName == tool.DefaultResultToolName {
 		return ""
 	}

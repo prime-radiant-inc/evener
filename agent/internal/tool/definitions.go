@@ -626,6 +626,9 @@ func DefJobStatus() llm.ToolDefinition {
 // It is the one mode-neutral wording shared by the job tool descriptions, the
 // refusals of wait-shaped calls, and the repetition nudge.
 func EndTurnToWait(resultTool string) string {
+	if resultTool == "" {
+		return "While idle on background work, end your turn without calling a tool only when an existing watch or running work can wake this session; otherwise arrange a wake source or deliver your final response."
+	}
 	return "While idle on background work, yield quietly with `" + resultTool + "` (`next=\"log_quietly_and_end_turn\"`, brief wait note; `next=\"send_and_continue\"` to update) only when an existing watch or running work can wake this session; otherwise arrange a wake source or finish with `" + resultTool + "` (`next=\"send_and_end_turn\"`, including any required `output`)."
 }
 
@@ -883,6 +886,9 @@ func DefCommunicateNamed(name string) llm.ToolDefinition {
 // watches through resultTool, shared by every tool description and error that
 // teaches it.
 func ObserverReporting(resultTool string) string {
+	if resultTool == "" {
+		return "Observers: reply with readiness/findings or end the turn quietly while waiting."
+	}
 	return "Observers: `" + resultTool + "` (`next=\"send_and_end_turn\"`) ready/findings, `next=\"send_and_continue\"` update, `next=\"log_quietly_and_end_turn\"` quiet."
 }
 

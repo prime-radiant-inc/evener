@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"slices"
@@ -62,8 +63,11 @@ type acpWorker struct {
 	srv atomic.Pointer[server.Server]
 	// delegates is the delegate lifecycle controller this worker hosts, and
 	// driver the runtime it drives. Both are published once setup binds them.
-	delegates atomic.Pointer[acpdelegate.Controller]
-	driver    *acpDelegateDriver
+	delegates  atomic.Pointer[acpdelegate.Controller]
+	driver     *acpDelegateDriver
+	surfaces   *acpMCPService
+	fullHost   *acpFullHost
+	unwrapTool func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
 	// shuttingDown fences new admissions and new turns once the shutdown starts.
 	shuttingDown atomic.Bool
 	// intentional records that the shutdown was requested, not signalled: only a
@@ -483,11 +487,14 @@ func (w *acpWorker) close() {
 	w.wg.Wait()
 }
 
-// closeAndReleaseStore drains the worker and releases the store's session
-// ownership before shutdown releases the listener dial lock, so a replacement
-// launched as the lock clears can mint the session livelock.
+// closeAndReleaseStore drains the worker, stops the private MCP service and
+// ToolsOnly host while the session livelock is still held, and releases store
+// ownership before shutdown releases the listener dial lock so a replacement
+// worker never races teardown.
 func (w *acpWorker) closeAndReleaseStore() error {
 	w.close()
+	w.surfaces.Close()
+	w.fullHost.Close()
 	if w.store == nil {
 		return nil
 	}

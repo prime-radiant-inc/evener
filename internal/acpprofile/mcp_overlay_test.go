@@ -94,3 +94,52 @@ func TestMCPOverlayMalformedTopLevelMCPValueIsolatesFile(t *testing.T) {
 func TestMCPOverlayUnknownNestedKeyIsolatesProfile(t *testing.T) {
 	witnessMCPIsolationOverlay(t, "", "\n[mcp.sibling]\ntools=true\nextra=1\n")
 }
+
+func TestMCPOverlayModeFullAndTraditional(t *testing.T) {
+	root := mcpIsolationRoot(t)
+	writeRegistry(t, root, mcpIsolationRegistry+`
+[mcp.sibling]
+mode = "full"
+
+[mcp.pi]
+mode = "full"
+children = ["pi"]
+`)
+	sibling, err := Lookup(root, "sibling")
+	if err != nil {
+		t.Fatalf("Lookup sibling: %v", err)
+	}
+	if !sibling.FullToolsMode() || !sibling.MCPToolsEnabled() {
+		t.Fatalf("sibling full mode flags wrong: full=%v tools=%v", sibling.FullToolsMode(), sibling.MCPToolsEnabled())
+	}
+
+	pi, err := Lookup(root, "pi")
+	if err != nil {
+		t.Fatalf("Lookup pi: %v", err)
+	}
+	if !pi.FullToolsMode() || !pi.MCPToolsEnabled() {
+		t.Fatalf("managed pi full mode flags wrong: full=%v tools=%v", pi.FullToolsMode(), pi.MCPToolsEnabled())
+	}
+	if got := inventoryByID(t, root, "pi"); !got.ManagedConnector {
+		t.Fatalf("managed pi lost its private connector under mode overlay: %+v", got)
+	}
+}
+
+func TestMCPOverlayMalformedModeIsolatesKeyOnly(t *testing.T) {
+	root := mcpIsolationRoot(t)
+	writeRegistry(t, root, mcpIsolationRegistry+`
+[mcp.sibling]
+tools = true
+mode = "bogus"
+`)
+	sibling, err := Lookup(root, "sibling")
+	if err != nil {
+		t.Fatalf("Lookup sibling: %v", err)
+	}
+	if sibling.FullToolsMode() {
+		t.Fatalf("malformed mode must fall back to traditional, got full=%v", sibling.FullToolsMode())
+	}
+	if !sibling.MCPToolsEnabled() {
+		t.Fatalf("malformed mode must not drop valid tools=true key")
+	}
+}

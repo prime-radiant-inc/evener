@@ -80,8 +80,11 @@ func (s *Session) activityRead(ctx context.Context, params appwire.SessionActivi
 	if controller != nil {
 		rootID = controller.rootSessionID
 		root = controller.rootRuntime
+	} else if s.cfg.ToolsOnly && s.cfg.ToolsOnlyTreeRootID != "" {
+		rootID = s.cfg.ToolsOnlyTreeRootID
 	}
-	if id != s.ID() && controller == nil {
+	acpRootTree := controller == nil && s.cfg.ToolsOnly && !s.cfg.ToolsOnlyChild
+	if id != s.ID() && controller == nil && !acpRootTree {
 		return nil, appwire.InvalidParams("session is outside the activity controller")
 	}
 	index, err := acquireSessionActivityIndex(ctx, s.stateDir+"\x00"+rootID, controller)
@@ -93,7 +96,26 @@ func (s *Session) activityRead(ctx context.Context, params appwire.SessionActivi
 	// no-read delegate merge on (appwire.SessionActivityContext.ReportPreview).
 	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.epoch, Availability: "live", ReportPreview: true}
 	if controller == nil {
-		read.context.AncestryKnown = true
+		if id == rootID {
+			read.context.AncestryKnown = true
+			return read.withBoundedContext()
+		}
+		// Full-mode ACP root serving a delegated child's activity: populate
+		// ancestry from the shared root delegates.jsonl and report live
+		// availability only when the child currently has a resident host.
+		rootTitle := activityRootTitle(root, s.stateDir, rootID)
+		if _, err := read.advanceDelegates(ctx); err != nil {
+			index.release()
+			return nil, err
+		}
+		read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.delegates, rootTitle)
+		if !read.context.AncestryKnown && index.delegateComplete {
+			index.release()
+			return nil, appwire.Unavailable("delegate ancestry unavailable")
+		}
+		if read.runtime(id) == nil {
+			read.context.Availability = "retained"
+		}
 		return read.withBoundedContext()
 	}
 	// The root row has no delegate descriptor to title from, so it is named the
@@ -492,6 +514,11 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 		return result, appwire.Unavailable("session activity summary context exceeds response budget")
 	}
 	controller := read.index.controller
+	if controller == nil && read.root != nil && read.root.cfg.ToolsOnly {
+		if _, err := read.advanceDelegates(ctx); err != nil {
+			return result, err
+		}
+	}
 	if controller != nil {
 		controller.mu.Lock()
 	}

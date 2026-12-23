@@ -408,6 +408,43 @@ type SessionConfig struct {
 	// an unclean process exit). False in production, where it is inert
 	// because testing.Testing() is always false there.
 	ForceRealIO bool `json:"-"`
+
+	// ToolsOnly configures this Session as a headless Evener tools and prompt
+	// host for an external ACP harness. A ToolsOnly session owns no LLM turn
+	// loop, transcript.jsonl writer, or process livelock; callers execute tools
+	// through InvokeExternalTool and drain notifications via DrainExternalNotifications.
+	ToolsOnly bool `json:"-"`
+
+	// ToolsOnlyChild marks a ToolsOnly session as a delegated child so Evener's
+	// subagent tool restrictions (no memory writes, URL mutations, worktree
+	// management, or lane residue sweeps) apply identically to native subagents.
+	ToolsOnlyChild bool `json:"-"`
+
+	// ToolsOnlyResume tells a ToolsOnly session that it is resuming an existing
+	// persisted session ID so NewSession reconciles lost background jobs,
+	// reaps orphaned job process groups, and queues unrestored watch notices.
+	ToolsOnlyResume bool `json:"-"`
+
+	// ToolsOnlyTreeRootID identifies the owning ACP root session for a
+	// ToolsOnlyChild so job and watch changes invalidate the root's warm
+	// subtree sessionActivityIndex cache.
+	ToolsOnlyTreeRootID string `json:"-"`
+
+	// ExternalChildSession resolves a live full-mode ACP delegated child's
+	// ToolsOnly Session by its ChildSessionID so root activity reads observe
+	// live watches and running job output across the entire ACP subtree.
+	ExternalChildSession func(sessionID string) *Session `json:"-"`
+
+	// ExternalUpdateMeta, when non-nil on a ToolsOnly session, persists notes
+	// and URL mutations through the external store's own lock instead of
+	// overwriting meta.json directly. When nil on a ToolsOnly session, meta
+	// auto-saves are no-ops.
+	ExternalUpdateMeta func(update func(*schema.SessionMeta)) error `json:"-"`
+
+	// ExternalTaskStore, when non-nil on a ToolsOnly session, shares the
+	// caller's TaskStore incarnation and publication cursor instead of opening
+	// a second store for the same session ID.
+	ExternalTaskStore *task.TaskStore `json:"-"`
 }
 
 // spawnConfig holds the SessionConfig fields that only spawnAgent (plus the

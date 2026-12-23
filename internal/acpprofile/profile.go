@@ -15,6 +15,14 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// ACP MCP modes select whether the vendor harness owns its own prompt, tools,
+// and subagents (traditional) or Evener replaces them with its native prompt,
+// full tool registry over MCP, and Evener-hosted subagents (full).
+const (
+	MCPModeTraditional = "traditional"
+	MCPModeFull        = "full"
+)
+
 type Profile struct {
 	ID, Label, Command, Agent string
 	Args                      []string
@@ -25,12 +33,17 @@ type Profile struct {
 	// row and diagnostics can report the manual command.
 	configured  string
 	mcpTools    bool
+	mcpMode     string
 	mcpChildren []string
 }
 
 // MCPToolsEnabled reports whether this profile opted in to session-supplied
-// MCP tool surfaces.
-func (p Profile) MCPToolsEnabled() bool { return p.mcpTools }
+// MCP tool surfaces (either traditional surface opt-in or full-tools mode).
+func (p Profile) MCPToolsEnabled() bool { return p.mcpTools || p.mcpMode == MCPModeFull }
+
+// FullToolsMode reports whether this profile replaces the vendor harness's
+// built-in prompt, tools, and subagents with Evener's native tools-only host.
+func (p Profile) FullToolsMode() bool { return p.mcpMode == MCPModeFull }
 
 // MCPChildren returns the harness ids this profile's [mcp.<id>] block names as
 // child surfaces. It is the configured allowlist, not a check of what is
@@ -109,7 +122,7 @@ func manualProfiles(path string) ([]Profile, map[string]mcpPolicy, error) {
 		}
 		seen[h.ID] = true
 		policy := policies[h.ID]
-		p := Profile{ID: h.ID, Label: h.Label, Args: h.Args, env: h.Env, mcpTools: policy.tools, mcpChildren: policy.children}
+		p := Profile{ID: h.ID, Label: h.Label, Args: h.Args, env: h.Env, mcpTools: policy.tools, mcpMode: policy.mode, mcpChildren: policy.children}
 		if h.Command != "" {
 			if !filepath.IsAbs(h.Command) {
 				return nil, nil, fmt.Errorf("ACP profile %q needs an absolute executable", h.ID)
@@ -166,15 +179,18 @@ func codexPathOverride(id string, env []string) string {
 // mcpPolicy is one [mcp.<id>] block's surviving keys.
 type mcpPolicy struct {
 	tools    bool
+	mode     string
 	children []string
 }
 
-// decodeMCPBlock decodes one [mcp.<id>] block. tools is a boolean opt-in and
-// children a string-array allowlist. Each known key decodes independently, so
-// a malformed value fails only its own key: a bad children list leaves tools
-// in force, and a bad tools value leaves children. An unknown key, or a block
-// with no keys, fails the whole block without affecting the rest of the
-// registry. Decoding is syntax-only; installed harness ids are never consulted.
+// decodeMCPBlock decodes one [mcp.<id>] block. tools is a boolean opt-in, mode
+// selects "traditional" or "full", and children is a string-array allowlist.
+// Each known key decodes independently, so a malformed value fails only its own
+// key: a bad children list leaves tools in force, a bad mode falls back to
+// traditional without discarding tools or children, and a bad tools value
+// leaves children. An unknown key, or a block with no keys, fails the whole
+// block without affecting the rest of the registry. Decoding is syntax-only;
+// installed harness ids are never consulted.
 func decodeMCPBlock(md *toml.MetaData, block toml.Primitive) (mcpPolicy, bool) {
 	var keys map[string]toml.Primitive
 	if err := md.PrimitiveDecode(block, &keys); err != nil {
@@ -190,6 +206,11 @@ func decodeMCPBlock(md *toml.MetaData, block toml.Primitive) (mcpPolicy, bool) {
 			var enabled bool
 			if err := md.PrimitiveDecode(primitive, &enabled); err == nil {
 				policy.tools = enabled
+			}
+		case "mode":
+			var mode string
+			if err := md.PrimitiveDecode(primitive, &mode); err == nil && (mode == MCPModeTraditional || mode == MCPModeFull) {
+				policy.mode = mode
 			}
 		case "children":
 			var children []string
