@@ -174,6 +174,20 @@ private struct TranscriptPage: View {
         /// Where the person's scroll began, until it comes to rest.
         var scrollStart: TranscriptEndWatch?
         var top: CGFloat { watch?.readableTop ?? 0 }
+        /// The height of the bars over the transcript's top. The large
+        /// heading is one of them, so hiding it never gives back more room
+        /// than this.
+        var topInset: CGFloat = 0
+        /// This scroll has been too near the live end for the heading to
+        /// hide. A coast that carries the reader clear hides it then.
+        var leavingEnd = false
+
+        /// Hiding the heading gives its room to the bottom of the readable
+        /// part. Near the live end that would bring the end back into sight
+        /// and undo the reader's scroll.
+        func hidingHeadingKeepsEndAway(from watch: TranscriptEndWatch) -> Bool {
+            watch.endStaysOutOfSight(givingRoomBelow: topInset)
+        }
     }
     @State private var readingWindow = ReadingWindow()
     @State private var viewportHeight: CGFloat?
@@ -419,18 +433,28 @@ private struct TranscriptPage: View {
         list
             .onScrollGeometryChange(for: TranscriptEndWatch.self, of: TranscriptEndWatch.init) { old, new in
                 readingWindow.watch = new
+                if phase == .interacting || phase == .decelerating,
+                   !readingWindow.hidingHeadingKeepsEndAway(from: new) {
+                    readingWindow.leavingEnd = true
+                }
                 // Reveal the title when the reader reaches either end, including
                 // by coasting. A programmatic jump such as Find leaves it alone.
                 if !headingMoving, phase == .interacting || phase == .decelerating {
                     if new.reachedEnd(from: old) || !new.hasContentAbove {
+                        readingWindow.leavingEnd = false
                         setHeadingHidden(false)
-                    } else if phase == .decelerating, old.atEnd, !new.atEnd,
+                    } else if phase == .decelerating, readingWindow.leavingEnd,
+                              readingWindow.hidingHeadingKeepsEndAway(from: new),
                               old.viewportHeight == new.viewportHeight,
                               new.scrolledBack(from: old) {
-                        // A finger can lift while the latest message is still
-                        // inside the live end's margin, leaving the coast to
-                        // carry the person into history. No finger remains to
-                        // give a direction, so leaving the end makes room.
+                        // A finger can lift while the reader is still too near
+                        // the live end for the heading to hide, leaving the
+                        // coast to carry them into history. No finger remains
+                        // to give a direction, so getting clear makes room.
+                        // The tick that gets clear may also measure a row or
+                        // find the heading mid-change, so any later tick of
+                        // the same coast will do.
+                        readingWindow.leavingEnd = false
                         setHeadingHidden(true)
                     }
                 }
@@ -468,6 +492,9 @@ private struct TranscriptPage: View {
                 case .keep: break
                 }
             }
+            .onScrollGeometryChange(for: CGFloat.self, of: \.contentInsets.top) { _, inset in
+                readingWindow.topInset = inset
+            }
             .onScrollGeometryChange(for: Bool.self, of: Self.isNearTop) { _, near in
                 nearTop = near
                 if near { readOlder() }
@@ -499,6 +526,7 @@ private struct TranscriptPage: View {
                 guard phase == .idle else { return }
                 let scrollStart = readingWindow.scrollStart
                 readingWindow.scrollStart = nil
+                readingWindow.leavingEnd = false
                 // A drag slower than a pixel a frame never moves the list
                 // far enough between two frames to count, so the scroll as
                 // a whole is weighed when it ends.
@@ -633,6 +661,7 @@ private struct TranscriptPage: View {
         // The latest message and the top of what is loaded keep the heading.
         guard !isAtEnd, readingWindow.top > 0.5 else { return }
         guard let hidden = desiredHeadingHidden(forFingerVelocity: value.velocity) else { return }
+        if hidden, let watch = readingWindow.watch, !readingWindow.hidingHeadingKeepsEndAway(from: watch) { return }
         setHeadingHidden(hidden)
     }
 
