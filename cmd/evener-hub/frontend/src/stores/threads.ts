@@ -69,6 +69,7 @@ import {
   LOCAL_HOST,
   mergeOlderItemPage,
   mutationErrorData,
+  notificationIsActivityOnly,
   notificationRoutingKey,
   pruneBackgroundHistoryBodies,
   readDisposition,
@@ -6943,9 +6944,8 @@ function settleResumeOnlyOffShutdown(previous: ThreadModel, updated: ThreadModel
   return invalidateResumeOnlyForReconnect(updated);
 }
 
-// A delegate frame changes only delegates, jobsUpdatedAt and lastFrameAt.
-// The reader and composer share the same conversation snapshot across a run
-// of these frames. Keep one base per live model, never a chain of revisions.
+// The reader and composer share one snapshot across activity-only frames.
+// Keep one base per live model, never a chain of revisions.
 const conversationSnapshots = new WeakMap<ThreadModel, ThreadModel>();
 
 function foldCanonicalNotification(
@@ -6958,7 +6958,7 @@ function foldCanonicalNotification(
   const display = isEntryTranscriptBackgroundOnly(model.ref) ? "onRead" : "immediate";
   const folded = applyNotification(model, notification, now, display);
   const updated = settleResumeOnlyOffShutdown(previous, folded, endedRefs);
-  if (notification.method === "evener/delegate/updated" && updated !== model) {
+  if (updated !== model && notificationIsActivityOnly(notification.method)) {
     conversationSnapshots.set(updated, conversationSnapshots.get(model) ?? model);
   }
   return { model: updated, endedResumeOnly: endedRefs.includes(model.ref) };

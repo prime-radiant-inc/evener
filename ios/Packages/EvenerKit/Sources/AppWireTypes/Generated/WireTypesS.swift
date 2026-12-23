@@ -5564,6 +5564,7 @@ public struct SettingsAgentEntry: Codable, Hashable, Sendable {
 }
 
 public struct SettingsHubOverview: Codable, Hashable, Sendable {
+    public var speech: SpeechSettings?
     /// Version is the running hub's version string.
     /// Source: web_settings.go settingsData.HubVersion (the package Version constant).
     public var version: String
@@ -5616,6 +5617,7 @@ public struct SettingsHubOverview: Codable, Hashable, Sendable {
     public var daemonIdleTimeoutMillis: Int
 
     public init(
+        speech: SpeechSettings? = nil,
         version: String = "",
         commit: String = "",
         buildChannel: String = "",
@@ -5629,6 +5631,7 @@ public struct SettingsHubOverview: Codable, Hashable, Sendable {
         operationStoreQuarantine: SettingsOperationStoreQuarantine? = nil,
         daemonIdleTimeoutMillis: Int = 0
     ) {
+        self.speech = speech
         self.version = version
         self.commit = commit
         self.buildChannel = buildChannel
@@ -5644,6 +5647,7 @@ public struct SettingsHubOverview: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case speech
         case version
         case commit
         case buildChannel
@@ -5664,6 +5668,7 @@ public struct SettingsHubOverview: Codable, Hashable, Sendable {
             return
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.speech = try container.decodeIfPresent(SpeechSettings.self, forKey: .speech)
         self.version = try container.decodeIfPresent(String.self, forKey: .version) ?? ""
         self.commit = try container.decodeIfPresent(String.self, forKey: .commit) ?? ""
         self.buildChannel = try container.decodeIfPresent(String.self, forKey: .buildChannel) ?? ""
@@ -5680,6 +5685,7 @@ public struct SettingsHubOverview: Codable, Hashable, Sendable {
 
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(self.speech, forKey: .speech)
         if !self.version.isEmpty {
             try container.encode(self.version, forKey: .version)
         }
@@ -6312,6 +6318,100 @@ public struct SpawnSlashCatalogResponse: Codable, Hashable, Sendable {
         if !self.skills.isEmpty {
             try container.encode(self.skills, forKey: .skills)
         }
+    }
+}
+
+public struct SpeechSettings: Codable, Hashable, Sendable {
+    public var revision: UInt
+    public var provider: String
+    public var model: String
+    public var available: Bool
+    public var wireModel: String
+
+    public init(
+        revision: UInt = 0,
+        provider: String = "",
+        model: String = "",
+        available: Bool = false,
+        wireModel: String = ""
+    ) {
+        self.revision = revision
+        self.provider = provider
+        self.model = model
+        self.available = available
+        self.wireModel = wireModel
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case revision
+        case provider
+        case model
+        case available
+        case wireModel
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SpeechSettings()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.revision = try container.decodeIfPresent(UInt.self, forKey: .revision) ?? 0
+        self.provider = try container.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        self.model = try container.decodeIfPresent(String.self, forKey: .model) ?? ""
+        self.available = try container.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        self.wireModel = try container.decodeIfPresent(String.self, forKey: .wireModel) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.revision, forKey: .revision)
+        try container.encode(self.provider, forKey: .provider)
+        try container.encode(self.model, forKey: .model)
+        try container.encode(self.available, forKey: .available)
+        if !self.wireModel.isEmpty {
+            try container.encode(self.wireModel, forKey: .wireModel)
+        }
+    }
+}
+
+public struct SpeechSettingsSetParams: Codable, Hashable, Sendable {
+    public var expectedRevision: UInt
+    public var provider: String
+    public var model: String
+
+    public init(
+        expectedRevision: UInt = 0,
+        provider: String = "",
+        model: String = ""
+    ) {
+        self.expectedRevision = expectedRevision
+        self.provider = provider
+        self.model = model
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case expectedRevision
+        case provider
+        case model
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = SpeechSettingsSetParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.expectedRevision = try container.decodeIfPresent(UInt.self, forKey: .expectedRevision) ?? 0
+        self.provider = try container.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        self.model = try container.decodeIfPresent(String.self, forKey: .model) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.expectedRevision, forKey: .expectedRevision)
+        try container.encode(self.provider, forKey: .provider)
+        try container.encode(self.model, forKey: .model)
     }
 }
 

@@ -213,10 +213,11 @@
   --collapsed-overview-inset: 0px;
 }
 
-:where(html:not(:has([data-single-pane])))
-  .dockview-theme-evener
-  .dv-groupview:has(> .dv-tabs-and-actions-container:not([style*="display: none"]))
-  > .dv-tabs-and-actions-container {
+/* Dockview appends the tab strip before the content. A visible strip owns
+ * the chip insets, independent of any changes inside the content. */
+.dockview-theme-evener:where(:not([data-single-pane] *))
+  .dv-groupview
+  > .dv-tabs-and-actions-container:not([style*="display: none"]) {
   min-height: min(
     var(--collapsed-chip-inset, 0px),
     max(var(--collapsed-rail-inset, 0px), var(--collapsed-overview-inset, 0px))
@@ -225,10 +226,10 @@
   padding-right: var(--collapsed-overview-inset, 0px);
 }
 
-:where(html:not(:has([data-single-pane])))
-  .dockview-theme-evener
-  .dv-groupview:has(> .dv-tabs-and-actions-container:not([style*="display: none"]))
-  > .dv-content-container {
+.dockview-theme-evener:where(:not([data-single-pane] *))
+  .dv-groupview
+  > .dv-tabs-and-actions-container:not([style*="display: none"])
+  ~ .dv-content-container {
   --collapsed-rail-inset: 0px;
   --collapsed-overview-inset: 0px;
 }

@@ -11,6 +11,7 @@ import { InlineNotice, PropertyList } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import styles from "./hub.module.css";
 import { HubResidents } from "./hubResidents";
+import { HubSpeech } from "./hubSpeech";
 import { HubUpdates } from "./hubUpdates";
 import { SectionGate } from "./sectionGate";
 
@@ -18,7 +19,7 @@ const CLASS = {
   root: requireClass(styles.root, "hub.module.css", "root"),
 };
 
-/** Hub updates, resident daemons, and store health notices. */
+/** Hub updates, dictation, resident daemons, and store health notices. */
 export function HubSection() {
   const data = useSettingsOverviewStore((s) => s.data);
   const loading = useSettingsOverviewStore((s) => s.loading);
@@ -58,6 +59,7 @@ export function HubSection() {
   return (
     <div className={CLASS.root}>
       <HubUpdates />
+      {hub?.speech && <HubSpeech saved={hub.speech} />}
       <HubResidents />
       <OperationStoreQuarantineNotice quarantine={hub?.operationStoreQuarantine} />
     </div>

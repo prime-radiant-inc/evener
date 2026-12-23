@@ -1297,6 +1297,10 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 		Navigation:           capability,
 		NavigationCapability: capabilityProvider,
 		Logf:                 hubLogfFunc(hubLog),
+		SpeechTranscriptionAvailable: func() bool {
+			_, ok := speechProvider(cfg, cfg.SpeechStore.Snapshot())
+			return ok
+		},
 		ConnectionAdmissionContext: func(ctx context.Context) context.Context {
 			return admitSessionConnection(ctx, cfg)
 		},
@@ -1545,6 +1549,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	registerPluginAutoUpgradeHandlers(server, pluginsController.mgr)
 	registerTranscriptDisplayHandlers(server, cfg.TranscriptDisplayStore)
 	registerKeybindingsHandlers(server, cfg.KeybindingsStore)
+	registerSpeechSettings(server, cfg)
 	agentsDocStore := registerAgentsDocHandlers(server, hubAgentsDocPath(cfg))
 	// Bridge-only: the host provisioning inventory and apply surface is served
 	// by the agent's own hub for peers that hold the host bridge origin, never

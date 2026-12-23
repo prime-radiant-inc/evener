@@ -58,19 +58,28 @@ extension BoardReason {
     func words(spoken: Bool = false) -> Text? {
         switch self {
         case .quotaWait(let resumesAt):
-            // True before the instant and after it: the wait holds until
-            // the session's daemon clears it.
-            Text(
-                "Waiting on a usage limit that lifts at \(BoardWords.instant(resumesAt))",
-                comment: "A working session's state line. The placeholder is a time, with a weekday when it is not today.")
+            // The wait holds until the session's daemon clears it, so it can
+            // outlast the instant. The eye's line is cut at its end, so it
+            // leads with the time.
+            spoken
+                ? Text(
+                    "Waiting on a usage limit that lifts at \(BoardWords.instant(resumesAt))",
+                    comment: "Spoken state of a working session. The placeholder is a time, with a weekday when it is not today.")
+                : Text(
+                    "Resumes at \(BoardWords.instant(resumesAt)) · usage limit",
+                    comment: "A working session's state line: it waits on a usage limit. The placeholder is the time the limit lifts, with a weekday when it is not today.")
         case .runningSubagents(let count):
             count == 1
                 ? Text("1 agent running", comment: "A working session's state line: one of its agents is running.")
                 : Text("\(count) agents running", comment: "A working session's state line. The placeholder is how many of its agents are running.")
         case .stuck(let silence):
-            Text(
-                "No updates for \(BoardWords.span(silence, spoken: spoken)). It may be stuck.",
-                comment: "A working session's state line after a long silence. The placeholder is a span such as 12m.")
+            spoken
+                ? Text(
+                    "No updates for \(BoardWords.span(silence, spoken: true)). It may be stuck.",
+                    comment: "Spoken state of a working session after a long silence. The placeholder is a span such as 12 minutes.")
+                : Text(
+                    "May be stuck · no updates for \(BoardWords.span(silence))",
+                    comment: "A working session's state line after a long silence. The placeholder is a span such as 12m.")
         case .quiet(let silence):
             Text(
                 "Quiet for \(BoardWords.span(silence, spoken: spoken))",
@@ -147,18 +156,32 @@ extension BoardRow {
         return Self.spokenSentence(parts)
     }
 
-    /// The opening of the agent's last message. It is Markdown, so its
-    /// inline marks (code, emphasis, links) are set rather than shown as
-    /// backticks and asterisks; text that does not parse shows as written.
-    var lastMessageText: Text? {
+    /// The opening of the agent's last message, as a preview's few lines
+    /// show it; nil when it has no words.
+    var lastMessageText: Text? { lastMessageWords.map { Text($0) } }
+
+    /// The message is Markdown, so its inline marks (code, emphasis, links)
+    /// are set rather than shown as backticks and asterisks; text that does
+    /// not parse shows as written.
+    var lastMessageWords: AttributedString? {
         guard let lastMessage else { return nil }
+        let source = lastMessage.split(whereSeparator: \.isNewline).filter(Self.hasWords).joined(separator: "\n")
+        guard !source.isEmpty else { return nil }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var attributed = try? AttributedString(markdown: lastMessage, options: options) else {
-            return Text(verbatim: lastMessage)
-        }
+        guard var words = try? AttributedString(markdown: source, options: options) else { return AttributedString(source) }
         // A tap on the row opens the session, never a link inside it.
-        attributed.link = nil
-        return Text(attributed)
+        words.link = nil
+        return words
+    }
+
+    /// Whether a line is worth one of a preview's few lines: a blank one and
+    /// a code fence are not.
+    private static func hasWords(_ line: Substring) -> Bool {
+        let line = line.drop { $0.isWhitespace }
+        if line.hasPrefix("~~~") { return false }
+        // Backticks that close again on the same line are inline code.
+        if line.hasPrefix("```") { return line.drop { $0 == "`" }.contains("`") }
+        return !line.isEmpty
     }
 
     /// The whole row for VoiceOver, as one sentence-like label: the name,

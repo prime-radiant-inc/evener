@@ -35,6 +35,20 @@ test("renders a tick per in-window frame, one rect per frame time", () => {
   expect(document.querySelectorAll("rect")).toHaveLength(3);
 });
 
+test("sliding the frame window keeps surviving ticks mounted, including same-millisecond arrivals", () => {
+  const { rerender } = render(<Cadence state="working" frameTimes={[10, 20, 20, 30]} now={40} />);
+  const before = screen.getByRole("img").querySelectorAll("rect");
+  rerender(<Cadence state="working" frameTimes={[20, 20, 30, 40]} now={40} />);
+  const after = screen.getByRole("img").querySelectorAll("rect");
+  expect(after).toHaveLength(4);
+  expect(before.item(0).isConnected).toBe(false);
+  const retained = Array.from(before)
+    .slice(1)
+    .filter((tick, i) => after[i] === tick);
+  expect(retained.length).toBe(3);
+  expect(Number(after.item(3).getAttribute("x"))).toBeGreaterThan(Number(after.item(2).getAttribute("x")));
+});
+
 test("age buckets: a tick's opacity class reflects how long ago it arrived", () => {
   const now = 1_700_000_000_000;
   // 60s window / 4 buckets = 15s per bucket.

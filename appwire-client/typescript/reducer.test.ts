@@ -4873,6 +4873,7 @@ const TRANSCRIPT_SHAPED_NOTIFICATIONS = [
   "evener/thread/resync",
   "evener/thread/activity/changed",
   "evener/settings/transcriptDisplay/changed",
+  "evener/settings/speech/changed",
   "evener/settings/keybindings/changed",
   "evener/settings/agentsDoc/changed",
   "evener/host/notification",

@@ -34,6 +34,9 @@ type ServerConfig struct {
 	// hub advertise a current generation/sequence rather than freezing those
 	// values when its RPC server was constructed.
 	NavigationCapability func() *appwire.NavigationCapability
+	// SpeechTranscriptionAvailable lets initialize follow provider and
+	// credential changes while a Hub keeps serving.
+	SpeechTranscriptionAvailable func() bool
 	// Logf reports server-initiated diagnostics a peer cannot see from its side
 	// of the socket, including handler failures and connection lifecycle events.
 	// Nil means silent.

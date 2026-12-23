@@ -204,10 +204,24 @@ describe("per-delta projection work", () => {
       } as AnyNotification,
       1002,
     );
+    const settled = model.turns[0]?.items[0];
+    if (!settled?.position) throw new Error("Expected a recorded item before the tool");
+    const position = settled.position;
+    let reads = 0;
+    Object.defineProperty(settled, "position", {
+      get() {
+        reads += 1;
+        return position;
+      },
+    });
     projector.project(model, CONFIG);
     for (const chunk of ["Ran ", "npm ", "test"]) {
       model = delta(model, chunk, 1003, "output", "preview:call-1");
-      expect(projector.project(model, CONFIG)).toEqual(projectThread(model, CONFIG));
+      expect(model.turns[0]?.items[0]).toBe(settled);
+      reads = 0;
+      const projected = projector.project(model, CONFIG);
+      expect(reads).toBe(0);
+      expect(projected).toEqual(projectThread(model, CONFIG));
     }
     const live = projector.project(model, CONFIG);
     const streamed = live.turns.flatMap((turn) => turn.entries).find((entry) => entry.item.callId === "call-1");

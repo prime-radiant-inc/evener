@@ -126,9 +126,16 @@ export function PaneScaffold({
   }, [focused, paneId, focusSelector]);
 
   const hasHeader = title !== undefined || cadence !== undefined || actions !== undefined;
+  const hasEdgeFooter = edgeFooter !== undefined;
 
   return (
-    <div ref={paneRef} className={CLASS.pane} data-pane-scaffold-root="">
+    <div
+      ref={paneRef}
+      className={CLASS.pane}
+      data-pane-scaffold-root={scaffoldMarker ?? ""}
+      data-has-header={hasHeader ? "" : undefined}
+      data-has-edge-footer={hasEdgeFooter ? "true" : undefined}
+    >
       {hasHeader && (
         <div className={CLASS.header}>
           {title !== undefined && (
@@ -164,19 +171,19 @@ export function PaneScaffold({
         className={bodyScroll ? BODY_CLASS_NAME.scrollable : BODY_CLASS_NAME.flush}
         tabIndex={-1}
         data-pane-scaffold={scaffoldMarker}
-        data-has-edge-footer={edgeFooter !== undefined ? "true" : undefined}
+        data-has-edge-footer={hasEdgeFooter ? "true" : undefined}
       >
         {children}
       </div>
       {footer !== undefined && (
         <div
-          className={edgeFooter === undefined ? CLASS.footer : `${CLASS.footer} ${CLASS.footerBeforeEdge}`}
+          className={hasEdgeFooter ? `${CLASS.footer} ${CLASS.footerBeforeEdge}` : CLASS.footer}
           data-testid="pane-footer"
         >
           {footer}
         </div>
       )}
-      {edgeFooter !== undefined && (
+      {hasEdgeFooter && (
         <div className={CLASS.edgeFooter} data-testid="pane-edge-footer">
           {edgeFooter}
         </div>

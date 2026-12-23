@@ -586,15 +586,6 @@ interface TurnProjection {
    * reused while the running index reaches the same place, or its anchors'
    * global indexes would be stale. */
   readonly startIndex: number;
-  /**
-   * This turn's items as their (identity, position) sequence. Two turns with
-   * equal signatures occupy the same slice of the position-sorted document, so
-   * if every turn that changed still matches its cached signature, the global
-   * rank order did not move and the cached ranks stand. Text, status and every
-   * other payload field are deliberately absent: a streamed delta changes those
-   * and must not invalidate ranks.
-   */
-  readonly rankSignature: string;
 }
 
 // displayKeyFor gives a round's key to the first item that claims it, in
@@ -610,17 +601,19 @@ function sameRoundKeys(left: readonly string[], right: readonly string[]): boole
   return true;
 }
 
-function rankSignature(turn: TurnModel): string {
-  let signature = "";
-  for (const item of turn.items) {
-    const position = item.position;
-    // \u0001 and \u0002 cannot occur in an id or a number, so one item's
-    // fields can never blend into the next item's.
-    signature += `${itemRankIdentity(item)}\u0001${position?.entry ?? ""},${position?.item ?? ""},${
-      position?.sub ?? ""
-    }\u0002`;
+// A payload change preserves a rank when the item still has the same
+// identity and position. Immutable siblings need only a reference check.
+function sameRankInputs(previous: TurnModel, next: TurnModel): boolean {
+  if (previous.items === next.items) return true;
+  if (previous.items.length !== next.items.length) return false;
+  for (let index = 0; index < next.items.length; index += 1) {
+    const before = previous.items[index];
+    const after = next.items[index];
+    if (before === after) continue;
+    if (!before || !after || itemRankIdentity(before) !== itemRankIdentity(after)) return false;
+    if (comparePositions(before.position, after.position) !== 0) return false;
   }
-  return signature;
+  return true;
 }
 
 // One turn's entries, anchors and disclosure inventory. Pure: everything that
@@ -704,7 +697,6 @@ function projectTurn(
     tookRoundKeys,
     entryCount: entries.length,
     startIndex,
-    rankSignature: rankSignature(turn),
   };
 }
 
@@ -828,7 +820,7 @@ class IncrementalTranscriptProjector implements TranscriptProjector {
       const turn = turns[index];
       const cached = previous[index];
       if (turn === undefined || cached === undefined || turn === cached.turn) continue;
-      if (rankSignature(turn) !== cached.rankSignature) return this.rebuild(model, config);
+      if (!sameRankInputs(cached.turn, turn)) return this.rebuild(model, config);
     }
     const ranks = held.rankByIdentity;
     if (ranks === undefined) return this.rebuild(model, config);

@@ -149,6 +149,7 @@ test("renders no header row when title, cadence, and actions are all omitted", (
   const pane = container.firstElementChild;
   const body = container.querySelector('[data-pane-scaffold="headless"]');
   expect(pane?.firstElementChild).toBe(body);
+  expect(pane?.hasAttribute("data-has-header")).toBe(false);
 });
 
 test("renders the actions cluster when provided", () => {
@@ -194,8 +195,12 @@ test("renders a flush edge footer after the padded footer", () => {
   );
 
   const body = container.querySelector('[data-pane-scaffold="session:local:test"]');
+  const pane = body?.closest("[data-pane-scaffold-root]");
   const footer = screen.getByTestId("pane-footer");
   const edgeFooter = screen.getByTestId("pane-edge-footer");
+  expect.soft(pane?.getAttribute("data-pane-scaffold-root")).toBe(body?.getAttribute("data-pane-scaffold"));
+  expect.soft(pane?.hasAttribute("data-has-header")).toBe(true);
+  expect.soft(pane?.hasAttribute("data-has-edge-footer")).toBe(true);
   expect(body?.getAttribute("data-has-edge-footer")).toBe("true");
   expect(footer.contains(edgeFooter)).toBe(false);
   expect(footer.compareDocumentPosition(edgeFooter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -208,6 +213,7 @@ test("renders a flush edge footer after the padded footer", () => {
   expect(
     container.querySelector('[data-pane-scaffold="session:local:test"]')?.getAttribute("data-has-edge-footer"),
   ).toBeNull();
+  expect(pane?.hasAttribute("data-has-edge-footer")).toBe(false);
 });
 
 test("renders title, cadence, actions and children in that document order", () => {

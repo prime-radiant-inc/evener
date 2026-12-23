@@ -81,13 +81,18 @@ interface Tick {
 }
 
 function ticksFor(frameTimes: number[], now: number): Tick[] {
+  // Evicting the oldest frame shifts every index. Only arrivals in the
+  // same millisecond need a tie-breaker to keep their ticks distinct.
+  const occurrences = new Map<number, number>();
   return (
     frameTimes
-      .map((frameTime, i): Tick | null => {
+      .map((frameTime): Tick | null => {
         const age = now - frameTime;
         if (age < 0 || age > WINDOW_MS) return null; // outside the trace window
+        const occurrence = occurrences.get(frameTime) ?? 0;
+        occurrences.set(frameTime, occurrence + 1);
         return {
-          key: `${frameTime}-${i}`,
+          key: `${frameTime}-${occurrence}`,
           // oldest at the left edge, "now" at the right edge
           x: (VIEWBOX_WIDTH - TICK_WIDTH) * (1 - age / WINDOW_MS),
           bucket: bucketOf(age),
