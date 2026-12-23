@@ -19,7 +19,7 @@ struct ModelCatalogPicker<Header: View>: View {
         PaperList {
             header(searching)
             if let error {
-                Text(verbatim: error).foregroundStyle(Signal.failed.ink)
+                Text(verbatim: error).foregroundStyle(Theme.ink)
             }
             if let catalog {
                 let groups = ModelGroups(models: catalog.data, recent: catalog.recent, diagnostics: catalog.diagnostics, matching: query)
@@ -76,7 +76,7 @@ struct ModelCatalogPicker<Header: View>: View {
                         LaunchWords.model(model).textStyle(.rowTitle).foregroundStyle(Theme.ink)
                         if recent || (!model.displayName.isEmpty && model.displayName != model.model) {
                             Text(verbatim: recent ? model.qualifiedID : model.model)
-                                .font(.caption.monospaced()).foregroundStyle(Theme.inkSecondary)
+                                .textStyle(.code).foregroundStyle(Theme.inkSecondary)
                         }
                         let facts = Self.facts(model)
                         if !facts.isEmpty {
