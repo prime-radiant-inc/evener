@@ -320,7 +320,7 @@ final class TranscriptTests: EvenerUITestCase {
         }
         defer { sample.invalidate() }
         // Finding the matching clock and capturing its pixels can span several snapshots.
-        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 4)
+        start.press(forDuration: 0.04, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 4)
         XCTAssertFalse(sample.isValid)
     }
 
