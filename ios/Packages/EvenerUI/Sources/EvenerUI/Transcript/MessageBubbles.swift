@@ -33,7 +33,8 @@ struct PersonBubble: View, Equatable {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            SessionMarkdownText(message.text, style: .message, findWords: findWords, keptMatch: keptMatch, linkInk: Theme.onFill)
+            SessionMarkdownText(message.text, style: .message, findWords: findWords, keptMatch: keptMatch, linkInk: Theme.onFill,
+                                isSelectable: false)
                 .deliveredMessageBubble()
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: BubbleMetrics.corner, style: .continuous))
                 .messageMenu(text: message.text, fork: forkAction)
