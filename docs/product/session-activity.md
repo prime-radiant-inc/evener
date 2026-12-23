@@ -1579,7 +1579,9 @@ and cadence read the latest frame times independently. Job starts, finishes,
 job tree revisions and delegate updates leave the reader's conversation snapshot
 and pending-message delivery evidence intact. Neither these frames nor collection
 refreshes ask the list to remeasure unchanged rows.
-The list still observes actual row resizes.
+Count-only refreshes leave the inline entity map intact. Delegate cards and
+inline entity controls observe the map; ordinary tool rows do not. The list
+still observes actual row resizes.
 The provider shares reads with other holders of the same binding. If neither
 collection is already observed, mounting the transcript starts up to two bounded
 initial collection reads. Closing it releases that demand. This view lifetime does not

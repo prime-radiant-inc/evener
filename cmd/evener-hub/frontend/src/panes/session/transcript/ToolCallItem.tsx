@@ -153,9 +153,9 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
   const disclosureScope = disclosureScopeForSession(context, sessionRef);
   const descriptor = toolRendererFor(item.toolName ?? "");
   const Body = descriptor.body;
-  const entities = useEntityViews();
-  const entityOwner = useEntityOwnerRef() ?? sessionRef;
   const isDelegate = item.toolName === "delegate";
+  const entities = useEntityViews(isDelegate);
+  const entityOwner = useEntityOwnerRef() ?? sessionRef;
   const delegateState = isDelegate ? delegateStableState(item, live, entityOwner, thread, entities) : undefined;
   const delegateStatus =
     isDelegate && delegateState !== undefined && delegateState.kind !== "unknown" ? (
