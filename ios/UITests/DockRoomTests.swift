@@ -196,8 +196,38 @@ final class DockRoomTests: EvenerUITestCase {
         assertNextRevealsTheNextPrompt(shot: "room-landscape-next-question", wholeScreen: true)
     }
 
+    /// Typing an answer in landscape leaves the question, the field and Next
+    /// on screen above the keyboard. Next opens a question with nothing to
+    /// type yet, so the keyboard goes and the rest comes back.
+    func testAnsweringInLandscapeKeepsTheQuestionTheFieldAndNextInSight() {
+        launch("-demo", "busy", "-session", Self.twoQuestions)
+        waitFor("dock.question")
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        rotate(to: .landscapeLeft)
+        let other = waitFor("dock.question.other")
+        scrollToControl(other, in: element("transcript"))
+        other.tap()
+        let field = waitFor("dock.question.otherField")
+        typeOnTheKeys("Per", in: field)
+        let next = waitFor("dock.question.continue")
+        waitUntilStill(next, "the answer came to rest above the keyboard")
+        shot("room-landscape-answering", wholeScreen: true)
+        for control in [element("dock.question.text"), field, next] {
+            assertAboveKeyboard(control)
+            XCTAssertTrue(control.isHittable, "\(control) cannot be reached")
+        }
+        XCTAssertFalse(element("conversation.heading").exists)
+        XCTAssertFalse(element("dock.question.option.0").exists)
+
+        next.tap()
+        let keyboard = app.keyboards.firstMatch
+        waitUntil("the keyboard has gone") { !self.keyboardIsVisible(keyboard) }
+        waitFor("conversation.heading")
+        waitFor("dock.question.option.0")
+    }
+
     /// Answers the first of two questions in the person's own words, taps
-    /// Next under the answer, and checks that the second question's prompt
+    /// Next by the answer, and checks that the second question's prompt
     /// is in view.
     private func assertNextRevealsTheNextPrompt(
         shot name: String, wholeScreen: Bool = false, file: StaticString = #filePath, line: UInt = #line

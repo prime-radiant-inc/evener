@@ -827,7 +827,7 @@ private struct TranscriptList: View {
             // Keep the card in the same stack as the rows above it: a lazy
             // stack can revise its height estimate while the card scrolls.
             if let questionAnswered {
-                QuestionDock(scope: scope, answered: questionAnswered)
+                QuestionDock(scope: scope, room: viewportHeight, answered: questionAnswered)
                     .focused($questionFocused)
                     .preference(key: FieldTyping.self, value: questionFocused)
                     .onChange(of: questionFocused) { _, focused in
