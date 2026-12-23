@@ -116,8 +116,8 @@ struct OpenedStepTextTests {
         func endsInTheBlock(_ table: UIScrollView) throws -> Bool {
             let frame = table.convert(table.bounds, to: controller.view)
             let end = try colors(downFrom: CGPoint(x: frame.maxX - 1, y: frame.minY), height: frame.height, in: controller.view)
-            let block = try colors(downFrom: CGPoint(x: frame.maxX + Space.m / 2, y: frame.minY), height: frame.height, in: controller.view)
-            return zip(end, block).allSatisfy { abs(Int($0) - Int($1)) <= 6 }
+            let block = try colors(downFrom: CGPoint(x: frame.maxX + Space.m / 2, y: frame.midY), height: 1, in: controller.view)
+            return end.indices.allSatisfy { abs(Int(end[$0]) - Int(block[$0 % block.count])) <= 6 }
         }
         // The table is parsed off the main actor and its fade follows its
         // first layout, and neither says when it is done.
