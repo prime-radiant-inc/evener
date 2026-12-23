@@ -465,8 +465,12 @@ calls that only repeat the current status stay hidden.
 
 With IndexedDB, each Live session keeps the newest 40 committed outline items
 warm. The browser publishes live changes first and releases older rows only
-after the matching write succeeds. A visible delegate card's watch with turns
-keeps one bounded outline page, up to the 1,000-item page it requested, in its
+after the matching write succeeds. If a pane already shows a larger opening
+page, it keeps that page in its own bounded window when the shared tail
+shrinks. A pane that opens later starts from the shared tail. A reply
+superseded by a resync cannot replace the cache or retire a reader's page.
+A visible delegate card's watch with turns keeps one bounded outline page,
+up to the 1,000-item page it requested, in its
 watched model through committed writes and a same-cut cached reopen. A
 background owner keeps the subscription and updates stored versions even when
 no pane is open. The body hydrator can

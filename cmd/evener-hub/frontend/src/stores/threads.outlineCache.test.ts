@@ -38,7 +38,7 @@ import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeCli
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBIndex, IDBObjectStore } from "fake-indexeddb";
-import { createElement, createRef, useMemo } from "react";
+import { createElement, createRef, useLayoutEffect, useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFindInSession } from "../panes/session/find/useFindInSession";
 import { LoadOlderRow } from "../panes/session/transcript/flow/LoadOlderRow";
@@ -89,7 +89,7 @@ import {
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
-import { CACHE_STATE_STORE, holdNextTransaction } from "./testing/stalledIndexedDB";
+import { CACHE_STATE_STORE, holdNextTransaction, holdNextTranscriptWrite } from "./testing/stalledIndexedDB";
 import {
   acquireBackgroundThread,
   clearCachedSessions,
@@ -631,6 +631,116 @@ describe("cached outline open", () => {
     expect(outcome).toBe("applied");
     return items.map((row) => row.transcriptKey);
   }
+
+  it.each(["cold", "cached", "cached delta", "cached with live append"])(
+    "keeps the mounted window when the %s opening write trims the shared tail",
+    async (open) => {
+      resetThreadsStoreForTests();
+      const rows = Array.from({ length: 65 }, (_, entry) => outlineRow(entry));
+      if (open !== "cold") {
+        await seedLocalPages(open === "cached delta" ? 40 : rows.length);
+        await previewCachedThread(REF);
+      } else setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));
+      const client = connectOutlineClient((fake) => {
+        fake.on("thread/read", (params) => {
+          const snapshot = { incarnation: INCARNATION, length: rows.length };
+          if (open !== "cached delta") return responseFixture({ turns: turnsFromRows(rows), snapshot });
+          expect(params.heldSnapshot?.length).toBe(40);
+          return responseFixture({
+            snapshot,
+            response: {
+              requestGeneration: params.requestGeneration,
+              deltaOnly: true,
+              changes: { items: rows.slice(40) },
+            },
+          });
+        });
+      });
+      const write = holdNextTranscriptWrite();
+      const starts: (string | undefined)[] = [];
+      const record: OpenPaneRecord = { id: "live-remount", type: "session", params: { ref: REF }, slot: "main" };
+      const view = retainedTranscriptReadView(conversationPaneLifetime(record), REF, "session");
+      const other = renderHook(() => useTranscript(REF, view));
+      const pane = renderHook(() => {
+        const reader = useTranscript(REF);
+        useLayoutEffect(() => {
+          starts.push(reader.model?.turns[0]?.items[0]?.id);
+        }, [reader.model]);
+        return reader;
+      });
+      const shown = () => pane.result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+      const ids = rows.map((row) => row.id);
+      try {
+        await act(async () => {
+          await threadsStore.getState().ensureThread(REF);
+          await write.reached;
+        });
+        expect(shown()).toEqual(ids);
+        starts.length = 0;
+        if (open === "cached with live append") {
+          const next = outlineRow(ids.length);
+          ids.push(next.id);
+          act(() => emitHistory(client, { length: ids.length, items: [next] }));
+        }
+        await act(async () => {
+          write.release();
+          await settleOutlineWritesForTests();
+          if (open === "cached with live append") await flushLiveWrite(liveSession());
+        });
+        expect(pane.result.current.tail?.turns[0]?.items).toHaveLength(40);
+        expect(shown()).toEqual(ids);
+        expect(starts.every((start) => start === ids[0])).toBe(true);
+        expect(pane.result.current.hasOlder).toBe(false);
+        expect(other.result.current.model?.turns[0]?.items).toHaveLength(ids.length);
+        other.unmount();
+        const next = outlineRow(ids.length);
+        act(() => emitHistory(client, { length: ids.length + 1, items: [next] }));
+        expect(shown()).toEqual([...ids, next.id]);
+        await act(() => flushLiveWrite(liveSession()));
+        const remounted = renderHook(() => useTranscript(REF, view));
+        try {
+          expect(remounted.result.current.tail?.turns[0]?.items.at(-1)?.id).toBe(next.id);
+          expect(remounted.result.current.model?.turns[0]?.items.at(-1)?.id).toBe(next.id);
+        } finally {
+          remounted.unmount();
+        }
+        act(() => pane.result.current.returnToLive?.());
+        expect(shown()).toEqual([...ids, next.id].slice(-40));
+      } finally {
+        write.release();
+        pane.unmount();
+        other.unmount();
+        view.dispose();
+        threadsStore.getState().releaseThread(REF);
+        if (open !== "cold") releaseCachedThreadPreview(REF);
+      }
+    },
+  );
+
+  it("commits only the current opening read when a resync overtakes its reply", async () => {
+    const first = deferred<ThreadReadResponse>();
+    const fresh = deferred<ThreadReadResponse>();
+    const client = connectOutlineClient((fake) => fake.on("thread/read", () => responseFixture()));
+    const owner = acquireThreadSubscription(client, REF);
+    try {
+      await owner.ensure();
+      let calls = 0;
+      client.on("thread/read", () => (++calls === 1 ? first.promise : fresh.promise));
+      const opening = threadsStore.getState().ensureThread(REF);
+      await flushUntil(() => calls === 1, "the first opening read");
+      client.emitNotification({ method: "evener/thread/resync", params: { ref: REF, threadId: THREAD_ID } });
+      await flushUntil(() => calls === 2, "the resync read");
+      first.resolve(responseFixture({ turns: turnsFromRows([versionedRow(0)]) }));
+      fresh.resolve(responseFixture({ turns: turnsFromRows([versionedRow(0, 2)]) }));
+      await opening;
+      await settleEntryTranscriptForTests(REF);
+      expect(threadsStore.getState().threads.get(REF)?.turns[0]?.items[0]?.version).toBe(2);
+      expect(port.outlines.map((write) => write.items[0]?.version)).toEqual([2]);
+    } finally {
+      threadsStore.getState().releaseThread(REF);
+      owner.release();
+    }
+  });
 
   it.each(["delta", "replace", "repair"])("reconciles a scrolled offline reader on reconnect: %s", async (mode) => {
     resetThreadsStoreForTests();

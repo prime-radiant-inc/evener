@@ -179,6 +179,8 @@ For [browser transcript paging](history-content.md#browser-transcript-cache),
 end and ties the scroll range to the virtual list's measured height.
 **S10** owns the shared outline range, its committed older cursor and the
 outstanding page read that serves both prefetch and scrollback.
+When **S10** trims the shared tail after a write, **S02** keeps the opening
+page in each pane that already displayed it.
 
 For [history serving facts](history-content.md#serving-facts-and-status-comparison),
 **S10** owns saved-index coverage and the execution frontier of each immutable
