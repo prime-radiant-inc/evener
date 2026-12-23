@@ -126,7 +126,8 @@ const route = computed(() => routes.find(({ id }) => id === chosen.value));
           <template v-else-if="chosen === 'agent'">
             <p>
               Install and sign in to that agent as you normally would. In Evener, open
-              <b>Settings</b>, then <b>External harnesses</b>, and enable it. It then appears under
+              <b>Settings</b>, then <b>External harnesses</b>. Select <b>Install connector</b> if the row offers
+              it, then <b>Enable</b>. The agent then appears under
               <b>Advanced</b> in <b>New session</b>.
             </p>
             <p>
