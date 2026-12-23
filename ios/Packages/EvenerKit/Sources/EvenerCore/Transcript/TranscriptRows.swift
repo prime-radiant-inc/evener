@@ -42,8 +42,8 @@ public struct TranscriptRow: Hashable, Sendable, Identifiable {
         /// Consecutive steps, folded into one line.
         case run(Run)
         /// A time marker before a turn that starts after a gap or on a new
-        /// day.
-        case time(Date)
+        /// day. `startsDay` says the turn before it was on an earlier day.
+        case time(Date, startsDay: Bool = false)
         /// Only the turn accounting the hub supplied and the reader enabled.
         case metrics(durationMs: Int?, usage: EvenerUsage?, cost: String?)
     }

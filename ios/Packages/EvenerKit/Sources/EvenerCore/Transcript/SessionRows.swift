@@ -185,7 +185,12 @@ private func timeMarker(
     guard let start = byId[turnId]?.startedAt else { return nil }
     let previous = previousId.flatMap { byId[$0] }
     let previousEnd = previous?.completedAt ?? previous?.startedAt
-    if let end = previousEnd, calendar.isDate(start, inSameDayAs: previous?.startedAt ?? end),
-        withinActions || start.timeIntervalSince(end) < timeMarkerGap { return nil }
-    return TranscriptRow(id: timeMarkerKey(turnId), content: .time(start), transcriptKey: nil, position: nil, turnId: turnId)
+    var startsDay = false
+    if let end = previousEnd {
+        startsDay = !calendar.isDate(start, inSameDayAs: previous?.startedAt ?? end)
+        if !startsDay, withinActions || start.timeIntervalSince(end) < timeMarkerGap { return nil }
+    }
+    return TranscriptRow(
+        id: timeMarkerKey(turnId), content: .time(start, startsDay: startsDay), transcriptKey: nil, position: nil,
+        turnId: turnId)
 }
