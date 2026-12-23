@@ -4,21 +4,22 @@ import SwiftUI
 
 /// The draft's attachments, above the text: a thumbnail for an image, a name
 /// for a file, each with its own remove button. They wrap; at accessibility
-/// text sizes, where wrapped rows would take the field's room, they scroll
-/// sideways in one row. A pick still being read or resized holds its place
-/// at the end.
+/// text sizes and in a short window, where wrapped rows would take the
+/// field's room, they scroll sideways in one row. A pick still being read or
+/// resized holds its place at the end.
 struct AttachmentChips: View {
     let composer: ComposerStore
     /// How many picks are still being made ready.
     let preparing: Int
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
         let chips = composer.draft.attachments.map(AttachmentChipItem.init)
         if !chips.isEmpty || preparing > 0 {
             Group {
-                if typeSize.isAccessibilitySize {
+                if typeSize.isAccessibilitySize || verticalSizeClass == .compact {
                     ScrollView(.horizontal) {
                         HStack(alignment: .center, spacing: 8) { items(chips) }
                     }
