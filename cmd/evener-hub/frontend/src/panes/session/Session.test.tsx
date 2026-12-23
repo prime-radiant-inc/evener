@@ -59,7 +59,13 @@ import "./testing/editorGeometry";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import { NOW_TICK_MS } from "./liveness";
-import { FAKE_CLOCK_ONLY, readResponse, setNavigationTitle, stubSessionSlots } from "./sessionTestUtils";
+import {
+  FAKE_CLOCK_ONLY,
+  readResponse,
+  setNavigationTitle,
+  stubSessionSlots,
+  versionedReadResponse,
+} from "./sessionTestUtils";
 
 stubSessionSlots();
 
@@ -243,6 +249,83 @@ test("activity and provenance stay current without scanning unchanged rows", asy
   await act(async () => geometry.notify());
   expect(scans.mock.calls.length).toBeGreaterThan(0);
   expect(port?.scrollHeight).toBe(180);
+});
+
+test("stream text reaches the reader without a layout scan until its row grows", async ({ onTestFinished }) => {
+  vi.restoreAllMocks();
+  const rowHeights = [80, 0];
+  const geometry = installTranscriptGeometry(() => ({ width: 700, viewportHeight: 500, rowHeights }));
+  const frames = holdReaderFrames();
+  onTestFinished(() => {
+    frames.restore();
+    geometry.restore();
+    stubSessionSlots();
+  });
+  const ref = "local:root";
+  const target = { ref, threadId: "root" };
+  const turnId = "turn_1";
+  const key = "stream:r1/0:agentMessage";
+  const client = activityClient();
+  client.on("thread/read", () =>
+    versionedReadResponse(ref, {
+      id: target.threadId,
+      status: { type: "active" },
+      turns: [{ id: turnId, status: "inProgress", itemsView: "full", items: [] }],
+      evener: { ref, capabilities: CAPABILITIES, queue: { revision: 0 }, activeTurnId: turnId },
+    }),
+  );
+  connectionStore.getState().connect(client);
+  render(
+    <ClientProvider client={client}>
+      <Session params={{ ref }} paneId="live" focused />
+    </ClientProvider>,
+  );
+  const editor = within(await screen.findByTestId("composer-form")).getByRole("textbox");
+  await settleActivityDiscovery(ref);
+  const upsert = (text: string) =>
+    client.emitNotification({
+      method: "overlay/upserted",
+      params: {
+        ...target,
+        item: {
+          key,
+          turnId,
+          kind: "stream",
+          roundId: "r1",
+          streamId: "r1/0",
+          item: { id: key, type: "agentMessage", turnId, text, status: "inProgress" },
+        },
+      },
+    });
+  await act(async () => upsert("TOKEN_1"));
+  const reply = await screen.findByTestId("agent-message-stream");
+  await flushPendingTurnsProjectionForTests();
+  await act(async () => editor.focus());
+  await act(async () => geometry.notify());
+  await act(async () => frames.release());
+  await act(async () => frames.release());
+  const port = screen.getByTestId("transcript-virtual-list").firstElementChild;
+  const sizer = port?.firstElementChild;
+  if (!port || !sizer) throw new Error("Expected a mounted transcript");
+  const scans = vi.spyOn(sizer, "querySelectorAll");
+  onTestFinished(() => scans.mockRestore());
+  await act(async () => upsert("TOKEN_2"));
+  expect(reply.textContent).toContain("TOKEN_2");
+  expect.soft(scans.mock.calls.length, "stream update").toBe(0);
+  scans.mockClear();
+  const before = threadsStore.getState().threads.get(ref);
+  await act(async () => client.emitNotification({ method: "overlay/end", params: { ...target, roundId: "r0" } }));
+  expect(threadsStore.getState().threads.get(ref)).not.toBe(before);
+  expect(screen.getByTestId("agent-message-stream")).toBe(reply);
+  expect(document.activeElement).toBe(editor);
+  expect.soft(scans.mock.calls.length, "end of an already covered round").toBe(0);
+  scans.mockClear();
+  rowHeights[0] = 680;
+  await act(async () => geometry.notify());
+  await act(async () => frames.release());
+  expect(scans.mock.calls.length).toBeGreaterThan(0);
+  expect(port.scrollHeight).toBe(680);
+  expect(port.scrollTop).toBe(180);
 });
 
 test("the real Session binds its committed pane source across a view remount", async ({ onTestFinished }) => {

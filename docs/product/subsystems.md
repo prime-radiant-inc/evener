@@ -177,6 +177,8 @@ Other arguments keep their numeric decoding.
 For [browser transcript paging](history-content.md#browser-transcript-cache),
 **S02** owns each pane's reading direction, limits automatic fill to the live
 end and ties the scroll range to the virtual list's measured height.
+The pane prepares the rows and reading anchors together. Mounted rows receive
+content changes directly; the list tracks their order, size and placement.
 **S10** owns the shared outline range, its committed older cursor and the
 outstanding page read that serves both prefetch and scrollback.
 When **S10** trims the shared tail after a write, **S02** keeps the opening

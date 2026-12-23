@@ -83,7 +83,7 @@ import { useMarkSessionSeenOnOpen } from "./markSeen";
 import { NextNeedsYou, useNextNeedsYouMount } from "./NextNeedsYou";
 import { withoutActiveRecoveries } from "./pending/pendingMessageLiveEdge";
 import styles from "./session.module.css";
-import { useBodyHydratorRevision, useHydratedThreadModel } from "./transcript/bodyHydration";
+import { useHydratedThreadModel } from "./transcript/bodyHydration";
 import { LivenessLine } from "./transcript/flow/LivenessLine";
 import { LoadOlderRow } from "./transcript/flow/LoadOlderRow";
 import { NewContentPill, newContentPillVisible } from "./transcript/flow/NewContentPill";
@@ -490,7 +490,6 @@ function LiveConversationBody({
     [displayHub, displayLocal, displayViewport],
   );
   const hydrator = useOutlineHydrator(ref);
-  const hydrationRevision = useBodyHydratorRevision(hydrator);
   const hydratedModel = useHydratedThreadModel(model, hydrator);
   // One projector per mounted conversation, so a streamed delta reuses the
   // derivation it already paid for: only the streaming turn is re-projected
@@ -536,10 +535,9 @@ function LiveConversationBody({
             seenDividerTurnId: dividerTurnId,
             settlement,
             settlementMigrations,
-            hydrationRevision,
           }
         : undefined,
-    [projection, renderRows, anchorEntries, dividerTurnId, settlement, settlementMigrations, hydrationRevision],
+    [projection, renderRows, anchorEntries, dividerTurnId, settlement, settlementMigrations],
   );
 
   const openAtUnreadReplies = usePrefsStore((state) => state.openAtUnreadReplies);

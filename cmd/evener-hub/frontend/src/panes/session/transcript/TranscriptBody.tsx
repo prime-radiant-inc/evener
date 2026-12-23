@@ -14,7 +14,7 @@ import {
   scopedDisclosureId,
 } from "@evener/appwire-client";
 import type { ReactNode, RefObject } from "react";
-import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import { createContext, useContext, useInsertionEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 import { workspaceStore } from "../../../shell/workspace";
 import type { BodyHydrator } from "../../../stores/bodyHydrator";
@@ -36,7 +36,7 @@ import {
   migrateDisclosureChoice,
 } from "../../../widgets/disclosure/disclosureStore";
 import { modelLabel } from "../chrome/statusFormat";
-import { BodyHydrationProvider, useBodyHydratorRevision, useHydratedThreadModel } from "./bodyHydration";
+import { BodyHydrationProvider, useHydratedThreadModel } from "./bodyHydration";
 import { exchangeClosersFor } from "./exchangeClosers";
 import { exchangeOpenersFor } from "./exchangeOpeners";
 import { FlowOverlay } from "./flow/FlowOverlay";
@@ -230,7 +230,7 @@ export interface TranscriptBodyProps {
   model: ThreadModel;
   config: TranscriptDisplayConfigV1;
   /**
-   * A view already derived from this body's own (model, config): the
+   * A view already derived from this body's hydrated (model, config): the
    * projection, the rows built from it, and the anchor entries folded from
    * those rows. A caller that already derives the trio for its own manifest
    * hands it down so one model revision costs one derivation instead of the
@@ -259,8 +259,6 @@ export interface TranscriptBodyProps {
      */
     settlement?: StreamSettlementMap;
     settlementMigrations?: readonly StreamSettlement[];
-    /** Hydrator revision that `projection` and `rows` already layered. */
-    hydrationRevision?: number;
   };
   surface: "live" | "readOnly" | "preview";
   disclosureScope: string;
@@ -336,6 +334,14 @@ function TranscriptRow({ id, turnId, children }: { id: string; turnId: string | 
 
 function TranscriptColumn({ children }: { children: ReactNode }) {
   return <div className={styles.transcriptContent}>{children}</div>;
+}
+
+// Mounted slots consume the current rows even when the virtual list keeps
+// the same keys. Its ResizeObserver owns any resulting change in height.
+const RowContent = createContext<(index: number) => ReactNode>(() => null);
+
+function TranscriptSlot({ index }: { index: number }) {
+  return useContext(RowContent)(index);
 }
 
 /** The disclosure a row owns, if its height depends on one. */
@@ -420,14 +426,12 @@ export function TranscriptBody({
   const inheritedSourcePaneId = useContext(TranscriptSourcePaneContext);
   const sourcePaneId = explicitSourcePaneId ?? inheritedSourcePaneId;
   const focusFallbackRef = useRef<HTMLElement>(null);
-  const hydrationRevision = useBodyHydratorRevision(hydrator);
-  const preparedHydrated =
-    preparedView !== undefined && (hydrator === undefined || preparedView.hydrationRevision === hydrationRevision);
-  const hydratedModel = useHydratedThreadModel(model, preparedHydrated ? undefined : hydrator) ?? model;
+  // A prepared pane subscribes once, above both Find and the mounted reader.
+  const hydratedModel = useHydratedThreadModel(model, preparedView ? undefined : hydrator) ?? model;
   const boundaryPosition = onVisiblePosition && outlineBounds(hydratedModel.history?.turns ?? hydratedModel.turns).last;
   const projection = useMemo(
-    () => (preparedHydrated ? preparedView.projection : projectThread(hydratedModel, config)),
-    [preparedHydrated, preparedView, hydratedModel, config],
+    () => preparedView?.projection ?? projectThread(hydratedModel, config),
+    [preparedView?.projection, hydratedModel, config],
   );
   // A mounted stream keeps its stream-slot React key until the recorded item
   // that replaced it is bound; anchors and disclosure keys resolve forward to
@@ -435,20 +439,17 @@ export function TranscriptBody({
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new session must start with a fresh settlement map even though the factory takes no arguments
   const ownSettlement = useMemo(() => createStreamSettlementMap(), [sessionRef, model.ref]);
   const settlement = preparedView?.settlement ?? ownSettlement;
-  const projectionEntries = useMemo(() => projection.turns.flatMap((turn) => turn.entries), [projection]);
   const settlementMigrations = useMemo(
-    () => preparedView?.settlementMigrations ?? ownSettlement.reconcile(projectionEntries).migratedDisclosures,
-    [preparedView?.settlementMigrations, ownSettlement, projectionEntries],
+    () =>
+      preparedView?.settlementMigrations ??
+      ownSettlement.reconcile(projection.turns.flatMap((turn) => turn.entries)).migratedDisclosures,
+    [preparedView?.settlementMigrations, ownSettlement, projection],
   );
-  const preparedRowsMatch = preparedHydrated && preparedView.seenDividerTurnId === showSeenDividerTurnId;
-  const rows = useMemo(() => {
-    if (!preparedHydrated) return transcriptRowsForProjection(projection, showSeenDividerTurnId);
-    // Reuse the caller's rows whenever they were already derived for the same
-    // seen-divider boundary and hydration revision; otherwise re-derive so the
-    // rendered list carries the exact divider state the caller asked for.
-    if (preparedRowsMatch) return preparedView.rows;
-    return transcriptRowsForProjection(preparedView.projection, showSeenDividerTurnId);
-  }, [preparedHydrated, preparedView, preparedRowsMatch, projection, showSeenDividerTurnId]);
+  const preparedRowsMatch = preparedView !== undefined && preparedView.seenDividerTurnId === showSeenDividerTurnId;
+  const rows = useMemo(
+    () => (preparedRowsMatch ? preparedView.rows : transcriptRowsForProjection(projection, showSeenDividerTurnId)),
+    [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId],
+  );
   // Source item ids from the projector plus the stable keys of the
   // disclosures the rendered rows actually own, so the Full-view baseline
   // reaches every disclosure on screen.
@@ -472,7 +473,6 @@ export function TranscriptBody({
     sessionRef,
     disclosureScope,
     sourcePaneId,
-    String(hydrationRevision),
   ].join("\0");
   // biome-ignore lint/correctness/useExhaustiveDependencies: itemRenderFingerprint covers projection semantics; retaining its identity avoids settled-row rerenders for unrelated stream deltas
   const itemRenderContext = useMemo(
@@ -488,7 +488,7 @@ export function TranscriptBody({
     [itemRenderFingerprint],
   );
   const displayViewport = useStore(transcriptDisplayStore, (state) => state.viewport);
-  const reportedVisibleRangeRef = useRef<string | null>(null);
+  const reportedVisibleRangeRef = useRef<{ positions: string; measuredEnd: boolean } | null>(null);
   // The end inset is the list's last row after the trailing row when one is
   // present (one synthetic row past every transcript row, keyed by its own
   // stable id so the list's append-following and measurement treat it like
@@ -520,40 +520,43 @@ export function TranscriptBody({
     () => disclosureScopeForSession(itemRenderContext, sessionRef),
     [itemRenderContext, sessionRef],
   );
-  // The viewport decides which omitted bodies are worth a fetch. A row with
-  // no disclosure to open hydrates inside the visible window; an expanded
-  // disclosure hydrates slightly beyond it. Everything else stays outline
-  // only, so a collapsed transcript costs zero body reads.
-  const requestViewportHydration = () => {
+  // A page boundary or the positions in a folded row can change without a
+  // resize. Only those changes need a new measurement between list layouts.
+  const reportViewport = (layoutChanged: boolean) => {
     const range = listRef?.current?.getVisibleRange();
     const port = listRef?.current?.getScrollElement();
-    const layoutCurrent = listRef?.current?.isLayoutCurrent() === true;
     if (onVisiblePosition === undefined) {
       reportedVisibleRangeRef.current = null;
-    } else if (layoutCurrent && (rows.length === 0 || (range !== null && range !== undefined))) {
+      if (!layoutChanged) return;
+    } else if (rows.length === 0 || (range !== null && range !== undefined)) {
       // Report the measured end even with no visible rows: a forward page
       // whose rows the display hides can still advance the outline boundary.
       const live = !holdsPlace && followingBottom?.() === true;
       const withoutVisibleRange = live || range === null || range === undefined;
       // Preserving the reading line across a prepend can place the port at
       // the new page's bottom. Only the reader can reverse direction.
-      const metrics = port && readScrollMetrics(port);
       const readingBack = readerScrolledUp?.();
       const first = withoutVisibleRange ? undefined : visiblePosition(rows, range.startIndex, "first", range.endIndex);
       const last =
         withoutVisibleRange || readingBack
           ? undefined
           : visiblePosition(rows, range.startIndex, "last", range.endIndex);
-      const measuredEnd = !readingBack && !!metrics && isAtBottom(metrics);
       // A forward page can advance the model boundary without changing the
       // visible positions, so the boundary is part of the report key and the
       // measured-end trigger rechecks against the new boundary.
       const boundaryKey = live || boundaryPosition === undefined ? "" : positionKey(boundaryPosition);
-      const rangeKey = `${first === undefined ? "" : positionKey(first)}\0${
+      const positions = `${first === undefined ? "" : positionKey(first)}\0${
         last === undefined ? "" : positionKey(last)
-      }\0${measuredEnd ? "end" : "start"}\0${boundaryKey}`;
-      if (reportedVisibleRangeRef.current !== rangeKey) {
-        reportedVisibleRangeRef.current = rangeKey;
+      }\0${boundaryKey}\0${!!readingBack}`;
+      const reported = reportedVisibleRangeRef.current;
+      if (!layoutChanged && reported?.positions === positions) return;
+      if (!listRef?.current?.isLayoutCurrent()) {
+        reportedVisibleRangeRef.current = null;
+        return;
+      }
+      const measuredEnd = !readingBack && !!port && isAtBottom(readScrollMetrics(port));
+      if (reported?.positions !== positions || reported.measuredEnd !== measuredEnd) {
+        reportedVisibleRangeRef.current = { positions, measuredEnd };
         onVisiblePosition(first, last, measuredEnd);
       }
     } else {
@@ -584,7 +587,13 @@ export function TranscriptBody({
     ) {
       prefetchOlderOutlineAtMidpoint(sessionRef ?? model.ref, model, visiblePosition(rows, range.startIndex, "first"));
     }
+  };
+  // Body demand uses the virtualizer's visible indexes. A newly omitted
+  // message needs hydration even if its row keeps the same key and size.
+  const requestViewportHydration = () => {
     if (hydrator === undefined) return;
+    const range = listRef?.current?.getVisibleRange();
+    if (!range) return;
     const disclosureless: ItemModel[] = [];
     const expanded: ItemModel[] = [];
     const scan = (from: number, to: number, collect: (item: ItemModel) => void) => {
@@ -632,9 +641,8 @@ export function TranscriptBody({
     if (disclosureless.length > 0) hydrator.requestItems(disclosureless, "visible");
     if (expanded.length > 0) hydrator.requestItems(expanded, "overscan");
   };
-  // Runs after each committed render (a hydration revision included), and
-  // again from the list's own layout callback once real geometry exists.
   useLayoutEffect(() => {
+    reportViewport(false);
     requestViewportHydration();
   });
   // A stream that settled keeps the expansion the reader gave it while it was
@@ -697,7 +705,6 @@ export function TranscriptBody({
   // render's width only until the list commits: a resize can re-seed rows
   // without rendering TranscriptBody again.
   const renderWidth = useRef<number | undefined>(undefined);
-  renderWidth.current = portWidth();
 
   const heightContextFor = (row: TranscriptBodyRow, width: number) => {
     const disclosureId = rowDisclosureId(row, disclosureScopeId);
@@ -804,16 +811,97 @@ export function TranscriptBody({
     );
   };
 
-  const readingPoint = () => {
-    const port = listRef?.current?.getScrollElement();
-    return port ? readingEntryPoint(port) : undefined;
-  };
-
-  const rowAt = (index: number) => {
+  const renderSlot = (index: number) => {
+    if (isEndInsetIndex(index)) {
+      return (
+        <div
+          data-testid="transcript-end-inset"
+          data-row-id={END_INSET_ROW_ID}
+          aria-hidden="true"
+          className={styles.transcriptEndInset}
+        />
+      );
+    }
+    if (isTrailingRowIndex(index) && trailingRow) {
+      return (
+        <TranscriptRow id={trailingRow.id} turnId={undefined}>
+          {trailingRow.content}
+        </TranscriptRow>
+      );
+    }
     const row = rows[index];
     if (!row) throw new Error(`Transcript row ${index} out of range for ${rows.length} rows`);
-    return row;
+    return renderRow(row, index);
   };
+
+  const committedKeys = useRef<readonly string[]>([]);
+  const trailingId = trailingRow?.id;
+  const keys = useMemo(() => {
+    const next = rows.map((row) => {
+      // A recorded item can inherit its mounted stream's key. Folded runs
+      // follow their tail, so comparing just the row ids would miss moves.
+      if (row.kind === "item") return settlement.reactKeyFor(row.entry);
+      if (row.kind === "toolRun") return toolRunRowKey(row.run);
+      return row.id;
+    });
+    if (trailingId !== undefined) next.push(trailingId);
+    if (next.length) next.push(END_INSET_ROW_ID);
+    const previous = committedKeys.current;
+    return next.length === previous.length && next.every((key, i) => key === previous[i]) ? previous : next;
+  }, [rows, settlement, trailingId]);
+
+  const onChange = () => {
+    renderWidth.current = undefined;
+    try {
+      onMeasurementsChange?.();
+    } finally {
+      viewRegistration.restoreAfterMeasurement();
+    }
+  };
+  const onLayout = (layout: CommittedVirtualListLayout) => {
+    recordMeasuredHeights(layout);
+    viewRegistration.restoreAfterLayout(layout);
+    reportViewport(true);
+    requestViewportHydration();
+    if (onMeasurementsChange && !viewRegistration.isPlacementPending() && layout.isCurrent())
+      onMeasurementsChange(layout);
+  };
+  // Child layout effects run first. Make the accepted pane callbacks available
+  // before those effects, without making their identity a layout input.
+  const callbacks = useRef({ onChange, onLayout });
+  useInsertionEffect(() => {
+    callbacks.current = { onChange, onLayout };
+    committedKeys.current = keys;
+  });
+
+  const anchorToEnd = !viewRegistration.hasRetainedPlacement() && !opensAtRow;
+  const followEnd = !holdsPlace && followingBottom?.() !== false;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: host, view and display changes require placement even with unchanged row keys; callbacks read the committed presentation
+  const virtualList = useMemo(() => {
+    renderWidth.current = portWidth();
+    return (
+      <VirtualList
+        ref={listRef}
+        dynamic
+        anchorToEnd={anchorToEnd}
+        followEnd={followEnd}
+        readingPoint={() => {
+          const port = listRef?.current?.getScrollElement();
+          return port ? readingEntryPoint(port) : undefined;
+        }}
+        count={keys.length}
+        estimateSize={estimateSize}
+        getItemKey={(index) => {
+          const key = keys[index];
+          if (key === undefined) throw new Error(`Transcript key ${index} out of range for ${keys.length} rows`);
+          return key;
+        }}
+        renderRow={(index) => <TranscriptSlot index={index} />}
+        onChange={() => callbacks.current.onChange()}
+        onLayout={(layout) => callbacks.current.onLayout(layout)}
+      />
+    );
+  }, [keys, listRef, anchorToEnd, followEnd, estimateSize, viewId, readView, displayViewport, config]);
 
   const list = (
     <section
@@ -824,57 +912,7 @@ export function TranscriptBody({
       aria-label="Transcript"
       tabIndex={-1}
     >
-      <VirtualList
-        ref={listRef}
-        dynamic
-        anchorToEnd={!viewRegistration.hasRetainedPlacement() && !opensAtRow}
-        followEnd={!holdsPlace && followingBottom?.() !== false}
-        readingPoint={readingPoint}
-        count={endInsetIndex + 1}
-        estimateSize={estimateSize}
-        getItemKey={(index) => {
-          if (isEndInsetIndex(index)) return END_INSET_ROW_ID;
-          if (isTrailingRowIndex(index) && trailingRow) return trailingRow.id;
-          const row = rowAt(index);
-          // A stream that settled into a recorded item keeps its slot key
-          // until the recorded entry is bound, so the mounted reply is not
-          // remounted mid-read; every other row uses its immutable key.
-          if (row.kind === "item") return settlement.reactKeyFor(row.entry);
-          if (row.kind === "toolRun") return toolRunRowKey(row.run);
-          return row.id;
-        }}
-        renderRow={(index) =>
-          isEndInsetIndex(index) ? (
-            <div
-              data-testid="transcript-end-inset"
-              data-row-id={END_INSET_ROW_ID}
-              aria-hidden="true"
-              className={styles.transcriptEndInset}
-            />
-          ) : isTrailingRowIndex(index) && trailingRow ? (
-            <TranscriptRow id={trailingRow.id} turnId={undefined}>
-              {trailingRow.content}
-            </TranscriptRow>
-          ) : (
-            renderRow(rowAt(index), index)
-          )
-        }
-        onChange={() => {
-          renderWidth.current = undefined;
-          try {
-            onMeasurementsChange?.();
-          } finally {
-            viewRegistration.restoreAfterMeasurement();
-          }
-        }}
-        onLayout={(layout) => {
-          recordMeasuredHeights(layout);
-          viewRegistration.restoreAfterLayout(layout);
-          requestViewportHydration();
-          if (onMeasurementsChange && !viewRegistration.isPlacementPending() && layout.isCurrent())
-            onMeasurementsChange(layout);
-        }}
-      />
+      <RowContent.Provider value={renderSlot}>{virtualList}</RowContent.Provider>
     </section>
   );
 
