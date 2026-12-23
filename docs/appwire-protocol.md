@@ -1521,6 +1521,7 @@ Underlying Go kind: `string` (no struct fields).
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
+| `speechTranscriptionV1` | bool | yes |  |
 | `voicePresentationContextV1` | bool | yes |  |
 | `voiceArmV1` | bool | yes |  |
 | `conversationProvenance` | bool | yes |  |

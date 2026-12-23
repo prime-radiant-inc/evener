@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/credentials"
@@ -173,4 +174,48 @@ func TestSpeechProviderResponses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSpeechCapabilityFollowsProviderCredentials(t *testing.T) {
+	t.Setenv(envvars.EVENERSpeechProvider.Name, "lunaroute")
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer rotated-key" {
+			t.Error("stale credential")
+		}
+		_, _ = io.WriteString(w, `{"text":"ok"}`)
+	}))
+	defer gateway.Close()
+	cfg, store := speechTestConfig(t, gateway.URL)
+	server := httptest.NewServer(newTestWebServerWithConfig(t, cfg).Handler())
+	defer server.Close()
+	check := func(want bool) {
+		t.Helper()
+		client := dialHubRPCWithHeaders(t, server, http.Header{"Authorization": {"Bearer " + cfg.AuthToken}})
+		defer func() { _ = client.Close() }()
+		reply, err := client.Initialize(t.Context(), appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reply.Features.SpeechTranscriptionV1 != want {
+			t.Fatalf("want speech available: %t", want)
+		}
+	}
+	check(true)
+	if err := store.Clear("lunaroute"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	sample := []byte{1, 2}
+	postSpeech(t, server, sample, cfg.AuthToken, "application/octet-stream", "", 503)
+	if err := store.Set("lunaroute", "rotated-key"); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	postSpeech(t, server, sample, cfg.AuthToken, "application/octet-stream", "", 200)
+	writeProvidersToml(t, cfg.HubStateRoot, "[providers.lunaroute]\nbase = \"openai-compatible\"\nbase_url = \""+gateway.URL+"/v1\"\ndisabled = true\n")
+	if err := cfg.Registry.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	postSpeech(t, server, sample, cfg.AuthToken, "application/octet-stream", "", 503)
 }

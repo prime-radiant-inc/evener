@@ -1420,6 +1420,11 @@ export interface FavoriteSetResponse {
 }
 
 export interface FeatureSet {
+  /**
+   * SpeechTranscriptionV1 offers POST /api/speech/transcribe for a private
+   * text draft. It requires no session or active voice binding.
+   */
+  speechTranscriptionV1?: boolean;
   voicePresentationContextV1?: boolean;
   /**
    * VoiceArmV1 marks a hub that stamps ThreadCapabilities.VoiceArm, its

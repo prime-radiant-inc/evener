@@ -667,6 +667,9 @@ type ServerInfo struct {
 }
 
 type FeatureSet struct {
+	// SpeechTranscriptionV1 offers POST /api/speech/transcribe for a private
+	// text draft. It requires no session or active voice binding.
+	SpeechTranscriptionV1      bool `json:"speechTranscriptionV1,omitempty"`
 	VoicePresentationContextV1 bool `json:"voicePresentationContextV1,omitempty"`
 	// VoiceArmV1 marks a hub that stamps ThreadCapabilities.VoiceArm, its
 	// per-session answer to whether the iPhone may offer voice now. A client
