@@ -217,74 +217,18 @@ describe("createTranscriptAnchorPlanner anchor reuse", () => {
     return frame;
   }
 
-  test("a text delta reuses anchors without rereading an unchanged historical entry", () => {
-    const historyTurn = turn("turn_1", [
-      item("prompt_1", "systemMessage", { eventKind: "system_prompt", text: "session prompt" }),
-      item("user_1", "userMessage", { text: "start" }),
-      item("reply_1", "agentMessage", { text: "settled" }),
-    ]);
-    const streamingTurn = (pendingText: string[]) =>
-      turn("turn_2", [item("tail_1", "agentMessage", { status: "inProgress", pendingText })], {
-        status: "inProgress",
-      });
-    const config = preset("chat", { promptEvents: false });
-    const projector = createTranscriptProjector();
-    const planRows = createTranscriptRowPlanner();
-    const projection = projector.project(threadWith([historyTurn, streamingTurn(["streaming"])]), config);
-    const rows = planRows(projection);
-    const plan = createTranscriptAnchorPlanner();
-    const first = plan(rows);
-    const changedProjection = projector.project(threadWith([historyTurn, streamingTurn(["streaming more"])]), config);
-    const changedRows = planRows(changedProjection);
-    const reference = transcriptAnchorEntriesForRows(changedRows);
-
-    let historicalReads = 0;
-    for (const row of changedRows) {
-      if (row.kind !== "item" || row.item.id === "tail_1") continue;
-      const entry = row.entry;
-      const historical = entry.item;
-      const id = historical.id;
-      Object.defineProperty(row, "entry", {
-        configurable: true,
-        get() {
-          historicalReads += 1;
-          return entry;
-        },
-      });
-      Object.defineProperty(historical, "id", {
-        configurable: true,
-        get() {
-          historicalReads += 1;
-          return id;
-        },
-      });
-      if (historical.transcriptKey !== undefined) {
-        const transcriptKey = historical.transcriptKey;
-        Object.defineProperty(historical, "transcriptKey", {
-          configurable: true,
-          get() {
-            historicalReads += 1;
-            return transcriptKey;
-          },
-        });
-      }
+  test.each(["item", "quietYieldGroup"])("a text delta reuses anchors without rereading a retained %s", (kind) => {
+    const history = [
+      turn("turn_1", [
+        item("prompt_1", "systemMessage", { eventKind: "system_prompt", text: "session prompt" }),
+        item("user_1", "userMessage", { text: "start" }),
+        item("reply_1", "agentMessage", { text: "settled", transcriptKey: "recorded-1" }),
+      ]),
+    ];
+    if (kind === "quietYieldGroup") {
+      const quietYield = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
+      history.unshift(turn("turn_q1", [quietYield("quiet_1")]), turn("turn_q2", [quietYield("quiet_2")]));
     }
-
-    const next = plan(changedRows);
-    const readsAfterPlan = historicalReads;
-    expect(next).toBe(first);
-    expect(readsAfterPlan).toBe(0);
-    expect(next).toEqual(reference);
-  });
-
-  test("a text delta reuses retained quiet-group anchors without rereading members", () => {
-    const quietYield = (id: string) => item(id, "systemMessage", { eventKind: "quiet_yield", text: "" });
-    const quietA = turn("turn_q1", [quietYield("quiet_1")]);
-    const quietB = turn("turn_q2", [quietYield("quiet_2")]);
-    const historyTurn = turn("turn_1", [
-      item("user_1", "userMessage", { text: "start" }),
-      item("reply_1", "agentMessage", { text: "settled" }),
-    ]);
     const streamingTurn = (pendingText: string[]) =>
       turn("turn_2", [item("tail_1", "agentMessage", { status: "inProgress", pendingText })], {
         status: "inProgress",
@@ -292,37 +236,41 @@ describe("createTranscriptAnchorPlanner anchor reuse", () => {
     const config = preset("chat", { promptEvents: false });
     const projector = createTranscriptProjector();
     const planRows = createTranscriptRowPlanner();
-    const projection = projector.project(
-      threadWith([quietA, quietB, historyTurn, streamingTurn(["streaming"])]),
-      config,
-    );
+    const projection = projector.project(threadWith([...history, streamingTurn(["streaming"])]), config);
     const rows = planRows(projection);
     const plan = createTranscriptAnchorPlanner();
     const first = plan(rows);
-    const changedProjection = projector.project(
-      threadWith([quietA, quietB, historyTurn, streamingTurn(["streaming more"])]),
-      config,
-    );
+    const changedProjection = projector.project(threadWith([...history, streamingTurn(["streaming more"])]), config);
     const changedRows = planRows(changedProjection);
     const reference = transcriptAnchorEntriesForRows(changedRows);
-    const quietGroup = changedRows[0];
-    if (quietGroup?.kind !== "quietYieldGroup") throw new Error("expected a quiet-yield group");
-    const member = quietGroup.entries[0];
-    if (member === undefined) throw new Error("expected a quiet-yield member");
-    const sourceIndex = member.sourceIndex;
-    let quietReads = 0;
-    Object.defineProperty(member, "sourceIndex", {
-      configurable: true,
-      get() {
-        quietReads += 1;
-        return sourceIndex;
-      },
-    });
 
+    let reads = 0;
+    function countReads<T extends object>(target: T, key: keyof T) {
+      const value = target[key];
+      Object.defineProperty(target, key, {
+        configurable: true,
+        get() {
+          reads += 1;
+          return value;
+        },
+      });
+    }
+    expect(changedRows[0]?.kind).toBe(kind);
+    for (const row of changedRows) {
+      if (row.kind === "quietYieldGroup") {
+        expect(row.entries).toHaveLength(2);
+        for (const entry of row.entries) countReads(entry, "sourceIndex");
+      }
+      if (row.kind !== "item" || row.item.id === "tail_1") continue;
+      const historical = row.entry.item;
+      countReads(row, "entry");
+      countReads(historical, "id");
+      countReads(historical, "transcriptKey");
+    }
+    reads = 0;
     const next = plan(changedRows);
-    const readsAfterPlan = quietReads;
+    expect(reads).toBe(0);
     expect(next).toBe(first);
-    expect(readsAfterPlan).toBe(0);
     expect(next).toEqual(reference);
   });
 

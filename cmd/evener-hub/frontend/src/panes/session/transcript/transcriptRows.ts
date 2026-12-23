@@ -976,7 +976,7 @@ function anchorEntriesForRow(row: TranscriptBodyRow, index: number): TranscriptA
 }
 
 export function transcriptAnchorEntriesForRows(rows: readonly TranscriptBodyRow[]): readonly TranscriptAnchorEntry[] {
-  return rows.flatMap((row, index) => anchorEntriesForRow(row, index));
+  return rows.flatMap(anchorEntriesForRow);
 }
 
 function sameItemAnchorEntry(left: TranscriptAnchorEntry, right: TranscriptAnchorEntry): boolean {
@@ -1009,12 +1009,9 @@ function sameAnchorInputs(previousRow: TranscriptBodyRow, row: TranscriptBodyRow
         sameOrderedEntries(previousRow.run.entries, row.run.entries)
       );
     case "intentGroup":
-      return (
-        row.kind === "intentGroup" && previousRow.id === row.id && sameOrderedEntries(previousRow.entries, row.entries)
-      );
     case "quietYieldGroup":
       return (
-        row.kind === "quietYieldGroup" &&
+        row.kind === previousRow.kind &&
         previousRow.id === row.id &&
         sameOrderedEntries(previousRow.entries, row.entries)
       );
@@ -1031,44 +1028,26 @@ function sameAnchorInputs(previousRow: TranscriptBodyRow, row: TranscriptBodyRow
   }
 }
 
-/** One stateful anchor planner per transcript surface. A row object the row
- * planner reused is unchanged and needs no reread; any other row reuses the
- * previous anchor array only when its stable anchor inputs still agree. A
- * rewrapped group keeps its key and ordered entry references; any uncertain
- * change falls back to the reference derivation. It retains only its last rows
- * and anchor array, so a pane that renders a different thread must not share
- * it. */
+// Each pane retains only its latest rows. Unchanged rows need no field reads;
+// a rewrapped group can reuse its anchors if the key and ordered members agree.
 export function createTranscriptAnchorPlanner(): typeof transcriptAnchorEntriesForRows {
-  let previousRows: readonly TranscriptBodyRow[] | undefined;
-  let previousAnchors: readonly TranscriptAnchorEntry[] | undefined;
+  let previous: { rows: readonly TranscriptBodyRow[]; anchors: readonly TranscriptAnchorEntry[] } | undefined;
   return (rows) => {
-    if (previousRows !== undefined && previousAnchors !== undefined) {
-      if (rows === previousRows) return previousAnchors;
-      if (rows.length === previousRows.length) {
-        let unchanged = true;
-        for (let index = 0; index < rows.length; index += 1) {
-          const row = rows[index];
-          const previousRow = previousRows[index];
-          if (row === previousRow) continue;
-          if (row === undefined || previousRow === undefined) {
-            unchanged = false;
-            break;
-          }
-          if (!sameAnchorInputs(previousRow, row, index)) {
-            unchanged = false;
-            break;
-          }
-        }
-        if (unchanged) {
-          previousRows = rows;
-          return previousAnchors;
-        }
-      }
+    const last = previous;
+    if (rows === last?.rows) return last.anchors;
+    if (
+      last &&
+      rows.length === last.rows.length &&
+      rows.every((row, index) => {
+        const prior = last.rows[index];
+        return row === prior || (prior !== undefined && sameAnchorInputs(prior, row, index));
+      })
+    ) {
+      last.rows = rows;
+      return last.anchors;
     }
-    const anchors = transcriptAnchorEntriesForRows(rows);
-    previousRows = rows;
-    previousAnchors = anchors;
-    return anchors;
+    previous = { rows, anchors: transcriptAnchorEntriesForRows(rows) };
+    return previous.anchors;
   };
 }
 
