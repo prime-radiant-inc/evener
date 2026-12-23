@@ -75,8 +75,8 @@ import { INSTALL } from "./install.mjs";
           for the command it ran, what the command printed or the edit it made.
         </p>
         <p>
-          If the agent is going the wrong way, send a correction. It gets your message when its current step
-          finishes. You can also fork the conversation from an earlier message and try something else.
+          If the agent is going the wrong way, type a correction and select <strong>Steer</strong>. The agent
+          gets it when its current step finishes. You can also fork the conversation from an earlier message and try something else.
           Forking doesn't undo changes to your files.
         </p>
         <p><a href="/docs/daily-work.html">A day with Evener</a></p>

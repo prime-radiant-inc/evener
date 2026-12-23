@@ -29,8 +29,8 @@ a first-run guide with contributor test commands in the middle of it.
    `install.sh`, copied at build time. Tagged releases are the default because
    several ship on an ordinary day; the snapshot and read-it-first routes stay
    documented.
-6. **Setup adapts to the reader.** The install page asks how you reach a model and
-   shows only those steps.
+6. **Setup is four steps.** Install, start, connect a model, give it a task. The
+   guides cover the exceptions, and the install page links to them.
 7. **Docs separate guides from reference.** Guides come first; protocol, contract
    and runbook pages move under Reference. Contributor-only material moves to
    `docs/developing-evener/`.
@@ -39,7 +39,7 @@ a first-run guide with contributor test commands in the middle of it.
 
 - No claim without a source in the repository. No testimonials, numbers or logos.
 - The iPhone app has no public download, so the site says so.
-- Evener has no license file at the root, so the site never says "open source".
+- Evener is MIT licensed (`LICENSE`), so the site says "free and open source".
 
 ## Out of scope
 

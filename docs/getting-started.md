@@ -131,7 +131,7 @@ the bug, then make the smallest repair in receipt.py and rerun the check. Do not
 change check.py or README.md. Do not commit. Report the diff and check result.
 ```
 
-Watch for three things in the conversation: the check failing, one edit to `receipt.py`, and the check passing. Open any step to see its full output. If the agent wanders, type a correction and send it. You don't have to wait for it to finish.
+Watch for three things in the conversation: the check failing, one edit to `receipt.py`, and the check passing. Open any step to see its full output. If the agent wanders, type a correction and select **Steer**. You don't have to wait for it to finish.
 
 ## 6. Check it yourself
 
