@@ -42,23 +42,40 @@ async function openDemo(browser, theme, viewport) {
   return page;
 }
 
-// The finished session, with its edit open: a failing check, the change, the
-// same check passing.
+// The finished session, with its edit and last test run open: the change, then
+// the output of the check that passes. The second picture is the same session
+// laid out for a phone.
 async function captureEvidence(browser, theme) {
   const page = await openDemo(browser, theme, { width: 1000, height: 1000 });
   await page.getByText("Fix rounding on the printed").first().click();
   await page.getByText("3 steps").click();
   await page.getByRole("button", { name: "Edited tidewatch/printing.py" }).click();
+  await page.getByRole("button", { name: "Ran pytest tests/test_print.py" }).last().click();
   // Off the list, so its hover card closes before the capture.
   await page.mouse.move(990, 700);
   await page.evaluate(() => document.activeElement?.blur());
+  await captureConversation(page, `evidence-${theme}`, { x: 284, width: 716 });
+  await page.setViewportSize({ width: 440, height: 1400 });
+  await captureConversation(page, `evidence-phone-${theme}`, { x: 0, width: 440 });
+}
+
+async function captureConversation(page, name, { x, width }) {
+  // Opened output fades in; wait for it to settle.
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+        .map((animation) => animation.finished.catch(() => {})),
+    ),
+  );
   const request = await page.getByText("The printed schedule says").boundingBox();
   const answer = await page.getByText("One line changed in").boundingBox();
   await page.locator("[role=tooltip], [data-popover]").waitFor({ state: "detached" });
   const top = request.y - 48;
   await page.screenshot({
-    path: path.join(stillsDir, `evidence-${theme}.png`),
-    clip: { x: 284, y: top, width: 716, height: answer.y + answer.height + 24 - top },
+    path: path.join(stillsDir, `${name}.png`),
+    clip: { x, y: top, width, height: answer.y + answer.height + 24 - top },
   });
 }
 
@@ -72,7 +89,7 @@ async function captureStills() {
         openDemo(browser, theme, { width: 1160, height: 700 }).then((page) =>
           page.screenshot({ path: path.join(stillsDir, `workspace-${theme}.png`) }),
         ),
-        openDemo(browser, theme, { width: 390, height: 700 }).then((page) =>
+        openDemo(browser, theme, { width: 390, height: 800 }).then((page) =>
           page.screenshot({ path: path.join(stillsDir, `phone-${theme}.png`) }),
         ),
       ]),

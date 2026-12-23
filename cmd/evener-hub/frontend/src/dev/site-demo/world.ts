@@ -63,7 +63,7 @@ const waitingItems: ThreadItem[] = [
     "1204|2025-03-01 05:30:00\n[exit 0]",
   ),
   says(
-    "I can reproduce it. `leaves_at` is saved without a time zone, so each reader's own clock decides what it means. New rows are easy. The rows you already have are a judgment call, and I can't undo a wrong guess once they're converted.",
+    "Ferry times show an hour late in Denver because `leaves_at` is saved without a time zone. I can store new departures in UTC. For the ones already saved, I need to know which zone they were in.",
   ),
   questionItem(QUESTION),
 ];

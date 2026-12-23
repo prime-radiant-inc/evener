@@ -19,7 +19,7 @@ import { INSTALL } from "./install.mjs";
         <CopyCommand :command="INSTALL" />
         <p class="ev-fine">
           Free and MIT licensed. For Apple silicon Macs and x64 Linux.
-          <a href="/install.html">Setup steps</a>
+          <a href="/install.html">Install steps</a>
         </p>
       </div>
     </section>
@@ -32,22 +32,18 @@ import { INSTALL } from "./install.mjs";
       <div class="ev-prose">
         <h2>See what it changed and what it ran</h2>
         <p>
-          The conversation shows the commands the agent ran, what they printed, and its file edits.
+          The conversation shows which commands the agent ran, what they printed and what it edited.
         </p>
         <p>
-          If it's going the wrong way, send a correction and it gets the message when its current step
+          If the agent is going the wrong way, send a correction. It gets your message when its current step
           finishes. You can also fork the conversation from an earlier message and try something else.
           Forking doesn't undo changes to your files.
         </p>
         <p><a href="/docs/daily-work.html">A day with Evener</a></p>
       </div>
       <figure class="ev-still">
-        <Still
-          name="evidence"
-          :width="716"
-          :height="584"
-          alt="A finished session: the failing print test, a one-line diff in printing.py, the same tests passing, and the agent's summary."
-        />
+        <span class="ev-wide"><Still name="evidence" :width="716" :height="741" alt="A finished session: the request, a one-line diff in printing.py, the print tests passing, and the agent's summary." /></span>
+        <span class="ev-narrow"><Still name="evidence-phone" :width="440" :height="791" alt="A finished session: the request, a one-line diff in printing.py, the print tests passing, and the agent's summary." /></span>
       </figure>
     </section>
 
@@ -59,9 +55,9 @@ import { INSTALL } from "./install.mjs";
           a different model or a separate Git checkout. You can open any of them and read along.
         </p>
         <p>
-          It can leave a long build or test run going while it does something else, and picks the result up
-          when the command finishes. In the browser, if you hit a usage limit and the
-          provider says when it resets, the session waits, then carries on by itself.
+          The agent can leave a long build or test run going while it does something else, then pick up the
+          result when the command finishes. If you hit a usage limit in a browser session and the provider
+          says when the limit resets, the session waits, then carries on by itself.
         </p>
         <p>
           When you come back, what happened while you were away is in the conversation.
@@ -87,12 +83,13 @@ import { INSTALL } from "./install.mjs";
       <div class="ev-prose">
         <p>
           Evener reads the <code>AGENTS.md</code> in your repository, and <code>CLAUDE.md</code> when you use
-          a Claude model. Write down a procedure once as a skill and the agent loads it when it's relevant. Hooks run your
-          own commands before or after its tool calls. MCP servers connect it to other services. A plugin
-          packages all three for your team to install.
+          a Claude model. Write a procedure down once as a skill, and the agent loads it when it's relevant.
+          Add hooks to run your own commands before or after the agent's tool calls, and MCP servers to
+          connect it to other services. A plugin packages skills, hooks and MCP servers for your team to
+          install.
         </p>
         <p>
-          Tell it to remember a decision, and later sessions in that project can use it. Memory is kept on that
+          Tell the agent to remember a decision, and later sessions in that project can use it. Memory is kept on that
           machine in Markdown files you can read and edit.
         </p>
         <p>
@@ -115,8 +112,8 @@ import { INSTALL } from "./install.mjs";
           network.
         </p>
         <p>
-          There's no Evener account, and your sessions don't pass through a server of ours. What the agent
-          sends to a hosted model goes to that provider.
+          There's no Evener account, and your sessions don't pass through a server of ours. Anything the agent
+          sends to a hosted model goes to that model's provider.
         </p>
         <p><a href="/docs/evener-hub-remote-operations.html">Add another machine</a></p>
       </div>
@@ -130,7 +127,7 @@ import { INSTALL } from "./install.mjs";
         </p>
         <AccessModes />
         <p>
-          The network stays on in those three unless you turn it off. Claude Code, Codex and the other
+          The network stays on in the three sandboxed levels unless you turn it off. Claude Code, Codex and the other
           agents you run through Evener aren't covered by its sandbox.
         </p>
         <p>
@@ -144,7 +141,7 @@ import { INSTALL } from "./install.mjs";
       <div class="ev-prose">
         <p>
           Evener can also start Claude Code, Codex, Pi, OpenCode and Antigravity, and keeps their sessions
-          beside its own. They use their own sign-ins, models and tools, so some of what's on this page
+          beside its own. Those agents use their own sign-ins, models and tools, so some of what's on this page
           applies only to Evener's agent.
         </p>
         <p><a href="/docs/external-harnesses.html">Run another agent in Evener</a></p>

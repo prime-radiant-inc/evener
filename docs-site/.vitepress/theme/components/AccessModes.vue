@@ -14,7 +14,7 @@
     </div>
     <div>
       <dt>Restricted</dt>
-      <dd>The tightest limits on files and commands, for code you don't trust yet.</dd>
+      <dd>Can edit the project but can't read your other files. For code you don't trust yet.</dd>
     </div>
   </dl>
 </template>
