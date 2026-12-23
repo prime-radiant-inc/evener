@@ -541,19 +541,9 @@ private struct SteerButton: View {
         Button(action: steer) {
             SteerLabel()
                 .labelStyle(.titleOnly)
-                .font(.system(.subheadline, design: .default, weight: .semibold))
-                .foregroundStyle(Theme.ink)
-                .padding(.horizontal, 12)
-                // The capsule matches the ink disc beside it, inside a
-                // target as tall as any other.
-                .frame(height: 34)
-                .background(Theme.wash, in: Capsule())
-                .frame(minHeight: Metrics.minimumTarget)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.quiet)
         .disabled(disabled)
-        .opacity(disabled ? 0.35 : 1)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityShowsLargeContentViewer { SteerLabel() }
         .accessibilityHint(
