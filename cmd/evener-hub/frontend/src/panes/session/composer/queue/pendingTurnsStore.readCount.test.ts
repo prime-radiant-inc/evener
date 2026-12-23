@@ -255,7 +255,7 @@ test("a press that lands before the process dies leaves exactly one recoverable 
 });
 
 test.each([false, true])(
-  "streamed text and delegate updates leave pending history and storage untouched (pending row: %s)",
+  "streamed text, delegates and jobs leave pending history and storage untouched (pending row: %s)",
   async (hasPendingRow) => {
     const ref = "ref_a";
     const key = "stream:r1/0:agentMessage";
@@ -381,6 +381,11 @@ test.each([false, true])(
     expect(threadsStore.getState().threads.get(ref)?.delegates?.[0]?.delegateId).toBe(
       update.params.delegate.delegateId,
     );
+    act(() =>
+      fake.emitNotification({ method: "evener/jobs/treeUpdated", params: { threadId: "thread_a", ref, revision: 7 } }),
+    );
+    await flushPendingTurnsProjectionForTests();
+    expect(threadsStore.getState().threads.get(ref)?.jobsTreeRevision).toBe(7);
     expect(reads).not.toHaveBeenCalled();
     expect(tx).not.toHaveBeenCalled();
     expect(historyReads).toBe(0);
