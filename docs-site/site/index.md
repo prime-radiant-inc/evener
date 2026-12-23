@@ -1,7 +1,7 @@
 ---
 layout: page
-title: Evener, a workspace for coding agents
-description: Run Claude Code, Codex and Evener's own coding agent on your own machines, in one list, with the sessions that need an answer at the top.
+title: Evener, a complete coding agent
+description: A free, MIT-licensed coding agent that runs on your own machines. It edits code, runs commands and tests, works with the model you choose, and keeps going when you close the tab.
 ---
 
 <EvenerHome />

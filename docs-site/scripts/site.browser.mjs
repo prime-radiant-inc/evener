@@ -59,19 +59,6 @@ test("a phone opens the demo full screen, and Back returns to the site", async (
   expect(errors).toEqual([]);
 });
 
-test("setup shows different steps for each way of reaching a model", async ({ page }) => {
-  await page.goto("/install.html");
-  const options = page.getByRole("radio");
-  const count = await options.count();
-  expect(count).toBeGreaterThan(1);
-  const seen = new Set();
-  for (let index = 0; index < count; index++) {
-    await options.nth(index).check();
-    seen.add(await page.getByTestId("model-route").innerText());
-  }
-  expect(seen.size).toBe(count);
-});
-
 test("the copy button copies the command beside it", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");

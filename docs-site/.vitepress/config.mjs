@@ -25,7 +25,7 @@ export default defineConfig({
   title: "Evener",
   titleTemplate: ":title · Evener",
   description:
-    "Run coding agents on your own machines and follow them in one place.",
+    "A coding agent that runs on your own machines and works with the model you choose.",
   base: "/",
   srcDir: ".generated",
   outDir: ".vitepress/dist",

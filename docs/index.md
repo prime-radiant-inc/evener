@@ -1,6 +1,6 @@
 # Evener documentation
 
-Evener runs coding agents on your own machines and gives you one place to follow them.
+Evener is a coding agent that runs on your own machines. It reads your project, edits code, runs commands and checks the result.
 
 **New here?** [Install Evener and finish your first task](getting-started.md), or [try the demo](https://evener.org/try.html) without installing anything.
 

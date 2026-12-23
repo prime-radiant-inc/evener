@@ -21,11 +21,8 @@ async function start(event) {
   <!-- vp-raw: VitePress's router otherwise follows the link before start() can keep it here. -->
   <figure class="ev-demo vp-raw" data-testid="demo">
     <figcaption>
-      <a v-if="!running" class="ev-button" href="/try.html" @click="start">Try answering an agent</a>
-      <span>
-        This is Evener's browser interface playing a scripted project. There's no model behind it, and
-        nothing you type leaves the page.
-      </span>
+      <a v-if="!running" class="ev-button" href="/try.html" @click="start">Try the demo</a>
+      <span>This demo is scripted.</span>
     </figcaption>
     <div class="ev-demo-stage">
       <DemoFrame v-if="running" ref="frame" />

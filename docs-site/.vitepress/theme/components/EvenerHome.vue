@@ -9,17 +9,16 @@ import { INSTALL } from "./install.mjs";
 <template>
   <main class="ev-page">
     <section class="ev-wrap ev-hero">
-      <h1>See which of your coding agents is waiting for you</h1>
+      <h1>A complete coding agent for your own machines</h1>
       <div class="ev-hero-start">
         <p class="ev-lead">
-          Evener runs Claude Code, Codex and its own coding agent on your laptop, your desktop or a
-          server you reach over SSH. Every session
-          you start goes in one list, with questions and permission requests at the top.
+          Give Evener a task in your project. It reads the code, makes the change, runs the tests and
+          shows you what it did. You work with it in your browser, using the model you choose, and it keeps
+          going when you close the tab.
         </p>
         <CopyCommand :command="INSTALL" />
         <p class="ev-fine">
-          Free and MIT licensed. For Apple silicon Macs and x64 Linux. At first you can only open it on the
-          computer it's installed on.
+          Free and MIT licensed. For Apple silicon Macs and x64 Linux.
           <a href="/install.html">Setup steps</a>
         </p>
       </div>
@@ -30,41 +29,15 @@ import { INSTALL } from "./install.mjs";
     </section>
 
     <section class="ev-wrap ev-idea">
-      <h2>Agents keep working after you close the tab</h2>
       <div class="ev-prose">
+        <h2>See what it changed and what it ran</h2>
         <p>
-          When you come back, everything the agent did while you were away is in the conversation. If
-          Evener's own agent hits a usage limit and the provider says when it resets, the session waits,
-          then carries on by itself.
+          The conversation shows the commands the agent ran, what they printed, and its file edits.
         </p>
         <p>
-          You can add other Apple silicon Macs and x64 Linux machines over SSH. A session on one of those
-          keeps going with your laptop shut. If you want to answer agents from your phone, run Evener on a machine
-          that stays on and reach it over your private network.
-        </p>
-        <p>
-          There's no Evener account, and your sessions don't pass through a server of ours. Your browser or
-          phone connects straight to your machine.
-        </p>
-        <p>
-          <a href="/docs/concepts.html">How Evener works</a>
-          <a href="/docs/evener-hub-remote-operations.html">Add another machine</a>
-        </p>
-      </div>
-    </section>
-
-    <section class="ev-wrap ev-idea">
-      <div class="ev-prose">
-        <h2>Check the work before you keep it</h2>
-        <p>
-          The conversation shows the commands an agent ran, what they printed, and its file edits. When an
-          agent says the tests pass, open the test run and look.
-        </p>
-        <p>
-          If Evener's own agent is going the wrong way, send a correction and it gets the message when its
-          current step finishes. Claude Code and the other agents get it at the end of their turn. With
-          Evener's agent you can also fork the conversation from an earlier message and try something
-          else. Forking doesn't undo changes to your files.
+          If it's going the wrong way, send a correction and it gets the message when its current step
+          finishes. You can also fork the conversation from an earlier message and try something else.
+          Forking doesn't undo changes to your files.
         </p>
         <p><a href="/docs/daily-work.html">A day with Evener</a></p>
       </div>
@@ -79,22 +52,73 @@ import { INSTALL } from "./install.mjs";
     </section>
 
     <section class="ev-wrap ev-idea">
-      <h2>Use the agents and models you already have</h2>
+      <h2>Give it work that takes hours</h2>
       <div class="ev-prose">
         <p>
-          Claude Code, Codex, Pi, OpenCode and Antigravity keep their own sign-ins, models and tools.
-          You start them from Evener, which saves the history and moves a session to the top of the list
-          when it asks for permission. If one asks you something in plain text instead, it shows as idle.
+          The agent can hand parts of a job to other agents, each with its own conversation, and give them
+          a different model or a separate Git checkout. You can open any of them and read along.
         </p>
         <p>
-          Evener's own agent works with a ChatGPT/Codex or GitHub Copilot subscription, or an API key from
-          Anthropic, OpenAI, Google, OpenRouter, DeepSeek, xAI, Mistral or Groq. Amazon Bedrock, Azure and
-          models you run yourself in Ollama work too.
+          It can leave a long build or test run going while it does something else, and picks the result up
+          when the command finishes. In the browser, if you hit a usage limit and the
+          provider says when it resets, the session waits, then carries on by itself.
         </p>
         <p>
-          <a href="/docs/external-harnesses.html">Run Claude Code or Codex</a>
-          <a href="/docs/connecting-a-provider.html">Connect a model</a>
+          When you come back, what happened while you were away is in the conversation.
         </p>
+        <p><a href="/docs/concepts.html">How Evener works</a></p>
+      </div>
+    </section>
+
+    <section class="ev-wrap ev-idea">
+      <h2>Choose the model</h2>
+      <div class="ev-prose">
+        <p>
+          Sign in with a ChatGPT/Codex or GitHub Copilot subscription, or use an API key from Anthropic,
+          OpenAI, Google, OpenRouter, DeepSeek, xAI, Mistral or Groq. Amazon Bedrock, Azure and models you
+          run yourself in Ollama work too. A Claude or Gemini subscription won't work with Evener's agent.
+        </p>
+        <p><a href="/docs/connecting-a-provider.html">Connect a model</a></p>
+      </div>
+    </section>
+
+    <section class="ev-wrap ev-idea">
+      <h2>Add your own instructions and tools</h2>
+      <div class="ev-prose">
+        <p>
+          Evener reads the <code>AGENTS.md</code> in your repository, and <code>CLAUDE.md</code> when you use
+          a Claude model. Write down a procedure once as a skill and the agent loads it when it's relevant. Hooks run your
+          own commands before or after its tool calls. MCP servers connect it to other services. A plugin
+          packages all three for your team to install.
+        </p>
+        <p>
+          Tell it to remember a decision, and later sessions in that project can use it. Memory is kept on that
+          machine in Markdown files you can read and edit.
+        </p>
+        <p>
+          <a href="/docs/extensions.html">Extend Evener</a>
+          <a href="/docs/memory.html">Memory</a>
+        </p>
+      </div>
+    </section>
+
+    <section class="ev-wrap ev-idea">
+      <h2>Run it where your code is</h2>
+      <div class="ev-prose">
+        <p>
+          Evener starts out on one computer. Add other Apple silicon Macs and x64 Linux machines over SSH
+          and use them all from the same browser window. A session on a server keeps going with your laptop
+          shut.
+        </p>
+        <p>
+          To use it from your phone, run Evener on a machine that stays on and reach it over your private
+          network.
+        </p>
+        <p>
+          There's no Evener account, and your sessions don't pass through a server of ours. What the agent
+          sends to a hosted model goes to that provider.
+        </p>
+        <p><a href="/docs/evener-hub-remote-operations.html">Add another machine</a></p>
       </div>
     </section>
 
@@ -116,15 +140,26 @@ import { INSTALL } from "./install.mjs";
     </section>
 
     <section class="ev-wrap ev-idea">
+      <h2>Keep using Claude Code and Codex</h2>
+      <div class="ev-prose">
+        <p>
+          Evener can also start Claude Code, Codex, Pi, OpenCode and Antigravity, and keeps their sessions
+          beside its own. They use their own sign-ins, models and tools, so some of what's on this page
+          applies only to Evener's agent.
+        </p>
+        <p><a href="/docs/external-harnesses.html">Run another agent in Evener</a></p>
+      </div>
+    </section>
+
+    <section class="ev-wrap ev-idea">
       <h2>Other things Evener does</h2>
       <ul class="ev-index">
+        <li><a href="/docs/schedules.html">Schedules</a>: give the agent the same task every weekday at 9, or on any cron schedule.</li>
+        <li><a href="/docs/automation.html">Scripts and CI</a>: run a single task from the command line.</li>
         <li><a href="/docs/automation.html#manager-sessions">Managers</a>: start a session as a Manager, and it can start, watch and direct others.</li>
-        <li><a href="/docs/worktrees.html">Worktrees</a>: two agents can work on one repository in separate checkouts.</li>
-        <li><a href="/docs/schedules.html">Schedules</a>: send an agent the same task every weekday at 9, or on any cron schedule.</li>
-        <li><a href="/docs/extensions.html">Skills, plugins, hooks and MCP servers</a>: add your team's instructions and tools.</li>
+        <li><a href="/docs/worktrees.html">Worktrees</a>: two sessions can work on one repository in separate checkouts.</li>
         <li><a href="/docs/html-previews.html">HTML previews</a>: open a chart or prototype the agent built without leaving the conversation.</li>
-        <li><a href="/docs/automation.html">Command line</a>: run a single task from a script or CI job.</li>
-        <li><a href="/surfaces.html#iphone-client">iPhone app</a>: answer agents from your phone. You have to build it from source for now.</li>
+        <li><a href="/surfaces.html#iphone-client">iPhone app</a>: follow and answer the agent from your phone. You have to build it from source for now.</li>
       </ul>
     </section>
 
@@ -136,7 +171,7 @@ import { INSTALL } from "./install.mjs";
         installing Evener to running that test yourself.
       </p>
       <CopyCommand :command="INSTALL" />
-      <p class="ev-fine">Evener is free. You'll need to connect a model, and hosted ones may cost money.</p>
+      <p class="ev-fine">You'll need to connect a model, and hosted ones may cost money.</p>
     </section>
 
     <section class="ev-wrap ev-name">

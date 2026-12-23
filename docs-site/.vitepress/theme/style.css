@@ -442,47 +442,6 @@ html:not(.dark) .ev-dark,
 .ev-steps h2::before {
   content: counter(step) ". ";
 }
-.ev-steps summary {
-  width: fit-content;
-  color: var(--ev-accent-ink);
-  cursor: pointer;
-}
-.ev-steps details > * + * {
-  margin-top: 12px;
-}
-.ev-choice {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.ev-choice legend {
-  margin-bottom: 8px;
-  font-weight: 650;
-}
-.ev-choice label {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  padding: 4px 12px;
-  border-radius: var(--ev-radius-control);
-  cursor: pointer;
-}
-.ev-choice label:hover {
-  background: var(--ev-hover-1);
-}
-.ev-choice label:has(:checked) {
-  background: var(--ev-accent-bg);
-}
-.ev-choice input {
-  accent-color: var(--ev-accent-fill);
-}
-.ev-route {
-  display: grid;
-  gap: 14px;
-}
 .ev-after {
   display: grid;
   gap: 20px;

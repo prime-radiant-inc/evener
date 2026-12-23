@@ -1,7 +1,7 @@
 ---
 layout: page
 title: What Evener does
-description: Sessions sorted by who has the next move, remote machines, worktrees, other agents, skills, plugins, hooks, MCP servers, schedules and more.
+description: What Evener's coding agent can do, how you steer and extend it, where it runs, and how to automate it.
 ---
 
 <EvenerCapabilities />
