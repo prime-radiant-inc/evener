@@ -234,6 +234,23 @@ func rpcError(err error, fallback string) error {
 	return errors.New(fallback)
 }
 
+// OpenOptions configures optional ACP protocol extensions for OpenWithOptions.
+type OpenOptions struct {
+	// InitialConfig carries the config option values a new session should start
+	// with; the harness ignores values it does not know.
+	InitialConfig []acp.InitialSessionConfigOption
+	// SystemPrompt, when non-nil, overrides or appends the agent's system prompt
+	// on session/new and session/resume. The harness must advertise
+	// sessionCapabilities.systemPrompt (and mode.override when Mode is override).
+	SystemPrompt *acp.SystemPrompt
+	// SessionMeta, when non-empty, is attached as _meta on session/new and
+	// session/resume.
+	SessionMeta acp.Meta
+	// EnableCompaction advertises clientCapabilities.session.compaction during
+	// initialize so the harness may emit typed compaction_update notifications.
+	EnableCompaction bool
+}
+
 // Open takes ownership of an unstarted command. A supplied SysProcAttr must
 // place it in its own process group. The context bounds negotiation only.
 // secrets maps a secret value to its placeholder; with the values of the MCP
@@ -243,6 +260,14 @@ func rpcError(err error, fallback string) error {
 // *LaunchError, and the session alongside it only when its close could not
 // confirm the harness exited, so the caller can finish that teardown.
 func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers []acp.McpServer, observer Observer, secrets map[string]string, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
+	return OpenWithOptions(ctx, cmd, cwd, resumeID, mcpServers, observer, secrets, OpenOptions{
+		InitialConfig: initialConfig,
+	})
+}
+
+// OpenWithOptions opens an ACP session with explicit protocol options such as
+// systemPrompt override, session _meta, and client compaction capability.
+func OpenWithOptions(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers []acp.McpServer, observer Observer, secrets map[string]string, opts OpenOptions) (*Session, error) {
 	begin := time.Now()
 	if mcpServers == nil {
 		mcpServers = []acp.McpServer{}
@@ -256,7 +281,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	stopTimeout := context.AfterFunc(ctx, s.shutdown)
-	err = s.bind(ctx, cwd, resumeID, mcpServers, initialConfig)
+	err = s.bind(ctx, cwd, resumeID, mcpServers, opts)
 	s.replies.stop()
 	if !stopTimeout() || err != nil {
 		closeErr := closeSessionForOpen(s)
@@ -432,8 +457,18 @@ func (s *Session) releaseStderr() {
 
 // initialize negotiates the ACP protocol version with a started harness.
 func (s *Session) initialize(ctx context.Context) (acp.InitializeResponse, error) {
+	return s.initializeWithOptions(ctx, false)
+}
+
+func (s *Session) initializeWithOptions(ctx context.Context, enableCompaction bool) (acp.InitializeResponse, error) {
 	before := s.replies.errorReplies.Load()
-	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+	req := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
+	if enableCompaction {
+		req.ClientCapabilities.Session = &acp.ClientSessionCapabilities{
+			Compaction: &acp.CompactionCapabilities{},
+		}
+	}
+	init, err := s.conn.Initialize(ctx, req)
 	if err != nil {
 		s.notePeerError(err, before)
 		return acp.InitializeResponse{}, rpcError(err, "ACP initialization failed")
@@ -497,14 +532,21 @@ func (s *Session) connectHarness(cmd *exec.Cmd, input *promptPipe) (output *os.F
 	// holding the pipe could keep alive.
 	cmd.Stdout, cmd.Stderr = childOut, childErr
 	s.replies = newReplyWatcher(output, input)
+	s.replies.onSessionID = func(id acp.SessionId) {
+		s.mu.Lock()
+		if s.id == "" {
+			s.id = id
+		}
+		s.mu.Unlock()
+	}
 	s.conn = acp.NewClientSideConnection((*callbacks)(s), input, s.replies)
 	// Install before Start: the SDK's default parse diagnostics include raw frames.
 	s.conn.SetLogger(slog.New(slog.DiscardHandler))
 	return output, []*os.File{childOut, childErr}, nil
 }
 
-func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []acp.McpServer, initialConfig []acp.InitialSessionConfigOption) error {
-	init, err := s.initialize(ctx)
+func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []acp.McpServer, opts OpenOptions) error {
+	init, err := s.initializeWithOptions(ctx, opts.EnableCompaction)
 	if err != nil {
 		return err
 	}
@@ -513,13 +555,28 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 	s.mu.Lock()
 	s.resume = init.AgentCapabilities.SessionCapabilities.Resume != nil
 	s.mu.Unlock()
+	if opts.SystemPrompt != nil {
+		spCaps := init.AgentCapabilities.SessionCapabilities.SystemPrompt
+		if spCaps == nil {
+			return errors.New("harness does not advertise ACP systemPrompt capability")
+		}
+		if opts.SystemPrompt.Mode == acp.SystemPromptModeOverride && (spCaps.Mode == nil || spCaps.Mode.Override == nil) {
+			return errors.New("harness does not advertise ACP systemPrompt override capability")
+		}
+	}
 	if resumeID != "" {
 		s.setTrace(StepSessionResume, SessionNewNotSent)
 		if !s.SupportsResume() {
 			return errors.New("harness cannot resume ACP sessions")
 		}
 		before := s.replies.errorReplies.Load()
-		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd, McpServers: mcpServers})
+		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+			SessionId:    acp.SessionId(resumeID),
+			Cwd:          cwd,
+			McpServers:   mcpServers,
+			SystemPrompt: opts.SystemPrompt,
+			Meta:         opts.SessionMeta,
+		})
 		if err != nil {
 			s.notePeerError(err, before)
 			return rpcError(err, "ACP resume failed")
@@ -533,7 +590,13 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 	// watcher decides.
 	s.setTrace(StepSessionNew, SessionNewPending)
 	before := s.replies.errorReplies.Load()
-	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: mcpServers, ConfigOptions: initialConfig})
+	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{
+		Cwd:           cwd,
+		McpServers:    mcpServers,
+		ConfigOptions: opts.InitialConfig,
+		SystemPrompt:  opts.SystemPrompt,
+		Meta:          opts.SessionMeta,
+	})
 	switch {
 	case err != nil && s.input.sessionNewUndelivered.Load():
 		s.setTrace(StepSessionNew, SessionNewNotSent)
@@ -684,21 +747,22 @@ func (s *Session) StartPrompt(ctx context.Context, text string) (<-chan PromptRe
 	if s.turn != nil {
 		return nil, errors.New("ACP prompt already active")
 	}
+	id := s.id
 	s.turn, s.cancelAsks = context.WithCancel(ctx)
 	ready := make(chan struct{})
 	s.input.pending.Store(&ready)
 	completed := make(chan PromptResult, 1)
-	go func() { r, err := s.prompt(ctx, text); completed <- PromptResult{r, err}; close(completed) }()
+	go func() { r, err := s.prompt(ctx, id, text); completed <- PromptResult{r, err}; close(completed) }()
 	return completed, nil
 }
 
-func (s *Session) prompt(ctx context.Context, text string) (acp.StopReason, error) {
+func (s *Session) prompt(ctx context.Context, id acp.SessionId, text string) (acp.StopReason, error) {
 	defer func() { s.mu.Lock(); s.cancelAsks(); s.turn = nil; s.mu.Unlock() }()
 	// A timed-out RPC has no confirmed stop reason. Retire the generation rather
 	// than admitting another prompt to a harness that may still be executing it.
 	stopTimeout := context.AfterFunc(ctx, s.shutdown)
 	defer stopTimeout()
-	r, err := s.conn.Prompt(ctx, acp.PromptRequest{SessionId: s.id, Prompt: []acp.ContentBlock{acp.TextBlock(text)}})
+	r, err := s.conn.Prompt(ctx, acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock(text)}})
 	if ctx.Err() != nil {
 		s.shutdown()
 		return "", ctx.Err()

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -31,26 +33,113 @@ import (
 // to exercise streaming progress without waiting 10 seconds.
 var acpFullProgressInterval = 10 * time.Second
 
-// acpFullAdapter customizes launch preparation and ACP tool-call unwrapping
-// for one external harness running in ACP mode="full".
+// evenerMCPToolPrefix is the wire prefix harnesses such as Claude Code and Pi
+// apply to tools served by Evener's stdio MCP server ("evener").
+const evenerMCPToolPrefix = "mcp__evener__"
+
+// acpFullLaunchSpec carries ACP protocol options produced by an adapter's
+// prepareLaunch hook for acpclient.OpenWithOptions.
+type acpFullLaunchSpec struct {
+	SystemPrompt     *acp.SystemPrompt
+	SessionMeta      acp.Meta
+	EnableCompaction bool
+}
+
+// acpFullAdapter customizes launch preparation, ACP tool-call unwrapping,
+// compaction capability, and MCP permission auto-approval for one external
+// harness running in ACP mode="full".
 type acpFullAdapter interface {
 	// prepareLaunch stages any harness-specific prompt/agent assets under
-	// sessionDir and appends the launch flags needed to replace the vendor's
-	// built-in prompt and tools with Evener's.
-	prepareLaunch(cmd *exec.Cmd, sessionDir, sessionID, systemPrompt string, tools []reviewmcp.Tool) error
-	// unwrapToolCall translates a vendor MCP wrapper call (such as
-	// Antigravity's call_mcp_tool targeting ServerName="evener") into the
-	// canonical Evener tool name and argument JSON for transcript and UI display.
+	// sessionDir, adjusts cmd args/env, and returns any ACP session options
+	// needed to replace the vendor's built-in prompt and tools with Evener's.
+	prepareLaunch(cmd *exec.Cmd, profile acpprofile.Profile, sessionDir, sessionID, systemPrompt string, tools []reviewmcp.Tool) (acpFullLaunchSpec, error)
+	// unwrapToolCall translates a vendor MCP wrapper or prefixed tool call
+	// into the canonical Evener tool name and argument JSON for transcript and
+	// UI display.
 	unwrapToolCall(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
+	// supportsCompaction reports whether this harness can run Evener's
+	// turn-seam compact_context protocol when /compact is advertised.
+	supportsCompaction() bool
+	// autoApprovePermission reports whether an ACP permission request targets
+	// Evener's own MCP server and should be auto-approved with the returned
+	// offered option ID so Evener remains the single approval surface.
+	autoApprovePermission(req acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
 }
 
 // acpFullAdapterFor selects the full-mode adapter for profile, or returns an
 // error when the harness does not yet support full-tools replacement.
 func acpFullAdapterFor(profile acpprofile.Profile) (acpFullAdapter, error) {
-	if profile.ID == "antigravity" || profile.Agent == "agy" {
+	switch {
+	case profile.ID == "antigravity" || profile.Agent == "agy":
 		return antigravityFullAdapter{}, nil
+	case profile.ID == "claude" || profile.Agent == "claude":
+		return claudeFullAdapter{}, nil
+	case profile.ID == "pi" || profile.Agent == "pi":
+		return piFullAdapter{}, nil
+	default:
+		return nil, fmt.Errorf("ACP profile %q does not support full-tools mode", profile.ID)
 	}
-	return nil, fmt.Errorf("ACP profile %q does not support full-tools mode", profile.ID)
+}
+
+// isEvenerPrefixedToolName reports whether raw is a strictly formed
+// mcp__evener__<tool> identifier with a non-empty identifier suffix.
+func isEvenerPrefixedToolName(raw string) bool {
+	if !strings.HasPrefix(raw, evenerMCPToolPrefix) {
+		return false
+	}
+	suffix := raw[len(evenerMCPToolPrefix):]
+	if suffix == "" {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		c := suffix[i]
+		isValid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+		if !isValid {
+			return false
+		}
+	}
+	return true
+}
+
+func unwrapPrefixedEvenerToolCall(name string, rawInput json.RawMessage) (string, json.RawMessage, bool) {
+	if !isEvenerPrefixedToolName(name) {
+		return "", nil, false
+	}
+	args := rawInput
+	if len(args) == 0 || string(args) == "null" {
+		args = json.RawMessage("{}")
+	}
+	return name[len(evenerMCPToolPrefix):], args, true
+}
+
+func renderPrefixedEvenerSystemPrompt(systemPrompt string) string {
+	return strings.TrimSpace(systemPrompt) + "\n\n## Evener MCP Tool Naming\n\nAll Evener tools described above are exposed by the `evener` MCP server under the `mcp__evener__<tool_name>` prefix (for example, `mcp__evener__read_file`, `mcp__evener__edit_file`, `mcp__evener__shell`). Call those MCP tools for all workspace, shell, task, note, memory, skill, and delegation operations.\n"
+}
+
+func lookupEnvValue(env []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, entry := range slices.Backward(env) {
+		if strings.HasPrefix(entry, prefix) {
+			return entry[len(prefix):], true
+		}
+	}
+	return "", false
+}
+
+// setEnvValue replaces every existing entry for key in env and appends key=val
+// so the child environment never carries duplicate keys. When *env is nil (the
+// exec.Cmd inherit-parent sentinel), it copies os.Environ() first so setting
+// one variable never wipes PATH or HOME.
+func setEnvValue(env *[]string, key, val string) {
+	if *env == nil {
+		*env = os.Environ()
+	}
+	prefix := key + "="
+	filtered := slices.DeleteFunc(slices.Clone(*env), func(entry string) bool {
+		return strings.HasPrefix(entry, prefix)
+	})
+	filtered = append(filtered, prefix+val)
+	*env = filtered
 }
 
 // antigravityFullAdapter drives `agy acp` with a staged custom mainAgent that
@@ -58,31 +147,31 @@ func acpFullAdapterFor(profile acpprofile.Profile) (acpFullAdapter, error) {
 // plus a deterministic catalog of Evener's MCP tools.
 type antigravityFullAdapter struct{}
 
-func (antigravityFullAdapter) prepareLaunch(cmd *exec.Cmd, sessionDir, sessionID, systemPrompt string, tools []reviewmcp.Tool) error {
+func (antigravityFullAdapter) prepareLaunch(cmd *exec.Cmd, _ acpprofile.Profile, sessionDir, sessionID, systemPrompt string, tools []reviewmcp.Tool) (acpFullLaunchSpec, error) {
 	if cmd == nil {
-		return errors.New("antigravity full-mode launch requires a command")
+		return acpFullLaunchSpec{}, errors.New("antigravity full-mode launch requires a command")
 	}
 	if strings.TrimSpace(sessionDir) == "" {
-		return errors.New("antigravity full-mode launch requires a session directory")
+		return acpFullLaunchSpec{}, errors.New("antigravity full-mode launch requires a session directory")
 	}
 	if err := schema.ValidateSessionID(sessionID); err != nil {
-		return fmt.Errorf("antigravity full-mode launch: %w", err)
+		return acpFullLaunchSpec{}, fmt.Errorf("antigravity full-mode launch: %w", err)
 	}
 	stageDir := filepath.Join(sessionDir, "agy-stage")
 	// An empty .git directory inside the stage root stops Antigravity's upward
 	// workspace discovery so target-repo .agents/ and AGENTS.md are never
 	// double-loaded alongside Evener's own system prompt.
 	if err := os.MkdirAll(filepath.Join(stageDir, ".git"), 0o700); err != nil {
-		return fmt.Errorf("create antigravity stage boundary: %w", err)
+		return acpFullLaunchSpec{}, fmt.Errorf("create antigravity stage boundary: %w", err)
 	}
 	agentName := "evener-" + sessionID
 	agentDir := filepath.Join(stageDir, ".agents", "agents", agentName)
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
-		return fmt.Errorf("create antigravity agent directory: %w", err)
+		return acpFullLaunchSpec{}, fmt.Errorf("create antigravity agent directory: %w", err)
 	}
 	content := renderAntigravityAgentMarkdown(agentName, systemPrompt, tools)
 	if err := fsatomic.Write(filepath.Join(agentDir, "agent.md"), []byte(content), 0o600); err != nil {
-		return fmt.Errorf("write antigravity agent definition: %w", err)
+		return acpFullLaunchSpec{}, fmt.Errorf("write antigravity agent definition: %w", err)
 	}
 	cmd.Args = append(cmd.Args,
 		"--agent", agentName,
@@ -90,7 +179,13 @@ func (antigravityFullAdapter) prepareLaunch(cmd *exec.Cmd, sessionDir, sessionID
 		"--add-dir", stageDir,
 		"--dangerously-skip-permissions",
 	)
-	return nil
+	return acpFullLaunchSpec{}, nil
+}
+
+func (antigravityFullAdapter) supportsCompaction() bool { return false }
+
+func (antigravityFullAdapter) autoApprovePermission(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool) {
+	return "", false
 }
 
 func (antigravityFullAdapter) unwrapToolCall(name string, rawInput json.RawMessage) (string, json.RawMessage, bool) {
@@ -192,6 +287,7 @@ type acpFullHostOptions struct {
 	resumed              bool
 	treeRootID           string
 	externalChildSession func(sessionID string) *agent.Session
+	externalCompaction   func(ctx context.Context, req agent.ExternalCompactionRequest) (string, error)
 	emit                 func(events.SessionEvent)
 	diagOut              io.Writer
 }
@@ -218,6 +314,10 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		HarnessID:        opts.profile.ID,
 		ToolResultImages: true,
 	})
+	var externalCompaction func(ctx context.Context, req agent.ExternalCompactionRequest) (string, error)
+	if !opts.isChild && adapter.supportsCompaction() {
+		externalCompaction = opts.externalCompaction
+	}
 	sess, err := agent.NewSession(nil, prof, env, agent.SessionConfig{
 		SessionID:            opts.sessionID,
 		LifetimeContext:      opts.ctx,
@@ -233,6 +333,7 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		NonInteractive:       opts.isChild,
 		ExternalUpdateMeta:   opts.updateMeta,
 		ExternalTaskStore:    opts.tasks,
+		ExternalCompaction:   externalCompaction,
 	})
 	if err != nil {
 		env.Cleanup()

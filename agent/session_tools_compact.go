@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -55,6 +56,22 @@ func registerCompactTool(reg *tool.Registry, deps *toolDeps) {
 				selRaw = raw
 			}
 			selection := parseSkillReloadSelection(selRaw, deps.skillInventory())
+
+			if deps.externalCompaction != nil {
+				clearOnly := note == "" && instructions == "" && selection.State == "absent"
+				out, err := deps.externalCompaction(ctx, ExternalCompactionRequest{
+					NoteToSelf:             note,
+					CompactionInstructions: instructions,
+					ReloadSkills:           slices.Clone(selection.Names),
+					ReloadSkillsState:      selection.State,
+					ReloadSkillsError:      selection.ErrorCode,
+					ClearOnly:              clearOnly,
+				})
+				if err != nil {
+					return nil, fmt.Errorf("compact: %w", err)
+				}
+				return tool.StateResult{Output: out}, nil
+			}
 
 			// The request is atomic and generation-owned: an empty note with
 			// no instructions and an absent selection clears without

@@ -1,0 +1,69 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"strings"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"primeradiant.com/evener/internal/acpprofile"
+	"primeradiant.com/evener/internal/reviewmcp"
+)
+
+// claudeFullAdapter drives claude-agent-acp with ACP systemPrompt override and
+// claudeCode session _meta options that strip all built-in Claude Code tools,
+// project settings, and external MCP servers so only Evener's prompt and
+// mcp__evener__* tools are exposed.
+type claudeFullAdapter struct{}
+
+func (claudeFullAdapter) prepareLaunch(cmd *exec.Cmd, profile acpprofile.Profile, _, _, systemPrompt string, _ []reviewmcp.Tool) (acpFullLaunchSpec, error) {
+	if cmd == nil {
+		return acpFullLaunchSpec{}, errors.New("claude full-mode launch requires a command")
+	}
+	if strings.TrimSpace(systemPrompt) == "" {
+		return acpFullLaunchSpec{}, errors.New("claude full-mode launch requires a system prompt")
+	}
+	// Point claude-agent-acp at the resolved operator claude binary when the
+	// caller did not already configure CLAUDE_CODE_EXECUTABLE explicitly.
+	if agentPath := strings.TrimSpace(profile.AgentPath()); agentPath != "" {
+		if _, set := lookupEnvValue(cmd.Env, "CLAUDE_CODE_EXECUTABLE"); !set {
+			setEnvValue(&cmd.Env, "CLAUDE_CODE_EXECUTABLE", agentPath)
+		}
+	}
+	rendered := renderPrefixedEvenerSystemPrompt(systemPrompt)
+	claudeMeta, err := json.Marshal(map[string]any{
+		"options": map[string]any{
+			"tools":          []string{},
+			"settingSources": []string{},
+			"allowedTools":   []string{evenerMCPToolPrefix + "*"},
+			"extraArgs": map[string]any{
+				"strict-mcp-config": nil,
+			},
+		},
+	})
+	if err != nil {
+		return acpFullLaunchSpec{}, err
+	}
+	return acpFullLaunchSpec{
+		SystemPrompt: &acp.SystemPrompt{
+			Mode:    acp.SystemPromptModeOverride,
+			Content: []acp.ContentBlock{acp.TextBlock(rendered)},
+		},
+		SessionMeta: acp.Meta{
+			"claudeCode": json.RawMessage(claudeMeta),
+		},
+		EnableCompaction: true,
+	}, nil
+}
+
+func (claudeFullAdapter) unwrapToolCall(name string, rawInput json.RawMessage) (string, json.RawMessage, bool) {
+	return unwrapPrefixedEvenerToolCall(name, rawInput)
+}
+
+func (claudeFullAdapter) supportsCompaction() bool { return true }
+
+func (claudeFullAdapter) autoApprovePermission(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool) {
+	return "", false
+}

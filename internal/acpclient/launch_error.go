@@ -140,6 +140,13 @@ type replyWatcher struct {
 	// sessionNewDeclined means the response routed to session/new was an error
 	// or a result without a session id.
 	sessionNewDeclined atomic.Bool
+	// sessionIDRecorded tracks whether onSessionID has already run for the
+	// exact session/new request ID, independent of judgingEnded.
+	sessionIDRecorded bool
+	// onSessionID, when non-nil, records the sessionId from the session/new
+	// response before the SDK reads any immediately-following session/update
+	// notification (such as available_commands_update) on the same stream.
+	onSessionID func(acp.SessionId)
 }
 
 // maxWatchedLine bounds the bytes kept while waiting for a newline. A longer
@@ -238,6 +245,15 @@ func (w *replyWatcher) judge(line []byte) {
 		w.judgingEnded = true
 		if w.requests.isSessionNewID(f.ID) {
 			w.sessionNewDeclined.Store(f.Error != nil || carriesNoSessionID(f.Result))
+		}
+	}
+	if !w.sessionIDRecorded && w.requests.isSessionNewID(f.ID) {
+		w.sessionIDRecorded = true
+		if f.Error == nil && w.onSessionID != nil && len(f.Result) > 0 {
+			var r acp.NewSessionResponse
+			if json.Unmarshal(f.Result, &r) == nil && r.SessionId != "" {
+				w.onSessionID(r.SessionId)
+			}
 		}
 	}
 }

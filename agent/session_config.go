@@ -445,6 +445,11 @@ type SessionConfig struct {
 	// caller's TaskStore incarnation and publication cursor instead of opening
 	// a second store for the same session ID.
 	ExternalTaskStore *task.TaskStore `json:"-"`
+
+	// ExternalCompaction, when non-nil on a ToolsOnly root session, wires the
+	// compact_context tool to an external ACP harness's turn-seam compaction
+	// coordinator. Ignored on ToolsOnlyChild sessions.
+	ExternalCompaction func(ctx context.Context, req ExternalCompactionRequest) (string, error) `json:"-"`
 }
 
 // spawnConfig holds the SessionConfig fields that only spawnAgent (plus the

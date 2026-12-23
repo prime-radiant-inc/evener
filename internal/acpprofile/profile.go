@@ -50,6 +50,10 @@ func (p Profile) FullToolsMode() bool { return p.mcpMode == MCPModeFull }
 // installed; discovery never strips an id.
 func (p Profile) MCPChildren() []string { return slices.Clone(p.mcpChildren) }
 
+// AgentPath returns the resolved underlying agent executable path for this
+// profile, or empty when no separate agent binary was resolved.
+func (p Profile) AgentPath() string { return p.agentPath }
+
 var recipes = map[string]Profile{
 	"opencode":    {Label: "OpenCode", Command: "opencode", Agent: "opencode", Args: []string{"acp"}},
 	"pi":          {Label: "Pi", Command: "pi-acp", Agent: "pi"},
