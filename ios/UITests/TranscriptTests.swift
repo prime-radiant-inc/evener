@@ -197,7 +197,7 @@ final class TranscriptTests: EvenerUITestCase {
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         tap("settings.verbosity")
         tap("settings.verbosity.full")
-        tap("BackButton")
+        tapBack(inSheet: "sheet.settings")
         tap("sheet.settings.done")
     }
 
@@ -2391,7 +2391,7 @@ final class TranscriptTests: EvenerUITestCase {
                 tap("settings.appearance")
                 let decrease = waitFor("appearance.textSize").buttons.element(boundBy: 0)
                 for _ in 0..<3 { decrease.tap() }
-                tap("BackButton")
+                tapBack(inSheet: "sheet.settings")
             }
             setTranscriptVerbosity("intent")
             let thought = visibleTranscriptAction("transcript.row.thought", searchEarlier: true)
@@ -3572,8 +3572,15 @@ final class TranscriptTests: EvenerUITestCase {
         let option = scrolledTo("settings.verbosity.\(preset)")
         option.tap()
         waitUntil("the transcript preference is selected") { option.isSelected }
-        tap("BackButton")
+        tapBack(inSheet: "sheet.settings")
         tap("sheet.settings.done")
+    }
+
+    /// Taps Back in the sheet with `identifier`. The conversation under a
+    /// sheet keeps a Back button of its own, and it comes first in the tree,
+    /// so `tap("BackButton")` aims at the covered one.
+    private func tapBack(inSheet identifier: String) {
+        waitFor(waitFor(identifier).buttons["BackButton"].firstMatch).tap()
     }
 
     /// A failure Retry can act on has one Retry on screen, enabled.
@@ -3692,7 +3699,7 @@ final class TranscriptTests: EvenerUITestCase {
         task.tap()
         waitFor("overview.task.detail")
         XCTAssertFalse(element("overview.task.removed").exists)
-        tap("BackButton")
+        tapBack(inSheet: "sheet.overview")
         let linked = waitFor("overview.task.linked.4")
         XCTAssertTrue(linked.isHittable)
         tap("sheet.overview.done")
@@ -3751,11 +3758,11 @@ final class TranscriptTests: EvenerUITestCase {
         let draft = "Inspect the child scope"
         waitFor(childField).tap()
         childField.typeText(draft)
-        tap("BackButton")
+        tapBack(inSheet: "sheet.overview")
         tap("overview.agent")
         waitUntil("the child's draft is restored") { childField.value as? String == draft }
         shot("transcript-delegate")
-        tap("BackButton")
+        tapBack(inSheet: "sheet.overview")
         waitFor("overview.agent")
         tap("sheet.overview.done")
         waitUntilGone(sheet)
