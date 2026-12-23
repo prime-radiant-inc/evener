@@ -343,6 +343,16 @@ for the background queue.
   refreshes the row. Overview rows project grantable `requiredScopes`
   separately from generation-bound `deniedScopeSets`, which render as a
   persistent danger notice without a grant action.
+- **[Dictation](../../cmd/evener-hub/frontend/src/panes/settings/sections/hubSpeech.tsx).**
+  Settings → Hub reads the saved provider, model and availability from
+  `evener/settings/overview` and uses this Hub's provider connections.
+  The browser keeps edits in the open form. Save sends the two IDs and
+  expected revision to `evener/settings/speech/set`. Two empty IDs turn
+  dictation off. The form sends no audio or credentials. The
+  `evener/settings/speech/changed` notification updates the saved choice
+  without replacing local edits. Credential changes and reconnects refresh
+  availability. After a failed save the browser checks the Hub's current
+  choice before the user retries.
 - **Operations.** Host pickers, provisioning, harness inventory and resident
   daemons use [visible-window polling](../../cmd/evener-hub/frontend/src/panes/settings/sections/useSettingsPoll.ts).
   The harness inventory poll carries only each failure's Summary; expanding a

@@ -83,7 +83,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: "mcp", searchTerms: ["tools", "server"], label: "MCP servers", cluster: "extensions" },
   {
     id: "hub",
-    searchTerms: ["updates", "restart", "daemons", "workers"],
+    searchTerms: ["updates", "restart", "daemons", "workers", "dictation", "speech", "transcription", "whisper"],
     label: "Hub",
     cluster: "system",
   },

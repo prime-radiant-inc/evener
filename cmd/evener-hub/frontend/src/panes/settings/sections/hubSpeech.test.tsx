@@ -116,3 +116,33 @@ test("a credential change refreshes availability without changing the selected m
   await waitFor(() => expect(statusReasons(region)).toContain("speech-unavailable"));
   expect(ui.getByRole<HTMLInputElement>("textbox").value).toBe(enabled.model);
 });
+
+test("a slow overview read cannot undo a newer speech notification", async () => {
+  const { fake, provider } = await openHub(enabled);
+  const read = deferred<SpeechSettings>();
+  fake.on("evener/settings/overview", async () => ({
+    hub: { daemonIdleTimeoutMillis: 0, speech: await read.promise },
+  }));
+  act(() => fake.emitNotification({ method: "evener/auth/updated", params: {} }));
+  act(() => fake.emitNotification({ method: "evener/settings/speech/changed", params: { ...off, revision: 2 } }));
+  expect(provider.value).toBe("");
+  await act(async () => read.resolve(enabled));
+  expect(provider.value).toBe("");
+});
+
+test("an edit that lands despite an error stops shadowing later choices", async () => {
+  const { fake, ui, provider, user, save } = await openHub(enabled);
+  const model = ui.getByRole<HTMLInputElement>("textbox");
+  await user.type(model, "-4");
+  fake.on("evener/settings/speech/set", () => {
+    throw new WireError("SYNC", -32603);
+  });
+  fake.on("evener/settings/overview", () => ({
+    hub: { daemonIdleTimeoutMillis: 0, speech: { ...enabled, revision: 2, model: "custom-speech-4" } },
+  }));
+  await user.click(save);
+  await waitFor(() => expect(provider.disabled).toBe(false));
+  expect(ui.getByRole("alert")).toBeTruthy();
+  act(() => fake.emitNotification({ method: "evener/settings/speech/changed", params: { ...off, revision: 3 } }));
+  expect(provider.value).toBe("");
+});
