@@ -1250,7 +1250,7 @@ struct TranscriptPresentationTests {
     }
 
     /// What the scroll position names once Find has closed on a match.
-    enum NamedRow: CaseIterable { case none, theMatch }
+    enum NamedRow: CaseIterable { case none, theMatch, aCardBelowTheBlocks }
 
     @Test(arguments: NamedRow.allCases)
     func aNewSearchStartsWhereThePersonIsReading(positionNames named: NamedRow) async throws {
@@ -1269,8 +1269,14 @@ struct TranscriptPresentationTests {
         presentation.endFind()
 
         presentation.beginFind()
-        presentation.setFindQuery("signature", near: named == .none ? nil : match.anchor)
-        #expect(presentation.find?.selected?.id.block == match.id.block)
+        let id: String? = switch named {
+        case .none: nil
+        case .theMatch: match.anchor
+        case .aCardBelowTheBlocks: "card"
+        }
+        presentation.setFindQuery("signature", near: id)
+        let start = named == .aCardBelowTheBlocks ? last : match
+        #expect(presentation.find?.selected?.id.block == start.id.block)
     }
 
     @Test func thePageIsToldBeforeWhatThePersonOpensFoldsOrGrows() async throws {

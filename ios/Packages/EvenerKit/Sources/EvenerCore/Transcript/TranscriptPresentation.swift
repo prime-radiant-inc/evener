@@ -672,8 +672,9 @@ public final class TranscriptPresentation {
 
     /// Searches the arranged transcript for `query`, ignoring case and
     /// accents. The current match is the first at or after `blockID`, where
-    /// the person is reading, else the last one before it. When `blockID`
-    /// is no block it is the first from the place the person settled on.
+    /// the person is reading, else the last one before it. With no
+    /// `blockID`, or a match's, it starts from the place the person settled
+    /// on.
     public func setFindQuery(_ query: String, near blockID: String?, selectsMatch: Bool = true) {
         guard find != nil else { return }
         let selected = find?.selected
@@ -682,9 +683,11 @@ public final class TranscriptPresentation {
             if let selected, selected.containsAnchor(id) { return selected.id.block }
             return blocks.contains { $0.id == id } ? id : nil
         }
-        // The scroll position can name no row, or one that is not a block:
-        // the match Find last closed on, or the live end.
-        let near = block(blockID) ?? block(blockID == nil && !isFollowing ? startBlockID : place)
+        // With no row named, or only the match Find last closed on, the
+        // search starts from the reading place. Any other row that is no
+        // block, a card or the live end, is below them all.
+        let atReadingPlace = !isFollowing && (blockID.map(TranscriptMatch.isAnchor) ?? true)
+        let near = block(blockID) ?? (atReadingPlace ? block(startBlockID) : nil)
         boardHitUnavailable = false
         stopSearchingEarlier()
         searchFailed = false
