@@ -1095,6 +1095,29 @@ describe("the live overlay", () => {
     ]);
   });
 
+  test("an anchored notice stays in the settled prefix while its turn streams and records a reply", () => {
+    const notice = noticeOverlay(0, 1, "t1");
+    const sha = "a".repeat(64);
+    notice.item.images = [{ type: "image", metadata: { sha } }];
+    const start = hydrate([turn("t1", 1, [item("t1", 0)], "inProgress")], { activeTurnId: "t1", overlay: [notice] });
+    const held = start.turns[0]?.items[1];
+    expect(held?.images?.[0]?.src).toBe(`/s/sess_h/images/${sha}`);
+    const reply = streamOverlay("t1", "r1", 0, "a");
+    const streaming = applyNotification(start, upserted(reply), NOW);
+    const extended = applyNotification(streaming, delta(reply.key, "b"), NOW);
+    expect(textOf(extended, reply.key)).toBe("ab");
+    const recorded = applyNotification(extended, updated([item("t1", 1, { roundId: "r1" })]), NOW);
+    expect(shown(recorded)).toEqual([["t1", [itemKey("t1", 0), notice.key, itemKey("t1", 1)]]]);
+    for (const frame of [streaming, extended, recorded]) expect.soft(frame.turns[0]?.items[1]).toBe(held);
+
+    const other = read([turn("t1", 1, [item("t1", 0)])], { overlay: [notice] });
+    other.thread.sessionId = "other";
+    const rerouted = hydrateThread(other, REF, NOW);
+    expect(rerouted.turns[0]?.items[1]?.images?.[0]?.src).toBe(`/s/other/images/${sha}`);
+    const moved = applyNotification(recorded, upserted(noticeOverlay(0, 2, "t1")), NOW);
+    expect(shown(moved)).toEqual([["t1", [itemKey("t1", 0), itemKey("t1", 1), notice.key]]]);
+  });
+
   test("a notice anchored before the loaded window waits for its page, then shows once at its turn", () => {
     // The anchor follows entry 5 on t_old, but the model holds only a tail
     // starting at entry 51. The first visible turn is no evidence of the

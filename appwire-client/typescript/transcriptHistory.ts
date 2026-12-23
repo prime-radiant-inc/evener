@@ -697,9 +697,15 @@ export function filterOverlay(
   return kept.length === entries.length ? overlay : Object.fromEntries(kept);
 }
 
+// A new stream fragment replaces its overlay object. Rebuilding that turn
+// can keep its other items, such as anchored notices, in the settled prefix.
+const displayedOverlayItems = new WeakMap<OverlayItem, { route: string | undefined; item: ItemModel }>();
+
 // A display item the overlay contributes on its own: a stream, preview,
 // notice, or a tool whose history item is not held.
 function overlayDisplayItem(overlayItem: OverlayItem, imageSessionRoute: string | undefined): ItemModel {
+  const held = displayedOverlayItems.get(overlayItem);
+  if (held && held.route === imageSessionRoute) return held.item;
   const item = wireItemToModel(overlayItem.item, imageSessionRoute);
   item.overlayKey = overlayItem.key;
   if (item.turnId === "" && overlayItem.turnId) item.turnId = overlayItem.turnId;
@@ -710,6 +716,7 @@ function overlayDisplayItem(overlayItem: OverlayItem, imageSessionRoute: string 
   // survives wireItemToModel above and has to be minted here, from the
   // overlay's own accumulated text, every time this item is displayed.
   if (item.status === "inProgress" && item.text) item.pendingText = [item.text];
+  displayedOverlayItems.set(overlayItem, { route: imageSessionRoute, item });
   return item;
 }
 
