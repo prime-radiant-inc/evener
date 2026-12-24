@@ -1,0 +1,374 @@
+#!/usr/bin/env node
+// Replays a simulator plan (../sim/plan.go) against the real product: the ordinary evener binary, its hub and
+// daemons, and Chromium. Linux; needs Playwright with Chromium, strace for crashes at a write, root for a full disk.
+
+import { copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { Client } from "./browser.mjs";
+import { check } from "./check.mjs";
+import { Machine, TOKEN } from "./machine.mjs";
+import { Link, Proxy } from "./net.mjs";
+import { markersIn, Provider } from "./provider.mjs";
+
+const USAGE = `node dst/real/run.mjs --bin <evener> --plan <plan.json> [options]
+
+  --out DIR         result.json, screenshots, logs and the saved state (default: ./real-out)
+  --crash-when 'GLOB:TEXT'
+                    A crash step counts writes, and the real product does not make them in the simulator's order. With
+                    this, the process of the plan's crash step (or, without one, the daemon of chat 1 from its birth)
+                    is killed with SIGKILL as soon as a file matching GLOB contains TEXT. GLOB is matched against the
+                    end of the path, e.g. 'mutations/*.json:"applied"' or 'work/.ran:m1.0.0#1' (the moment the first
+                    command runs). The simulator's -v prints the writes of a run. A step may carry its own "when".
+  --gap MS          cut longer waits between steps to this (default: keep them)
+  --calm MS         how long nothing may happen before the run counts as settled (default: 20000, as simulated)
+  --headed          show the browser
+  --keep            keep the private home (it is made in $TMPDIR)
+
+Beyond the simulator's steps, {"do":"look","text":"name"} records what every client shows at that moment,
+{"do":"press","on":"web-1","text":"css selector"} clicks a control, and {"do":"settle"} waits until the installation
+is quiet, answering no questions.
+Exit code: 0 clean, 1 problems, 2 the harness failed.`;
+
+const { values: opt } = parseArgs({
+  options: { bin: { type: "string" }, plan: { type: "string" }, out: { type: "string", default: "real-out" }, "crash-when": { type: "string" }, gap: { type: "string" }, calm: { type: "string", default: "20000" }, headed: { type: "boolean" }, keep: { type: "boolean" }, help: { type: "boolean" } },
+});
+if (opt.help || !opt.bin || !opt.plan) {
+  console.error(USAGE);
+  process.exit(opt.help ? 0 : 2);
+}
+
+const plan = JSON.parse(readFileSync(opt.plan, "utf8"));
+const out = path.resolve(opt.out);
+const calm = Number(opt.calm);
+mkdirSync(out, { recursive: true });
+const began = performance.now();
+const now = () => Math.round(performance.now() - began);
+const log = [];
+const note = (who, what, detail = "") => {
+  log.push({ at: now(), who, what, detail });
+  console.log(`${(now() / 1000).toFixed(3).padStart(9)}s ${who.padEnd(9)} ${what.padEnd(8)} ${detail}`);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+
+const machine = new Machine({ root: mkdtempSync(path.join(os.tmpdir(), "real-")), bin: opt.bin, note });
+const provider = new Provider({ seed: plan.seed, workDir: machine.path("work"), now });
+const clients = new Map();
+const profiles = new Map();
+const chats = new Map(); // slot -> {slot, first, id, file, daemon}
+const sent = [];
+const ends = [];
+const looks = {}; // name -> client -> {view, words}
+const undo = []; // faults that have yet to end
+let browser;
+
+// ---- clients ----
+
+async function profileOf(name) {
+  if (!profiles.has(name)) {
+    const proxy = await new Proxy(machine.hubPort).listen();
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+    profiles.set(name, { name, proxy, context, origin: `http://127.0.0.1:${proxy.port}`, login: `/auth/${TOKEN}` });
+  }
+  return profiles.get(name);
+}
+async function addClient({ id, profile }) {
+  const p = await profileOf(profile || `p-${id}`);
+  const link = new Link(id, plan.slow);
+  p.proxy.links.push(link);
+  const c = new Client({ id, profile: p, link, note });
+  clients.set(id, c);
+  await c.start();
+  return c;
+}
+async function act(c, action) {
+  const r = c === undefined ? { taken: false, why: "no such client" } : await c.act(action);
+  note(c?.id ?? "?", "act", `${action.do} taken=${r.taken} ${r.why ?? ""}`);
+  return r;
+}
+async function submit(c, step, action) {
+  const s = { marker: step.text.split(" ")[0], client: step.on, chat: step.chat, mode: step.mode ?? "", at: now(), text: step.text };
+  sent.push(s);
+  const r = await act(c, action);
+  Object.assign(s, { taken: r.taken, ...(r.why ? { why: r.why } : {}) });
+}
+
+// Records what every client shows: the view the checks use, the words on the screen (twice, to see what moves by
+// itself) and a picture.
+async function look(name) {
+  const seen = {};
+  const all = [...clients.values()].filter((c) => c.running);
+  for (const c of all) seen[c.id] = { view: await c.view(), words: await c.read("words") };
+  await sleep(2500);
+  for (const c of all) {
+    const later = await c.read("words");
+    if (later === null) continue;
+    seen[c.id].changes = later.rows.map((r, i) => [seen[c.id].words?.rows[i]?.says, r.says]).filter(([a, b]) => a !== b);
+    if (later.header !== seen[c.id].words?.header) seen[c.id].changes.push([seen[c.id].words?.header, later.header]);
+    await c.shot(path.join(out, `${name}-${c.id}.png`));
+  }
+  looks[name] = seen;
+  note("look", name);
+}
+
+// ---- conversations ----
+
+// Finds out which session and daemon belong to each conversation.
+function identify() {
+  for (const file of machine.transcripts()) {
+    const id = path.basename(file, ".transcript.jsonl");
+    if ([...chats.values()].some((c) => c.id === id)) continue;
+    const text = readFileSync(file, "utf8");
+    const c = [...chats.values()].find((c) => c.id === "" && text.includes(`${c.first} [`));
+    if (c !== undefined) {
+      Object.assign(c, { id, file });
+      note("plan", "chat", `${c.slot} is ${id}`);
+    }
+  }
+  for (const c of chats.values()) {
+    if (c.daemon && !machine.alive(c.daemon)) {
+      ends.push({ session: c.id, at: now(), why: "died" });
+      note("daemon", "exit", `pid ${c.daemon} of chat ${c.slot}`);
+      c.daemon = 0;
+    }
+    c.daemon ||= machine.daemonOf(c.id);
+  }
+}
+async function until(ms, test) {
+  for (const end = now() + ms; now() < end; await sleep(20)) if (test()) return true;
+  return false;
+}
+// The daemon of a conversation; one that is still being born is waited for.
+async function daemonOf(chat) {
+  if (chat === undefined) return 0;
+  if (chat.id === "") await until(10000, () => (identify(), chat.daemon));
+  identify();
+  return chat.daemon;
+}
+const refOf = (c) => `local:${c.id}`;
+
+// ---- the plan ----
+
+// Undoes a fault after `ms`, or when the run settles.
+function later(name, ms, f) {
+  const x = { name, f: async () => undo.includes(x) && (undo.splice(undo.indexOf(x), 1), note("plan", "heal", name), await f()) };
+  undo.push(x);
+  setTimeout(() => x.f().catch(harness), ms ?? 0).unref();
+}
+async function stopHub(step, stop) {
+  if (machine.hub === null) return;
+  const gone = new Promise((r) => machine.hub.once("exit", r));
+  stop(machine.hub.pid);
+  gone.then(() => later("start hub", step.for, () => machine.hub === null && machine.startHub()));
+}
+const crashAt = (step) => ({ n: step.n, mode: step.mode, when: step.when ?? opt["crash-when"] });
+
+const DO = {
+  async start(c, s) {
+    chats.set(s.chat, { slot: s.chat, first: s.text.split(" ")[0], id: "", file: "", daemon: 0 });
+    await submit(c, s, { do: "start", text: s.text, cwd: machine.path("work") });
+  },
+  send: (c, s) => submit(c, s, { do: "send", text: s.text, mode: s.mode }),
+  open: (c, s, chat) => chat?.id && act(c, { do: "open", session: refOf(chat) }),
+  leave: (c) => act(c, { do: "leave" }),
+  async stop(c, _, chat) {
+    if ((await act(c, { do: "stop" })).taken && chat) ends.push({ session: chat.id, at: now(), why: "stopped" });
+  },
+  rename: (c, s, chat) => chat?.id && act(c, { do: "rename", session: refOf(chat), title: s.text }),
+  archive: (c, _, chat) => chat?.id && act(c, { do: "archive", session: refOf(chat) }),
+  press: (c, s) => act(c, { do: "press", selector: s.text }),
+  answer: (c, s) => answer(c, s.n ?? 0),
+  remove: (c, s) => pending(c, s),
+  edit: (c, s) => pending(c, s),
+  async kill(_, s, chat) {
+    if (s.on === "hub") return stopHub(s, (pid) => machine.kill(pid));
+    const pid = await daemonOf(chat);
+    if (pid) machine.kill(pid);
+  },
+  term: (_, s) => stopHub(s, (pid) => machine.kill(pid, "SIGTERM")),
+  async crash(_, s, chat) {
+    if (s.on === "hub") return stopHub(s, (pid) => machine.crash(pid, crashAt(s)));
+    const pid = await daemonOf(chat);
+    if (pid) machine.crash(pid, crashAt(s));
+  },
+  restart: () => machine.restartHub(),
+  cut(c, s) {
+    c.link.refuse = true;
+    c.link.reset(s.mode === "silent");
+    later(`cut ${s.on}`, s.for, () => (c.link.refuse = false));
+  },
+  stall(c, s) {
+    if (s.on === "daemons") {
+      // The link between hub and daemons has no wire to hold here; the daemons stand still instead.
+      const pids = [...chats.values()].map((x) => x.daemon).filter(Boolean);
+      for (const pid of pids) machine.kill(pid, "SIGSTOP");
+      return later("stall daemons", s.for, () => pids.filter((p) => machine.alive(p)).forEach((p) => machine.kill(p, "SIGCONT")));
+    }
+    c.link.down = true;
+    later(`stall ${s.on}`, s.for, () => c.link.heal());
+  },
+  async reload(c, s) {
+    if (!c.running) return;
+    await c.stop(s.mode === "crash");
+    later(`reload ${s.on}`, s.for, () => c.start());
+  },
+  async hide(c, s) {
+    if (!c.running) return;
+    await c.show(s.mode);
+    if (s.mode === "offline") {
+      c.link.refuse = true;
+      c.link.reset(true);
+    }
+    later(`hide ${s.on}`, s.for, async () => {
+      c.link.refuse = false;
+      if (c.running) await c.show({ hidden: "visible", frozen: "active", offline: "online" }[s.mode]);
+    });
+  },
+  full: (_, s) => later("full disk", s.for, machine.fill(s.n ?? 0)),
+  slowdisk: (_, s) => later("slow disk", s.for, machine.slowDisk(s.n)),
+  look: (_, s) => look(s.text),
+  settle: () => quiet(calm, false),
+};
+
+async function answer(c, pick) {
+  const batch = (await c?.view())?.open?.questions[0];
+  if (!batch) return false;
+  return (await act(c, { do: "answer", answers: batch.questions.map(() => ["left", "right"][pick % 2]) })).taken;
+}
+async function pending(c, s) {
+  const row = (await c?.view())?.open?.pending.at(-1);
+  if (!row) return;
+  const withdraw = (how) => sent.filter((x) => markersIn(row.text).includes(x.marker)).forEach((x) => (x.withdrawn = how));
+  if (s.do === "remove") {
+    if ((await act(c, { do: "remove-pending", key: row.key })).taken) withdraw("removed");
+  } else if ((await act(c, { do: "edit-pending", key: row.key })).taken) {
+    withdraw("edited");
+    await submit(c, s, { do: "send", text: s.text });
+  }
+}
+
+async function play() {
+  let base = now();
+  let last = 0;
+  if (opt["crash-when"] && !plan.steps.some((s) => s.do === "crash")) {
+    until(60000, () => (identify(), chats.get(1)?.daemon)).then((up) => up && machine.crash(chats.get(1).daemon, crashAt({})));
+  }
+  for (const s of plan.steps) {
+    const at = s.at ?? last;
+    if (opt.gap && at - last > opt.gap) base -= at - last - opt.gap;
+    last = at;
+    while (now() < base + at) {
+      await sleep(Math.min(100, base + at - now()));
+      identify();
+    }
+    const from = now();
+    note("plan", "step", JSON.stringify(s));
+    const c = clients.get(s.on);
+    // Messages, Stop and pending rows go to whatever is on the screen.
+    if (["send", "stop", "edit", "remove"].includes(s.do) && c?.running) s.chat = [...chats.values()].find((x) => x.id && refOf(x) === c.ref())?.slot ?? s.chat;
+    if (DO[s.do] === undefined) throw new Error(`unknown step ${s.do}`);
+    await DO[s.do](c, s, chats.get(s.chat));
+    base += now() - from; // a hand takes time; the plan's pauses are counted from when it is done
+  }
+  await sleep(1000);
+}
+
+// ---- the end ----
+
+// Waits until nothing has happened for `still` ms. Questions are answered on the way.
+async function quiet(still, answering = true) {
+  let was = "";
+  let since = now();
+  for (const end = now() + 300000; now() < end; await sleep(250)) {
+    identify();
+    const is = [...machine.transcripts().map((f) => machine.size(f)), provider.calls.length, machine.ran().length].join();
+    if (is !== was || provider.active > 0 || machine.processes().some((p) => ["sh", "bash", "sleep"].includes(p.name))) {
+      was = is;
+      since = now();
+    }
+    if (now() - since < still) continue;
+    let asked = false;
+    if (answering) for (const c of clients.values()) if (c.running && (await answer(c, 0))) asked = true;
+    if (!asked) return true;
+    since = now();
+  }
+  return false;
+}
+
+async function settle() {
+  note("plan", "settle");
+  for (const x of [...undo]) await x.f();
+  for (const t of machine.tracers) t.stop();
+  if (machine.hub === null) await machine.startHub();
+  for (const c of clients.values()) if (!c.running) await c.start();
+  await sleep(5000);
+  return quiet(calm);
+}
+
+async function harness(e) {
+  console.error(`harness: ${e.stack}`);
+  writeFileSync(path.join(out, "result.json"), `${JSON.stringify({ plan, error: e.message, sent, looks, log }, null, 1)}\n`);
+  await close();
+  process.exit(2);
+}
+async function close() {
+  machine.note = () => {};
+  await browser?.close().catch(() => {});
+  for (const p of profiles.values()) p.proxy.close();
+  provider.close();
+  await machine.close(opt.keep);
+}
+
+async function main() {
+  await machine.layOut({ smallDisk: plan.steps.some((s) => s.do === "full") });
+  note("machine", "root", machine.root);
+  await provider.listen(machine.providerPort);
+  await machine.startHub();
+  const { chromium } = createRequire(import.meta.url)("playwright");
+  browser = await chromium.launch({ headless: !opt.headed });
+  for (const c of plan.clients) {
+    if (c.kind !== "web") throw new Error(`${c.id}: only web clients run here`);
+    await addClient(c);
+  }
+  await sleep(2000);
+  await play();
+  const problems = [];
+  if (!(await settle())) problems.push({ kind: "busy", detail: "still working 5 minutes after the last disturbance" });
+  await look("end");
+  await addClient({ id: "fresh" });
+  await sleep(2000);
+  const shown = {};
+  for (const chat of [...chats.values()].filter((c) => c.id)) {
+    for (const c of clients.values()) {
+      const r = await act(c, { do: "open", session: refOf(chat) });
+      if (!r.taken) problems.push({ kind: "open", detail: `${c.id} cannot open chat ${chat.slot}: ${r.why}` });
+    }
+    await sleep(3000);
+    await look(`chat${chat.slot}`);
+    shown[chat.slot] = {};
+    for (const id of ["fresh", ...clients.keys()]) shown[chat.slot][id] ??= await clients.get(id).view();
+  }
+  const uncaught = Object.fromEntries([...clients.values()].map((c) => [c.id, c.uncaught]));
+  const { problems: found, records } = check({ chats, sent, shown, looks: Object.values(looks.end).map((x) => x.view), provider, ran: machine.ran(), ends, uncaught, stateDir: machine.state });
+  problems.push(...found);
+  save(problems, records);
+  for (const p of problems) console.log(`  ${p.kind}: ${p.detail}`);
+  console.log(`${problems.length} problems; ${path.join(out, "result.json")}`);
+  await close();
+  process.exit(problems.length > 0 ? 1 : 0);
+}
+
+function save(problems, records) {
+  const result = { plan, problems, sent, chats: [...chats.values()].map((c) => ({ ...c, record: records.get(c.slot) })), looks, ran: machine.ran(), calls: provider.calls, ends, log };
+  writeFileSync(path.join(out, "result.json"), `${JSON.stringify(result, null, 1)}\n`);
+  copyFileSync(machine.path("log/hub.log"), path.join(out, "hub.log"));
+  if (existsSync(`${machine.state}/run/logs`)) cpSync(`${machine.state}/run/logs`, path.join(out, "daemons"), { recursive: true });
+  for (const dir of globSync(`${machine.state}/projects/*/{sessions,mutations}`)) if (existsSync(dir)) cpSync(dir, path.join(out, "state", path.basename(dir)), { recursive: true });
+}
+
+process.on("SIGINT", () => harness(new Error("interrupted")));
+process.on("SIGTERM", () => harness(new Error("terminated")));
+setTimeout(() => harness(new Error("the run took more than 15 minutes")), 900000).unref();
+main().catch(harness);

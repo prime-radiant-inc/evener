@@ -1,0 +1,417 @@
+//go:build dst
+
+package sim
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// Plan decides everything about a run. The same plan on the same build gives
+// the same run, event for event. A plan is generated from a seed, and a
+// failing one is cut down to the steps that matter.
+type Plan struct {
+	Seed    uint64       `json:"seed"`            // interleaving, delays and random bytes
+	Yield   int          `json:"yield,omitempty"` // how often a goroutine is interrupted, in 1/1000
+	Slow    int          `json:"slow,omitempty"`  // extra network delay, in ms
+	Think   int          `json:"think,omitempty"` // the longest time the model takes to begin an answer, in ms
+	Clients []ClientPlan `json:"clients"`
+	Steps   []Step       `json:"steps"`
+	Uses    []string     `json:"uses,omitempty"` // features, see Feature
+	Wake    bool         `json:"wake,omitempty"` // at the end, the person goes on in every conversation whose daemon died
+}
+
+// ClientPlan is a device that takes part.
+type ClientPlan struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`              // web, expo or ios
+	Profile string `json:"profile,omitempty"` // tabs of one browser share a profile
+}
+
+// Step is one thing that happens.
+type Step struct {
+	At   int64  `json:"at"` // milliseconds after the installation is up
+	Do   string `json:"do"`
+	On   string `json:"on,omitempty"`   // client, or process: hub, provider, daemon
+	Chat int    `json:"chat,omitempty"` // which conversation, from 1
+	Text string `json:"text,omitempty"`
+	Mode string `json:"mode,omitempty"`
+	N    int    `json:"n,omitempty"`
+	For  int64  `json:"for,omitempty"` // how long a fault lasts, in ms
+	When *When  `json:"when,omitempty"`
+}
+
+// When makes a step wait, not for a time, but for a process to be half way
+// through its work: it is held inside one of its next writes while the step
+// happens. Races that take microseconds are met this way.
+type When struct {
+	On    string `json:"on"` // hub, the daemon of the step's conversation, or a client
+	Op    int    `json:"op"` // the write to stop in; for a client, how many messages reach it first
+	File  string `json:"file,omitempty"`
+	Quiet int64  `json:"quiet,omitempty"` // count only after it has been idle for so many ms
+	After bool   `json:"after,omitempty"`
+	For   int64  `json:"for,omitempty"`
+	Ask   bool   `json:"ask,omitempty"` // for a client: until it shows a question
+	Limit int64  `json:"limit"`         // take the step anyway after so many ms
+}
+
+func (s Step) String() string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// rng is a small seeded generator that belongs to plan making, so plans do not
+// depend on the Go version.
+type rng uint64
+
+func (r *rng) next() uint64 {
+	*r += 0x9e3779b97f4a7c15
+	z := uint64(*r)
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	return z ^ (z >> 31)
+}
+func (r *rng) n(n int) int             { return int(r.next() % uint64(n)) }
+func (r *rng) in(lo, hi int) int       { return lo + r.n(hi-lo+1) }
+func (r *rng) one(percent int) bool    { return r.n(100) < percent }
+func (r *rng) pick(s ...string) string { return s[r.n(len(s))] }
+func (r *rng) pickInt(s ...int) int    { return s[r.n(len(s))] }
+
+// weighted picks an index with the given weights.
+func (r *rng) weighted(w []int) int {
+	sum := 0
+	for _, x := range w {
+		sum += x
+	}
+	at := r.n(sum)
+	for i, x := range w {
+		if at -= x; at < 0 {
+			return i
+		}
+	}
+	return len(w) - 1
+}
+
+// Kinds lists the client kinds a generated plan may use.
+type Kinds []string
+
+// only limits generated plans to these features, for work on one of them.
+var only []string
+
+// Generate makes the plan of a seed.
+func Generate(seed uint64, kinds Kinds) Plan {
+	r := rng(mix(seed ^ 0x9e11))
+	p := Plan{Seed: seed}
+	var uses []*Feature
+	often := []int{0, 15, 40, 100}[r.weighted([]int{25, 35, 30, 10})]
+	for _, f := range features {
+		if (len(only) == 0 && r.one(often)) || slices.Contains(only, f.Name) {
+			uses = append(uses, f)
+			p.Uses = append(p.Uses, f.Name)
+		}
+	}
+	if r.one(60) {
+		p.Yield = []int{1, 5, 20, 100}[r.n(4)]
+	}
+	if r.one(30) {
+		p.Slow = r.in(5, 400)
+	}
+	p.Think = r.pickInt(0, 0, 200, 3000, 20000)
+	n := []int{1, 2, 2, 3}[r.n(4)]
+	for i := range n {
+		c := ClientPlan{Kind: kinds[r.n(len(kinds))]}
+		c.ID = fmt.Sprintf("%s-%d", c.Kind, i+1)
+		if i > 0 && c.Kind == "web" && p.Clients[0].Kind == "web" && r.one(40) {
+			c.Profile = p.Clients[0].profile()
+		}
+		p.Clients = append(p.Clients, c)
+	}
+	g := &generator{r: &r, p: &p, features: uses, open: make([]int, n), down: map[string]int64{}, races: r.pickInt(0, 0, 10, 50)}
+	g.run()
+	p.Wake = r.one(50)
+	return p
+}
+
+func (c ClientPlan) profile() string {
+	if c.Profile != "" {
+		return c.Profile
+	}
+	return "p-" + c.ID
+}
+
+type generator struct {
+	r        *rng
+	p        *Plan
+	features []*Feature // the ones this plan uses
+	at       int64
+	marker   int
+	chats    int
+	open     []int // chat open in each client
+	asked    bool
+	helpers  int
+	down     map[string]int64
+	races    int // how many steps wait for a process to be busy, in percent
+	last     int // the conversation that somebody spoke in last
+	lastBy   int // and the client they used
+}
+
+// target picks the conversation a fault hits: mostly the one in use.
+func (g *generator) target() int {
+	if g.last > 0 && g.r.one(70) {
+		return g.last
+	}
+	return 1 + g.r.n(g.chats)
+}
+
+// react lets somebody go on using the conversation while the fault is fresh.
+func (g *generator) react() {
+	r := g.r
+	switch r.n(3) {
+	case 0:
+		g.at += int64(r.in(0, 20))
+	case 1:
+		g.at += int64(r.in(20, 300))
+	default:
+		g.at += int64(r.in(300, 4000))
+	}
+	c := g.lastBy
+	if r.one(35) {
+		c = r.n(len(g.p.Clients))
+	}
+	if g.open[c] == 0 {
+		g.user()
+		return
+	}
+	id, chat := g.p.Clients[c].ID, g.open[c]
+	switch r.weighted([]int{60, 10, 12, 8, 10}) {
+	case 0:
+		g.send(c, chat, r.pick("", "", "queue"))
+	case 1:
+		g.send(c, chat, "steer")
+	case 2:
+		g.add(Step{Do: "answer", On: id, Chat: chat, N: r.n(2)})
+	case 3:
+		g.add(Step{Do: "stop", On: id, Chat: chat})
+	default:
+		g.user()
+	}
+}
+
+func (g *generator) send(c, chat int, mode string) {
+	g.last, g.lastBy = chat, c
+	g.add(Step{Do: "send", On: g.p.Clients[c].ID, Chat: chat, Text: g.text(), Mode: mode})
+}
+
+func (g *generator) add(s Step) {
+	s.At = g.at
+	if g.races > 0 && s.When == nil && g.r.one(g.races) {
+		w := &When{On: g.r.pick("daemon", "daemon", "hub", "client"), Op: g.r.in(1, 12), Limit: 1500}
+		if w.On == "client" {
+			w.On = g.p.Clients[g.r.n(len(g.p.Clients))].ID
+		} else {
+			w.After, w.For = g.r.one(50), int64(g.r.in(1, 900))
+			if g.r.one(50) {
+				w.File, w.Op = savedFiles[g.r.n(len(savedFiles))], g.r.in(1, 4)
+			}
+		}
+		s.When = w
+	}
+	g.p.Steps = append(g.p.Steps, s)
+}
+
+func (g *generator) gap() {
+	r := g.r
+	switch r.weighted([]int{25, 45, 25, 5}) {
+	case 0:
+		g.at += int64(r.in(0, 20))
+	case 1:
+		g.at += int64(r.in(20, 600))
+	case 2:
+		g.at += int64(r.in(600, 4000))
+	default:
+		g.at += int64(r.in(4000, 40000))
+	}
+}
+
+// text writes a user message with the script the model will follow.
+func (g *generator) text() string {
+	r := g.r
+	g.marker++
+	var b strings.Builder
+	fmt.Fprintf(&b, "m%d", g.marker)
+	weights := []int{100}
+	for _, f := range g.features {
+		weights = append(weights, f.ScriptWeight)
+	}
+	for range r.weighted([]int{45, 35, 15, 5}) {
+		if i := r.weighted(weights); i > 0 {
+			fmt.Fprintf(&b, " [%s]", g.features[i-1].Script(g))
+			continue
+		}
+		switch r.weighted([]int{34, 14, 10, 8, 12, 6, 5, 5, 6}) {
+		case 0:
+			fmt.Fprintf(&b, " [run %d]", r.in(0, 1500))
+		case 1:
+			fmt.Fprintf(&b, " [many %d %d]", r.in(2, 4), r.in(5, 300))
+		case 2:
+			fmt.Fprintf(&b, " [job %d]", r.in(50, 4000))
+		case 3:
+			b.WriteString(" [write]")
+		case 4:
+			b.WriteString(" [ask]")
+		case 5:
+			fmt.Fprintf(&b, " [limit %d]", r.in(1, 2))
+		case 6:
+			fmt.Fprintf(&b, " [broken %d]", r.in(1, 2))
+		case 7:
+			fmt.Fprintf(&b, " [cut %d %d]", r.in(2, 5), r.in(1, 100))
+		case 8:
+			g.helpers++
+			fmt.Fprintf(&b, " [delegate %d %d]", g.helpers, r.in(20, 1500))
+		}
+	}
+	switch r.weighted([]int{40, 40, 20}) {
+	case 0:
+		b.WriteString(" [say]")
+	case 1:
+		fmt.Fprintf(&b, " [say %d %d]", r.in(2, 8), r.in(1, 250))
+	default:
+		fmt.Fprintf(&b, " [wait %d]", r.in(100, 3000))
+	}
+	return b.String()
+}
+
+func (g *generator) run() {
+	r := g.r
+	g.at = int64(r.in(0, 300))
+	first := r.n(len(g.p.Clients))
+	g.start(first)
+	// Longer plans reach more states for the same start-up cost, shorter ones
+	// hide less behind the first failure.
+	steps := []int{r.in(3, 14), r.in(12, 30), r.in(30, 60)}[r.weighted([]int{74, 23, 3})]
+	faults := r.weighted([]int{8, 30, 30, 20, 12}) * (1 + steps/20)
+	for i := range steps {
+		g.gap()
+		left := steps - i
+		if faults > 0 && r.n(left) < faults {
+			faults--
+			g.fault()
+			for r.one(45) {
+				g.react()
+			}
+			continue
+		}
+		g.user()
+	}
+}
+
+func (g *generator) start(c int) {
+	g.chats++
+	g.add(Step{Do: "start", On: g.p.Clients[c].ID, Chat: g.chats, Text: g.text()})
+	g.open[c] = g.chats
+	g.last, g.lastBy = g.chats, c
+}
+
+func (g *generator) user() {
+	r := g.r
+	c := r.n(len(g.p.Clients))
+	id := g.p.Clients[c].ID
+	if g.open[c] == 0 {
+		g.open[c] = 1 + r.n(g.chats)
+		g.add(Step{Do: "open", On: id, Chat: g.open[c]})
+		return
+	}
+	if g.feature(c, func(f *Feature) []Move { return f.User }) {
+		return
+	}
+	chat := g.open[c]
+	switch r.weighted([]int{44, 8, 6, 7, 12, 7, 3, 3, 2, 4, 4}) {
+	case 0:
+		g.send(c, chat, r.pick("", "", "", "queue"))
+	case 1:
+		g.send(c, chat, "steer")
+	case 2:
+		g.add(Step{Do: "stop", On: id, Chat: chat})
+	case 3:
+		if g.chats < 3 {
+			g.start(c)
+		} else {
+			g.send(c, chat, "")
+		}
+	case 4:
+		if r.one(50) {
+			g.add(Step{Do: "answer", On: id, Chat: chat, N: r.n(2)})
+			return
+		}
+		g.marker++
+		g.last, g.lastBy = chat, c
+		g.add(Step{Do: "send", On: id, Chat: chat, Text: fmt.Sprintf("m%d [ask] [say]", g.marker)})
+		g.add(Step{Do: "answer", On: g.p.Clients[r.n(len(g.p.Clients))].ID, Chat: chat, N: r.n(2), When: &When{On: id, Ask: true, Limit: 8000}})
+	case 5:
+		if g.chats > 1 {
+			g.open[c] = 1 + r.n(g.chats)
+		}
+		g.add(Step{Do: "open", On: id, Chat: g.open[c]})
+	case 6:
+		g.add(Step{Do: "rename", On: id, Chat: chat, Text: fmt.Sprintf("title %d", r.n(1000))})
+	case 7:
+		g.open[c] = 0
+		g.add(Step{Do: "leave", On: id})
+	case 8:
+		g.add(Step{Do: "archive", On: id, Chat: chat})
+	case 9:
+		g.add(Step{Do: "remove", On: id, Chat: chat})
+	case 10:
+		g.add(Step{Do: "edit", On: id, Chat: chat, Text: g.text()})
+	}
+}
+
+// hold is how long a fault lasts, in ms.
+func (g *generator) hold() int64 {
+	switch g.r.n(3) {
+	case 0:
+		return int64(g.r.in(1, 200))
+	case 1:
+		return int64(g.r.in(200, 3000))
+	}
+	return int64(g.r.in(3000, 60000))
+}
+
+func (g *generator) fault() {
+	r := g.r
+	i := r.n(len(g.p.Clients))
+	if g.feature(i, func(f *Feature) []Move { return f.Fault }) {
+		return
+	}
+	c, hold := g.p.Clients[i].ID, g.hold
+	switch r.weighted([]int{16, 10, 6, 14, 10, 6, 10, 8, 8, 4, 4, 3, 5}) {
+	case 0:
+		g.add(Step{Do: "kill", On: "hub", For: hold()})
+	case 1: // crash inside one of the next writes
+		g.add(Step{Do: "crash", On: "hub", N: r.in(1, 60), Mode: r.pick("before", "during", "after"), For: hold()})
+	case 2:
+		g.add(Step{Do: "term", On: "hub", For: hold()})
+	case 3:
+		g.add(Step{Do: "crash", On: "daemon", Chat: g.target(), N: r.in(1, 60), Mode: r.pick("before", "during", "after")})
+	case 4:
+		g.add(Step{Do: "kill", On: "daemon", Chat: g.target()})
+	case 5:
+		g.add(Step{Do: "restart", On: "hub"})
+	case 6:
+		g.add(Step{Do: "cut", On: c, Mode: r.pick("reset", "silent"), For: hold()})
+	case 7:
+		g.add(Step{Do: "stall", On: c, For: hold()})
+	case 8:
+		g.add(Step{Do: "reload", On: c, Mode: r.pick("close", "crash"), For: hold()})
+	case 9:
+		g.add(Step{Do: "stall", On: "daemons", For: hold()})
+	case 10:
+		g.add(Step{Do: "full", For: hold(), N: r.n(4000)})
+	case 11:
+		g.add(Step{Do: "slowdisk", For: hold(), N: r.in(5, 500)})
+	case 12:
+		g.add(Step{Do: "hide", On: c, Mode: r.pick("hidden", "frozen", "offline"), For: hold()})
+	}
+}

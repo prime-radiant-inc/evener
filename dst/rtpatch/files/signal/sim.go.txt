@@ -1,0 +1,31 @@
+package signal
+
+import (
+	"os"
+	"simrt"
+)
+
+var simSlot = simrt.NewSlot()
+
+var simZero handlerTable
+
+func simHandlers() *handlerTable {
+	if simrt.Node() == 0 {
+		return &simZero
+	}
+	return simrt.Slot(simSlot, func() any { return new(handlerTable) }).(*handlerTable)
+}
+
+// SimDeliver hands sig to the current node's handlers and reports whether
+// any wanted it; if not, the signal's default action applies.
+func SimDeliver(sig os.Signal) bool {
+	n := signum(sig)
+	h := simHandlers()
+	h.Lock()
+	wanted := n >= 0 && h.ref[n] > 0
+	h.Unlock()
+	if wanted {
+		process(sig)
+	}
+	return wanted
+}

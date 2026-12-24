@@ -1,0 +1,530 @@
+//go:build dst
+
+package kernel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"simrt"
+	"sort"
+	"strconv"
+	"syscall"
+	"time"
+)
+
+// Link is the network between two groups of processes.
+type Link struct {
+	Name     string
+	Min, Max time.Duration // one-way delay of a segment
+	Down     bool          // nothing arrives, nobody is told
+	Refuse   bool          // new connections are refused
+	Window   int           // bytes in flight before a writer waits
+	conns    map[*Conn]bool
+}
+
+// Network carries TCP between simulated processes.
+type Network struct {
+	k        *Kernel
+	ports    map[string]*Listener
+	nextPort int
+	Loopback *Link
+	// LinkOf picks the link for a new connection.
+	LinkOf func(from *Proc, to *Proc) *Link
+	links  []*Link
+	nconn  int
+}
+
+func newNetwork(k *Kernel) *Network {
+	n := &Network{k: k, ports: map[string]*Listener{}, nextPort: 40000}
+	n.Loopback = n.NewLink("loopback", 20*time.Microsecond, 200*time.Microsecond)
+	return n
+}
+
+// NewLink adds a link.
+func (n *Network) NewLink(name string, lo, hi time.Duration) *Link {
+	l := &Link{Name: name, Min: lo, Max: hi, Window: 1 << 20, conns: map[*Conn]bool{}}
+	n.links = append(n.links, l)
+	return l
+}
+
+func (l *Link) delay() time.Duration {
+	if l.Max <= l.Min {
+		return l.Min
+	}
+	return l.Min + time.Duration(simrt.Draw()%uint64(l.Max-l.Min))
+}
+
+// Listener is a listening socket.
+type Listener struct {
+	n      *Network
+	p      *Proc
+	addr   *net.TCPAddr
+	queue  []*Conn
+	wait   chan struct{}
+	closed bool
+}
+
+// Conn is one end of a connection.
+type Conn struct {
+	n         *Network
+	p         *Proc
+	peer      *Conn
+	link      *Link
+	id        int
+	local     net.Addr
+	remote    net.Addr
+	in        []byte
+	inflight  int
+	inErr     error // what a reader sees once in is empty
+	outErr    error // what a writer sees
+	closed    bool
+	server    bool      // the accepting half
+	gone      bool      // the route is lost, see Link.Vanish
+	lastAt    time.Time // when the last segment sent to the peer arrives
+	flying    []func()  // sent, not yet arrived
+	held      []func()  // arrivals waiting for the link to come back
+	rd, wr    deadline
+	readWait  chan struct{}
+	writeWait chan struct{}
+}
+
+type deadline struct {
+	at    time.Time
+	timer *time.Timer
+}
+
+func installNet() {
+	simrt.Dial = func(ctx any, network, address string) (any, error) {
+		c, err := current.Net.dial(ctx.(context.Context), address)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
+	simrt.Listen = func(_ any, network, address string) (any, error) {
+		l, err := current.Net.listen(address)
+		if err != nil {
+			return nil, err
+		}
+		return l, nil
+	}
+}
+
+func (n *Network) listen(address string) (*Listener, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	if port == "0" || port == "" {
+		for {
+			n.nextPort++
+			port = strconv.Itoa(n.nextPort)
+			if n.ports[port] == nil {
+				break
+			}
+		}
+	}
+	if n.ports[port] != nil {
+		return nil, os.NewSyscallError("bind", syscall.EADDRINUSE)
+	}
+	num, err := strconv.Atoi(port)
+	if err != nil {
+		return nil, err
+	}
+	ip := net.ParseIP(host)
+	if host == "localhost" || ip == nil {
+		ip = net.IPv4(127, 0, 0, 1)
+	}
+	p := n.k.self()
+	l := &Listener{n: n, p: p, addr: &net.TCPAddr{IP: ip, Port: num}}
+	n.ports[port] = l
+	p.lists[l] = true
+	return l, nil
+}
+
+func (n *Network) linkOf(from, to *Proc) *Link {
+	if n.LinkOf != nil {
+		if l := n.LinkOf(from, to); l != nil {
+			return l
+		}
+	}
+	return n.Loopback
+}
+
+func (n *Network) dial(ctx context.Context, address string) (*Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	p := n.k.self()
+	l := n.ports[port]
+	link := n.Loopback
+	if l != nil {
+		link = n.linkOf(p, l.p)
+	}
+	for again := time.Second; link.Down; again *= 2 { // the handshake is sent again, as TCP does
+		select {
+		case <-time.After(again):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	select {
+	case <-time.After(2 * link.delay()):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if l = n.ports[port]; l == nil || l.closed || link.Refuse {
+		return nil, os.NewSyscallError("connect", syscall.ECONNREFUSED)
+	}
+	n.nconn++
+	n.nextPort++
+	local := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: n.nextPort}
+	a := &Conn{n: n, p: p, link: link, id: n.nconn, local: local, remote: l.addr}
+	b := &Conn{n: n, p: l.p, link: link, id: n.nconn, local: l.addr, remote: local}
+	a.peer, b.peer, b.server = b, a, true
+	link.conns[a], link.conns[b] = true, true
+	p.conns[a], l.p.conns[b] = true, true
+	l.queue = append(l.queue, b)
+	ring(&l.wait)
+	n.k.Trace.net(p, l.p, "connect", n.nconn, nil)
+	return a, nil
+}
+
+func ring(c *chan struct{}) {
+	if *c != nil {
+		close(*c)
+		*c = nil
+	}
+}
+
+func waitOn(c *chan struct{}) <-chan struct{} {
+	if *c == nil {
+		*c = make(chan struct{})
+	}
+	return *c
+}
+
+func (l *Listener) Accept() (net.Conn, error) {
+	for {
+		if l.closed {
+			return nil, &net.OpError{Op: "accept", Net: "tcp", Addr: l.addr, Err: net.ErrClosed}
+		}
+		if len(l.queue) > 0 {
+			c := l.queue[0]
+			l.queue = l.queue[1:]
+			return c, nil
+		}
+		<-waitOn(&l.wait)
+	}
+}
+
+func (l *Listener) Close() error {
+	if l.closed {
+		return net.ErrClosed
+	}
+	l.closed = true
+	delete(l.n.ports, strconv.Itoa(l.addr.Port))
+	delete(l.p.lists, l)
+	for _, c := range l.queue {
+		c.vanish()
+	}
+	l.queue = nil
+	ring(&l.wait)
+	return nil
+}
+
+func (l *Listener) Addr() net.Addr { return l.addr }
+
+func (c *Conn) Read(b []byte) (int, error) {
+	for {
+		if c.closed {
+			return 0, c.opErr("read", net.ErrClosed)
+		}
+		if c.rd.passed() {
+			return 0, c.opErr("read", os.ErrDeadlineExceeded)
+		}
+		if len(b) == 0 {
+			return 0, nil
+		}
+		if len(c.in) > 0 {
+			n := copy(b, c.in)
+			c.in = c.in[n:]
+			if len(c.in) == 0 {
+				c.in = nil
+			}
+			ring(&c.peer.writeWait)
+			return n, nil
+		}
+		if c.inErr != nil {
+			if errors.Is(c.inErr, io.EOF) {
+				return 0, io.EOF
+			}
+			return 0, c.opErr("read", c.inErr)
+		}
+		<-waitOn(&c.readWait)
+	}
+}
+
+func (c *Conn) Write(b []byte) (int, error) {
+	done := 0
+	for done < len(b) {
+		if c.closed {
+			return done, c.opErr("write", net.ErrClosed)
+		}
+		if c.wr.passed() {
+			return done, c.opErr("write", os.ErrDeadlineExceeded)
+		}
+		if c.outErr != nil {
+			return done, c.opErr("write", c.outErr)
+		}
+		room := c.link.Window - c.inflight - len(c.peer.in)
+		if room <= 0 {
+			<-waitOn(&c.writeWait)
+			continue
+		}
+		n := min(room, len(b)-done)
+		data := append([]byte(nil), b[done:done+n]...)
+		done += n
+		c.inflight += n
+		c.send(func() {
+			c.inflight -= n
+			q := c.peer
+			if q.closed {
+				// Data for a closed socket is answered with a reset.
+				c.send(func() {})
+				c.fail(syscall.EPIPE, syscall.ECONNRESET)
+				return
+			}
+			if q.inErr != nil {
+				return
+			}
+			q.in = append(q.in, data...)
+			c.n.k.Trace.net(c.p, q.p, "deliver", c.id, data)
+			ring(&q.readWait)
+		})
+	}
+	return done, nil
+}
+
+// send runs arrive when a segment sent now reaches the peer. Segments of a
+// connection arrive in the order they were sent.
+func (c *Conn) send(arrive func()) {
+	at := time.Now().Add(c.link.delay())
+	if at.Before(c.lastAt) {
+		at = c.lastAt
+	}
+	c.lastAt = at.Add(1)
+	if c.gone {
+		return // bytes in flight stay unacknowledged
+	}
+	c.flying = append(c.flying, arrive)
+	image := simrt.Node()
+	simrt.SetNode(0)
+	time.AfterFunc(time.Until(at), func() {
+		// Two timers that expire together may run in either order.
+		next := c.flying[0]
+		c.flying = c.flying[1:]
+		if c.gone {
+			return
+		}
+		if c.link.Down || len(c.held) > 0 {
+			c.held = append(c.held, next)
+			return
+		}
+		next()
+	})
+	simrt.SetNode(image)
+}
+
+// Heal brings a link back; what was sent while it was down arrives now, as
+// retransmission would deliver it.
+func (l *Link) Heal() {
+	l.Down = false
+	for _, c := range sortedConns(l.conns) {
+		held := c.held
+		c.held = nil
+		for _, f := range held {
+			f()
+		}
+	}
+}
+
+// Reset breaks every connection on the link. With silent set, only the
+// dialling or accepting half learns at once; the other finds out when it
+// next writes.
+func (l *Link) Reset(silent bool) int {
+	n := 0
+	for _, c := range sortedConns(l.conns) {
+		if c.closed || c.inErr != nil {
+			continue
+		}
+		n++
+		c.held, c.peer.held = nil, nil
+		if silent {
+			q := c.peer
+			c.fail(syscall.ECONNRESET, syscall.ECONNRESET)
+			q.outErr = syscall.ECONNRESET
+			delete(l.conns, q)
+			continue
+		}
+		c.fail(syscall.ECONNRESET, syscall.ECONNRESET)
+		c.peer.fail(syscall.ECONNRESET, syscall.ECONNRESET)
+	}
+	return n
+}
+
+// Vanish makes every connection on the link lead nowhere, as a router that
+// forgot them does. Nobody is told; the side with keepalive notices in minutes.
+func (l *Link) Vanish() {
+	for _, c := range sortedConns(l.conns) {
+		if c.closed || c.inErr != nil || c.gone {
+			continue
+		}
+		c.gone, c.held = true, nil
+		if c.server {
+			time.AfterFunc(150*time.Second, func() { c.fail(syscall.ETIMEDOUT, syscall.ETIMEDOUT) })
+		}
+	}
+}
+
+// Conns counts the open connections on the link.
+func (l *Link) Conns() int { return len(l.conns) / 2 }
+
+func (c *Conn) fail(write, read error) {
+	if c.outErr == nil {
+		c.outErr = write
+	}
+	if c.inErr == nil {
+		c.inErr = read
+	}
+	ring(&c.readWait)
+	ring(&c.writeWait)
+	delete(c.link.conns, c)
+}
+
+// vanish is what the operating system does with a dead process's socket.
+func (c *Conn) vanish() {
+	if c.closed {
+		return
+	}
+	reset := len(c.in) > 0
+	c.closed = true
+	c.release()
+	q := c.peer
+	c.send(func() {
+		if q.closed || q.inErr != nil {
+			return
+		}
+		if reset {
+			q.fail(syscall.ECONNRESET, syscall.ECONNRESET)
+			return
+		}
+		q.inErr = io.EOF
+		q.outErr = syscall.EPIPE
+		ring(&q.readWait)
+		ring(&q.writeWait)
+	})
+}
+
+func (c *Conn) release() {
+	delete(c.link.conns, c)
+	delete(c.p.conns, c)
+	c.rd.stop()
+	c.wr.stop()
+	ring(&c.readWait)
+	ring(&c.writeWait)
+}
+
+func (c *Conn) Close() error {
+	if c.closed {
+		return net.ErrClosed
+	}
+	c.vanish()
+	return nil
+}
+
+// CloseWrite ends the outgoing stream only.
+func (c *Conn) CloseWrite() error {
+	q := c.peer
+	c.outErr = syscall.EPIPE
+	c.send(func() {
+		if q.inErr == nil {
+			q.inErr = io.EOF
+		}
+		ring(&q.readWait)
+	})
+	return nil
+}
+
+func (c *Conn) opErr(op string, err error) error {
+	if e, ok := err.(syscall.Errno); ok {
+		err = os.NewSyscallError(op, e)
+	}
+	return &net.OpError{Op: op, Net: "tcp", Source: c.local, Addr: c.remote, Err: err}
+}
+
+func (c *Conn) LocalAddr() net.Addr  { return c.local }
+func (c *Conn) RemoteAddr() net.Addr { return c.remote }
+
+func (c *Conn) SetDeadline(t time.Time) error {
+	c.rd.set(t, &c.readWait)
+	c.wr.set(t, &c.writeWait)
+	return nil
+}
+func (c *Conn) SetReadDeadline(t time.Time) error  { c.rd.set(t, &c.readWait); return nil }
+func (c *Conn) SetWriteDeadline(t time.Time) error { c.wr.set(t, &c.writeWait); return nil }
+
+func (d *deadline) passed() bool { return !d.at.IsZero() && !time.Now().Before(d.at) }
+func (d *deadline) stop() {
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+}
+func (d *deadline) set(t time.Time, w *chan struct{}) {
+	d.stop()
+	d.at = t
+	if t.IsZero() {
+		return
+	}
+	if wait := time.Until(t); wait > 0 {
+		d.timer = time.AfterFunc(wait, func() { ring(w) })
+	} else {
+		ring(w)
+	}
+}
+
+func sortedConns(m map[*Conn]bool) []*Conn {
+	out := make([]*Conn, 0, len(m))
+	for c := range m {
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].id != out[j].id {
+			return out[i].id < out[j].id
+		}
+		return out[i].local.String() < out[j].local.String()
+	})
+	return out
+}
+
+func sortedListeners(m map[*Listener]bool) []*Listener {
+	out := make([]*Listener, 0, len(m))
+	for l := range m {
+		out = append(out, l)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].addr.Port < out[j].addr.Port })
+	return out
+}
+
+func (c *Conn) String() string { return fmt.Sprintf("conn %d on %s", c.id, c.link.Name) }
+
+// Listening reports whether something accepts connections on port.
+func (n *Network) Listening(port int) bool { return n.ports[strconv.Itoa(port)] != nil }

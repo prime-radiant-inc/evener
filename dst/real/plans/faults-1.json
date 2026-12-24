@@ -1,0 +1,20 @@
+{"seed":7,"slow":60,"clients":[{"id":"web-1","kind":"web","profile":"a"},{"id":"web-2","kind":"web","profile":"a"}],"steps":[
+ {"at":100,"do":"start","on":"web-1","chat":1,"text":"m1 [ask][say 3 50]"},
+ {"at":2500,"do":"answer","on":"web-1","chat":1,"n":1},
+ {"at":3000,"do":"open","on":"web-2","chat":1},
+ {"at":4000,"do":"cut","on":"web-2","mode":"reset","for":1500},
+ {"at":4100,"do":"send","on":"web-1","chat":1,"text":"m2 [run 3000][say]"},
+ {"at":4600,"do":"send","on":"web-1","chat":1,"text":"m3 [say]"},
+ {"at":4900,"do":"look","text":"cut2"},
+ {"at":5000,"do":"remove","on":"web-1","chat":1},
+ {"at":5200,"do":"send","on":"web-1","chat":1,"text":"m4 [say]","mode":"steer"},
+ {"at":8000,"do":"stall","on":"web-1","for":1500},
+ {"at":8200,"do":"send","on":"web-1","chat":1,"text":"m5 [say]"},
+ {"at":8300,"do":"reload","on":"web-1","mode":"crash","for":300},
+ {"at":10000,"do":"kill","on":"hub","for":500},
+ {"at":12000,"do":"hide","on":"web-2","mode":"offline","for":800},
+ {"at":14000,"do":"open","on":"web-2","chat":1},
+ {"at":15000,"do":"send","on":"web-2","chat":1,"text":"m6 [run 5000]"},
+ {"at":17000,"do":"stop","on":"web-2","chat":1},
+ {"at":18000,"do":"archive","on":"web-2","chat":1}
+]}

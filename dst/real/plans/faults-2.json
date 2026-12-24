@@ -1,0 +1,22 @@
+{"seed":9,"clients":[{"id":"web-1","kind":"web"},{"id":"web-2","kind":"web"}],"steps":[
+ {"at":100,"do":"start","on":"web-1","chat":1,"text":"m1 [run 2500][say 3 50]"},
+ {"at":1500,"do":"send","on":"web-1","chat":1,"text":"m2 [say]"},
+ {"at":1700,"do":"edit","on":"web-1","chat":1,"text":"m3 [say]"},
+ {"at":1900,"do":"send","on":"web-1","chat":1,"text":"m4 [say]","mode":"steer"},
+ {"at":2000,"do":"start","on":"web-2","chat":2,"text":"m5 [many 2 100][write][say]"},
+ {"at":4500,"do":"rename","on":"web-2","chat":2,"text":"title 5"},
+ {"at":5000,"do":"term","on":"hub","for":300},
+ {"at":7000,"do":"restart","on":"hub"},
+ {"at":9000,"do":"slowdisk","n":100,"for":1500},
+ {"at":9100,"do":"send","on":"web-2","chat":2,"text":"m6 [say]"},
+ {"at":11000,"do":"stall","on":"daemons","for":700},
+ {"at":11100,"do":"send","on":"web-1","chat":1,"text":"m7 [say]"},
+ {"at":13000,"do":"hide","on":"web-1","mode":"frozen","for":700},
+ {"at":15000,"do":"crash","on":"hub","n":4,"mode":"after","for":300},
+ {"at":15100,"do":"send","on":"web-1","chat":1,"text":"m8 [say]"},
+ {"at":18000,"do":"full","n":100,"for":1500},
+ {"at":18200,"do":"send","on":"web-1","chat":1,"text":"m9 [say]"},
+ {"at":18500,"do":"look","text":"full"},
+ {"at":21000,"do":"reload","on":"web-2","mode":"close","for":200},
+ {"at":22000,"do":"leave","on":"web-1"}
+]}

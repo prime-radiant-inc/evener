@@ -1,0 +1,133 @@
+//go:build dst
+
+package sim
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+)
+
+// Feature is one part of Evener that runs exercise: what people, models and
+// faults do to it, and what must hold when all is quiet again. Features
+// register themselves with Register and know nothing about each other. Every
+// seed uses only some of them, so that rare ones get whole runs to themselves.
+type Feature struct {
+	Name string
+	// Script writes one bracket of a user message, without the brackets, such
+	// as "task 3 10". Its first word is a key of Model. ScriptWeight compares
+	// with the built-in brackets, which add up to 100.
+	Script       func(g *generator) string
+	ScriptWeight int
+	// Model answers one round of a turn for a bracket.
+	Model map[string]func(t *Round, d directive)
+	// User and Fault make a step of client c, or report that there is none to
+	// make now. The weights compare with the built-in steps, which add up to
+	// 100.
+	User  []Move
+	Fault []Move
+	// Do carries out the steps this feature adds.
+	Do map[string]func(r *Runner, c *Client, s Step)
+	// Check looks at the end of a settled run, after every client has opened
+	// every conversation.
+	Check func(r *Runner, e *Evidence)
+}
+
+// Move is a kind of step that plans may contain.
+type Move struct {
+	Weight int
+	Make   func(g *generator, c int) (Step, bool)
+}
+
+// Evidence is what is left at the end of a run.
+type Evidence struct {
+	Records map[int]*Record               // by conversation
+	Shown   map[int]map[string]*PaneState // by conversation and client; "fresh-<kind>" were never used before
+	Views   map[int]map[string]*ViewState // the same, everything the client shows
+}
+
+var features []*Feature
+
+// Register adds a feature. It is called while the package is initialised.
+func Register(f *Feature) *Feature {
+	features = append(features, f)
+	slices.SortFunc(features, func(a, b *Feature) int { return cmp.Compare(a.Name, b.Name) })
+	return f
+}
+
+// Round is the model's side of one round of a turn.
+type Round struct {
+	*Call
+	P     *Provider
+	Mark  string // identifies this answer; must be part of any text
+	s     stream
+	why   string
+	calls int
+}
+
+// Tool calls a tool. Several calls in one round run together.
+func (t *Round) Tool(name string, args map[string]any) {
+	t.s.tool(t.Call, t.calls, name, args)
+	t.calls++
+	t.why = "tool_calls"
+}
+
+// Text says something in passing, before the tool calls of the round.
+func (t *Round) Text(text string) {
+	t.s.delta(map[string]any{"role": "assistant", "content": t.Mark + " " + text})
+}
+
+// ID names a call of this round uniquely in the run.
+func (t *Round) ID(i int) string { return fmt.Sprintf("%s.%d.%d#%d", t.Marker, t.Round, i, t.Try) }
+
+func modelVerb(verb string) func(t *Round, d directive) {
+	for _, f := range features {
+		if fn := f.Model[verb]; fn != nil {
+			return fn
+		}
+	}
+	return nil
+}
+
+func stepVerb(do string) func(r *Runner, c *Client, s Step) {
+	for _, f := range features {
+		if fn := f.Do[do]; fn != nil {
+			return fn
+		}
+	}
+	return nil
+}
+
+// choose returns one move of the active features with a chance that fits their
+// weights, given that the built-in moves weigh 100.
+func (g *generator) choose(moves func(f *Feature) []Move) *Move {
+	var all []Move
+	weights := []int{100}
+	for _, f := range g.features {
+		for _, m := range moves(f) {
+			all = append(all, m)
+			weights = append(weights, m.Weight)
+		}
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	if i := g.r.weighted(weights); i > 0 {
+		return &all[i-1]
+	}
+	return nil
+}
+
+// feature adds a step of an active feature. It reports false when the built-in
+// steps have their turn.
+func (g *generator) feature(c int, moves func(f *Feature) []Move) bool {
+	m := g.choose(moves)
+	if m == nil {
+		return false
+	}
+	s, ok := m.Make(g, c)
+	if ok {
+		g.add(s)
+	}
+	return ok
+}

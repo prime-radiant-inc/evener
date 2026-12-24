@@ -1,0 +1,129 @@
+//go:build dst
+
+package sim
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// Record is a conversation as saved on disk.
+type Record struct {
+	Entries []Entry
+	Torn    bool // the last line was cut short
+}
+
+// Entry is one saved line.
+type Entry struct {
+	Seq   int
+	Kind  string
+	Turn  string
+	Text  string
+	Calls []SavedCall
+	Raw   string
+	// Attention names the notice that the entry delivers, if it does.
+	Attention string
+	// Final marks an answer that ended its turn.
+	Final bool
+	// Said names the call whose words the entry marks as given to the person.
+	Said string
+}
+
+// SavedCall is a tool call or its result inside an entry.
+type SavedCall struct {
+	ID     string
+	Name   string
+	Result bool
+	Text   string
+}
+
+// ReadRecord parses a transcript file.
+func ReadRecord(file string) (*Record, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	r := &Record{}
+	lines := bytes.Split(b, []byte("\n"))
+	for i, line := range lines {
+		if len(line) == 0 {
+			continue
+		}
+		x, ok := parseEntry(line)
+		if !ok {
+			if i == len(lines)-1 {
+				r.Torn = true
+				continue
+			}
+			return r, fmt.Errorf("line %d of %s is damaged: %.200q", i+1, file, line)
+		}
+		if x.Kind != "" {
+			r.Entries = append(r.Entries, x)
+		}
+	}
+	return r, nil
+}
+
+// parseEntry reads one line. A line that is not an entry has no Kind.
+func parseEntry(line []byte) (Entry, bool) {
+	var e struct {
+		Kind string `json:"kind"`
+		Seq  int    `json:"seq"`
+		Turn struct {
+			Kind        string `json:"kind"`
+			TurnID      string `json:"turn_id"`
+			Attention   string `json:"attention_id"`
+			Communicate struct {
+				EndTurn bool   `json:"end_turn"`
+				CallID  string `json:"call_id"`
+			} `json:"communicate"`
+			Message struct {
+				Content []struct {
+					Kind       string     `json:"kind"`
+					Text       string     `json:"text"`
+					ToolCall   *savedTool `json:"tool_call"`
+					ToolResult *struct {
+						ID      string          `json:"tool_call_id"`
+						Content json.RawMessage `json:"content"`
+					} `json:"tool_result"`
+				} `json:"content"`
+			} `json:"message"`
+		} `json:"turn"`
+	}
+	if json.Unmarshal(line, &e) != nil {
+		return Entry{}, false
+	}
+	if e.Kind != "entry" {
+		return Entry{}, true
+	}
+	x := Entry{Seq: e.Seq, Kind: e.Turn.Kind, Turn: e.Turn.TurnID, Raw: string(line), Attention: e.Turn.Attention, Final: e.Turn.Communicate.EndTurn, Said: e.Turn.Communicate.CallID}
+	var text []string
+	for _, c := range e.Turn.Message.Content {
+		if c.Text != "" {
+			text = append(text, c.Text)
+		}
+		if c.ToolCall != nil {
+			x.Calls = append(x.Calls, SavedCall{ID: c.ToolCall.ID, Name: c.ToolCall.Name})
+			if c.ToolCall.Name == "communicate" { // this is how a model speaks to the user
+				text = append(text, c.ToolCall.Arguments.Content)
+			}
+		}
+		if c.ToolResult != nil {
+			x.Calls = append(x.Calls, SavedCall{ID: c.ToolResult.ID, Result: true, Text: string(c.ToolResult.Content)})
+		}
+	}
+	x.Text = strings.Join(text, "\n")
+	return x, true
+}
+
+type savedTool struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments struct {
+		Content string `json:"content"`
+		Next    string `json:"next"`
+	} `json:"arguments"`
+}

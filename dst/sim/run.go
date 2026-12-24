@@ -1,0 +1,683 @@
+//go:build dst
+
+package sim
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"primeradiant.com/evener/dst/kernel"
+)
+
+// Submission is one message a user handed to a client.
+type Submission struct {
+	Marker string `json:"marker"`
+	Client string `json:"client"`
+	Chat   int    `json:"chat"`
+	Mode   string `json:"mode,omitempty"`
+	At     int64  `json:"at"`
+	Taken  bool   `json:"taken"`
+	Why    string `json:"why,omitempty"` // why the client refused it
+	// Withdrawn is set when the user took the message back or replaced it.
+	Withdrawn string `json:"withdrawn,omitempty"`
+	starting  bool   // the first message of a new session
+	boot      int    // which start of the client took it
+}
+
+// Chat is one conversation of the plan.
+type Chat struct {
+	Slot   int
+	First  string // marker of its first message
+	ID     string // session id, once the daemon has written it
+	File   string
+	Daemon *kernel.Proc
+}
+
+// Runner carries out a plan.
+type Runner struct {
+	W        *World
+	Plan     Plan
+	Sent     []*Submission
+	Chats    map[int]*Chat
+	links    map[string]*kernel.Link
+	restores []*restore
+	Restarts int
+	Film     *Film
+	Ends     []End
+	acting   map[string]func(taken bool, why string) // actions a client has yet to finish
+	noise    *Noise                                  // counts while the runner listens
+	answered map[string]time.Duration                // by client and batch: when a question was answered
+	vanished time.Duration                           // when connections last led nowhere
+	tookBy   map[string]*Client                      // by marker: the client that last took it
+}
+
+type restore struct {
+	name string
+	f    func()
+	done bool
+}
+
+func (r *Runner) client(id string) *Client {
+	for _, c := range r.W.Clients {
+		if c.ID == id {
+			return c
+		}
+	}
+	return nil
+}
+
+// later undoes a fault after d, or when the run settles.
+func (r *Runner) later(name string, d int64, f func()) {
+	t := r.disturb(name)
+	t.to = lasting
+	x := &restore{name: name, f: func() {
+		t.to = r.W.Now()
+		f()
+	}}
+	r.restores = append(r.restores, x)
+	r.W.After(ms2(int(d)), func() {
+		if !x.done {
+			x.done = true
+			x.f()
+		}
+	})
+}
+
+func (r *Runner) heal() {
+	for _, x := range r.restores {
+		if !x.done {
+			x.done = true
+			x.f()
+		}
+	}
+}
+
+// Begin brings the installation up and connects the clients.
+func (r *Runner) Begin(hosts map[string]*Host) error {
+	w := r.W
+	r.Chats = map[int]*Chat{}
+	r.links = map[string]*kernel.Link{}
+	r.setupNetwork()
+	r.watch()
+	r.watchProcesses()
+	if r.Film != nil {
+		r.film(r.Film)
+	}
+	r.acting = map[string]func(bool, string){}
+	r.tookBy = map[string]*Client{}
+	r.answered = map[string]time.Duration{}
+	w.OnAct = func(id string, taken bool, why string) {
+		if f := r.acting[id]; f != nil {
+			delete(r.acting, id)
+			f(taken, why)
+		}
+	}
+	if err := w.StartProvider(); err != nil {
+		return err
+	}
+	if err := w.StartHub(); err != nil {
+		return err
+	}
+	hub := func() bool { return w.K.Net.Listening(w.HubPort) }
+	if !w.Run(30*time.Second, hub) {
+		w.fault("start", "the hub did not start within 30 s")
+		return nil
+	}
+	for _, c := range r.Plan.Clients {
+		h := hosts[c.Kind]
+		if h == nil {
+			return fmt.Errorf("no %s client host", c.Kind)
+		}
+		if err := w.NewClient(h, c.ID, c.profile()).Start(); err != nil {
+			return err
+		}
+	}
+	w.Run(2*time.Second, nil)
+	return nil
+}
+
+func (r *Runner) setupNetwork() {
+	n := r.W.K.Net
+	lo, hi := 20*time.Microsecond, 400*time.Microsecond
+	slow := ms2(r.Plan.Slow)
+	r.links["daemons"] = n.NewLink("daemons", lo, hi)
+	r.links["model"] = n.NewLink("model", lo, hi)
+	for _, c := range r.Plan.Clients {
+		r.links[c.ID] = n.NewLink(c.ID, lo+slow/2, hi+slow)
+	}
+	n.LinkOf = func(from, to *kernel.Proc) *kernel.Link {
+		if l := r.links[from.Label]; l != nil {
+			return l
+		}
+		if to.Label == "provider" {
+			return r.links["model"]
+		}
+		if from.Label == "hub" && to.Label != "hub" {
+			return r.links["daemons"]
+		}
+		return nil
+	}
+}
+
+var transcriptFile = regexp.MustCompile(`/sessions/([0-9A-Za-z]+)\.transcript\.jsonl$`)
+
+// watch learns which session and daemon belong to each conversation.
+func (r *Runner) watch() {
+	r.W.K.Trace.OnWrite = func(p *kernel.Proc, path string, data []byte) {
+		if r.noise != nil {
+			r.noise.Writes++
+			r.noise.Files[r.W.K.Short(path)]++
+		}
+		m := transcriptFile.FindStringSubmatch(path)
+		if m == nil {
+			return
+		}
+		r.W.saved++
+		for _, c := range r.Chats {
+			if c.ID == m[1] {
+				c.Daemon = p
+				return
+			}
+			if c.ID == "" && strings.Contains(string(data), c.First+" [") {
+				c.ID, c.File, c.Daemon = m[1], path, p
+				return
+			}
+		}
+	}
+}
+
+func markerOf(text string) string {
+	m, _, _ := strings.Cut(text, " ")
+	return m
+}
+
+// onScreen is the conversation that a client shows, or planned if none.
+func (r *Runner) onScreen(c *Client, planned int) int {
+	if c != nil {
+		if v := c.Look(); v != nil && v.Open != nil {
+			for _, x := range r.Chats {
+				if x.ID != "" && v.Open.Ref == r.refOf(x) {
+					return x.Slot
+				}
+			}
+		}
+	}
+	return planned
+}
+
+// Do carries out one step.
+func (r *Runner) Do(s Step) {
+	w := r.W
+	w.K.Trace.Note("plan", "step", s.String())
+	c := r.client(s.On)
+	switch s.Do {
+	case "send", "stop", "edit", "remove": // these go to whatever is on the screen
+		s.Chat = r.onScreen(c, s.Chat)
+	}
+	chat := r.Chats[s.Chat]
+	if faultSteps[s.Do] {
+		r.disturb(s.Do)
+	}
+	switch s.Do {
+	case "start":
+		r.Chats[s.Chat] = &Chat{Slot: s.Chat, First: markerOf(s.Text)}
+		r.submit(c, s, map[string]any{"do": "start", "text": s.Text, "cwd": w.path("work")})
+	case "send":
+		r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": orAuto(s.Mode)})
+	case "open":
+		if chat != nil && chat.ID != "" {
+			r.act(c, map[string]any{"do": "open", "session": "local:" + chat.ID})
+		}
+	case "leave":
+		r.act(c, map[string]any{"do": s.Do})
+	case "stop":
+		stopped := func(taken bool, _ string) {
+			if taken && chat != nil {
+				r.Ends = append(r.Ends, End{chat.ID, w.Now().Microseconds(), "stopped"})
+			}
+		}
+		if ok, why := r.actThen(c, map[string]any{"do": "stop"}, stopped); ok {
+			stopped(true, why)
+		}
+	case "rename":
+		if chat != nil && chat.ID != "" {
+			r.act(c, map[string]any{"do": "rename", "session": "local:" + chat.ID, "title": s.Text})
+		}
+	case "archive":
+		if chat != nil && chat.ID != "" {
+			r.act(c, map[string]any{"do": "archive", "session": "local:" + chat.ID})
+		}
+	case "answer":
+		r.answer(c, s.N)
+	case "remove", "edit":
+		r.pending(c, s)
+	case "kill":
+		if s.On == "hub" {
+			r.stopHub(s, func(p *kernel.Proc) { w.K.Kill(p, "killed by the plan") })
+		} else if chat != nil && chat.Daemon != nil {
+			w.K.Kill(chat.Daemon, "killed by the plan")
+		}
+	case "term":
+		r.stopHub(s, func(p *kernel.Proc) { w.K.Signal(p, syscall.SIGTERM) })
+	case "crash":
+		at := map[string]kernel.CrashPoint{"during": kernel.During, "after": kernel.After}[s.Mode]
+		if s.On == "hub" {
+			r.stopHub(s, func(p *kernel.Proc) { arm(p, s, at) })
+		} else if chat != nil && chat.Daemon != nil && !chat.Daemon.Exited {
+			arm(chat.Daemon, s, at)
+		}
+	case "restart":
+		_, _ = w.K.Start(kernel.Spec{Label: "restarter", Exe: w.path("bin/evener"), Argv: []string{w.path("bin/evener"), "hub", "restart"},
+			Env: w.env(), Cwd: w.path("home"), Stdout: w.path("log/restart.log")})
+	case "cut":
+		l := r.links[s.On]
+		l.Refuse = true
+		l.Reset(s.Mode == "silent")
+		r.later("cut "+s.On, s.For, func() { l.Refuse = false })
+	case "vanish":
+		r.links[s.On].Vanish()
+		r.vanished = w.Now()
+	case "stall":
+		l := r.links[s.On]
+		l.Down = true
+		r.later("stall "+s.On, s.For, l.Heal)
+	case "reload":
+		if c.Running() {
+			c.Stop(s.Mode == "crash")
+			r.later("reload "+s.On, s.For, func() { _ = c.Start() })
+		}
+	case "hide":
+		if c.Running() {
+			c.do(map[string]any{"op": "visibility", "state": s.Mode})
+			back := "visible"
+			if s.Mode == "offline" {
+				back = "online"
+				r.links[s.On].Refuse = true
+				r.links[s.On].Reset(true)
+			}
+			r.later("hide "+s.On, s.For, func() {
+				r.links[s.On].Refuse = false
+				if c.Running() {
+					c.do(map[string]any{"op": "visibility", "state": back})
+				}
+			})
+		}
+	case "full":
+		w.K.Disk.FullAfter = int64(s.N)
+		r.later("full disk", s.For, func() { w.K.Disk.Full, w.K.Disk.FullAfter = false, -1 })
+	case "slowdisk":
+		w.K.Disk.SyncDelay = ms2(s.N)
+		r.later("slow disk", s.For, func() { w.K.Disk.SyncDelay = 0 })
+	default:
+		if do := stepVerb(s.Do); do != nil {
+			do(r, c, s)
+			return
+		}
+		w.fault("harness", "unknown step "+s.Do)
+	}
+}
+
+// faultSteps are the steps that disturb the installation.
+var faultSteps = map[string]bool{
+	"kill": true, "term": true, "crash": true, "restart": true, "cut": true, "vanish": true, "stall": true, "reload": true, "hide": true,
+	"full": true, "slowdisk": true,
+}
+
+func arm(p *kernel.Proc, s Step, at kernel.CrashPoint) {
+	if s.Text != "" {
+		p.CrashAtFile(s.Text, s.N, at)
+		return
+	}
+	p.CrashAt(s.N, at)
+}
+
+func orAuto(mode string) string {
+	if mode == "" {
+		return "auto"
+	}
+	return mode
+}
+
+// stopHub ends the hub some way and starts it again later, as its service
+// manager would.
+func (r *Runner) stopHub(s Step, stop func(p *kernel.Proc)) {
+	w := r.W
+	p := w.Hub
+	if p == nil || p.Exited || p.Ending {
+		return
+	}
+	prev := w.K.OnExit
+	w.K.OnExit = func(x *kernel.Proc) {
+		if prev != nil {
+			prev(x)
+		}
+		if x == p {
+			w.K.OnExit = prev
+			r.later("start hub", s.For, func() {
+				if w.Hub.Exited {
+					r.Restarts++
+					_ = w.StartHub()
+				}
+			})
+		}
+	}
+	stop(p)
+}
+
+func (r *Runner) act(c *Client, action map[string]any) (bool, string) {
+	return r.actThen(c, action, nil)
+}
+
+// actThen performs an action. If the client can only finish it later, done
+// hears how it ended; otherwise the result says so at once.
+func (r *Runner) actThen(c *Client, action map[string]any, done func(taken bool, why string)) (bool, string) {
+	if c == nil || !c.Running() {
+		return false, "the client is not running"
+	}
+	taken, why, pending := c.Act(action)
+	if pending != "" {
+		why = "pending"
+		if done != nil {
+			r.acting[pending] = done
+		}
+	}
+	r.W.K.Trace.Note(c.ID, "act", fmt.Sprintf("%v taken=%v %s", action["do"], taken, why))
+	if !taken {
+		r.refused(c, fmt.Sprint(action["do"]), why)
+	}
+	return taken, why
+}
+
+func (r *Runner) submit(c *Client, s Step, action map[string]any) {
+	x := &Submission{Marker: markerOf(s.Text), Client: s.On, Chat: s.Chat, Mode: s.Mode, At: r.W.Now().Microseconds()}
+	r.Sent = append(r.Sent, x)
+	if c == nil || !c.Running() {
+		x.Why = "the client is not running"
+		return
+	}
+	if held := r.pressAgain(c, action["do"] == "start", x.Marker); held != "" {
+		x.Why = "the box still holds " + held
+		return
+	}
+	x.starting, x.boot = action["do"] == "start", c.Boot
+	taken, why, pending := c.Act(action)
+	note := func(taken bool, why string) {
+		x.Taken, x.Why = taken, why
+		if taken {
+			r.tookBy[x.Marker] = c
+		} else {
+			r.refused(c, "take message "+x.Marker, why)
+		}
+		r.W.K.Trace.Note(x.Client, "sent", fmt.Sprintf("%s taken=%v %s", x.Marker, taken, why))
+	}
+	if pending != "" {
+		x.Why = "the form never became ready"
+		r.acting[pending] = note
+		return
+	}
+	note(taken, why)
+}
+
+// pressAgain sends the text that an earlier send left in the box, as the
+// person who typed it would before typing anything else. It returns the marker
+// of the text that is still there. The text of next is what the person wants to
+// send now, such as a waiting message that was opened for editing. Tabs of one
+// browser share their unsent text, so a person leaves alone what they already
+// sent from another tab.
+func (r *Runner) pressAgain(c *Client, starting bool, next string) string {
+	left := func() string {
+		v := c.Look()
+		text := ""
+		switch {
+		case v == nil:
+		case starting && v.Starting != nil:
+			text = v.Starting.Draft.Text
+		case !starting && v.Open != nil:
+			text = v.Open.Draft.Text
+		}
+		m := markersIn(text)
+		if len(m) == 0 || m[0] == next {
+			return ""
+		}
+		if by := r.tookBy[m[0]]; by != nil && by != c && by.Profile != "" && by.Profile == c.Profile {
+			return ""
+		}
+		return m[0]
+	}
+	held := left()
+	if held == "" {
+		return ""
+	}
+	do := "send"
+	if starting {
+		do = "start"
+	}
+	r.act(c, map[string]any{"do": do})
+	r.W.Run(100*time.Millisecond, nil)
+	if again := left(); again != "" {
+		return again
+	}
+	r.tookBy[held] = c
+	return ""
+}
+
+// ViewState is the part of a client's view the checks use.
+type ViewState struct {
+	Connected bool       `json:"connected"`
+	Phase     string     `json:"phase"`
+	Path      string     `json:"path"`
+	Sessions  []Listed   `json:"sessions"`
+	Open      *PaneState `json:"open"`
+	Starting  *struct {
+		Draft Draft  `json:"draft"`
+		Error string `json:"error"`
+	} `json:"starting"`
+	Toasts []string `json:"toasts"`
+}
+
+// Listed is a session in the list of a client.
+type Listed struct {
+	Ref      string `json:"ref"`
+	Title    string `json:"title"`
+	Status   string `json:"status"`
+	NeedsYou bool   `json:"needsYou"`
+	Unread   bool   `json:"unread"`
+}
+
+// Draft is unsent text.
+type Draft struct {
+	Text   string   `json:"text"`
+	Images []string `json:"images"`
+}
+
+// PaneState is one open conversation as shown.
+type PaneState struct {
+	Ref       string `json:"ref"`
+	Title     string `json:"title"`
+	Status    string `json:"status"`
+	Loading   bool   `json:"loading"`
+	Error     string `json:"error"`
+	Rows      []Row  `json:"rows"`
+	Pending   []Row  `json:"pending"`
+	Draft     Draft  `json:"draft"`
+	CanSend   bool   `json:"canSend"`
+	CanStop   bool   `json:"canStop"`
+	HasOlder  bool   `json:"hasOlder"`
+	Questions []struct {
+		Batch     string `json:"batch"`
+		Sending   bool   `json:"sending"`
+		Questions []struct {
+			Key string `json:"key"`
+		} `json:"questions"`
+	} `json:"questions"`
+}
+
+// Row is one row of a conversation as shown.
+type Row struct {
+	Key      string   `json:"key"`
+	Kind     string   `json:"kind"`
+	Text     string   `json:"text"`
+	Status   string   `json:"status"`
+	State    string   `json:"state"`
+	Error    string   `json:"error"`
+	Output   string   `json:"output"`
+	Images   []string `json:"images"`
+	Controls []string `json:"controls"`
+	Caption  string   `json:"caption"`
+	Call     string   `json:"call"`
+	Tool     string   `json:"tool"`
+	Partial  bool     `json:"partial"` // the body loads when a reader opens the row
+}
+
+// Look reads what a client shows.
+func (c *Client) Look() *ViewState {
+	if !c.Running() {
+		return nil
+	}
+	raw := c.View()
+	if raw == nil {
+		return nil
+	}
+	v := &ViewState{}
+	if err := json.Unmarshal(raw, v); err != nil {
+		c.w.fault("harness", fmt.Sprintf("%s view: %v", c.ID, err))
+		return nil
+	}
+	return v
+}
+
+func (r *Runner) answer(c *Client, pick int) bool {
+	if c == nil {
+		return false
+	}
+	v := c.Look()
+	if v == nil || v.Open == nil || len(v.Open.Questions) == 0 {
+		return false
+	}
+	var answers []string
+	for range v.Open.Questions[0].Questions {
+		answers = append(answers, []string{"left", "right"}[pick%2])
+	}
+	taken, _ := r.act(c, map[string]any{"do": "answer", "answers": answers})
+	if taken {
+		key := c.ID + " " + v.Open.Questions[0].Questions[0].Key
+		if at, ok := r.answered[key]; ok && r.calm(at, 10*time.Second, 5*time.Second) {
+			r.W.fault("refused", fmt.Sprintf("%s asks again a question that was answered at %v", c.ID, at))
+		}
+		r.answered[key] = r.W.Now()
+	}
+	return taken
+}
+
+func (r *Runner) pending(c *Client, s Step) {
+	if c == nil {
+		return
+	}
+	v := c.Look()
+	if v == nil || v.Open == nil || len(v.Open.Pending) == 0 {
+		return
+	}
+	row := v.Open.Pending[len(v.Open.Pending)-1]
+	was := markerOf(row.Text)
+	action, how := map[string]any{"do": "remove-pending", "key": row.Key}, "removed"
+	if s.Do == "edit" {
+		action, how = map[string]any{"do": "edit-pending", "key": row.Key, "text": s.Text}, "edited"
+	}
+	done := func(taken bool, _ string) {
+		if !taken {
+			return
+		}
+		r.withdraw(was, how)
+		if s.Do == "edit" {
+			r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
+		}
+	}
+	if taken, why := r.actThen(c, action, done); taken {
+		done(true, why)
+	}
+}
+
+func (r *Runner) withdraw(marker, how string) {
+	for _, x := range r.Sent {
+		if x.Marker == marker {
+			x.Withdrawn = how
+		}
+	}
+}
+
+// await lets the installation run until the condition of a step holds, and
+// returns how long that took.
+func (r *Runner) await(s Step) time.Duration {
+	w, start := r.W, time.Now()
+	if c := r.client(s.When.On); c != nil {
+		from, seen := c.frames, -1
+		w.Run(ms2(int(s.When.Limit)), func() bool {
+			if s.When.Ask {
+				if c.did == seen {
+					return false
+				}
+				seen = c.did
+				v := c.Look()
+				return v != nil && v.Open != nil && len(v.Open.Questions) > 0
+			}
+			return c.frames >= from+s.When.Op
+		})
+		return time.Since(start)
+	}
+	p := w.Hub
+	if s.When.On == "daemon" {
+		c := r.Chats[s.Chat]
+		if c == nil {
+			return 0
+		}
+		p = c.Daemon
+	}
+	if p == nil || p.Exited || p.Ending {
+		return 0
+	}
+	met := false
+	p.HoldAt(&kernel.Hold{
+		Op: s.When.Op, File: s.When.File, Quiet: ms2(int(s.When.Quiet)), After: s.When.After, For: ms2(int(s.When.For)),
+		Begin: func() { met = true },
+	})
+	w.Run(ms2(int(s.When.Limit)), func() bool { return met })
+	p.HoldAt(nil)
+	return time.Since(start)
+}
+
+// Play runs the steps of the plan.
+func (r *Runner) Play() {
+	w := r.W
+	base := time.Now()
+	for _, s := range r.Plan.Steps {
+		if wait := time.Until(base.Add(ms2(int(s.At)))); wait > 0 {
+			w.Run(wait, nil)
+		}
+		if s.When != nil {
+			base = base.Add(r.await(s))
+		}
+		if w.stopped() {
+			return
+		}
+		r.Do(s)
+	}
+	w.Run(time.Second, nil)
+}
+
+func (w *World) stopped() bool {
+	for _, p := range w.Problems {
+		if p.Kind == "spin" || p.Kind == "harness" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runner) refOf(c *Chat) string { return "local:" + c.ID }
+
+func base(path string) string { return filepath.Base(path) }

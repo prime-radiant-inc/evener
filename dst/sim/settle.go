@@ -1,0 +1,168 @@
+//go:build dst
+
+package sim
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// activity counts what cannot go on forever once users stop acting.
+func (r *Runner) activity() (n int, busy bool) {
+	w := r.W
+	n = w.saved + len(w.Provider.Calls) + len(w.Ran)
+	if w.Provider.active > 0 {
+		busy = true
+	}
+	for _, p := range w.K.Procs() {
+		if strings.HasPrefix(p.Label, "sh[") || strings.HasPrefix(p.Label, "bash[") {
+			busy = true
+		}
+	}
+	return n, busy
+}
+
+// quiet runs until the installation has done nothing for calm, or limit has
+// passed. Questions to the user are answered on the way.
+func (r *Runner) quiet(calm, limit time.Duration) bool {
+	w := r.W
+	end := time.Now().Add(limit)
+	last, since := -1, time.Now()
+	for time.Now().Before(end) && !w.stopped() {
+		n, busy := r.activity()
+		if n != last || busy {
+			last, since = n, time.Now()
+		}
+		if time.Since(since) >= calm {
+			if !r.answerAll() {
+				return true
+			}
+			since = time.Now()
+		}
+		w.Run(time.Second, nil)
+	}
+	return false
+}
+
+// answerAll answers every question some client shows. It reports whether
+// there was one.
+func (r *Runner) answerAll() bool {
+	found := false
+	for _, c := range r.W.Clients {
+		if r.answer(c, 0) {
+			found = true
+			r.W.Run(500*time.Millisecond, nil)
+		}
+	}
+	return found
+}
+
+// Settle ends the disturbances, brings everything back and lets the
+// installation finish its work, as it must without further help.
+func (r *Runner) Settle() {
+	w := r.W
+	w.K.Trace.Note("plan", "settle", "")
+	r.heal()
+	for _, p := range w.K.Procs() {
+		p.CrashNever()
+	}
+	for w.Hub.Ending {
+		w.Run(100*time.Millisecond, nil)
+	}
+	if w.Hub.Exited {
+		r.Restarts++
+		_ = w.StartHub()
+	}
+	for _, c := range w.Clients {
+		if !c.Running() {
+			_ = c.Start()
+		}
+	}
+	w.Run(5*time.Second, nil)
+	if r.vanished > 0 { // clients find out by their heartbeats
+		w.Run(r.vanished+2*time.Minute-w.Now(), nil)
+	}
+	r.retryFirst()
+	r.settled()
+	for _, c := range w.Clients {
+		if c.Running() {
+			r.pressAgain(c, true, "")
+			r.pressAgain(c, false, "")
+		}
+	}
+	r.settled()
+	if r.Plan.Wake {
+		r.wake()
+	}
+	r.listen(2 * time.Minute)
+}
+
+// retryFirst presses Retry in clients whose first connection failed; that they
+// do not retry by themselves is case C01.
+func (r *Runner) retryFirst() {
+	for _, c := range r.W.Clients {
+		if v := c.Look(); v != nil && !v.Connected && !c.joined {
+			r.W.known("C01", c.ID+" was started while the hub was away and waits for Retry")
+			r.act(c, map[string]any{"do": "press", "label": "Retry"})
+			r.W.Run(2*time.Second, nil)
+		}
+	}
+}
+
+// wake sends one more message to every conversation whose daemon died, which
+// starts it again and must finish what it had accepted.
+func (r *Runner) wake() {
+	for _, chat := range r.chats() {
+		if chat.ID == "" || chat.Daemon == nil || !chat.Daemon.Exited {
+			continue
+		}
+		c := r.W.Clients[int(r.Plan.Seed)%len(r.W.Clients)]
+		r.act(c, map[string]any{"do": "open", "session": r.refOf(chat)})
+		r.W.Run(2*time.Second, nil)
+		s := Step{Do: "send", On: c.ID, Chat: chat.Slot, Text: fmt.Sprintf("m%d [say]", 900+chat.Slot)}
+		r.W.K.Trace.Note("plan", "step", s.String())
+		r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": "auto"})
+		r.settled()
+	}
+}
+
+func (r *Runner) settled() {
+	if !r.quiet(20*time.Second, 5*time.Minute) && !r.W.stopped() {
+		r.W.fault("busy", "still working 5 minutes after the last disturbance")
+	}
+}
+
+// scrollUp loads the older part of a long conversation, page by page.
+func (r *Runner) scrollUp(c *Client, chat *Chat) *ViewState {
+	v := c.Look()
+	for range 30 {
+		if v == nil || v.Open == nil || !v.Open.HasOlder {
+			return v
+		}
+		had := len(v.Open.Rows)
+		taken, why := r.act(c, map[string]any{"do": "load-older"})
+		r.W.Run(time.Second, nil)
+		if v = c.Look(); v != nil && v.Open != nil && v.Open.HasOlder && len(v.Open.Rows) <= had {
+			r.W.fault("stuck", fmt.Sprintf("%s cannot load the older part of chat %d above %d rows (%v %s)", c.ID, chat.Slot, had, taken, why))
+			return v
+		}
+	}
+	return v
+}
+
+// OpenEverywhere makes every client show the conversation and returns what
+// each shows once it has settled.
+func (r *Runner) OpenEverywhere(chat *Chat) map[string]*ViewState {
+	out := map[string]*ViewState{}
+	for _, c := range r.W.Clients {
+		if taken, why := r.act(c, map[string]any{"do": "open", "session": r.refOf(chat)}); !taken {
+			r.W.fault("open", fmt.Sprintf("%s cannot open chat %d: %s", c.ID, chat.Slot, why))
+		}
+	}
+	r.W.Run(3*time.Second, nil)
+	for _, c := range r.W.Clients {
+		out[c.ID] = r.scrollUp(c, chat)
+	}
+	return out
+}

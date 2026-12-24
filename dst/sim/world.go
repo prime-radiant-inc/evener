@@ -1,0 +1,287 @@
+//go:build dst
+
+// Package sim runs a whole Evener installation - hub, session daemons, model
+// provider and clients - inside one process under a seed, breaks it, and
+// checks that nothing was lost, repeated or put out of order.
+package sim
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"simrt"
+	"syscall"
+	"time"
+
+	"primeradiant.com/evener/dst/kernel"
+)
+
+// Epoch is when every run begins.
+var Epoch = time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
+
+// Config selects one run.
+type Config struct {
+	Seed  uint64
+	Root  string
+	Keep  bool // keep the disk afterwards
+	Trace bool
+	Film  bool
+	Echo  bool
+	Limit time.Duration // simulated time
+}
+
+// World is one simulated installation.
+type World struct {
+	Config
+	K        *kernel.Kernel
+	Hub      *kernel.Proc
+	HubPort  int
+	Provider *Provider
+	Start    time.Time
+
+	Clients []*Client
+	Ran     []*Execution
+	OnAct   func(id string, taken bool, why string) // an action finished late
+	OnStill func()                                  // called when nothing is left to do at an instant
+	saved   int                                     // writes to session records
+	frames  int                                     // messages clients sent
+
+	troubles []*trouble
+	Refusals []Refusal
+	at       []alarm
+	Problems []Problem
+	Known    []Problem // happened as an open case of docs/product/friction.md says
+}
+
+// Problem is something that must never happen.
+type Problem struct {
+	Kind   string `json:"kind"`
+	Detail string `json:"detail"`
+	At     int64  `json:"at"` // simulated microseconds
+}
+
+func (w *World) fault(kind, detail string) {
+	w.Problems = append(w.Problems, Problem{kind, detail, w.Now().Microseconds()})
+	w.K.Trace.Note("checker", "PROBLEM", kind+": "+detail)
+}
+
+func (w *World) known(id, detail string) {
+	w.Known = append(w.Known, Problem{id, detail, w.Now().Microseconds()})
+	w.K.Trace.Note("checker", "known", id+": "+detail)
+}
+
+type alarm struct {
+	when time.Time
+	f    func()
+}
+
+const (
+	hubPort      = 9180
+	providerPort = 9100
+	token        = "simulated-hub-token-simulated-hub-token-0001"
+)
+
+func mix(x uint64) uint64 {
+	x += 0x9e3779b97f4a7c15
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+	return x ^ (x >> 31)
+}
+
+// NewWorld lays out a fresh disk and starts the machine.
+func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, error) {
+	if c.Limit == 0 {
+		c.Limit = 5 * time.Minute
+	}
+	simrt.Reseed(mix(c.Seed), mix(c.Seed^0x5eed), uint32(yield)*4294967, Epoch.UnixNano(), kernel.ImageBase())
+	w := &World{Config: c, HubPort: hubPort, Start: Epoch}
+	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "work", "log"} {
+		if err := os.MkdirAll(filepath.Join(c.Root, d), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	k := kernel.New(c.Root)
+	k.Trace.Start = Epoch
+	k.Trace.On, k.Trace.Echo = c.Trace, c.Echo
+	w.K = k
+	if c.Echo {
+		k.Outside = map[string]int{}
+	}
+	starts := rand.New(rand.NewPCG(c.Seed, 0x57a27))
+	k.Startup = func(p *kernel.Proc) time.Duration {
+		switch filepath.Base(p.Exe) {
+		case "evener":
+			return 60*time.Millisecond + time.Duration(starts.Int64N(int64(200*time.Millisecond)))
+		case "sh", "bash":
+			return time.Millisecond + time.Duration(starts.Int64N(int64(4*time.Millisecond)))
+		}
+		return 0
+	}
+	k.Teardown = func(p *kernel.Proc) time.Duration {
+		if filepath.Base(p.Exe) != "evener" {
+			return 0
+		}
+		longest := []time.Duration{3 * time.Millisecond, 40 * time.Millisecond, 400 * time.Millisecond}[starts.IntN(3)]
+		return 1 + time.Duration(starts.Int64N(int64(longest)))
+	}
+	k.OnGap = func(p *kernel.Proc, what string) {
+		w.fault("harness", p.Label+" needs "+what+", which this machine lacks")
+	}
+	k.OnPanic = func(p *kernel.Proc, text string) { w.fault("panic", p.Label+": "+text) }
+	for name, p := range programs {
+		k.Programs[name] = p
+		if err := w.file("bin/"+name, "#!simulated\n", 0o755); err != nil {
+			return nil, err
+		}
+	}
+	w.Provider = newProvider(w)
+	k.Programs["provider"] = w.Provider.run
+	for _, name := range []string{"sh", "bash"} {
+		k.Programs[name] = w.shell
+		if err := w.file("bin/"+name, "#!simulated\n", 0o755); err != nil {
+			return nil, err
+		}
+	}
+	k.Programs["client"] = func(*kernel.Proc) int { select {} }
+	files := map[string]string{
+		"home/.config/evener/hub.toml":        hubTOML,
+		"home/.local/state/evener/auth-token": token + "\n",
+		"home/.config/evener/providers.toml":  fmt.Sprintf(providersTOML, providerPort),
+	}
+	for name, text := range files {
+		if err := w.file(name, text, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return w, nil
+}
+
+const hubTOML = `addr = "127.0.0.1:9180"
+plugin_auto_upgrade = false
+`
+
+const providersTOML = `default = "sim"
+
+[providers.sim]
+base = "openai-compatible"
+base_url = "http://127.0.0.1:%d/v1"
+api_key = "sim-key"
+session_affinity_headers = true
+`
+
+func (w *World) path(name string) string { return filepath.Join(w.Root, name) }
+
+func (w *World) file(name, text string, mode os.FileMode) error {
+	return os.WriteFile(w.path(name), []byte(text), mode)
+}
+
+func (w *World) env() []string {
+	return []string{
+		"HOME=" + w.path("home"),
+		"PATH=" + w.path("bin"),
+		"SHELL=" + w.path("bin/sh"),
+		"TMPDIR=" + w.path("tmp"),
+		"USER=sim", "LOGNAME=sim", "LANG=C.UTF-8", "TERM=dumb", "TZ=UTC",
+		"EVENER_OFFLINE=1",
+	}
+}
+
+// StartProvider starts the model provider.
+func (w *World) StartProvider() error {
+	_, err := w.K.Start(kernel.Spec{Label: "provider", Exe: w.path("bin/provider"), Argv: []string{"provider"}, Env: w.env()})
+	return err
+}
+
+// StartHub starts the hub.
+func (w *World) StartHub() error {
+	p, err := w.K.Start(kernel.Spec{Label: "hub", Exe: w.path("bin/evener"), Argv: []string{w.path("bin/evener"), "hub"},
+		Env: w.env(), Cwd: w.path("home"), Stdout: w.path("log/hub.log")})
+	w.Hub = p
+	return err
+}
+
+// Now is the simulated time since the run began.
+func (w *World) Now() time.Duration { return time.Since(w.Start) }
+
+// After runs f from the driver once d has passed.
+func (w *World) After(d time.Duration, f func()) {
+	a := alarm{time.Now().Add(d), f}
+	i := len(w.at)
+	for i > 0 && w.at[i-1].when.After(a.when) {
+		i--
+	}
+	w.at = append(w.at[:i], append([]alarm{a}, w.at[i:]...)...)
+}
+
+// stepBudget bounds the goroutine switches at one instant; past it, some
+// loop is spinning without letting time pass.
+const stepBudget = 5_000_000
+
+// Run lets the installation live until stop returns true or the time limit
+// passes. It reports whether stop was satisfied.
+func (w *World) Run(limit time.Duration, stop func() bool) bool {
+	end := time.Now().Add(limit)
+	for {
+		next, busy := simrt.WaitIdle(stepBudget)
+		if busy {
+			w.fault("spin", "a loop is spinning: no goroutine waits and time cannot pass")
+			return false
+		}
+		if stop != nil && stop() {
+			return true
+		}
+		now := time.Now()
+		if w.stepClients(now) {
+			continue
+		}
+		if len(w.at) > 0 && !w.at[0].when.After(now) {
+			a := w.at[0]
+			w.at = w.at[1:]
+			a.f()
+			continue
+		}
+		if w.OnStill != nil {
+			w.OnStill()
+		}
+		if !now.Before(end) {
+			return false
+		}
+		t := end.UnixNano()
+		if next != 0 && next < t {
+			t = next
+		}
+		if len(w.at) > 0 && w.at[0].when.UnixNano() < t {
+			t = w.at[0].when.UnixNano()
+		}
+		for _, c := range w.Clients {
+			if c.Running() && !c.timer.IsZero() && c.timer.UnixNano() < t {
+				t = c.timer.UnixNano()
+			}
+		}
+		simrt.Advance(t)
+	}
+}
+
+// stepClients runs one client that has something due, chosen by the seed.
+func (w *World) stepClients(now time.Time) bool {
+	n := len(w.Clients)
+	if n == 0 {
+		return false
+	}
+	at := int(simrt.Draw() % uint64(n))
+	for i := range n {
+		if w.Clients[(at+i)%n].step(now) {
+			return true
+		}
+	}
+	return false
+}
+
+// Close ends the run and frees its disk.
+func (w *World) Close() {
+	w.K.Stop()
+	simrt.WaitIdle(stepBudget)
+}
+
+var _ = syscall.SIGKILL

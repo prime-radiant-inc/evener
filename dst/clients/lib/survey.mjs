@@ -1,0 +1,69 @@
+// What the surveys of every client kind share: waiting for a page that was just opened, and saying what never came.
+
+// How long a person looks at something just opened before reading it, and how long at something still loading.
+const BEAT = 400;
+const PATIENCE = 10_000;
+// A client on which this many things never finish loading is not worth more of the simulation's time.
+const TOO_LATE = 6;
+
+export class Survey {
+  // `marks()` are the elements that say something is loading, `say(mark)` is what one of them says.
+  constructor(realm, of, marks, say) {
+    this.realm = realm;
+    this.of = of;
+    this.marks = marks;
+    this.say = say;
+    this.regions = {};
+    this.place = "the page it started on";
+    this.missing = [];
+    this.given = new Set();
+    realm.asked = new Map();
+  }
+  get over() {
+    return this.missing.length >= TOO_LATE;
+  }
+  // Whether the caller asked for `region`, or for a group it belongs to: "overview" is every "overview ...".
+  wants(region) {
+    return !this.over && (this.of === undefined || this.of.some((name) => region === name || region.startsWith(`${name} `) || name.startsWith(`${region} `)));
+  }
+  loading() {
+    const found = [];
+    for (const [key, method] of this.realm.asked) if (!this.given.has(key)) found.push([key, `the answer to ${method}`]);
+    for (const [key, { url }] of this.realm.requests) if (!this.given.has(key)) found.push([key, `the answer to ${url}`]);
+    for (const mark of this.marks()) if (!this.given.has(mark)) found.push([mark, this.say(mark)]);
+    return found;
+  }
+  // Waits until the client has every answer it asked for and shows nothing as loading. What does not come in time is
+  // waited for once.
+  async rest(place = this.place) {
+    this.place = place;
+    const { realm } = this;
+    if (this.over) return void (await realm.until(() => true));
+    await realm.until(() => false, BEAT);
+    if (await realm.until(() => this.loading().length === 0, PATIENCE)) return;
+    for (const [key, what] of this.loading()) {
+      this.given.add(key);
+      this.missing.push(`${place}: ${what}`);
+    }
+  }
+  // Keeps what was read, and answers with what never came, or null.
+  end() {
+    this.realm.asked = null;
+    this.realm.surveyed = this.regions;
+    return this.missing.length === 0 ? null : `${this.over ? "stopped, " : ""}still loading: ${this.missing.join("; ")}`;
+  }
+}
+
+// The lines that went and those that came between two readings of the same page.
+export function changes(early, late) {
+  const less = (from, what) => {
+    const left = new Map();
+    for (const line of what) left.set(line, (left.get(line) ?? 0) + 1);
+    return from.filter((line) => {
+      const n = left.get(line) ?? 0;
+      if (n > 0) left.set(line, n - 1);
+      return n === 0;
+    });
+  };
+  return [...less(early, late).map((line) => `was ${line}`), ...less(late, early).map((line) => `now ${line}`)];
+}

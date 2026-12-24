@@ -1,0 +1,162 @@
+// Command dstbuild builds a Go package as a simulator binary: the ordinary
+// sources plus an overlay: the patched runtime from rtpatch, and package-level
+// variables that belong to one simulated process each, from globals.
+package main
+
+import (
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"primeradiant.com/evener/dst/globals"
+	"primeradiant.com/evener/dst/rtpatch"
+)
+
+func main() {
+	out := flag.String("o", "", "output binary")
+	work := flag.String("work", ".build/dst", "directory for generated files")
+	tags := flag.String("tags", "", "extra build tags")
+	patch := flag.String("undo", "", "apply this patch to the product first, without touching the checkout")
+	flag.Parse()
+	if err := run(*out, *work, *tags, *patch, flag.Args()); err != nil {
+		fmt.Fprintln(os.Stderr, "dstbuild:", err)
+		os.Exit(1)
+	}
+}
+
+func run(out, work, tags, patch string, pkgs []string) error {
+	work, err := filepath.Abs(work)
+	if err != nil {
+		return err
+	}
+	goroot, err := exec.CommandContext(context.Background(), "go", "env", "GOROOT").Output()
+	if err != nil {
+		return err
+	}
+	overlay, err := rtpatch.Generate(strings.TrimSpace(string(goroot)), filepath.Join(work, "goroot"))
+	if err != nil {
+		return err
+	}
+	if patch != "" {
+		if err := undo(overlay, work, patch); err != nil {
+			return err
+		}
+	}
+	if err := addMain(overlay, work); err != nil {
+		return err
+	}
+	if err := trimCatalog(overlay, work); err != nil {
+		return err
+	}
+	all := strings.Trim("dst,faketime,evenerfuzz,"+tags, ",")
+	overlay, report, err := globals.Rewrite(globals.Config{Dir: ".", Root: "./cmd/evener", Tags: strings.Split(all, ","),
+		Overlay: overlay, OutDir: filepath.Join(work, "globals"), CacheDir: filepath.Join(work, "analysis")})
+	if err != nil {
+		return err
+	}
+	if f, err := os.Create(filepath.Join(work, "globals.txt")); err == nil {
+		_ = report.WriteText(f)
+		_ = f.Close()
+	}
+	b, err := json.MarshalIndent(map[string]any{"Replace": overlay}, "", "\t")
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(work, "overlay.json")
+	if err := os.WriteFile(file, b, 0o644); err != nil {
+		return err
+	}
+	if len(pkgs) == 0 {
+		return nil
+	}
+	args := []string{"build", "-overlay", file, "-ldflags=-checklinkname=0", "-tags", all}
+	if out != "" {
+		args = append(args, "-o", out)
+	}
+	cmd := exec.CommandContext(context.Background(), "go", append(args, pkgs...)...)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+// addMain turns cmd/evener into the simulator: its main becomes an ordinary
+// function that the simulator runs once per simulated process.
+func addMain(overlay map[string]string, work string) error {
+	src, err := filepath.Abs("cmd/evener/main.go")
+	if err != nil {
+		return err
+	}
+	from := src
+	if o := overlay[src]; o != "" {
+		from = o
+	}
+	text, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	if strings.Count(string(text), "\nfunc main() {\n") != 1 {
+		return fmt.Errorf("%s: no single func main", src)
+	}
+	dir := filepath.Join(work, "evener")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, body := range map[string]string{
+		"main.go":    strings.Replace(string(text), "\nfunc main() {\n", "\nfunc evenerMain() {\n", 1),
+		"dst_sim.go": "package main\n\nimport \"primeradiant.com/evener/dst/sim\"\n\nfunc main() { sim.Main(evenerMain) }\n",
+	} {
+		out := filepath.Join(dir, name)
+		if err := os.WriteFile(out, []byte(body), 0o644); err != nil {
+			return err
+		}
+		overlay[filepath.Join(filepath.Dir(src), name)] = out
+	}
+	return nil
+}
+
+// catalogKeep are the vendors whose models stay in the built-in catalog.
+// Parsing all 7,500 models at every simulated start would cost more than
+// everything else in a run put together.
+var catalogKeep = []string{"openai", "anthropic", "google"}
+
+func trimCatalog(overlay map[string]string, work string) error {
+	src, err := filepath.Abs("llm/registry/data/models.dev.json.gz")
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	var raw map[string]map[string]json.RawMessage
+	if err := json.NewDecoder(zr).Decode(&raw); err != nil {
+		return err
+	}
+	kept := map[string]map[string]json.RawMessage{}
+	for _, id := range catalogKeep {
+		kept[id] = raw[id]
+	}
+	out := filepath.Join(work, "models.dev.json.gz")
+	w, err := os.Create(out)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = w.Close() }()
+	zw := gzip.NewWriter(w)
+	if err := json.NewEncoder(zw).Encode(kept); err != nil {
+		return err
+	}
+	overlay[src] = out
+	return zw.Close()
+}
