@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -146,7 +147,9 @@ func (b *BrowserSessions) upgrade(r *http.Request) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	browser := host + "\n" + r.UserAgent()
+	// Behind a reverse proxy only the forwarded address tells devices apart. It
+	// can split a browser's requests but never join two that differ otherwise.
+	browser := strings.Join([]string{host, strings.Join(r.Header.Values("X-Forwarded-For"), ","), r.UserAgent()}, "\n")
 
 	b.mu.Lock()
 	defer b.mu.Unlock()

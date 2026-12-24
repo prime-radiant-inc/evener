@@ -136,6 +136,34 @@ func TestBrowserSessions_UpgradeIsPerBrowser(t *testing.T) {
 	})
 }
 
+// Behind a reverse proxy every browser has the proxy's address, so the
+// forwarded address tells two devices with the same browser build apart.
+func TestBrowserSessions_UpgradeIsPerBrowserBehindAProxy(t *testing.T) {
+	sessions := newTestBrowserSessions("secret")
+	upgrade := func(forwardedFor string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "127.0.0.1:1000"
+		req.Header.Set("User-Agent", "Browser/1")
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+		req.AddCookie(&http.Cookie{Name: cookieName("secret"), Value: "secret"})
+		rec := httptest.NewRecorder()
+		AuthGuard("secret", sessions)(okHandler()).ServeHTTP(rec, req)
+		set := rec.Result().Cookies()
+		if rec.Code != http.StatusOK || len(set) != 1 {
+			t.Fatalf("old cookie from %s: status %d with %d cookies, want 200 with 1", forwardedFor, rec.Code, len(set))
+		}
+		return set[0].Value
+	}
+	first := upgrade("192.0.2.1")
+	if upgrade("192.0.2.1") != first {
+		t.Error("a second tab got a session of its own")
+	}
+	if upgrade("192.0.2.2") == first {
+		t.Error("a browser on another device shares the session")
+	}
+}
+
 func TestBrowserSessions_UseSlidesTheLifetimeWithoutWritingEachTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		root := t.TempDir()
