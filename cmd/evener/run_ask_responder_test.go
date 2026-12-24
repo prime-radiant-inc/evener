@@ -24,9 +24,7 @@ import (
 func writeFakeResponder(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-		t.Fatalf("write fake responder: %v", err)
-	}
+	writeExecutable(t, path, "#!/bin/sh\n"+body)
 	return path
 }
 
