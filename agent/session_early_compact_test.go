@@ -44,6 +44,47 @@ func newEarlyCompactTestSession(t *testing.T, model string, window int, extraOpt
 	return s
 }
 
+func TestEarlyCompactDisclosure_SuppressedByExplicitConfig(t *testing.T) {
+	t.Parallel()
+	const (
+		window = 1_000_000
+		used   = 250_000
+	)
+
+	cases := []struct {
+		name string
+		opts []sessionOpt
+	}{
+		{
+			name: "compact_at_percent",
+			opts: []sessionOpt{withConfig(SessionConfig{
+				StateDir:         t.TempDir(),
+				NonInteractive:   true,
+				CompactAtPercent: 70,
+			})},
+		},
+		{
+			name: "model_compaction_threshold",
+			opts: []sessionOpt{withProfile(withModelCompactionThreshold(
+				withContextWindow(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), window),
+				window, 900_000,
+			))},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newEarlyCompactTestSession(t, "deepseek-4.1-flash", window, tc.opts...)
+			seedFoldableTurns(t, s, 10)
+			recordUsedTokens(t, s, used)
+			if s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true}) {
+				t.Fatal("early disclosure fired despite explicit compaction config")
+			}
+		})
+	}
+}
+
 func TestEarlyCompactDisclosure_ThresholdAndLatch(t *testing.T) {
 	t.Parallel()
 	const millionWindow = 1_000_000
@@ -51,24 +92,24 @@ func TestEarlyCompactDisclosure_ThresholdAndLatch(t *testing.T) {
 
 	earlyOpts := compactSteerOptions{allowEarly: true}
 
-	// Unfoldable short history never triggers even above 64k tokens.
+	// Unfoldable short history never triggers even above the 250k threshold.
 	seedFoldableTurns(t, s, 2)
-	recordUsedTokens(t, s, 70_000)
+	recordUsedTokens(t, s, 250_000)
 	if s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("fired on unfoldable short history")
 	}
 
-	// Foldable history below 64k cap on a 1M window does not fire.
+	// Foldable history below 25% of a 1M window does not fire.
 	seedFoldableTurns(t, s, 10)
-	recordUsedTokens(t, s, 63_999)
+	recordUsedTokens(t, s, 249_999)
 	if s.maybeSteerCompact(0, earlyOpts) {
-		t.Fatal("fired below 64k token cap on 1M window")
+		t.Fatal("fired below 250k (25% of 1M) threshold")
 	}
 
-	// Crossing 64k fires once, discloses deferred compact_context schema, and latches.
-	recordUsedTokens(t, s, 64_000)
+	// Crossing 250k fires once, discloses deferred compact_context schema, and latches.
+	recordUsedTokens(t, s, 250_000)
 	if !s.maybeSteerCompact(0, earlyOpts) {
-		t.Fatal("did not fire at 64k token cap on 1M window")
+		t.Fatal("did not fire at 250k (25% of 1M) threshold")
 	}
 	if s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("fired a second time despite per-compaction latch")
@@ -100,7 +141,8 @@ func TestEarlyCompactDisclosure_WindowScalingAndWarnDeferral(t *testing.T) {
 	}{
 		{name: "200k_uses_25pct", window: 200_000, belowTokens: 49_999, atTokens: 50_000},
 		{name: "128k_uses_25pct", window: 128_000, belowTokens: 31_999, atTokens: 32_000},
-		{name: "400k_caps_at_64k", window: 400_000, belowTokens: 63_999, atTokens: 64_000},
+		{name: "400k_uses_25pct", window: 400_000, belowTokens: 99_999, atTokens: 100_000},
+		{name: "1M_uses_25pct", window: 1_048_576, belowTokens: 262_143, atTokens: 262_144},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,8 +207,8 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 	}
 	_ = s.drainSteering()
 
-	// Completing task 1 below 32k tokens must NOT trigger early compact disclosure.
-	recordUsedTokens(t, s, 20_000)
+	// Completing task 1 below the 12.5%-of-1M (125k) seam must NOT trigger early compact disclosure.
+	recordUsedTokens(t, s, 124_999)
 	res1 := s.execTool(context.Background(), llm.ToolCallData{
 		ID:        "t-done-1",
 		Name:      "task_list",
@@ -179,11 +221,11 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 		t.Fatal("expected taskResultsCompletedWithRemaining=true when task 1 finished with tasks remaining")
 	}
 	if s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true, taskSeam: taskResultsCompletedWithRemaining([]tool.ExecResult{res1})}) {
-		t.Fatal("unexpected compact disclosure at 20k tokens")
+		t.Fatal("unexpected compact disclosure at 124,999 tokens")
 	}
 
-	// Completing task 2 at 32k tokens with task 3 remaining MUST trigger early disclosure once.
-	recordUsedTokens(t, s, 32_000)
+	// Completing task 2 at 125k tokens with task 3 remaining MUST trigger early disclosure once.
+	recordUsedTokens(t, s, 125_000)
 	res2 := s.execTool(context.Background(), llm.ToolCallData{
 		ID:        "t-done-2",
 		Name:      "task_list",
@@ -193,7 +235,7 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 		t.Fatalf("task_list update 2 failed: %s", res2.Output)
 	}
 	if !s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true, taskSeam: taskResultsCompletedWithRemaining([]tool.ExecResult{res2})}) {
-		t.Fatal("expected compact disclosure at 32k task seam with task 3 remaining")
+		t.Fatal("expected compact disclosure at 125k task seam with task 3 remaining")
 	}
 	var compactSteers []steeringMessage
 	for _, st := range s.drainSteering() {
@@ -202,13 +244,14 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 		}
 	}
 	if len(compactSteers) != 1 {
-		t.Fatalf("compact steering count at 32k task seam = %d, want 1", len(compactSteers))
+		t.Fatalf("compact steering count at 125k task seam = %d, want 1", len(compactSteers))
 	}
 	if !strings.Contains(compactSteers[0].Text, "compact_context") || !strings.Contains(compactSteers[0].Text, "note_to_self") {
 		t.Fatalf("task seam disclosure missing compact_context schema: %q", compactSteers[0].Text)
 	}
 
 	// Completing the final task (no actionable tasks remain) must NOT select the task seam even if latch is reset.
+	recordUsedTokens(t, s, 130_000) // above the 125k seam, so only the seam check can suppress
 	s.mu.Lock()
 	s.earlyCompactDisclosedSinceCompact = false
 	s.mu.Unlock()
@@ -224,7 +267,7 @@ func TestEarlyCompactDisclosure_TaskCompletionSeam(t *testing.T) {
 		t.Fatal("expected taskResultsCompletedWithRemaining=false when all tasks completed")
 	}
 	if s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true, taskSeam: taskResultsCompletedWithRemaining([]tool.ExecResult{res3})}) {
-		t.Fatal("unexpected compact disclosure at 32k when all tasks completed")
+		t.Fatal("unexpected compact disclosure at 130k when all tasks completed")
 	}
 }
 
@@ -236,7 +279,7 @@ func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
 	}))
 	earlyOpts := compactSteerOptions{allowEarly: true}
 	seedFoldableTurns(t, s, 10)
-	recordUsedTokens(t, s, 64_000)
+	recordUsedTokens(t, s, 250_000)
 	if !s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("initial early disclosure did not fire")
 	}
@@ -249,7 +292,7 @@ func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
 	_ = s.drainSteering()
 
 	seedFoldableTurns(t, s, 10)
-	recordUsedTokens(t, s, 64_000)
+	recordUsedTokens(t, s, 250_000)
 	if !s.maybeSteerCompact(0, earlyOpts) {
 		t.Fatal("early disclosure did not re-fire after compaction reset")
 	}
@@ -261,7 +304,7 @@ func TestEarlyCompactDisclosure_ResetsAfterCompaction(t *testing.T) {
 
 func TestEarlyCompactDisclosure_TaskSeamCountsSystemPrompt(t *testing.T) {
 	t.Parallel()
-	// 128k window -> task seam threshold is min(12.5%, 32k) = 16,000 tokens (~64,000 chars).
+	// 128k window -> task seam threshold is 12.5% of the window = 16,000 tokens (~64,000 chars).
 	s := newEarlyCompactTestSession(t, "model-sysprompt", 128_000)
 	seedFoldableTurns(t, s, 10)
 
