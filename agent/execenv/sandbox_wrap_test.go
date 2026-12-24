@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -199,6 +200,34 @@ func TestStreamWrappedOversizedScriptRunsAndCleansTempFile(t *testing.T) {
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".evener-cmd-") {
 			t.Fatalf("leftover oversized script file in sandbox sessionTmp: %s", e.Name())
+		}
+	}
+}
+
+// TestStartReleasesTheChildEnvChannelWhenTheScriptCannotBeWritten: a
+// sandboxed spawn that fails before exec still closes the private child-env fd
+// its confinement opened.
+func TestStartReleasesTheChildEnvChannelWhenTheScriptCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
+	env := kernelWrappedEnv(t, "/usr/bin/bwrap", t.TempDir(), cwd, filepath.Join(blocker, "tmp"), sandbox.ModeWorkspaceWrite, true)
+
+	rt := systemCommandRuntimeFactory{}.Shell(strings.Repeat("#", shellStdinThresholdBytes)).(*systemCommandRuntime)
+	rt.Configure(commandRuntimeConfig{Dir: cwd, Env: []string{"PATH=/usr/bin:/bin", "HOME=/home/u"}, Wrapper: env.Wrapper})
+	channel := slices.Clone(rt.cmd.ExtraFiles)
+	if len(channel) == 0 {
+		t.Fatal("confined command carries no child-env channel")
+	}
+	if err := rt.Start(); err == nil {
+		t.Fatal("Start succeeded although the oversized script could not be written")
+	}
+	for _, f := range channel {
+		if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("child-env channel still open after a failed Start (stat: %v)", err)
 		}
 	}
 }

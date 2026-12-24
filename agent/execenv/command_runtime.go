@@ -208,6 +208,9 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 }
 
 func (c *systemCommandRuntime) Start() error {
+	// The launcher has its own copy of the private child-env fd once started,
+	// and an unstarted command needs none.
+	defer closeExtraFiles(c.cmd)
 	if c.scriptErr != nil {
 		return c.scriptErr
 	}
@@ -223,9 +226,6 @@ func (c *systemCommandRuntime) Start() error {
 	} else {
 		err = c.startBuffered()
 	}
-	// The launcher has its own copy of the private child-env fd once started,
-	// and an unstarted command needs none.
-	closeExtraFiles(c.cmd)
 	if err != nil {
 		c.removeScriptFile()
 	}
