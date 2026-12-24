@@ -60,6 +60,8 @@ Tokens are kept on the session's machine and shared by all your sessions there. 
 
 Run `evener mcp status`, or look at **MCP servers** in Settings. For a local server, `available` only means the program was found. The real test is to ask the agent to use a tool and see the call in the conversation, named `server__tool`. A reply without a call proves nothing.
 
+Both also name a project launch settings file that is left out because you haven't [approved it](configuration.md#trust-a-repositorys-settings), if it could add or change servers.
+
 If it doesn't connect, ask Evener why. A server has 10 seconds to start.
 
 **A failed or interrupted call may still have happened.** Check the service before repeating anything that changes data.

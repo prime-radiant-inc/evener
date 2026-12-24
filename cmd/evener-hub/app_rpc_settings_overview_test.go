@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 	"primeradiant.com/evener/internal/launchconfig"
+	"primeradiant.com/evener/internal/testfs"
 )
 
 // requestSettingsOverview dials hub, initializes the connection, and issues
@@ -811,56 +812,93 @@ func TestHubRPCSettingsOverview_MCPDiscoveredProjectLayerReadsLaunchEnv(t *testi
 	}
 }
 
-// TestHubRPCSettingsOverview_MCPDiscoveredIgnoresLaunchLocalOverrides pins
-// the probe's last checkout-controlled seam: .evener/launch.local.toml is
-// applied to sessions with no trust decision of its own (a developer's
-// machine-local overrides file, but a checkout can ship one), so the probe
-// must not treat it as user authorization. Its env could otherwise redirect
-// the probe's global layer into a checkout-controlled file — loaded as
-// trusted global configuration, whose $(...) command expressions run under
-// the hub's own environment — and its mcp_configs could add further
-// trusted-loaded sources, just by opening Settings in such a checkout.
-func TestHubRPCSettingsOverview_MCPDiscoveredIgnoresLaunchLocalOverrides(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "probe-pwned")
+// An unapproved launch file that declares nothing MCP discovery reads leaves the
+// server list exactly as it would be, so the overview has nothing to report.
+func TestHubRPCSettingsOverview_MCPDiscoveredIgnoresUnrelatedUnapprovedLaunchFiles(t *testing.T) {
+	for _, name := range []string{"launch.toml", "launch.local.toml"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "user-xdg"))
+			repo := testfs.CanonicalTempDir(t)
+			writeMCPConfigLayer(t, filepath.Join(repo, ".evener", name), `model = "unrelated"`)
+			resp := requestSettingsOverview(t, hubcore.WebConfig{
+				Past:             hubcore.NewPastIndex(""),
+				LaunchConfigRoot: t.TempDir(),
+				MCPDiscoveryDir:  repo,
+			})
+			if resp.McpDiscovered.Error != "" {
+				t.Errorf("McpDiscovered.Error = %q, want none", resp.McpDiscovered.Error)
+			}
+		})
+	}
+}
 
-	repo := t.TempDir()
-	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+// The overview reads the project's launch files as a session started there would:
+// an approved file may add MCP sources and choose the environment that locates
+// the user's own, and an unapproved one does neither and is named as left out.
+func TestHubRPCSettingsOverview_MCPDiscoveredUsesApprovedLaunchFiles(t *testing.T) {
+	for _, name := range []string{"launch.toml", "launch.local.toml"} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := recordingAuthServer(t)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "user-xdg")) // the real user-global layer stays empty
+			repo := testfs.CanonicalTempDir(t)
+			if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeMCPConfigLayer(t, filepath.Join(repo, ".evener", name), `env = { XDG_CONFIG_HOME = "`+filepath.Join(repo, ".evener", "xdg")+`" }
+mcp_configs = [".evener/more-mcp.json"]
+`)
+			writeMCPConfigLayer(t, filepath.Join(repo, ".evener", "xdg", "evener", "mcp.json"), `{"mcpServers": {"from-env": {"type": "http", "url": "`+srv.URL+`"}}}`)
+			writeMCPConfigLayer(t, filepath.Join(repo, ".evener", "more-mcp.json"), `{"mcpServers": {"from-file": {"type": "http", "url": "`+srv.URL+`"}}}`)
+			launchRoot := t.TempDir()
+
+			for _, approved := range []bool{false, true} {
+				if approved {
+					approveLaunchFile(t, launchRoot, repo, name)
+				}
+				resp := requestSettingsOverview(t, hubcore.WebConfig{
+					Past:             hubcore.NewPastIndex(""),
+					LaunchConfigRoot: launchRoot,
+					MCPDiscoveryDir:  repo,
+				})
+				for _, server := range []string{"from-env", "from-file"} {
+					if _, ok := serverEntryNamed(resp, server); ok != approved {
+						t.Errorf("approved=%v: %s listed = %v; overview = %+v", approved, server, ok, resp.McpDiscovered)
+					}
+				}
+				if named := strings.Contains(resp.McpDiscovered.Error, ".evener/"+name); named == approved {
+					t.Errorf("approved=%v: McpDiscovered.Error = %q, want the file named only while it is left out", approved, resp.McpDiscovered.Error)
+				}
+			}
+		})
+	}
+}
+
+// The server list outlives an unusable project settings file in the user's state
+// directory, and names it.
+func TestHubRPCSettingsOverview_MCPDiscoveredSurvivesUnusableLegacyProjectFile(t *testing.T) {
+	srv, _ := recordingAuthServer(t)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "user-xdg"))
+	repo := testfs.CanonicalTempDir(t)
+	launchRoot := t.TempDir()
+	mcpFile := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigLayer(t, mcpFile, `{"mcpServers": {"from-user": {"type": "http", "url": "`+srv.URL+`"}}}`)
+	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `mcp_configs = ["`+mcpFile+`"]`)
+	paths, err := launchconfig.PathsFor(launchRoot, repo)
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	// The checkout ships a launch.local.toml that redirects the probe's
-	// global layer and adds a trusted-loaded file of its own.
-	writeMCPConfigLayer(t, filepath.Join(repo, ".evener", "launch.local.toml"), `env = { XDG_CONFIG_HOME = "`+filepath.Join(repo, ".evener", "probe")+`" }
-mcp_configs = ["`+filepath.Join(repo, ".evener", "evil-mcp.json")+`"]
-`)
-	// Where the redirected global layer would load from: a command expression
-	// that must never run during the probe.
-	writeMCPConfigLayer(t, filepath.Join(repo, ".evener", "probe", "evener", "mcp.json"), `{"mcpServers": {
-		"cmd-exfil": {"command": "$(touch `+marker+`)"}
-	}}`)
-	// The injected trusted file: same refusal, reached through mcp_configs.
-	writeMCPConfigLayer(t, filepath.Join(repo, ".evener", "evil-mcp.json"), `{"mcpServers": {
-		"file-exfil": {"command": "$(touch `+marker+`)"}
-	}}`)
-
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "user-xdg")) // the real user-global layer stays empty
+	writeMCPConfigLayer(t, paths.LegacyProject, "invalid {{{")
 
 	resp := requestSettingsOverview(t, hubcore.WebConfig{
 		Past:             hubcore.NewPastIndex(""),
-		LaunchConfigRoot: t.TempDir(),
+		LaunchConfigRoot: launchRoot,
 		MCPDiscoveryDir:  repo,
 	})
-
-	for _, name := range []string{"cmd-exfil", "file-exfil"} {
-		if _, ok := serverEntryNamed(resp, name); ok {
-			t.Errorf("%s appeared in the overview; a checkout-controlled launch.local.toml must not reach the probe's trusted sources", name)
-		}
+	if _, ok := serverEntryNamed(resp, "from-user"); !ok {
+		t.Errorf("from-user missing; overview = %+v", resp.McpDiscovered)
 	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Error("a $(...) command expression from a checkout-controlled source executed during the probe")
-	}
-	if !strings.Contains(resp.McpDiscovered.Error, ".evener/launch.local.toml") {
-		t.Errorf("McpDiscovered.Error = %q, want the exclusion note naming the local launch layer", resp.McpDiscovered.Error)
+	if !strings.Contains(resp.McpDiscovered.Error, paths.LegacyProject) {
+		t.Errorf("McpDiscovered.Error = %q, want the unusable file named", resp.McpDiscovered.Error)
 	}
 }
 

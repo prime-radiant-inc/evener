@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -63,6 +64,32 @@ func MCPStatus(stateRoot, cwd string) (*RepoStatus, error) {
 		status.Preview = previewText(data)
 	}
 	return status, nil
+}
+
+// MCPDiagnostics renders the diagnostics about launch settings that MCP discovery
+// reads: the MCP fields, the plugin dirs and selection, the env map (including a
+// single refused key, whose Field is env.NAME), an unusable project settings file
+// in the user's state directory, and a project launch file that is left out while
+// it is unusable or unapproved. ResolveForMCPListing succeeds without any of
+// these, so they explain a server list shorter than the configuration suggests.
+// A left-out file that declares none of them cannot shorten it and is not listed.
+func (r Resolved) MCPDiagnostics() []string {
+	var out []string
+	for _, d := range r.Diagnostics {
+		switch {
+		case d.Field == MCPConfigsField,
+			d.Field == MCPsField,
+			d.Field == EnvField,
+			strings.HasPrefix(d.Field, EnvField+"."),
+			d.Field == "plugin_dirs",
+			d.Field == "enabled_plugins",
+			d.Field == legacyProjectLaunchFile,
+			d.Field == RepoLaunchConfigFile && r.Repo.AffectsMCP,
+			d.Field == ProjectLaunchConfigFile && r.Local.AffectsMCP:
+			out = append(out, fmt.Sprintf("launch config %s %s: %s", d.Layer, d.Field, d.Message))
+		}
+	}
+	return out
 }
 
 // MCPAwaitsApproval reports whether cwd's project has an .evener/mcp.json that is

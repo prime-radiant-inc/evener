@@ -354,10 +354,9 @@ The hub does not inject the launched instance's key into the child: the subproce
 vars (`EVENER_HUB_SPAWNED=1`, `EVENER_RUN_DIR`, `EVENER_STATE_DIR`), the
 config-path variables (`EVENER_PROVIDERS_CONFIG`,
 `EVENER_CREDENTIALS_CONFIG`, and tri-state `EVENER_LAUNCH_CONFIG_ROOT`),
-per-launch env overrides (sorted, last-write-wins, with checkout-controlled
-project-layer provider endpoint variables filtered out via
-`ProjectEnvExclusions` so global, trusted repo, and per-launch choices stand
-instead), and hub-stamped sandbox/store roots (`EVENER_HUB_STATE_ROOT` and
+the resolved launch env (sorted, last-write-wins across the user layer, the
+project's approved `.evener/launch.toml` and `.evener/launch.local.toml`, and the
+per-launch overrides), and hub-stamped sandbox/store roots (`EVENER_HUB_STATE_ROOT` and
 `EVENER_MCP_OAUTH_STORE_ROOT`, applied last over both launch and parent
 environments) — no provider credential and no `EVENER_HUB_TOKEN`, which the
 child mints itself. The child

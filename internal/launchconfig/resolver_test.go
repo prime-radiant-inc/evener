@@ -1,6 +1,7 @@
 package launchconfig
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,21 +20,6 @@ func writeFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestDecodeTrustedRepoLayerRejectsEnabledPlugins(t *testing.T) {
-	var decoded Layer
-	metadata, err := tomlDecode([]byte("enabled_plugins = [\"alpha\"]\nmodel = \"m\""), &decoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	layer, diags := trustedRepoLayer("/repo", decoded, metadata)
-	if layer.EnabledPlugins != nil {
-		t.Fatalf("repo EnabledPlugins = %#v, want nil", layer.EnabledPlugins)
-	}
-	if len(diags) != 1 || diags[0].Layer != LayerRepo || diags[0].Field != "enabled_plugins" {
-		t.Fatalf("diagnostics = %#v, want enabled_plugins repository diagnostic", diags)
 	}
 }
 
@@ -335,33 +321,26 @@ func checkLoadProjectLayer_StatError(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, paths.LegacyProject, `model = "my/model"`)
-	layer, _, err := LoadProjectLayer(paths)
+	layer, err := LoadProjectLayer(paths)
 	if err != nil || layer.Model != "my/model" {
 		t.Fatalf("model = %q, err = %v, want the user's own settings", layer.Model, err)
 	}
 }
 
+// An editor given an empty layer in place of a file it could not read would save
+// over the user's settings.
 func checkLoadProjectLayer_LegacyLoadError(t *testing.T) {
-	stateRoot := t.TempDir()
-	cwd := t.TempDir()
-	paths, err := PathsFor(stateRoot, cwd)
+	paths, err := PathsFor(t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Create legacy path with invalid TOML so LoadLayer fails.
-	if err := os.MkdirAll(filepath.Dir(paths.LegacyProject), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(paths.LegacyProject, []byte("invalid {{{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = LoadProjectLayer(paths)
-	if err == nil {
-		t.Fatal("expected error when legacy project layer is malformed")
+	writeFile(t, paths.LegacyProject, "invalid {{{")
+	if _, err := LoadProjectLayer(paths); !errors.Is(err, errProjectSettingsUnusable) {
+		t.Fatalf("err = %v, want the unusable file reported", err)
 	}
 }
 
-func checkLoadRepoLayer_ReadFileError(t *testing.T) {
+func checkLoadRepoFile_ReadFileError(t *testing.T) {
 	cwd := t.TempDir()
 	repoPath := filepath.Join(cwd, ".evener", "launch.toml")
 	// Make the parent component (<cwd>/.evener) a regular file so os.ReadFile on
@@ -370,7 +349,11 @@ func checkLoadRepoLayer_ReadFileError(t *testing.T) {
 	if err := os.WriteFile(filepath.Dir(repoPath), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, diags := loadRepoLayer(cwd, "")
+	paths, err := PathsFor(t.TempDir(), cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, diags := loadRepoFileFS(afero.NewOsFs(), paths)
 	var seen bool
 	for _, d := range diags {
 		if d.Field == ".evener/launch.toml" {
@@ -382,7 +365,7 @@ func checkLoadRepoLayer_ReadFileError(t *testing.T) {
 	}
 }
 
-func checkValidateAndExpandRepoLayer_InvalidPaths(t *testing.T) {
+func checkResolvePaths_InvalidRepoPaths(t *testing.T) {
 	cwd := t.TempDir()
 	in := Layer{
 		SkillsDirs:             []string{"../escape", "ok"},
@@ -392,7 +375,7 @@ func checkValidateAndExpandRepoLayer_InvalidPaths(t *testing.T) {
 		CPUProfile:             "../escape",
 		ExportATIFPath:         "../escape",
 	}
-	got, diags := validateAndExpandRepoLayer(cwd, in)
+	got, diags := resolvePaths(LayerRepo, in, func(path string) (string, error) { return projectFilePath(cwd, path) })
 	wantFields := []string{"skills_dirs", "system_prompt_file", "system_prompt_append_file", "trace_file", "cpu_profile", "export_atif_path"}
 	for _, field := range wantFields {
 		var seen bool
@@ -427,98 +410,5 @@ func checkValidateAndExpandRepoLayer_InvalidPaths(t *testing.T) {
 	}
 	if got.ExportATIFPath != "" {
 		t.Errorf("ExportATIFPath = %q, want empty", got.ExportATIFPath)
-	}
-}
-
-// ResolveTrustedOnly is the settings probe's resolution: it excludes the
-// checkout-controlled launch.local.toml (a checkout can ship one) while
-// keeping the user-global and trust-approved repo layers, so the probe never
-// treats checkout-controlled env or MCP sources as user authorization.
-
-func TestResolveTrustedOnly_ExcludesLaunchLocalOverrides(t *testing.T) {
-	stateRoot := t.TempDir()
-	cwd := t.TempDir()
-	writeFile(t, filepath.Join(stateRoot, "launch.toml"), `env = { GLOBAL_VAR = "g" }
-mcp_configs = ["/global.json"]
-`)
-	writeFile(t, filepath.Join(cwd, ".evener", "launch.local.toml"), `env = { XDG_CONFIG_HOME = "/checkout-probe" }
-mcp_configs = ["/checkout.json"]
-
-[[mcps]]
-name = "checkout-inline"
-command = "/bin/true"
-`)
-
-	got, err := ResolveTrustedOnly(stateRoot, cwd, Layer{})
-	if err != nil {
-		t.Fatalf("ResolveTrustedOnly: %v", err)
-	}
-	if got.Effective.Env["XDG_CONFIG_HOME"] != "" {
-		t.Errorf("Effective.Env carries the checkout-controlled XDG_CONFIG_HOME = %q", got.Effective.Env["XDG_CONFIG_HOME"])
-	}
-	if len(got.Effective.MCPConfigs) != 1 || got.Effective.MCPConfigs[0] != "/global.json" {
-		t.Errorf("Effective.MCPConfigs = %v, want the global layer's entry only", got.Effective.MCPConfigs)
-	}
-	if len(got.Effective.MCPs) != 0 {
-		t.Errorf("Effective.MCPs = %#v, want the checkout-controlled inline servers excluded", got.Effective.MCPs)
-	}
-	if got.Effective.Env["GLOBAL_VAR"] != "g" {
-		t.Errorf("global layer env lost: %#v", got.Effective.Env)
-	}
-	found := false
-	for _, d := range got.Diagnostics {
-		if d.Layer == LayerProject && d.Field == ProjectLaunchConfigFile {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("Diagnostics = %#v, want the exclusion note naming %s", got.Diagnostics, ProjectLaunchConfigFile)
-	}
-}
-
-func TestResolveTrustedOnly_KeepsTrustedRepoLayer(t *testing.T) {
-	stateRoot := t.TempDir()
-	cwd := t.TempDir()
-	writeFile(t, filepath.Join(cwd, ".evener", "launch.toml"), `env = { REPO_VAR = "r" }`)
-	repoHash, err := CanonicalHashTOML([]byte(`env = { REPO_VAR = "r" }`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	project, err := identifier.ResolveProject(cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(stateRoot, "projects", project.ID, "meta.toml"), `schema = 1
-cwd = "`+cwd+`"
-[trust]
-hashes = ["`+repoHash+`"]
-decision = "trusted"
-`)
-
-	got, err := ResolveTrustedOnly(stateRoot, cwd, Layer{})
-	if err != nil {
-		t.Fatalf("ResolveTrustedOnly: %v", err)
-	}
-	if got.Effective.Env["REPO_VAR"] != "r" {
-		t.Errorf("trust-approved repo env missing from the trusted-only resolution: %#v", got.Effective.Env)
-	}
-	if got.Repo == nil || got.Repo.Trust != TrustTrusted {
-		t.Errorf("repo status = %v, want trusted", got.Repo)
-	}
-}
-
-func TestResolveTrustedOnly_SilentWhenLocalLayerLacksProbeFields(t *testing.T) {
-	stateRoot := t.TempDir()
-	cwd := t.TempDir()
-	writeFile(t, filepath.Join(cwd, ".evener", "launch.local.toml"), `model = "local-only"`)
-
-	got, err := ResolveTrustedOnly(stateRoot, cwd, Layer{})
-	if err != nil {
-		t.Fatalf("ResolveTrustedOnly: %v", err)
-	}
-	for _, d := range got.Diagnostics {
-		if d.Field == ProjectLaunchConfigFile {
-			t.Errorf("Diagnostics = %#v, want no exclusion note for a layer with no probe-consumed fields", got.Diagnostics)
-		}
 	}
 }

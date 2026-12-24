@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 )
 
@@ -321,6 +322,57 @@ func TestMCPLogoutPluginInlineDecodeFailurePreservesPrecedence(t *testing.T) {
 	}
 	if _, found, err := store.LoadChallenge(lowerEndpoint); err != nil || !found {
 		t.Fatalf("lower-layer challenge after failed logout found=%t, err=%v; want preserved", found, err)
+	}
+}
+
+// The unreadable file could hold the declaration that overrides the global server,
+// so a named logout must not delete the global server's credentials. Bulk logout
+// names no server and removes everything regardless.
+func TestMCPLogoutUnusableProjectSettingsRefusesOnlyNamedLogout(t *testing.T) {
+	launchRoot, configHome, projectDir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	const endpointURL = "https://logout-unusable-settings.example.test/mcp"
+	endpoint := mcpCanonicalEndpoint(t, endpointURL)
+	writeMCPConfigFile(t, filepath.Join(configHome, "evener", "mcp.json"), map[string]map[string]any{
+		"alpha": {"type": "http", "url": endpointURL},
+	})
+	paths, err := launchconfig.PathsFor(launchRoot, projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(paths.LegacyProject), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.LegacyProject, []byte("broken = ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", endpoint)
+	logout := func(target string) error {
+		var stdout, stderr bytes.Buffer
+		return runMCP([]string{"logout", "--dir", projectDir, "--state-dir", stateDir, target}, strings.NewReader(""), &stdout, &stderr)
+	}
+	tokenCount := func() int {
+		t.Helper()
+		store, err := mcpauth.OpenStore(storeRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens, err := store.ListTokens(endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(tokens)
+	}
+
+	if err := logout("alpha"); err == nil || tokenCount() != 1 {
+		t.Fatalf("named logout error = %v, tokens = %d, want it refused and the token kept", err, tokenCount())
+	}
+	if err := logout("--all"); err != nil || tokenCount() != 0 {
+		t.Fatalf("bulk logout error = %v, tokens = %d, want every token removed", err, tokenCount())
 	}
 }
 
