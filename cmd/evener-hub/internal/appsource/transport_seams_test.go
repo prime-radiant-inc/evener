@@ -34,7 +34,14 @@ func newScriptedAppwireTransport(send func(context.Context, appwire.Message) err
 	}
 }
 
+// Send refuses a closed transport, so a session that redials onto one cannot
+// reconnect over it.
 func (t *scriptedAppwireTransport) Send(ctx context.Context, msg appwire.Message) error {
+	select {
+	case <-t.closed:
+		return io.ErrClosedPipe
+	default:
+	}
 	if t.send != nil {
 		return t.send(ctx, msg)
 	}
