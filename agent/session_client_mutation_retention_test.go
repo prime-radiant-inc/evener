@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -212,6 +213,46 @@ func TestClientMutationJournalDropsPayloadOnceSettled(t *testing.T) {
 	}
 	if _, err := store.SetHumanNote("again", "a different note"); err == nil {
 		t.Fatal("reusing a settled id with a different payload was accepted")
+	}
+}
+
+// A client that lost the reply to a queue cancellation recovers the user's
+// words by retrying it, even after the cancellation settled and the daemon
+// restarted.
+func TestClientMutationJournalReplaysCanceledTextOnceSettled(t *testing.T) {
+	t.Parallel()
+	store, fs, stateDir := newMemHeadlessStoreForTest(t)
+	text := strings.Repeat("words the user typed\n", 2000)
+	if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+		ClientMutationID:   "queued",
+		ExpectedInstanceID: headlessSessionID,
+		Input:              headlessTextInput(text),
+	}, schema.SessionActor{Kind: "human"}); err != nil {
+		t.Fatalf("AcceptTurnQueue: %v", err)
+	}
+	queue, _ := store.QueueProjection()
+	cancel := appwire.TurnCancelQueuedParams{
+		ClientMutationID:   "cancel",
+		ExpectedInstanceID: headlessSessionID,
+		ExpectedEntryID:    queue.IDs[0],
+	}
+	if _, err := store.AcceptTurnCancelQueued(cancel); err != nil {
+		t.Fatalf("AcceptTurnCancelQueued: %v", err)
+	}
+	if _, err := store.SetHumanNote("later", "a later write"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	if record, ok := store.store.record("cancel"); !ok || record.SettledAt.IsZero() {
+		t.Fatalf("cancel record = %+v, want it settled", record)
+	}
+
+	store = rewriteJournalForTest(t, fs, stateDir, func(*clientMutationRecord) {})
+	replay, err := store.AcceptTurnCancelQueued(cancel)
+	if err != nil {
+		t.Fatalf("retry AcceptTurnCancelQueued: %v", err)
+	}
+	if replay.Receipt.Disposition != appwire.MutationDispositionReplayed || replay.RemovedText != text {
+		t.Fatalf("retry disposition=%q with %d bytes of text, want a replay carrying all %d", replay.Receipt.Disposition, len(replay.RemovedText), len(text))
 	}
 }
 

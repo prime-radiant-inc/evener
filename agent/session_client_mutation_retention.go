@@ -10,10 +10,13 @@ import (
 // A record any live work still names (a pending execution, a queue entry, a
 // budget reservation, the interrupt fence, pending steering or a recovery
 // outcome) is kept whole, and so is one still in flight. Every other record
-// has settled: it is stamped with now the first time it is seen that way and
-// keeps only its replay answer: a retry is recognised by the payload hash, and
-// prepared command output belongs to an input that can still run. A settled record is dropped once it is both older than
-// clientMutationJournalKeepFor and outside the newest
+// has settled. It is stamped with now the first time it is seen that way, and
+// it loses its request payload and prepared command output, because a retry is
+// recognised by the payload hash and prepared output belongs to an input that
+// can still run. Its whole answer stays, including the removed text of a
+// turn/cancelQueued: a client that lost the first reply recovers the user's
+// words from the replay. A settled record is dropped once it is both older
+// than clientMutationJournalKeepFor and outside the newest
 // clientMutationJournalKeepNewest.
 func retainClientMutationJournal(snapshot *clientMutationSnapshot, now time.Time) {
 	live := make(map[string]bool, len(snapshot.PendingExecutions)+len(snapshot.InputQueue)+len(snapshot.SteeringOrder))
