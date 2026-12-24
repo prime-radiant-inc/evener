@@ -529,11 +529,14 @@ each classified from current source metadata and actual retained content:
 | `permanent` | A frozen role preload, which keeps its permanent-prompt lifetime. |
 
 The durable typed record always keeps the complete inventory. The text the
-model sees degrades to fit the remaining context window: the full list with
-descriptions, then every name with its availability, then only how many
-skills were loaded. A degraded reminder logs a warning naming the tier it
-delivered, and it always consumes its receipt, so an inventory's size never
-fails the turn. In sessions without the `use_skill` tool the reminder
+model sees degrades to fit the request it joins, measured against that
+request's admitted input (tool definitions included) and the smaller of the
+model's context window and input limit: the full list with descriptions, then
+every name with its availability, then only how many skills were loaded. A
+degraded reminder logs a warning naming the tier it delivered, and it always
+consumes its receipt, so an inventory's size never blocks the request that
+delivers it. The continuation prompt handed to an external harness carries the
+full list. In sessions without the `use_skill` tool the reminder
 explains the untracked fallback: reading the skill's `SKILL.md` directly
 restores the text to the conversation but is not a tracked activation.
 

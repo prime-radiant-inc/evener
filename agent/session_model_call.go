@@ -658,7 +658,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// against this request's remaining budget. The notification and carrier
 	// turns land in the same history the rebuild above projects, so the
 	// restored bodies and the reminder join this dispatch.
-	reloadBatch, reloadOutcomes, reloadStagedTokens, reloadErr := s.prepareCompactedSkillReloads(ctx)
+	reloadBatch, reloadOutcomes, reloadStagedTokens, reloadErr := s.prepareCompactedSkillReloads(ctx, profile, budget)
 	if reloadErr != nil {
 		return profile, sys, history, req, fullHistory, reasoningEffort, reloadErr
 	}

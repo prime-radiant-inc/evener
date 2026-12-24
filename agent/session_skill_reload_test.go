@@ -877,7 +877,7 @@ func TestSkillReload_Budget_PreparedReminderCountsAgainstAdmission(t *testing.T)
 		s.mu.Lock()
 		s.skillLifecycle.PendingHandoffs = receipts
 		s.mu.Unlock()
-		batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
+		batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 		if err != nil {
 			t.Fatalf("prepareCompactedSkillReloads (reminder=%v): %v", withReminder, err)
 		}
@@ -954,7 +954,7 @@ func TestSkillReload_Budget_RejectionExplanationCountsAgainstLaterBodies(t *test
 		},
 	}}
 	s.mu.Unlock()
-	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -1032,7 +1032,7 @@ func TestSkillReload_Budget_StagedNotificationsStayWithinWindow(t *testing.T) {
 		},
 	}
 	s.mu.Unlock()
-	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -1123,7 +1123,7 @@ func TestSkillReload_Budget_LaterExplanationReservedBeforeEarlierBody(t *testing
 	}}
 	s.mu.Unlock()
 
-	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -1342,7 +1342,7 @@ func TestSkillReloadReminder_CarriesDiscoveryDiagnostics(t *testing.T) {
 		},
 	}}
 
-	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
+	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{}); err != nil {
 		t.Fatal(err)
 	}
 	var reminder *schema.SkillReloadReminder
@@ -1473,7 +1473,7 @@ func TestSkillReloadReminder_ConsumesReceiptOnlyAfterDurableAdmission(t *testing
 	s.transcriptReady = true
 	s.mu.Unlock()
 
-	_, _, _, err = s.prepareCompactedSkillReloads(context.Background())
+	_, _, _, err = s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err == nil {
 		t.Fatal("a reminder whose transcript write failed reported success")
 	}
@@ -1537,7 +1537,7 @@ func TestSkillReloadReminder_DurableReminderConsumedAtRestore(t *testing.T) {
 	if handoffs := pendingHandoffsSnapshot(s); len(handoffs) != 0 {
 		t.Fatalf("the durable reminder left its handoff pending: %+v", handoffs)
 	}
-	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads after reconciliation: %v", err)
 	}
@@ -1571,15 +1571,13 @@ const (
 )
 
 // prepareTieredReminder plants two skills with long descriptions, narrows the
-// session window to window(used, namesTokens) — the history's usage and the
-// names tier's cost — and runs preparation for one pending reminder receipt,
+// session window to window(used, namesTokens) — the request's admitted input
+// and the names tier's cost — and runs preparation for one pending reminder receipt,
 // returning the session and the single reminder text it appended.
 func prepareTieredReminder(t *testing.T, window func(used, namesTokens int) int) (*Session, string) {
 	t.Helper()
 	root := t.TempDir()
 	markGitRoot(t, root)
-	// A construction window keeps the context manager's estimator live;
-	// the session profile is narrowed below once the tiers are measured.
 	s, _, _ := newReloadSession(t, root, 1_000_000, func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("unused")}
 	}, reloadSummaryResponder("SUMMARY_tiers", nil))
@@ -1587,17 +1585,13 @@ func prepareTieredReminder(t *testing.T, window func(used, namesTokens int) int)
 	plantPreloadRecord(t, s, tierSkillB, strings.Repeat(tierDescB+" ", 400))
 
 	summary, _ := s.skillInventorySummary(context.Background())
-	s.mu.Lock()
-	sys := s.cachedSystemPrompt
-	history := append([]schema.Turn{}, s.history...)
-	s.mu.Unlock()
 	reminder := schema.SkillReloadReminder{PublicationID: "pub-tiers", Selection: schema.SkillReloadSelection{State: "absent"}, Inventory: summary}
 	canUseSkill := s.canInstructTool("use_skill")
 	fullTokens := skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderFull))
 	namesTokens := skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderNames))
-	used := s.contextMgr.EstimateUsage(history, len(sys)).Used
+	const used = 5000
 	w := window(used, namesTokens)
-	if w >= 102400 || fullTokens <= namesTokens+1 {
+	if fullTokens <= namesTokens+1 {
 		t.Fatalf("test setup: window %d (full=%d names=%d) cannot separate the tiers", w, fullTokens, namesTokens)
 	}
 	s.profile = withContextWindow(s.profile, w)
@@ -1612,7 +1606,7 @@ func prepareTieredReminder(t *testing.T, window func(used, namesTokens int) int)
 	}}
 	s.mu.Unlock()
 
-	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
+	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{InputTokens: used}); err != nil {
 		t.Fatalf("an oversized inventory must degrade, not fail preparation: %v", err)
 	}
 	if handoffs := pendingHandoffsSnapshot(s); len(handoffs) != 0 {
@@ -1626,10 +1620,10 @@ func prepareTieredReminder(t *testing.T, window func(used, namesTokens int) int)
 }
 
 // namesTierWindow admits the names tier with one token to spare.
-func namesTierWindow(used, namesTokens int) int { return used + 1024 + namesTokens + 1 }
+func namesTierWindow(used, namesTokens int) int { return used + namesTokens + 1 }
 
-// countTierWindow leaves one token too few for the names tier.
-func countTierWindow(used, namesTokens int) int { return used + 1024 + namesTokens - 1 }
+// countTierWindow leaves the names tier no token to spare.
+func countTierWindow(used, namesTokens int) int { return used + namesTokens }
 
 // TestSkillReloadReminder_DegradesToFitTheWindow pins the reminder's tiers:
 // when the complete inventory does not fit the remaining window the reminder
@@ -1752,16 +1746,28 @@ func TestRenderSkillReloadReminder_TiersOnBothToolSurfaces(t *testing.T) {
 }
 
 // TestSkillReloadReminder_LaterReceiptDegradesAfterEarlierFills pins two
-// receipts in one preparation: the first complete reminder fills the window,
-// so the second degrades instead of failing, both receipts are consumed, and a
+// receipts in one preparation: the second reminder degrades to what the first
+// left, the first itself degrades when it would leave no room for the second,
+// both receipts are consumed with the request still under its window, and a
 // retry appends nothing more.
 func TestSkillReloadReminder_LaterReceiptDegradesAfterEarlierFills(t *testing.T) {
 	t.Parallel()
+	t.Run("room for a complete first reminder", func(t *testing.T) {
+		t.Parallel()
+		checkTwoReminderReceipts(t, 1, true)
+	})
+	t.Run("one token short", func(t *testing.T) {
+		t.Parallel()
+		checkTwoReminderReceipts(t, 0, false)
+	})
+}
+
+// checkTwoReminderReceipts prepares two reminder receipts in a window that
+// leaves spare tokens beyond one complete and one smallest reminder.
+func checkTwoReminderReceipts(t *testing.T, spare int, wantFirstComplete bool) {
+	t.Helper()
 	root := t.TempDir()
 	markGitRoot(t, root)
-	// A construction window keeps the context manager's estimator live (a
-	// profile without a window reports zero usage for every history), then the
-	// session profile is narrowed to admit exactly one complete reminder.
 	s, _, _ := newReloadSession(t, root, 1_000_000, func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("unused")}
 	}, reloadSummaryResponder("SUMMARY_fit", nil))
@@ -1773,12 +1779,7 @@ func TestSkillReloadReminder_LaterReceiptDegradesAfterEarlierFills(t *testing.T)
 	}
 	s.mu.Lock()
 	revision := s.skillLifecycle.Revision
-	sys := s.cachedSystemPrompt
-	history := append([]schema.Turn{}, s.history...)
 	s.mu.Unlock()
-	if s.contextMgr == nil || s.profile == nil {
-		t.Fatal("test setup: the session has no context manager or profile")
-	}
 	reminder := schema.SkillReloadReminder{
 		Revision:      revision,
 		PublicationID: "pub-fit-1",
@@ -1786,17 +1787,11 @@ func TestSkillReloadReminder_LaterReceiptDegradesAfterEarlierFills(t *testing.T)
 		Inventory:     summary,
 		Diagnostics:   skillInventoryDiagnostics(diagnostics),
 	}
-	content := renderSkillReloadReminder(reminder, s.canInstructTool("use_skill"), skillReminderFull)
-	used := s.contextMgr.EstimateUsage(history, len(sys)).Used
-	tokens := llm.EstimateMessagesInputTokens([]llm.Message{llm.User(content)}).Tokens
-	window := used + 1024 + tokens + 1
-	if window >= 102400 {
-		t.Fatalf("test setup: window %d does not keep the 1024-token reserve", window)
-	}
+	canUseSkill := s.canInstructTool("use_skill")
+	const used = 5000
+	window := used + skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderFull)) +
+		skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderCount)) + spare
 	s.profile = withContextWindow(s.profile, window)
-	if !s.skillReloadReminderFits(content) {
-		t.Fatalf("test setup: the first reminder must fit window %d (used=%d tokens=%d)", window, used, tokens)
-	}
 
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
@@ -1819,15 +1814,20 @@ func TestSkillReloadReminder_LaterReceiptDegradesAfterEarlierFills(t *testing.T)
 	}
 	s.mu.Unlock()
 
-	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
+	budget := llm.TokenBudget{InputTokens: used}
+	_, _, staged, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, budget)
+	if err != nil {
 		t.Fatalf("the second reminder must degrade, not fail preparation: %v", err)
+	}
+	if used+staged >= window {
+		t.Fatalf("both reminders bring the request to %d tokens, over the %d window", used+staged, window)
 	}
 	texts := reloadReminderTexts(s)
 	if len(texts) != 2 {
 		t.Fatalf("reminder turns = %d, want one per receipt", len(texts))
 	}
-	if !strings.Contains(texts[0], "bulk fixture description") {
-		t.Fatal("the first reminder fits and must carry the complete inventory")
+	if got := strings.Contains(texts[0], "bulk fixture description"); got != wantFirstComplete {
+		t.Fatalf("the first reminder carries the descriptions = %v, want %v", got, wantFirstComplete)
 	}
 	if strings.Contains(texts[1], "bulk fixture description") {
 		t.Fatal("the second reminder does not fit in full and must drop the descriptions")
@@ -1836,7 +1836,7 @@ func TestSkillReloadReminder_LaterReceiptDegradesAfterEarlierFills(t *testing.T)
 		t.Fatalf("handoffs after preparation = %+v, want both consumed", handoffs)
 	}
 
-	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
+	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, budget); err != nil {
 		t.Fatalf("retry after consumption: %v", err)
 	}
 	if got := countSkillReloadReminderTurns(s); got != 2 {
@@ -1870,7 +1870,7 @@ func TestSkillReload_AdmittedCarrierWaitsForItsDurableObligation(t *testing.T) {
 	}}
 	s.mu.Unlock()
 
-	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -1944,7 +1944,7 @@ func TestSkillReload_CarrierWriteFailureIsVisible(t *testing.T) {
 	}}
 	s.mu.Unlock()
 
-	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -1991,7 +1991,7 @@ func TestSkillReload_FailedReloadNotificationWriteFailureIsVisible(t *testing.T)
 	s.mu.Unlock()
 	failSessionTranscript(t, s)
 
-	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err == nil {
+	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{}); err == nil {
 		t.Fatal("a failed reload-failure notification write must fail the preparation visibly")
 	}
 }
@@ -2033,7 +2033,7 @@ func TestSkillReload_DuplicateSelectionsAdmitOneBody(t *testing.T) {
 	}
 	s.mu.Unlock()
 
-	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -2107,7 +2107,7 @@ func TestSkillReload_IncompleteIdentitySelectionRetiresReceipt(t *testing.T) {
 	}
 	obligations := func() int { return len(lifecycleObligations(s)) }
 
-	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -2125,7 +2125,7 @@ func TestSkillReload_IncompleteIdentitySelectionRetiresReceipt(t *testing.T) {
 	after1, obligations1 := notices(), obligations()
 
 	// A later request must not re-process the retired selection.
-	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
+	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{}); err != nil {
 		t.Fatalf("second prepareCompactedSkillReloads: %v", err)
 	}
 	if got := notices(); got != after1 {
@@ -2193,7 +2193,7 @@ func TestSkillReload_FailedNoticeNotReappendedAfterSaveFailure(t *testing.T) {
 	plantReloadReceipt(s, publication, opaqueReloadSelection)
 	invocationID := publication + ":opaque"
 
-	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -2210,7 +2210,7 @@ func TestSkillReload_FailedNoticeNotReappendedAfterSaveFailure(t *testing.T) {
 		t.Fatalf("the failed save must leave the receipt pending, got %+v", handoffs)
 	}
 
-	batch, outcomes, staged, err = s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err = s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads (retry): %v", err)
 	}
@@ -2241,7 +2241,7 @@ func TestSkillReload_ReuseNoticeNotReappendedAfterSaveFailure(t *testing.T) {
 	plantReloadReceipt(s, publication, opaqueReloadSelection)
 	invocationID := publication + ":opaque"
 
-	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -2266,7 +2266,7 @@ func TestSkillReload_ReuseNoticeNotReappendedAfterSaveFailure(t *testing.T) {
 		t.Fatalf("the failed save must leave the receipt pending, got %+v", handoffs)
 	}
 
-	batch, outcomes, staged, err = s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err = s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads (retry): %v", err)
 	}
@@ -2303,7 +2303,7 @@ func TestSkillReloadReminder_RetryAfterAFailedConsumptionSaveAppendsNoSecondTurn
 	const publication = "pub-reminder-retry"
 	plantReminderReceipt(s, publication)
 
-	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err == nil {
+	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{}); err == nil {
 		t.Fatal("a failed consumption save must surface an error")
 	}
 	if got := countSkillReloadReminderTurns(s); got != 1 {
@@ -2327,7 +2327,7 @@ func TestSkillReloadReminder_RetryAfterAFailedConsumptionSaveAppendsNoSecondTurn
 	}
 
 	metaFS.fail = false
-	if _, _, staged, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
+	if _, _, staged, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{}); err != nil {
 		t.Fatalf("prepareCompactedSkillReloads (retry): %v", err)
 	} else if staged != 0 {
 		t.Fatalf("the retry staged %d input tokens for a reminder it appended nothing for, want 0", staged)
@@ -2449,7 +2449,7 @@ func TestSkillReload_FailedAdmissionSaveRestoresTheReceiptAheadOfLaterHandoffs(t
 		s.mu.Unlock()
 	}
 
-	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
@@ -2464,7 +2464,7 @@ func TestSkillReload_FailedAdmissionSaveRestoresTheReceiptAheadOfLaterHandoffs(t
 	// The retry delivers the publications in the order they were published.
 	metaFS.before = nil
 	metaFS.fail = false
-	batch, outcomes, staged, err = s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err = s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads (retry): %v", err)
 	}
@@ -2498,4 +2498,74 @@ func pendingPublicationIDs(s *Session) []string {
 		ids = append(ids, handoff.Operation.PublicationID)
 	}
 	return ids
+}
+
+// TestSkillReloadReminder_EveryInventorySizeDispatches pins the reminder's fit
+// at request admission rather than at the tier check: whichever tier an
+// inventory lands in, and whichever input limit binds, the request carrying it
+// reaches the model. Each sweep must cross both tier boundaries. The input
+// limit sweep stops at the reminder's own request because automatic compaction
+// is paced by the context window, not by a lower input limit.
+func TestSkillReloadReminder_EveryInventorySizeDispatches(t *testing.T) {
+	t.Parallel()
+	const description = "bulk fixture description"
+	cases := []struct {
+		name     string
+		maxInput int
+		turns    int
+	}{
+		{name: "context window", turns: 4},
+		{name: "input limit below the window", maxInput: 45000, turns: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tiers := map[skillReminderDetail]bool{}
+			for entries := 40; entries <= 400; entries += 20 {
+				root := t.TempDir()
+				markGitRoot(t, root)
+				profile := withContextWindow(WithCheapModel(newAnthropicProfile("claude-test"), "reload-cheap/sum"), 60000)
+				if tc.maxInput > 0 {
+					res := profile.Resolved()
+					res.Caps.MaxInputTokens = &tc.maxInput
+					profile = profile.WithResolved(res)
+				}
+				s, main, _ := newReloadSession(t, root, 60000, func(llm.Request) llm.Response {
+					return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
+				}, reloadSummaryResponder("SUMMARY_sizes", nil), withProfile(profile))
+				seedNumberedSessionHistory(t, s, 12)
+				for i := range entries {
+					plantPreloadRecord(t, s, fmt.Sprintf("bulk%04d%s", i, strings.Repeat("n", 500)), strings.Repeat(description+" ", 20))
+				}
+				foldWithReloadSelection(t, s, schema.SkillReloadSelection{State: "absent"})
+				for turn := range tc.turns {
+					before := len(main.Requests())
+					if _, err := s.ProcessInput(context.Background(), fmt.Sprintf("REQUEST_%d", turn), nil); err != nil {
+						t.Errorf("%d entries, turn %d: %v", entries, turn, err)
+					}
+					if len(main.Requests()) == before {
+						t.Errorf("%d entries, turn %d never reached the model", entries, turn)
+					}
+					if turn > 0 {
+						continue
+					}
+					texts := reloadReminderTexts(s)
+					if len(texts) != 1 {
+						t.Fatalf("%d entries: reminder turns = %d, want one", entries, len(texts))
+					}
+					switch {
+					case strings.Contains(texts[0], description):
+						tiers[skillReminderFull] = true
+					case strings.Contains(texts[0], skillInventoryOpen):
+						tiers[skillReminderNames] = true
+					default:
+						tiers[skillReminderCount] = true
+					}
+				}
+			}
+			if len(tiers) != 3 {
+				t.Fatalf("the sweep reached tiers %v, want all three", tiers)
+			}
+		})
+	}
 }

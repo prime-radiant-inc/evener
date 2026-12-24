@@ -318,7 +318,7 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 	if len(handoffs) != 1 || !reflect.DeepEqual(handoffs[0].Operation.Selection.Names, []string{"opaque"}) {
 		t.Fatalf("the window artifact's handoff must survive restore with its selection, got slot=%+v handoffs=%+v", op, handoffs)
 	}
-	batch, outcomes, staged, err := restored.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, staged, err := restored.prepareCompactedSkillReloads(context.Background(), restored.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}
