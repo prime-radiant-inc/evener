@@ -3,6 +3,10 @@
 Ordinary user text and its optional voice presentation evidence are one durable
 input. The daemon's existing mutation journal owns acceptance, replay and
 recovery. Text remains byte-identical; evidence is never concatenated into it.
+After a daemon died, recovery runs an accepted message again unless the
+transcript already holds its final answer: that message is settled and its
+[turn finished](lifecycles.md#turn) instead of answered a second time. Input
+accepted after the answer keeps its own turn.
 
 The iPhone conversation composer keeps selected slash references in the draft
 text beside the exact UTF-16 locations and kinds selected by the user. An
