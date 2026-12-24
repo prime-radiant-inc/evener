@@ -1193,8 +1193,9 @@ What is cached, and where it is saved:
   module the entry lacks downloads it on each run.
 - **golangci-lint analysis caches**, `golangci-lint-…` and
   `golangci-lint-tagged-…`, tens of megabytes each with the linter's own binary
-  beside the analysis results, saved by the two lint lanes on main. With both it and the Go build cache warm, the whole golangci sweep takes
-  seconds; with only the build cache, about four minutes.
+  beside the analysis results, saved by the two lint lanes on main. With both it
+  and the Go build cache warm, the whole golangci sweep takes seconds; with only
+  the build cache, about four minutes.
 - **Nothing else.** setup-go's and setup-node's built-in caches stay off: they
   save from whichever ref first misses their key, pull requests and merge-queue
   branches included, an entry saved on a pull request's ref serves only that
