@@ -422,6 +422,44 @@ func TestWebChecksPartsRunTheWholeGateOnce(t *testing.T) {
 	}
 }
 
+// Vite refuses to serve files from a path with a colon in it, and the preview
+// tests serve a copy they make under TMPDIR, so no root a part hands its
+// checks may hold one. Each must be the directory the gate made.
+func TestWebChecksPartsGiveEachCheckServableRoots(t *testing.T) {
+	for _, part := range []string{"checks", "1/2"} {
+		gate, err := newWebPartGate(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		launcher := newFakeLauncher()
+		tg := startGate(t, gate, launcher, make(chan os.Signal, 4))
+		for range gate.checks {
+			started := launcher.awaitStart(t)
+			launcher.mu.Lock()
+			spec := launcher.specs[started.name]
+			launcher.mu.Unlock()
+			for _, entry := range spec.env {
+				name, dir, _ := strings.Cut(entry, "=")
+				if !filepath.IsAbs(dir) {
+					continue
+				}
+				if strings.Contains(strings.TrimPrefix(dir, tg.gate.scratch), ":") {
+					t.Errorf("part %s: %s gets %s=%s", part, spec.name, name, dir)
+				}
+				if name == "TMPDIR" {
+					if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+						t.Errorf("part %s: %s gets a TMPDIR the gate did not make: %s", part, spec.name, dir)
+					}
+				}
+			}
+			started.exit <- 0
+		}
+		if r := tg.await(t); r.status != 0 {
+			t.Fatalf("part %s: result = %+v, want 0", part, r)
+		}
+	}
+}
+
 func TestWebChecksRefuseAnUnknownPart(t *testing.T) {
 	for _, part := range []string{"", "check", "tests"} {
 		if _, err := newWebPartGate(part); err == nil {

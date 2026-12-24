@@ -21,7 +21,7 @@ import (
 // what the unsplit lane runs, each piece once. What the runner does with a
 // selection is pinned beside the runner (gaterootshards_test.go,
 // gatemodulerunner_test.go, cmd/evener-dev's shard and web-checks tests, and
-// the vitest-shards.test.mjs beside each vitest suite).
+// each vitest suite's own check of its shards).
 
 // laneCell is one matrix cell of a job and the step in it that runs the gate.
 type laneCell struct {

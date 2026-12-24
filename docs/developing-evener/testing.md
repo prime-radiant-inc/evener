@@ -620,8 +620,9 @@ duplicated.
 The parts of a lane run each of its tests once. `ci_lane_parts_test.go` runs
 every cell's own CI step against a stand-in for the test runner and checks that
 the selections add up to the whole; the runners' tests, and the
-`vitest-shards.test.mjs` beside each vitest suite, check that a selection runs
-what it names. A lane with one more part needs the matrix cell, the part count
+each vitest suite's shard check (`scripts/vitest-shards.test.mjs` in the
+frontend, `scripts/check-vitest-shards.mjs` in `mobile-native`), check that a
+selection runs what it names. A lane with one more part needs the matrix cell, the part count
 its step passes, and the cell's entry in `cmd/evener-cilanes/lanes.go`.
 
 Every CI job carries a `timeout-minutes` of about three times its slowest green
