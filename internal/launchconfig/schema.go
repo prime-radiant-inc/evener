@@ -52,9 +52,13 @@ const (
 // contributes nothing to a merged set) and the hub's MCP overview.
 const RepoLaunchConfigFile = ".evener/launch.toml"
 
-// ProjectLaunchConfigFile is the local project layer's file name, shared by
-// the trust UI and the settings probe's exclusion diagnostic.
+// ProjectLaunchConfigFile is the local project layer's file name, as the
+// resolver's diagnostics name it.
 const ProjectLaunchConfigFile = ".evener/launch.local.toml"
+
+// legacyProjectLaunchFile names, in diagnostics, the project settings file kept
+// in the user's own state directory.
+const legacyProjectLaunchFile = "launch.toml"
 
 const (
 	LaunchPathNone       LaunchPathKind = ""

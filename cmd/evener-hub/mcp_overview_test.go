@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 )
 
@@ -1318,40 +1319,49 @@ func TestHubMCPOAuth_OverviewRelativeCWDResolvesProjectServers(t *testing.T) {
 }
 
 func TestHubMCPOAuth_LogoutRefusesMalformedLaunchConfig(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("EVENER_NO_USER_SKILLS", "")
-	const endpointRaw = "https://global.example.test/mcp"
-	endpoint := hubCanonicalEndpoint(t, endpointRaw)
-	configPath := filepath.Join(t.TempDir(), "mcp.json")
-	writeHubMCPConfig(t, configPath, map[string]map[string]any{
-		"alpha": {"type": "http", "url": endpoint, "oauth": map[string]any{"clientId": "config-client"}},
-	})
-	launchRoot := t.TempDir()
-	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte("broken = ["), 0o600); err != nil {
-		t.Fatalf("writing malformed launch config: %v", err)
-	}
-	storeRoot := startHubOAuthStoreRoot(t)
-	seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord("https://global.example.test", endpoint, "config-client", "global-access"))
-	client := startHubOAuthRPC(t, hubcore.WebConfig{
-		MCPOAuthStoreRoot: storeRoot,
-		MCPConfigPath:     configPath,
-		MCPDiscoveryDir:   t.TempDir(),
-		LaunchConfigRoot:  launchRoot,
-	})
+	for name, malformed := range map[string]func(launchconfig.Paths) string{
+		"global":                         func(p launchconfig.Paths) string { return p.Global },
+		"project settings in user state": func(p launchconfig.Paths) string { return p.LegacyProject },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("EVENER_NO_USER_SKILLS", "")
+			const endpointRaw = "https://global.example.test/mcp"
+			endpoint := hubCanonicalEndpoint(t, endpointRaw)
+			configPath := filepath.Join(t.TempDir(), "mcp.json")
+			writeHubMCPConfig(t, configPath, map[string]map[string]any{
+				"alpha": {"type": "http", "url": endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+			})
+			launchRoot, projectDir := t.TempDir(), t.TempDir()
+			paths, err := launchconfig.PathsFor(launchRoot, projectDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeMCPConfigLayer(t, malformed(paths), "broken = [")
+			storeRoot := startHubOAuthStoreRoot(t)
+			seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord("https://global.example.test", endpoint, "config-client", "global-access"))
+			client := startHubOAuthRPC(t, hubcore.WebConfig{
+				MCPOAuthStoreRoot: storeRoot,
+				MCPConfigPath:     configPath,
+				MCPDiscoveryDir:   projectDir,
+				LaunchConfigRoot:  launchRoot,
+			})
 
-	var resp appwire.MCPServerOAuthLogoutResponse
-	assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{Name: "alpha"}, &resp, appwire.CodeInvalidParams)
-	if got := hubTokenCount(t, storeRoot, endpoint); got != 1 {
-		t.Fatalf("tokens after refused malformed-launch logout = %d, want 1", got)
-	}
-	var overview appwire.SettingsMCPOverview
-	if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &overview); err != nil {
-		t.Fatalf("overview with malformed launch config: %v", err)
-	}
-	if row, ok := findHubMCPOverviewRow(overview, "alpha"); !ok || row.Name != "alpha" {
-		t.Fatalf("overview with malformed launch config = %+v, want partial alpha row", overview)
-	}
-	if overview.Error == "" {
-		t.Fatal("overview with malformed launch config returned no diagnostic")
+			var resp appwire.MCPServerOAuthLogoutResponse
+			assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{Name: "alpha"}, &resp, appwire.CodeInvalidParams)
+			if got := hubTokenCount(t, storeRoot, endpoint); got != 1 {
+				t.Fatalf("tokens after refused malformed-launch logout = %d, want 1", got)
+			}
+			var overview appwire.SettingsMCPOverview
+			if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &overview); err != nil {
+				t.Fatalf("overview with malformed launch config: %v", err)
+			}
+			if row, ok := findHubMCPOverviewRow(overview, "alpha"); !ok || row.Name != "alpha" {
+				t.Fatalf("overview with malformed launch config = %+v, want partial alpha row", overview)
+			}
+			if overview.Error == "" {
+				t.Fatal("overview with malformed launch config returned no diagnostic")
+			}
+		})
 	}
 }

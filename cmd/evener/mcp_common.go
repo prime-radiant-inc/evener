@@ -129,6 +129,9 @@ func (o *mcpCommonOptions) resolveConfigsInMode(ctx context.Context, dir string,
 	return o.resolveConfigsInModeForServer(ctx, dir, tolerantOAuth, "")
 }
 
+// resolveConfigsInModeForServer resolves the server set. A targetServer is the
+// one server whose credentials a logout will delete, so every launch layer that
+// could declare it must be readable.
 func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, dir string, tolerantOAuth bool, targetServer string) (mcpresolve.Result, error) {
 	if dir == "" {
 		workingDir, err := o.workingDir()
@@ -143,6 +146,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 		launchEnv      map[string]string
 		pluginDirs     []string
 		enabledPlugins *[]string
+		launchWarnings []string
 	)
 	if err := validateLaunchConfigRoot(); err != nil {
 		return mcpresolve.Result{}, &safeDiagnosticError{detail: "EVENER_LAUNCH_CONFIG_ROOT must be an absolute path", err: err}
@@ -153,10 +157,14 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 			resolved launchconfig.Resolved
 			err      error
 		)
-		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
-			resolved, err = launchconfig.ResolveTrustedOnly(launchRoot, dir, launchconfig.Layer{})
-		} else {
+		info, statErr := os.Stat(dir)
+		switch {
+		case statErr != nil || !info.IsDir():
 			resolved, err = launchconfig.ResolveUserOnly(launchRoot, launchconfig.Layer{})
+		case targetServer != "":
+			resolved, err = launchconfig.Resolve(launchRoot, dir, launchconfig.Layer{})
+		default:
+			resolved, err = launchconfig.ResolveForMCPListing(launchRoot, dir)
 		}
 		if err != nil {
 			return mcpresolve.Result{}, fmt.Errorf("launch config: %w", err)
@@ -168,6 +176,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 		launchEnv = resolved.Effective.Env
 		pluginDirs = append(pluginDirs, resolved.Effective.PluginDirs...)
 		enabledPlugins = resolved.Effective.EnabledPlugins
+		launchWarnings = resolved.MCPDiagnostics()
 	}
 	// CLI flags form a final override layer after the inherited launch files
 	// and inline specs: CLI files precede CLI inline specs within that layer,
@@ -177,7 +186,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 	if selected := o.enabledPlugins.Value(); selected != nil {
 		enabledPlugins = selected
 	}
-	return mcpresolve.Resolve(ctx, mcpresolve.Inputs{
+	result, err := mcpresolve.Resolve(ctx, mcpresolve.Inputs{
 		CWD:                 dir,
 		Env:                 execenv.NewLocalExecutionEnvironment(dir),
 		LaunchEnv:           launchEnv,
@@ -192,6 +201,8 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 		TargetServer:        targetServer,
 		ApproveProject:      launchconfig.ApprovedProjectMCP(launchRoot),
 	})
+	result.Warnings = append(launchWarnings, result.Warnings...)
+	return result, err
 }
 
 // resolveServer resolves one named server to its canonical endpoint and OAuth

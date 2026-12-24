@@ -66,9 +66,7 @@ tagged)
 	lint_packages_of "$files" "$tag" "$*" --build-tags "$tag" --enable-only tagliatelle
 	;;
 changed)
-	base=$(git merge-base origin/main HEAD)
-	files=$(git -c core.quotePath=false diff --name-only --no-renames "$base" &&
-		git -c core.quotePath=false ls-files --others --exclude-standard)
+	files=$(scripts/lib/changed-files.sh)
 	if grep -Eq '^(\.golangci[^/]*\.yml|\.tool-versions)$' <<<"$files"; then
 		# shellcheck disable=SC2086 # patterns are word lists
 		"$lint" $2

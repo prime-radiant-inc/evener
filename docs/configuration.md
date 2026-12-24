@@ -54,6 +54,8 @@ Three files need your approval, all in the project's `.evener` folder:
 - `launch.local.toml`: settings for your copy only. When you save **Project settings** in Evener, your version is approved for you.
 - `mcp.json`: [MCP servers](mcp.md).
 
+Until you approve a file, nothing in it applies, not even a stricter sandbox. Once approved, `launch.toml` and `launch.local.toml` can set the same things. Where both set the same single value or environment variable, `launch.local.toml` wins. Skill folders, plugin folders and MCP servers from both files are combined. Paths in either file can be absolute, or relative to the folder that holds `.evener`. A relative path that leads out of that folder is ignored, and so is one that starts with `~/`.
+
 Open **Project settings** and review **Repository settings**. Read the commands, MCP servers, extension folders, environment variables and prompt files, because they can run code. Select **Trust this file** only if you want all of it. If the file changes, you'll be asked again.
 
 Approval covers the settings file itself. It doesn't cover the programs, plugins, prompt files or MCP config files it points to, and Evener won't ask again when those change.

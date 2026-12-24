@@ -89,7 +89,7 @@ func SaveLocalLayer(paths Paths, cwd string, layer Layer, now time.Time) error {
 	if paths.Meta == "" {
 		return errNoApprovalRecord
 	}
-	if status, _, _ := loadLocalLayerFS(afero.NewOsFs(), paths); status.Trust != TrustAbsent && status.Trust != TrustTrusted {
+	if status, _, _ := loadLocalFileFS(afero.NewOsFs(), paths); status.Trust != TrustAbsent && status.Trust != TrustTrusted {
 		return ErrUnreviewed
 	}
 	// The hash comes from what is being saved, never from the file: something else

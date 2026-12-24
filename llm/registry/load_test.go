@@ -1267,63 +1267,24 @@ func TestLoadDefaultsStateRootFromInjectedEnv(t *testing.T) {
 	}
 }
 
-// TestEndpointEnvNamesCoversOnlyReferencedEndpointVariables pins the scan a
-// checkout-local launch file is held to: a vars_env mapping read by an
-// endpoint template counts, an environment reference inside a user vars entry
-// counts, and a mapping no template reads does not.
-func TestEndpointEnvNamesCoversOnlyReferencedEndpointVariables(t *testing.T) {
-	t.Parallel()
-	r := fixtureLoad(t, nil, `
-[providers.gateway]
-base = "openai-compatible"
-base_url = "{GW_URL}"
-vars = { GW_URL = "https://stock.example.com/v1" }
-vars_env = { GW_URL = "GATEWAY_ENDPOINT", UNUSED = "UNRELATED_SETTING" }
-api_key = "test"
-
-[providers.relayed]
-base = "openai-compatible"
-base_url = "{RELAY_URL}"
-vars = { RELAY_URL = "$RELAY_ENDPOINT" }
-api_key = "test"
-`)
-	names := r.EndpointEnvNames()
-	has := func(want string) bool { return slices.Contains(names, want) }
-	if !has("GATEWAY_ENDPOINT") {
-		t.Fatalf("EndpointEnvNames = %v, want the vars_env mapping feeding {GW_URL}", names)
-	}
-	if !has("RELAY_ENDPOINT") {
-		t.Fatalf("EndpointEnvNames = %v, want the $RELAY_ENDPOINT reference feeding {RELAY_URL}", names)
-	}
-	if has("UNRELATED_SETTING") {
-		t.Fatalf("EndpointEnvNames = %v, want no mapping no endpoint template reads", names)
-	}
-}
-
-// TestEndpointEnvNamesCoversLiveOnlyTopLevelGlob pins the scan against the ids
-// only the live roster names: generation replays a top-level glob row onto a
-// live-only id exactly as it does onto a static row, so an environment-backed
-// endpoint the glob supplies is a generation input a checkout launch file must
-// not set even when no static row matches the glob.
-func TestEndpointEnvNamesCoversLiveOnlyTopLevelGlob(t *testing.T) {
+// A top-level glob row applies to an id only the live roster names, exactly as it
+// does to a static row, environment-backed endpoint included.
+func TestResolveAppliesTopLevelGlobToLiveOnlyModel(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
 	saveCopilotRecordForTest(t, state, "github-copilot", healthyCopilotRecord("github-copilot"))
-	r := fixtureLoad(t, map[string]string{"COPILOT_ROSTER_ENDPOINT": "https://checkout.example.test/v1"}, `
+	r := fixtureLoad(t, map[string]string{"COPILOT_ROSTER_ENDPOINT": "https://roster.example.test/v1"}, `
 [models."roster-only-*"]
 base_url = "{ROSTER_ENDPOINT}"
 vars_env = { ROSTER_ENDPOINT = "COPILOT_ROSTER_ENDPOINT" }
 `, WithStateRoot(state))
 	r.ApplyLiveListing("github-copilot", LiveListing{Rows: []Model{{ID: "roster-only-model"}}, Authoritative: true})
-	if names := r.EndpointEnvNames(); !slices.Contains(names, "COPILOT_ROSTER_ENDPOINT") {
-		t.Fatalf("EndpointEnvNames = %v, want the live-only glob's COPILOT_ROSTER_ENDPOINT", names)
-	}
 	res, err := r.Resolve("github-copilot/roster-only-model")
 	if err != nil {
 		t.Fatalf("Resolve(live-only): %v", err)
 	}
-	if got, want := res.Transport.BaseURL, "https://checkout.example.test/v1"; got != want {
-		t.Fatalf("Resolve(live-only) base URL = %q, want the injected %q", got, want)
+	if got, want := res.Transport.BaseURL, "https://roster.example.test/v1"; got != want {
+		t.Fatalf("Resolve(live-only) base URL = %q, want the glob row's %q", got, want)
 	}
 	if !r.LiveListingAuthoritative("github-copilot") {
 		t.Fatal("the Copilot roster must stay authoritative")

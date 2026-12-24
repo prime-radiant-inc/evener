@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,28 +16,30 @@ import (
 // FuzzLaunchConfigResolve promotes the decode-only corpus to drive the real
 // resolver. It plants the fuzzed bytes as an on-disk launch layer inside a
 // throwaway sandbox (a state root + a repo root, both t.TempDir) and runs
-// Resolve, exercising LoadLayer, the trust gate, validateAndExpandRepoLayer,
-// validateAbsolutePaths, and mergeLayers — none of which the decode-only
+// Resolve, exercising LoadLayer, the trust gate, resolvePaths,
+// and mergeLayers — none of which the decode-only
 // FuzzLaunchConfigDecode reaches. Two arms, selected by `which`:
 //
 //	even — the fuzzed bytes are the in-repo .evener/launch.toml, marked trusted
 //	       via a matching meta.toml, so a cleanly-hashing layer flows through
-//	       validateAndExpandRepoLayer (repo-relative expansion + escape
-//	       rejection).
+//	       resolvePaths (repo-relative expansion + escape
+//	       rejection, absolute paths kept).
 //	odd  — the fuzzed bytes are the global layer, flowing through
-//	       validateAbsolutePaths.
+//	       resolvePaths.
 //
 // Oracles (real post-conditions, not bare never-panic):
 //   - determinism: Resolve is a pure function of its on-disk inputs, so two
 //     runs over the identical sandbox must agree on error-ness and produce
 //     DeepEqual results.
-//   - no-escape: every path the trusted repo layer contributes after expansion
-//     stays inside the repo root — nothing resolves outside the sandbox.
+//   - no-escape: every relative path the trusted repo layer contributes stays
+//     inside the repo root after expansion; an absolute path is contributed only
+//     as the file spells it.
 //   - absolute-only: every path the global layer contributes is absolute
-//     (validateAbsolutePaths drops the rest).
+//     (resolvePaths drops the rest).
 func FuzzLaunchConfigResolve(f *testing.F) {
 	f.Add(0, []byte("skills_dirs = [\"skills\"]\nplugin_dirs = [\"plugins\"]\n"))
 	f.Add(0, []byte("skills_dirs = [\"../escape\"]\n"))
+	f.Add(0, []byte("skills_dirs = [\"/abs/ok\", \"rel/ok\"]\n"))
 	f.Add(0, []byte("mcp_configs = [\"a\", \"../../b\"]\n"))
 	f.Add(0, []byte("trace_file = \"out/trace.json\"\ncpu_profile = \"prof\"\n"))
 	f.Add(0, []byte("system_prompt_append = [\"docs/extra.md\"]\n"))
@@ -93,8 +96,8 @@ func FuzzLaunchConfigResolve(f *testing.F) {
 }
 
 // plantRepoLayer writes raw as the in-repo launch.toml and, when it hashes
-// cleanly, records a trusted meta.toml so loadRepoLayer takes the trusted
-// branch into validateAndExpandRepoLayer.
+// cleanly, records a trusted meta.toml so the loader takes the trusted
+// branch into resolvePaths.
 func plantRepoLayer(t *testing.T, stateRoot, cwd string, raw []byte) {
 	t.Helper()
 	repoDir := filepath.Join(cwd, ".evener")
@@ -128,18 +131,24 @@ func plantRepoLayer(t *testing.T, stateRoot, cwd string, raw []byte) {
 	}
 }
 
-// assertNoEscape verifies every path the (trusted) repo layer contributes was
-// expanded to an absolute path that stays inside the repo root.
+// assertNoEscape verifies every path the (trusted) repo layer contributes is an
+// absolute path the file spells out, or a relative one expanded to an absolute
+// path that stays inside the repo root.
 func assertNoEscape(t *testing.T, root string, layer Layer, raw []byte) {
 	t.Helper()
+	declared, _, err := decodeProjectFile(raw)
+	if err != nil {
+		t.Fatalf("a layer applied from content that does not decode: %v\n input=%q", err, raw)
+	}
+	spelled := layerPaths(declared)
 	for _, p := range layerPaths(layer) {
-		if !withinRoot(root, p) {
+		if !withinRoot(root, p) && (!filepath.IsAbs(p) || !slices.Contains(spelled, p)) {
 			t.Fatalf("repo layer path escapes sandbox: %q not within %q\n input=%q", p, root, raw)
 		}
 	}
 }
 
-// assertAllAbsolute verifies validateAbsolutePaths dropped every relative path
+// assertAllAbsolute verifies resolvePaths dropped every relative path
 // from the global layer.
 func assertAllAbsolute(t *testing.T, layer Layer, raw []byte) {
 	t.Helper()

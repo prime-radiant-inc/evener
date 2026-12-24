@@ -1,4 +1,4 @@
-.PHONY: lint lint-naming lint-gofmt lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-repo-audit lint-changed lint-cache-clean lint-cache-sweep secret-scan
+.PHONY: lint lint-naming lint-gofmt lint-goimports lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-repo-audit lint-changed lint-cache-clean lint-cache-sweep secret-scan
 
 # secret-scan runs gitleaks over the whole working tree using the committed
 # .gitleaks.toml ruleset. Part of the gate (`make lint`); skips with a warning
@@ -219,6 +219,18 @@ lint-cache-sweep:
 lint-gofmt:
 	$(call run_quiet_lint,files="$$(git ls-files -z -- '*.go' | xargs -0 "$$(go env GOROOT)/bin/gofmt" -l)"; status=$$?; if [ "$$status" -ne 0 ]; then if [ -n "$$files" ]; then printf '%s\n' "$$files"; fi; exit "$$status"; fi; if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi)
 
+## Keep every tracked Go source's imports the way goimports writes them,
+## including the tagged files golangci-lint never compiles.
+## proves: goimports, at go.mod's golang.org/x/tools version, would change no
+##   tracked .go file.
+## trigger: Required CI (via make lint and the lint-repository lane); local
+##   pre-merge.
+## requires: None beyond the Go toolchain and the module cache.
+## fails-when: goimports would change a tracked .go file, or git or goimports
+##   fails.
+lint-goimports:
+	$(call run_quiet_lint,scripts/gate/goimports-check.sh all)
+
 # lint-generated fails if any committed generated output is stale: the appwire
 # catalog or a make/*.mk annotation changed without the outputs being
 # regenerated.
@@ -393,13 +405,13 @@ lint-repo-audit: build-dev
 # ignores its arguments and exits 0 (issue #1406: every root-scoped "biome both
 # scopes" invocation reported green while checking nothing).
 
-LINT_TARGETS := lint-naming lint-gofmt lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-repo-audit secret-scan
+LINT_TARGETS := lint-naming lint-gofmt lint-goimports lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-repo-audit secret-scan
 
 ## Go lint, formatting, tagged floors, generated outputs, imports, repository
 ## source audits, and secrets. The frontend's Biome scopes run in `make
 ## test-web`, not here.
-## proves: TOML naming; gofmt over every tracked .go file; the evenerfuzz and
-##   eval compile floors; the internal-type check; golangci-lint across every
+## proves: TOML naming; gofmt and goimports over every tracked .go file; the
+##   evenerfuzz and eval compile floors; the internal-type check; golangci-lint across every
 ##   workspace module; generated-output freshness; the fuzz registry check;
 ##   that no web or native import names the AppWire TypeScript package by
 ##   path; that Biome, Vitest, TypeScript and React are pinned to one exact
@@ -418,7 +430,8 @@ lint: $(LINT_TARGETS)
 ## tree. CI runs the full `make lint` set.
 ## proves: Packages with a changed, uncommitted or untracked .go file pass both
 ##   golangci-lint configs for the host OS, as do all packages if
-##   .golangci*.yml or .tool-versions changed; no secret matches the gitleaks
+##   .golangci*.yml or .tool-versions changed; goimports would change none of
+##   those .go files; no secret matches the gitleaks
 ##   ruleset in any line added since the merge base, whether in a commit
 ##   (even if a later one removes it), uncommitted or untracked; and
 ##   lint-gofmt, lint-naming, lint-internal, lint-package-imports,
@@ -433,4 +446,4 @@ lint: $(LINT_TARGETS)
 ##   packages changed.
 # lint-changed runs part of what LINT_TARGETS runs, for local use; keep it out of LINT_TARGETS, which already covers every package.
 lint-changed: lint-gofmt lint-naming lint-internal lint-package-imports lint-js-toolchain-pins lint-repo-audit
-	$(call run_quiet_lint,set -e; scripts/ops/gitleaks-scan.sh changed; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)" GOFLAGS="$(LINT_GOFLAGS)"; scripts/gate/golangci-lint-scoped.sh changed "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)",preserve-gitleaks-warning)
+	$(call run_quiet_lint,set -e; scripts/ops/gitleaks-scan.sh changed; scripts/gate/goimports-check.sh changed; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)" GOFLAGS="$(LINT_GOFLAGS)"; scripts/gate/golangci-lint-scoped.sh changed "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)",preserve-gitleaks-warning)

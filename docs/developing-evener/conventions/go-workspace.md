@@ -138,9 +138,9 @@ Remember that a build tag hides a whole compilation unit. `make lint`
 now type-checks the two tagged trees for you — `lint-evenerfuzz` and
 `lint-eval` each run `go vet -tags <tag> ./...` across every module — so
 a rename that strands a tagged call site fails the gate. Each also runs a
-tagliatelle pass under its tag, and `lint-gofmt` covers every tracked
-`.go` file, because golangci-lint only analyses what it compiles and the
-tag-free run compiles none of these.
+tagliatelle pass under its tag, and `lint-gofmt` and `lint-goimports` cover
+every tracked `.go` file, because golangci-lint only analyses what it compiles
+and the tag-free run compiles none of these.
 
 **`make lint-evenerfuzz` is part of the standard per-commit gate set**
 (Jesse, 2026-08-07), alongside the per-module build and test runs. Two
