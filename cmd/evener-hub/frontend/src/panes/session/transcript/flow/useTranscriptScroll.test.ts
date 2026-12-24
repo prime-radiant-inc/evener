@@ -16,7 +16,13 @@ import {
 } from "./transcriptViewRegistry";
 import { useTranscriptScroll } from "./useTranscriptScroll";
 import { useTranscriptViewRegistration } from "./useTranscriptViewRegistration";
-import { captureElementView, captureTopAnchor, restoreTopAnchor, type ViewAnchorPosition } from "./viewAnchor";
+import {
+  captureElementView,
+  captureTopAnchor,
+  captureTranscriptFocus,
+  restoreTopAnchor,
+  type ViewAnchorPosition,
+} from "./viewAnchor";
 
 // --- fixtures ------------------------------------------------------------
 
@@ -5362,7 +5368,7 @@ describe("registered transcript view preservation", () => {
     }
   });
 
-  test("captures the visible anchor, bottom state, and focused entry", () => {
+  test("captures the visible anchor and refreshes focus without scanning entries when focus leaves them", () => {
     const el = document.createElement("div");
     const anchor = document.createElement("div");
     anchor.dataset.viewAnchorId = "agent-4";
@@ -5386,6 +5392,21 @@ describe("registered transcript view preservation", () => {
       followingBottom: true,
       focusedEntryId: "agent-4",
     });
+    const scans = vi.spyOn(el, "querySelectorAll");
+    el.tabIndex = -1;
+    el.focus();
+    const onPort = captureTranscriptFocus(el, captured);
+    expect(onPort.focusedEntryId).toBeUndefined();
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    composer.focus();
+    const outside = captureTranscriptFocus(el, captured);
+    expect(outside.focusedEntryId).toBeUndefined();
+    expect(outside.anchorId).toBe(captured.anchorId);
+    expect(scans).not.toHaveBeenCalled();
+    focusedDescendant.focus();
+    expect(captureTranscriptFocus(el, outside).focusedEntryId).toBe(captured.focusedEntryId);
+    composer.remove();
     el.remove();
   });
 
