@@ -1512,7 +1512,7 @@ func pastThreadSkillAvailability(meta schema.SessionMeta) skill.SessionAvailabil
 }
 
 func discoverPastThreadSkills(meta schema.SessionMeta) pastThreadSkillCatalog {
-	home, _ := os.UserHomeDir()
+	home, _ := userdirs.HomeDir()
 	sources, pluginDiagnostics := plugin.SkillSources(meta.Config.PluginDirs)
 	var env execenv.ExecutionEnvironment
 	if cwd := strings.TrimSpace(meta.EnvInfo.WorkingDir); cwd != "" {

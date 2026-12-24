@@ -807,3 +807,26 @@ func TestSkillCatalogStatusCopiesNonStringKeyMetadata(t *testing.T) {
 		t.Fatalf("status mutation changed live metadata=%#v want=%#v", got, want)
 	}
 }
+
+// A relative HOME names no home directory, so session startup scans no home
+// skills rather than a .agents directory under the working directory.
+func TestNewSessionScansNoHomeSkillsForARelativeHOME(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv("HOME", "relative-home")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	project := t.TempDir()
+	markGitRoot(t, project)
+	writeSkillMD(t, filepath.Join(cwd, "relative-home", ".agents"), "cwd-home-skill", "---\nname: cwd-home-skill\ndescription: cwd\n---\nCWD_BODY\n")
+
+	sess, err := NewSession(llm.NewClient(), newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(project), SessionConfig{testOnly: testConfig{skipGitSnapshot: true}})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	if _, ok := sess.skills.Entries["cwd-home-skill"]; ok {
+		t.Fatal("session discovered a home skill under the working directory")
+	}
+}

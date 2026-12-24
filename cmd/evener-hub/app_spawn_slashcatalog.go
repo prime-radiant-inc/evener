@@ -102,7 +102,7 @@ func hubSpawnSlashCatalog(ctx context.Context, cfg hubcore.WebConfig, params app
 	// invocation controls and availability verdict copied verbatim — the
 	// frontend keeps only available && user-invocable rows, so zero-valued
 	// flags would silently advertise nothing.
-	home, _ := os.UserHomeDir()
+	home, _ := userdirs.HomeDir()
 	sources, _ := plugin.SkillSources(pluginDirs)
 	catalog := skill.Discover(env, skill.DiscoverOptions{
 		HomeDir:       home,
