@@ -44,6 +44,8 @@ Servers in `.evener/mcp.json` run on your machine, so read the file before you a
 
 The same goes for an MCP config file inside the project that the project's [launch settings](configuration.md#trust-a-repositorys-settings) name in `mcp_configs`. If several files are waiting, you review them one after another in the same place. A session leaves out the ones you haven't approved and says so.
 
+A session saved by an older version of Evener has no record of who named its MCP config files. When it resumes, any of them inside the project needs approval. For one you chose yourself, name it again in your own settings or with `--mcp-config` when you resume, and it loads without asking.
+
 These files can't use `$(...)` to run a command.
 
 Any change to a file needs a new approval. A change to a program it runs doesn't. In a script or CI job, where nobody can approve it, add `--trust-project-mcp` to accept the files for that run.

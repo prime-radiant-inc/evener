@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -188,7 +189,7 @@ type SessionConfig struct {
 	// ProjectMCPConfigFiles are the MCPConfigFiles that the project's launch
 	// settings named inside the project (--project-mcp-config flag). They load
 	// only while ApproveProjectMCP accepts their content.
-	ProjectMCPConfigFiles []string `json:"project_mcp_config_files,omitempty"`
+	ProjectMCPConfigFiles []string `json:"project_mcp_config_files,omitzero"`
 
 	// MCPInline are inline MCP server specs (--mcp flag, format: name:command args...).
 	MCPInline []string `json:"mcp_inline,omitempty"`
@@ -205,7 +206,8 @@ type SessionConfig struct {
 	StartupMCPProjectEvidence *mcpconfig.LayerEvidence `json:"-"`
 
 	// ApproveProjectMCP reports whether the user approved the project's
-	// .evener/mcp.json, or one of ProjectMCPConfigFiles. Nil approves nothing, so its servers are not started.
+	// .evener/mcp.json, or one of ProjectMCPConfigFiles. Nil approves nothing, so
+	// its servers are not started.
 	// Children and restored sessions use the live process's answer.
 	ApproveProjectMCP mcpconfig.ProjectApproval `json:"-"`
 
@@ -695,6 +697,11 @@ func (c SessionConfig) noOneToAsk() bool {
 // serialized. The field set mirrors schema.ConfigSnapshot exactly; the converter
 // round-trip test guards against any field being dropped or misrouted.
 func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
+	projectMCPConfigFiles := c.ProjectMCPConfigFiles
+	if projectMCPConfigFiles == nil && len(c.MCPConfigFiles) > 0 {
+		// Recorded as none. A nil list means nobody recorded it.
+		projectMCPConfigFiles = []string{}
+	}
 	return schema.ConfigSnapshot{
 		MemoryProjectID:             c.MemoryProjectID,
 		DisableMemory:               c.DisableMemory,
@@ -712,7 +719,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		ReasoningEffort:             c.ReasoningEffort,
 		SkillsDirs:                  c.SkillsDirs,
 		MCPConfigFiles:              c.MCPConfigFiles,
-		ProjectMCPConfigFiles:       c.ProjectMCPConfigFiles,
+		ProjectMCPConfigFiles:       projectMCPConfigFiles,
 		MCPInline:                   c.MCPInline,
 		PluginDirs:                  c.PluginDirs,
 		SystemPromptFile:            c.SystemPromptFile,
@@ -749,6 +756,21 @@ func (c SessionConfig) mcpConfigFiles(env execenv.ExecutionEnvironment) []mcpcon
 		dir = env.WorkingDirectory()
 	}
 	return mcpconfig.ConfigFiles(c.MCPConfigFiles, c.ProjectMCPConfigFiles, dir)
+}
+
+// restoredProjectMCPConfigFiles is the ProjectMCPConfigFiles of a session restored
+// in dir with cfg from its snapshot. A snapshot that does not record who named its
+// files gets every one that lies in the project. userFiles are the ones the user
+// names now, which are theirs.
+func restoredProjectMCPConfigFiles(cfg SessionConfig, dir string, userFiles []string) []string {
+	files := slices.Clone(cfg.ProjectMCPConfigFiles)
+	if files == nil && len(cfg.MCPConfigFiles) > 0 {
+		files = slices.Clone(cfg.MCPConfigFiles)
+		if project, err := identifier.ResolveProject(dir); err == nil {
+			files = identifier.PathsInProject(project, files)
+		}
+	}
+	return slices.DeleteFunc(files, func(path string) bool { return slices.Contains(userFiles, path) })
 }
 
 // configFromSnapshot rebuilds a SessionConfig from its persisted wire fields.

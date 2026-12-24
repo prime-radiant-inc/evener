@@ -1773,9 +1773,9 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			// The resumed daemon still honors the api_log launch option
 			// (buildResumeArgs passes it through), so the session's launch
 			// layers must be consulted here or an explicit choice is
-			// silently dropped and the hub floor fills the gap. Which MCP
-			// config files the project named is carried too, because a saved
-			// session may not record it and would then skip their review.
+			// silently dropped and the hub floor fills the gap. The MCP
+			// config files are carried too: the session keeps its saved
+			// ones, and learns which of them the user names themselves.
 			// Nothing else is: the persisted session meta governs model
 			// and provider on resume. A resolve failure is swallowed — a
 			// broken launch.toml must not block resume; the unset value
@@ -1783,6 +1783,7 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			// default.
 			if resolved, resolveErr := hubResolveLaunch(hubLaunchConfigRoot(cfg), req.WorkingDir, launchconfig.Layer{}); resolveErr == nil {
 				req.Resolved.Effective.APILog = resolved.Effective.APILog
+				req.Resolved.Effective.MCPConfigs = resolved.Effective.MCPConfigs
 				req.Resolved.ProjectMCPConfigs = resolved.ProjectMCPConfigs
 			}
 		}

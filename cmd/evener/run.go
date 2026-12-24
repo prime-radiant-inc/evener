@@ -521,6 +521,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			StateDir:                    stateDir,
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			ApproveProjectMCP:           baseSessionCfg.ApproveProjectMCP,
+			UserMCPConfigFiles:          baseSessionCfg.MCPConfigFiles,
 			Project:                     project,
 			ResolveProfile:              baseSessionCfg.ResolveProfile,
 			StartupModelListing:         startupListing,

@@ -148,7 +148,7 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	resolved.Local = localStatus
 	// A file the user also named is theirs.
 	namedMCP = slices.DeleteFunc(namedMCP, func(path string) bool { return slices.Contains(userMCP, path) })
-	resolved.ProjectMCPConfigs = pathsInProject(project, namedMCP)
+	resolved.ProjectMCPConfigs = identifier.PathsInProject(project, namedMCP)
 	resolved.Diagnostics = append(resolved.Diagnostics, diags...)
 	return resolved, unusable
 }
@@ -308,40 +308,6 @@ func projectFilePath(dir, path string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, path), nil
-}
-
-// pathsInProject returns the paths that lie in project: in any checkout that
-// shares its approvals, or in its directory outside Git. A path counts whether it
-// lies there by name or by following links.
-func pathsInProject(project identifier.Project, paths []string) []string {
-	if len(paths) == 0 {
-		return nil
-	}
-	root, rootErr := os.Stat(project.CanonicalPath)
-	below := func(path string) bool {
-		for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-			if owner, err := identifier.ResolveProject(dir); err == nil {
-				if owner == project {
-					return true
-				}
-				// Another spelling of the project's directory still matches.
-				if info, err := os.Stat(owner.CanonicalPath); err == nil && rootErr == nil && os.SameFile(info, root) {
-					return true
-				}
-			}
-			if dir == filepath.Dir(dir) {
-				return false
-			}
-		}
-	}
-	var in []string
-	for _, path := range paths {
-		target, err := filepath.EvalSymlinks(path)
-		if below(path) || err == nil && below(target) {
-			in = append(in, path)
-		}
-	}
-	return in
 }
 
 // resolvePaths passes every path in the layer through resolve, dropping each

@@ -292,4 +292,22 @@ func TestServeLearnsWhichMCPFilesTheProjectNamed(t *testing.T) {
 	if !slices.Equal(got.MCPConfigFiles, []string{named, mine}) || !slices.Equal(got.ProjectMCPConfigFiles, []string{named}) {
 		t.Fatalf("files %q, of which the project's %q", got.MCPConfigFiles, got.ProjectMCPConfigFiles)
 	}
+
+	stateDir := t.TempDir()
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID, ProfileID: "openai", Model: "gpt-test"}); err != nil {
+		t.Fatal(err)
+	}
+	var users []string
+	deps.restoreSession = func(_ *llm.Client, _ *provider.Profile, _ execenv.ExecutionEnvironment, _ schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
+		users = cfg.UserMCPConfigFiles
+		return nil, errNoSessionToday
+	}
+	args = append([]string{"--resume", sessionID, "--dir", dir, "--state-dir", stateDir, "--run-dir", t.TempDir()}, launchconfig.ToArgs(resolved)...)
+	if err := runServeWithDeps(args, deps); !errors.Is(err, errNoSessionToday) {
+		t.Fatalf("serve resume error = %v, want the session-creation failure", err)
+	}
+	if !slices.Equal(users, []string{mine}) {
+		t.Fatalf("a resume hears that the user names %q, want %q", users, mine)
+	}
 }

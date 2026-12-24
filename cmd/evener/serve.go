@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -838,6 +839,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 
 	var sess *agent.Session
 	if resuming {
+		userMCPConfigs := slices.DeleteFunc(slices.Clone(sessionCfg.MCPConfigFiles), func(path string) bool {
+			return slices.Contains(sessionCfg.ProjectMCPConfigFiles, path)
+		})
 		endRestorePacing := paceGCForRestore(debug.SetGCPercent, debug.FreeOSMemory)
 		sess, err = deps.restoreSession(client, profile, env, resumedMeta, agent.RestoreSessionConfig{
 			MemoryStateRoot:             sessionCfg.MemoryStateRoot,
@@ -846,7 +850,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			StateDir:                    sd,
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			ApproveProjectMCP:           sessionCfg.ApproveProjectMCP,
-			ProjectMCPConfigFiles:       sessionCfg.ProjectMCPConfigFiles,
+			UserMCPConfigFiles:          userMCPConfigs,
 			RendezvousDir:               runDir,
 			Project:                     project,
 			NonInteractiveLaunch:        *nonInteractive,
