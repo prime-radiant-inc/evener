@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -644,6 +645,43 @@ func TestAResumedDelegateAnnouncesAfterItsPreviousRun(t *testing.T) {
 				t.Fatalf("the delegate announced %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// A read recovers a failed delegate and bumps its epoch; the delegate's
+// release then wins the projection gate before the read's resync commits. The
+// thread's epoch moved, so its subscribers must hear of it.
+func TestARecoveredDelegatesResyncSurvivesItsRelease(t *testing.T) {
+	srv := newServedTranscript(t, NewServer(ServerConfig{}), "root").srv
+	path := writeDelegateTranscript(t, "child", "child history")
+	srv.SetDescendantTranscriptPathFunc(func(string) string { return path })
+	run := startDelegateRun(t, srv, path)
+	history := srv.appHistories.get("child")
+	repair := breakProjection(t, nil)
+	run.record(t, "fails to project")
+	testwait.Until(t, "the history to fail", func() bool { return history.Failed() != nil })
+	history.serial.Lock() // the goroutine has announced its failure
+	repair()
+	commit := history.resync
+	var released <-chan struct{}
+	history.resync = func(epoch uint64) {
+		released = run.end(t)
+		commit(epoch)
+	}
+	history.serial.Unlock()
+	cursor := srv.appNotifier.CurrentSequence()
+	if _, _, _, _, _, err := history.latest(history.capture(), "local:child", 10, ""); err != nil {
+		t.Fatal(err)
+	}
+	awaitClosed(t, released, "the release")
+	var resyncs []uint64
+	for _, n := range srv.AppNotificationsAfter(cursor, "child") {
+		if n.Notification.Method == appwire.NotifyEvenerThreadResync {
+			resyncs = append(resyncs, notificationParams[appwire.ThreadResyncParams](t, n).Epoch)
+		}
+	}
+	if final := srv.appHistories.lastEpoch["child"]; !slices.Contains(resyncs, final) {
+		t.Fatalf("the thread's epoch is %d, but its subscribers were sent resyncs %v", final, resyncs)
 	}
 }
 

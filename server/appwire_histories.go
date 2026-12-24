@@ -170,7 +170,7 @@ func (s *Server) descendantBootGenerationLocked() string {
 // identity replacement may still be finishing a projection, and what it
 // publishes describes a thread nobody reads any more, or a descendant the new
 // tree serves under its own boot generation. A released delegate is still
-// served, so the last projection its closing history publishes commits.
+// served, so whatever its closing history has left to say commits.
 func (s *Server) commitHistoryNotification(threadID, bootGeneration string, publication *historyPublication, method string, params any) {
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
@@ -181,9 +181,6 @@ func (s *Server) commitHistoryNotification(threadID, bootGeneration string, publ
 		}
 		var notifications []appserver.SequencedNotification
 		if publication != nil {
-			if !publication.announcing() {
-				return nil
-			}
 			next := publication.conversationProvenance()
 			old := s.appEnvelope.ConversationProvenance
 			if threadID == s.appThreadID && next != nil && (old == nil || old.InstanceID != next.InstanceID || old.Revision < next.Revision) {
