@@ -371,3 +371,33 @@ func clearGOGC(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRestorePacingRunsAtGosTargetAndThenReleasesMemory(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		gogc             string
+		gogcSet          bool
+		during, released int
+	}{
+		{name: "evener's own target", during: gcDefaultPercent, released: 1},
+		{name: "an operator's target governs the restore", gogc: "300", gogcSet: true, during: gcTargetPercent},
+		{name: "a disabled collector stays disabled", gogc: "off", gogcSet: true, during: gcTargetPercent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setGoGC(t, tc.gogc, tc.gogcSet)
+			current, released := gcTargetPercent, 0
+			end := paceGCForRestore(func(percent int) int {
+				previous := current
+				current = percent
+				return previous
+			}, func() { released++ })
+			if current != tc.during || released != 0 {
+				t.Errorf("during the restore: target = %d, released %d times; want %d and 0", current, released, tc.during)
+			}
+			end()
+			if current != gcTargetPercent || released != tc.released {
+				t.Errorf("after the restore: target = %d, released %d times; want %d and %d", current, released, gcTargetPercent, tc.released)
+			}
+		})
+	}
+}

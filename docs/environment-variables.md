@@ -110,7 +110,7 @@ Keys are secrets.
 | `PATH`, `SHELL` | Program lookup and shell. Session commands can use the login shell's `PATH`. |
 | `LANG`, `TERM`, `USER` | Inherited by core-only command environments. |
 | `GOCACHE`, `GOMODCACHE`, `GOPATH`, `GOENV` | Go tooling and sandbox caches. |
-| `GOGC` | Go collector target for Evener's own processes. Unset or empty means 200; `off` disables collection, `100` is Go's default. |
+| `GOGC` | Go collector target for Evener's own processes. Unset or empty means 200 (100 while a session is being restored); `off` disables collection, `100` is Go's default. |
 | `CARGO_HOME`, `RUSTUP_HOME`, `NVM_DIR`, `PYENV_ROOT` | Toolchain paths inherited by core command environments. |
 | `SSH_CONNECTION`, `SSH_TTY`, `DISPLAY`, `WAYLAND_DISPLAY` | Detecting a headless or graphical login. |
 | `TMPDIR` | Temporary directory, depending on the session. |

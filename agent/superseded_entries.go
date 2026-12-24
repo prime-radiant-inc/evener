@@ -9,9 +9,9 @@ import (
 
 // releaseSupersededPayload returns the restore scan's treatment of an entry a
 // later compaction replaced. Restore reads such an entry for the facts that
-// outlive a compaction and never for what the model said or a tool returned, so
-// an assistant or tool-results turn keeps its own fields and, of its message,
-// only which tools ran and how they ended. A communicate result also keeps its
+// outlive a compaction and never for what the model said, a tool returned or
+// the provider reported, so an assistant or tool-results turn keeps its own
+// fields but usage and, of its message, only which tools ran and how they ended. A communicate result also keeps its
 // tool state, which says whether the session still awaits an answer. Every
 // other kind keeps its message: attention and steering text decide restore
 // questions, and those turns are small.
@@ -35,5 +35,6 @@ func releaseSupersededPayload(resultToolName string) func(*transcript.Entry) {
 			}
 		}
 		turn.Message.Content = kept
+		turn.Usage = llm.Usage{}
 	}
 }

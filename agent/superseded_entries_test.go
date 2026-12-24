@@ -23,6 +23,7 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call_1", Name: "shell", Arguments: json.RawMessage(`{"command":"ls"}`)}},
 	}})
 	assistant.TurnID = "turn_1"
+	assistant.Usage = llm.Usage{InputTokens: 7, Raw: map[string]any{"input_tokens": 7.0}}
 	results := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
 		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_1", Name: "shell", IsError: true, Content: "output", ToolState: json.RawMessage(`{"big":"state"}`)}},
 		{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call_2", Name: "finish", Content: "sent", ToolState: accepted}},
@@ -64,6 +65,9 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 	}
 
 	for _, entry := range released[1:] {
+		if entry.Turn.Usage.Raw != nil {
+			t.Errorf("%s still holds its provider usage", entry.Turn.Kind)
+		}
 		for _, part := range entry.Turn.Message.Content {
 			if part.Text != "" || part.Thinking != nil || (part.ToolCall != nil && part.ToolCall.Arguments != nil) ||
 				(part.ToolResult != nil && (part.ToolResult.Content != nil || (part.ToolResult.Name == "shell" && part.ToolResult.ToolState != nil))) {

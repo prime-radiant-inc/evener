@@ -75,6 +75,18 @@ Do not read a file or journal to answer a small question:
   [agent/history_stub_mint.go](../../agent/history_stub_mint.go)).
 - When the whole answer is needed, read it once and pass it along instead of
   re-decoding it at each layer.
+- Fold a journal as it is decoded instead of collecting its events first.
+  `jobstore.Store` keeps its folds and none of the events behind them, and a
+  caller that needs a few raw events passes a filter
+  (`LoadEventsWhere`, `ReadEventsWhere`).
+- Ask a store for the records you use. `LoadJob`, `LoadJobsWhere`, and
+  `SelectJobs` copy only what they return; `Load` copies every job the session
+  ever ran.
+- Drop payloads during the scan, not after it. A resume decodes the whole
+  transcript, and `releaseSupersededPayload`
+  ([agent/superseded_entries.go](../../agent/superseded_entries.go)) strips
+  each entry as soon as the scan passes the compaction that replaced it. A new
+  restore step that reads an older entry's message must extend what it keeps.
 
 ## Go-specific traps
 

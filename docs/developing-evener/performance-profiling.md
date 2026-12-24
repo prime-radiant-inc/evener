@@ -104,7 +104,10 @@ This uses a mock LLM client with 10ms simulated latency and reports per-round ov
 in-process, drives it over AppWire with a scripted provider at the LLM
 boundary, and writes heap profiles plus a `report.txt` line per sample (live
 heap, heap not yet returned to the OS, bytes allocated so far, transcript
-size). It is skipped unless `-memharness-out` names an output directory:
+size). Its last line, `daemon`, is the process's peak RSS and CPU once the
+daemon has stopped. Compare builds on that line, not on `/usr/bin/time`: the
+harness then decodes the transcript to verify it, which can cost more memory
+than the daemon did. It is skipped unless `-memharness-out` names an output directory:
 
 ```bash
 # 200 turns of 5 shell rounds each (realistic output sizes), compaction on
