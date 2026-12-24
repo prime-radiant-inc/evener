@@ -12,6 +12,10 @@ func TestIsSecretEnvName(t *testing.T) {
 		"GITHUB_PAT", "AZURE_DEVOPS_EXT_PAT", "GITHUB_TOKEN", "HF_TOKEN", "GITLAB_PRIVATE_TOKEN",
 		"MY_SECRET", "CLIENT_SECRET", "DB_PASSWORD", "PGPASSWORD", "DB_PASSWD", "SMTP_PASS",
 		"AWS_CREDENTIAL_FILE", "GOOGLE_APPLICATION_CREDENTIALS", "signing.key",
+		// A marker run together with another word, numbered, or plural.
+		"NGROK_AUTHTOKEN", "npm_config__authToken", "npm_config_//registry.npmjs.org/:_authToken",
+		"MAPBOX_ACCESSTOKEN", "GITHUBTOKEN", "SLACK_BOTTOKEN", "GH_TOKEN2", "TOKENIZER_TOKEN",
+		"OPENAI_API_KEYS", "API_KEY2", "DEPLOY_KEY_2", "SIGNING_KEYS", "GITHUB_PATS", "OPENAIAPIKEY",
 	}
 	for _, name := range secret {
 		if !IsSecretEnvName(name) {
@@ -27,10 +31,11 @@ func TestIsSecretEnvName(t *testing.T) {
 }
 
 // TestScrubSecretEnvKeepsWhatRealToolsNeed: a developer's ordinary shell
-// environment survives the scrub whole. A credential marker matches a whole
-// name segment, so a name that merely contains one (PATH holds PAT, KEYCHAIN
-// and MONKEY hold KEY, TOKENIZERS holds TOKEN) is kept, as are the ssh-agent
-// handle and askpass helpers that git needs outside the sandbox.
+// environment survives the scrub whole. A short credential marker matches only
+// a whole name segment, so a name that merely contains one (PATH holds PAT,
+// KEYCHAIN and MONKEY hold KEY, ASKPASS holds PASS) is kept, as are
+// TOKENIZERS_PARALLELISM and the ssh-agent handle and askpass helpers that git
+// needs outside the sandbox.
 func TestScrubSecretEnvKeepsWhatRealToolsNeed(t *testing.T) {
 	env := []string{
 		"PATH=/opt/homebrew/bin:/usr/bin:/bin", "MANPATH=/usr/share/man", "INFOPATH=/usr/share/info",

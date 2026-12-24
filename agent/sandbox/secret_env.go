@@ -6,31 +6,31 @@ import (
 	"unicode"
 )
 
-// secretNameSegments are the credential markers IsSecretEnvName matches as a
-// whole name segment. Matching segments rather than substrings is what keeps
-// PATH (which holds PAT), KEYCHAIN_PATH and MONKEY (which hold KEY), and
-// TOKENIZERS_PARALLELISM (which holds TOKEN) in a spawned tool's environment.
-var secretNameSegments = map[string]bool{
-	"KEY": true, "APIKEY": true, "PRIVATE": true,
-	"TOKEN": true, "TOKENS": true, "PAT": true,
-	"PASS": true, "PASSWD": true,
-}
-
 // secretNameMarkers are the credential markers IsSecretEnvName matches anywhere
 // in a name: words distinctive enough that they mark a credential even run
-// together with another word, as in PGPASSWORD.
-var secretNameMarkers = []string{"SECRET", "PASSWORD", "CREDENTIAL"}
+// together with another word, as in PGPASSWORD, NGROK_AUTHTOKEN or
+// OPENAIAPIKEY.
+var secretNameMarkers = []string{"SECRET", "PASSWORD", "CREDENTIAL", "TOKEN", "APIKEY", "API_KEY"}
+
+// secretNameSegments are the credential markers IsSecretEnvName matches only as
+// a whole name segment, because as substrings they occur in ordinary names:
+// PATH holds PAT, KEYCHAIN_PATH and MONKEY hold KEY, SSH_ASKPASS holds PASS.
+var secretNameSegments = map[string]bool{
+	"KEY": true, "PRIVATE": true, "PAT": true, "PASS": true, "PASSWD": true,
+}
 
 // IsSecretEnvName reports whether an environment variable NAME marks it as a
 // credential that must not survive into a spawned process. It is the single deny
 // predicate shared by every spawn surface (execenv shell/exec, plugin command
 // hooks, stdio MCP servers), so a spawned command never inherits evener's
 // provider key or other ambient secrets. Matching is case-insensitive: a name is
-// a credential when one of its segments (split at every character that is not a
-// letter or digit) is KEY, APIKEY, PRIVATE, TOKEN, TOKENS, PAT, PASS or PASSWD,
-// or when it contains SECRET, PASSWORD or CREDENTIAL anywhere.
+// a credential when it contains SECRET, PASSWORD, CREDENTIAL, TOKEN, APIKEY or
+// API_KEY anywhere, or when one of its segments (split at every character that
+// is not a letter or digit), less trailing digits and a plural S, is KEY,
+// PRIVATE, PAT, PASS or PASSWD. TOKENIZER is the one word holding TOKEN that is
+// not a credential (TOKENIZERS_PARALLELISM).
 func IsSecretEnvName(name string) bool {
-	u := strings.ToUpper(name)
+	u := strings.ReplaceAll(strings.ToUpper(name), "TOKENIZ", "")
 	for _, marker := range secretNameMarkers {
 		if strings.Contains(u, marker) {
 			return true
@@ -39,7 +39,18 @@ func IsSecretEnvName(name string) bool {
 	segments := strings.FieldsFunc(u, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
-	return slices.ContainsFunc(segments, func(segment string) bool { return secretNameSegments[segment] })
+	return slices.ContainsFunc(segments, isSecretNameSegment)
+}
+
+// isSecretNameSegment reports whether one upper-cased name segment is a
+// credential marker, also when numbered (KEY2) or plural (KEYS).
+func isSecretNameSegment(segment string) bool {
+	segment = strings.TrimRightFunc(segment, unicode.IsDigit)
+	if secretNameSegments[segment] {
+		return true
+	}
+	singular, plural := strings.CutSuffix(segment, "S")
+	return plural && secretNameSegments[singular]
 }
 
 // ScrubSecretEnv returns a copy of env ("NAME=VALUE" entries) with every
