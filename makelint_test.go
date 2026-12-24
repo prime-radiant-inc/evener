@@ -54,6 +54,7 @@ func lintTargets(t *testing.T) []string {
 var lintGateCommands = map[string]string{
 	"lint-naming":     "./evener-dev tomlcheck",
 	"lint-gofmt":      "/bin/gofmt\" -l",
+	"lint-goimports":  "scripts/gate/goimports-check.sh all",
 	"lint-evenerfuzz": "-tags evenerfuzz",
 	"lint-eval":       "-tags eval ",
 	"lint-internal":   "./evener-dev internalcheck",
