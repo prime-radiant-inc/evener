@@ -15,30 +15,38 @@ import (
 
 // claudeFullAdapter drives claude-agent-acp with ACP systemPrompt override and
 // claudeCode session _meta options that strip all built-in Claude Code tools,
-// project settings, and external MCP servers so only Evener's prompt and
-// mcp__evener__* tools are exposed.
+// Claude skills, hooks, auto-memory, CLAUDE.md files, project/local settings,
+// synced claude.ai extensions, and external MCP servers while keeping
+// user-level settings (~/.claude/settings.json) so operator authentication
+// settings (env, apiKeyHelper, gateway/cloud auth) still resolve.
 type claudeFullAdapter struct{}
 
-func (claudeFullAdapter) prepareLaunch(_ context.Context, cmd *exec.Cmd, profile acpprofile.Profile, _, _, systemPrompt string, _ []reviewmcp.Tool) (acpFullLaunchSpec, error) {
+func (claudeFullAdapter) prepareLaunch(_ context.Context, cmd *exec.Cmd, _ acpprofile.Profile, _, _, systemPrompt string, _ []reviewmcp.Tool) (acpFullLaunchSpec, error) {
 	if cmd == nil {
 		return acpFullLaunchSpec{}, errors.New("claude full-mode launch requires a command")
 	}
 	if strings.TrimSpace(systemPrompt) == "" {
 		return acpFullLaunchSpec{}, errors.New("claude full-mode launch requires a system prompt")
 	}
-	// Point claude-agent-acp at the resolved operator claude binary when the
-	// caller did not already configure CLAUDE_CODE_EXECUTABLE explicitly.
-	if agentPath := strings.TrimSpace(profile.AgentPath()); agentPath != "" {
-		if _, set := lookupEnvValue(cmd.Env, "CLAUDE_CODE_EXECUTABLE"); !set {
-			setEnvValue(&cmd.Env, "CLAUDE_CODE_EXECUTABLE", agentPath)
-		}
-	}
+	// Suppress ~/.claude/CLAUDE.md, ~/.claude/rules, and Claude auto-memory
+	// even though settingSources includes "user" for operator auth settings.
+	setEnvValue(&cmd.Env, "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
+	setEnvValue(&cmd.Env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+
 	rendered := renderPrefixedEvenerSystemPrompt(systemPrompt)
 	claudeMeta, err := json.Marshal(map[string]any{
 		"options": map[string]any{
 			"tools":          []string{},
-			"settingSources": []string{},
-			"allowedTools":   []string{evenerMCPToolPrefix + "*"},
+			"settingSources": []string{"user"},
+			"skills":         []string{},
+			"settings": map[string]any{
+				"disableAllHooks":      true,
+				"autoMemoryEnabled":    false,
+				"disableBundledSkills": true,
+				"syncClaudeAiSkills":   false,
+				"syncClaudeAiPlugins":  false,
+			},
+			"allowedTools": []string{evenerMCPToolPrefix + "*"},
 			"extraArgs": map[string]any{
 				"strict-mcp-config": nil,
 			},

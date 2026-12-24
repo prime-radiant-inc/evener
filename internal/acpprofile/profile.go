@@ -180,10 +180,11 @@ func manualProfiles(path string) ([]Profile, map[string]mcpPolicy, error) {
 			if !connectorRecipe(h.ID) {
 				// A native recipe has no connector: the agent is the command.
 				p.agentPath = p.Command
-			} else if override := codexPathOverride(h.ID, h.Env); override != "" {
-				if filepath.IsAbs(override) {
+			} else if override := agentPathOverride(h.ID, h.Env); override != "" {
+				switch {
+				case filepath.IsAbs(override):
 					p.agentPath, _ = exec.LookPath(override)
-				} else {
+				case override != "." && override != ".." && !strings.ContainsRune(override, os.PathSeparator):
 					p.agentPath = resolveCommand(override, dirs)
 				}
 			} else {
@@ -198,13 +199,20 @@ func manualProfiles(path string) ([]Profile, map[string]mcpPolicy, error) {
 	return out, policies, nil
 }
 
-// codexPathOverride returns the CODEX_PATH value the codex connector receives
-// from the host environment, or "" when the profile does not allowlist one.
-func codexPathOverride(id string, env []string) string {
-	if id != "codex" || !slices.Contains(env, "CODEX_PATH") {
-		return ""
+// agentPathOverride returns the connector's agent-binary override value from
+// the host environment when the profile allowlists it, or "".
+func agentPathOverride(id string, env []string) string {
+	switch id {
+	case "codex":
+		if slices.Contains(env, "CODEX_PATH") {
+			return os.Getenv("CODEX_PATH")
+		}
+	case "claude":
+		if slices.Contains(env, "CLAUDE_CODE_EXECUTABLE") {
+			return os.Getenv("CLAUDE_CODE_EXECUTABLE")
+		}
 	}
-	return os.Getenv("CODEX_PATH")
+	return ""
 }
 
 // mcpPolicy is one [mcp.<id>] block's surviving keys.
@@ -322,6 +330,11 @@ func (p Profile) Environment(parent []string) []string {
 		// Only the managed codex connector points at the operator's codex; a
 		// manual entry keeps the environment it configured.
 		out = append(out, "CODEX_PATH="+p.agentPath)
+	}
+	if p.ID == "claude" && p.agentPath != "" && p.binDir != "" {
+		// Only the managed claude connector points at the operator's claude; a
+		// manual entry keeps the environment it configured.
+		out = append(out, "CLAUDE_CODE_EXECUTABLE="+p.agentPath)
 	}
 	if p.ID == "pi" && p.agentPath != "" && p.binDir != "" {
 		// The managed pi connector runs the operator's Pi and relies on Evener

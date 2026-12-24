@@ -123,3 +123,53 @@ func TestOwnerEnvironmentGuardsManagedPiSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnerEnvironmentInjectsManagedClaudeExecutableOnlyForClaude(t *testing.T) {
+	parent := Profile{ID: "claude", Label: "Claude", Command: "/managed/claude/bin/claude-agent-acp", binDir: "/managed/claude/bin", agentPath: "/host/bin/claude"}
+	child := Profile{ID: "opencode", Label: "OpenCode", Command: "opencode"}
+	hostEnv := []string{
+		"PATH=/host/bin:/usr/bin",
+		"HOME=/home/user",
+		"CLAUDE_CODE_EXECUTABLE=/wrong/claude",
+	}
+
+	ownerEnv := OwnerEnvironment(hostEnv, parent, []Profile{child})
+	owner := ownerEnvMap(ownerEnv)
+	if _, ok := owner["CLAUDE_CODE_EXECUTABLE"]; ok {
+		t.Fatalf("owner environment injected CLAUDE_CODE_EXECUTABLE: %v", ownerEnv)
+	}
+
+	parentEnv := ownerEnvMap(parent.Environment(ownerEnv))
+	if got, want := parentEnv["CLAUDE_CODE_EXECUTABLE"], "/host/bin/claude"; got != want {
+		t.Fatalf("parent CLAUDE_CODE_EXECUTABLE=%q, want operator claude %q", got, want)
+	}
+
+	childEnv := ownerEnvMap(child.Environment(ownerEnv))
+	if _, ok := childEnv["CLAUDE_CODE_EXECUTABLE"]; ok {
+		t.Fatalf("child environment inherited CLAUDE_CODE_EXECUTABLE: %v", childEnv)
+	}
+
+	// A manual Claude entry (empty binDir) keeps its own configured environment.
+	manual := Profile{ID: "claude", Label: "Claude", Command: "/opt/claude-agent-acp", agentPath: "/host/bin/claude"}
+	if got := ownerEnvMap(manual.Environment(hostEnv)); got["CLAUDE_CODE_EXECUTABLE"] != "" {
+		t.Fatalf("manual claude unexpectedly injected CLAUDE_CODE_EXECUTABLE=%q", got["CLAUDE_CODE_EXECUTABLE"])
+	}
+	manualAllowlisted := Profile{ID: "claude", Label: "Claude", Command: "/opt/claude-agent-acp", env: []string{"CLAUDE_CODE_EXECUTABLE"}, agentPath: "/host/bin/claude"}
+	if got := ownerEnvMap(manualAllowlisted.Environment(hostEnv)); got["CLAUDE_CODE_EXECUTABLE"] != "/wrong/claude" {
+		t.Fatalf("manual allowlisted claude CLAUDE_CODE_EXECUTABLE=%q, want preserved host value /wrong/claude", got["CLAUDE_CODE_EXECUTABLE"])
+	}
+
+	// Delegated managed claude child keeps owner/parent clean while injecting
+	// the operator binary only into the child's own launch environment.
+	opencodeParent := Profile{ID: "opencode", Label: "OpenCode", Command: "opencode"}
+	delegatedOwnerEnv := OwnerEnvironment(hostEnv, opencodeParent, []Profile{parent})
+	if got := ownerEnvMap(delegatedOwnerEnv); got["CLAUDE_CODE_EXECUTABLE"] != "" {
+		t.Fatalf("delegated owner env leaked CLAUDE_CODE_EXECUTABLE=%q", got["CLAUDE_CODE_EXECUTABLE"])
+	}
+	if got := ownerEnvMap(opencodeParent.Environment(delegatedOwnerEnv)); got["CLAUDE_CODE_EXECUTABLE"] != "" {
+		t.Fatalf("opencode parent env leaked CLAUDE_CODE_EXECUTABLE=%q", got["CLAUDE_CODE_EXECUTABLE"])
+	}
+	if got := ownerEnvMap(parent.Environment(delegatedOwnerEnv)); got["CLAUDE_CODE_EXECUTABLE"] != "/host/bin/claude" {
+		t.Fatalf("delegated claude child CLAUDE_CODE_EXECUTABLE=%q, want /host/bin/claude", got["CLAUDE_CODE_EXECUTABLE"])
+	}
+}

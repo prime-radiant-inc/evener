@@ -605,6 +605,84 @@ func TestCommandlessManualCodexResolvesEffectiveCodexPathOverride(t *testing.T) 
 	}
 }
 
+func TestManagedClaudePassesOperatorExecutableAndManualRespectsOverride(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	managed := filepath.Join(root, "harnesses", "claude", "bin")
+	connector := installAdapter(t, managed, "claude-agent-acp")
+	agent := filepath.Join(bin, "claude")
+	if err := os.Symlink(versionProbe(t, "#!/bin/sh\necho claude-path-1.0\n"), agent); err != nil {
+		t.Fatal(err)
+	}
+	enableManaged(t, root, "claude")
+
+	// Managed claude passes CLAUDE_CODE_EXECUTABLE pointing to the resolved
+	// operator binary so claude-agent-acp never expects a bundled sibling claude.
+	p, err := Lookup(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Command != connector || p.AgentPath() != agent {
+		t.Fatalf("managed claude lookup = %+v", p)
+	}
+	if env := p.Environment([]string{"PATH=" + bin}); !slices.Contains(env, "CLAUDE_CODE_EXECUTABLE="+agent) {
+		t.Fatalf("managed claude env missing CLAUDE_CODE_EXECUTABLE=%s: %v", agent, env)
+	}
+
+	// Commandless manual claude honors CLAUDE_CODE_EXECUTABLE only when allowlisted.
+	installAdapter(t, bin, "claude-agent-acp")
+	override := versionProbe(t, "#!/bin/sh\necho claude-override-2.0\n")
+	t.Setenv("CLAUDE_CODE_EXECUTABLE", override)
+
+	writeRegistry(t, root, "[[harness]]\nid='claude'\n")
+	if entry := inventoryByID(t, root, "claude"); entry.AgentPath != agent {
+		t.Fatalf("without allowlist agent path = %q, want %q", entry.AgentPath, agent)
+	}
+	p, err = Lookup(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Version(t.Context()); got != "claude-path-1.0" {
+		t.Fatalf("without allowlist version = %q, want claude-path-1.0", got)
+	}
+	fpWithout := p.Fingerprint()
+
+	writeRegistry(t, root, "[[harness]]\nid='claude'\nenv=['CLAUDE_CODE_EXECUTABLE']\n")
+	if entry := inventoryByID(t, root, "claude"); entry.AgentPath != override {
+		t.Fatalf("with allowlist agent path = %q, want %q", entry.AgentPath, override)
+	}
+	p, err = Lookup(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Version(t.Context()); got != "claude-override-2.0" {
+		t.Fatalf("with allowlist version = %q, want claude-override-2.0", got)
+	}
+	if fpWith := p.Fingerprint(); fpWith == fpWithout {
+		t.Fatalf("fingerprint did not change when CLAUDE_CODE_EXECUTABLE changed: %q", fpWith)
+	}
+
+	// A cwd-relative override containing a path separator must not resolve
+	// against PATH directories.
+	t.Setenv("CLAUDE_CODE_EXECUTABLE", "./claude")
+	if entry := inventoryByID(t, root, "claude"); entry.AgentPath != "" {
+		t.Fatalf("relative path override resolved against PATH: %q", entry.AgentPath)
+	}
+
+	// An absent override leaves the agent path and version empty.
+	t.Setenv("CLAUDE_CODE_EXECUTABLE", filepath.Join(t.TempDir(), "absent"))
+	if entry := inventoryByID(t, root, "claude"); entry.AgentPath != "" {
+		t.Fatalf("absent override resolved agent path = %q", entry.AgentPath)
+	}
+	p, err = Lookup(root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Version(t.Context()); got != "" {
+		t.Fatalf("absent override version = %q, want empty", got)
+	}
+}
+
 func TestRegistryReadErrorNamesTheFileOnce(t *testing.T) {
 	for _, file := range []string{"acp-harnesses.toml", managedFile} {
 		root := t.TempDir()

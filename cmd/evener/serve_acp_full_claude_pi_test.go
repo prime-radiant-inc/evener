@@ -74,9 +74,17 @@ func TestClaudeFullAdapterPrepareLaunchAndUnwrap(t *testing.T) {
 	if spec.SystemPrompt == nil || spec.SystemPrompt.Mode != acp.SystemPromptModeOverride || len(spec.SystemPrompt.Content) != 1 || spec.SystemPrompt.Content[0].Text == nil || !strings.Contains(spec.SystemPrompt.Content[0].Text.Text, "SENTINEL_CLAUDE_PROMPT") {
 		t.Fatalf("unexpected SystemPrompt spec: %+v", spec.SystemPrompt)
 	}
-	gotClaudeBin, ok := lookupEnvValue(cmd.Env, "CLAUDE_CODE_EXECUTABLE")
-	if !ok || gotClaudeBin != fakeClaude {
-		t.Fatalf("CLAUDE_CODE_EXECUTABLE = (%q, %v), want (%q, true)", gotClaudeBin, ok, fakeClaude)
+	// Manual profile keeps its configured environment (CLAUDE_CODE_EXECUTABLE
+	// is owned by Profile.Environment for managed claude only), while full mode
+	// suppresses Claude's CLAUDE.md and auto-memory under settingSources=["user"].
+	if got, ok := lookupEnvValue(cmd.Env, "CLAUDE_CODE_EXECUTABLE"); ok {
+		t.Fatalf("manual claude unexpectedly injected CLAUDE_CODE_EXECUTABLE=%q", got)
+	}
+	if got, ok := lookupEnvValue(cmd.Env, "CLAUDE_CODE_DISABLE_CLAUDE_MDS"); !ok || got != "1" {
+		t.Fatalf("CLAUDE_CODE_DISABLE_CLAUDE_MDS = (%q, %v), want (1, true)", got, ok)
+	}
+	if got, ok := lookupEnvValue(cmd.Env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY"); !ok || got != "1" {
+		t.Fatalf("CLAUDE_CODE_DISABLE_AUTO_MEMORY = (%q, %v), want (1, true)", got, ok)
 	}
 	// Verify _meta.claudeCode.options wire structure.
 	rawMeta, err := json.Marshal(spec.SessionMeta)
@@ -88,8 +96,10 @@ func TestClaudeFullAdapterPrepareLaunchAndUnwrap(t *testing.T) {
 			Options struct {
 				Tools          []string       `json:"tools"`
 				SettingSources []string       `json:"settingSources"` //nolint:tagliatelle // claude-agent-acp wire schema uses camelCase keys
-				AllowedTools   []string       `json:"allowedTools"`   //nolint:tagliatelle // claude-agent-acp wire schema uses camelCase keys
-				ExtraArgs      map[string]any `json:"extraArgs"`      //nolint:tagliatelle // claude-agent-acp wire schema uses camelCase keys
+				Skills         []string       `json:"skills"`
+				Settings       map[string]any `json:"settings"`
+				AllowedTools   []string       `json:"allowedTools"` //nolint:tagliatelle // claude-agent-acp wire schema uses camelCase keys
+				ExtraArgs      map[string]any `json:"extraArgs"`    //nolint:tagliatelle // claude-agent-acp wire schema uses camelCase keys
 			} `json:"options"`
 		} `json:"claudeCode"` //nolint:tagliatelle // claude-agent-acp wire schema uses camelCase keys
 	}
@@ -100,8 +110,22 @@ func TestClaudeFullAdapterPrepareLaunchAndUnwrap(t *testing.T) {
 	if opts.Tools == nil || len(opts.Tools) != 0 {
 		t.Fatalf("tools = %#v, want empty non-nil slice", opts.Tools)
 	}
-	if opts.SettingSources == nil || len(opts.SettingSources) != 0 {
-		t.Fatalf("settingSources = %#v, want empty non-nil slice", opts.SettingSources)
+	if !slices.Equal(opts.SettingSources, []string{"user"}) {
+		t.Fatalf("settingSources = %#v, want [user]", opts.SettingSources)
+	}
+	if opts.Skills == nil || len(opts.Skills) != 0 {
+		t.Fatalf("skills = %#v, want empty non-nil slice", opts.Skills)
+	}
+	for k, want := range map[string]bool{
+		"disableAllHooks":      true,
+		"autoMemoryEnabled":    false,
+		"disableBundledSkills": true,
+		"syncClaudeAiSkills":   false,
+		"syncClaudeAiPlugins":  false,
+	} {
+		if got, ok := opts.Settings[k].(bool); !ok || got != want {
+			t.Fatalf("settings[%q] = %#v, want %v", k, opts.Settings[k], want)
+		}
 	}
 	if !slices.Equal(opts.AllowedTools, []string{"mcp__evener__*"}) {
 		t.Fatalf("allowedTools = %#v, want [mcp__evener__*]", opts.AllowedTools)
