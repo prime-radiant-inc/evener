@@ -1212,7 +1212,7 @@ func withEvenerStateMask(masked []string, raw string) []string {
 		return masked
 	}
 	out := slices.Clone(masked)
-	for _, name := range []string{"auth-token", "auth", "run", "mcp-oauth"} {
+	for _, name := range []string{"auth-token", "browser-sessions.json", "auth", "run", "mcp-oauth"} {
 		p := filepath.Join(root, name)
 		if !slices.Contains(out, p) {
 			out = append(out, p)

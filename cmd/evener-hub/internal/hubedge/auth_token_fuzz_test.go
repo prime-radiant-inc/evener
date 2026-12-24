@@ -19,7 +19,7 @@ func FuzzAuthGuard(f *testing.F) {
 	} {
 		f.Add(seed.method, seed.path, seed.cookie, seed.bearer, seed.accept)
 	}
-	h := AuthGuard("secret")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := AuthGuard(newTestBrowserSessions("secret"))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	f.Fuzz(func(t *testing.T, method, path, cookie, bearer, accept string) {
@@ -55,7 +55,7 @@ func FuzzHandleAuth(f *testing.F) {
 		}
 		req := httptest.NewRequest(http.MethodGet, "/auth/secret?next="+url.QueryEscape(next), nil)
 		rec := httptest.NewRecorder()
-		HandleAuth("secret").ServeHTTP(rec, req)
+		HandleAuth(newTestBrowserSessions("secret")).ServeHTTP(rec, req)
 		if rec.Code != http.StatusFound {
 			t.Fatalf("status = %d", rec.Code)
 		}

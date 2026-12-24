@@ -583,6 +583,11 @@ Swift CI runs the pairing and empty-Board cases from this suite. They exercise
 credential approval, the AppWire handshake and the navigation manifest against
 the Go hub from the same checkout, using the repository's pinned Go toolchain.
 
+[Building and distributing](../docs/design/mobile/ios-build-distribution.md)
+says what each lane of Swift CI proves and which changes run it. When a test
+starts reading a file it did not read before, list the file in
+`ios/ci-lanes.json`.
+
 ## Run it on the demo hub
 
 A debug build opens on any screen without pairing and without tapping there.

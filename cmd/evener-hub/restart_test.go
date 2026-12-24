@@ -73,7 +73,7 @@ func TestHubRestartCommandWaitsForNewIncarnation(t *testing.T) {
 		mu.Unlock()
 		restartFixtureHealth(t, w, r, at)
 	})
-	srv := httptest.NewServer(hubedge.AuthGuard(token)(mux))
+	srv := httptest.NewServer(bearerGuard(token)(mux))
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	publishRestartFixture(t, root, addr, started)
@@ -137,7 +137,7 @@ func TestHubRestartCommandUsesResponseIncarnation(t *testing.T) {
 		mu.Unlock()
 		restartFixtureHealth(t, w, r, at)
 	})
-	srv := httptest.NewServer(hubedge.AuthGuard(token)(mux))
+	srv := httptest.NewServer(bearerGuard(token)(mux))
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	publishRestartFixture(t, root, addr, healthStarted)
@@ -287,7 +287,7 @@ func TestHubRestartCommandRediscoversSuccessor(t *testing.T) {
 				restartFixtureHealth(t, w, r, at)
 			})
 			rpcConn := make(chan net.Conn, 1)
-			predecessor := httptest.NewUnstartedServer(hubedge.AuthGuard(token)(mux))
+			predecessor := httptest.NewUnstartedServer(bearerGuard(token)(mux))
 			predecessor.Config.ConnState = func(conn net.Conn, state http.ConnState) {
 				if state == http.StateHijacked {
 					rpcConn <- conn
@@ -616,7 +616,7 @@ func TestHubRestartCommandAbsentDefault(t *testing.T) {
 				defer mu.Unlock()
 				restartFixtureHealth(t, w, r, started)
 			})
-			srv := httptest.NewServer(hubedge.AuthGuard(token)(mux))
+			srv := httptest.NewServer(bearerGuard(token)(mux))
 			defer srv.Close()
 			record.BootID = "restart-fixture"
 			record.BoundAddr = strings.TrimPrefix(srv.URL, "http://")
@@ -816,7 +816,7 @@ func TestHubRestartCommandReportsRefusal(t *testing.T) {
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		restartFixtureHealth(t, w, r, started)
 	})
-	srv := httptest.NewServer(hubedge.AuthGuard(token)(mux))
+	srv := httptest.NewServer(bearerGuard(token)(mux))
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	publishRestartFixture(t, root, addr, started)

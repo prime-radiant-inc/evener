@@ -136,14 +136,13 @@ func jsonDifference(go goValue: JSONValue, swift swiftValue: JSONValue, path: St
 }
 
 /// The repository root, found from this file's own path so tests read the
-/// recorded fixtures where they live instead of copies.
+/// recorded fixtures where they live instead of copies. It is known by those
+/// fixtures alone: CI checks out only what ios/ci-lanes.json lists.
 func repositoryRoot(filePath: String = #filePath) -> URL {
     var url = URL(fileURLWithPath: filePath)
     while url.path != "/" {
         url.deleteLastPathComponent()
-        if FileManager.default.fileExists(atPath: url.appendingPathComponent("go.mod").path),
-            FileManager.default.fileExists(atPath: url.appendingPathComponent("appwire").path)
-        {
+        if FileManager.default.fileExists(atPath: url.appendingPathComponent("appwire/testdata").path) {
             return url
         }
     }

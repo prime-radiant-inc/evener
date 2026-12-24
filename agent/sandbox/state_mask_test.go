@@ -9,7 +9,7 @@ import (
 )
 
 // The credential-bearing paths under Evener's state root (the hub auth token,
-// provider OAuth records and run/ tokens) must be masked wherever
+// its signed-in browsers, provider OAuth records and run/ tokens) must be masked wherever
 // XDG_STATE_HOME puts the root, in every sandboxed mode, through both the file
 // tool and the spawned-process mask.
 func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
@@ -32,6 +32,10 @@ func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
 			if err := os.WriteFile(token, []byte("synthetic"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			browsers := filepath.Join(stateRoot, "browser-sessions.json")
+			if err := os.WriteFile(browsers, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			host := bwrapHost()
 			host.Home = home
 			host.EvenerStateRoot = stateRoot
@@ -41,6 +45,7 @@ func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
 					rp := mustResolve(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, repo)
 					for _, path := range []string{
 						token,
+						browsers,
 						filepath.Join(stateRoot, "auth", "openai.json"),
 						filepath.Join(stateRoot, "run", "token"),
 					} {
@@ -55,8 +60,10 @@ func TestEvenerStateRootIsMaskedWhereverItLives(t *testing.T) {
 						}
 					}
 					args := buildBwrapArgv(rp, t.TempDir(), repo)
-					if !hasSeq(args, "--ro-bind", "/dev/null", token) {
-						t.Errorf("bwrap must mask the auth token file: %v", args)
+					for _, file := range []string{token, browsers} {
+						if !hasSeq(args, "--ro-bind", "/dev/null", file) {
+							t.Errorf("bwrap must mask the file %s: %v", file, args)
+						}
 					}
 					for _, dir := range []string{"auth", "run"} {
 						if !hasSeq(args, "--tmpfs", filepath.Join(stateRoot, dir)) {

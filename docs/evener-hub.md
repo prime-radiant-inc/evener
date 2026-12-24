@@ -100,7 +100,7 @@ To dictate prompts, open **Settings → Hub** and pick a provider and transcript
 
 ## Replace a leaked token or cut off a lost phone
 
-All your browsers, phones and scripts share one token, so replacing it signs out all of them. Removing a profile from a phone, or canceling a pairing invitation, doesn't revoke it.
+Your phones and scripts share one token, and every browser signed in with it. Replacing it signs out all of them. Removing a profile from a phone, or canceling a pairing invitation, doesn't revoke it.
 
 1. Stop the hub through your service manager and make sure it stays stopped. Running sessions continue; replacing the token doesn't stop them.
 2. Move the old token out of the way. Use your `hub_state_root` if you've set one.

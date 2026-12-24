@@ -74,9 +74,9 @@ type PairingState =
 
 /**
  * Clients offers the hub's key-bearing link for another browser or device,
- * the browser's install action, and pairing for the native app. The link is
- * the Hub's long-lived capability URL, so it is requested only while this
- * authenticated section is mounted and never stored or logged here.
+ * the browser's install action, and pairing for the native app. The link signs
+ * in whoever opens it, so it is requested only while this authenticated
+ * section is mounted and never stored or logged here.
  */
 export function ClientsSection() {
   const client = useClient();
@@ -186,8 +186,8 @@ export function ClientsSection() {
 }
 
 /** The hub address and its key-bearing link, with the one copy action that
- * saves both. The link is per-hub, not per-device: pasting it into any
- * browser signs that browser in. */
+ * saves both. The link is not tied to a device: pasting it into any browser
+ * signs that browser in. */
 function ThisHubCard({ authURL, origin }: { authURL: string; origin: string }) {
   const isPlaintextHTTP = authURL.toLowerCase().startsWith("http://");
   return (
@@ -222,7 +222,7 @@ function ThisHubCard({ authURL, origin }: { authURL: string; origin: string }) {
             On HTTP, anyone who can observe this network can read this link.{" "}
           </span>
         )}
-        Keep it private. It works until the Hub auth token is rotated.
+        Keep it private. Replacing the Hub auth token stops it working.
       </p>
     </Card>
   );
@@ -389,7 +389,8 @@ async function loadPairingURL(client: AppwireClientLike): Promise<PairingState> 
   }
 }
 
-/** The hub's own manifest carries the key-bearing sign-in link. It works from
+/** The hub's manifest carries a sign-in link holding this browser's own secret,
+ * so another browser that opens it shares this browser's session. It works from
  * a browser on this machine even when the pairing RPC calls the hub
  * unreachable, because a phone resolves a loopback address to itself. */
 async function loadSameOriginLink(): Promise<HubLink | null> {
