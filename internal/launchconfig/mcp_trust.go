@@ -70,7 +70,7 @@ func MCPStatus(stateRoot, cwd string) (*RepoStatus, error) {
 // reads: the MCP fields, the plugin dirs and selection, the env map (including a
 // single refused key, whose Field is env.NAME), an unusable project settings file
 // in the user's state directory, and a project launch file that is left out while
-// it is unusable or unapproved. Resolution succeeds without any of
+// it is unusable or unapproved. ResolveForMCPListing succeeds without any of
 // these, so they explain a server list shorter than the configuration suggests.
 // A left-out file that declares none of them cannot shorten it and is not listed.
 func (r Resolved) MCPDiagnostics() []string {

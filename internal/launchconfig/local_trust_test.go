@@ -325,8 +325,8 @@ func TestLoadProjectLayerLeavesOutUnapprovedContent(t *testing.T) {
 	f := newLocalTrustFixture(t, `model = "checkout/model"`)
 	writeFile(t, f.paths.LegacyProject, `model = "my/model"`)
 	for _, want := range []string{"my/model", "checkout/model"} {
-		if layer := LoadProjectLayer(f.paths); layer.Model != want {
-			t.Fatalf("model = %q, want %q", layer.Model, want)
+		if layer, err := LoadProjectLayer(f.paths); err != nil || layer.Model != want {
+			t.Fatalf("model = %q, err = %v, want %q", layer.Model, err, want)
 		}
 		f.approve(t)
 	}

@@ -873,6 +873,35 @@ mcp_configs = [".evener/more-mcp.json"]
 	}
 }
 
+// The server list outlives an unusable project settings file in the user's state
+// directory, and names it.
+func TestHubRPCSettingsOverview_MCPDiscoveredSurvivesUnusableLegacyProjectFile(t *testing.T) {
+	srv, _ := recordingAuthServer(t)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "user-xdg"))
+	repo := testfs.CanonicalTempDir(t)
+	launchRoot := t.TempDir()
+	mcpFile := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigLayer(t, mcpFile, `{"mcpServers": {"from-user": {"type": "http", "url": "`+srv.URL+`"}}}`)
+	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `mcp_configs = ["`+mcpFile+`"]`)
+	paths, err := launchconfig.PathsFor(launchRoot, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeMCPConfigLayer(t, paths.LegacyProject, "invalid {{{")
+
+	resp := requestSettingsOverview(t, hubcore.WebConfig{
+		Past:             hubcore.NewPastIndex(""),
+		LaunchConfigRoot: launchRoot,
+		MCPDiscoveryDir:  repo,
+	})
+	if _, ok := serverEntryNamed(resp, "from-user"); !ok {
+		t.Errorf("from-user missing; overview = %+v", resp.McpDiscovered)
+	}
+	if !strings.Contains(resp.McpDiscovered.Error, paths.LegacyProject) {
+		t.Errorf("McpDiscovered.Error = %q, want the unusable file named", resp.McpDiscovered.Error)
+	}
+}
+
 // TestHubRPCSettingsOverviewReportsOperationStoreQuarantine pins the operation
 // store's quarantine signal as a client-visible health fact: a corrupt store
 // that takes the custody-first quarantine leaves its signal on the handle, and

@@ -1579,6 +1579,31 @@ func TestMCPStatusHonorsLaunchConfigRoot(t *testing.T) {
 		}
 	})
 
+	t.Run("an unusable project settings file in the state directory is named and skipped", func(t *testing.T) {
+		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", customRoot)
+		projectDir := t.TempDir()
+		paths, err := launchconfig.PathsFor(customRoot, projectDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(paths.LegacyProject), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.LegacyProject, []byte("invalid {{{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{"status", "--dir", projectDir, "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+		}
+		if rows, _ := parseMCPStatusOutput(t, stdout.String()); rows["from-custom"] == nil {
+			t.Fatalf("status missing from-custom server: %v", rows)
+		}
+		if !strings.Contains(stderr.String(), paths.LegacyProject) {
+			t.Fatalf("stderr = %q, want the unusable file named", stderr.String())
+		}
+	})
+
 	t.Run("explicit empty EVENER_LAUNCH_CONFIG_ROOT disables user layer", func(t *testing.T) {
 		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
 		var stdout, stderr bytes.Buffer

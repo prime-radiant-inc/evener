@@ -194,7 +194,11 @@ func (c *hubLaunchController) GetLayer(ctx context.Context, params appwire.Launc
 	case "global":
 		path = paths.Global
 	case "project":
-		return launchconfig.ToWire(launchconfig.LoadProjectLayer(paths)), nil
+		layer, err := launchconfig.LoadProjectLayer(paths)
+		if err != nil {
+			return appwire.LaunchConfigLayer{}, err
+		}
+		return launchconfig.ToWire(layer), nil
 	default:
 		return appwire.LaunchConfigLayer{}, appwire.InvalidParams(fmt.Sprintf("layer %q is not writable", params.Layer))
 	}

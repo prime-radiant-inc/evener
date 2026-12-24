@@ -1,6 +1,7 @@
 package launchconfig
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -320,8 +321,22 @@ func checkLoadProjectLayer_StatError(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, paths.LegacyProject, `model = "my/model"`)
-	if layer := LoadProjectLayer(paths); layer.Model != "my/model" {
-		t.Fatalf("model = %q, want the user's own settings", layer.Model)
+	layer, err := LoadProjectLayer(paths)
+	if err != nil || layer.Model != "my/model" {
+		t.Fatalf("model = %q, err = %v, want the user's own settings", layer.Model, err)
+	}
+}
+
+// An editor given an empty layer in place of a file it could not read would save
+// over the user's settings.
+func checkLoadProjectLayer_LegacyLoadError(t *testing.T) {
+	paths, err := PathsFor(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, paths.LegacyProject, "invalid {{{")
+	if _, err := LoadProjectLayer(paths); !errors.Is(err, errProjectSettingsUnusable) {
+		t.Fatalf("err = %v, want the unusable file reported", err)
 	}
 }
 

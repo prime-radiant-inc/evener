@@ -22,6 +22,23 @@ func Resolve(stateRoot, cwd string, overrides Layer) (Resolved, error) {
 	return resolveFS(afero.NewOsFs(), stateRoot, cwd, overrides)
 }
 
+// errProjectSettingsUnusable means the project settings kept in the user's own
+// state directory cannot be read.
+var errProjectSettingsUnusable = errors.New("project settings unusable")
+
+// ResolveForMCPListing resolves the layers a session in cwd would use, to list MCP
+// servers rather than to start one. Resolve stops at an unusable project settings
+// file in the user's state directory, because a session must not run without a
+// sandbox the user chose there. A list goes on without that file and carries a
+// diagnostic naming it.
+func ResolveForMCPListing(stateRoot, cwd string) (Resolved, error) {
+	resolved, err := Resolve(stateRoot, cwd, Layer{})
+	if errors.Is(err, errProjectSettingsUnusable) {
+		return resolved, nil
+	}
+	return resolved, err
+}
+
 // ResolveWithProject resolves filesystem layers from cwd while using project
 // for project-scoped legacy state and metadata. It is used when cwd is a
 // disposable existing probe directory for a path that has not been created.
@@ -74,6 +91,8 @@ func resolveFS(fs afero.Fs, stateRoot, cwd string, overrides Layer) (Resolved, e
 	return resolveFSWithProject(fs, stateRoot, cwd, project, overrides)
 }
 
+// resolveFSWithProject still returns what the other layers resolve to when its
+// error is errProjectSettingsUnusable.
 func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier.Project, overrides Layer) (Resolved, error) {
 	paths := pathsForProject(stateRoot, cwd, project)
 	layers := map[LayerName]Layer{}
@@ -97,10 +116,11 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	localStatus, local, localDiags := loadLocalFileFS(fs, paths)
 	diags = append(diags, localDiags...)
 	resolveLocalPath := inProject
+	var unusable error
 	if localStatus.Trust != TrustTrusted {
 		// The user's own settings for this project stay in force until they
 		// approve a file that replaces them.
-		local, localDiags = loadLegacyProjectLayerFS(fs, paths)
+		local, localDiags, unusable = loadLegacyProjectLayerFS(fs, paths)
 		diags = append(diags, localDiags...)
 		resolveLocalPath = absolutePath
 	}
@@ -115,47 +135,48 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	resolved.Repo = repoStatus
 	resolved.Local = localStatus
 	resolved.Diagnostics = append(resolved.Diagnostics, diags...)
-	return resolved, nil
+	return resolved, unusable
 }
 
 // LoadProjectLayer reads the local project layer for editing. The canonical path
 // is <cwd>/.evener/launch.local.toml, used only while approved: an editor filled
 // from an unapproved file would save its values as the user's own. The old
 // hub-state path remains a read-only fallback so existing project defaults
-// continue to apply until the layer is saved again.
-func LoadProjectLayer(paths Paths) Layer {
+// continue to apply until the layer is saved again. An unusable one is an error,
+// so an editor does not offer an empty layer to save in its place.
+func LoadProjectLayer(paths Paths) (Layer, error) {
 	fs := afero.NewOsFs()
 	if status, layer, _ := loadLocalFileFS(fs, paths); status.Trust == TrustTrusted {
-		return layer
+		return layer, nil
 	}
-	layer, _ := loadLegacyProjectLayerFS(fs, paths)
-	return layer
+	layer, _, err := loadLegacyProjectLayerFS(fs, paths)
+	return layer, err
 }
 
 // loadLegacyProjectLayerFS reads the project settings kept in the user's own
 // state directory. A checkout cannot write there, so they need no approval. A
-// file that cannot be used is skipped with a diagnostic, like the ones in the
-// project directory.
-func loadLegacyProjectLayerFS(fs afero.Fs, paths Paths) (Layer, []Diagnostic) {
+// file that cannot be used yields errProjectSettingsUnusable and a diagnostic.
+func loadLegacyProjectLayerFS(fs afero.Fs, paths Paths) (Layer, []Diagnostic, error) {
 	if paths.LegacyProject == "" {
-		return Layer{}, nil
+		return Layer{}, nil, nil
 	}
 	_, err := fs.Stat(paths.LegacyProject)
 	if errors.Is(err, os.ErrNotExist) {
-		return Layer{}, nil
+		return Layer{}, nil, nil
 	}
 	var layer Layer
 	if err == nil {
 		layer, err = loadLayerFS(fs, paths.LegacyProject)
 	}
 	if err != nil {
-		return Layer{}, []Diagnostic{{Layer: LayerProject, Field: legacyProjectLaunchFile, Message: "not applied: " + err.Error()}}
+		diags := []Diagnostic{{Layer: LayerProject, Field: legacyProjectLaunchFile, Message: "not applied: " + err.Error()}}
+		return Layer{}, diags, fmt.Errorf("%w: %w", errProjectSettingsUnusable, err)
 	}
 	return layer, []Diagnostic{{
 		Layer:   LayerProject,
 		Field:   "launch.local.toml",
 		Message: fmt.Sprintf("using legacy project launch config at %s; save the project layer to migrate to %s", paths.LegacyProject, paths.ProjectFile),
-	}}
+	}}, nil
 }
 
 // loadRepoFileFS reads the project's launch.toml.

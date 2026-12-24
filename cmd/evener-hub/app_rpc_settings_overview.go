@@ -210,5 +210,5 @@ func mcpOverviewResolveLaunch(root, dir string) (launchconfig.Resolved, error) {
 	if !info.IsDir() {
 		return launchconfig.Resolved{}, errors.New("MCP working directory is not a directory")
 	}
-	return launchconfig.Resolve(root, dir, launchconfig.Layer{})
+	return launchconfig.ResolveForMCPListing(root, dir)
 }
