@@ -588,7 +588,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnCancelQueued(params appwire.Turn
 // owner with no native Session (an ACP root): admitted input IDs from journal
 // records and retired IDs for queue entries canceled before history.
 func (s *HeadlessClientMutationStore) ConversationProvenance() *appwire.ConversationProvenanceState {
-	snapshot := s.store.snapshot()
+	snapshot := s.store.committed()
 	state := &appwire.ConversationProvenanceState{
 		Version:        1,
 		Authoritative:  true,
@@ -642,7 +642,7 @@ func (s *HeadlessClientMutationStore) QueueProjection() (appwire.QueueState, []a
 // QueueProjectionSnapshot returns the queue and pending-input view together
 // with the mutation-store revision it was read at, from one committed snapshot.
 func (s *HeadlessClientMutationStore) QueueProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64) {
-	snapshot := s.store.snapshot()
+	snapshot := s.store.committed()
 	queue, pending := clientMutationProjection(snapshot)
 	return queue, pending, snapshot.ConversationRevision
 }

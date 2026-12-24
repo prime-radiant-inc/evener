@@ -906,7 +906,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 // a recovered USER turn only: a queue-origin turn leaves it empty, and no
 // follow-up start is admitted behind a turn the claim path would never take.
 func (s *Session) recoveredStartTurnID() string {
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	if snapshot.ActiveTurnID == "" {
 		return ""
 	}
@@ -2561,6 +2561,16 @@ func (s *clientMutationStore) snapshot() clientMutationSnapshot {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	return cloneClientMutationSnapshot(s.state)
+}
+
+// committed returns the last committed generation without cloning it, so its
+// cost does not grow with the journal. A published generation is immutable
+// (see read), so a caller may inspect it after the lock is released and while
+// it takes other locks, but must copy whatever it changes or hands on.
+func (s *clientMutationStore) committed() clientMutationSnapshot {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.state
 }
 
 // record returns a caller-owned copy of one committed record without cloning

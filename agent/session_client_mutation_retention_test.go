@@ -235,3 +235,32 @@ func TestClientMutationJournalRefusesOversizedIDs(t *testing.T) {
 		t.Fatalf("journal holds %d records, want only the accepted one", len(snapshot.Journal))
 	}
 }
+
+// Readers that need the active turn, the pending work, the queue or the
+// published provenance cost the same however much settled history the journal
+// holds.
+//
+// Not parallel: testing.AllocsPerRun counts every allocation in the process.
+func TestClientMutationReadersDoNotCopySettledHistory(t *testing.T) {
+	const settled, budget = 2000, 200
+	store, _, _ := newMemHeadlessStoreForTest(t)
+	seedSettledForTest(t, store, settled, time.Now())
+	s := &Session{id: headlessSessionID, clientMutations: store.store}
+	s.ConversationProvenance()
+
+	for name, read := range map[string]func(){
+		"active turn owner":     func() { s.activeTurnOwner() },
+		"running turn name":     func() { s.runningTurnNameHasOwner() },
+		"pending turns":         func() { s.turnsPendingWork() },
+		"claimed queue entries": func() { s.claimedQueuedRecordedInTranscript() },
+		"recovered start":       func() { s.recoveredStartTurnID() },
+		"queue projection":      func() { s.ClientMutationProjectionSnapshot() },
+		"headless projection":   func() { store.QueueProjectionSnapshot() },
+		"steering reflection":   func() { s.reflectDurableClientSteering() },
+		"unchanged provenance":  func() { s.ConversationProvenance() },
+	} {
+		if allocs := testing.AllocsPerRun(5, read); allocs > budget {
+			t.Errorf("%s allocates %v times over %d settled records, budget %d", name, allocs, settled, budget)
+		}
+	}
+}

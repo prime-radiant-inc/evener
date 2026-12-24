@@ -1418,7 +1418,7 @@ func (s *Session) activeTurnOwner() string {
 	if execution.running {
 		return execution.turnID
 	}
-	return s.clientMutations.snapshot().ActiveTurnID
+	return s.clientMutations.committed().ActiveTurnID
 }
 
 // appendSteeringTurnDurably records a daemon steering turn through the synced

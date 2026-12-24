@@ -198,7 +198,7 @@ func (s *Session) runningTurnNameHasOwner() bool {
 	if s.clientMutations == nil {
 		return false
 	}
-	snapshot := s.clientMutations.snapshot()
+	snapshot := s.clientMutations.committed()
 	if snapshot.ActiveTurnID == "" {
 		return false
 	}

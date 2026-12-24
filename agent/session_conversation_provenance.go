@@ -152,7 +152,7 @@ func (s *Session) ConversationProvenance() *appwire.ConversationProvenanceState 
 	for {
 		var journal clientMutationSnapshot
 		if s.clientMutations != nil {
-			journal = s.clientMutations.snapshot()
+			journal = s.clientMutations.committed()
 		}
 		state := s.conversationSnapshot(journal)
 		if s.clientMutations == nil {

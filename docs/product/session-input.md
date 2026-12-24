@@ -58,7 +58,9 @@ so a client that was away for weeks can retry an unconfirmed send without
 running it twice. A record is dropped only when it is past both limits, and a
 retry of a dropped id runs as a new mutation. A settled record keeps its
 answer, payload hash and `settled_at` time but not the request payload or
-prepared command output; 10,000 settled `turn/start` records take about 8 MB. A
+prepared command output; 10,000 settled `turn/start` records take about 8 MB.
+The answer to `turn/cancelQueued` is the exception to that size: it carries the
+full text of the removed message, so its record is as large as that message. A
 settled record with no `settled_at` counts as settled when the daemon next
 writes the journal. Mutation ids are 1 to 128 bytes everywhere the daemon
 journals them.
