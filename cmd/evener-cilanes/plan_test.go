@@ -266,15 +266,16 @@ func TestTestOnlyChangeRunsOnlyItsOwnPackagesLanes(t *testing.T) {
 	}, goSourceLanes...)...)
 }
 
-// The web gate runs on the dev binary, so the packages it imports reach the
-// web-unit lane.
-func TestDevBinaryDependencyRunsWebUnit(t *testing.T) {
+// The dev binary runs the tests of the lanes that split them, whichever
+// package those are of, and the web lanes' checks.
+func TestDevBinaryDependencyRunsTheLanesItRuns(t *testing.T) {
 	requireRuns(t, planFixture(t, "agent/tool/tool.go"), append([]string{
 		"fuzz",
 		"tests-parts/root",
 		"tests-parts/nonroot",
+		"race-root-parts/hub",
 		"race-root-parts/rest",
-		"race-module-shards/agent-1", "race-module-shards/agent-2",
+		"race-module-shards/agent-1", "race-module-shards/agent-2", "race-module-shards/nonagent",
 		"web-unit",
 		"web-browser",
 	}, goSourceLanes...)...)

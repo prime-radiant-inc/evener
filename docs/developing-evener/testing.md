@@ -1094,8 +1094,9 @@ copies every tracked file), and so do the hub's tutorial tests, which name
 the root to build binaries and walk session state. The root module's lanes
 therefore run for every change; a change in the
 TypeScript trees reaches the hub anyway, which embeds the frontend. The agent
-and other modules' lanes run only for a change that reaches their packages,
-so a TypeScript-only change skips `race-module-shards` and `tests / nonroot`.
+and other modules' lanes run only for a change that reaches their packages or
+the dev binary, which runs their tests, so a TypeScript-only change skips
+`race-module-shards` and `tests / nonroot`.
 `native` and `api-package` skip on a Go-only change that no TypeScript names,
 `web-unit` too when that change also misses the dev binary the web gate runs
 on, and the Go lint lanes (`lint-golangci`, `lint-tagged`, `fuzz-checks`)
