@@ -28,9 +28,8 @@ func skipProductionSizeUnderRace(t *testing.T) {
 }
 
 // A buffered 2xx body is bounded after decompression. A large real body, a
-// completion carrying a generated image, decodes whole; a longer one ends the
-// request with an error the retry chain does not repeat, since the same
-// request would outgrow the bound again.
+// completion carrying a generated image, decodes whole; a longer one is a
+// retryable stream error, like any other reply cut off mid-body.
 func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 	t.Parallel()
 	skipProductionSizeUnderRace(t)
@@ -71,8 +70,8 @@ func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 	if !errors.Is(err, transport.ErrResponseTooLarge) {
 		t.Fatalf("oversized body error = %v, want ErrResponseTooLarge", err)
 	}
-	if llm.Classify(err) != llm.ErrorClassPermanent {
-		t.Fatalf("oversized body error = %v classifies as %v, want permanent", err, llm.Classify(err))
+	if llm.Classify(err) != llm.ErrorClassRetryable {
+		t.Fatalf("oversized body error = %v classifies as %v, want retryable", err, llm.Classify(err))
 	}
 	if typed, ok := errors.AsType[llm.Error](err); !ok || typed.Provider() != res.Instance {
 		t.Fatalf("oversized body error = %T (%v), want an llm.Error attributed to %q", err, err, res.Instance)
@@ -91,23 +90,49 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// A non-2xx body is read only up to its own bound: an endless one stops there
-// with the bytes read so far, and one of a few MiB, which a 2xx reply could
-// carry, is already cut short.
-func TestErrorBodyReadStopsAtItsBound(t *testing.T) {
+// A non-2xx body is read only up to the bound: an endless one stops there with
+// the bytes read so far.
+func TestErrorBodyReadStopsAtTheBound(t *testing.T) {
 	t.Parallel()
+	skipProductionSizeUnderRace(t)
 	endless := &countingReader{}
 	got, err := readResponseBody(&http.Response{StatusCode: http.StatusTooManyRequests, Body: io.NopCloser(endless)})
 	if !errors.Is(err, transport.ErrResponseTooLarge) {
 		t.Fatalf("endless error body: error = %v, want ErrResponseTooLarge", err)
 	}
-	if len(got) != maxErrorBodyBytes || endless.n > maxErrorBodyBytes+1 {
-		t.Fatalf("endless error body: kept %d bytes after reading %d, want %d kept and at most %d read", len(got), endless.n, maxErrorBodyBytes, maxErrorBodyBytes+1)
+	if len(got) != maxResponseBodyBytes || endless.n > maxResponseBodyBytes+1 {
+		t.Fatalf("endless error body: kept %d bytes after reading %d, want %d kept and at most %d read", len(got), endless.n, maxResponseBodyBytes, maxResponseBodyBytes+1)
 	}
+}
 
-	fewMiB := bytes.Repeat([]byte(" "), 8<<20)
-	if _, err := readResponseBody(&http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(bytes.NewReader(fewMiB))}); !errors.Is(err, transport.ErrResponseTooLarge) {
-		t.Fatalf("8 MiB error body: error = %v, want ErrResponseTooLarge", err)
+// An error body that echoes a large request still classifies by the code in
+// its JSON, wherever the echo sits, so a spent quota is not retried and an
+// overlong context reaches compaction.
+func TestErrorBodiesEchoingALargeRequestClassifyByCode(t *testing.T) {
+	t.Parallel()
+	skipProductionSizeUnderRace(t)
+	echo := `"input":"` + strings.Repeat("x", 24<<20) + `"`
+	cases := map[string]struct {
+		status int
+		body   string
+		want   llm.ErrorKind
+	}{
+		"/context-length": {http.StatusBadRequest, `{` + echo + `,"error":{"code":"context_length_exceeded"}}`, llm.KindContextLength},
+		"/usage-limit":    {http.StatusTooManyRequests, `{"error":{"type":"usage_limit_reached","resets_in_seconds":3600},` + echo + `}`, llm.KindQuotaExceeded},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(cases[r.URL.Path].status)
+		_, _ = io.WriteString(w, cases[r.URL.Path].body)
+	}))
+	defer srv.Close()
+	for path, tc := range cases {
+		c := &Call{Operation: "responses.create", Method: http.MethodPost, URL: srv.URL + path, Body: map[string]any{}, Req: llm.Request{Model: "m"}, Res: testRes(srv.URL, registry.AuthBearer), Client: srv.Client()}
+		if _, err := Stream(context.Background(), c, nil); llm.Kind(err) != tc.want {
+			t.Errorf("%s: stream error kind = %v, want %v", path, llm.Kind(err), tc.want)
+		}
+		if err := Do(context.Background(), c, nil); llm.Kind(err) != tc.want {
+			t.Errorf("%s: error kind = %v, want %v", path, llm.Kind(err), tc.want)
+		}
 	}
 }
 
@@ -116,6 +141,7 @@ func TestErrorBodyReadStopsAtItsBound(t *testing.T) {
 // rate limit as a rate limit.
 func TestBufferedErrorBodiesAreBounded(t *testing.T) {
 	t.Parallel()
+	skipProductionSizeUnderRace(t)
 	largeError := []byte(`{"error":{"message":"slow down","type":"rate_limit_error","detail":"` + strings.Repeat("x", 256<<10) + `"}}`)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

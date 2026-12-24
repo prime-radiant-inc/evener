@@ -830,7 +830,7 @@ func decodeInteractionStream(
 			if errors.Is(parseErr, context.DeadlineExceeded) || errors.Is(parseErr, llm.ErrResponseIdleTimeout) {
 				return llm.WrapContextError(provider, parseErr)
 			}
-			return llm.NewStreamError(provider, runner.IncompleteMsg, parseErr)
+			return transport.StreamReadError(provider, runner.IncompleteMsg, parseErr)
 		},
 		OnEvent: func(ev llm.SSEEvent) error {
 			if len(ev.Data) == 0 {

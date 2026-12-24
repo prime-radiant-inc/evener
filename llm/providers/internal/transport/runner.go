@@ -58,13 +58,12 @@ type StreamRunner struct {
 	// TerminalError, when set, replaces the IncompleteMsg wrap: the runner
 	// publishes what it returns as the stream's terminal error. It is called
 	// for incomplete streams and adapter-owned context deadlines — never for a
-	// caller cancellation, a caller-owned context deadline, a FatalStreamError,
-	// or a size bound violation, all of which stay the runner's. An adapter
-	// needs it when "the stream ended without completing" is more than one
-	// condition: the Responses transport has to tell a stall from a broken read
-	// from a stream that produced nothing its API can produce, and only the last
-	// of those says anything about whether the endpoint implements the API at
-	// all.
+	// caller cancellation, a caller-owned context deadline, or a FatalStreamError,
+	// all of which stay the runner's. An adapter needs it when "the stream ended without
+	// completing" is more than one condition: the Responses transport has to
+	// tell a stall from a broken read from a stream that produced nothing its
+	// API can produce, and only the last of those says anything about whether
+	// the endpoint implements the API at all.
 	TerminalError func(parseErr error) error
 
 	// final is the terminal success event Finish held back so Run can append
@@ -93,7 +92,17 @@ func (r *StreamRunner) incomplete(parseErr error) error {
 	if r.TerminalError != nil {
 		return r.TerminalError(parseErr)
 	}
-	return llm.NewStreamError(r.Provider, r.IncompleteMsg, parseErr)
+	return StreamReadError(r.Provider, r.IncompleteMsg, parseErr)
+}
+
+// StreamReadError is the retryable stream error for a stream whose read ended
+// in parseErr. A size bound violation reports itself; any other failure reads
+// as message.
+func StreamReadError(provider, message string, parseErr error) error {
+	if errors.Is(parseErr, ErrResponseTooLarge) || errors.Is(parseErr, llm.ErrSSEEventTooLarge) {
+		message = parseErr.Error()
+	}
+	return llm.NewStreamError(provider, message, parseErr)
 }
 
 func (r *StreamRunner) adapterTimeoutSource(ctx context.Context) llm.APITimeoutSource {
@@ -103,8 +112,7 @@ func (r *StreamRunner) adapterTimeoutSource(ctx context.Context) llm.APITimeoutS
 // Run drives the SSE decode loop. It never cancels: cancellation happens in
 // Finish or in the adapter's OnEvent. A response that outgrows
 // [maxStreamResponseBytes], or an event that outgrows ParseSSE's bound, ends
-// the stream with a permanent stream error: the same request would outgrow it
-// again.
+// the stream like any other failed read.
 func (r *StreamRunner) Run(ctx context.Context) {
 	body := BoundResponseBody(r.Resp.Body, maxStreamResponseBytes)
 	parseErr := llm.ParseSSE(ctx, body, func(ev llm.SSEEvent) error {
@@ -127,8 +135,6 @@ func (r *StreamRunner) Run(ctx context.Context) {
 			}
 		} else if fatal, ok := errors.AsType[*FatalStreamError](parseErr); ok {
 			terminalErr = fatal.Err
-		} else if errors.Is(parseErr, ErrResponseTooLarge) || errors.Is(parseErr, llm.ErrSSEEventTooLarge) {
-			terminalErr = llm.NewPermanentStreamError(r.Provider, parseErr.Error(), parseErr)
 		} else {
 			terminalErr = r.incomplete(parseErr)
 		}

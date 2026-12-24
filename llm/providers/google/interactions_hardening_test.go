@@ -1,9 +1,13 @@
 package google
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/llm"
@@ -135,6 +139,38 @@ func TestInteractionUnknownSSEEventPassesThrough(t *testing.T) {
 	}
 	if !passedThrough {
 		t.Fatalf("unknown event was not passed through: %+v", events)
+	}
+}
+
+// An event that outgrows the parser's bound ends the stream. An unstored
+// interaction left nothing behind, so its request can be retried; a stored one
+// may still be running at Google, so it stays pending under its ID.
+func TestInteractionOversizedSSEEventFailsTheStream(t *testing.T) {
+	t.Parallel()
+	sse := `data: {"event_type":"interaction.created","interaction":{"id":"int_huge","status":"in_progress"}}` + "\n\n" +
+		"event: step.revision\ndata: " + strings.Repeat("x", 65<<20) + "\n\n" +
+		`data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed"}}` + "\n\n"
+	for _, stored := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		stream := llm.NewChanStream(cancel)
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(sse))}
+		go decodeInteractionStream(ctx, cancel, resp, stream, llm.Request{Model: "gemini-x"}, "gemini-prod", "gemini-x", "", llm.APILogCredentialMaterial{}, nil, false, stored, nil)
+		var err error
+		for ev := range stream.Events() {
+			if ev.Type == llm.StreamEventError {
+				err = ev.Err
+			}
+		}
+		cancel()
+		if !errors.Is(err, llm.ErrSSEEventTooLarge) {
+			t.Fatalf("stored=%t: error = %v, want ErrSSEEventTooLarge", stored, err)
+		}
+		if got := errors.Is(err, ErrPendingInteractionStatus); got != stored {
+			t.Fatalf("stored=%t: error = %v, pending = %t", stored, err, got)
+		}
+		if retryable := llm.Classify(err) == llm.ErrorClassRetryable; retryable == stored {
+			t.Fatalf("stored=%t: error = %v, retryable = %t", stored, err, retryable)
+		}
 	}
 }
 

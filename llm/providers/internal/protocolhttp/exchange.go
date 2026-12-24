@@ -13,26 +13,18 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-// maxResponseBodyBytes bounds a buffered 2xx body after decompression: a
-// non-streaming reply or a model listing. The largest real one is a
-// non-streaming reply carrying generated images, a few tens of MiB; the bound
-// sits several times above that.
-const maxResponseBodyBytes = 256 << 20
+// maxResponseBodyBytes bounds a buffered body after decompression: a
+// non-streaming reply, a model listing or an error. The largest real ones are a
+// reply carrying images and an error that echoes the request it rejects, a few
+// tens of MiB. Decoded JSON takes far more memory than its bytes, so the bound
+// stays close above them.
+const maxResponseBodyBytes = 64 << 20
 
-// maxErrorBodyBytes bounds a non-2xx body after decompression. Provider error
-// bodies and proxy error pages run to kilobytes, and the status alone
-// classifies the failure when a body is cut short.
-const maxErrorBodyBytes = 1 << 20
-
-// readResponseBody buffers resp's body up to the bound for its status. A
-// longer body returns the bytes read so far with an error wrapping
+// readResponseBody buffers resp's body up to [maxResponseBodyBytes]. A longer
+// body returns the bytes read so far with an error wrapping
 // [transport.ErrResponseTooLarge], so a non-2xx status still classifies.
 func readResponseBody(resp *http.Response) ([]byte, error) {
-	limit := int64(maxResponseBodyBytes)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		limit = maxErrorBodyBytes
-	}
-	return io.ReadAll(transport.BoundResponseBody(resp.Body, limit))
+	return io.ReadAll(transport.BoundResponseBody(resp.Body, maxResponseBodyBytes))
 }
 
 // Result is a completed 2xx exchange handed to the protocol's decoder.
@@ -98,10 +90,8 @@ func Do(parentCtx context.Context, c *Call, finish func(r *Result) (*llm.Respons
 	rawBytes, readErr := readResponseBody(resp)
 	responseBody = rawBytes
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 && errors.Is(readErr, transport.ErrResponseTooLarge) {
-		// The same request would outgrow the bound again, so the retry chain
-		// must not repeat it.
 		decodeErr = readErr
-		return llm.NewPermanentStreamError(c.Res.Instance, readErr.Error(), readErr)
+		return llm.NewStreamError(c.Res.Instance, readErr.Error(), readErr)
 	}
 	var raw map[string]any
 	jsonErr := json.Unmarshal(rawBytes, &raw)

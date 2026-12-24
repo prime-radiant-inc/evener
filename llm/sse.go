@@ -71,9 +71,9 @@ func WithStreamReadTimeout(d time.Duration) SSEOption {
 // [ErrSSEEventTooLarge] instead of buffering without bound. A line carries its
 // field prefix, so a data line that is exactly at the payload bound may exceed
 // it. The largest real event is a closing event that repeats a whole reply
-// together with any generated images, a few tens of MiB at most; the bound
-// sits several times above that.
-const maxSSEEventBytes = 128 << 20
+// together with any images, a few tens of MiB at most. Decoded JSON
+// takes far more memory than its bytes, so the bound stays close above that.
+const maxSSEEventBytes = 64 << 20
 
 // eventTooLargeError names the bound that a streamed event exceeded.
 func eventTooLargeError(maxBytes int) error {

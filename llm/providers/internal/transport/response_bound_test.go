@@ -100,10 +100,9 @@ func TestRun_HugeRealStreamCompletes(t *testing.T) {
 	}
 }
 
-// A response that outgrows a bound ends its request with a stream error that
-// retrying cannot fix, whether the provider keeps sending small events past
-// the response budget or sends one line that never ends. The adapter's
-// TerminalError hook does not reclassify it.
+// A response that outgrows a bound ends as a retryable stream error, like any
+// other stream cut off mid-response, whether the provider keeps sending small
+// events past the response budget or sends one line that never ends.
 func TestRun_OversizedResponseEndsTheRequest(t *testing.T) {
 	t.Parallel()
 	keepalive := bytes.Repeat([]byte(": "+strings.Repeat("x", 1021)+"\n"), 32)
@@ -120,7 +119,7 @@ func TestRun_OversizedResponseEndsTheRequest(t *testing.T) {
 		},
 		{
 			name:           "one line past the event bound",
-			body:           io.MultiReader(strings.NewReader("data: "), &repeatReader{chunk: bytes.Repeat([]byte("x"), 32<<10), n: 5 << 10}),
+			body:           io.MultiReader(strings.NewReader("data: "), &repeatReader{chunk: bytes.Repeat([]byte("x"), 32<<10), n: 3 << 10}),
 			want:           llm.ErrSSEEventTooLarge,
 			buffersAnEvent: true,
 		},
@@ -131,7 +130,6 @@ func TestRun_OversizedResponseEndsTheRequest(t *testing.T) {
 				skipProductionSizeUnderRace(t)
 			}
 			finished := false
-			hookCalls := 0
 			r := &StreamRunner{
 				Provider:      "responses",
 				Resp:          &http.Response{Body: io.NopCloser(tc.body)},
@@ -139,21 +137,17 @@ func TestRun_OversizedResponseEndsTheRequest(t *testing.T) {
 				OnEvent:       func(llm.SSEEvent) error { return nil },
 				Finished:      &finished,
 				IncompleteMsg: "responses stream ended without completion",
-				TerminalError: func(error) error {
-					hookCalls++
-					return errors.New("the hook must not reclassify a bound violation")
-				},
 			}
 			got := drain(context.Background(), t, r)
-			if hookCalls != 0 || len(got) != 1 || got[0].Type != llm.StreamEventError {
-				t.Fatalf("hookCalls = %d, events = %+v; want one terminal error from the runner", hookCalls, got)
+			if len(got) != 1 || got[0].Type != llm.StreamEventError {
+				t.Fatalf("events = %+v; want one terminal error", got)
 			}
 			err := got[0].Err
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("terminal error = %v, want %v", err, tc.want)
 			}
-			if _, ok := errors.AsType[*llm.StreamError](err); !ok || llm.Classify(err) != llm.ErrorClassPermanent {
-				t.Fatalf("terminal error = %T (%v), want a permanent *llm.StreamError", err, err)
+			if _, ok := errors.AsType[*llm.StreamError](err); !ok || llm.Classify(err) != llm.ErrorClassRetryable {
+				t.Fatalf("terminal error = %T (%v), want a retryable *llm.StreamError", err, err)
 			}
 		})
 	}
