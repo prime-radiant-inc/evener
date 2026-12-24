@@ -1,0 +1,76 @@
+name: Crash simulator
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/crash-sim.yml
+      - make/fuzzing.mk
+      - go.work
+      - dst/**
+      - agent/**
+      - appwire/**
+      - appwire-client/**
+      - cmd/evener/**
+      - cmd/evener-hub/**
+      - internal/**
+      - mobile-native/src/**
+      - server/**
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: The first seed. Leave it out for seeds that no run has used.
+        required: false
+      minutes:
+        description: How long to search.
+        required: false
+        default: "60"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  crash-sim:
+    runs-on: ubuntu-latest
+    # The deadman covers a cold build, the plans and the longest usual search.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+
+      - name: Install the clients' packages
+        run: |
+          npm ci --prefix cmd/evener-hub/frontend
+          npm ci --prefix mobile-native
+
+      # Every run mounts a disk in memory for itself, which takes root.
+      - name: Replay the plans of fixed defects
+        run: sudo env "PATH=$PATH" "HOME=$HOME" make crash-sim-plans
+
+      - name: Search with new seeds
+        if: github.event_name != 'pull_request'
+        env:
+          SEED: ${{ inputs.seed || github.run_id }}
+          MINUTES: ${{ inputs.minutes || '60' }}
+        run: |
+          case "$SEED$MINUTES" in *[!0-9]*) echo "seed and minutes are numbers"; exit 2;; esac
+          sudo env "PATH=$PATH" "HOME=$HOME" make crash-sim \
+            CRASH_SIM_SEED="$SEED" CRASH_SIM_RUNS=1000000 CRASH_SIM_JOBS=4 CRASH_SIM_LIMIT="${MINUTES}m"
+
+      - name: Keep the results
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-sim-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .build/dst/results.jsonl
+          if-no-files-found: ignore
+          retention-days: 14

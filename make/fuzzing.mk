@@ -1,4 +1,4 @@
-.PHONY: test-fuzz  fuzz fuzz-seeds fuzz-nightly fuzz-triage fuzz-continuous fuzz-drive fuzz-bisect fuzz-oracle-audit fuzz-mutation-score fuzz-ledger fuzz-gap-check fuzz-registry-check fuzz-goldens 
+.PHONY: test-fuzz  fuzz fuzz-seeds fuzz-nightly fuzz-triage fuzz-continuous fuzz-drive fuzz-bisect fuzz-oracle-audit fuzz-mutation-score fuzz-ledger fuzz-gap-check fuzz-registry-check fuzz-goldens crash-sim-build crash-sim-plans crash-sim
 
 # Fuzz replay is a deterministic evidence gate: never inherit a developer's
 # persisted Go configuration or GOFLAGS, and always use this checkout's workspace.
@@ -247,3 +247,38 @@ fuzz-gap-check:
 fuzz-registry-check:
 	@scripts/fuzz/fuzz-registry-check.sh
 
+# The crash simulator is one program: the hub, the daemons and the client hosts
+# on a simulated machine. dst/README.md describes it.
+CRASH_SIM := .build/dst/crash-sim
+CRASH_SIM_CLIENTS ?= web,expo
+CRASH_SIM_SEED ?= 1
+CRASH_SIM_RUNS ?= 100
+CRASH_SIM_JOBS ?= 2
+CRASH_SIM_LIMIT ?= 0s
+CRASH_SIM_RESULTS ?= .build/dst/results.jsonl
+
+## Build the crash simulator, which runs the real hub, daemons and clients on
+## one simulated machine. See dst/README.md.
+crash-sim-build:
+	@go run ./dst/cmd/dstbuild -o $(CRASH_SIM) ./cmd/evener
+
+## Replay every plan in dst/plans: runs in which work was once lost, repeated,
+## out of order or stuck.
+## proves: The defects those plans found stay fixed, with the real hub, daemons
+##   and clients under the same crashes and lost connections.
+## trigger: CI crash-simulator workflow; local work on recovery paths.
+## requires: Linux, root or CAP_SYS_ADMIN, Node 22+ and the npm packages of
+##   cmd/evener-hub/frontend and mobile-native; no network or provider.
+## fails-when: Any plan ends with a problem.
+crash-sim-plans: crash-sim-build
+	@DST_REBUILD=1 $(CRASH_SIM) -clients $(CRASH_SIM_CLIENTS) -plan dst/plans -j $(CRASH_SIM_JOBS)
+
+## Run new crash plans: CRASH_SIM_RUNS of them from CRASH_SIM_SEED on, for at
+## most CRASH_SIM_LIMIT. Every failure replays from its seed.
+## proves: For these seeds nothing was lost, repeated, out of order, stuck or
+##   shown differently by two clients.
+## trigger: Nightly crash-simulator workflow; local search.
+## requires: The same as crash-sim-plans.
+## fails-when: Any run ends with a problem.
+crash-sim: crash-sim-build
+	@DST_REBUILD=1 $(CRASH_SIM) -clients $(CRASH_SIM_CLIENTS) -seed $(CRASH_SIM_SEED) -n $(CRASH_SIM_RUNS) -j $(CRASH_SIM_JOBS) -limit $(CRASH_SIM_LIMIT) -results $(CRASH_SIM_RESULTS) -q
