@@ -151,6 +151,8 @@ Delivery is one of `next_step`, `woken`, `waiting_for_user`, `stopped_by_user`. 
 
 ### Task 11: Bridge and remote listing
 
+**Blocked on Jesse:** replies from a connected host have no route to the controller. See "Connected hosts" in the design.
+
 **Files:** Modify `cmd/evener-hub/session_tools.go` (bridge method list), `session_peers.go`, `session_messages.go`, `appwire/session_tools.go`.
 
 - [ ] Failing tests with two real hubs: `peers` includes the connected host's sessions and names a host that couldn't be reached; a message crosses and its reply routes back; the receiver sees a sender ref qualified with the sending hub; the bridge sets kind `peer` and never Manager; either hub's switch off refuses.

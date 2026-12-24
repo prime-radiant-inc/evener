@@ -232,7 +232,12 @@ Local sessions come first. Reaching sessions on connected hosts needs three more
 
 - `peers` includes connected sources and reports any that couldn't be reached.
 - The hub-to-hub bridge accepts `evener/session/message`. It currently labels every caller a Manager, so it must set kind `peer` for this method.
-- The receiving hub qualifies the sender's ref with the sending hub's identity, as it already does for Managers, so replies route back.
+- The receiving hub qualifies the sender's ref with the sending hub's identity, as it already does for Managers.
+
+**Open: replies have no route.** The controller hub dials the connected host, and the host's hub can't send requests back over that connection. A Manager's qualified ref only records who acted; nothing resolves it. A host's session could therefore receive a message and never answer it. Before this part is built, Jesse needs to choose:
+
+- **Local sessions only.** Connected hosts stay unsupported, and a remote ref is refused.
+- **Add a reverse request to the bridge.** Replies work, and a session on a connected host can then wake sessions on the controller. That is new access between machines.
 
 Until then, a remote ref is refused with a message saying connected hosts aren't supported yet.
 
