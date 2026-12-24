@@ -1617,7 +1617,7 @@ func (c *delegateTreeController) sessionSubtreeStatuses(now time.Time, sessionID
 // snapshotsForChildSession captures, in id order, only the delegates whose
 // descriptor names childSessionID. The per-child drive gates ask for one
 // child's row every round, so capturing the whole tree here would make a
-// round cost O(children^2) deep copies.
+// round cost O(children^2) copies.
 func (c *delegateTreeController) snapshotsForChildSession(childSessionID string) []delegateSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()

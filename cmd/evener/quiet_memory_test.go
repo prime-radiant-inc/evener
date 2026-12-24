@@ -29,6 +29,7 @@ func TestQuietProcessReturnsUnusedHeap(t *testing.T) {
 		{name: "little to return", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated, quietReleaseBytes - 1}}},
 		{name: "what a release could not return is left alone", samples: []heapSample{{allocated, 3 * quietReleaseBytes}, {allocated, 3 * quietReleaseBytes}, {allocated, 2 * quietReleaseBytes}, {allocated, 2 * quietReleaseBytes}}, want: 1},
 		{name: "memory dropped after a release is returned too", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated, quietReleaseBytes}, {allocated, 0}, {allocated, 0}, {allocated, quietReleaseBytes}, {allocated, 0}}, want: 2},
+		{name: "less unused than a release left", samples: []heapSample{{allocated, 3 * quietReleaseBytes}, {allocated, 3 * quietReleaseBytes}, {allocated, 2 * quietReleaseBytes}, {allocated, 1 << 20}}, want: 1},
 		{name: "work that reused what a release left", samples: []heapSample{{allocated, 3 * quietReleaseBytes}, {allocated, 3 * quietReleaseBytes}, {allocated, 2 * quietReleaseBytes}, {2 * allocated, 0}, {2 * allocated, quietReleaseBytes}, {2 * allocated, 0}}, want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
