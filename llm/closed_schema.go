@@ -139,11 +139,39 @@ func WithinJSONDepth(raw []byte, maxDepth int) bool {
 // its root. Routes whose structured-output fallback downgrades json_schema to
 // json_object share this predicate with singlecall so both agree on which
 // schemas require prompt-only instructions instead of json_object mode.
+//
+// A $ref inside a cycle is assumed true while its own target is walked, and a
+// ref evaluated under that assumption can record true before the assumption
+// is disproved. A false answer is always sound, because assumptions only
+// widen answers toward true. Each walk therefore starts from the refs earlier
+// walks proved false, and the walks repeat until no new ref is proved false;
+// then every recorded answer is consistent with every other.
 func SchemaAllowsObjectRoot(schema map[string]any) bool {
-	return schemaNodeAllowsObjectRoot(schema, schema, nil)
+	provedFalse := map[string]bool{}
+	for {
+		refResults := map[string]bool{}
+		for ref := range provedFalse {
+			refResults[ref] = false
+		}
+		allowed := schemaNodeAllowsObjectRoot(schema, schema, refResults)
+		proved := false
+		for ref, refAllowed := range refResults {
+			if !refAllowed && !provedFalse[ref] {
+				provedFalse[ref] = true
+				proved = true
+			}
+		}
+		if !proved {
+			return allowed
+		}
+	}
 }
 
-func schemaNodeAllowsObjectRoot(root, cur map[string]any, visited map[string]struct{}) bool {
+// schemaNodeAllowsObjectRoot walks cur with refResults holding each local
+// $ref's answer for this walk, so a def reached by many paths is evaluated
+// once. A ref is recorded as true before its target is walked, so a cycle back
+// to it adds no constraint.
+func schemaNodeAllowsObjectRoot(root, cur map[string]any, refResults map[string]bool) bool {
 	if cur == nil {
 		return true
 	}
@@ -172,7 +200,7 @@ func schemaNodeAllowsObjectRoot(root, cur map[string]any, visited map[string]str
 		if rawUnion, exists := cur[unionKey]; exists {
 			if branches, ok := decodeSchemaBranches(rawUnion); ok && len(branches) > 0 {
 				if !slices.ContainsFunc(branches, func(b map[string]any) bool {
-					return schemaNodeAllowsObjectRoot(root, b, visited)
+					return schemaNodeAllowsObjectRoot(root, b, refResults)
 				}) {
 					return false
 				}
@@ -182,24 +210,24 @@ func schemaNodeAllowsObjectRoot(root, cur map[string]any, visited map[string]str
 	if rawAllOf, exists := cur["allOf"]; exists {
 		if branches, ok := decodeSchemaBranches(rawAllOf); ok {
 			for _, b := range branches {
-				if !schemaNodeAllowsObjectRoot(root, b, visited) {
+				if !schemaNodeAllowsObjectRoot(root, b, refResults) {
 					return false
 				}
 			}
 		}
 	}
 	if ref, ok := cur["$ref"].(string); ok && strings.HasPrefix(ref, "#/") {
-		if visited == nil {
-			visited = map[string]struct{}{}
-		}
-		if _, seen := visited[ref]; !seen {
-			visited[ref] = struct{}{}
-			defer delete(visited, ref)
+		allowed, seen := refResults[ref]
+		if !seen {
+			refResults[ref] = true
+			allowed = true
 			if target := resolveLocalSchemaJSONPointer(root, ref); target != nil {
-				if !schemaNodeAllowsObjectRoot(root, target, visited) {
-					return false
-				}
+				allowed = schemaNodeAllowsObjectRoot(root, target, refResults)
 			}
+			refResults[ref] = allowed
+		}
+		if !allowed {
+			return false
 		}
 	}
 	return true

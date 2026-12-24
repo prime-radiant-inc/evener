@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func buildNestedNotSchema(depth int) []byte {
@@ -291,3 +292,92 @@ func (s *stubAdapter) Stream(context.Context, Request) (Stream, error) {
 }
 
 func (s *stubAdapter) Close() error { return nil }
+
+// sharedRefFanOutSchema chains depth $defs where each one admits an object
+// only through an anyOf whose two branches both reference the next def, so
+// the number of paths through the $ref graph doubles at every level. The last
+// def has leafType.
+func sharedRefFanOutSchema(depth int, leafType string) map[string]any {
+	defs := map[string]any{}
+	for i := range depth {
+		next := fmt.Sprintf("#/$defs/d%d", i+1)
+		defs[fmt.Sprintf("d%d", i)] = map[string]any{
+			"anyOf": []any{
+				map[string]any{"$ref": next},
+				map[string]any{"$ref": next},
+			},
+		}
+	}
+	defs[fmt.Sprintf("d%d", depth)] = map[string]any{"type": leafType}
+	return map[string]any{"$ref": "#/$defs/d0", "$defs": defs}
+}
+
+func TestSchemaAllowsObjectRoot(t *testing.T) {
+	t.Parallel()
+	cyclic := map[string]any{
+		"$ref": "#/$defs/node",
+		"$defs": map[string]any{
+			"node": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"child": map[string]any{"$ref": "#/$defs/node"}},
+				"anyOf":      []any{map[string]any{"$ref": "#/$defs/node"}},
+			},
+		},
+	}
+	// a needs a string through b, and b only refers back to a, so neither
+	// def admits an object however the walk reaches them.
+	stringCycleDefs := map[string]any{
+		"a": map[string]any{"allOf": []any{map[string]any{"$ref": "#/$defs/b"}, map[string]any{"type": "string"}}},
+		"b": map[string]any{"$ref": "#/$defs/a"},
+	}
+	stringCycleThenB := map[string]any{
+		"anyOf": []any{map[string]any{"$ref": "#/$defs/a"}, map[string]any{"$ref": "#/$defs/b"}},
+		"$defs": stringCycleDefs,
+	}
+	stringCycleAllOfB := map[string]any{
+		"allOf": []any{
+			map[string]any{"anyOf": []any{map[string]any{"$ref": "#/$defs/a"}, map[string]any{"type": "object"}}},
+			map[string]any{"$ref": "#/$defs/b"},
+		},
+		"$defs": stringCycleDefs,
+	}
+	tests := []struct {
+		name   string
+		schema map[string]any
+		want   bool
+	}{
+		{"string cycle reached through either def", stringCycleThenB, false},
+		{"string cycle required alongside an object branch", stringCycleAllOfB, false},
+		{"object type", map[string]any{"type": "object"}, true},
+		{"string type", map[string]any{"type": "string"}, false},
+		{"union with an object branch", map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "object"}}}, true},
+		{"ref to a string def", map[string]any{"$ref": "#/$defs/s", "$defs": map[string]any{"s": map[string]any{"type": "string"}}}, false},
+		{"self-referencing def", cyclic, true},
+		{"shared refs ending in an object", sharedRefFanOutSchema(3, "object"), true},
+		{"shared refs ending in a string", sharedRefFanOutSchema(3, "string"), false},
+	}
+	for _, test := range tests {
+		if got := SchemaAllowsObjectRoot(test.schema); got != test.want {
+			t.Errorf("%s: SchemaAllowsObjectRoot = %v, want %v", test.name, got, test.want)
+		}
+	}
+}
+
+// A small schema whose $defs are shared by many paths is evaluated once per
+// def, so a 40-level fan-out answers promptly instead of walking 2^40 paths.
+func TestSchemaAllowsObjectRootEvaluatesSharedRefsOnce(t *testing.T) {
+	t.Parallel()
+	for leafType, want := range map[string]bool{"object": true, "string": false} {
+		schema := sharedRefFanOutSchema(40, leafType)
+		done := make(chan bool, 1)
+		go func() { done <- SchemaAllowsObjectRoot(schema) }()
+		select {
+		case got := <-done:
+			if got != want {
+				t.Errorf("40-level fan-out ending in %s: SchemaAllowsObjectRoot = %v, want %v", leafType, got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("40-level fan-out ending in %s did not finish within 10s", leafType)
+		}
+	}
+}

@@ -3075,7 +3075,7 @@ type replayScope struct {
 	// or ignore (#4217); the result's text still reaches it.
 	dropsToolResultMedia func(mediaType string) bool
 	// dropsUnencodableToolResultImage reports whether a raster payload that the
-	// row would otherwise deliver cannot be wire-encoded (e.g. a legacy >16 MP
+	// row would otherwise deliver cannot be wire-encoded (e.g. a >100 MP
 	// TIFF). Such payloads are omitted on the outbound copy with a short note
 	// while the transcript keeps the original bytes intact.
 	dropsUnencodableToolResultImage func(data []byte, mediaType string) bool

@@ -8,9 +8,13 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/png"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +89,57 @@ func TestReadFileDownscalesOversizedImageAndAnnotatesCoordinates(t *testing.T) {
 		if !strings.Contains(res.Output, want) {
 			t.Fatalf("result text = %q, want it to carry %q (original, displayed, scale factor)", res.Output, want)
 		}
+	}
+}
+
+// read_file of an animated GIF over the image byte cap returns its first frame
+// as a still image instead of failing, and the text reports how many frames
+// the original had.
+func TestReadFileFlattensOverCapAnimatedGIF(t *testing.T) {
+	t.Parallel()
+	palette := make(color.Palette, 256)
+	for i := range palette {
+		palette[i] = color.RGBA{R: uint8(i), G: uint8(255 - i), B: uint8(i * 7), A: 0xFF}
+	}
+	const frames = 7
+	rnd := rand.New(rand.NewSource(1))
+	anim := &gif.GIF{}
+	for range frames {
+		frame := image.NewPaletted(image.Rect(0, 0, 1000, 1000), palette)
+		for i := range frame.Pix {
+			frame.Pix[i] = uint8(rnd.Uint32())
+		}
+		anim.Image = append(anim.Image, frame)
+		anim.Delay = append(anim.Delay, 10)
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, anim); err != nil {
+		t.Fatalf("encode animated GIF fixture: %v", err)
+	}
+	if buf.Len() <= llm.MaxModelImageBytes {
+		t.Fatalf("fixture GIF is %d bytes, want > %d so the byte cap is the trigger", buf.Len(), llm.MaxModelImageBytes)
+	}
+	payload := "[image: anim.gif]\n" + base64.StdEncoding.EncodeToString(buf.Bytes())
+	sess := newSession(t, withEnv(&w3sub_readFileEnv{output: payload}))
+	args, err := json.Marshal(map[string]any{"file_path": "anim.gif"})
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
+	res := sess.execTool(context.Background(), llm.ToolCallData{
+		ID: "read-anim-gif", Name: "read_file", Arguments: args, Type: "function",
+	}, "")
+	if res.IsError {
+		t.Fatalf("read_file failed: %q", res.Output)
+	}
+	if len(res.ImageData) > llm.MaxModelImageBytes || res.ImageMediaType == "image/gif" || llm.ImageBlockMediaType(res.ImageMediaType) == "" {
+		t.Fatalf("returned %d bytes of %q, want a still image within %d bytes", len(res.ImageData), res.ImageMediaType, llm.MaxModelImageBytes)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(res.ImageData))
+	if err != nil || cfg.Width != 1000 || cfg.Height != 1000 {
+		t.Fatalf("returned image = %dx%d, %v; want the 1000x1000 first frame", cfg.Width, cfg.Height, err)
+	}
+	if !regexp.MustCompile(`\b` + strconv.Itoa(frames) + `\b`).MatchString(res.Output) {
+		t.Fatalf("result text = %q, want it to carry the original frame count %d", res.Output, frames)
 	}
 }
 

@@ -752,7 +752,7 @@ Vision side-channel requests cap reasoning effort at `low` (clamped to the visio
 
 ### Chat Completions native tool-result images
 
-On the `openai-chat` protocol, an uncatalogued model whose `input_modalities` are unknown skips the preemptive vision side-channel and tries delivering tool-result images natively once. If the provider rejects native image input, Evener latches that `(instance, model)` route as native-image-unsupported for the session and falls back to the vision side-channel (when enabled) rather than retrying native image delivery. Raster tool-result images that cannot be wire-encoded — including legacy rasters above 16 megapixels — are omitted from the outbound request copy with a short text note while the transcript keeps the original bytes intact.
+On the `openai-chat` protocol, an uncatalogued model whose `input_modalities` are unknown skips the preemptive vision side-channel and tries delivering tool-result images natively once. If the provider rejects native image input, Evener latches that `(instance, model)` route as native-image-unsupported for the session and falls back to the vision side-channel (when enabled) rather than retrying native image delivery. Raster tool-result images that cannot be wire-encoded — including rasters above 100 megapixels, and GIFs whose block structure is incomplete or whose first frame does not decode — are omitted from the outbound request copy with a short text note while the transcript keeps the original bytes intact.
 
 ## Document delivery (PDFs)
 
