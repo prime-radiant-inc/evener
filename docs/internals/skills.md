@@ -536,13 +536,12 @@ every name with its availability, then only how many skills were loaded. The
 two listing forms take at most half of the input room left, because the reminder
 stays in history alongside the reply and the turns that follow. The compaction
 nudges apply the same rule to the loaded-skill names they list, and omit the
-list when it would take more. A
-degraded reminder logs a warning naming the tier it delivered, and it always
-consumes its receipt, so an inventory's size never blocks the request that
-delivers it. The continuation prompt handed to an external harness carries the
-full list. In sessions without the `use_skill` tool the reminder
-explains the untracked fallback: reading the skill's `SKILL.md` directly
-restores the text to the conversation but is not a tracked activation.
+list when it would take more. A degraded reminder logs a warning naming the tier
+it delivered, and it always consumes its receipt, so an inventory's size never
+blocks the request that delivers it. The continuation prompt handed to an
+external harness carries the full list. In sessions without the `use_skill` tool
+the reminder explains the untracked fallback: reading the skill's `SKILL.md`
+directly restores the text to the conversation but is not a tracked activation.
 
 Reload bodies are admitted in selection order against the request's real
 remaining budget: a new explicit activation already in the conversation

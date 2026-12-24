@@ -1572,8 +1572,8 @@ const (
 
 // prepareTieredReminder plants two skills with long descriptions, narrows the
 // session window to window(used, namesTokens) — the request's admitted input
-// and the names tier's cost — and runs preparation for one pending reminder receipt,
-// returning the session and the single reminder text it appended.
+// and the names tier's cost — and runs preparation for one pending reminder
+// receipt, returning the session and the single reminder text it appended.
 func prepareTieredReminder(t *testing.T, window func(used, namesTokens int) int) (*Session, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -1733,14 +1733,14 @@ func TestRenderSkillReloadReminder_TiersOnBothToolSurfaces(t *testing.T) {
 		withTool := renderSkillReloadReminder(reminder, true, tc.detail)
 		withoutTool := renderSkillReloadReminder(reminder, false, tc.detail)
 		if withTool == withoutTool {
-			t.Fatalf("tier %d renders the same remedy with and without use_skill", tc.detail)
+			t.Fatalf("tier %s renders the same remedy with and without use_skill", tc.detail)
 		}
 		for _, text := range []string{withTool, withoutTool} {
 			if got := strings.Contains(text, tierSkillA) && strings.Contains(text, tierSkillB); got != tc.wantNames {
-				t.Fatalf("tier %d names = %v, want %v", tc.detail, got, tc.wantNames)
+				t.Fatalf("tier %s names = %v, want %v", tc.detail, got, tc.wantNames)
 			}
 			if got := strings.Contains(text, tierDescA); got != tc.wantDescriptor {
-				t.Fatalf("tier %d descriptions = %v, want %v", tc.detail, got, tc.wantDescriptor)
+				t.Fatalf("tier %s descriptions = %v, want %v", tc.detail, got, tc.wantDescriptor)
 			}
 		}
 	}

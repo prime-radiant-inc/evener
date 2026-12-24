@@ -180,22 +180,21 @@ func skillInventoryDiagnostics(diagnostics []skill.Diagnostic) []schema.SkillInv
 // ordinary source, never a catalog retarget) or records the typed metadata
 // reminder, rendered at the most detailed tier that fits. Preparation failures
 // and reminders are recorded as durable typed notification turns here, before
-// any body admission; the
-// returned batch carries the successfully prepared reload bodies in selected
-// order for the caller's budgeted admission, and the returned outcomes carry
-// every reload attempt's typed metadata (failed or pending). A nil batch
-// means no receipt awaited consumption. The returned token count is the
-// input-token cost of every turn preparation appended (reload failure
-// notifications and the fallback reminder); the caller folds it into the
-// admission budget so those staged turns count against the same window the
-// reload bodies do.
+// any body admission; the returned batch carries the successfully prepared
+// reload bodies in selected order for the caller's budgeted admission, and the
+// returned outcomes carry every reload attempt's typed metadata (failed or
+// pending). A nil batch means no receipt awaited consumption. The returned
+// token count is the input-token cost of every turn preparation appended
+// (reload failure notifications and the fallback reminder); the caller folds it
+// into the admission budget so those staged turns count against the same window
+// the reload bodies do.
 //
 // budget is the admitted budget of the request these turns will join, so the
 // reminder is measured against the same input total and limits the dispatch seam
 // enforces. A reminder that cannot fit in full degrades to names and then to a
-// count, so every reminder receipt is consumed. Cancelled receipts
-// are terminal records: they authorize nothing, and this scan retires them so
-// they cannot accumulate.
+// count, so every reminder receipt is consumed. Cancelled receipts are terminal
+// records: they authorize nothing, and this scan retires them so they cannot
+// accumulate.
 func (s *Session) prepareCompactedSkillReloads(ctx context.Context, profile *provider.Profile, budget llm.TokenBudget) (*skillActivationBatch, []schema.SkillActivationOutcome, int, error) {
 	// A terminal cancellation receipt is a pure retirement record — the save that
 	// recorded it already cleared the operation slot — and, carrying no
@@ -698,33 +697,22 @@ func skillReloadNotificationReserve(name string) int {
 // skillReminderDetail is how much of the inventory a rendered reminder shows.
 // The reminder degrades through these tiers until it fits the remaining
 // window; the durable typed record always keeps the complete inventory.
-type skillReminderDetail int
+// The value names the tier in diagnostics.
+type skillReminderDetail string
 
 const (
 	// skillReminderFull shows every entry with its description.
-	skillReminderFull skillReminderDetail = iota
+	skillReminderFull skillReminderDetail = "full"
 	// skillReminderNames shows every entry's name and availability only.
-	skillReminderNames
+	skillReminderNames skillReminderDetail = "names"
 	// skillReminderCount shows only how many skills were loaded.
-	skillReminderCount
+	skillReminderCount skillReminderDetail = "count"
 )
 
 // skillReloadReminderNameEntry is one entry of the names-only tier.
 type skillReloadReminderNameEntry struct {
 	Name         string `json:"name"`
 	Availability string `json:"availability"`
-}
-
-// String names the tier in diagnostics.
-func (d skillReminderDetail) String() string {
-	switch d {
-	case skillReminderFull:
-		return "full"
-	case skillReminderNames:
-		return "names"
-	default:
-		return "count"
-	}
 }
 
 // skillListLeavesRoom reports whether text naming the loaded skills takes at
@@ -737,20 +725,23 @@ func skillListLeavesRoom(content string, used, ceiling int) bool {
 
 // fittingSkillReloadReminder renders the most detailed tier that leaves room
 // in a request already holding used input tokens (see skillListLeavesRoom), and
-// logs a diagnostic when it delivers less than the full tier. The
-// count tier is a constant-size notice returned without a fit check, so an
-// inventory's size never fails preparation.
+// logs a diagnostic when it delivers less than the full tier. The count tier is
+// a constant-size notice returned without a fit check, so an inventory's size
+// never fails preparation.
 func (s *Session) fittingSkillReloadReminder(reminder schema.SkillReloadReminder, canUseSkill bool, used, ceiling int) string {
 	detail := skillReminderFull
 	content := renderSkillReloadReminder(reminder, canUseSkill, detail)
-	for detail < skillReminderCount && !skillListLeavesRoom(content, used, ceiling) {
-		detail++
+	for _, smaller := range []skillReminderDetail{skillReminderNames, skillReminderCount} {
+		if skillListLeavesRoom(content, used, ceiling) {
+			break
+		}
+		detail = smaller
 		content = renderSkillReloadReminder(reminder, canUseSkill, detail)
 	}
 	if detail != skillReminderFull {
 		slog.Warn("post-compaction skill reminder degraded to fit the context window",
 			"session", s.id,
-			"reminder_detail", detail.String(),
+			"reminder_detail", string(detail),
 			"entries", len(reminder.Inventory))
 	}
 	return content
@@ -761,8 +752,8 @@ func (s *Session) fittingSkillReloadReminder(reminder schema.SkillReloadReminder
 // contract, not prose) followed by the remedy guidance for this session's tool
 // surface. The count tier lists no entries, so its guidance names the count.
 func renderSkillReloadReminder(reminder schema.SkillReloadReminder, canUseSkill bool, detail skillReminderDetail) string {
+	var b strings.Builder
 	if detail == skillReminderCount {
-		var b strings.Builder
 		fmt.Fprintf(&b, "Compaction may have dropped the instruction bodies of the skills loaded in this session (%d in all); their list is too large for the remaining context window. ", len(reminder.Inventory))
 		if canUseSkill {
 			b.WriteString("Re-invoke the ones you still need by invoking use_skill with their exact name.")
@@ -771,17 +762,15 @@ func renderSkillReloadReminder(reminder schema.SkillReloadReminder, canUseSkill 
 		b.WriteString("This session has no use_skill tool; for the ones you still need, the untracked fallback is reading the skill's SKILL.md file directly with the file-reading tools.")
 		return b.String()
 	}
-	var encoded []byte
+	var entries any = reminder.Inventory
 	if detail == skillReminderNames {
-		entries := make([]skillReloadReminderNameEntry, 0, len(reminder.Inventory))
+		names := make([]skillReloadReminderNameEntry, 0, len(reminder.Inventory))
 		for _, entry := range reminder.Inventory {
-			entries = append(entries, skillReloadReminderNameEntry{Name: entry.Name, Availability: entry.Availability})
+			names = append(names, skillReloadReminderNameEntry{Name: entry.Name, Availability: entry.Availability})
 		}
-		encoded, _ = json.Marshal(entries)
-	} else {
-		encoded, _ = json.Marshal(reminder.Inventory)
+		entries = names
 	}
-	var b strings.Builder
+	encoded, _ := json.Marshal(entries)
 	b.WriteString(skillInventoryOpen)
 	b.Write(encoded)
 	b.WriteString(skillInventoryClose)
