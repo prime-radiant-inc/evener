@@ -112,28 +112,34 @@ export function projectSessionActivity(snapshot: SessionActivitySnapshot): Sessi
   root.sessionId = context.sessionId;
   const projected = new Map<SessionDelegate, ActivityDelegate>();
   for (const row of delegates.rows) projected.set(row, { ...row, branch: {} });
-  const { parentOf, cyclic, byChildRef } = resolveDelegateParents(delegates.rows, [context.ref]);
+  let lineage: DelegateLineage | undefined;
+  const delegateParents = () => {
+    lineage ??= resolveDelegateParents(delegates.rows, [context.ref]);
+    return lineage;
+  };
   let orphaned = false;
   for (const row of delegates.rows) {
     const delegate = projected.get(row);
     if (!delegate) continue;
     const entry: ActivityEntry = { kind: "delegate", delegate };
-    if (cyclic.has(row)) orphaned = true;
-    if (row.ownerRef === context.ref) root.entries.push(entry);
-    else if (parentOf.get(row) && !cyclic.has(row)) session(row.ownerRef).entries.push(entry);
+    if (row.ownerRef === context.ref) {
+      root.entries.push(entry);
+      continue;
+    }
+    const { parentOf, cyclic } = delegateParents();
+    if (parentOf.get(row) && !cyclic.has(row)) session(row.ownerRef).entries.push(entry);
     else {
       root.entries.push(entry);
       orphaned = true;
     }
   }
   for (const row of jobs.rows) {
-    const owner =
-      row.ownerRef === context.ref
-        ? root
-        : byChildRef.get(row.ownerRef)?.some((candidate) => !cyclic.has(candidate))
-          ? session(row.ownerRef)
-          : root;
-    if (owner === root && row.ownerRef !== context.ref) orphaned = true;
+    let owner = root;
+    if (row.ownerRef !== context.ref) {
+      const { byChildRef, cyclic } = delegateParents();
+      if (byChildRef.get(row.ownerRef)?.some((candidate) => !cyclic.has(candidate))) owner = session(row.ownerRef);
+      else orphaned = true;
+    }
     if (owner.ref === row.ownerRef && !owner.sessionId) owner.sessionId = row.ownerSessionId;
     owner.entries.push({ kind: "shell", job: { ...row } });
   }
@@ -143,8 +149,9 @@ export function projectSessionActivity(snapshot: SessionActivitySnapshot): Sessi
     const ownerSessionId = nodes.get(row.ownerRef)?.sessionId;
     if (ownerSessionId) delegate.ownerSessionId = ownerSessionId;
     if (row.rootRef === context.ref) delegate.rootSessionId = context.sessionId;
+    if (!lineage) continue;
     const child = nodes.get(row.childRef);
-    if (child && child !== root && child.entries.length > 0 && !cyclic.has(row)) {
+    if (child && child !== root && child.entries.length > 0 && !lineage.cyclic.has(row)) {
       delegate.child = child;
       if (child.sessionId) delegate.childSessionId = child.sessionId;
     }
