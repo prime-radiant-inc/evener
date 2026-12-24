@@ -30,6 +30,33 @@ const delegate = (over: Partial<EvenerDelegateInfo> = {}): EvenerDelegateInfo =>
 	...over,
 });
 
+describe("a message from another session", () => {
+	const message = (over: Partial<ParsedNotification> = {}) =>
+		notification({
+			type: "session",
+			delegateId: undefined,
+			outcome: undefined,
+			name: "Reader rows",
+			message: "Touching it?",
+			transcriptRef: "local:sender",
+			...over,
+		});
+
+	it("names the sender, says the message, and opens the sender", () => {
+		const line = notificationLine(message(), []);
+		expect(line.kind).toBe("message");
+		expect(line.headline).toContain("Reader rows");
+		expect(line.detail).toBe("Touching it?");
+		expect(line.session).toEqual({ ref: "local:sender", title: "Reader rows" });
+	});
+
+	it("from an unknown sender still says the message", () => {
+		const line = notificationLine(message({ name: undefined, transcriptRef: undefined }), []);
+		expect(line.detail).toBe("Touching it?");
+		expect(line.session).toBeUndefined();
+	});
+});
+
 const notification = (over: Partial<ParsedNotification> = {}): ParsedNotification => ({
 	type: "delegate",
 	title: "Delegate finished",

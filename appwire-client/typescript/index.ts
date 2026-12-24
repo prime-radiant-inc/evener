@@ -762,6 +762,7 @@ export {
   stableDelegateDisplayStatus,
 } from "./stableDelegate";
 export {
+  isAgentSteer,
   isParentSteer,
   isSuppressedSteeringKind,
   type LabelledSteeringKind,

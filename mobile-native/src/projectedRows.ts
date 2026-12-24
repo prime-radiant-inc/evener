@@ -53,6 +53,7 @@ import {
 	liveAskQuestions,
 	makeTranscriptDisplayConfig,
 	MEMORY_CONTEXT_EVENT_KIND,
+	isAgentSteer,
 	isParentSteer,
 	MEMORY_CONTEXT_LABEL,
 	type MemoryContextObservation,
@@ -289,9 +290,9 @@ export type MobileTimelineItem =
 				id: string;
 				origin: NoticeOrigin;
 				steeringKind?: string;
-				// A steering notice from the session's parent agent: a message in
-				// the conversation, not daemon steering.
-				fromParent?: true;
+				// A steering notice from the session's parent agent or another
+				// session: a message in the conversation, not daemon steering.
+				fromAgent?: true;
 				eventKind?: string;
 				exitCode?: number;
 				family: NoticeFamily;
@@ -891,7 +892,7 @@ function steeringNotice(it: ItemModel): Extract<MobileTimelineItem, { kind: "not
 			id: it.id,
 			origin: "steering",
 			steeringKind: it.steeringKind,
-			fromParent: true,
+			fromAgent: true,
 			family: "informational",
 			tone: "info",
 			text: it.text,
@@ -906,6 +907,7 @@ function steeringNotice(it: ItemModel): Extract<MobileTimelineItem, { kind: "not
 		steeringKind: it.steeringKind,
 		family: "informational" as const,
 		tone: "info" as const,
+		...(isAgentSteer(it.source) ? { fromAgent: true as const } : {}),
 	};
 	if (notifications) return { ...common, text: it.text, notifications };
 	return { ...common, text: stripSystemReminder(it.text), label: steeringLabel(it.steeringKind, it.source) };

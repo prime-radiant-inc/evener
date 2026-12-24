@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"slices"
 	"strings"
@@ -512,6 +513,19 @@ func searchableMessage(item appwire.ThreadItem) bool {
 	return message && item.TranscriptKey != "" && item.Position != nil && strings.TrimSpace(item.Text) != ""
 }
 
+// messageWords is what a message says. Another session's message arrives in a
+// notification frame that reads the same on every one, so only its body counts.
+func messageWords(item appwire.ThreadItem) string {
+	if item.Source != events.SteeringSourcePeer {
+		return item.Text
+	}
+	_, body, framed := strings.Cut(item.Text, ">\n")
+	if !framed {
+		return item.Text
+	}
+	return html.UnescapeString(strings.TrimSuffix(body, "\n</session-notification>"))
+}
+
 // apply writes one read of a session in one transaction, so a search sees the
 // session's messages from before the read or after it and never a mix: a
 // replace drops every row first; otherwise each changed item's row is dropped
@@ -556,7 +570,7 @@ func (x *MessageSearch) apply(ctx context.Context, sessionID string, stamp Trans
 		if !searchableMessage(item) {
 			continue
 		}
-		if _, err := insert.ExecContext(ctx, sessionID, item.TranscriptKey, int64(item.Position.Entry), int64(item.Position.Item), int64(item.Position.Sub), item.Text); err != nil {
+		if _, err := insert.ExecContext(ctx, sessionID, item.TranscriptKey, int64(item.Position.Entry), int64(item.Position.Item), int64(item.Position.Sub), messageWords(item)); err != nil {
 			return fmt.Errorf("index session %s: %w", sessionID, err)
 		}
 	}

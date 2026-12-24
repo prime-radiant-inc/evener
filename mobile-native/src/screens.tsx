@@ -1574,6 +1574,10 @@ function ConversationScreenView({
 		},
 		[navigation, route.params.hubId, coordinator, subagentOf, coordinatorThread],
 	);
+	const openSession = useCallback(
+		(ref: string, title: string) => navigation.push("Conversation", { hubId: route.params.hubId, ref, title }),
+		[navigation, route.params.hubId],
+	);
 	const answerFor = useCallback((itemId: string) => answerTo(conversation, itemId), [conversation]);
 	// Stable across renders, so a settled agent message keeps its memoized
 	// markdown view (TimelineItem's AgentMessage) while the list re-renders.
@@ -3623,6 +3627,7 @@ function ConversationScreenView({
 							delegates={conversation?.delegates}
 							subagentTree={subagentTree}
 							openSubagent={openSubagent}
+							openSession={openSession}
 							answerFor={answerFor}
 							errorActionFor={(row) => {
 								if (!conversation) return null;
@@ -3673,6 +3678,7 @@ function ConversationScreenView({
 			documentBusy,
 			subagentTree,
 			openSubagent,
+			openSession,
 			answerFor,
 			retryCanSend,
 			runErrorAction,

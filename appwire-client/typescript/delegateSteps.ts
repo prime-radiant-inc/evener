@@ -13,6 +13,7 @@
 // the earlier results under earlier_results.
 
 import type { ItemModel } from "./model";
+import { isValidTranscriptRef } from "./steeringNotifications";
 import { composeStepWords, type StepWords, summaryOf, withDetail } from "./stepWords";
 import { nonblank, parseArgs, str } from "./toolCallText";
 import { asJsonObject } from "./watchRows";
@@ -221,6 +222,7 @@ export function delegateSendTarget(step: Pick<DelegateSendStep, "argumentsJSON">
 
 function sentTo(step: Pick<DelegateSendStep, "argumentsJSON">): StepWords {
   const target = delegateSendTarget(step);
+  if (isValidTranscriptRef(target)) return { verb: "Sent a message to session", target };
   return target === "" ? { verb: "Sent a message to a delegate" } : { verb: "Sent a message to delegate", target };
 }
 
