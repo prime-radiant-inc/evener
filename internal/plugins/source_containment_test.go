@@ -390,3 +390,35 @@ func TestCopyTreeReportsMissingSource(t *testing.T) {
 		t.Fatalf("copyTree(missing source) = %v, want not-exist", err)
 	}
 }
+
+// TestResolveCatalogSourceKeepsFetchedPathsInTheirRepository pins the check on
+// its own: Git refuses many of these paths too, so an install that fails does
+// not show which of the two refused it.
+func TestResolveCatalogSourceKeepsFetchedPathsInTheirRepository(t *testing.T) {
+	t.Parallel()
+	fetched := MarketplaceRef{Source: Source{Kind: SourceURL}, InstallLocation: "clone"}
+	for _, tc := range []struct {
+		path    string
+		refused bool
+	}{
+		{"", false},
+		{"./plugins/widget", false},
+		{"/plugins/widget", false},
+		{"plugins/../widget", false},
+		{"..", true},
+		{"../outside", true},
+		{"plugins/../../outside", true},
+		{".git", true},
+		{"plugins/.GIT/widget", true},
+	} {
+		for _, src := range []Source{
+			{Rel: true, Path: tc.path},
+			{Kind: SourceGitSubdir, URL: "repo", Path: tc.path},
+		} {
+			inPlace, err := resolveCatalogSource(fetched, src)
+			if (err != nil) != tc.refused || inPlace != "" {
+				t.Errorf("resolveCatalogSource(%+v) = %q, %v; want refused %v", src, inPlace, err, tc.refused)
+			}
+		}
+	}
+}
