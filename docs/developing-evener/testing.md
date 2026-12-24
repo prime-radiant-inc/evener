@@ -1060,7 +1060,9 @@ Each changed path is one of four kinds:
   path, or a `//go:embed` pattern. A test that builds `./cmd/evener` depends
   on that command as surely as an import would. A change to a package's
   build reaches everything that depends on that build; a change to its
-  `_test.go` files reaches only its own tests. A Go file that TypeScript-tree
+  `_test.go` files reaches only its own tests. A Go file that a `//go:embed`
+  pattern takes in, a `_test.go` file included, is also part of the embedding
+  package's build. A Go file that TypeScript-tree
   code names in a string (a `?raw` import, or a path the test reads, resolved
   from the naming file, its tree or the repository root) runs the TypeScript
   lanes too: those tests pin Go constants by reading the Go source.

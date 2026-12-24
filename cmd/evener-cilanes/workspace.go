@@ -34,26 +34,6 @@ type workspace struct {
 	// goReadByTypeScript are the Go files TypeScript-tree code names, such
 	// as tests that read Go source to pin its constants.
 	goReadByTypeScript map[string]bool
-	// embeds are the //go:embed patterns of every package.
-	embeds []embedPattern
-}
-
-// embedPattern is a //go:embed pattern in the package in dir, or in its tests
-// alone.
-type embedPattern struct {
-	dir, pattern string
-	test         bool
-}
-
-// takesIn reports whether the pattern matches file or a directory holding it,
-// which is how go build picks what it embeds, Go source included.
-func (e embedPattern) takesIn(file string) bool {
-	for p := file; p != e.dir && atOrUnder(p, e.dir); p = path.Dir(p) {
-		if matched, err := path.Match(path.Join(e.dir, e.pattern), p); matched && err == nil {
-			return true
-		}
-	}
-	return false
 }
 
 // goFileLiteral matches a quoted string naming a Go file, optionally as a
@@ -107,6 +87,8 @@ type dependencies struct {
 	// typeScriptNames are the paths that lie inside a TypeScript tree, the
 	// only ones the tree rule reads.
 	typeScriptNames []string
+	// embeds are the //go:embed patterns, as repository paths.
+	embeds []string
 }
 
 func (d *dependencies) add(p string) {
@@ -204,7 +186,7 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 			deps = &ws.packages[file.dir].test
 		}
 		for _, pattern := range file.embeds {
-			ws.embeds = append(ws.embeds, embedPattern{file.dir, pattern, file.test})
+			deps.embeds = append(deps.embeds, path.Join(file.dir, pattern))
 		}
 		for _, imp := range file.imports {
 			if dir, ok := importDirs[imp]; ok {
@@ -476,13 +458,28 @@ func (d dependencies) coversTree(dir string) bool {
 	return slices.ContainsFunc(d.trees, func(tree string) bool { return atOrUnder(dir, tree) })
 }
 
-// readersOf are the packages whose build, and those whose tests alone, name
-// a TypeScript tree's file or a directory inside the tree holding it. A name
+// embed reports whether a //go:embed pattern matches file or a directory
+// holding it, which is how the go command picks what it embeds, Go source
+// included.
+func (d dependencies) embed(file string) bool {
+	for p := file; p != "."; p = path.Dir(p) {
+		if slices.ContainsFunc(d.embeds, func(pattern string) bool {
+			matched, err := path.Match(pattern, p)
+			return matched && err == nil
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// readersOf are the packages whose build, and those whose tests alone, embed
+// file, or name it or a directory holding it inside a TypeScript tree. A name
 // above the tree (the repository root, "cmd") is not counted: those are
 // walks whose reach a name cannot show.
 func (ws *workspace) readersOf(file string) (build, test []string) {
 	reads := func(d dependencies) bool {
-		return slices.ContainsFunc(d.typeScriptNames, func(name string) bool { return atOrUnder(file, name) })
+		return d.embed(file) || slices.ContainsFunc(d.typeScriptNames, func(name string) bool { return atOrUnder(file, name) })
 	}
 	for _, pkg := range ws.packages {
 		switch {

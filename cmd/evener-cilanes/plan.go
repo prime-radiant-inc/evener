@@ -91,24 +91,15 @@ func planLanes(ws *workspace, changed []string) plan {
 				p.markWhere(func(l lane) bool { return l.typeScript }, file)
 			}
 		}
-		for _, e := range ws.embeds {
-			if e.takesIn(file) {
-				seeds := buildSeeds
-				if e.test {
-					seeds = testSeeds
-				}
-				setIfAbsent(seeds, e.dir, file)
-			}
-		}
 		if tree != "" {
 			p.markWhere(func(l lane) bool { return l.typeScript }, file)
-			build, test := ws.readersOf(file)
-			for _, reader := range build {
-				setIfAbsent(buildSeeds, reader, file)
-			}
-			for _, reader := range test {
-				setIfAbsent(testSeeds, reader, file)
-			}
+		}
+		build, test := ws.readersOf(file)
+		for _, reader := range build {
+			setIfAbsent(buildSeeds, reader, file)
+		}
+		for _, reader := range test {
+			setIfAbsent(testSeeds, reader, file)
 		}
 	}
 	for dir := range ws.wholeTreeTesters {
