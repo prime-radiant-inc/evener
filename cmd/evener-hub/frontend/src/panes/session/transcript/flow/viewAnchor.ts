@@ -199,17 +199,23 @@ export function readingEntryPoint(
   | { row: number; id: string; offset: number; offsetInRow: number; height: number; width: number; viewport: number }
   | undefined {
   const viewport = el.getBoundingClientRect();
-  const visible = Array.from(el.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).filter((node) => {
+  let best: { entry: HTMLElement; rect: DOMRect } | undefined;
+  for (const node of el.querySelectorAll<HTMLElement>("[data-view-anchor-id]")) {
+    // In document order only a descendant can displace a crossing entry.
+    // A visible fallback must still yield to a later crossing anywhere.
+    const crossing = best !== undefined && best.rect.top <= viewport.top;
+    const nested = best?.entry.contains(node);
+    if (crossing && !nested) break;
     const rect = node.getBoundingClientRect();
-    if (node.getClientRects().length === 0 || rect.width <= 0 || rect.height <= 0) return false;
-    return rect.bottom > viewport.top && rect.top < viewport.bottom;
-  });
-  const crossing = visible.filter((node) => node.getBoundingClientRect().top <= viewport.top);
-  const candidates = crossing.length > 0 ? crossing : visible;
-  const entry = candidates.find((node) => !candidates.some((other) => other !== node && node.contains(other)));
-  const index = entry?.dataset.viewAnchorIndex;
-  if (entry === undefined || index === undefined) return undefined;
-  const rect = entry.getBoundingClientRect();
+    if (rect.bottom <= viewport.top || rect.top >= viewport.bottom || rect.width <= 0 || rect.height <= 0) continue;
+    if (best && rect.top > viewport.top && (crossing || !nested)) continue;
+    if (node.getClientRects().length === 0) continue;
+    best = { entry: node, rect };
+  }
+  if (!best) return undefined;
+  const { entry, rect } = best;
+  const index = entry.dataset.viewAnchorIndex;
+  if (index === undefined) return undefined;
   const rowElement = entry.closest<HTMLElement>("[data-row-id]");
   return {
     row: Number(index),
