@@ -812,6 +812,26 @@ func TestHubRPCSettingsOverview_MCPDiscoveredProjectLayerReadsLaunchEnv(t *testi
 	}
 }
 
+// An unapproved launch file that declares nothing MCP discovery reads leaves the
+// server list exactly as it would be, so the overview has nothing to report.
+func TestHubRPCSettingsOverview_MCPDiscoveredIgnoresUnrelatedUnapprovedLaunchFiles(t *testing.T) {
+	for _, name := range []string{"launch.toml", "launch.local.toml"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "user-xdg"))
+			repo := testfs.CanonicalTempDir(t)
+			writeMCPConfigLayer(t, filepath.Join(repo, ".evener", name), `model = "unrelated"`)
+			resp := requestSettingsOverview(t, hubcore.WebConfig{
+				Past:             hubcore.NewPastIndex(""),
+				LaunchConfigRoot: t.TempDir(),
+				MCPDiscoveryDir:  repo,
+			})
+			if resp.McpDiscovered.Error != "" {
+				t.Errorf("McpDiscovered.Error = %q, want none", resp.McpDiscovered.Error)
+			}
+		})
+	}
+}
+
 // The overview reads the project's launch files as a session started there would:
 // an approved file may add MCP sources and choose the environment that locates
 // the user's own, and an unapproved one does neither and is named as left out.

@@ -188,6 +188,7 @@ func loadProjectFileFS(fs afero.Fs, name LayerName, field, path, metaPath string
 		return status, Layer{}, nil
 	}
 	status.Trust = TrustUntrusted
+	status.AffectsMCP = true
 	if err != nil {
 		return status, Layer{}, note(err.Error())
 	}
@@ -196,6 +197,7 @@ func loadProjectFileFS(fs afero.Fs, name LayerName, field, path, metaPath string
 	if err != nil {
 		return status, Layer{}, note(err.Error())
 	}
+	status.AffectsMCP = len(layer.Env) > 0 || len(layer.MCPConfigs) > 0 || len(layer.MCPs) > 0 || len(layer.PluginDirs) > 0
 	hash, err := hashLayer(layer, writeLayer)
 	if err != nil {
 		return status, Layer{}, note(err.Error())

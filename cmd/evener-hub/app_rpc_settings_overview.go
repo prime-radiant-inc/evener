@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/appwire"
@@ -193,34 +192,7 @@ func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir string) (configFiles, i
 	for _, server := range resolved.Effective.MCPs {
 		inlineSpecs = append(inlineSpecs, launchconfig.MCPSpecArg(server))
 	}
-	return configFiles, inlineSpecs, resolved.Effective.Env, slices.Clone(resolved.Effective.PluginDirs), launchMCPDiagnostics(resolved.Diagnostics), nil
-}
-
-// launchMCPDiagnostics renders the launch-resolution diagnostics that concern
-// the fields this probe consumes: the MCP fields themselves (mcp_configs,
-// mcps), the plugin dirs and selection, the env map — including a key the
-// credential blocklist dropped, whose Field carries the key (env.NAME) — and
-// the project's launch.toml and launch.local.toml, each of which contributes
-// nothing to the merged set while it is unusable or unapproved. A resolution
-// can succeed while dropping, blocking or excluding any of these, and that must
-// surface beside the servers that did load rather than silently shrinking the
-// list; diagnostics about other fields belong to the sections that read them.
-func launchMCPDiagnostics(diags []launchconfig.Diagnostic) []string {
-	var out []string
-	for _, d := range diags {
-		switch {
-		case d.Field == launchconfig.MCPConfigsField,
-			d.Field == launchconfig.MCPsField,
-			d.Field == launchconfig.EnvField,
-			strings.HasPrefix(d.Field, launchconfig.EnvField+"."),
-			d.Field == "plugin_dirs",
-			d.Field == "enabled_plugins",
-			d.Field == launchconfig.RepoLaunchConfigFile,
-			d.Field == launchconfig.ProjectLaunchConfigFile:
-			out = append(out, fmt.Sprintf("launch config %s %s: %s", d.Layer, d.Field, d.Message))
-		}
-	}
-	return out
+	return configFiles, inlineSpecs, resolved.Effective.Env, slices.Clone(resolved.Effective.PluginDirs), resolved.MCPDiagnostics(), nil
 }
 
 // mcpOverviewResolveLaunch resolves the launch layers a session started in dir

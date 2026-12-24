@@ -143,6 +143,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 		launchEnv      map[string]string
 		pluginDirs     []string
 		enabledPlugins *[]string
+		launchWarnings []string
 	)
 	if err := validateLaunchConfigRoot(); err != nil {
 		return mcpresolve.Result{}, &safeDiagnosticError{detail: "EVENER_LAUNCH_CONFIG_ROOT must be an absolute path", err: err}
@@ -168,6 +169,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 		launchEnv = resolved.Effective.Env
 		pluginDirs = append(pluginDirs, resolved.Effective.PluginDirs...)
 		enabledPlugins = resolved.Effective.EnabledPlugins
+		launchWarnings = resolved.MCPDiagnostics()
 	}
 	// CLI flags form a final override layer after the inherited launch files
 	// and inline specs: CLI files precede CLI inline specs within that layer,
@@ -177,7 +179,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 	if selected := o.enabledPlugins.Value(); selected != nil {
 		enabledPlugins = selected
 	}
-	return mcpresolve.Resolve(ctx, mcpresolve.Inputs{
+	result, err := mcpresolve.Resolve(ctx, mcpresolve.Inputs{
 		CWD:                 dir,
 		Env:                 execenv.NewLocalExecutionEnvironment(dir),
 		LaunchEnv:           launchEnv,
@@ -192,6 +194,8 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 		TargetServer:        targetServer,
 		ApproveProject:      launchconfig.ApprovedProjectMCP(launchRoot),
 	})
+	result.Warnings = append(launchWarnings, result.Warnings...)
+	return result, err
 }
 
 // resolveServer resolves one named server to its canonical endpoint and OAuth

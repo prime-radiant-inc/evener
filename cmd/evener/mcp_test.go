@@ -888,6 +888,9 @@ func TestMCPStatusResolvesAndReports(t *testing.T) {
 	if _, ok := rows["local-only"]; ok {
 		t.Fatalf("status resolved a server from an unapproved launch.local.toml: %v", rows["local-only"])
 	}
+	if !strings.Contains(stderr.String(), launchconfig.ProjectLaunchConfigFile) {
+		t.Errorf("stderr = %q, want the left-out launch.local.toml named", stderr.String())
+	}
 
 	for _, secret := range []string{
 		"stored-access-secret",
@@ -915,11 +918,15 @@ func TestMCPStatusResolvesAndReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdout.Reset()
+	stderr.Reset()
 	if err := runMCP(statusArgs, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("mcp status with an approved launch.local.toml: %v (stderr=%s)", err, stderr.String())
 	}
 	rows, names = parseMCPStatusOutput(t, stdout.String())
 	assertRow("local-only", map[string]string{"transport": "http", "status": "available"})
+	if strings.Contains(stderr.String(), launchconfig.ProjectLaunchConfigFile) {
+		t.Errorf("stderr = %q, want no note about an approved launch.local.toml", stderr.String())
+	}
 }
 
 // TestMCPLoginHelperProcess is the re-exec child for the subprocess login
