@@ -5147,6 +5147,13 @@ export interface SessionMessageDeliverParams {
   provenance?: Causal;
 }
 
+export interface SessionMessageRequest {
+  ref: string;
+  clientMutationId: string;
+  text: string;
+  provenance?: Causal;
+}
+
 export interface SessionMessageResponse {
   delivery: string;
   messageId: string;
@@ -5216,6 +5223,7 @@ export interface SessionOperationRequest {
   stop?: SessionStopRequest;
   schedule?: ScheduleRequest;
   peers?: SessionPeersRequest;
+  message?: SessionMessageRequest;
 }
 
 export interface SessionOperationResponse {
@@ -5237,6 +5245,7 @@ export interface SessionOperationResponse {
   stop?: SessionStopResponse;
   schedule?: ScheduleResponse;
   peers?: SessionPeersResponse;
+  message?: SessionMessageResponse;
   followUps?: SessionStatusFollowUp[];
 }
 

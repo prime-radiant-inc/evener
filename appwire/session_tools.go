@@ -99,6 +99,7 @@ type SessionOperationRequest struct {
 	Stop      *SessionStopRequest     `json:"stop,omitempty"`
 	Schedule  *ScheduleRequest        `json:"schedule,omitempty"`
 	Peers     *SessionPeersRequest    `json:"peers,omitempty"`
+	Message   *SessionMessageRequest  `json:"message,omitempty"`
 }
 
 // NormalizeSessionOperationRequest translates the one supported coarse
@@ -122,7 +123,7 @@ func (r SessionOperationRequest) Validate() error {
 		return InvalidParams("actor metadata is not a tool argument")
 	}
 	count := 0
-	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil} {
+	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil} {
 		if present {
 			count++
 		}
@@ -284,6 +285,7 @@ type SessionOperationResponse struct {
 	Stop      *SessionStopResponse            `json:"stop,omitempty"`
 	Schedule  *ScheduleResponse               `json:"schedule,omitempty"`
 	Peers     *SessionPeersResponse           `json:"peers,omitempty"`
+	Message   *SessionMessageResponse         `json:"message,omitempty"`
 	FollowUps []SessionStatusFollowUp         `json:"followUps,omitempty"`
 }
 

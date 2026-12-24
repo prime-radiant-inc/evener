@@ -973,6 +973,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionMessageDeliverParams.self, from: json)
     case "SessionMessageDelivery":
         return try reencode(SessionMessageDelivery.self, from: json)
+    case "SessionMessageRequest":
+        return try reencode(SessionMessageRequest.self, from: json)
     case "SessionMessageResponse":
         return try reencode(SessionMessageResponse.self, from: json)
     case "SessionObservationMetadata":
@@ -2755,6 +2757,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionJobsResponse? = nil
     let _: SessionMessageDeliverParams? = nil
     let _: SessionMessageDelivery? = nil
+    let _: SessionMessageRequest? = nil
     let _: SessionMessageResponse? = nil
     let _: SessionObservationMetadata? = nil
     let _: SessionOperationRequest? = nil

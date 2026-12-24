@@ -5109,6 +5109,16 @@ Underlying Go kind: `string` (no struct fields).
 Underlying Go kind: `string` (no struct fields).
 
 
+### `SessionMessageRequest`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `ref` | string |  |  |
+| `clientMutationId` | string |  |  |
+| `text` | string |  |  |
+| `provenance` | \*provenance.Causal | yes |  |
+
+
 ### `SessionMessageResponse`
 
 | Field | Go type | Omitempty | Embedded |
@@ -5157,6 +5167,7 @@ Underlying Go kind: `string` (no struct fields).
 | `stop` | \*[appwire.SessionStopRequest](#sessionstoprequest) | yes |  |
 | `schedule` | \*[appwire.ScheduleRequest](#schedulerequest) | yes |  |
 | `peers` | \*[appwire.SessionPeersRequest](#sessionpeersrequest) | yes |  |
+| `message` | \*[appwire.SessionMessageRequest](#sessionmessagerequest) | yes |  |
 
 
 ### `SessionOperationResponse`
@@ -5181,6 +5192,7 @@ Underlying Go kind: `string` (no struct fields).
 | `stop` | \*[appwire.SessionStopResponse](#sessionstopresponse) | yes |  |
 | `schedule` | \*[appwire.ScheduleResponse](#scheduleresponse) | yes |  |
 | `peers` | \*[appwire.SessionPeersResponse](#sessionpeersresponse) | yes |  |
+| `message` | \*[appwire.SessionMessageResponse](#sessionmessageresponse) | yes |  |
 | `followUps` | [][appwire.SessionStatusFollowUp](#sessionstatusfollowup) | yes |  |
 
 

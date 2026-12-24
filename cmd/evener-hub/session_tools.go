@@ -30,6 +30,8 @@ type sessionOperations struct {
 	relays     *hubRelay
 	server     *appserver.Server
 	schedules  *hubSchedules
+	// messageRates limits how fast each session messages others.
+	messageRates sessionMessageRates
 
 	canonicalItemsOnce sync.Once
 	canonicalItems     *transcriptCanonicalStore
@@ -272,7 +274,7 @@ type sessionBindingContextKey struct{}
 func sessionInputProof(ctx context.Context, callerRef string) (*appwire.SessionActorProof, error) {
 	binding, ok := ctx.Value(sessionBindingContextKey{}).(appwire.SessionBinding)
 	if !ok || binding.BindingID == "" || binding.Ref != callerRef {
-		return nil, appwire.InvalidRequest("authenticated Manager binding is required")
+		return nil, appwire.InvalidRequest("authenticated session binding is required")
 	}
 	// The target source fills BindingID from the connection it actually uses.
 	// This binding only authenticates the caller at the hub boundary.
@@ -498,6 +500,15 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 		}
 		response.Actor = appwire.SessionActor{Kind: "peer"}
 		response.Peers = &peers
+		return response, nil
+	}
+	if request.Message != nil {
+		message, err := o.message(ctx, caller, *request.Message)
+		if err != nil {
+			return response, err
+		}
+		response.Actor = appwire.SessionActor{Kind: "peer"}
+		response.Message = &message
 		return response, nil
 	}
 	// The authenticated connection resolves the caller and its start-time

@@ -288,6 +288,31 @@ func WithMessage(base *Causal, sessionID, deliveryID string) *Causal {
 	return Union(base, &Causal{Chain: []Entry{{Kind: EntryKindMessage, SessionID: sessionID, DeliveryID: deliveryID}}})
 }
 
+// EntryKindSessionMessage marks a lineage entry for a message that crossed
+// between independent sessions, as opposed to a delegate and its parent.
+const EntryKindSessionMessage = "session_message"
+
+// WithSessionMessage extends base with an entry for the message deliveryID that
+// the session at senderRef sent.
+func WithSessionMessage(base *Causal, senderRef, deliveryID string) *Causal {
+	return Union(base, &Causal{Chain: []Entry{{Kind: EntryKindSessionMessage, SessionID: senderRef, DeliveryID: deliveryID}}})
+}
+
+// SessionMessages counts the messages between independent sessions in p's
+// lineage.
+func SessionMessages(p *Causal) int {
+	if p == nil {
+		return 0
+	}
+	count := 0
+	for _, entry := range p.Chain {
+		if entry.Kind == EntryKindSessionMessage {
+			count++
+		}
+	}
+	return count
+}
+
 // MessagesFrom counts the distinct messages sessionID sent in p's lineage.
 func MessagesFrom(p *Causal, sessionID string) int {
 	if p == nil || sessionID == "" {
