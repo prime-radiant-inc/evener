@@ -59,11 +59,12 @@ type StreamRunner struct {
 	// publishes what it returns as the stream's terminal error. It is called
 	// for incomplete streams and adapter-owned context deadlines — never for a
 	// caller cancellation, a caller-owned context deadline, a FatalStreamError,
-	// or a size bound violation, all of which stay the runner's. An adapter needs it when "the stream ended without
-	// completing" is more than one condition: the Responses transport has to
-	// tell a stall from a broken read from a stream that produced nothing its
-	// API can produce, and only the last of those says anything about whether
-	// the endpoint implements the API at all.
+	// or a size bound violation, all of which stay the runner's. An adapter
+	// needs it when "the stream ended without completing" is more than one
+	// condition: the Responses transport has to tell a stall from a broken read
+	// from a stream that produced nothing its API can produce, and only the last
+	// of those says anything about whether the endpoint implements the API at
+	// all.
 	TerminalError func(parseErr error) error
 
 	// final is the terminal success event Finish held back so Run can append
