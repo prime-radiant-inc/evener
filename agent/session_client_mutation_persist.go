@@ -374,12 +374,11 @@ func validateClientMutationSnapshot(snapshot clientMutationSnapshot, sessionID s
 			return fmt.Errorf("client mutation %q has no method", id)
 		}
 		if len(record.Payload) == 0 {
-			if record.OperationState != clientMutationOperationTerminal &&
-				record.OperationState != clientMutationOperationRejected {
-				return fmt.Errorf("client mutation %q has no payload outside terminal or rejected state", id)
+			if record.OperationState == clientMutationOperationInFlight {
+				return fmt.Errorf("in-flight client mutation %q has no payload", id)
 			}
 			if record.PayloadHash == "" {
-				return fmt.Errorf("terminal client mutation %q has no payload hash", id)
+				return fmt.Errorf("settled client mutation %q has no payload hash", id)
 			}
 		} else {
 			if !json.Valid(record.Payload) {

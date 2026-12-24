@@ -422,12 +422,11 @@ func (s *Session) steeringCarrierClaimAnswersAsk(identity queuedClientMutationId
 	if !identity.SteeringCarrier || identity.ClientMutationID == "" || s.clientMutations == nil {
 		return true
 	}
-	journal := s.clientMutations.snapshot().Journal
-	if _, ok := journal[identity.ClientMutationID]; !ok {
+	record, ok := s.clientMutations.record(identity.ClientMutationID)
+	if !ok {
 		return false
 	}
-	origin := steeringOriginFromJournal(journal, identity.ClientMutationID)
-	return steeringAnswersAsk(events.SteeringSourceUser, origin, "")
+	return steeringAnswersAsk(events.SteeringSourceUser, record.steeringOrigin(), "")
 }
 
 // steeringAnswersAsk reports whether steering carrying this source and

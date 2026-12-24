@@ -205,6 +205,7 @@ type clientMutationStoreRecord struct {
 	Rejection            *clientMutationStoreRejection           `json:"rejection"`
 	Failure              json.RawMessage                         `json:"failure"`
 	AttemptGeneration    uint64                                  `json:"attempt_generation"`
+	AcceptedRevision     uint64                                  `json:"accepted_revision"`
 	SteeringKind         string                                  `json:"steering_kind"`
 	CommandPreparations  []clientMutationStoreCommandPreparation `json:"command_preparations"`
 	Files                []schema.AttachedFile                   `json:"files"`

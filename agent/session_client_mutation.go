@@ -50,7 +50,7 @@ func wireSessionActor(actor schema.SessionActor) appwire.SessionActor {
 
 func (s *Session) clientMutationActor(id string) schema.SessionActor {
 	if id != "" && s.clientMutations != nil {
-		if record, ok := s.clientMutations.snapshot().Journal[id]; ok && record.Actor.Kind != "" {
+		if record, ok := s.clientMutations.record(id); ok && record.Actor.Kind != "" {
 			return record.Actor
 		}
 	}
@@ -89,6 +89,11 @@ const (
 	clientMutationMethodStart     = "turn/start"
 	clientMutationMethodInterrupt = "turn/interrupt"
 )
+
+// clientMutationJournalRetention is how many settled records no live work
+// names the journal keeps, newest first. A retry of one of them replays its
+// journaled answer; an older id is no longer known to the journal.
+const clientMutationJournalRetention = 1000
 
 type clientMutationOperationState string
 
@@ -142,7 +147,11 @@ type clientMutationRecord struct {
 	Rejection            *clientMutationRejection        `json:"rejection,omitempty"`
 	Failure              *clientMutationFailure          `json:"failure,omitempty"`
 	AttemptGeneration    uint64                          `json:"attempt_generation"`
-	CommandPreparations  []selectedCommandPreparation    `json:"command_preparations,omitempty"`
+	// AcceptedRevision is the store revision that first journaled this record.
+	// It orders settled records for retention; a record journaled before it
+	// was stamped reads as zero, the oldest.
+	AcceptedRevision    uint64                       `json:"accepted_revision,omitempty"`
+	CommandPreparations []selectedCommandPreparation `json:"command_preparations,omitempty"`
 	// SteeringKind is accepted atomically with a typed pending notification.
 	// Reconstruction restores it onto the delivered steering entry.
 	SteeringKind string `json:"steering_kind,omitempty"`
@@ -670,7 +679,11 @@ func (s *Session) ClientMutationStatus(ids []string) []appwire.MutationReceipt {
 	if s == nil || s.clientMutations == nil || len(ids) == 0 {
 		return []appwire.MutationReceipt{}
 	}
-	return clientMutationReceipts(s.ID(), s.clientMutations.snapshot(), ids)
+	var receipts []appwire.MutationReceipt
+	s.clientMutations.read(func(snapshot *clientMutationSnapshot) {
+		receipts = clientMutationReceipts(s.ID(), *snapshot, ids)
+	})
+	return receipts
 }
 
 // clientMutationReceipts projects the journal's answer for each named mutation.
@@ -1645,7 +1658,7 @@ func (s *Session) InterruptClientMutation(
 	// cancelAndWait. A paced retry the unwound turn's failure path armed in
 	// the window before this park is cancelled by the park's generation bump.
 	s.parkRootDelegateAttention()
-	current := s.clientMutations.snapshot().Journal[params.ClientMutationID]
+	current, _ := s.clientMutations.record(params.ClientMutationID)
 	if current.OperationState == clientMutationOperationTerminal {
 		s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
 		return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
@@ -1671,7 +1684,7 @@ func (s *Session) InterruptClientMutation(
 		*record = terminal
 		return nil
 	}); err != nil {
-		current := s.clientMutations.snapshot().Journal[params.ClientMutationID]
+		current, _ := s.clientMutations.record(params.ClientMutationID)
 		if current.OperationState == clientMutationOperationTerminal {
 			s.clientMutations.clearInterruptCallbackCompleted(params.ClientMutationID)
 			return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
@@ -1699,10 +1712,8 @@ func (s *Session) InterruptClientMutation(
 	// wake above serves only steering. Without this the follow-up is accepted,
 	// durably present, and never runs.
 	s.wakeRunnableClientMutationStartAfterFence()
-	return interruptResponseFromRecord(
-		s.clientMutations.snapshot().Journal[params.ClientMutationID],
-		appwire.MutationDispositionApplied,
-	)
+	settled, _ := s.clientMutations.record(params.ClientMutationID)
+	return interruptResponseFromRecord(settled, appwire.MutationDispositionApplied)
 }
 
 func interruptResponseFromRecord(
@@ -2255,6 +2266,7 @@ func (s *clientMutationStore) executeAtomic(
 			OperationState:   clientMutationOperationInFlight,
 			ExecutionState:   "pending",
 			ProjectionState:  appwire.MutationProjectionPending,
+			AcceptedRevision: s.state.ConversationRevision + 1,
 		}
 		if prepare != nil {
 			if err := prepare(&next, &current); err != nil {
@@ -2306,6 +2318,7 @@ func (s *clientMutationStore) executeAtomic(
 	}
 	next.Journal[request.ClientMutationID] = current
 	next = cloneClientMutationSnapshot(next)
+	retainClientMutationJournal(&next)
 	if err := validateClientMutationSnapshot(next, s.sessionID); err != nil {
 		return clientMutationLookup{}, err
 	}
@@ -2375,6 +2388,7 @@ func (s *clientMutationStore) reservePrepared(
 			OperationState:   clientMutationOperationInFlight,
 			ExecutionState:   "pending",
 			ProjectionState:  appwire.MutationProjectionPending,
+			AcceptedRevision: s.state.ConversationRevision + 1,
 		}
 		if prepare != nil {
 			if err := prepare(&next, &record); err != nil {
@@ -2451,6 +2465,7 @@ func (s *clientMutationStore) update(lease *clientMutationLease, mutate func(*cl
 	}
 	next.Journal[lease.clientMutationID] = record
 	next = cloneClientMutationSnapshot(next)
+	retainClientMutationJournal(&next)
 	if err := validateClientMutationSnapshot(next, s.sessionID); err != nil {
 		return err
 	}
@@ -2538,6 +2553,18 @@ func (s *clientMutationStore) snapshot() clientMutationSnapshot {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	return cloneClientMutationSnapshot(s.state)
+}
+
+// record returns a caller-owned copy of one committed record without cloning
+// the rest of the journal.
+func (s *clientMutationStore) record(id string) (clientMutationRecord, bool) {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	record, ok := s.state.Journal[id]
+	if !ok {
+		return clientMutationRecord{}, false
+	}
+	return cloneClientMutationRecord(record), true
 }
 
 // conversationInputIDs returns caller-owned IDs from one committed record
@@ -2635,6 +2662,7 @@ func (s *clientMutationStore) mutate(mutate func(*clientMutationSnapshot) error)
 		return err
 	}
 	next = cloneClientMutationSnapshot(next)
+	retainClientMutationJournal(&next)
 	if err := validateClientMutationSnapshot(next, s.sessionID); err != nil {
 		return err
 	}
@@ -2670,6 +2698,9 @@ func (s *clientMutationStore) releaseOwnerLocked(lease *clientMutationLease) {
 func validateClientMutationRequest(request clientMutationRequest) error {
 	if request.ClientMutationID == "" {
 		return errors.New("client mutation ID is required")
+	}
+	if err := appwire.ValidateOptionalClientMutationID(request.ClientMutationID); err != nil {
+		return err
 	}
 	if request.Method == "" {
 		return errors.New("client mutation method is required")

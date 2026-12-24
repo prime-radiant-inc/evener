@@ -51,6 +51,14 @@ so the ref's own thread ID is the session the replacement superseded. A query
 with no `threadId` reads the journal the ref names. Unknown status ids are
 omitted, so a client resends only what the target does not already know.
 
+The journal keeps every record that live work still names (a pending
+execution, a queue entry, pending steering, the Stop fence) and the newest
+1,000 settled records, so a retry or status query for any recent mutation
+gets its journaled answer. A settled record keeps its answer and payload hash
+but not the request payload. Older settled records are dropped, which keeps a
+long session's journal file and its per-mutation rewrite bounded. Mutation ids
+are 1 to 128 bytes everywhere the daemon journals them.
+
 ## Queue, steering and Stop holds
 
 Native sessions and ACP roots share one durable input journal for `turn/start`,

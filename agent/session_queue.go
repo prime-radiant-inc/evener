@@ -1170,7 +1170,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 		} else {
 			t.AnswerToTurnIDs = s.pendingAnswerTurnIDs()
 			if s.clientMutations != nil && msg.ClientMutationID != "" {
-				record := s.clientMutations.snapshot().Journal[msg.ClientMutationID]
+				record, _ := s.clientMutations.record(msg.ClientMutationID)
 				t.AnswerToTurnIDs = appendAnswerTurnIDs(t.AnswerToTurnIDs, record.AnswerToTurnIDs...)
 			}
 			if activeExecution != "" {
