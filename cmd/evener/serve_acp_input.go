@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
@@ -161,6 +163,21 @@ func (w *acpWorker) admissionErrorLocked(clientMutationID string, err error) err
 	return normalized
 }
 
+// prepareExternalSessionStart executes any deferred SessionStart hooks (such as
+// resume hooks) outside w.mu only while the worker is live and admitting turns.
+func (w *acpWorker) prepareExternalSessionStart() {
+	if w.fullHost == nil || w.fullRevoked || w.shuttingDown.Load() {
+		return
+	}
+	w.mu.Lock()
+	unavailable := w.unavailableLocked()
+	w.mu.Unlock()
+	if unavailable {
+		return
+	}
+	w.fullHost.session.PrepareExternalSessionStart(w.ctx)
+}
+
 func (w *acpWorker) start(p appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
 	return w.startAs(p, acpHumanActor())
 }
@@ -172,6 +189,7 @@ func (w *acpWorker) startAs(p appwire.TurnStartParams, actor schema.SessionActor
 		return appwire.TurnStartResponse{}, err
 	}
 	p.Input = input
+	w.prepareExternalSessionStart()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
@@ -214,6 +232,7 @@ func (w *acpWorker) queueAs(p appwire.TurnQueueParams, actor schema.SessionActor
 		return appwire.TurnQueueResponse{}, err
 	}
 	p.Input = input
+	w.prepareExternalSessionStart()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
@@ -241,6 +260,7 @@ func (w *acpWorker) steerAs(p appwire.TurnSteerParams, actor schema.SessionActor
 		return appwire.TurnSteerResponse{}, err
 	}
 	p.Input = input
+	w.prepareExternalSessionStart()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
@@ -268,6 +288,7 @@ func (w *acpWorker) drainAs(p appwire.TurnDrainAsSteerParams, actor schema.Sessi
 		return appwire.TurnDrainAsSteerResponse{}, err
 	}
 	p.Input = input
+	w.prepareExternalSessionStart()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
@@ -542,10 +563,45 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 	w.publishQueueLocked()
 
 	promptText := acpClaimPromptText(claim)
+	if w.toolStates != nil {
+		w.toolStates.Reset()
+	}
+	var sessionStartStopReason string
+	if w.fullHost != nil {
+		if acpClaimResolvesAsk(claim) {
+			w.fullHost.session.ClearExternalPendingAsk()
+			if srv := w.srv.Load(); srv != nil {
+				// Refresh before SetProcessingTurn so the active status frame
+				// stamps AskPending: false instead of the stale pending ask.
+				srv.RefreshPendingAsk()
+			}
+		}
+		if !w.fullRevoked {
+			startupContexts, stopReason := w.fullHost.session.TakeExternalStartupContext()
+			sessionStartStopReason = stopReason
+			if len(startupContexts) > 0 {
+				parts := make([]string, 0, len(startupContexts)+1)
+				parts = append(parts, startupContexts...)
+				if promptText != "" {
+					parts = append(parts, promptText)
+				}
+				promptText = strings.Join(parts, "\n\n")
+			}
+		}
+	}
 	stop := make(chan struct{})
 	updates := newACPUpdates(claim.TurnID, w.emit, w.store.Append)
 	if w.unwrapTool != nil {
 		updates.setToolUnwrapper(w.unwrapTool)
+	}
+	if w.toolStates != nil {
+		updates.setToolStateLookup(func(callID, toolName string) json.RawMessage {
+			state, internalCallID := w.toolStates.Take(callID, toolName)
+			if toolName == "ask_user" && w.fullHost != nil && internalCallID != "" && internalCallID != callID {
+				w.fullHost.session.RebindExternalPendingAskCallID(internalCallID, callID)
+			}
+			return state
+		})
 	}
 	run := &acpRun{
 		id:      claim.TurnID,
@@ -557,6 +613,15 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 	w.active = run
 	w.setProcessingTurn(run.id)
 	w.emit(events.New(events.ExecutionStartedData{TurnID: run.id}))
+	if sessionStartStopReason != "" {
+		w.emit(events.New(events.WarningData{
+			Source:  "hooks",
+			Title:   "SessionStart hook stopped session",
+			Message: sessionStartStopReason,
+		}))
+		w.settleLocked(run, acpclient.PromptResult{Reason: acp.StopReason(sessionStartStopReason)})
+		return
+	}
 	results, err := w.child.StartPrompt(w.ctx, promptText)
 	if err != nil {
 		w.settleLocked(run, acpclient.PromptResult{Err: err})
@@ -569,6 +634,20 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 		defer w.mu.Unlock()
 		w.settleLocked(run, result)
 	})
+}
+
+// acpClaimResolvesAsk reports whether an admitted ACP turn answers any pending
+// ask_user question (a human prompt or a non-human-note user steer).
+func acpClaimResolvesAsk(claim agent.HeadlessInputClaim) bool {
+	if claim.Kind != agent.HeadlessInputSteering {
+		return true
+	}
+	for _, steer := range claim.Steering {
+		if steer.Source == events.SteeringSourceUser && steer.SteeringKind != events.SteeringKindHumanNote {
+			return true
+		}
+	}
+	return false
 }
 
 // recoverInputs reconciles durable input left by a previous owner with the

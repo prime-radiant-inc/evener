@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // TestRelayStreamingProgressAndImageContentOverStdio verifies that NDJSON
@@ -154,12 +156,14 @@ func TestRelayStreamingProgressAndImageContentOverStdio(t *testing.T) {
 		t.Fatalf("content[1] = %#v, want ImageContent pngStub", res.Content[1])
 	}
 
+	testwait.Until(t, "both MCP progress notifications delivered", func() bool {
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		return len(receivedProgress) == 2
+	})
 	progressMu.Lock()
 	gotProgress := append([]*mcp.ProgressNotificationParams(nil), receivedProgress...)
 	progressMu.Unlock()
-	if len(gotProgress) != 2 {
-		t.Fatalf("progress notifications = %d, want 2", len(gotProgress))
-	}
 	if gotProgress[0].ProgressToken != "tok-77" || gotProgress[0].Progress != 1 || gotProgress[1].Progress != 2 {
 		t.Fatalf("unexpected progress notifications: %+v", gotProgress)
 	}

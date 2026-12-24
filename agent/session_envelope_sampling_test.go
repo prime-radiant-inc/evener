@@ -131,6 +131,10 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.delegateAttentionWarnMu.Lock()
 		return s.delegateAttentionWarnMu.Unlock
 	}},
+	{owner: "Session", field: "externalSessionStartMu", hold: func(s *Session) func() {
+		s.externalSessionStartMu.Lock()
+		return s.externalSessionStartMu.Unlock
+	}},
 	{owner: "Session", field: "outputReductionMu", hold: func(s *Session) func() {
 		s.outputReductionMu.Lock()
 		return s.outputReductionMu.Unlock

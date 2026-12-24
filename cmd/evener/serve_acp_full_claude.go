@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os/exec"
@@ -18,7 +19,7 @@ import (
 // mcp__evener__* tools are exposed.
 type claudeFullAdapter struct{}
 
-func (claudeFullAdapter) prepareLaunch(cmd *exec.Cmd, profile acpprofile.Profile, _, _, systemPrompt string, _ []reviewmcp.Tool) (acpFullLaunchSpec, error) {
+func (claudeFullAdapter) prepareLaunch(_ context.Context, cmd *exec.Cmd, profile acpprofile.Profile, _, _, systemPrompt string, _ []reviewmcp.Tool) (acpFullLaunchSpec, error) {
 	if cmd == nil {
 		return acpFullLaunchSpec{}, errors.New("claude full-mode launch requires a command")
 	}

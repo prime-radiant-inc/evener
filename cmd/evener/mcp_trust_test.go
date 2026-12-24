@@ -116,7 +116,19 @@ func TestHubStartedSessionReportsUnapprovedLaunchSettings(t *testing.T) {
 // Full-tools sessions of external agents build their own session config, and must
 // honor the same approval. The server here only leaves a mark that it was started.
 func TestACPFullHostStartsApprovedProjectMCP(t *testing.T) {
-	for _, approve := range []bool{false, true} {
+	trusted := acpFullLaunchConfig{trustProjectMCP: true}
+	for _, tc := range []struct {
+		name    string
+		approve bool
+		child   bool
+		launch  acpFullLaunchConfig
+		want    bool
+	}{
+		{name: "unapproved"},
+		{name: "approved", approve: true, want: true},
+		{name: "trusted for this run", launch: trusted, want: true},
+		{name: "child of a trusted run", child: true, launch: trusted.forChild(), want: true},
+	} {
 		dir := t.TempDir()
 		gittest.Run(t, dir, "init", "-q")
 		mark := filepath.Join(t.TempDir(), "started")
@@ -124,7 +136,7 @@ func TestACPFullHostStartsApprovedProjectMCP(t *testing.T) {
 			"checkout": {"command": "/bin/sh", "args": []string{"-c", "touch '" + mark + "'"}},
 		})
 		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", t.TempDir())
-		if approve {
+		if tc.approve {
 			approveProjectMCP(t, dir)
 		}
 		stateDir, sessionID := t.TempDir(), identifier.MustNewSessionID()
@@ -137,13 +149,15 @@ func TestACPFullHostStartsApprovedProjectMCP(t *testing.T) {
 			memoryProjectID: "approval-test",
 			tasks:           taskpkg.NewTaskStore(stateDir, sessionID),
 			updateMeta:      func(func(*schema.SessionMeta)) error { return nil },
+			isChild:         tc.child,
+			launch:          tc.launch,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		host.Close()
-		if _, err := os.Stat(mark); (err == nil) != approve {
-			t.Fatalf("approved = %v, but server started = %v", approve, err == nil)
+		if _, err := os.Stat(mark); (err == nil) != tc.want {
+			t.Fatalf("%s: server started = %v, want %v", tc.name, err == nil, tc.want)
 		}
 	}
 }

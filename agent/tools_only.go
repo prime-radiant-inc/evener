@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -114,16 +117,22 @@ func (s *Session) ExternalToolDefinitions() []llm.ToolDefinition {
 	}
 	names := s.reg.Names()
 	slices.Sort(names)
+	s.mu.Lock()
+	codeModeOnly := s.isCodeModeOnlySurfaceLocked()
 	defs := make([]llm.ToolDefinition, 0, len(names))
 	for _, name := range names {
 		rt := s.reg.Get(name)
 		if rt == nil || rt.Exec == nil {
 			continue
 		}
+		if codeModeOnly && !s.isCodeModeOnlyDirectToolLocked(name) {
+			continue
+		}
 		def := rt.Definition
 		def.Parameters = tool.CloneSchemaMap(def.Parameters)
 		defs = append(defs, def)
 	}
+	s.mu.Unlock()
 	return defs
 }
 
@@ -343,6 +352,187 @@ func ReconcileLostJobs(stateDir, sessionID string) error {
 	}
 	defer func() { _ = jm.closeStoreOnly() }()
 	return jm.reconcileLostJobs()
+}
+
+type externalTurnIDKey struct{}
+
+// WithExternalTurnID attaches the owning ACP turn ID to ctx so ToolsOnly
+// tools that record turn identity (such as ask_user) stamp the real turn ID.
+func WithExternalTurnID(ctx context.Context, turnID string) context.Context {
+	if strings.TrimSpace(turnID) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, externalTurnIDKey{}, turnID)
+}
+
+func externalTurnIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(externalTurnIDKey{}).(string)
+	return id
+}
+
+// PrepareExternalSessionStart executes any deferred SessionStart hooks (such
+// as SessionStartKindResume on a resumed full-mode ACP session) and stores
+// their ModelContext in the startup context buffer rather than the steering
+// queue. Callers run it outside any worker lock before dispatching the first
+// user turn; externalSessionStartMu serializes concurrent callers so no Turn 1
+// races past an in-flight resume hook.
+func (s *Session) PrepareExternalSessionStart(ctx context.Context) {
+	if s == nil || !s.cfg.ToolsOnly {
+		return
+	}
+	s.externalSessionStartMu.Lock()
+	defer s.externalSessionStartMu.Unlock()
+	result, kind, haveResult, shouldRun := s.pendingSessionStartForUserTurn(ctx)
+	if !haveResult && !shouldRun {
+		return
+	}
+	if shouldRun {
+		result = s.runSessionStartHooksWithContext(ctx, kind)
+	}
+	s.deliverSessionStartHookResult(result)
+}
+
+// TakeExternalStartupContext drains any pending SessionStart hook ModelContext
+// snippets and any SessionStart stop reason recorded for a ToolsOnly session so
+// the ACP worker can prepend them to the first user prompt without waking an
+// empty session prematurely.
+func (s *Session) TakeExternalStartupContext() ([]string, string) {
+	if s == nil || !s.cfg.ToolsOnly {
+		return nil, ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	contexts := s.externalStartupContext
+	stopReason := s.externalStartupStop
+	s.externalStartupContext = nil
+	s.externalStartupStop = ""
+	return contexts, stopReason
+}
+
+// ClearExternalPendingAsk clears any pending ask_user questions on a ToolsOnly
+// session when the human replies or interrupts.
+func (s *Session) ClearExternalPendingAsk() {
+	if s == nil || !s.cfg.ToolsOnly {
+		return
+	}
+	s.clearAskPending()
+}
+
+// RebindExternalPendingAskCallID updates any pending ask_user entry recorded
+// under synthetic CallID oldCallID to the real ACP ToolCallId newCallID so
+// PendingAsk.Calls matches the saved transcript tool call ID on harnesses
+// whose MCP relay omits claudecode/toolUseId (Antigravity and Pi).
+func (s *Session) RebindExternalPendingAskCallID(oldCallID, newCallID string) {
+	if s == nil || !s.cfg.ToolsOnly || oldCallID == "" || newCallID == "" || oldCallID == newCallID {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for i := range s.askPending {
+		if s.askPending[i].CallID == oldCallID {
+			s.askPending[i].CallID = newCallID
+			changed = true
+		}
+	}
+	for i := range s.askPendingCallIDs {
+		if s.askPendingCallIDs[i].CallID == oldCallID {
+			s.askPendingCallIDs[i].CallID = newCallID
+			changed = true
+		}
+	}
+	if changed {
+		s.askPendingRevision++
+	}
+}
+
+// RestoreExternalPendingAskFromTranscript scans a resumed full-mode ACP
+// transcript and restores any unanswered ask_user questions onto this
+// ToolsOnly session so PendingQuestion and PendingAsk survive restart.
+func (s *Session) RestoreExternalPendingAskFromTranscript(path string) {
+	if s == nil || !s.cfg.ToolsOnly || s.cfg.ToolsOnlyChild || strings.TrimSpace(path) == "" {
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	reader := bufio.NewReaderSize(f, 64*1024)
+	if _, err := transcript.ReadHeader(context.Background(), reader, transcript.DefaultMaxLineBytes); err != nil {
+		return
+	}
+	var turns []schema.Turn
+	for {
+		line, complete, _, err := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || !complete {
+			break
+		}
+		entry, decErr := transcript.DecodeValidatedEntry(line)
+		if decErr != nil {
+			continue
+		}
+		turns = append(turns, entry.Turn)
+	}
+	pending := deriveExternalRestoredAskPending(turns)
+	if len(pending) == 0 {
+		return
+	}
+	s.mu.Lock()
+	s.setAskPendingLocked(pending)
+	s.mu.Unlock()
+}
+
+// deriveExternalRestoredAskPending collects unanswered ask_user questions from
+// a full-mode ACP transcript. Unlike native Evener sessions (where ask_user
+// ends the turn immediately), an ACP harness may emit trailing assistant text
+// or additional tool calls after calling ask_user before ending its turn, so
+// this scans forward from the last resolving boundary and keeps every
+// non-error ask_user result unless that turn settled as interrupted (Stop).
+func deriveExternalRestoredAskPending(turns []schema.Turn) []askQuestion {
+	start := 0
+	for i, turn := range slices.Backward(turns) {
+		if turnResolvesAskBoundary(turn, nil) {
+			start = i + 1
+			break
+		}
+	}
+	interruptedTurns := map[string]bool{}
+	for i := start; i < len(turns); i++ {
+		if turns[i].Kind == schema.TurnCompletion && turns[i].Completion != nil && turns[i].Completion.Status == schema.TurnInterrupted {
+			if turns[i].TurnID == "" {
+				return nil
+			}
+			interruptedTurns[turns[i].TurnID] = true
+		}
+	}
+	var pending []askQuestion
+	for i := start; i < len(turns); i++ {
+		turn := turns[i]
+		if turn.Kind != schema.TurnToolResults {
+			continue
+		}
+		if turn.TurnID != "" && interruptedTurns[turn.TurnID] {
+			continue
+		}
+		wantIDs := map[string]bool{}
+		for _, part := range turn.Message.Content {
+			if res := part.ToolResult; res != nil && res.Name == askUserToolName && !res.IsError && res.ToolCallID != "" {
+				wantIDs[res.ToolCallID] = true
+			}
+		}
+		if len(wantIDs) == 0 {
+			continue
+		}
+		pending = append(pending, questionsFromAskCalls(turns, i, wantIDs)...)
+	}
+	return pending
 }
 
 // IsJobStoreClosed reports whether err failed because a closing or retired

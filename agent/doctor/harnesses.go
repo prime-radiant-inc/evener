@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -18,13 +19,15 @@ import (
 // connector, the command, the agent, or PATH differently than the recorded
 // failure did.
 type HarnessProfileReport struct {
-	ID           string              `json:"id"`
-	Registered   bool                `json:"registered"`
-	Launchable   bool                `json:"launchable"`
-	Resolution   acpdiag.Resolution  `json:"resolution"`
-	LastFailure  *acpdiag.Diagnostic `json:"last_failure,omitempty"`
-	RecordError  string              `json:"record_error,omitempty"`
-	ShellDiffers bool                `json:"shell_differs"`
+	ID            string              `json:"id"`
+	Registered    bool                `json:"registered"`
+	Launchable    bool                `json:"launchable"`
+	MCPMode       string              `json:"mcp_mode,omitempty"`
+	FullModeError string              `json:"full_mode_error,omitempty"`
+	Resolution    acpdiag.Resolution  `json:"resolution"`
+	LastFailure   *acpdiag.Diagnostic `json:"last_failure,omitempty"`
+	RecordError   string              `json:"record_error,omitempty"`
+	ShellDiffers  bool                `json:"shell_differs"`
 }
 
 // HarnessReport is every ACP profile the registry knows under Root.
@@ -59,7 +62,21 @@ func harnessProfile(root string, entry acpprofile.InventoryEntry) HarnessProfile
 		ID:         entry.ID,
 		Registered: entry.Registered,
 		Launchable: entry.Installed && !entry.LaunchBlocked,
+		MCPMode:    entry.MCPMode,
 		Resolution: acpdiag.ResolutionFrom(entry),
+	}
+	if p.Launchable && entry.MCPMode == acpprofile.MCPModeFull && (entry.ID == "pi" || entry.Agent == "pi") {
+		if profile, lookupErr := acpprofile.Lookup(root, entry.ID); lookupErr == nil {
+			env := profile.Environment(os.Environ())
+			piBin, binErr := acpprofile.ResolvePiExecutable(env, profile, "")
+			if binErr != nil {
+				p.FullModeError = binErr.Error()
+				p.Launchable = false
+			} else if err := acpprofile.CheckPiFullModeVersion(context.Background(), piBin, env); err != nil {
+				p.FullModeError = err.Error()
+				p.Launchable = false
+			}
+		}
 	}
 	failure, found, err := acpdiag.Load(root, entry.ID)
 	switch {
@@ -127,6 +144,12 @@ func RenderHarnesses(r HarnessReport) string {
 			status = "registered, not launchable"
 		}
 		fmt.Fprintf(&b, "%s: %s\n", p.ID, status)
+		if p.MCPMode == acpprofile.MCPModeFull {
+			fmt.Fprintf(&b, "  %-10s %s\n", "MCP mode", p.MCPMode)
+		}
+		if p.FullModeError != "" {
+			fmt.Fprintf(&b, "  %-10s %s\n", "Full mode", p.FullModeError)
+		}
 		writeResolution(&b, p.Resolution)
 		if p.RecordError != "" {
 			fmt.Fprintf(&b, "  failure record unreadable: %s\n", p.RecordError)

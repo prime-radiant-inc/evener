@@ -20,7 +20,7 @@ evener mcp trust                  # show the file and its hash
 evener mcp trust --approve HASH   # approve that content
 ```
 
-After you add or change a project server, tell the user the file is waiting for their review; approving it is their decision. For unattended runs, `evener --trust-project-mcp "task"` or `evener serve --trust-project-mcp` accepts the file for that run and records nothing. External agents ignore the flag and need the approval.
+After you add or change a project server, tell the user the file is waiting for their review; approving it is their decision. For unattended runs, `evener --trust-project-mcp "task"` or `evener serve --trust-project-mcp` accepts the file for that run and records nothing.
 
 A missing global or project file is fine, and `logout` reads the project file without approval. A malformed one is skipped with a warning. A bad `--mcp-config` file or `--mcp` value stops the run. `EVENER_NO_USER_SKILLS=1` also turns off the global file. Plugins add servers from `.mcp.json` and the manifest's `mcpServers` (the manifest wins), named `plugin_<plugin>_<server>`.
 
