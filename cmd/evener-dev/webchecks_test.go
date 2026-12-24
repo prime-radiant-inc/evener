@@ -3,6 +3,7 @@ package dev
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -383,5 +384,48 @@ func TestWebCheckSpecWithoutTheJSONEnvIsUnchanged(t *testing.T) {
 	t.Setenv("EVENER_WEB_VITEST_JSON", "")
 	if got := webCheckSpec("test", t.TempDir()).argv; !slices.Equal(got, []string{"npm", "run", "test"}) {
 		t.Fatalf("test spec argv = %v, want the plain npm run", got)
+	}
+}
+
+// The gate's parts, each on its own runner, together run what the whole gate
+// runs: the test check's three scripts, one of them cut into vitest shards,
+// and the other checks once.
+func TestWebChecksPartsRunTheWholeGateOnce(t *testing.T) {
+	t.Setenv("EVENER_WEB_VITEST_JSON", "/tmp/vitest-report.json")
+	run := map[string][][]string{}
+	for _, part := range []string{"checks", "1/2", "2/2"} {
+		gate, err := newWebPartGate(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gate.slots != len(gate.checks) {
+			t.Errorf("part %s has %d slots for %d checks that do not depend on one another", part, gate.slots, len(gate.checks))
+		}
+		for _, check := range gate.checks {
+			argv := gate.spec(check, t.TempDir()).argv
+			run[strings.Join(argv[:3], " ")] = append(run[strings.Join(argv[:3], " ")], argv[3:])
+		}
+	}
+	report := []string{"--reporter=default", "--reporter=json", "--outputFile.json=/tmp/vitest-report.json"}
+	want := map[string][][]string{
+		"npm run typecheck":           {{}},
+		"npm run check-package-tests": {{}},
+		"npm run test:scripts":        {{}},
+		"npm run lint":                {{}},
+		"npm run test:unit": {
+			append([]string{"--", "--shard=1/2"}, report...),
+			append([]string{"--", "--shard=2/2"}, report...),
+		},
+	}
+	if !reflect.DeepEqual(run, want) {
+		t.Fatalf("the parts run %q, want %q", run, want)
+	}
+}
+
+func TestWebChecksRefuseAnUnknownPart(t *testing.T) {
+	for _, part := range []string{"", "check", "tests"} {
+		if _, err := newWebPartGate(part); err == nil {
+			t.Errorf("part %q was accepted", part)
+		}
 	}
 }

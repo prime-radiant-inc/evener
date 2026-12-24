@@ -13,10 +13,21 @@
 #   elsewhere    not in this run at all: another job runs it (the CI race
 #                lanes run the hub on one runner and the rest of the root
 #                module on another)
-# ROOT_REST=0 skips the root go test itself, so a run can be only the shards.
+# ROOT_REST picks which of the other packages the root go test runs:
+#   1 (default)  all of them
+#   0            none, so a run can be only the shards
+#   repo         only ROOT_REPO_PACKAGE, the repository's own test package,
+#                whose tests run the gate's scripts, the installer and the
+#                toolchain
+#   index        only ROOT_INDEX_PACKAGE, which under -race costs as much CPU
+#                as all the other internal packages together
+#   internal     the rest of the packages under internal/
+#   others       every package none of those three names
 # Any other value is refused: a mistyped toggle must not quietly drop a
 # package or run it twice.
 ROOT_SHARDED=("hub HUB cmd/evener-hub" "cli CLI cmd/evener")
+ROOT_REPO_PACKAGE=primeradiant.com/evener
+ROOT_INDEX_PACKAGE=primeradiant.com/evener/internal/transcriptindex
 
 # root_shard_mode PREFIX — print shard, inline or elsewhere for that package.
 root_shard_mode() {
@@ -54,14 +65,31 @@ root_shard_runners() {
 	done
 }
 
-# root_rest_enabled — whether this run tests the root module's other packages.
+# root_rest_enabled — whether this run runs a root go test at all.
 root_rest_enabled() {
 	case "${ROOT_REST:-1}" in
-	1) return 0 ;;
+	1 | repo | index | internal | others) return 0 ;;
 	0) return 1 ;;
 	*)
-		printf 'run-module-tests.sh: ROOT_REST must be 1 or 0 (got %s)\n' "$ROOT_REST" >&2
+		printf 'run-module-tests.sh: ROOT_REST must be 1, 0, repo, index, internal or others (got %s)\n' "$ROOT_REST" >&2
 		return 2
 		;;
 	esac
+}
+
+# root_rest_packages — of the root module's packages on stdin, print those this
+# run's root go test runs.
+root_rest_packages() {
+	local pkg excluded
+	excluded=$(root_shard_excluded_packages) || return $?
+	while IFS= read -r pkg; do
+		case "${ROOT_REST:-1}" in
+		0) continue ;;
+		repo) [ "$pkg" = "$ROOT_REPO_PACKAGE" ] || continue ;;
+		index) [ "$pkg" = "$ROOT_INDEX_PACKAGE" ] || continue ;;
+		internal) [[ $pkg == "$ROOT_REPO_PACKAGE"/internal/* && $pkg != "$ROOT_INDEX_PACKAGE" ]] || continue ;;
+		others) [[ $pkg != "$ROOT_REPO_PACKAGE" && $pkg != "$ROOT_REPO_PACKAGE"/internal/* ]] || continue ;;
+		esac
+		[[ $'\n'"$excluded"$'\n' == *$'\n'"$pkg"$'\n'* ]] || printf '%s\n' "$pkg"
+	done
 }
