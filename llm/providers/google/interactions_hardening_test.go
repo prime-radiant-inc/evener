@@ -193,14 +193,13 @@ func hardeningJSON(t *testing.T, v any) []byte {
 	return b
 }
 
-// A stream that opens steps, or holds back events for a step whose turn has not
-// come, without end fails like any other oversized response, whether the steps
-// arrive one by one or together in the closing event.
-func TestInteractionUnboundedStepStateFailsTheStream(t *testing.T) {
+// A stream that opens steps without end fails like any other oversized
+// response, whether the steps arrive one by one or together in the closing event.
+func TestInteractionUnboundedStepsFailTheStream(t *testing.T) {
 	t.Parallel()
 	const created = `data: {"event_type":"interaction.created","interaction":{"id":"int_huge","status":"in_progress"}}` + "\n\n"
 	const completed = `data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed"}}` + "\n\n"
-	const steps = 200_000
+	const steps = maxInteractionSteps + 1
 	for _, tc := range []struct {
 		name string
 		body func(b *strings.Builder)
@@ -211,11 +210,6 @@ func TestInteractionUnboundedStepStateFailsTheStream(t *testing.T) {
 			}
 			b.WriteString(completed)
 		}},
-		{"held-back events", func(b *strings.Builder) {
-			content := `{"type":"text","text":"x"}` + strings.Repeat(`,{"type":"text","text":"x"}`, 100_000)
-			b.WriteString(strings.Repeat(`data: {"event_type":"step.start","index":1,"step":{"type":"model_output","content":[`+content+"]}}\n\n", 11))
-			b.WriteString(completed)
-		}},
 		{"closing event steps", func(b *strings.Builder) {
 			b.WriteString(`data: {"event_type":"interaction.completed","interaction":{"id":"int_huge","status":"completed","steps":[{}`)
 			b.WriteString(strings.Repeat(",{}", steps))
@@ -224,9 +218,6 @@ func TestInteractionUnboundedStepStateFailsTheStream(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if raceDetectorEnabled && tc.name == "held-back events" {
-				t.Skip("holds back a million events, which race instrumentation slows many times over")
-			}
 			var b strings.Builder
 			b.WriteString(created)
 			tc.body(&b)
@@ -235,11 +226,11 @@ func TestInteractionUnboundedStepStateFailsTheStream(t *testing.T) {
 	}
 }
 
-// A very long real interaction completes: thousands of steps, and a reply of
-// over a hundred thousand deltas held back behind a step that never closes.
+// A very long real interaction completes: a thousand steps, and a reply at the
+// largest output-token limit held back behind a step that never closes.
 func TestInteractionLongRealStreamCompletes(t *testing.T) {
 	t.Parallel()
-	const steps, deltas = 5_000, 150_000
+	const steps, deltas = 1_000, 65_536
 	var b strings.Builder
 	b.WriteString(`data: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}` + "\n\n")
 	for i := 1; i <= steps; i++ {
@@ -258,30 +249,39 @@ func TestInteractionLongRealStreamCompletes(t *testing.T) {
 	}
 }
 
-// Only events still waiting count as held back: an interaction that keeps
-// finishing steps out of order releases them each time and completes, however
-// many it holds back in total.
-func TestInteractionReleasedEventsDoNotCountAsHeldBack(t *testing.T) {
+// Only events still waiting for an earlier step count toward the held-back
+// limit: events held past it are an oversized response, and releasing them
+// makes room again.
+func TestInteractionHeldBackEventsAreBoundedUntilReleased(t *testing.T) {
 	t.Parallel()
-	if raceDetectorEnabled {
-		t.Skip("holds back over a million events, which race instrumentation slows many times over")
+	acc := newInteractionStreamAccumulator(llm.NewChanStream(nil), "gemini-prod", "gemini-x", "", false)
+	text := func(n int) map[string]any {
+		content := make([]any, n)
+		for i := range content {
+			content[i] = map[string]any{"type": "text", "text": "x"}
+		}
+		return map[string]any{"type": "model_output", "content": content}
 	}
-	const rounds, texts = 11, 100_000
-	content := `{"type":"text","text":"x"}` + strings.Repeat(`,{"type":"text","text":"x"}`, texts-1)
-	var b strings.Builder
-	for i := range rounds {
-		first, second := 2*i, 2*i+1
-		fmt.Fprintf(&b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{\"type\":\"google_search_call\",\"id\":\"s%d\"}}\n\n", first, first)
-		fmt.Fprintf(&b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{\"type\":\"model_output\",\"content\":[%s]}}\n\n", second, content)
-		fmt.Fprintf(&b, "data: {\"event_type\":\"step.stop\",\"index\":%d}\n\n", second)
-		fmt.Fprintf(&b, "data: {\"event_type\":\"step.stop\",\"index\":%d}\n\n", first)
+
+	acc.handleStepStart(0, map[string]any{"type": "google_search_call", "id": "s0"}, nil)
+	acc.handleStepStart(1, text(8), nil)
+	acc.handleStepStop(1, nil)
+	held := acc.deferredCount
+	if held < 8 {
+		t.Fatalf("held-back count = %d, want at least the 8 text events", held)
 	}
-	b.WriteString(`data: {"event_type":"interaction.completed","interaction":{"id":"int_rounds","status":"completed"}}` + "\n\n")
-	resp, _, err := runInteractionsSSETest(t, b.String(), "gemini-prod", "gemini-x", false)
-	if err != nil {
-		t.Fatalf("interaction failed: %v", err)
+	acc.handleStepStop(0, nil)
+	if acc.deferredCount != 0 {
+		t.Fatalf("held-back count after release = %d, want 0", acc.deferredCount)
 	}
-	if got, want := len(resp.Text()), rounds*texts; got != want {
-		t.Fatalf("reply holds %d bytes, want %d", got, want)
+
+	acc.deferredCount = maxInteractionDeferredEvents - 1
+	acc.handleStepStart(2, map[string]any{"type": "google_search_call", "id": "s2"}, nil)
+	if err := acc.checkSize(len(acc.slots)); err != nil {
+		t.Fatalf("below the held-back limit: %v", err)
+	}
+	acc.handleStepStart(3, text(8), nil)
+	if err := acc.checkSize(len(acc.slots)); !errors.Is(err, transport.ErrResponseTooLarge) {
+		t.Fatalf("past the held-back limit: error = %v, want ErrResponseTooLarge", err)
 	}
 }

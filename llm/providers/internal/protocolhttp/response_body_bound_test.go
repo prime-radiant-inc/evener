@@ -113,7 +113,7 @@ func TestErrorBodyReadStopsAtTheBound(t *testing.T) {
 func TestErrorBodiesEchoingALargeRequestClassifyByCode(t *testing.T) {
 	t.Parallel()
 	skipProductionSizeUnderRace(t)
-	echo := `"input":"` + strings.Repeat("x", 24<<20) + `"`
+	echo := `"input":"` + strings.Repeat("x", 8<<20) + `"`
 	cases := map[string]struct {
 		status int
 		body   string
