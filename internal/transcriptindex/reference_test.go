@@ -20,8 +20,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-const testMaxLineBytes = 128 << 20
-
 // readFixtureFile strictly decodes a transcript the way the whole-file readers
 // do: blank lines are skipped, an unterminated tail is dropped. An entry line
 // a fixture deliberately corrupted (corruptEntryLine) takes its place as a
@@ -40,7 +38,7 @@ func readFixtureFile(t testing.TB, path string) (transcript.Header, []schema.Tur
 	unreadable := map[int]error{}
 	headerRead := false
 	for {
-		line, complete, _, err := transcript.ReadLine(reader, testMaxLineBytes)
+		line, complete, _, err := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -527,7 +525,7 @@ func TestReferenceEqualsTodaysFileProjectionApartFromPositions(t *testing.T) {
 		t.Run(fx.name, func(t *testing.T) {
 			path := writeFixture(t, fx)
 			reg := apptranscript.NewToolCallRegistry()
-			todayProj, err := apptranscript.ItemTurnProjectionFromFile(path, testMaxLineBytes, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+			todayProj, err := apptranscript.ItemTurnProjectionFromFile(path, transcript.DefaultMaxLineBytes, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
 				items, _ := apptranscript.ProjectTurnParts(turnID, entryIndex, turn, reg, nil, apptranscript.ToolResultOutputImages)
 				return items
 			})

@@ -639,7 +639,7 @@ func TestOldFailureRuleSidecarIsNeverServed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DerivedTotals: %v", err)
 	}
-	_, scanned, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, testMaxLineBytes, 0)
+	_, scanned, err := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, transcript.DefaultMaxLineBytes, 0)
 	if err != nil {
 		t.Fatalf("DerivedTotalsFromFile: %v", err)
 	}

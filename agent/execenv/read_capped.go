@@ -14,10 +14,8 @@ import (
 // SKILL.md loads. Real source files rarely reach tens of megabytes; a
 // multi-gigabyte log or a procfs regular such as /proc/kcore (140 TB by stat)
 // is what the cap must fail fast on instead of allocating until a
-// memory-limited container is SIGKilled (issue #4556). The value matches the
-// read caps the repo already uses elsewhere (apilog's maxAPILogLineBytes,
-// delegatestore's DefaultMaxLineBytes). A variable so a test can exercise the
-// refusal with a fixture-sized cap.
+// memory-limited container is SIGKilled (issue #4556). A variable so a test
+// can exercise the refusal with a fixture-sized cap.
 var MaxWholeFileReadBytes int64 = 128 << 20
 
 // errNotRegularFile is the refusal for an admitted path that is neither a

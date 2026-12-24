@@ -372,16 +372,15 @@ var scanLegacyFailuresJournal = jobstore.ScanEvents
 // legacyFailureScanMaxBytes and folds the retired-state failures
 // legacyDelegateFailures computes. MaxLineBytes is set to the same bound
 // because jobstore consults MaxBytes only once a whole line is read: left
-// unset, one line would buffer up to jobstore.DefaultMaxLineBytes (128 MiB)
-// before this 1 MiB scan stopped. Both of jobstore's refusals —
-// ErrScanLimitExceeded, which carries the events decoded so far, and
-// ErrLineTooLong, which carries none — are absorbed, because the failures are
-// a summary of retired state rather than an inventory that must be complete.
-// A single line over the bound therefore costs this summary, exactly as
-// records past the window already do, but never the session row that carries
-// it. Surfaces that already read the whole journal for their own listings —
-// the jobs and watches reports — fold those events directly instead of paying
-// this second read.
+// unset, one line would buffer without limit before this 1 MiB scan stopped.
+// Both of jobstore's refusals — ErrScanLimitExceeded, which carries the events
+// decoded so far, and ErrLineTooLong, which carries none — are absorbed,
+// because the failures are a summary of retired state rather than an inventory
+// that must be complete. A single line over the bound therefore costs this
+// summary, exactly as records past the window already do, but never the session
+// row that carries it. Surfaces that already read the whole journal for their
+// own listings — the jobs and watches reports — fold those events directly
+// instead of paying this second read.
 func legacyDelegateFailuresBounded(ctx context.Context, path string) ([]StateFailure, error) {
 	events, err := scanLegacyFailuresJournal(ctx, path, jobstore.ScanLimits{
 		MaxBytes:     legacyFailureScanMaxBytes,

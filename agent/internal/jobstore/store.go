@@ -155,7 +155,7 @@ type Store struct {
 // durable byte depends on it: appends still write and fsync exactly as before,
 // and a crash simply loses it. A fresh process reads the file from byte zero. A
 // torn trailing line is handled ahead of the cursor by
-// recoverTrailingPartialLineLocked, and any repair it performs (terminating or
+// recoverTrailingLineLocked, and any repair it performs (terminating or
 // truncating the tail) invalidates the cursor; an unterminated tail is never
 // committed to it, since offset only ever advances past a newline.
 type fileCursor struct {
@@ -699,7 +699,7 @@ func (s *Store) CommittedJournal(ctx context.Context) (CommittedJournalState, er
 		// it can decode and withholds the line it cannot. What it withholds is
 		// the SETTLED conclusion, which is why this falls through to the
 		// unsampled branch below rather than returning early.
-		settled, err := s.recoverTrailingLineForBoundaryLocked(ctx)
+		settled, err := s.recoverTrailingLineLocked(ctx)
 		if err != nil {
 			return CommittedJournalState{}, err
 		}
@@ -842,7 +842,7 @@ func (s *Store) LoadEventsWhere(keep func(*Event) bool) ([]Event, error) {
 	if err := s.ensureOpenLocked(); err != nil {
 		return nil, err
 	}
-	if err := s.recoverTrailingPartialLineLocked(); err != nil {
+	if _, err := s.recoverTrailingLineLocked(context.Background()); err != nil {
 		return nil, err
 	}
 	var events []Event
@@ -907,7 +907,7 @@ func (s *Store) HasJobEvent(kind EventKind, jobID, terminalGen string) (bool, er
 // the cursor's folds plus the returned unterminated trailing event account for
 // every durable event, exactly as a full reread would.
 func (s *Store) refreshCursorLocked() ([]Event, error) {
-	if err := s.recoverTrailingPartialLineLocked(); err != nil {
+	if _, err := s.recoverTrailingLineLocked(context.Background()); err != nil {
 		return nil, err
 	}
 	info, err := s.fs.Stat(s.path)
@@ -1357,11 +1357,17 @@ func (s *Store) scanJournalLocked(offset int64, lines int, visit func(journalLin
 			return fmt.Errorf("jobstore: seek %s: %w", s.path, err)
 		}
 	}
-	sc := bufio.NewScanner(f)
-	sc.Split(scanLinesKeepingTerminator)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	for sc.Scan() {
-		raw := sc.Bytes()
+	reader := bufio.NewReaderSize(f, 64*1024)
+	var raw []byte
+	for {
+		var readErr error
+		raw, readErr = appendJournalLine(reader, raw[:0])
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return fmt.Errorf("jobstore: scan %s: %w", s.path, readErr)
+		}
+		if len(raw) == 0 {
+			return nil
+		}
 		lines++
 		line := journalLine{raw: raw, terminated: raw[len(raw)-1] == '\n'}
 		if data := trimLineTerminator(raw); len(data) > 0 {
@@ -1371,30 +1377,29 @@ func (s *Store) scanJournalLocked(offset int64, lines int, visit func(journalLin
 			}
 		}
 		visit(line)
+		if readErr != nil {
+			return nil
+		}
 	}
-	if err := sc.Err(); err != nil {
-		return fmt.Errorf("jobstore: scan %s: %w", s.path, err)
-	}
-	return nil
 }
 
-// scanLinesKeepingTerminator is bufio.ScanLines with the newline left on the
-// token, so the cursor can account the exact byte length of every line it
-// consumes. trimLineTerminator reproduces ScanLines' own trimming, including its
-// carriage-return handling, so the bytes handed to the decoder are unchanged.
-func scanLinesKeepingTerminator(data []byte, atEOF bool) (advance int, token []byte, err error) {
-	if atEOF && len(data) == 0 {
-		return 0, nil, nil
+// appendJournalLine appends reader's next line to buf, its newline included, so
+// the cursor can account the exact byte length of every line it consumes. The
+// store never refuses an event, so no line is too long to read: buf grows to
+// hold whatever the writer wrote. It returns io.EOF with the unterminated final
+// line, if any, still appended.
+func appendJournalLine(reader *bufio.Reader, buf []byte) ([]byte, error) {
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		buf = append(buf, fragment...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return buf, err
+		}
 	}
-	if i := bytes.IndexByte(data, '\n'); i >= 0 {
-		return i + 1, data[:i+1], nil
-	}
-	if atEOF {
-		return len(data), data, nil
-	}
-	return 0, nil, nil
 }
 
+// trimLineTerminator strips the newline and a carriage return before it, so the
+// bytes handed to the decoder exclude the line's framing.
 func trimLineTerminator(raw []byte) []byte {
 	line := bytes.TrimSuffix(raw, []byte{'\n'})
 	if len(line) > 0 && line[len(line)-1] == '\r' {
@@ -1403,57 +1408,10 @@ func trimLineTerminator(raw []byte) []byte {
 	return line
 }
 
-func (s *Store) recoverTrailingPartialLineLocked() (err error) {
-	info, err := s.fs.Stat(s.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("jobstore: stat %s: %w", s.path, err)
-	}
-	if info.Size() == 0 {
-		return nil
-	}
-	f, err := s.fs.Open(s.path)
-	if err != nil {
-		return fmt.Errorf("jobstore: inspect %s: %w", s.path, err)
-	}
-	defer func() {
-		if closeErr := f.Close(); err == nil && closeErr != nil {
-			err = fmt.Errorf("jobstore: close %s: %w", s.path, closeErr)
-		}
-	}()
-	if _, err := f.Seek(-1, io.SeekEnd); err != nil {
-		return fmt.Errorf("jobstore: inspect trailing byte: %w", err)
-	}
-	last := make([]byte, 1)
-	if _, err := io.ReadFull(f, last); err != nil {
-		return fmt.Errorf("jobstore: read trailing byte: %w", err)
-	}
-	if last[0] == '\n' {
-		return nil
-	}
-	raw, err := afero.ReadFile(s.fs, s.path)
-	if err != nil {
-		return fmt.Errorf("jobstore: read %s: %w", s.path, err)
-	}
-	cut := bytes.LastIndexByte(raw, '\n')
-	if cut < 0 {
-		return s.recoverTrailingJSONLineLocked(raw, 0)
-	}
-	return s.recoverTrailingJSONLineLocked(raw[cut+1:], int64(cut+1))
-}
-
 // trailingLineChunk is how far the backward search reads at a time. It is
 // generous enough that an ordinary record is found in one read, so the common
 // torn tail costs a single bounded read rather than a scan.
 const trailingLineChunk = 64 * 1024
-
-// errTrailingLineTooLong reports a final line longer than the journal's
-// per-line limit. Such a line cannot be a record any reader would accept, so
-// the tail is left where it is as evidence rather than being read into memory
-// or cut.
-var errTrailingLineTooLong = errors.New("jobstore: trailing line exceeds the maximum line length")
 
 // trailingLineFromHandleLocked returns the offset and bytes of the final line of
 // the file this store appends through. The last byte is known NOT to be a
@@ -1462,18 +1420,12 @@ var errTrailingLineTooLong = errors.New("jobstore: trailing line exceeds the max
 // It walks backward one fixed-size block at a time, reading each block exactly
 // once, and stops as soon as a newline is in the block or the block reaches the
 // file's start. Only then is the final line itself read, in one pass — so the
-// search never re-reads and reallocates the bytes it has already walked, which
-// is what made the previous growing-window version quadratic in the tail's
-// length.
+// search never re-reads and reallocates the bytes it has already walked, and
+// its cost stays linear in the tail's length.
 //
 // A ctx that is done stops the walk before the next read: this runs under the
 // store mutex, and an abandoned activity refresh must not keep the writer
 // waiting for it.
-//
-// A tail longer than DefaultMaxLineBytes with no newline in it is reported as
-// errTrailingLineTooLong BEFORE the block that would cross the limit is
-// allocated: the walk stops holding one block, nothing near a line's maximum is
-// ever allocated, and the bytes stay where they are.
 //
 // The caller restores the handle to EOF; this function leaves it where its last
 // read finished.
@@ -1485,12 +1437,6 @@ func (s *Store) trailingLineFromHandleLocked(ctx context.Context, size int64) (i
 			return 0, nil, err
 		}
 		start := max(int64(0), remaining-trailingLineChunk)
-		if size-start > DefaultMaxLineBytes {
-			// No newline in more than a line's worth of tail. A record that long
-			// cannot be one a reader would accept, so the walk stops here rather
-			// than allocating it.
-			return 0, nil, errTrailingLineTooLong
-		}
 		block := make([]byte, remaining-start)
 		if _, err := s.f.Seek(start, io.SeekStart); err != nil {
 			return 0, nil, fmt.Errorf("jobstore: seek trailing line: %w", err)
@@ -1515,11 +1461,7 @@ func (s *Store) trailingLineFromHandleLocked(ctx context.Context, size int64) (i
 		}
 		remaining = start
 	}
-	lineLen := size - offset
-	if lineLen > DefaultMaxLineBytes {
-		return 0, nil, errTrailingLineTooLong
-	}
-	line := make([]byte, lineLen)
+	line := make([]byte, size-offset)
 	if _, err := s.f.Seek(offset, io.SeekStart); err != nil {
 		return 0, nil, fmt.Errorf("jobstore: seek trailing line: %w", err)
 	}
@@ -1529,8 +1471,8 @@ func (s *Store) trailingLineFromHandleLocked(ctx context.Context, size int64) (i
 	return offset, line, nil
 }
 
-// recoverTrailingLineForBoundaryLocked is CommittedJournal's trimmed tail
-// recovery: enough that a torn trailing line cannot corrupt the boundary read
+// recoverTrailingLineLocked is the store's one tail recovery, run before every
+// read of the journal: enough that a torn trailing line cannot corrupt the read
 // or the append that follows it, and no more.
 //
 // settled reports whether this call ESTABLISHED what the tail holds. It is
@@ -1541,14 +1483,14 @@ func (s *Store) trailingLineFromHandleLocked(ctx context.Context, size int64) (i
 // writer's baseline: joining a new record onto a fragment nobody examined is
 // how one malformed line reaches the journal and the next reopen fails on it.
 //
-// Unlike recoverTrailingPartialLineLocked, every read and every repair here is
-// performed on the handle the store appends through. Reading the path for
-// evidence and then truncating the handle is how a second replacement's bytes
-// get used to justify a cut on the first one: a replacement holding a single
-// torn record supplies offset zero, and offset zero erases every committed
-// record from the journal that was moved aside. Keeping evidence and repair on
-// one file makes that impossible, and the name is rechecked against the handle
-// before the cut so a file the name no longer reaches is never edited.
+// Every read and every repair here is performed on the handle the store appends
+// through. Reading the path for evidence and then truncating the handle is how a
+// second replacement's bytes get used to justify a cut on the first one: a
+// replacement holding a single torn record supplies offset zero, and offset zero
+// erases every committed record from the journal that was moved aside. Keeping
+// evidence and repair on one file makes that impossible, and the name is
+// rechecked against the handle before the cut so a file the name no longer
+// reaches is never edited.
 //
 // A tail that is not a truncated record is left exactly where it is: cutting
 // it would destroy evidence of real corruption and terminating it would turn
@@ -1560,7 +1502,7 @@ func (s *Store) trailingLineFromHandleLocked(ctx context.Context, size int64) (i
 // does not adopt a replacement journal, and does not refuse an append on an
 // unexamined tail. Those are the separately filed bug; see CommittedJournal's
 // baseline note.
-func (s *Store) recoverTrailingLineForBoundaryLocked(ctx context.Context) (settled bool, err error) {
+func (s *Store) recoverTrailingLineLocked(ctx context.Context) (settled bool, err error) {
 	named, statErr := s.fs.Stat(s.path)
 	if statErr != nil {
 		if os.IsNotExist(statErr) {
@@ -1570,7 +1512,9 @@ func (s *Store) recoverTrailingLineForBoundaryLocked(ctx context.Context) (settl
 	}
 	info, handleErr := s.f.Stat()
 	if handleErr != nil {
-		return false, fmt.Errorf("jobstore: stat %s: %w", s.path, handleErr)
+		// A handle that cannot be sampled cannot show that the name still
+		// reaches it, so its tail is not this call's to cut.
+		return false, nil
 	}
 	if !sameJournalFile(info, named) && info.Sys() != nil && named.Sys() != nil {
 		// The name reaches a different file. This store's tail is not the one a
@@ -1619,13 +1563,6 @@ func (s *Store) recoverTrailingLineForBoundaryLocked(ctx context.Context) (settl
 	// practice, rather than the session's history.
 	offset, line, err := s.trailingLineFromHandleLocked(ctx, size)
 	if err != nil {
-		if errors.Is(err, errTrailingLineTooLong) {
-			// A tail this long is not a record, and it is not this store's to
-			// allocate or to cut: report it unsettled and leave the bytes as
-			// evidence, so the boundary still answers without booking the tail as
-			// a writer's baseline.
-			return false, nil
-		}
 		return false, err
 	}
 	if len(bytes.TrimSpace(line)) == 0 {
@@ -1638,7 +1575,6 @@ func (s *Store) recoverTrailingLineForBoundaryLocked(ctx context.Context) (settl
 		// non-empty line that fails to decode, and every later load of the journal
 		// fails on it — including the load that follows the next append. Removing
 		// it is what leaves the bytes every reader already skips.
-		s.invalidateCursorLocked()
 		return true, s.truncateAndSyncLocked(offset, "blank trailing line")
 	}
 	var e Event
@@ -1649,37 +1585,14 @@ func (s *Store) recoverTrailingLineForBoundaryLocked(ctx context.Context) (settl
 	} else if !isIncompleteTrailingJSON(line, decodeErr) {
 		return false, nil
 	}
-	// Repairing the tail changes the file under the cursor: re-read from zero.
-	s.invalidateCursorLocked()
 	return true, s.truncateAndSyncLocked(offset, "trailing partial line")
 }
 
 func (s *Store) truncateAndSyncLocked(offset int64, what string) error {
-	if err := s.f.Truncate(offset); err != nil {
-		return fmt.Errorf("jobstore: truncate %s: %w", what, err)
-	}
-	if err := s.syncLocked(); err != nil {
-		return fmt.Errorf("jobstore: sync trailing recovery: %w", err)
-	}
-	return nil
-}
-
-func (s *Store) recoverTrailingJSONLineLocked(line []byte, offset int64) error {
-	var e Event
-	err := json.Unmarshal(line, &e)
-	if err == nil {
-		return s.finishTrailingJSONLineLocked()
-	}
-	if !isIncompleteTrailingJSON(line, err) {
-		return nil
-	}
-	// Repairing the tail changes the file under the cursor: re-read from zero.
+	// Cutting the tail changes the file under the cursor: re-read from zero.
 	s.invalidateCursorLocked()
 	if err := s.f.Truncate(offset); err != nil {
-		return fmt.Errorf("jobstore: truncate trailing partial line: %w", err)
-	}
-	if _, err := s.f.Seek(0, io.SeekEnd); err != nil {
-		return fmt.Errorf("jobstore: seek after trailing recovery: %w", err)
+		return fmt.Errorf("jobstore: truncate %s: %w", what, err)
 	}
 	if err := s.syncLocked(); err != nil {
 		return fmt.Errorf("jobstore: sync trailing recovery: %w", err)

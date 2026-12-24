@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,9 +30,13 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// DefaultMaxLineBytes is the maximum transcript record payload. The trailing
-// newline is framing and does not count toward this limit.
-const DefaultMaxLineBytes = 128 << 20
+// DefaultMaxLineBytes is the record payload bound the transcript's readers
+// frame with, and it places no limit: the writer never refuses a turn, so a
+// reader must accept every record the writer can produce. A reader that needs
+// a memory budget for one record passes its own bound and handles
+// ErrLineTooLong. The trailing newline is framing and does not count toward a
+// bound.
+const DefaultMaxLineBytes = math.MaxInt
 
 // maxRetainedEntryBuf bounds the encode buffer a writer keeps between appends:
 // a batch at or above it is dropped rather than held, so one tool result that

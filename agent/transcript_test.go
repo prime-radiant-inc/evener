@@ -53,20 +53,6 @@ func readTranscriptLines(t *testing.T, path string) []string {
 	return lines
 }
 
-func TestTranscriptJSONLMaxLineCoversMaxImagePayload(t *testing.T) {
-	t.Parallel()
-	const (
-		maxImages     = 8
-		maxImageBytes = 8 * 1024 * 1024
-		jsonHeadroom  = 1024 * 1024
-	)
-	encodedImageBytes := ((maxImageBytes + 2) / 3) * 4
-	encodedPayloadBytes := maxImages*encodedImageBytes + jsonHeadroom
-	if transcript.DefaultMaxLineBytes < encodedPayloadBytes {
-		t.Fatalf("transcript.DefaultMaxLineBytes=%d, want at least %d", transcript.DefaultMaxLineBytes, encodedPayloadBytes)
-	}
-}
-
 func TestTranscriptWriter_CreatesFileAndWritesHeader(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

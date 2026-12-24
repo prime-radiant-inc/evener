@@ -1,6 +1,11 @@
 package jobstore
 
 import (
+	"bufio"
+	"errors"
+	"io"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -21,32 +26,31 @@ func TestTrimLineTerminator_CarriageReturn(t *testing.T) {
 	}
 }
 
-// TestScanLinesKeepingTerminator_AtEOFEmpty covers the atEOF+empty-data path
-// (line 490-491).
-func TestScanLinesKeepingTerminator_AtEOFEmpty(t *testing.T) {
-	advance, token, err := scanLinesKeepingTerminator(nil, true)
-	if advance != 0 || token != nil || err != nil {
-		t.Errorf("scanLinesKeepingTerminator(nil, true) = (%d, %q, %v), want (0, nil, nil)", advance, string(token), err)
+// TestAppendJournalLine_KeepsTerminatorsAndGrowsPastTheReadBuffer pins the
+// framing the cursor accounts bytes by: each line comes back with its newline,
+// a line wider than the reader's buffer comes back whole, and an unterminated
+// final line comes back alongside io.EOF.
+func TestAppendJournalLine_KeepsTerminatorsAndGrowsPastTheReadBuffer(t *testing.T) {
+	wide := strings.Repeat("w", 100)
+	reader := bufio.NewReaderSize(strings.NewReader("a\n"+wide+"\npartial"), 16)
+	var got []string
+	var buf []byte
+	for {
+		var err error
+		buf, err = appendJournalLine(reader, buf[:0])
+		if len(buf) > 0 {
+			got = append(got, string(buf))
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("appendJournalLine: %v", err)
+		}
 	}
-}
-
-// TestScanLinesKeepingTerminator_AtEOFData covers the atEOF+data path
-// (line 496-497): at EOF with remaining data, all data is returned as a
-// token.
-func TestScanLinesKeepingTerminator_AtEOFData(t *testing.T) {
-	advance, token, err := scanLinesKeepingTerminator([]byte("partial"), true)
-	if advance != 7 || string(token) != "partial" || err != nil {
-		t.Errorf("scanLinesKeepingTerminator(partial, true) = (%d, %q, %v), want (7, partial, nil)", advance, string(token), err)
-	}
-}
-
-// TestScanLinesKeepingTerminator_NoNewlineNotEOF covers the partial-data
-// not-at-EOF path (line 499): no newline and not at EOF returns 0,nil,nil to
-// request more data.
-func TestScanLinesKeepingTerminator_NoNewlineNotEOF(t *testing.T) {
-	advance, token, err := scanLinesKeepingTerminator([]byte("partial"), false)
-	if advance != 0 || token != nil || err != nil {
-		t.Errorf("scanLinesKeepingTerminator(partial, false) = (%d, %q, %v), want (0, nil, nil)", advance, string(token), err)
+	want := []string{"a\n", wide + "\n", "partial"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
 	}
 }
 

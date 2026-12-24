@@ -514,14 +514,11 @@ func TestScanEvents_RefusesOversizedTerminatedLineViaMaxLineBytes(t *testing.T) 
 	}
 }
 
-// TestScanEvents_DefaultLineCapFitsLegitimateEvents pins the default per-line
-// cap to this journal's own record shape: a job event's strings come from tool
+// TestScanEvents_DefaultAdmitsMultiMegabyteEvents pins the default scan to
+// this journal's own record shape: a job event's strings come from tool
 // arguments (raw payload capped at 2 MiB before JSON decoding) and its
-// structured result at 1 MiB, and JSON escaping can expand those bytes 6x, so
-// a legitimate line is megabytes wide. A line past the cap is a pathological
-// or corrupt record, and the cap keeps buffering it from costing the reader
-// memory for nothing.
-func TestScanEvents_DefaultLineCapFitsLegitimateEvents(t *testing.T) {
+// structured result at 1 MiB, so a legitimate line is megabytes wide.
+func TestScanEvents_DefaultAdmitsMultiMegabyteEvents(t *testing.T) {
 	dir := t.TempDir()
 	legitimate := filepath.Join(dir, "legitimate.jsonl")
 	writeScanEvents(t, legitimate, 1, func(int) Event {
@@ -533,20 +530,6 @@ func TestScanEvents_DefaultLineCapFitsLegitimateEvents(t *testing.T) {
 	}
 	if len(events) != 1 {
 		t.Fatalf("got %d events, want the one legitimate event", len(events))
-	}
-
-	overCap := filepath.Join(dir, "over-cap.jsonl")
-	writeScanEvents(t, overCap, 1, func(int) Event {
-		return Event{Kind: EventJobStarted, JobID: "job_over_cap", Command: strings.Repeat("c", int(DefaultMaxLineBytes)+1)}
-	})
-	_, err = ScanEvents(context.Background(), overCap, ScanLimits{})
-	if !errors.Is(err, ErrLineTooLong) {
-		t.Fatalf("ScanEvents error over a line above the default cap = %v, want ErrLineTooLong", err)
-	}
-
-	// The default is a floor a caller can raise, not an absolute refusal.
-	if _, err := ScanEvents(context.Background(), overCap, ScanLimits{MaxLineBytes: DefaultMaxLineBytes + 8<<20}); err != nil {
-		t.Fatalf("ScanEvents with an explicit higher MaxLineBytes: %v", err)
 	}
 }
 
@@ -805,15 +788,15 @@ func TestScanEvents_DefaultLineCapAdmitsEscapedToolArguments(t *testing.T) {
 	}
 }
 
-// TestScanEvents_DefaultLineCapRefusesOversizedUnterminatedTail covers the
-// default cap on the torn-tail path: a line with no trailing newline above the
-// cap must be refused, not tolerated as an in-flight partial write.
-func TestScanEvents_DefaultLineCapRefusesOversizedUnterminatedTail(t *testing.T) {
+// TestScanEvents_DefaultAdmitsAWideUnterminatedTail covers the default scan on
+// the torn-tail path: a complete record whose newline has not landed yet is
+// read however wide it is.
+func TestScanEvents_DefaultAdmitsAWideUnterminatedTail(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.jsonl")
-	// Write the line in chunks: holding several copies of a cap-sized string
-	// would make the fixture, not the cap, the test's peak memory cost.
+	// Write the line in chunks: holding several copies of a wide string would
+	// make the fixture the test's peak memory cost.
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
@@ -823,7 +806,7 @@ func TestScanEvents_DefaultLineCapRefusesOversizedUnterminatedTail(t *testing.T)
 		t.Fatal(err)
 	}
 	chunk := strings.Repeat("j", 64<<10)
-	remaining := int(DefaultMaxLineBytes) + 1
+	remaining := largeJournalCommand
 	for remaining > 0 {
 		n := min(remaining, len(chunk))
 		if _, err := f.WriteString(chunk[:n]); err != nil {
@@ -834,8 +817,11 @@ func TestScanEvents_DefaultLineCapRefusesOversizedUnterminatedTail(t *testing.T)
 	if _, err := f.WriteString(`"}`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = ScanEvents(context.Background(), path, ScanLimits{})
-	if !errors.Is(err, ErrLineTooLong) {
-		t.Fatalf("ScanEvents error = %v, want ErrLineTooLong for an oversized unterminated tail", err)
+	events, err := ScanEvents(context.Background(), path, ScanLimits{})
+	if err != nil {
+		t.Fatalf("ScanEvents over a wide unterminated tail: %v", err)
+	}
+	if len(events) != 1 || len(events[0].JobID) != largeJournalCommand {
+		t.Fatalf("ScanEvents returned %d events, want the one wide record intact", len(events))
 	}
 }

@@ -486,7 +486,7 @@ func CheckTranscriptHeader(transcriptPath string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	_, err = transcript.ReadHeader(context.Background(), bufio.NewReader(f), 128<<20)
+	_, err = transcript.ReadHeader(context.Background(), bufio.NewReader(f), transcript.DefaultMaxLineBytes)
 	return err
 }
 

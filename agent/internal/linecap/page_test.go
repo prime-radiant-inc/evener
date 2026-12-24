@@ -3,9 +3,11 @@ package linecap
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -154,4 +156,39 @@ type countingPageFile struct {
 func (c *countingPageFile) Read(p []byte) (int, error) {
 	*c.reads++
 	return c.pageFile.Read(p)
+}
+
+// TestReadJournalPageCarriesAWideLineInLinearMemory pins that paging one line
+// through many small pages allocates in proportion to the line, not to the line
+// times the number of pages: each page extends the retained partial line in
+// place rather than copying it. It is not parallel so the allocation counter
+// sees only this read.
+func TestReadJournalPageCarriesAWideLineInLinearMemory(t *testing.T) {
+	const width = 8 << 20
+	const page = 32 << 10
+	path := filepath.Join(t.TempDir(), "journal")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", width)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var cursor JournalCursor
+	var got []JournalLine
+	for {
+		lines, done, err := ReadJournalPage(context.Background(), path, &cursor, page, 1, math.MaxInt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, lines...)
+		if done {
+			break
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if len(got) != 1 || len(got[0].Bytes) != width {
+		t.Fatalf("read %d lines, want the one wide line intact", len(got))
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 16*width {
+		t.Fatalf("allocated %d bytes to page a %d-byte line, want under %d", allocated, width, 16*width)
+	}
 }

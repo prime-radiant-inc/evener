@@ -781,7 +781,7 @@ func TestFullReadSettlesADuplicatedCallIDLikeTheIndex(t *testing.T) {
 func fullReadTurns(t testing.TB, fx fixture) []appwire.Turn {
 	t.Helper()
 	reg := apptranscript.NewToolCallRegistry()
-	proj, err := apptranscript.ItemTurnProjectionFromFile(writeFixture(t, fx), testMaxLineBytes, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
+	proj, err := apptranscript.ItemTurnProjectionFromFile(writeFixture(t, fx), transcript.DefaultMaxLineBytes, func(turn schema.Turn, turnID string, entryIndex int) []appwire.ThreadItem {
 		items, _ := apptranscript.ProjectTurnParts(turnID, entryIndex, turn, reg, nil, nil)
 		return items
 	})

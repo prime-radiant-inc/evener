@@ -72,40 +72,19 @@ func TestDiscoverTranscriptsWalkError(t *testing.T) {
 	}
 }
 
-// writeOversizedLineFile returns a file whose first line exceeds
-// transcript.DefaultMaxLineBytes. It is sparse: the reader needs the length, not
-// 128 MiB of written bytes, which cost seconds on a loaded runner.
-func writeOversizedLineFile(t *testing.T) string {
+// unreadableTranscriptPath returns a path that opens and stats but fails its
+// first read: a directory.
+func unreadableTranscriptPath(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "oversized.jsonl")
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const size = transcript.DefaultMaxLineBytes + 10
-	if err := file.Truncate(size); err != nil {
-		t.Fatal(err)
-	}
-	// The reader reports the overlong line once it reaches the newline.
-	if _, err := file.WriteAt([]byte{'\n'}, size-1); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return t.TempDir()
 }
 
 // TestInspectTranscriptHeaderReadError covers the ReadLine error path in
-// inspectTranscriptHeader by providing a file with an oversized line.
+// inspectTranscriptHeader by providing a transcript whose read fails.
 func TestInspectTranscriptHeaderReadError(t *testing.T) {
-	path := writeOversizedLineFile(t)
-	_, _, err := inspectTranscriptHeader(path)
-	if err == nil {
-		t.Fatalf("inspectTranscriptHeader with oversized line should error")
-	}
-	if !errors.Is(err, transcript.ErrLineTooLong) {
-		t.Fatalf("error = %v, want ErrLineTooLong", err)
+	path := unreadableTranscriptPath(t)
+	if _, _, err := inspectTranscriptHeader(path); err == nil {
+		t.Fatalf("inspectTranscriptHeader with a failing read should error")
 	}
 }
 
@@ -127,10 +106,10 @@ func TestInspectTranscriptHeaderCurrentVersionDecodeError(t *testing.T) {
 
 // TestPrepareTranscriptReadError covers the ReadLine error path.
 func TestPrepareTranscriptReadError(t *testing.T) {
-	path := writeOversizedLineFile(t)
+	path := unreadableTranscriptPath(t)
 	_, err := prepareTranscript(path)
 	if err == nil {
-		t.Fatalf("prepareTranscript with oversized line should error")
+		t.Fatalf("prepareTranscript with a failing read should error")
 	}
 }
 

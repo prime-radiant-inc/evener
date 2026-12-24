@@ -24,7 +24,7 @@ const resumeDecodeMaxWorkers = 16
 // decode at once, so a pool of resumeDecodeMaxWorkers cannot hold that many
 // maximum-size records. A single line larger than the whole budget is admitted
 // once the budget is otherwise empty (see resumeDecodeBudget.acquire), because
-// DefaultMaxLineBytes allows one 128 MB record.
+// DefaultMaxLineBytes places no limit on one record.
 const resumeDecodeInFlightBytes = 64 << 20
 
 // resumeDecodeBatchBytes is how many bytes of entry lines the scan gathers

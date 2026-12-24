@@ -86,7 +86,7 @@ func TestDerivedTotalsNeverDisagreeAfterAnExtension(t *testing.T) {
 		// The extension extended (rebuilt would be exact); the guard must report
 		// the totals unavailable so the caller falls back to the scan, never a
 		// figure the scan would not produce.
-		sanityUsage, sanityFailures, _ := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, testMaxLineBytes, 0)
+		sanityUsage, sanityFailures, _ := apptranscript.NewTurnCache().DerivedTotalsFromFile(path, transcript.DefaultMaxLineBytes, 0)
 		t.Fatalf("DerivedTotals after an inexact extension = (%+v, %d) err=%v, want ErrDerivedTotalsUnavailable (scan says %+v, %d; rebuilds=%d)",
 			gotUsage, gotFailures, derivedErr, sanityUsage, sanityFailures, x.rebuilds)
 	}

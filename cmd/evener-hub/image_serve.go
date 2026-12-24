@@ -100,9 +100,7 @@ func findImageInTranscript(path, wantSha string) ([]byte, string, bool, error) {
 
 // sessionImageRecordOverhead is the space the largest legitimate record may
 // spend on everything that is not image payload — turn text, sibling tool
-// results, JSON scaffolding. It is the same 1 MiB allowance the line cap itself
-// carries for the wire's maximum image payload (see
-// appwire_validation_test.go's TestTranscriptJSONLMaxLineCoversMaxImagePayload).
+// results, JSON scaffolding.
 const sessionImageRecordOverhead = 1024 * 1024
 
 // sessionImageBounds is the bound the evener/session/image method reads under:

@@ -6,19 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 
 	"primeradiant.com/evener/agent/internal/linecap"
 )
 
-// DefaultMaxLineBytes is the per-line cap ScanEvents/ScanEventsFrom apply
-// when a call leaves ScanLimits.MaxLineBytes at 0. 128 MiB — a
-// delegate_created event embeds the full frozen role prompt and skill
-// bodies (agent/internal/delegatestore/record.go), so a single legitimate
-// batch line is larger than jobstore's, but still nowhere near this: it
-// exists to bound a single pathologically long or corrupt line's memory
-// cost, independent of however large the surrounding file legitimately is.
-const DefaultMaxLineBytes = 128 << 20
+// DefaultMaxLineBytes is the per-line bound ScanEvents/ScanEventsFrom apply
+// when a call leaves ScanLimits.MaxLineBytes at 0, and it places no limit: the
+// store never refuses a batch, and a delegate_created event embeds the full
+// frozen role prompt and skill bodies (agent/internal/delegatestore/record.go),
+// so a reader of the journal must accept every line the store can write. A
+// caller that wants a memory budget for one line sets MaxLineBytes itself and
+// handles ErrLineTooLong.
+const DefaultMaxLineBytes = math.MaxInt
 
 // openScanEventsFile opens a journal for scanning; a test swaps it to
 // observe the reads a scan issues. Production never assigns it.
@@ -31,28 +32,24 @@ type ReadDiagnostics struct {
 }
 
 // ScanLimits bounds a context-aware journal scan. A zero value performs an
-// unbounded scan (matching ReadEventsWithDiagnostics' behavior), except for
-// MaxLineBytes, which always applies (defaulting to DefaultMaxLineBytes) —
-// a single line's memory cost is bounded unconditionally, not opt-in.
+// unbounded scan, matching ReadEventsWithDiagnostics' behavior.
 type ScanLimits struct {
 	// MaxBytes and MaxEvents are optional, whole-file safety valves — 0
 	// means unlimited. The job-activity loader (the incremental-fold path)
 	// does not set them: an append-only journal folding to O(new events)
 	// per request has no reason to cut a legitimate root's delegate
-	// history short at a fixed size, so these are not pathology tripwires
-	// the way MaxLineBytes is. They remain available for a caller that
-	// wants a hard whole-file ceiling regardless. MaxEvents is checked
+	// history short at a fixed size. They remain available for a caller
+	// that wants a hard whole-file ceiling regardless. MaxEvents is checked
 	// once per BATCH LINE, not per event (see ScanEventsFrom) — a batch
 	// that pushes the count over the limit is still retained in full, so
 	// the final count can exceed MaxEvents by up to one batch's worth:
 	// truncating mid-batch is not safe for fold semantics.
 	MaxBytes  int64
 	MaxEvents int
-	// MaxLineBytes bounds a single line's memory cost independently of
-	// MaxBytes/MaxEvents — see DefaultMaxLineBytes. Unlike those two, this
-	// is not a truncation knob: exceeding it always reports ErrLineTooLong
-	// and returns no partial result, because a single line that long is
-	// corruption, not a legitimately large journal.
+	// MaxLineBytes, when positive, bounds a single line's memory cost
+	// independently of MaxBytes/MaxEvents — see DefaultMaxLineBytes. Unlike
+	// those two, this is not a truncation knob: exceeding it always reports
+	// ErrLineTooLong and returns no partial result.
 	MaxLineBytes int64
 }
 
@@ -125,8 +122,8 @@ func ScanEvents(ctx context.Context, path string, limits ScanLimits) ([]Event, R
 //
 // It streams the journal line by line via bufio.Reader instead of reading it
 // whole, checking ctx between records so a canceled request stops before
-// finishing a large delta, and bounds a single line's memory cost via
-// MaxLineBytes independently of the file's total size (see ScanLimits).
+// finishing a large delta. A caller that sets MaxLineBytes bounds a single
+// line's memory cost independently of the file's total size (see ScanLimits).
 //
 // toOffset is where this call actually got to: just past the last complete,
 // newline-terminated batch line it consumed. It is never mid-line, and it
@@ -242,10 +239,9 @@ func ScanEventsFrom(ctx context.Context, path string, fromOffset int64, limits S
 			return nil, 0, ReadDiagnostics{}, err
 		}
 		// Checked before reading the next line, not just before decoding
-		// it: a MaxEvents-only scan (MaxLineBytes left at its generous
-		// default) could otherwise still pay the cost of buffering an
-		// oversized next line — up to MaxLineBytes — only to discover
-		// afterward the budget was already spent. See
+		// it: a MaxEvents-only scan could otherwise still pay the cost of
+		// buffering an oversized next line only to discover afterward the
+		// budget was already spent. See
 		// TestScanEvents_StopsBeforeReadingOnceEventBudgetExhausted.
 		if limits.MaxEvents > 0 && len(events) >= limits.MaxEvents {
 			if err := ctx.Err(); err != nil {
