@@ -54,7 +54,7 @@ export type MemberAnchorAttributes = HTMLAttributes<HTMLDivElement> & {
 
 export function ToolRunGroup(props: ToolRunGroupProps) {
   const { run, sessionRef, renderContext, thread } = props;
-  const context = useTranscriptRenderContext();
+  const context = useTranscriptRenderContext(renderContext);
   const { config } = context;
   const scope = disclosureScopeForSession(context, sessionRef);
   const disclosureKey = scopedDisclosureId(scope, run.id);
@@ -74,7 +74,7 @@ export function ToolRunGroup(props: ToolRunGroupProps) {
       )}
       summary={<span className={CLASS.label}>{runLabel(run, toolRendererFor, { cwd: thread?.cwd })}</span>}
     >
-      <ToolRunBody {...props} renderContext={renderContext ?? context} />
+      <ToolRunBody {...props} renderContext={context} />
     </Disclosure>
   );
 }

@@ -1604,6 +1604,10 @@ Each web pane prepares one transcript for the reader, Find and navigation.
 A change at the live end can reuse earlier turns when their bodies, source
 order and display settings still match. The pane recomputes groups that cross
 a changed turn and keeps reading anchors whose inputs still match.
+The pane owns the set of disclosures used by Full mode. Adding a sibling
+doesn't change a settled thought's display settings. The reader reuses the
+content checks for unchanged thoughts and tool calls, but still checks which
+thought is live and which bodies are missing.
 
 Streamed text and replacement bodies reach mounted rows immediately. A row
 that keeps its size and position needs no new list measurement. A change in

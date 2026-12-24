@@ -454,6 +454,37 @@ describe("transcriptRowsForProjection action groups", () => {
     expect(footer.showTurnSeparator).toBe(true);
   });
 
+  test("a growing intent group only rechecks suppression for changed calls", () => {
+    let reads = 0;
+    const view = {
+      ...item("task", "commandExecution", { argumentsJSON: JSON.stringify({ action: "view" }) }),
+      get toolName() {
+        reads++;
+        return "task_list";
+      },
+    };
+    const call = readCall("call", "turn_1");
+    const later = readCall("later", "turn_1");
+    const project = (items: ItemModel[]) =>
+      projectThread(threadWith([{ id: "turn_1", status: "inProgress", items }]), preset("intent"));
+    const initial = project([view, call]);
+    const appended = project([view, call, later]);
+    const changed = project([readCall(view.id, "turn_1"), call, later]);
+    const plan = createTranscriptRowPlanner();
+    const members = (projection: TranscriptProjection) => {
+      const [group] = plan(projection);
+      if (group?.kind !== "intentGroup") throw new Error("missing action group");
+      return group.entries.map((entry) => entry.item.id);
+    };
+    reads = 0;
+    expect(members(initial)).toEqual([call.id]);
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    expect(members(appended)).toEqual([call.id, later.id]);
+    expect(members(changed)).toEqual([view.id, call.id, later.id]);
+    expect(reads).toBe(0);
+  });
+
   test("a suppressed call does not form a ghost action group or swallow an adjacent thought", () => {
     const thought = item("thought", "reasoning", { reasoningSummaries: [["a thought"]] });
     const view = item("task_view", "commandExecution", {

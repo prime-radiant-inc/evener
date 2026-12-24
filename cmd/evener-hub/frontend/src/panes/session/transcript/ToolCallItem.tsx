@@ -11,7 +11,6 @@ import { DisplayBody } from "./tools/displayHtml";
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 import { hasErrorText, isExitOnly, parseArgs, scopedDisclosureId, str, toolExitCode } from "@evener/appwire-client";
 import { memo, useEffect, useId, useLayoutEffect, useState } from "react";
-import { layerHydratedItem } from "../../../stores/bodyHydrator";
 import { useThreadsStore } from "../../../stores/threads";
 import {
   disclosureScopeForSession,
@@ -31,7 +30,7 @@ import {
   holdsNeedle,
   toolCallTexts,
 } from "../find/toolCallHits";
-import { useBodyHydration, useBodyHydratorRevision } from "./bodyHydration";
+import { useBodyHydration, useHydratedItem } from "./bodyHydration";
 import { clipCodePoints } from "./clipCodePoints";
 import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import { ImageGallery } from "./flow/ImageGallery";
@@ -324,10 +323,9 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
   // high-priority disclosure read, and render the house placeholder until the
   // body arrives. A collapsed row never asks.
   const hydrator = useBodyHydration();
-  useBodyHydratorRevision(hydrator);
+  const hydratedItem = useHydratedItem(item, hydrator);
   const omittedBody = item.bodyOmitted === true;
-  const hydratedItem = layerHydratedItem(item, hydrator);
-  const hydrating = expanded && omittedBody && hydrator?.bodyFor(item) === undefined;
+  const hydrating = expanded && hydratedItem.bodyOmitted === true;
   // An outlined delegate already names its child, so the card can mount and
   // watch immediately; only the receipt text still needs the fetch.
   const outlinedDelegate = item.outlineMeta?.delegate?.delegateId !== undefined;

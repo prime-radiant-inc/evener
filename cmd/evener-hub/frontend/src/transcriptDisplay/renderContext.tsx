@@ -11,7 +11,7 @@ import {
   normalizeConfig,
   type TranscriptDisplayConfigV1,
 } from "@evener/appwire-client";
-import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import { createContext, type ReactNode, use, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { beginDisclosureBaseline } from "../widgets/disclosure/disclosureStore";
 import { EntityViewsProvider, type ObserveJobStatus } from "./entityViews";
 
@@ -310,7 +310,7 @@ export function useOptionalTranscriptRenderContext(): TranscriptRenderContextVal
   return useContext(TranscriptRenderContext);
 }
 
-/** Renderer hook with a stable compatibility default for direct leaf tests. */
-export function useTranscriptRenderContext(): TranscriptRenderContextValue {
-  return useOptionalTranscriptRenderContext() ?? DEFAULT_CONTEXT;
+/** A row with its own display inputs need not subscribe to every thread or disclosure inventory change. */
+export function useTranscriptRenderContext(supplied?: TranscriptRenderContextValue): TranscriptRenderContextValue {
+  return supplied ?? use(TranscriptRenderContext) ?? DEFAULT_CONTEXT;
 }
