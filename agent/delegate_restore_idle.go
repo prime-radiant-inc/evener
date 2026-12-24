@@ -116,6 +116,7 @@ func (runtime delegateRuntime) restoreIdle(started delegateStartCommit) (*subage
 		// sandboxed delegate may expand that layer through the process environment
 		// only if the layer still says what this process saw.
 		StartupMCPProjectEvidence: s.startupMCPProjectLayer(),
+		ApproveProjectMCP:         s.cfg.ApproveProjectMCP,
 		TurnEndsProcess:           s.cfg.TurnEndsProcess,
 		ForceRealIO:               s.cfg.ForceRealIO,
 		artifactStore:             s.artifactStore,

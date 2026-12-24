@@ -479,7 +479,7 @@ func TestDiscoverMCPConfigs_GlobalAndProject(t *testing.T) {
 	// Use a fake env that returns projDir as git root.
 	env := &agenttest.FakeEnv{WorkDir: projDir, GitRoot: projDir}
 
-	configs, warnings, err := Discover(env, nil, nil)
+	configs, warnings, err := Discover(env, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -529,7 +529,7 @@ func TestDiscoverRefusesProjectLayerCommandExpressions(t *testing.T) {
 	}
 	env := &agenttest.FakeEnv{WorkDir: projDir, GitRoot: projDir}
 
-	configs, warnings, err := Discover(env, nil, nil)
+	configs, warnings, err := Discover(env, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -569,7 +569,7 @@ func TestDiscoverRefusesProjectLayerCommandWithSyntaxError(t *testing.T) {
 	}
 	env := &agenttest.FakeEnv{WorkDir: projDir, GitRoot: projDir}
 
-	configs, warnings, err := Discover(env, nil, nil)
+	configs, warnings, err := Discover(env, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -646,7 +646,7 @@ func TestDiscoverMCPConfigs_CLIOverrides(t *testing.T) {
 
 	env := &agenttest.FakeEnv{WorkDir: dir, GitRoot: ""}
 
-	configs, warnings, err := Discover(env, []string{cliFile}, []string{"inline-tool:itool --flag"})
+	configs, warnings, err := Discover(env, []string{cliFile}, []string{"inline-tool:itool --flag"}, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -689,7 +689,7 @@ func TestDiscoverWarn_GlobalMalformedJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	configs, warnings, err := Discover(nil, nil, nil)
+	configs, warnings, err := Discover(nil, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected fatal error: %v", err)
 	}
@@ -724,7 +724,7 @@ func TestDiscoverWarn_GlobalUnsetVar(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	configs, warnings, err := Discover(nil, nil, nil)
+	configs, warnings, err := Discover(nil, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected fatal error: %v", err)
 	}
@@ -747,7 +747,7 @@ func TestDiscoverMissing_GlobalFile(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", globalDir)
 	// Deliberately no evener/mcp.json written: the global file does not exist.
 
-	configs, warnings, err := Discover(nil, nil, nil)
+	configs, warnings, err := Discover(nil, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected fatal error: %v", err)
 	}
@@ -791,7 +791,7 @@ func TestDiscover_GlobalUnsetVarKeepsHealthyServers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	configs, _, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(nil, nil, nil, nil, false, false)
+	configs, _, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(nil, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discovery: %v", err)
 	}
@@ -811,7 +811,7 @@ func TestDiscover_GlobalUnsetVarKeepsHealthyServers(t *testing.T) {
 
 	// With the variable set, the same bytes yield both servers and no warning.
 	t.Setenv("MCP_PROVISION_MISSING_TOKEN", "provision-token")
-	configs, _, evidence, warnings, err = DiscoverWithCLIOnlyAndEvidenceForProjectEnv(nil, nil, nil, nil, false, false)
+	configs, _, evidence, warnings, err = DiscoverWithCLIOnlyAndEvidenceForProjectEnv(nil, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discovery with the token set: %v", err)
 	}
@@ -911,7 +911,7 @@ func TestDiscoverMCPConfigs_HidesUserGlobalWhenNoUserSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	configs, warnings, err := Discover(&agenttest.FakeEnv{WorkDir: projDir, GitRoot: projDir}, nil, nil)
+	configs, warnings, err := Discover(&agenttest.FakeEnv{WorkDir: projDir, GitRoot: projDir}, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -959,7 +959,7 @@ func TestDiscoverWithLaunchEnv_OverlayXDGRoutesGlobalLayer(t *testing.T) {
 	writeGlobalMCPConfigAt(t, launchRoot, "launch-global", "l-tool")
 
 	configs, warnings, err := DiscoverWithLaunchEnv(nil, nil, nil,
-		map[string]string{"XDG_CONFIG_HOME": launchRoot})
+		map[string]string{"XDG_CONFIG_HOME": launchRoot}, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -991,7 +991,7 @@ func TestDiscoverWithLaunchEnv_OverlayHOMERoutesGlobalLayer(t *testing.T) {
 	writeGlobalMCPConfigAt(t, filepath.Join(launchHome, ".config"), "launch-global", "l-tool")
 
 	configs, warnings, err := DiscoverWithLaunchEnv(nil, nil, nil,
-		map[string]string{"HOME": launchHome})
+		map[string]string{"HOME": launchHome}, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1013,7 +1013,7 @@ func TestDiscoverWithLaunchEnv_OverlayNoUserSkillsHidesGlobalLayer(t *testing.T)
 	writeGlobalMCPConfigAt(t, processRoot, "process-global", "p-tool")
 
 	configs, warnings, err := DiscoverWithLaunchEnv(nil, nil, nil,
-		map[string]string{envvars.EVENERNoUserSkills.Name: "1"})
+		map[string]string{envvars.EVENERNoUserSkills.Name: "1"}, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1048,7 +1048,7 @@ func TestDiscoverWithLaunchEnv_CommandExpressionsRunUnderOverlayEnv(t *testing.T
 	}
 
 	configs, warnings, err := DiscoverWithLaunchEnv(nil, []string{path}, nil,
-		map[string]string{binVar: "/usr/bin/true"})
+		map[string]string{binVar: "/usr/bin/true"}, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1088,7 +1088,7 @@ func TestDiscoverWithLaunchEnv_ProjectLayerDoesNotReadProcessEnv(t *testing.T) {
 	}
 	env := &agenttest.FakeEnv{WorkDir: projDir, GitRoot: projDir}
 
-	configs, warnings, err := DiscoverWithLaunchEnv(env, nil, nil, nil)
+	configs, warnings, err := DiscoverWithLaunchEnv(env, nil, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1122,7 +1122,7 @@ func TestDiscoverWithLaunchEnv_ProjectLayerReadsLaunchOverlay(t *testing.T) {
 	}
 	env := &agenttest.FakeEnv{WorkDir: projDir, GitRoot: projDir}
 
-	configs, warnings, err := DiscoverWithLaunchEnv(env, nil, nil, map[string]string{binName: "overlay-bin"})
+	configs, warnings, err := DiscoverWithLaunchEnv(env, nil, nil, map[string]string{binName: "overlay-bin"}, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1157,7 +1157,7 @@ func TestDiscover_ProjectLayerReadsProcessEnv(t *testing.T) {
 	}
 	env := &agenttest.FakeEnv{WorkDir: projDir, GitRoot: projDir}
 
-	configs, warnings, err := Discover(env, nil, nil)
+	configs, warnings, err := Discover(env, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1222,7 +1222,7 @@ func TestDiscoverForProjectEnv_SandboxedDelegateRefusesNewlyDiscoveredProjectLay
 		t.Fatal(err)
 	}
 
-	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startupProject, true, false)
+	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startupProject, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1255,7 +1255,7 @@ func TestDiscoverForProjectEnv_SandboxedDelegateRefusesNewlyDiscoveredProjectLay
 		t.Fatal(err)
 	}
 	literalConfigs, _, _, literalWarnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
-		&agenttest.FakeEnv{WorkDir: literalRoot, GitRoot: literalRoot}, nil, nil, &startupProject, true, false)
+		&agenttest.FakeEnv{WorkDir: literalRoot, GitRoot: literalRoot}, nil, nil, &startupProject, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1304,7 +1304,7 @@ func TestDiscoverForProjectEnv_SandboxedDelegateKeepsAuthorizedStartupLayer(t *t
 	// Startup evidence is captured through production discovery, so the fixture
 	// records exactly the path, digest, and repository identity a real session's
 	// startup read would have recorded.
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -1316,7 +1316,7 @@ func TestDiscoverForProjectEnv_SandboxedDelegateKeepsAuthorizedStartupLayer(t *t
 		t.Fatalf("the fixture did not reproduce the canonicalization it exists to cover: recorded path %q is the unresolved spelling", startup.Path)
 	}
 
-	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false)
+	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1386,7 +1386,7 @@ func TestDiscoverForProjectEnv_WorktreeOfSameRepositoryKeepsAuthorizedLayer(t *t
 	wt := linkedWorktreeOf(t, main)
 
 	mainEnv := execenv.NewLocalExecutionEnvironment(main)
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(mainEnv, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(mainEnv, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -1405,7 +1405,7 @@ func TestDiscoverForProjectEnv_WorktreeOfSameRepositoryKeepsAuthorizedLayer(t *t
 		t.Fatalf("fixture is wrong: worktree repository identity = %q, want the startup's %q", got, startup.RepoRoot)
 	}
 
-	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(wtEnv, nil, nil, &startup, true, false)
+	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(wtEnv, nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1703,7 +1703,7 @@ func TestDiscoverForProjectEnv_WorktreeOfSameRepositoryWithModifiedBytesIsRefuse
 	wt := linkedWorktreeOf(t, main)
 
 	mainEnv := execenv.NewLocalExecutionEnvironment(main)
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(mainEnv, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(mainEnv, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -1723,7 +1723,7 @@ func TestDiscoverForProjectEnv_WorktreeOfSameRepositoryWithModifiedBytesIsRefuse
 	}
 
 	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
-		execenv.NewLocalExecutionEnvironment(wt), nil, nil, &startup, true, false)
+		execenv.NewLocalExecutionEnvironment(wt), nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1753,7 +1753,7 @@ func TestDiscoverForProjectEnv_UnrelatedRepositoryWithIdenticalBytesIsRefused(t 
 	other := projectLayerRepo(t, body)
 
 	mainEnv := execenv.NewLocalExecutionEnvironment(main)
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(mainEnv, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(mainEnv, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -1766,7 +1766,7 @@ func TestDiscoverForProjectEnv_UnrelatedRepositoryWithIdenticalBytesIsRefused(t 
 		t.Fatalf("fixture is wrong: unrelated project path = %q, startup path = %q", otherPath, startup.Path)
 	}
 
-	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(otherEnv, nil, nil, &startup, true, false)
+	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(otherEnv, nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1801,7 +1801,7 @@ func TestDiscoverForProjectEnv_RecordedAbsentDoesNotAuthorizeLaterFile(t *testin
 	// Recorded absent: the path resolved, and no file was there.
 	startup := LayerEvidence{Path: projectPath}
 
-	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false)
+	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1960,7 +1960,7 @@ func TestProjectLayerAuthorizationReadsTheFileOnce(t *testing.T) {
 	// spelling names a different path than the authorization check resolves and
 	// nothing would be eligible. This read happens before the seam is installed,
 	// so it is not the read the count below is about.
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -1979,7 +1979,7 @@ func TestProjectLayerAuthorizationReadsTheFileOnce(t *testing.T) {
 	seam := &readCountSeam{path: startup.Path, body: authorizedBody, later: poisoned}
 	seam.install(t)
 
-	configs, _, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false)
+	configs, _, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2077,7 +2077,7 @@ func TestDiscoverForProjectEnv_PartiallyAuthorizesModifiedProjectLayer(t *testin
 	// Startup evidence comes from production discovery so the recorded path is
 	// the canonicalized one the authorization check will resolve (see
 	// TestProjectLayerAuthorizationReadsTheFileOnce).
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -2109,7 +2109,7 @@ func TestDiscoverForProjectEnv_PartiallyAuthorizesModifiedProjectLayer(t *testin
 		t.Fatal("fixture is wrong: the unchanged entry's digest moved, so this test could not show per-server matching")
 	}
 
-	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false)
+	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2169,7 +2169,7 @@ func TestDiscoverForProjectEnv_NoNetRefusesUnauthorizedRemoteProjectServer(t *te
 	// Startup evidence comes from production discovery so the recorded path is
 	// the canonicalized one the authorization check will resolve (see
 	// TestProjectLayerAuthorizationReadsTheFileOnce).
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -2193,7 +2193,7 @@ func TestDiscoverForProjectEnv_NoNetRefusesUnauthorizedRemoteProjectServer(t *te
 		t.Fatal(err)
 	}
 
-	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, true)
+	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, true, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2221,7 +2221,7 @@ func TestDiscoverForProjectEnv_NoNetRefusesUnauthorizedRemoteProjectServer(t *te
 
 	// And the same layer with the network ENABLED keeps them: the refusal is the
 	// network fact, not a blanket ban on unauthorized remote servers.
-	configs, _, _, _, err = DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false)
+	configs, _, _, _, err = DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2289,7 +2289,7 @@ func TestDiscover_GlobalExpansionFailureIsInconclusive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	configs, reach, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, []string{cliPath}, nil, nil, false, false)
+	configs, reach, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, []string{cliPath}, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2320,7 +2320,7 @@ func TestDiscover_GlobalExpansionFailureIsInconclusive(t *testing.T) {
 	// delegate's fresh discovery and the owner's stale classification really would
 	// disagree about "shared".
 	recovered = true
-	childConfigs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, true, false)
+	childConfigs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("child discovery: %v", err)
 	}
@@ -2334,7 +2334,7 @@ func TestDiscover_GlobalExpansionFailureIsInconclusive(t *testing.T) {
 	// workspaces and nothing here would notice.
 	absentDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", absentDir)
-	_, _, absentEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, absentEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("absent discovery: %v", err)
 	}
@@ -2393,7 +2393,7 @@ func TestDiscoverForProjectEnv_ParseFailedProjectLayerIsInconclusive(t *testing.
 	}
 	env := &agenttest.FakeEnv{WorkDir: root, GitRoot: root}
 
-	configs, reach, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, []string{cliPath}, nil, nil, false, false)
+	configs, reach, evidence, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, []string{cliPath}, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2424,7 +2424,7 @@ func TestDiscoverForProjectEnv_ParseFailedProjectLayerIsInconclusive(t *testing.
 	// The other half of the claim, checked rather than asserted in prose: the
 	// sandboxed child really does parse this file entry by entry and register
 	// the name the parent called CLI-only.
-	childConfigs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, true, false)
+	childConfigs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("child discovery: %v", err)
 	}
@@ -2438,7 +2438,7 @@ func TestDiscoverForProjectEnv_ParseFailedProjectLayerIsInconclusive(t *testing.
 	// workspaces and nothing here would notice.
 	absentRoot := symlinkedWorkspace(t)
 	absentEnv := &agenttest.FakeEnv{WorkDir: absentRoot, GitRoot: absentRoot}
-	_, _, absentEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(absentEnv, nil, nil, nil, false, false)
+	_, _, absentEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(absentEnv, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("absent discovery: %v", err)
 	}
@@ -2484,7 +2484,7 @@ func TestDiscoverForProjectEnv_UnauthorizedStdioProjectServerDeniesNetworkExcept
 	}
 	env := execenv.NewLocalExecutionEnvironment(root)
 
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -2503,7 +2503,7 @@ func TestDiscoverForProjectEnv_UnauthorizedStdioProjectServerDeniesNetworkExcept
 		t.Fatal(err)
 	}
 
-	configs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, true)
+	configs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, true, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2533,7 +2533,7 @@ func TestDiscoverForProjectEnv_UnauthorizedStdioProjectServerDeniesNetworkExcept
 	// ordinary confinement on a policy that already allows egress emits the same
 	// argv as the trusted-infrastructure carve-out does, so nothing changes for
 	// a session whose sandbox has network on.
-	configs, _, _, _, err = DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false)
+	configs, _, _, _, err = DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2544,7 +2544,7 @@ func TestDiscoverForProjectEnv_UnauthorizedStdioProjectServerDeniesNetworkExcept
 
 	// And an UNSANDBOXED session is untouched: it has no trust split, so no
 	// entry is marked.
-	configs, _, _, _, err = DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, false, true)
+	configs, _, _, _, err = DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, false, true, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2572,7 +2572,7 @@ func TestProjectLayerEvidenceRecordsPerServerDigests(t *testing.T) {
 	}
 
 	_, _, evidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
-		&agenttest.FakeEnv{WorkDir: root, GitRoot: root}, nil, nil, nil, false, false)
+		&agenttest.FakeEnv{WorkDir: root, GitRoot: root}, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2631,7 +2631,7 @@ func TestDiscoverForProjectEnv_NestedRepositoryInsideSandboxedSessionIsRefused(t
 	sharedEnv := execenv.NewLocalExecutionEnvironment(sessionDir)
 
 	// Startup discovery runs against the ENCLOSING repository's layer.
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(sharedEnv, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(sharedEnv, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -2669,7 +2669,7 @@ func TestDiscoverForProjectEnv_NestedRepositoryInsideSandboxedSessionIsRefused(t
 	// The delegate is constructed from the SESSION's own environment: the shared
 	// one whose memo holds the enclosing identity. Its working directory is the
 	// subdirectory that has since become its own repository.
-	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(sharedEnv, nil, nil, &startup, true, true)
+	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(sharedEnv, nil, nil, &startup, true, true, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2706,7 +2706,7 @@ func TestDiscoverForProjectEnv_NestedRepositoryInsideSandboxedSessionIsRefused(t
 	// layer is still authorized, or the test would pass for a broken
 	// authorization rule rather than for the nested-identity fix.
 	mainConfigs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
-		execenv.NewLocalExecutionEnvironment(main), nil, nil, &startup, true, true)
+		execenv.NewLocalExecutionEnvironment(main), nil, nil, &startup, true, true, approveAll)
 	if err != nil {
 		t.Fatalf("enclosing discovery: %v", err)
 	}
@@ -2741,7 +2741,7 @@ func TestDiscoverForProjectEnv_LinkedWorktreeOfSessionRepositoryKeepsAuthorizati
 		t.Fatal(err)
 	}
 	sharedEnv := execenv.NewLocalExecutionEnvironment(sessionDir)
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(sharedEnv, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(sharedEnv, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -2763,7 +2763,7 @@ func TestDiscoverForProjectEnv_LinkedWorktreeOfSessionRepositoryKeepsAuthorizati
 	}
 
 	configs, _, _, warnings, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
-		execenv.NewLocalExecutionEnvironment(wt), nil, nil, &startup, true, false)
+		execenv.NewLocalExecutionEnvironment(wt), nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2882,7 +2882,7 @@ func TestDiscoverForProjectEnv_SandboxedDelegateDisablesOAuthOnUnauthorizedNetwo
 	}}`
 	repo := projectLayerRepo(t, initial)
 	env := execenv.NewLocalExecutionEnvironment(repo)
-	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("startup discovery: %v", err)
 	}
@@ -2900,7 +2900,7 @@ func TestDiscoverForProjectEnv_SandboxedDelegateDisablesOAuthOnUnauthorizedNetwo
 		t.Fatalf("write mutated mcp.json: %v", err)
 	}
 
-	configs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false)
+	configs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false, approveAll)
 	if err != nil {
 		t.Fatalf("delegate discovery (net enabled): %v", err)
 	}
@@ -2926,3 +2926,6 @@ func TestDiscoverForProjectEnv_SandboxedDelegateDisablesOAuthOnUnauthorizedNetwo
 		t.Fatalf("static header lost: %+v", byName["unauthz-static"].Headers)
 	}
 }
+
+// approveAll is a user who approved every project config.
+func approveAll(string, []byte) bool { return true }

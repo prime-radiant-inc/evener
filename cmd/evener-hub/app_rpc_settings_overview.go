@@ -147,6 +147,7 @@ func mcpOverviewResolveInputs(cfg hubcore.WebConfig, dir string, tolerantOAuth b
 		PluginDirs:     pluginDirs,
 		TolerantOAuth:  tolerantOAuth,
 		TargetServer:   targetServer,
+		ApproveProject: launchconfig.ApprovedProjectMCP(hubLaunchConfigRoot(cfg)),
 	}, diagnostics, launchErr
 }
 

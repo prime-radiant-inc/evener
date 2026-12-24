@@ -910,11 +910,13 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 				"oauth": map[string]any{"clientId": "config-client"},
 			},
 		})
+		launchRoot := t.TempDir()
+		approveProjectMCP(t, launchRoot, projectDir)
 		client := startHubOAuthRPC(t, hubcore.WebConfig{
 			MCPOAuthStoreRoot:  storeRoot,
 			MCPOAuthHTTPClient: httpClient,
 			MCPDiscoveryDir:    t.TempDir(),
-			LaunchConfigRoot:   t.TempDir(),
+			LaunchConfigRoot:   launchRoot,
 		})
 		var login appwire.MCPServerOAuthLoginResponse
 		if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{
@@ -933,6 +935,7 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 				"oauth": map[string]any{"clientId": "other-client"},
 			},
 		})
+		approveProjectMCP(t, launchRoot, projectDir)
 		redirect := hubOAuthRedirect(t, login.RedirectURI, "stale-code", query.Get("state"), oauth.URL)
 		var complete appwire.MCPServerOAuthCompleteResponse
 		if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthComplete, appwire.MCPServerOAuthCompleteParams{

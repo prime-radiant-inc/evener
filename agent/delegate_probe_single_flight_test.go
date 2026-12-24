@@ -83,7 +83,7 @@ func TestProbeKeepsOneOutstandingCheckPerWorkspace(t *testing.T) {
 	// the global layer's recorded path empty while hermeticInfraEnv resolves a
 	// nonempty one, so the check would answer at the global comparison and never
 	// reach the git call the stall lives in.
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(local, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(local, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestProbeKeepsOneOutstandingCheckPerWorkspace(t *testing.T) {
 	runInfraGit(t, otherRoot, "init", "-q")
 	writeInfraFile(t, filepath.Join(otherRoot, ".evener", "mcp.json"), `{"mcpServers":{"svc":{"command":"/bin/a"}}}`, 0o644)
 	healthy := execenv.NewLocalExecutionEnvironment(otherRoot)
-	_, _, healthyEvidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(healthy, nil, nil, nil, false, false)
+	_, _, healthyEvidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(healthy, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover healthy: %v", err)
 	}

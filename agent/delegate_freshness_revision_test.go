@@ -48,11 +48,11 @@ func TestStaleProbeCannotEraseANewerWorkspaceDecision(t *testing.T) {
 	envB := execenv.NewLocalExecutionEnvironment(rootB)
 
 	// Evidence for each workspace's own layers.
-	_, _, evidenceA, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(envA, nil, nil, nil, false, false)
+	_, _, evidenceA, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(envA, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover A: %v", err)
 	}
-	_, _, evidenceB, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(envB, nil, nil, nil, false, false)
+	_, _, evidenceB, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(envB, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover B: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestTimedOutProbeLeavesTheRosterDecisionStanding(t *testing.T) {
 	writeInfraFile(t, filepath.Join(root, ".evener", "mcp.json"),
 		`{"mcpServers":{"svc":{"command":"/bin/a"}}}`, 0o644)
 	local := execenv.NewLocalExecutionEnvironment(root)
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(local, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(local, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestProbeReturnsTheAnswerToItsCaller(t *testing.T) {
 	layer := filepath.Join(root, ".evener", "mcp.json")
 	writeInfraFile(t, layer, `{"mcpServers":{"svc":{"command":"/bin/a"}}}`, 0o644)
 	env := execenv.NewLocalExecutionEnvironment(root)
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestProbeAgainstAChangedWorkspaceAnswersFalse(t *testing.T) {
 	layer := filepath.Join(root, ".evener", "mcp.json")
 	writeInfraFile(t, layer, `{"mcpServers":{"svc":{"command":"/bin/a"}}}`, 0o644)
 	env := execenv.NewLocalExecutionEnvironment(root)
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}

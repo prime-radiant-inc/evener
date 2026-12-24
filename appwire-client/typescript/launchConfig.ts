@@ -35,12 +35,16 @@ import type {
 /** The two members of the client this module calls; AppwireClientLike satisfies it. */
 export type LaunchConfigClient = RequestPort<HostRequestMethod> & Pick<AppwireClientLike, "onNotification">;
 
+/** The files in a project's .evener directory that need approval. */
+export type ProjectConfigFile = "launch.toml" | "launch.local.toml" | "mcp.json";
+
 export interface LaunchConfigStoreState {
   schema(): Promise<LaunchOptionSchemaResponse>;
   getLayer(cwd: string, layer: LaunchConfigLayerName): Promise<LaunchConfigLayer>;
   setLayer(cwd: string, layer: LaunchConfigLayerName, config: LaunchConfigLayer): Promise<LaunchConfigResolved>;
   resolve(cwd: string, launchOverrides?: LaunchConfigLayer): Promise<LaunchConfigResolved>;
-  trustRepo(cwd: string, hash: string): Promise<LaunchConfigResolved>;
+  /** Approves one of the project's files; launch.toml when `file` is omitted. */
+  trustRepo(cwd: string, hash: string, file?: ProjectConfigFile): Promise<LaunchConfigResolved>;
   validatePath(path: string, kind?: string): Promise<PathValidateResponse>;
   /** Creates one directory, for the picker's "new folder". */
   createDirectory(path: string): Promise<void>;
@@ -64,7 +68,7 @@ function launchConfigRequests(client: LaunchConfigClient): LaunchConfigRequests 
     getLayer: (cwd, layer) => client.request("evener/launch/getLayer", { cwd, layer }),
     setLayer: (cwd, layer, config) => client.request("evener/launch/setLayer", { cwd, layer, config }),
     resolve: (cwd, launchOverrides) => client.request("evener/launch/resolve", { cwd, launchOverrides }),
-    trustRepo: (cwd, hash) => client.request("evener/launch/trustRepo", { cwd, hash }),
+    trustRepo: (cwd, hash, file) => client.request("evener/launch/trustRepo", { cwd, hash, file }),
     validatePath: (path, kind) => client.request("evener/path/validate", { path, kind }),
     createDirectory: async (path) => {
       await client.request("evener/dirs/create", { path });

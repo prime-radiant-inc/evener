@@ -18,6 +18,8 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return runMCPLogin(args[1:], stdin, stdout, stderr)
 	case "logout":
 		return runMCPLogout(args[1:], stdout, stderr)
+	case "trust":
+		return runMCPTrust(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		printMCPUsage(stderr)
 		return nil
@@ -28,9 +30,10 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 }
 
 func printMCPUsage(w io.Writer) {
-	_, _ = fmt.Fprintf(w, "Usage: evener mcp <command> [flags]\n\nManage MCP server OAuth sign-in and stored credentials.\n\n")
+	_, _ = fmt.Fprintf(w, "Usage: evener mcp <command> [flags]\n\nManage MCP servers: approve a project's servers, sign in and remove credentials.\n\n")
 	_, _ = fmt.Fprintf(w, "Commands:\n")
 	_, _ = fmt.Fprintf(w, "  status   Show configured MCP servers and their auth state\n")
 	_, _ = fmt.Fprintf(w, "  login    Sign in to an OAuth-eligible MCP server\n")
 	_, _ = fmt.Fprintf(w, "  logout   Remove stored MCP OAuth credentials\n")
+	_, _ = fmt.Fprintf(w, "  trust    Approve the MCP servers in this project's .evener/mcp.json\n")
 }

@@ -2963,6 +2963,8 @@ export interface LaunchConfigResolved {
   layers: Record<string, LaunchConfigLayer>;
   provenance: Record<string, string>;
   repo?: RepoLaunchConfigStatus;
+  local?: RepoLaunchConfigStatus;
+  mcp?: RepoLaunchConfigStatus;
   diagnostics?: LaunchConfigDiagnostic[];
 }
 
@@ -2975,6 +2977,11 @@ export interface LaunchConfigSetLayerParams {
 export interface LaunchConfigTrustRepoParams {
   cwd: string;
   hash: string;
+  /**
+   * File is the file to approve: "launch.toml" (also when empty),
+   * "launch.local.toml" or "mcp.json".
+   */
+  file?: string;
 }
 
 export interface LaunchOption {

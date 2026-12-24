@@ -88,7 +88,7 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 | `providers` | `list`, `probe`, `add`: provider connections. A probe contacts the provider. |
 | `openai` | `login`, `logout`, `status`: OpenAI sign-in. |
 | `github-copilot` | `login`, `logout`, `status`: GitHub Copilot sign-in. |
-| `mcp` | `status`, `login`, `logout`: MCP server sign-in and stored credentials. |
+| `mcp` | `status`, `login`, `logout`: MCP server sign-in and stored credentials. `trust`: review and approve this project's `.evener/mcp.json`. |
 | `harness` | `check <id> [--json]`: test that an ACP harness opens a session. Exits 1 if the check fails, 2 for a usage error. See [External harnesses](external-harnesses.md). |
 | `plugin` | Manage marketplaces and plugins. See [Plugins](plugins.md). |
 | `doctor` | Read-only inspection of sessions, jobs, watches, schedules and harnesses. |
@@ -192,6 +192,7 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--skills-dir` | unset | extra skill directory (repeatable) |
 | `--mcp` | unset | MCP server, `name:command args...` (repeatable) |
 | `--mcp-config` | unset | `.mcp.json` file (repeatable) |
+| `--trust-project-mcp` | off | start the servers in this project's `.evener/mcp.json` for this run without approving the file |
 | `--plugin-dir` | unset | plugin directory (repeatable) |
 | `--enabled-plugins` | unset | comma-separated plugins to enable; empty selects none |
 | `--no-default-marketplaces` | off | don't add the default plugin marketplaces on first run |

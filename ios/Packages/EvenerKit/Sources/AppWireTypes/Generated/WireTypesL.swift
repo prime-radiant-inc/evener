@@ -421,6 +421,8 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
     public var layers: [String: LaunchConfigLayer]
     public var provenance: [String: String]
     public var repo: RepoLaunchConfigStatus?
+    public var local: RepoLaunchConfigStatus?
+    public var mcp: RepoLaunchConfigStatus?
     public var diagnostics: [LaunchConfigDiagnostic]
 
     public init(
@@ -428,12 +430,16 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         layers: [String: LaunchConfigLayer] = [:],
         provenance: [String: String] = [:],
         repo: RepoLaunchConfigStatus? = nil,
+        local: RepoLaunchConfigStatus? = nil,
+        mcp: RepoLaunchConfigStatus? = nil,
         diagnostics: [LaunchConfigDiagnostic] = []
     ) {
         self.effective = effective
         self.layers = layers
         self.provenance = provenance
         self.repo = repo
+        self.local = local
+        self.mcp = mcp
         self.diagnostics = diagnostics
     }
 
@@ -442,6 +448,8 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         case layers
         case provenance
         case repo
+        case local
+        case mcp
         case diagnostics
     }
 
@@ -455,6 +463,8 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         self.layers = try container.decodeIfPresent([String: LaunchConfigLayer].self, forKey: .layers) ?? [:]
         self.provenance = try container.decodeIfPresent([String: String].self, forKey: .provenance) ?? [:]
         self.repo = try container.decodeIfPresent(RepoLaunchConfigStatus.self, forKey: .repo)
+        self.local = try container.decodeIfPresent(RepoLaunchConfigStatus.self, forKey: .local)
+        self.mcp = try container.decodeIfPresent(RepoLaunchConfigStatus.self, forKey: .mcp)
         self.diagnostics = try container.decodeIfPresent([LaunchConfigDiagnostic].self, forKey: .diagnostics) ?? []
     }
 
@@ -464,6 +474,8 @@ public struct LaunchConfigResolved: Codable, Hashable, Sendable {
         try container.encode(self.layers, forKey: .layers)
         try container.encode(self.provenance, forKey: .provenance)
         try container.encodeIfPresent(self.repo, forKey: .repo)
+        try container.encodeIfPresent(self.local, forKey: .local)
+        try container.encodeIfPresent(self.mcp, forKey: .mcp)
         if !self.diagnostics.isEmpty {
             try container.encode(self.diagnostics, forKey: .diagnostics)
         }
@@ -513,18 +525,24 @@ public struct LaunchConfigSetLayerParams: Codable, Hashable, Sendable {
 public struct LaunchConfigTrustRepoParams: Codable, Hashable, Sendable {
     public var cwd: String
     public var hash: String
+    /// File is the file to approve: "launch.toml" (also when empty),
+    /// "launch.local.toml" or "mcp.json".
+    public var file: String
 
     public init(
         cwd: String = "",
-        hash: String = ""
+        hash: String = "",
+        file: String = ""
     ) {
         self.cwd = cwd
         self.hash = hash
+        self.file = file
     }
 
     private enum CodingKeys: String, CodingKey {
         case cwd
         case hash
+        case file
     }
 
     public init(from decoder: any Decoder) throws {
@@ -535,12 +553,16 @@ public struct LaunchConfigTrustRepoParams: Codable, Hashable, Sendable {
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
         self.hash = try container.decodeIfPresent(String.self, forKey: .hash) ?? ""
+        self.file = try container.decodeIfPresent(String.self, forKey: .file) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.cwd, forKey: .cwd)
         try container.encode(self.hash, forKey: .hash)
+        if !self.file.isEmpty {
+            try container.encode(self.file, forKey: .file)
+        }
     }
 }
 

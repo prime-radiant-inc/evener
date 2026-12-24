@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 	"github.com/spf13/afero"
+
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 )
@@ -120,15 +124,40 @@ func resolveLayersFS(fs afero.Fs, stateRoot, cwd string, project identifier.Proj
 		layers[LayerRepo] = repoLayer
 	}
 
+	var localStatus *RepoStatus
 	if includeLocalLayer {
-		p, projectDiags, err := loadProjectLayerFS(fs, paths)
-		if err != nil {
-			return Resolved{}, fmt.Errorf("project: %w", err)
+		local, localLayer, localDiags := loadLocalLayerFS(fs, paths)
+		localStatus = local
+		p, projectDiags := localLayer, localDiags
+		if local.Trust != TrustTrusted {
+			// The user's own settings for this project stay in force until they
+			// approve a file that replaces them.
+			var legacyDiags []Diagnostic
+			p, legacyDiags, err = loadLegacyProjectLayerFS(fs, paths)
+			if err != nil {
+				return Resolved{}, fmt.Errorf("project: %w", err)
+			}
+			projectDiags = append(projectDiags, legacyDiags...)
+			if local.Trust != TrustAbsent {
+				layers[LayerProject] = p
+				base, _ := mergeLayers(layers)
+				stricter := sandboxTightening(base.Effective, localLayer)
+				if stricter.Sandbox != "" {
+					p.Sandbox = stricter.Sandbox
+				}
+				if stricter.SandboxNet != nil {
+					p.SandboxNet = stricter.SandboxNet
+				}
+				projectDiags = append(projectDiags, Diagnostic{
+					Layer: LayerProject, Field: ProjectLaunchConfigFile,
+					Message: "not applied until you approve it in the project's settings; only a stricter sandbox is honored",
+				})
+			}
 		}
 		p = validateAbsolutePaths(LayerProject, p, &pathDiags)
 		layers[LayerProject] = p
 		pathDiags = append(pathDiags, projectDiags...)
-	} else if local, _, err := loadProjectLayerFS(fs, paths); err == nil && localLayerTouchesProbe(local) {
+	} else if excludedLocalLayerTouchesProbe(fs, paths) {
 		repoDiags = append(repoDiags, Diagnostic{
 			Layer: LayerProject,
 			Field: ProjectLaunchConfigFile,
@@ -142,9 +171,22 @@ func resolveLayersFS(fs afero.Fs, stateRoot, cwd string, project identifier.Proj
 	resolved, _ := mergeLayers(layers)
 	resolved.Project = paths.Project
 	resolved.Repo = repoStatus
+	resolved.Local = localStatus
 	resolved.Diagnostics = append(resolved.Diagnostics, pathDiags...)
 	resolved.Diagnostics = append(resolved.Diagnostics, repoDiags...)
 	return resolved, nil
+}
+
+// excludedLocalLayerTouchesProbe reports whether the project layer a session
+// would consider, left out of the settings probe, carries anything the probe
+// consumes.
+func excludedLocalLayerTouchesProbe(fs afero.Fs, paths Paths) bool {
+	status, layer, _ := loadLocalLayerFS(fs, paths)
+	if status.Trust == TrustAbsent {
+		// An unreadable legacy file contributes nothing to note.
+		layer, _, _ = loadLegacyProjectLayerFS(fs, paths)
+	}
+	return localLayerTouchesProbe(layer)
 }
 
 // localLayerTouchesProbe reports whether the local project layer carries
@@ -157,22 +199,22 @@ func localLayerTouchesProbe(l Layer) bool {
 	return len(l.Env) > 0 || len(l.MCPConfigs) > 0 || len(l.MCPs) > 0
 }
 
-// LoadProjectLayer reads the local project layer. The canonical path is
-// <cwd>/.evener/launch.local.toml; the old hub-state path remains a read-only
-// fallback so existing project defaults continue to apply until the layer is
-// saved again.
+// LoadProjectLayer reads the local project layer for editing. The canonical path
+// is <cwd>/.evener/launch.local.toml, used only while approved: an editor filled
+// from an unapproved file would save its values as the user's own. The old
+// hub-state path remains a read-only fallback so existing project defaults
+// continue to apply until the layer is saved again.
 func LoadProjectLayer(paths Paths) (Layer, []Diagnostic, error) {
-	return loadProjectLayerFS(afero.NewOsFs(), paths)
+	fs := afero.NewOsFs()
+	if status, layer, _ := loadLocalLayerFS(fs, paths); status.Trust == TrustTrusted {
+		return layer, nil, nil
+	}
+	return loadLegacyProjectLayerFS(fs, paths)
 }
 
-func loadProjectLayerFS(fs afero.Fs, paths Paths) (Layer, []Diagnostic, error) {
-	if _, err := fs.Stat(paths.ProjectFile); err == nil {
-		layer, err := loadLayerFS(fs, paths.ProjectFile)
-		return layer, nil, err
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return Layer{}, nil, err
-	}
-
+// loadLegacyProjectLayerFS reads the project settings kept in the user's own
+// state directory. A checkout cannot write there, so they need no approval.
+func loadLegacyProjectLayerFS(fs afero.Fs, paths Paths) (Layer, []Diagnostic, error) {
 	if paths.LegacyProject != "" {
 		if _, err := fs.Stat(paths.LegacyProject); err == nil {
 			layer, err := loadLayerFS(fs, paths.LegacyProject)
@@ -192,6 +234,112 @@ func loadProjectLayerFS(fs afero.Fs, paths Paths) (Layer, []Diagnostic, error) {
 	return Layer{}, nil, nil
 }
 
+// assessProjectFile decodes data and fills in status: its hash, whether the
+// record at metaPath approves it, and a preview while it does not. The hash comes
+// from the decoded layer that is returned, so what is approved is what is used.
+// On an error status holds the preview and no hash.
+func assessProjectFile(fs afero.Fs, status *RepoStatus, data []byte, metaPath string, decision func(Meta) MetaTrust) (Layer, toml.MetaData, error) {
+	status.Trust = TrustUntrusted
+	status.Preview = previewText(data)
+	layer, metadata, err := decodeProjectFile(data)
+	if err != nil {
+		return Layer{}, metadata, err
+	}
+	hash, err := hashLayer(layer, writeLayer)
+	if err != nil {
+		return Layer{}, metadata, err
+	}
+	var meta Meta
+	if metaPath != "" {
+		// An unreadable record approves nothing.
+		meta, _ = loadMetaFS(fs, metaPath)
+	}
+	status.Hash = hash
+	status.Trust = ComputeTrustState(hash, decision(meta))
+	if status.Trust == TrustTrusted {
+		status.Preview = ""
+	}
+	return layer, metadata, nil
+}
+
+// loadLocalLayerFS reads the project's launch.local.toml and reports whether the
+// user approved it. The layer and the hash come from one read, so the content
+// that is approved is the content that is used.
+func loadLocalLayerFS(fs afero.Fs, paths Paths) (*RepoStatus, Layer, []Diagnostic) {
+	status := &RepoStatus{Path: paths.ProjectFile, Trust: TrustAbsent}
+	data, err := readProjectFile(fs, paths.ProjectFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return status, Layer{}, nil
+	}
+	// A file that cannot be used has no hash, so it cannot be approved.
+	unusable := func(err error) (*RepoStatus, Layer, []Diagnostic) {
+		status.Trust = TrustUntrusted
+		return status, Layer{}, []Diagnostic{{Layer: LayerProject, Field: ProjectLaunchConfigFile, Message: err.Error()}}
+	}
+	if err != nil {
+		return unusable(err)
+	}
+	layer, _, err := assessProjectFile(fs, status, data, paths.Meta, func(m Meta) MetaTrust { return m.LocalTrust })
+	if err != nil {
+		return unusable(err)
+	}
+	return status, layer, nil
+}
+
+// UnapprovedLaunchFiles lists the launch config files in cwd that a session goes
+// without because the user has not approved their current content.
+func UnapprovedLaunchFiles(stateRoot, cwd string) []string {
+	paths, err := PathsFor(stateRoot, cwd)
+	if err != nil {
+		return nil
+	}
+	fs := afero.NewOsFs()
+	repo, _, _ := loadRepoLayerFS(fs, cwd, stateRoot, paths.Project)
+	local, _, _ := loadLocalLayerFS(fs, paths)
+	var out []string
+	for _, status := range []*RepoStatus{repo, local} {
+		if status.Trust == TrustUntrusted || status.Trust == TrustChanged {
+			out = append(out, status.Path)
+		}
+	}
+	return out
+}
+
+// previewText is a file's text for the user to review. Control and invisible
+// formatting characters are replaced, so a file cannot use them to hide or
+// reorder what the user is asked to approve.
+func previewText(data []byte) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return unicode.ReplacementChar
+		}
+		return r
+	}, strings.ReplaceAll(string(data), "\r\n", "\n"))
+}
+
+// sandboxTightening is what an unapproved layer still contributes: a sandbox
+// mode at least as confining as the one already in effect, and turning sandbox
+// network off. Ignoring the file outright would start a session with more
+// access than its author asked for.
+func sandboxTightening(base, unapproved Layer) Layer {
+	var out Layer
+	if want, err := sandbox.ParseMode(unapproved.Sandbox); err == nil {
+		have := sandbox.ModeOff
+		known := true
+		if !SandboxIsOff(base.Sandbox) {
+			have, err = sandbox.ParseMode(base.Sandbox)
+			known = err == nil
+		}
+		if known && want != have && want.AtLeastAsConfining(have) {
+			out.Sandbox = unapproved.Sandbox
+		}
+	}
+	if unapproved.SandboxNet != nil && !*unapproved.SandboxNet {
+		out.SandboxNet = unapproved.SandboxNet
+	}
+	return out
+}
+
 func loadRepoLayer(cwd, stateRoot string) (*RepoStatus, Layer, []Diagnostic) {
 	project, err := identifier.ResolveProject(cwd)
 	if err != nil {
@@ -202,7 +350,7 @@ func loadRepoLayer(cwd, stateRoot string) (*RepoStatus, Layer, []Diagnostic) {
 
 func loadRepoLayerFS(fs afero.Fs, cwd, stateRoot string, project identifier.Project) (*RepoStatus, Layer, []Diagnostic) {
 	repoPath := filepath.Join(cwd, ".evener", "launch.toml")
-	data, err := afero.ReadFile(fs, repoPath)
+	data, err := readProjectFile(fs, repoPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return &RepoStatus{Path: repoPath, Trust: TrustAbsent}, Layer{}, nil
@@ -212,39 +360,20 @@ func loadRepoLayerFS(fs afero.Fs, cwd, stateRoot string, project identifier.Proj
 			Message: fmt.Sprintf("read: %v", err),
 		}}
 	}
-	hash, err := CanonicalHashTOML(data)
+	status := &RepoStatus{Path: repoPath}
+	metaPath := pathsForProject(stateRoot, cwd, project).Meta
+	layer, metadata, err := assessProjectFile(fs, status, data, metaPath, func(m Meta) MetaTrust { return m.Trust })
 	if err != nil {
-		return &RepoStatus{Path: repoPath, Trust: TrustUntrusted, Preview: string(data)}, Layer{}, []Diagnostic{{
-			Layer: LayerRepo, Field: RepoLaunchConfigFile,
-			Message: fmt.Sprintf("hash: %v", err),
-		}}
+		return status, Layer{}, []Diagnostic{{Layer: LayerRepo, Field: RepoLaunchConfigFile, Message: err.Error()}}
 	}
-	var meta Meta
-	if metaPath := userdirs.Subdir(stateRoot, filepath.Join("projects", project.ID, "meta.toml")); metaPath != "" {
-		meta, _ = loadMetaFS(fs, metaPath)
+	if status.Trust != TrustTrusted {
+		return status, Layer{}, nil
 	}
-	state := ComputeTrustState(hash, meta)
-
-	status := &RepoStatus{Path: repoPath, Hash: hash, Trust: state}
-	if state != TrustTrusted {
-		status.Preview = string(data)
-	}
-
-	var layer Layer
-	var diags []Diagnostic
-	if state == TrustTrusted {
-		returnLayer, returnDiags := decodeTrustedRepoLayer(cwd, data, tomlDecode)
-		layer, diags = returnLayer, returnDiags
-	}
-	return status, layer, diags
+	trusted, diags := trustedRepoLayer(cwd, layer, metadata)
+	return status, trusted, diags
 }
 
-func decodeTrustedRepoLayer(repoRoot string, data []byte, decode func([]byte, any) (toml.MetaData, error)) (Layer, []Diagnostic) {
-	var layer Layer
-	metadata, err := decode(data, &layer)
-	if err != nil {
-		return Layer{}, []Diagnostic{{Layer: LayerRepo, Field: RepoLaunchConfigFile, Message: err.Error()}}
-	}
+func trustedRepoLayer(repoRoot string, layer Layer, metadata toml.MetaData) (Layer, []Diagnostic) {
 	var diags []Diagnostic
 	for _, key := range metadata.Undecoded() {
 		if key.String() == "enabled_plugins" {

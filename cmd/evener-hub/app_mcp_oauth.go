@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/mcpresolve"
 	"primeradiant.com/evener/internal/mcpstatus"
 )
@@ -435,7 +436,9 @@ func (c *hubMCPAuthController) resolveServer(ctx context.Context, name, cwd stri
 			Err:     err,
 		}
 	}
-	return mcpresolve.ResolveServer(result.Configs, name, true)
+	return mcpresolve.ResolveSignInServer(result.Configs, name, func() bool {
+		return launchconfig.MCPAwaitsApproval(hubLaunchConfigRoot(c.cfg), dir)
+	})
 }
 
 // resolveLogoutServer resolves a server for credential deletion through

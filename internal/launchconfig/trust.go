@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -16,9 +17,11 @@ import (
 // whitespace edits and key reorderings produce a stable hash but semantic
 // changes break it.
 func CanonicalHashTOML(data []byte) (string, error) {
-	return canonicalHashTOML(data, func(w io.Writer, l Layer) error {
-		return toml.NewEncoder(w).Encode(l)
-	})
+	return canonicalHashTOML(data, writeLayer)
+}
+
+func writeLayer(w io.Writer, l Layer) error {
+	return toml.NewEncoder(w).Encode(l)
 }
 
 func canonicalHashTOML(data []byte, encode func(io.Writer, Layer) error) (string, error) {
@@ -26,6 +29,13 @@ func canonicalHashTOML(data []byte, encode func(io.Writer, Layer) error) (string
 	if _, err := toml.Decode(string(data), &l); err != nil {
 		return "", fmt.Errorf("canonical hash: parse: %w", err)
 	}
+	return hashLayer(l, encode)
+}
+
+// hashLayer fingerprints decoded settings. A caller that goes on to use the
+// settings must hash the same value: decoding the file again can resolve keys
+// that differ only in case another way.
+func hashLayer(l Layer, encode func(io.Writer, Layer) error) (string, error) {
 	var buf bytes.Buffer
 	if err := encode(&buf, l); err != nil {
 		return "", fmt.Errorf("canonical hash: encode: %w", err)
@@ -48,30 +58,19 @@ func trustHashes(t MetaTrust) []string {
 	return out
 }
 
-// TrustHashSet returns the deduplicated set of hashes from a MetaTrust.
-// This is the canonical way for callers to read the hash set before appending.
-func TrustHashSet(t MetaTrust) []string {
-	return trustHashes(t)
-}
-
-// HashInSet reports whether hash appears in the given set.
-func HashInSet(hash string, set []string) bool {
-	return slices.Contains(set, hash)
-}
-
 // ComputeTrustState evaluates the current TrustState from the on-disk
-// hash and the recorded Meta.
+// hash and the decision recorded for that file.
 //
 //   - hash == ""                              → file is absent
 //   - hash != "", no recorded hashes          → untrusted (first contact)
 //   - hash != "", hash in set, decision trusted  → trusted
 //   - hash != "", hash in set, decision rejected → rejected
 //   - hash != "", hash not in set             → changed (new content)
-func ComputeTrustState(hash string, meta Meta) TrustState {
+func ComputeTrustState(hash string, trust MetaTrust) TrustState {
 	if hash == "" {
 		return TrustAbsent
 	}
-	hashes := trustHashes(meta.Trust)
+	hashes := trustHashes(trust)
 	if len(hashes) == 0 {
 		return TrustUntrusted
 	}
@@ -79,7 +78,7 @@ func ComputeTrustState(hash string, meta Meta) TrustState {
 	if !inSet {
 		return TrustChanged
 	}
-	switch meta.Trust.Decision {
+	switch trust.Decision {
 	case "trusted":
 		return TrustTrusted
 	case "rejected":
@@ -87,4 +86,19 @@ func ComputeTrustState(hash string, meta Meta) TrustState {
 	default:
 		return TrustUntrusted
 	}
+}
+
+// Approve returns trust with hash added to the approved set. Earlier approvals
+// are kept, so switching branches does not ask again about content already
+// approved. Rejected hashes are dropped: they must not become approved by a
+// decision about different content.
+func (t MetaTrust) Approve(hash string, at time.Time) MetaTrust {
+	var hashes []string
+	if t.Decision == "trusted" {
+		hashes = trustHashes(t)
+	}
+	if !slices.Contains(hashes, hash) {
+		hashes = append(hashes, hash)
+	}
+	return MetaTrust{Hashes: hashes, Decision: "trusted", DecidedAt: at}
 }

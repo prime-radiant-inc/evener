@@ -80,7 +80,7 @@ With the network off:
 - Shell commands, `rg` and hooks lose all network access, including loopback.
 - `web_fetch`, `web_search` and provider-side web search are disabled.
 - Model requests still go to the provider.
-- MCP servers from the global config, `--mcp-config`, `--mcp`, plugins, and project `.evener/mcp.json` entries read at launch keep network access.
+- MCP servers from the global config, `--mcp-config`, `--mcp`, plugins, and approved project `.evener/mcp.json` entries read at launch keep network access.
 - A project MCP entry that appeared or changed after launch gets no network on a delegate: remote entries are skipped, local ones run confined.
 
 With the network on, macOS `restricted` limits commands to TCP, UDP, the DNS resolver socket and Unix sockets under readable roots. macOS `read-only` and `workspace-write` allow all outbound connections, including local sockets.

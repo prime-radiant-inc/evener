@@ -20,7 +20,26 @@ type Status =
   | { phase: "empty" }
   | { phase: "loading" }
   | { phase: "error"; message: string }
-  | { phase: "resolved"; repo: RepoLaunchConfigStatus | undefined };
+  | { phase: "resolved"; repo: RepoLaunchConfigStatus | undefined; others: OtherFile[] };
+
+interface OtherFile {
+  file: "launch.local.toml" | "mcp.json";
+  purpose: string;
+  status: RepoLaunchConfigStatus;
+}
+
+/** The project's other configuration files, leaving out any it doesn't have. */
+function otherFiles(resolved: LaunchConfigResolved): OtherFile[] {
+  const files = [
+    { file: "launch.local.toml" as const, purpose: "Settings for this copy of the project.", status: resolved.local },
+    {
+      file: "mcp.json" as const,
+      purpose: "MCP servers. Each one is a command or web address that sessions here connect to.",
+      status: resolved.mcp,
+    },
+  ];
+  return files.flatMap(({ status, ...rest }) => (status && status.trust !== "absent" ? [{ ...rest, status }] : []));
+}
 
 const TRUST_NOTE: Record<string, string> = {
   untrusted: "Untrusted — review and approve below.",
@@ -56,7 +75,7 @@ function RepositoryConfigContent({ host, cwd }: { host: string; cwd: string }) {
     try {
       const resolved: LaunchConfigResolved = await store.getState().resolve(trimmed);
       if (isCancelled()) return;
-      setStatus({ phase: "resolved", repo: resolved.repo });
+      setStatus({ phase: "resolved", repo: resolved.repo, others: otherFiles(resolved) });
     } catch (err) {
       if (isCancelled()) return;
       setStatus({ phase: "error", message: friendlyErrorMessage(err) });
@@ -71,11 +90,11 @@ function RepositoryConfigContent({ host, cwd }: { host: string; cwd: string }) {
   // working directory the user has committed.
   useLaunchConfigRefresh(host, reload);
 
-  async function handleTrust(hash: string): Promise<void> {
+  async function handleTrust(hash: string, file?: OtherFile["file"]): Promise<void> {
     setTrusting(true);
     setTrustError(null);
     try {
-      await store.getState().trustRepo(cwd.trim(), hash);
+      await store.getState().trustRepo(cwd.trim(), hash, file);
       if (mounted.current) reload();
     } catch (err) {
       if (!mounted.current) return;
@@ -115,6 +134,15 @@ function RepositoryConfigContent({ host, cwd }: { host: string; cwd: string }) {
           </InlineNotice>
         )}
         {status.phase === "resolved" && <ResolvedStatus repo={status.repo} trusting={trusting} onTrust={handleTrust} />}
+        {status.phase === "resolved" &&
+          status.others.map(({ file, purpose, status: other }) => (
+            <section key={file} className={CLASS.status} data-file={file} data-state={other.trust}>
+              <p className={CLASS.help}>
+                <code>.evener/{file}</code>: {purpose}
+              </p>
+              <ResolvedStatus repo={other} trusting={trusting} onTrust={(hash) => handleTrust(hash, file)} />
+            </section>
+          ))}
         {trustError && (
           <InlineNotice tone="danger" live="off" data-reason="trust-failed">
             {trustError}
@@ -142,18 +170,28 @@ function ResolvedStatus({
     );
   }
 
+  const { hash } = repo;
+  if (!hash) {
+    return (
+      <>
+        <p className={CLASS.note}>Evener can't read this file as settings, so it isn't used. Fix or remove it.</p>
+        {repo.preview && <CodeBlock text={repo.preview} fold={false} />}
+      </>
+    );
+  }
+
   return (
     <>
       {repo.trust === "trusted" ? (
         <p className={CLASS.note}>
-          Trusted. Hash <span className={CLASS.hash}>{repo.hash}</span>.
+          Trusted. Hash <span className={CLASS.hash}>{hash}</span>.
         </p>
       ) : (
         <p className={CLASS.note}>{TRUST_NOTE[repo.trust] ?? repo.trust}</p>
       )}
-      {repo.preview && <CodeBlock text={repo.preview} />}
+      {repo.preview && <CodeBlock text={repo.preview} fold={false} />}
       {repo.trust !== "trusted" && (
-        <Button type="button" disabled={trusting} onClick={() => repo.hash && onTrust(repo.hash)}>
+        <Button type="button" disabled={trusting} onClick={() => onTrust(hash)}>
           Trust this file
         </Button>
       )}

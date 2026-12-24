@@ -46,11 +46,17 @@ Set `MODEL` to a configured `provider/model`. A direct `evener` command **doesn'
 
 ## Trust a repository's settings
 
-A repository can ship settings in `.evener/launch.toml`. They do nothing until you trust the file.
+A repository can come with its own Evener settings. Evener doesn't use them until you trust them. Your session still starts, and tells you what it left out.
 
-Open **Project settings** and review **Repository settings**. Read the commands, MCP servers, extension folders, environment variables and prompt files, because they can run code. Select **Trust this file** only if you want all of it. If the file changes, you may be asked again.
+Three files need your approval, all in the project's `.evener` folder:
 
-Trusting it doesn't audit the plugins or hooks it points to.
+- `launch.toml`: settings shared with everyone who uses the repository.
+- `launch.local.toml`: settings for your copy only. When you save **Project settings** in Evener, your version is approved for you.
+- `mcp.json`: [MCP servers](mcp.md).
+
+Open **Project settings** and review **Repository settings**. Read the commands, MCP servers, extension folders, environment variables and prompt files, because they can run code. Select **Trust this file** only if you want all of it. If the file changes, you'll be asked again.
+
+Approval covers the settings file itself. It doesn't cover the programs, plugins, prompt files or MCP config files it points to, and Evener won't ask again when those change.
 
 <a id="merge-rules"></a>
 

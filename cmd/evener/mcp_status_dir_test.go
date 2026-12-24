@@ -45,6 +45,7 @@ func TestMCPStatusResolvesStdioCommandsAgainstSelectedDir(t *testing.T) {
 		"absolute": {"type": "stdio", "command": absoluteServer},
 		"bare":     {"type": "stdio", "command": bareCommand},
 	})
+	approveProjectMCP(t, projectDir)
 	t.Chdir(t.TempDir())
 
 	stateDir := filepath.Join(t.TempDir(), "state")
@@ -139,6 +140,7 @@ func TestMCPStatusUsesLaunchPathForBareStdioCommand(t *testing.T) {
 	writeMCPConfigFile(t, filepath.Join(projectDir, ".evener", "mcp.json"), map[string]map[string]any{
 		"bare": {"type": "stdio", "command": bareCommand},
 	})
+	approveProjectMCP(t, projectDir)
 	t.Chdir(t.TempDir())
 	stateDir := filepath.Join(t.TempDir(), "state")
 	var stdout, stderr bytes.Buffer
@@ -200,6 +202,7 @@ func TestMCPStatusRejectsRelativeAndEmptyLaunchPathEntryMatches(t *testing.T) {
 		"empty-invoking": {"type": "stdio", "command": emptyInvoking},
 		"absolute":       {"type": "stdio", "command": absCommand},
 	})
+	approveProjectMCP(t, projectDir)
 	t.Chdir(invokingDir)
 
 	stateDir := filepath.Join(t.TempDir(), "state")
@@ -254,6 +257,7 @@ func TestMCPStatusRelativeLaunchPathMatchIsLookupFailure(t *testing.T) {
 	writeMCPConfigFile(t, filepath.Join(projectDir, ".evener", "mcp.json"), map[string]map[string]any{
 		"relative-path": {"type": "stdio", "command": serverName},
 	})
+	approveProjectMCP(t, projectDir)
 	t.Chdir(t.TempDir())
 
 	writeLaunchPath := func(pathValue string) {

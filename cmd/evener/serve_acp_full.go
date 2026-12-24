@@ -318,6 +318,10 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 	if !opts.isChild && adapter.supportsCompaction() {
 		externalCompaction = opts.externalCompaction
 	}
+	var startupWarnings []events.WarningData
+	if !opts.isChild && !opts.resumed {
+		startupWarnings = skippedLaunchConfigWarnings(opts.cwd)
+	}
 	sess, err := agent.NewSession(nil, prof, env, agent.SessionConfig{
 		SessionID:            opts.sessionID,
 		LifetimeContext:      opts.ctx,
@@ -334,6 +338,8 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		ExternalUpdateMeta:   opts.updateMeta,
 		ExternalTaskStore:    opts.tasks,
 		ExternalCompaction:   externalCompaction,
+		ApproveProjectMCP:    projectMCPApproval(false),
+		StartupWarnings:      startupWarnings,
 	})
 	if err != nil {
 		env.Cleanup()

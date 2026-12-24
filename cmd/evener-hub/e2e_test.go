@@ -108,10 +108,9 @@ func TestE2E_LayeredLaunchConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid := paths.Project.ID
-	if err := launchconfig.SaveLayer(paths.ProjectFile, launchconfig.Layer{
+	if err := launchconfig.SaveLocalLayer(paths, cwd, launchconfig.Layer{
 		PluginDirs: []string{"/proj/plugins"},
-	}); err != nil {
+	}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -130,10 +129,8 @@ context_strategy = "ooda"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := launchconfig.SaveMeta(filepath.Join(stateRoot, "projects", pid, "meta.toml"), launchconfig.Meta{
-		Schema: 1, CWD: cwd,
-		Trust: launchconfig.MetaTrust{Hashes: []string{hash}, Decision: "trusted"},
-	}); err != nil {
+	now := time.Now()
+	if err := launchconfig.UpdateMeta(paths.Meta, cwd, now, func(m *launchconfig.Meta) { m.Trust = m.Trust.Approve(hash, now) }); err != nil {
 		t.Fatal(err)
 	}
 

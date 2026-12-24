@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BurntSushi/toml"
 	"github.com/spf13/afero"
 )
 
@@ -18,16 +17,6 @@ func checkValidateRepoRelativePathResolutionError(t *testing.T) {
 	})
 	if !errors.Is(err, errSentinel) || !strings.Contains(err.Error(), "path resolution") {
 		t.Fatalf("validateRepoRelativePath error = %v", err)
-	}
-}
-
-func checkDecodeTrustedRepoLayerError(t *testing.T) {
-	sentinel := errors.New("decode failed")
-	_, diags := decodeTrustedRepoLayer("/repo", []byte("model = \"x\""), func([]byte, any) (toml.MetaData, error) {
-		return toml.MetaData{}, sentinel
-	})
-	if len(diags) != 1 || diags[0].Layer != LayerRepo || diags[0].Field != ".evener/launch.toml" || diags[0].Message != sentinel.Error() {
-		t.Fatalf("diagnostics = %#v", diags)
 	}
 }
 
@@ -69,7 +58,7 @@ func checkResolveProjectLoadError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := paths.ProjectFile
+	path := paths.LegacyProject
 	if err := afero.WriteFile(fs, path, []byte("invalid {{{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -88,9 +77,9 @@ func checkLoadProjectLayerLegacyStatError(t *testing.T) {
 	}
 	sentinel := errors.New("legacy stat failed")
 	fs := &statFailureFS{Fs: afero.NewMemMapFs(), path: paths.LegacyProject, err: sentinel}
-	_, _, err = loadProjectLayerFS(fs, paths)
+	_, _, err = loadLegacyProjectLayerFS(fs, paths)
 	if !errors.Is(err, sentinel) {
-		t.Fatalf("loadProjectLayerFS error = %v, want legacy stat failure", err)
+		t.Fatalf("loadLegacyProjectLayerFS error = %v, want legacy stat failure", err)
 	}
 }
 
@@ -109,7 +98,7 @@ func (fs *statFailureFS) Stat(name string) (os.FileInfo, error) {
 
 func checkComputeTrustStateUnknownDecision(t *testing.T) {
 	meta := Meta{Trust: MetaTrust{Hashes: []string{"hash"}, Decision: "pending"}}
-	if got := ComputeTrustState("hash", meta); got != TrustUntrusted {
+	if got := ComputeTrustState("hash", meta.Trust); got != TrustUntrusted {
 		t.Fatalf("ComputeTrustState = %q, want %q", got, TrustUntrusted)
 	}
 }

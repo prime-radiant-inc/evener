@@ -116,20 +116,22 @@ func ResolvedToWire(r Resolved) appwire.LaunchConfigResolved {
 	for field, name := range r.Provenance {
 		out.Provenance[field] = string(name)
 	}
-	if r.Repo != nil {
-		out.Repo = &appwire.RepoLaunchConfigStatus{
-			Path:    r.Repo.Path,
-			Hash:    r.Repo.Hash,
-			Trust:   string(r.Repo.Trust),
-			Preview: r.Repo.Preview,
-		}
-	}
+	out.Repo = repoStatusToWire(r.Repo)
+	out.Local = repoStatusToWire(r.Local)
+	out.MCP = repoStatusToWire(r.MCP)
 	for _, d := range r.Diagnostics {
 		out.Diagnostics = append(out.Diagnostics, appwire.LaunchConfigDiagnostic{
 			Layer: string(d.Layer), Field: d.Field, Message: d.Message,
 		})
 	}
 	return out
+}
+
+func repoStatusToWire(s *RepoStatus) *appwire.RepoLaunchConfigStatus {
+	if s == nil {
+		return nil
+	}
+	return &appwire.RepoLaunchConfigStatus{Path: s.Path, Hash: s.Hash, Trust: string(s.Trust), Preview: s.Preview}
 }
 
 // copyStringSlicePtr wraps a wire []string into the Layer's three-state

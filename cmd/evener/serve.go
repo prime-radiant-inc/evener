@@ -719,6 +719,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		SkillsDirs:                  []string(lf.skillsDirs),
 		MCPConfigFiles:              []string(lf.mcpConfigs),
 		MCPInline:                   []string(lf.mcpServers),
+		ApproveProjectMCP:           projectMCPApproval(*lf.trustProjectMCP),
 		PluginDirs:                  resolvedPlugins.SelectedDirs,
 		ContextStrategy:             *lf.contextStrategy,
 		CompactAtPercent:            *lf.compactAtPercent,
@@ -748,6 +749,9 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	}
 	if effort.Set {
 		sessionCfg.ReasoningEffort = effort.Value
+	}
+	if !resuming {
+		sessionCfg.StartupWarnings = skippedLaunchConfigWarnings(wd)
 	}
 	if err := cmdutil.ConfigureSandbox(&sessionCfg, *lf.sandbox, *lf.sandboxNet); err != nil {
 		return err
@@ -780,6 +784,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			LifetimeContext:             ctx,
 			StateDir:                    sd,
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
+			ApproveProjectMCP:           sessionCfg.ApproveProjectMCP,
 			RendezvousDir:               runDir,
 			Project:                     project,
 			NonInteractiveLaunch:        *nonInteractive,

@@ -13,7 +13,7 @@ struct LaunchDefaultsView: View {
     @State private var loaded = false
     @State private var operation = SettingsOperation()
     @State private var effective: [String: JSONValue] = [:]
-    @State private var repository: RepoLaunchConfigStatus?
+    @State private var projectFiles: [ProjectConfigFile] = []
 
     var body: some View {
         PaperList {
@@ -22,16 +22,16 @@ struct LaunchDefaultsView: View {
             }
             if let project {
                 Text(verbatim: project).font(.caption.monospaced()).readingCodeSize().textSelection(.enabled)
-                if let repository, !repository.hash.isEmpty {
-                    DisclosureGroup("Repository configuration") {
-                        LabeledContent("Trust", value: repository.trust)
-                        Text(verbatim: repository.preview).font(.body.monospaced()).readingCodeSize().textSelection(.enabled)
-                        if repository.trust != "trusted" {
+                ForEach(projectFiles) { file in
+                    DisclosureGroup(file.name) {
+                        LabeledContent("Trust", value: file.status.trust)
+                        Text(verbatim: file.status.preview).font(.body.monospaced()).readingCodeSize().textSelection(.enabled)
+                        if file.status.trust != "trusted" {
                             Button("Trust this configuration") {
                                 Task { await operation.perform {
                                     let result = try await settings.call(.evenerLaunchTrustRepo, LaunchConfigTrustRepoParams(
-                                        cwd: project, hash: repository.hash))
-                                    self.repository = result.repo
+                                        cwd: project, hash: file.status.hash, file: file.name))
+                                    projectFiles = ProjectConfigFile.present(in: result)
                                     effective = try JSONValue(encoding: result.effective).decode([String: JSONValue].self)
                                 } }
                             }
@@ -89,12 +89,27 @@ struct LaunchDefaultsView: View {
             }
             if let project {
                 let result = try await settings.call(.evenerLaunchResolve, LaunchConfigResolveParams(cwd: project))
-                repository = result.repo
+                projectFiles = ProjectConfigFile.present(in: result)
                 effective = try JSONValue(encoding: result.effective).decode([String: JSONValue].self)
             }
         }
     }
 
+}
+
+/// A file in the project's .evener directory that needs approval before it is used.
+private struct ProjectConfigFile: Identifiable {
+    let name: String
+    let status: RepoLaunchConfigStatus
+    var id: String { name }
+
+    static func present(in resolved: LaunchConfigResolved) -> [ProjectConfigFile] {
+        [("launch.toml", resolved.repo), ("launch.local.toml", resolved.local), ("mcp.json", resolved.mcp)]
+            .compactMap { name, status in
+                guard let status, !status.hash.isEmpty else { return nil }
+                return ProjectConfigFile(name: name, status: status)
+            }
+    }
 }
 
 func launchValueSummary(_ value: JSONValue?) -> String {

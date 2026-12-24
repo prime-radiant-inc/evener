@@ -93,7 +93,7 @@ func TestProjectEvidenceComesFromTheParsedBytes(t *testing.T) {
 	}
 	env := execenv.NewLocalExecutionEnvironment(root)
 
-	configs, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	configs, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestCLIClassificationEvidenceRequiresTheCurrentProjectPath(t *testing.T) {
 	writeInfraFile(t, layer, `{"mcpServers":{"late_fallback":{"command":"x"}}}`, 0o644)
 	env := execenv.NewLocalExecutionEnvironment(root)
 
-	configs, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	configs, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestExclusionDecisionFlipRebuildsBothRosterSurfaces(t *testing.T) {
 	if err := s.reg.Register(syntheticTool(cliTool)); err != nil {
 		t.Fatalf("register %s: %v", cliTool, err)
 	}
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestNarrowRebuildCannotLeaveTheRostersDisagreeing(t *testing.T) {
 	if err := s.reg.Register(syntheticTool(cliTool)); err != nil {
 		t.Fatalf("register %s: %v", cliTool, err)
 	}
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestAbsentProjectLayerStillVerifiesItsEvidence(t *testing.T) {
 	runInfraGit(t, root, "init", "-q")
 	env := execenv.NewLocalExecutionEnvironment(root)
 
-	configs, reach, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	configs, reach, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestGlobalLayerParticipatesInTheEvidence(t *testing.T) {
 	runInfraGit(t, root, "init", "-q")
 	env := execenv.NewLocalExecutionEnvironment(root)
 
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestFreshEvidenceSeesARepositoryInitializedAroundTheSession(t *testing.T) {
 	if got := execenv.GitRootOrEmpty(env, root); got != "" {
 		t.Fatalf("outside git the memoized root should be empty, got %q", got)
 	}
-	_, _, startupEvidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, startupEvidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +476,7 @@ func TestConfigEditAloneInvalidatesTheCachedAnswer(t *testing.T) {
 
 	const cliTool = "svc__echo"
 	s := newSession(t, withEnv(env))
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +532,7 @@ func TestWorktreeSpawnIsAPerSpawnExceptionNotARosterChange(t *testing.T) {
 
 	const cliTool = "svc__echo"
 	s := newSession(t, withEnv(env))
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatal(err)
 	}

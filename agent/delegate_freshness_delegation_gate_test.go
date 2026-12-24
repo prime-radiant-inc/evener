@@ -162,7 +162,7 @@ func TestPluginMCPSourceSkipsTheFreshnessProbe(t *testing.T) {
 func evidenceForOtherWorkspace(t *testing.T) mcpconfig.ConfigEvidence {
 	t.Helper()
 	other := execenv.NewLocalExecutionEnvironment(realTempDirForTest(t))
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(other, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(other, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}

@@ -1012,6 +1012,10 @@ type RestoreSessionConfig struct {
 	// never called discovery leaves.
 	StartupMCPProjectEvidence *mcpconfig.LayerEvidence
 
+	// ApproveProjectMCP carries SessionConfig.ApproveProjectMCP, which a persisted
+	// snapshot cannot hold.
+	ApproveProjectMCP mcpconfig.ProjectApproval
+
 	// ForceRealIO carries through to the restored Session's SessionConfig.
 	// See SessionConfig.ForceRealIO's own comment (session_config.go) - the
 	// same exported escape valve for a black-box/live test in another
@@ -1179,6 +1183,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	cfg.AgentsDocPath = strings.TrimSpace(restoreCfg.AgentsDocPath)
 	cfg.StartupMCPProjectEvidence = restoreCfg.StartupMCPProjectEvidence
+	cfg.ApproveProjectMCP = restoreCfg.ApproveProjectMCP
 	if strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation) != "" {
 		cfg.OpenAIResponsesContinuation = strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation)
 	}
@@ -3182,7 +3187,7 @@ func (s *Session) initMCP() error {
 	configs, reach, configEvidence, cfgWarnings, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
 		env, s.cfg.MCPConfigFiles, s.cfg.MCPInline,
 		s.cfg.StartupMCPProjectEvidence, sandboxed,
-		s.mcpHostNetworkDisabled(env))
+		s.mcpHostNetworkDisabled(env), s.cfg.ApproveProjectMCP)
 	if err != nil {
 		return err
 	}
@@ -3214,6 +3219,7 @@ func (s *Session) initMCP() error {
 	s.mu.Lock()
 	s.startupMCPProjectEvidence = evidence
 	s.mu.Unlock()
+	s.pendingMCPWarnings = append(s.pendingMCPWarnings, s.cfg.StartupWarnings...)
 	for _, w := range cfgWarnings {
 		s.pendingMCPWarnings = append(s.pendingMCPWarnings, events.WarningData{
 			Source: string(diagnostic.SourceMCP), Title: "MCP config error", Message: w,

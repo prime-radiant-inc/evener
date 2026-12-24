@@ -299,6 +299,7 @@ func mainWithDeps(deps mainDeps) {
 		skillsDirs:                  []string(flags.skillsDirs),
 		mcpServers:                  []string(flags.mcpServers),
 		mcpConfigs:                  []string(flags.mcpConfigs),
+		trustProjectMCP:             *flags.trustProjectMCP,
 		pluginDirs:                  []string(flags.pluginDirs),
 		enabledPlugins:              flags.enabledPlugins.Value(),
 		noDefaultMarketplaces:       *flags.noDefaultMarketplaces,

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -803,7 +804,7 @@ func TestLaunch_TrustRepoWhoseResolutionFailsIsStillApplied(t *testing.T) {
 	if merr != nil {
 		t.Fatalf("LoadMeta: %v", merr)
 	}
-	if meta.Trust.Decision != "trusted" || !launchconfig.HashInSet(hash, meta.Trust.Hashes) {
+	if meta.Trust.Decision != "trusted" || !slices.Contains(meta.Trust.Hashes, hash) {
 		t.Fatalf("trust decision = %#v, want %q trusted on disk", meta.Trust, hash)
 	}
 }

@@ -670,10 +670,14 @@ type LaunchConfigResolved struct {
 	Effective   LaunchConfigLayer            `json:"effective"`
 	Layers      map[string]LaunchConfigLayer `json:"layers"`
 	Provenance  map[string]string            `json:"provenance"`
-	Repo        *RepoLaunchConfigStatus      `json:"repo,omitempty"`
+	Repo        *RepoLaunchConfigStatus      `json:"repo,omitempty"`  // .evener/launch.toml
+	Local       *RepoLaunchConfigStatus      `json:"local,omitempty"` // .evener/launch.local.toml
+	MCP         *RepoLaunchConfigStatus      `json:"mcp,omitempty"`   // .evener/mcp.json
 	Diagnostics []LaunchConfigDiagnostic     `json:"diagnostics,omitempty"`
 }
 
+// RepoLaunchConfigStatus is one configuration file in a project directory and
+// whether the user approved its current content. An unapproved file is not used.
 type RepoLaunchConfigStatus struct {
 	Path    string `json:"path"`
 	Hash    string `json:"hash,omitempty"`
@@ -706,6 +710,9 @@ type LaunchConfigSetLayerParams struct {
 type LaunchConfigTrustRepoParams struct {
 	CWD  string `json:"cwd"`
 	Hash string `json:"hash"`
+	// File is the file to approve: "launch.toml" (also when empty),
+	// "launch.local.toml" or "mcp.json".
+	File string `json:"file,omitempty"`
 }
 
 // PluginCheckNowResponse is the result of evener/plugin/checkNow: it runs one

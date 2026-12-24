@@ -61,6 +61,7 @@ type runConfig struct {
 	skillsDirs                  []string  // extra skill directories
 	mcpServers                  []string  // --mcp inline specs
 	mcpConfigs                  []string  // --mcp-config file paths
+	trustProjectMCP             bool      // --trust-project-mcp
 	pluginDirs                  []string  // --plugin-dir directories
 	enabledPlugins              *[]string // --enabled-plugins selection; nil means omitted
 	noDefaultMarketplaces       bool      // --no-default-marketplaces
@@ -456,6 +457,7 @@ func run(ctx context.Context, cfg runConfig) error {
 		SkillsDirs:                  cfg.skillsDirs,
 		MCPConfigFiles:              cfg.mcpConfigs,
 		MCPInline:                   cfg.mcpServers,
+		ApproveProjectMCP:           projectMCPApproval(cfg.trustProjectMCP),
 		PluginDirs:                  resolvedPlugins.SelectedDirs,
 		ContextStrategy:             cfg.contextStrategy,
 		CompactAtPercent:            cfg.compactAtPercent,
@@ -518,6 +520,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			LifetimeContext:             ctx,
 			StateDir:                    stateDir,
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
+			ApproveProjectMCP:           baseSessionCfg.ApproveProjectMCP,
 			Project:                     project,
 			ResolveProfile:              baseSessionCfg.ResolveProfile,
 			StartupModelListing:         startupListing,

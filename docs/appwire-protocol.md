@@ -3159,6 +3159,8 @@ Underlying Go kind: `struct` (no struct fields).
 | `layers` | map[string][appwire.LaunchConfigLayer](#launchconfiglayer) |  |  |
 | `provenance` | map[string]string |  |  |
 | `repo` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
+| `local` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
+| `mcp` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `diagnostics` | [][appwire.LaunchConfigDiagnostic](#launchconfigdiagnostic) | yes |  |
 
 
@@ -3177,6 +3179,7 @@ Underlying Go kind: `struct` (no struct fields).
 |-------|---------|-----------|----------|
 | `cwd` | string |  |  |
 | `hash` | string |  |  |
+| `file` | string | yes |  |
 
 
 ### `LaunchOption`

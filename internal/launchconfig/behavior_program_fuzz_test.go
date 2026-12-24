@@ -30,7 +30,6 @@ func FuzzLaunchConfigBehaviorProgram(f *testing.F) {
 		checkToWire_WithSchemaAndMCPs,
 		checkToWire_NonNilPtrToNilSliceClears,
 		checkValidateRepoRelativePathResolutionError,
-		checkDecodeTrustedRepoLayerError,
 		checkCanonicalHashEncodeError,
 		checkMergeAdditionalLaunchFields,
 		checkResolveProjectLoadError,

@@ -1526,6 +1526,8 @@ func (s *Session) prepareSubagentRunFromSelection(
 	// process discovered it, and it replaces whatever a frozen snapshot could
 	// not have carried.
 	subCfg.StartupMCPProjectEvidence = s.startupMCPProjectLayer()
+	subCfg.ApproveProjectMCP = parentCfg.ApproveProjectMCP
+	subCfg.StartupWarnings = nil
 	// Ordinary children never inherit the parent's session-start role.
 	subCfg.Manager = false
 	subCfg.artifactStore = s.artifactStore
