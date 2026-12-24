@@ -172,3 +172,17 @@ func TestObserveToolPartsAgreesWithObserve(t *testing.T) {
 		}
 	}
 }
+
+// A session keeps its counter for life, so the counter may hold only the calls
+// still waiting for a result.
+func TestFailureCounterForgetsACallItsNamedResultAnswered(t *testing.T) {
+	for name, from := range map[string]int{"own entries": 0, "inherited entries": 100} {
+		c := NewFailureCounter(from)
+		c.Observe(toolCallTurn("answered", "shell"))
+		c.Observe(toolCallTurn("waiting", "read_file"))
+		c.Observe(toolResultTurn(llm.ToolResultData{ToolCallID: "answered", Name: "shell"}))
+		if got := c.Len(); got != 1 {
+			t.Errorf("%s: %d calls retained, want only the one waiting", name, got)
+		}
+	}
+}
