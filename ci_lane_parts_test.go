@@ -31,6 +31,7 @@ type laneCell struct {
 }
 
 // laneCells lists the job's cells with the step whose script runs make target.
+// A step only a main push runs fills caches and is not part of the gate.
 func laneCells(t *testing.T, job, target string) []laneCell {
 	t.Helper()
 	workflowJob, ok := readCacheWorkflow(t, ".github/workflows/ci.yml")[job]
@@ -42,7 +43,7 @@ func laneCells(t *testing.T, job, target string) []laneCell {
 		name := strings.Join(slices.Collect(maps.Values(cell)), ",")
 		found := 0
 		for _, step := range workflowJob.Steps {
-			if strings.Contains(step.Run, "make "+target) && stepRunsInCell(step, cell) {
+			if strings.Contains(step.Run, "make "+target) && stepRunsInCell(step, cell) && !strings.Contains(step.If, "github.event_name == 'push'") {
 				cells = append(cells, laneCell{name: name, step: step, cell: cell})
 				found++
 			}
@@ -365,6 +366,39 @@ func TestCINativeLanesRunTheWholeGateOnce(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("the cells run\n%q\nwant what the whole gate runs\n%q", got, want)
+	}
+}
+
+// The lint cells run every golangci-lint and vet invocation of the unsplit
+// targets once.
+func TestCILintLanesRunTheWholeLintOnce(t *testing.T) {
+	makePath, err := exec.LookPath("make")
+	if err != nil {
+		t.Skipf("make is not on PATH: %v", err)
+	}
+	// A recipe is one shell line, a list of commands under quiet_lint's wrapper.
+	invocations := func(recipe string) []string {
+		return regexp.MustCompile(`(?:GOOS=\w+ )?(?:go vet|scripts/(?:lib/golangci-lint-serial|gate/golangci-lint-scoped)\.sh) [^;)]*`).FindAllString(recipe, -1)
+	}
+	for _, lane := range []struct {
+		job, target string
+		whole       []string
+	}{
+		{"lint-golangci", "lint-golangci", []string{"lint-golangci"}},
+		{"lint-tagged", `"lint-$TAG"`, []string{"lint-evenerfuzz", "lint-eval"}},
+	} {
+		var got, want []string
+		for _, target := range lane.whole {
+			want = append(want, invocations(makeTargetsDryRun(t, makePath, target))...)
+		}
+		for _, cell := range laneCells(t, lane.job, lane.target) {
+			got = append(got, invocations(makeRecipe(t, cell))...)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if len(want) == 0 || !slices.Equal(got, want) {
+			t.Errorf("%s: the cells run\n%q\nwant what the whole lint runs\n%q", lane.job, got, want)
+		}
 	}
 }
 

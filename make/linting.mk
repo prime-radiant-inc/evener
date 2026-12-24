@@ -122,6 +122,8 @@ lint-internal: build-dev
 # main unlinted, first failing the gate for whoever next runs it on a Mac
 # (agent/execenv/process_boundary_darwin.go arrived with five findings this
 # way, #2847). The separately scoped AppWire/voice pass runs on the host.
+LINT_GOLANGCI_PASS ?= all
+
 ## golangci-lint across every workspace module in one invocation per build
 ## regime, plus the second AppWire/voice camelCase pass over explicitly
 ## scoped wire files. The sweep repeats with GOOS=darwin off darwin so
@@ -136,10 +138,14 @@ lint-internal: build-dev
 ## trigger: Required CI (via make lint); local pre-merge.
 ## requires: golangci-lint. Sweeps FUZZ_GO_MODULES, not GO_MODULES, so the
 ##   fuzz module's ordinary Go is covered too.
+##   LINT_GOLANGCI_PASS picks the passes: all (default), host (the host sweep
+##   and the AppWire/voice pass) or darwin (the GOOS=darwin sweep, which a
+##   darwin host has no use for); CI runs host and darwin on separate runners.
 ## fails-when: golangci-lint fails for the host GOOS or, off darwin, under
 ##   GOOS=darwin.
 lint-golangci:
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); fi; scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml $(APPWIRE_LINT_PATTERNS))
+	$(if $(filter all host darwin,$(LINT_GOLANGCI_PASS)),,$(error LINT_GOLANGCI_PASS must be all, host, or darwin (got $(LINT_GOLANGCI_PASS))))
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; $(if $(filter all host,$(LINT_GOLANGCI_PASS)),scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml $(APPWIRE_LINT_PATTERNS); )$(if $(filter all darwin,$(LINT_GOLANGCI_PASS)),if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); fi))
 
 ## Remove the current worktree's golangci-lint cache without touching sibling
 ## worktrees or the user's global golangci-lint cache.

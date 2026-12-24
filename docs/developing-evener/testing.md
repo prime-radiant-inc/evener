@@ -611,7 +611,8 @@ required aggregate job passes only when every part does:
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
 The native gate runs as `make test-native-checks` and two shards of `make
-test-native-unit`. `web` and `tests` also need `timing-budget`, which adds up the
+test-native-unit`, `lint-golangci` as its host and darwin passes, and
+`lint-tagged` as one job per build tag. `web` and `tests` also need `timing-budget`, which adds up the
 timing rows of every part and checks them (see [The Test Timing
 Ratchet](#the-test-timing-ratchet)). `WEB=0` keeps frontend tests from being
 duplicated.
@@ -1173,11 +1174,11 @@ What is cached, and where it is saved:
   whose compiled output differs (race and non-race, lint, vet,
   tags) use different kinds; jobs that compile nearly the same thing share one,
   saved by one of them. The parts of a split lane share a kind (`race-agent`,
-  `race-root-rest`, `tests-root`, `race-root-hub`, `web-unit`). A save keeps only
-  what its own job used, so where the parts compile different test binaries the
-  part that saves also builds the others' on a main push (`go test -exec true`
-  builds every test binary and runs none); binaries no job saves would be
-  compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
+  `race-root-rest`, `tests-root`, `race-root-hub`, `web-unit`, `lint-golangci`,
+  `lint-tagged`). A save keeps only what its own job used, so where the parts
+  compile different things the part that saves also builds the others' on a main
+  push (`go test -exec true` builds every test binary and runs none); what no job
+  saves would be compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
   both. A job whose kind replaced another restores the retired
   prefix as a fallback (`go-cache-fallback-kind`) until the first save of the
   new kind lands, so the reshape adds no cold run: the agent race parts

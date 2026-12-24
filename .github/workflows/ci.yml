@@ -321,9 +321,16 @@ jobs:
           job-status: ${{ job.status }}
           modules: "true"
 
+  # A change to a package most others import re-analyzes the workspace once per
+  # GOOS, however warm the caches, so each GOOS has its own runner.
   lint-golangci:
+    name: lint-golangci / ${{ matrix.pass }}
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-golangci') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pass: [host, darwin]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -375,27 +382,41 @@ jobs:
       - name: Lint (golangci-lint across all go.work modules)
         env:
           LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
-        run: make lint-golangci
+          PASS: ${{ matrix.pass }}
+        run: make lint-golangci LINT_GOLANGCI_PASS="$PASS"
+
+      # The two passes share one entry of each cache, which holds only what the
+      # job saving it used, so the saver runs the other pass too.
+      - name: Fill the caches the darwin pass restores
+        if: ${{ github.event_name == 'push' && matrix.pass == 'host' }}
+        env:
+          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
+        run: make lint-golangci LINT_GOLANGCI_PASS=darwin
 
       - uses: actions/cache/save@v6
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && matrix.pass == 'host' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
         with:
           path: ${{ steps.golangci-cache.outputs.dir }}
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
 
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.pass == 'host' }}
         with:
           job-status: ${{ job.status }}
 
   # The tagged compile floors take minutes of their own, compiling and linting
   # every module under the evenerfuzz and eval tags, so they run on a runner
-  # beside the golangci sweep rather than after it. Their compile output and
-  # golangci analysis differ from the untagged sweep's, so both caches are
-  # this lane's own kind. `static` requires this lane too.
+  # beside the golangci sweep rather than after it, one per tag. Their compile
+  # output and golangci analysis differ from the untagged sweep's, so both
+  # caches are this lane's own kind. `static` requires this lane too.
   lint-tagged:
+    name: lint-tagged / ${{ matrix.tag }}
     needs: [changes]
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-tagged') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [evenerfuzz, eval]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -437,19 +458,27 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           make tools-golangci
 
-      - name: Lint tagged compile floors (evenerfuzz and eval)
+      - name: Lint tagged compile floor (${{ matrix.tag }})
         env:
           LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
-        run: make lint-evenerfuzz lint-eval
+          TAG: ${{ matrix.tag }}
+        run: make "lint-$TAG"
+
+      # As in lint-golangci: the saver fills what the other tag restores.
+      - name: Fill the caches the eval floor restores
+        if: ${{ github.event_name == 'push' && matrix.tag == 'evenerfuzz' }}
+        env:
+          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
+        run: make lint-eval
 
       - uses: actions/cache/save@v6
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && matrix.tag == 'evenerfuzz' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
         with:
           path: ${{ steps.golangci-cache.outputs.dir }}
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
 
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.tag == 'evenerfuzz' }}
         with:
           job-status: ${{ job.status }}
 

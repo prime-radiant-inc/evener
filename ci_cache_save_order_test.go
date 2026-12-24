@@ -239,14 +239,15 @@ func TestEveryRestoredGoCacheKindIsSaved(t *testing.T) {
 // Every part of a split lane restores one Go cache kind, and one part saves it.
 // A kind per part would hold most of the same build again, in a cache fleet
 // that already presses on the repository's 10GB limit. go-cache-save keeps
-// only what the saving job used, so where the parts build different test
-// binaries the saver also builds, without running, what the others build:
-// otherwise they would compile it on every run.
+// only what the saving job used, so where the parts build different things the
+// saver also builds what the others build: otherwise they would compile it on
+// every run.
 func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 	type sharedKind struct {
 		parts, savers []string
-		// buildsAll is the saver's build of the other parts' test binaries.
-		buildsAll string
+		// fills is what the saver runs, on a main push only, to build what the
+		// other parts build.
+		fills string
 	}
 	kinds := map[string]*sharedKind{}
 	fallbacks := map[string]string{}
@@ -256,7 +257,7 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 		}
 		for _, cell := range matrixCells(job) {
 			part := name + "/" + strings.Join(slices.Collect(maps.Values(cell)), ",")
-			kind, buildsAll := "", ""
+			kind, fills := "", ""
 			for _, step := range job.Steps {
 				if !stepRunsInCell(step, cell) {
 					continue
@@ -269,12 +270,12 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 					kinds[kind].parts = append(kinds[kind].parts, part)
 					fallbacks[part] = fallbackKind(step)
 				}
-				if strings.Contains(step.If, "github.event_name == 'push'") && strings.Contains(step.Run, "go test") {
-					buildsAll = step.Run
+				if step.Run != "" && strings.Contains(step.If, "github.event_name == 'push'") {
+					fills = step.Run
 				}
 				if step.Uses == "./.github/actions/go-cache-save" {
 					kinds[kind].savers = append(kinds[kind].savers, part)
-					kinds[kind].buildsAll = buildsAll
+					kinds[kind].fills = fills
 				}
 			}
 		}
@@ -287,19 +288,21 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 	// The hub's race parts and the web parts each build one binary between them.
 	for kind, want := range map[string]struct {
 		parts int
-		race  bool
+		fills string
 	}{
-		"race-root-rest": {4, true},
-		"race-agent":     {4, true},
-		"tests-root":     {6, false},
+		"race-root-rest": {4, "go test -race -exec true"},
+		"race-agent":     {4, "go test -race -exec true ./..."},
+		"tests-root":     {6, "go test -exec true ./..."},
+		"lint-golangci":  {2, "make lint-golangci LINT_GOLANGCI_PASS=darwin"},
+		"lint-tagged":    {2, "make lint-eval"},
 	} {
 		k := kinds[kind]
 		if k == nil || len(k.parts) != want.parts {
 			t.Errorf("Go cache kind %s: %+v, want %d parts", kind, k, want.parts)
 			continue
 		}
-		if !strings.Contains(k.buildsAll, "-exec true") || strings.Contains(k.buildsAll, "-race") != want.race {
-			t.Errorf("Go cache kind %s: %v builds %q for the other parts, want their test binaries unrun, race = %v", kind, k.savers, k.buildsAll, want.race)
+		if !strings.Contains(k.fills, want.fills) {
+			t.Errorf("Go cache kind %s: %v runs %q for the other parts, want %q", kind, k.savers, k.fills, want.fills)
 		}
 	}
 	// The retired kind's entry is the only warm cache the agent parts can use
