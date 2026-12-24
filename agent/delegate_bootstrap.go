@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -39,7 +40,7 @@ func (s *Session) bootstrapDelegateResources() error {
 		rootRuntime:         s,
 		rootSessionID:       s.id,
 		stateDir:            s.stateDir,
-		worktreeRoot:        delegateLaneRoot(s.stateDir, s.id),
+		worktreeRoot:        filepath.Join(jobsDir(s.stateDir, s.id), "worktrees"),
 		turnLimit:           s.cfg.MaxConcurrentDelegateTurns,
 		driveLimit:          defaultMaxConcurrentDriveTurns,
 		maxRetainedTerminal: s.cfg.MaxRetainedTerminal,

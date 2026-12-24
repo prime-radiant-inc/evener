@@ -117,22 +117,3 @@ func TestUnpersistedSessionRemovesItsWorkDirOnClose(t *testing.T) {
 	}
 }
 
-func TestUnpersistedSessionKeepsItsWorkDirWhileADelegateLaneRemains(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	dir := schema.SessionWorkDir("", s.ID())
-	kept := filepath.Join(dir, "worktrees", "delegate-kept", "uncommitted.txt")
-	if err := os.MkdirAll(filepath.Dir(kept), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(kept, []byte("work"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	if _, err := os.Stat(kept); err != nil {
-		t.Fatalf("kept delegate lane after close: %v", err)
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
-}

@@ -105,8 +105,7 @@ func SessionStateRoot(stateDir string) string {
 // without a durable state directory. os.MkdirTemp gives it an unpredictable
 // name and mode 0700, so no other account can read those sessions' job
 // journals or pre-create their directories. Every unpersisted session in the
-// process shares it, so a parent still finds its in-process delegates' jobs;
-// each session removes its own work dir when it closes.
+// process shares it, and each session removes its own work dir when it closes.
 var unpersistedStateRoot = sync.OnceValues(func() (string, error) {
 	return os.MkdirTemp("", "evener-unpersisted-")
 })
