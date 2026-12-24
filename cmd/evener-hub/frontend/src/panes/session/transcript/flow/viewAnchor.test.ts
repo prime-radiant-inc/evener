@@ -1,7 +1,7 @@
 import type { ProjectedEntry } from "@evener/appwire-client";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { createStreamSettlementMap } from "../stableEntryKey";
-import { positionForAnchor, unseenReplyLandingOffset, type ViewAnchorPosition } from "./viewAnchor";
+import { positionForAnchor, readingEntryPoint, unseenReplyLandingOffset, type ViewAnchorPosition } from "./viewAnchor";
 
 function position(id: string, index: number, sourceIndex = index): ViewAnchorPosition {
   return { id, sourceIndex, index, offset: 0, isMessage: false };
@@ -87,7 +87,7 @@ describe("positionForAnchor", () => {
   });
 });
 
-describe("unseenReplyLandingOffset", () => {
+describe("measured transcript positions", () => {
   const originalHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
 
   afterEach(() => {
@@ -107,6 +107,49 @@ describe("unseenReplyLandingOffset", () => {
     document.body.append(el);
     return el;
   }
+
+  function entry(parent: HTMLElement, id: string, top: number, height: number): HTMLElement {
+    const el = document.createElement("div");
+    el.dataset.viewAnchorId = id;
+    el.dataset.viewAnchorIndex = "7";
+    const rect = new DOMRect(0, top, 320, height);
+    el.getBoundingClientRect = vi.fn(() => rect);
+    el.getClientRects = () => [rect] as unknown as DOMRectList;
+    parent.append(el);
+    return el;
+  }
+
+  test("measures through the first innermost crossing entry once, leaving later siblings alone", () => {
+    const el = port();
+    const row = document.createElement("div");
+    row.dataset.rowId = "row";
+    box(-80, 900, row);
+    el.append(row);
+    entry(row, "earlier", 5, 20);
+    const group = entry(row, "group", -20, 200);
+    const child = entry(group, "child", -7, 25);
+    entry(child, "below", 4, 8);
+    const sibling = entry(group, "sibling", -3, 12);
+
+    expect(readingEntryPoint(el)).toMatchObject({ row: 7, id: "child", offset: -7, offsetInRow: 73, height: 25 });
+    expect(child.getBoundingClientRect).toHaveBeenCalledTimes(1);
+    expect(sibling.getBoundingClientRect).not.toHaveBeenCalled();
+  });
+
+  test("falls back to the first innermost visible box and keeps a missing index unresolved", () => {
+    const el = port();
+    entry(el, "above", -20, 20);
+    entry(el, "below", 800, 10);
+    const hidden = entry(el, "hidden", -10, 15);
+    hidden.getClientRects = () => [] as unknown as DOMRectList;
+    const group = entry(el, "group", 10, 200);
+    const first = entry(group, "first", 50, 20);
+    entry(group, "second", 30, 15);
+
+    expect(readingEntryPoint(el)).toMatchObject({ id: "first", offset: 50, offsetInRow: 0 });
+    delete first.dataset.viewAnchorIndex;
+    expect(readingEntryPoint(el)).toBeUndefined();
+  });
 
   test("lands at the prompt top while the user's message fits in the opening share", () => {
     const el = port(800);
