@@ -1179,7 +1179,9 @@ differences. A path in a tree no lane compiles (`docs`, `docs-site`, `ios`,
 the lanes whose Go or TypeScript source names it or a directory holding it, not
 of every lane. `web-unit` and `web-browser` build commands and run none of their
 tests, so those tests are not their inputs. `lint-repository` and
-`go-dependency-review` read everything. A symbolic link, what it leads to, a
+`go-dependency-review` read everything. A file that a `//go:embed` pattern takes
+in is an input of every lane that builds the embedding package, Go files
+included. A symbolic link, what it leads to, a
 submodule, and `cmd/evener-cilanes` and `cmd/evener-gate` are inputs of every
 lane. `cmd/evener-gate/lanes.go` is this engine's own catalog, and
 `TestCatalogMatchesTheWorkflow` there holds it to `ci.yml`.

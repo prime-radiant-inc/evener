@@ -23,6 +23,8 @@ import (
 //   - A path in a TypeScript tree or a read tree is read by every lane that
 //     runs or builds a package whose source names it, or a directory in the
 //     tree holding it, with that package's own dependents.
+//   - A path that a //go:embed pattern takes in is part of its package's build,
+//     whatever else it is.
 //   - A path TypeScript source names, or one in a directory it names, is read
 //     by the TypeScript lanes.
 //
@@ -49,6 +51,15 @@ func (ws *workspace) lanesReading(file string) []bool {
 	for p := file; tree != "" && atOrUnder(p, tree); p = path.Dir(p) {
 		buildSeeds = append(buildSeeds, ws.builders.byPath[p]...)
 		testSeeds = append(testSeeds, ws.testers.byPath[p]...)
+	}
+	for _, e := range ws.embeds {
+		switch {
+		case !e.takesIn(file):
+		case e.inTests:
+			testSeeds = append(testSeeds, e.dir)
+		default:
+			buildSeeds = append(buildSeeds, e.dir)
+		}
 	}
 	// Files with the same seeds have the same readers, and most of a
 	// package's files do.

@@ -39,6 +39,8 @@ type workspace struct {
 	// other rules do not know, and a submodule's files are not in the tree.
 	linked map[string]bool
 
+	// embeds are the //go:embed patterns of every package.
+	embeds []embedPattern
 	// builders index the packages by what their build names, and testers by
 	// what only their tests name.
 	builders, testers dependents
@@ -136,6 +138,23 @@ func (ws *workspace) readNamedByTypeScript(t *tree) error {
 type goPackage struct {
 	dir         string
 	build, test dependencies
+}
+
+// embedPattern is a //go:embed pattern in the package in dir, or in its tests alone.
+type embedPattern struct {
+	dir, pattern string
+	inTests      bool
+}
+
+// takesIn reports whether the pattern matches file or a directory holding it,
+// which is how go build picks what it embeds, Go source included.
+func (e embedPattern) takesIn(file string) bool {
+	for p := file; p != e.dir && atOrUnder(p, e.dir); p = path.Dir(p) {
+		if matched, err := path.Match(path.Join(e.dir, e.pattern), p); matched && err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // dependencies are the package directories a set of Go files imports and
@@ -256,6 +275,9 @@ func loadWorkspace(t *tree) (*workspace, error) {
 			}
 		}
 		deps.add(facts, pkg.dir, ws.moduleOf(pkg.dir), importDirs)
+		for _, pattern := range facts.Embeds {
+			ws.embeds = append(ws.embeds, embedPattern{pkg.dir, pattern, strings.HasSuffix(file, "_test.go")})
+		}
 	}
 	for _, dir := range slices.Sorted(maps.Keys(ws.packages)) {
 		ws.builders.add(dir, ws.packages[dir].build)
@@ -374,7 +396,7 @@ func (ws *workspace) packageSource(file string) (string, bool) {
 // readGo collects a Go file's imports and the paths it names: each
 // string literal, the literal arguments of a Join call joined into one path
 // (filepath.Join(root, "cmd", "evener-hub", "frontend") names the frontend,
-// while its "frontend" alone names nothing), and each //go:embed pattern.
+// while its "frontend" alone names nothing), and its //go:embed patterns.
 func readGo(data []byte) (sourceFacts, error) {
 	var facts sourceFacts
 	f, err := parser.ParseFile(token.NewFileSet(), "", data, parser.ParseComments|parser.SkipObjectResolution)
@@ -428,7 +450,11 @@ func readGo(data []byte) (sourceFacts, error) {
 		for _, comment := range group.List {
 			if patterns, ok := strings.CutPrefix(comment.Text, "//go:embed "); ok {
 				for pattern := range strings.FieldsSeq(patterns) {
-					name(embedDir(pattern))
+					pattern = strings.TrimPrefix(pattern, "all:")
+					if quoted, err := strconv.Unquote(pattern); err == nil {
+						pattern = quoted
+					}
+					facts.Embeds = append(facts.Embeds, pattern)
 				}
 			}
 		}
@@ -465,19 +491,6 @@ func joinedLiteralRuns(args []ast.Expr, joined map[*ast.BasicLit]bool) []string 
 	}
 	flush()
 	return runs
-}
-
-// embedDir is the directory part of an embed pattern before its first glob
-// character, or the pattern itself when it has none.
-func embedDir(pattern string) string {
-	pattern = strings.TrimPrefix(pattern, "all:")
-	if pattern, err := strconv.Unquote(pattern); err == nil {
-		return pattern
-	}
-	if i := strings.IndexAny(pattern, "*?["); i >= 0 {
-		return path.Dir(pattern[:i])
-	}
-	return pattern
 }
 
 // globDir is the directory a glob pattern searches, or name itself when it is

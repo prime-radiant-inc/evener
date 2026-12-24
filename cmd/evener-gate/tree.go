@@ -133,6 +133,8 @@ type sourceFacts struct {
 	Imports []string
 	// Names are the strings that could name a path.
 	Names []string
+	// Embeds are the patterns of the file's //go:embed lines.
+	Embeds []string
 	// Walks reports a call that walks a directory tree.
 	Walks bool
 	// ListsFiles and AsksTopLevel report strings that ask git for the

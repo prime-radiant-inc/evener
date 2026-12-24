@@ -428,6 +428,31 @@ func TestEmbeddedFileRunsTheEmbeddingPackagesLanes(t *testing.T) {
 	}, typeScriptLanes...)...)
 }
 
+// An embedded directory takes in its Go files too, tests and all: they are a
+// package of their own that nothing imports, and part of the build of the
+// package that embeds them. A pattern that does not match them does not.
+func TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes(t *testing.T) {
+	bundle := map[string]string{
+		"internal/bundled/bundled.go":               "package bundled\n\nimport \"embed\"\n\n//go:embed agents/*.md all:skills\nvar Files embed.FS\n",
+		"internal/bundled/agents/helper/run.go":     "package helper\n",
+		"internal/bundled/skills/jobs/poll.go":      "package main\n",
+		"internal/bundled/skills/jobs/poll_test.go": "package main\n",
+		"agent/tool/tool.go":                        "package tool\n\nimport _ \"fixture.test/repo/internal/bundled\"\n\nfunc Use() {}\n",
+	}
+	embedder := reachWith(t, bundle, "internal/bundled/bundled.go")
+	if !embedder.runs("race-module-shards/agent-1") || !embedder.runs("web-unit") {
+		t.Fatalf("the embedding package reaches %v", embedder)
+	}
+	for _, file := range []string{"internal/bundled/skills/jobs/poll.go", "internal/bundled/skills/jobs/poll_test.go"} {
+		if got := reachWith(t, bundle, file); !maps.Equal(got, embedder) {
+			t.Errorf("%s reaches %v, and the package that embeds it %v", file, got, embedder)
+		}
+	}
+	if got := reachWith(t, bundle, "internal/bundled/agents/helper/run.go"); got.runs("race-module-shards/agent-1") {
+		t.Errorf("a Go file no pattern matches reaches %v", got)
+	}
+}
+
 // llm's test reads ../mobile-native/app.json, resolved from its own directory.
 func TestPackageRelativeReadRunsTheReadersLanes(t *testing.T) {
 	requireRuns(t, reach(t, "mobile-native/app.json"), append([]string{
