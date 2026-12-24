@@ -184,6 +184,7 @@ var defaultSecretHomePaths = []string{
 	// host without a given browser simply has nothing at that path to hide.
 	"Library/Application Support/Google/Chrome",
 	"Library/Application Support/Google/Chrome Beta",
+	"Library/Application Support/Google/Chrome Dev",
 	"Library/Application Support/Google/Chrome Canary",
 	"Library/Application Support/Chromium",
 	"Library/Application Support/BraveSoftware",
@@ -202,6 +203,7 @@ var defaultSecretHomePaths = []string{
 	".config/google-chrome",
 	".config/google-chrome-beta",
 	".config/google-chrome-unstable",
+	".config/google-chrome-canary",
 	".config/chromium",
 	".config/BraveSoftware",
 	".config/microsoft-edge",

@@ -31,6 +31,15 @@ func TestResolveMasksBrowserProfilesFromFileTools(t *testing.T) {
 	if rp.FileToolCanRead(absent) {
 		t.Errorf("a browser profile created after session start must stay masked: %s", absent)
 	}
+	// Every Chrome release channel keeps its own profile directory.
+	for _, channel := range []string{
+		filepath.Join(home, "Library", "Application Support", "Google", "Chrome Dev", "Default", "Cookies"),
+		filepath.Join(home, ".config", "google-chrome-canary", "Default", "Cookies"),
+	} {
+		if rp.FileToolCanRead(channel) {
+			t.Errorf("the file tools must not read a Chrome channel's cookie store: %s", channel)
+		}
+	}
 	if !rp.FileToolCanRead(notes) {
 		t.Errorf("an ordinary home file must stay readable in a read-anywhere mode: %s", notes)
 	}

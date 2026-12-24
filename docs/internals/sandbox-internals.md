@@ -395,7 +395,7 @@ file tool nor a spawned process can read them:
   masked at its real location too, so neither spelling reads it.
 - **System browser profiles** (resolved against `$HOME`, listed in
   `defaultSecretHomePaths`): the macOS `~/Library/Application Support` profile
-  directories of Chrome (stable, Beta, Canary), Chromium, Brave, Edge (stable,
+  directories of Chrome (stable, Beta, Dev, Canary), Chromium, Brave, Edge (stable,
   Beta, Dev, Canary), Arc, Firefox, Vivaldi and Opera, plus `~/Library/Safari`,
   `~/Library/Cookies` and `~/Library/Containers/com.apple.Safari`; the Linux
   `~/.config` profile directories of the same Chromium-family browsers,
