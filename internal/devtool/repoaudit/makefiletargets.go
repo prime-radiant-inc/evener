@@ -191,10 +191,14 @@ const lintCacheCleanExemptionComment = "# lint-cache-clean is an intentional loc
 // lint-cache-clean's exemption: this exact comment beside this one rule.
 const lintCacheSweepExemptionComment = "# lint-cache-sweep is the second intentional local cleanup action (reclaiming disposed worktrees' caches); keep it out of LINT_TARGETS like lint-cache-clean above."
 
+// lint-changed is the local subset of `make lint`: every check it runs is
+// already in the gate, over every package.
+const lintChangedExemptionComment = "# lint-changed runs part of what LINT_TARGETS runs, for local use; keep it out of LINT_TARGETS, which already covers every package."
+
 // makefileLintingRuleNames returns every rule name declared in
 // make/linting.mk, excluding the `lint` alias itself (the target
-// LINT_TARGETS feeds, not a member of it), the one explicitly documented local
-// cleanup action, and directive lines like .PHONY. The cleanup exception is
+// LINT_TARGETS feeds, not a member of it), the explicitly documented local
+// targets, and directive lines like .PHONY. Each exception is
 // deliberately narrow and requires the exact adjacent comment next to that
 // one rule; it is not a general allowlist for disconnected lint rules.
 func makefileLintingRuleNames(a *audit) []string {
@@ -202,24 +206,21 @@ func makefileLintingRuleNames(a *audit) []string {
 	if err != nil {
 		a.Fatalf("reading make/linting.mk: %v", err)
 	}
+	exemptions := map[string]string{
+		"lint-cache-clean": lintCacheCleanExemptionComment,
+		"lint-cache-sweep": lintCacheSweepExemptionComment,
+		"lint-changed":     lintChangedExemptionComment,
+	}
 	var names []string
 	var previous string
 	for line := range strings.Lines(string(raw)) {
 		line = strings.TrimRight(line, "\n")
 		name, _, ok := ruleLineName(line)
-		if !ok || name == "lint" {
-			previous = line
-			continue
+		comment, local := exemptions[name]
+		exempt := local && strings.TrimSpace(previous) == comment
+		if ok && name != "lint" && !exempt {
+			names = append(names, name)
 		}
-		if name == "lint-cache-clean" && strings.TrimSpace(previous) == lintCacheCleanExemptionComment {
-			previous = line
-			continue
-		}
-		if name == "lint-cache-sweep" && strings.TrimSpace(previous) == lintCacheSweepExemptionComment {
-			previous = line
-			continue
-		}
-		names = append(names, name)
 		previous = line
 	}
 	return names
@@ -235,9 +236,8 @@ func makefileLintingRuleNames(a *audit) []string {
 // asserting that `make lint` runs it — but the required gate no longer
 // calls it, and every other Makefile audit stays green.
 //
-// Every make/linting.mk rule is required except the one explicitly
-// documented local cleanup action above. That narrow exception is
-// recognized only for lint-cache-clean and only with its exact adjacent
+// Every make/linting.mk rule is required except the explicitly documented
+// local targets above, each recognized only with its exact adjacent
 // comment; a future lint-family rule must not gain a silent skip here.
 func everyLintingRuleIsInLintTargets(a *audit) {
 	rules := makefileLintingRuleNames(a)
@@ -653,13 +653,13 @@ func lintGolangciLintsDarwinOffDarwin(a *audit) {
 	if !ok {
 		a.Fatal("make/linting.mk has no lint-golangci rule, so `make lint` lints no module")
 	}
-	if !strings.Contains(recipe, "golangci-lint run") {
+	if !strings.Contains(recipe, "golangci-lint-serial.sh") {
 		a.Fatalf("lint-golangci's recipe holds no golangci-lint invocation, so this audit has lost "+
 			"its subject. Recipe:\n%s", strings.TrimSpace(recipe))
 	}
 	if strings.Contains(recipe, "module-lint") {
 		a.Fatalf("lint-golangci still dispatches through the retired module-lint runner; the merged "+
-			"recipe invokes golangci-lint directly. Recipe:\n%s", strings.TrimSpace(recipe))
+			"recipe names every module in one invocation. Recipe:\n%s", strings.TrimSpace(recipe))
 	}
 	if !strings.Contains(recipe, "GOOS=darwin") {
 		a.Fatalf("lint-golangci runs no GOOS=darwin pass, so CI (Linux) never compiles "+

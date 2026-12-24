@@ -814,7 +814,8 @@ causal IndexedDB mutation completions past their test deadlines. Both levers are
 start-time readings of a lagging metric, not admission control: runs that begin
 together can still stack. Neither widens a timeout or replaces an awaitable
 completion with polling. The heavy local gates compete for CPU, so run `make
-test-web`, `make vet` and `make lint` one at a time.
+test-web`, `make vet` and `make lint` one at a time. Before a push, run
+`make lint-changed` instead of the full `make lint` set, which CI runs.
 
 `LOAD_AWARE_LOAD1` replaces the measured load average for every budget the helper
 sizes. The CI `tests` lanes set it to 0, because a fresh runner's own checkout

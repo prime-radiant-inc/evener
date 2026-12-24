@@ -14,6 +14,13 @@ frontend Biome scopes are the one static check that lives in the test gate
 instead: `make test-web` runs them through the frontend's own `lint` script, so
 they run once per gate rather than twice.
 
+Before pushing, run `make lint-changed` and leave the full set to CI. It lints
+only the Go packages that differ from the merge base with `origin/main` and
+adds the quick whole-tree checks. It also scans for secrets in everything new
+since the merge base, each unpushed commit included: this repository is public,
+so CI's scan can only find a secret after it is published. A change can also break a package that
+depends on the changed one; only CI's full sweep sees that.
+
 `lint-prompt-eval` is the one lint target that runs a test suite rather than a
 static check. The prompt-eval harness is Python whose tests no Go or npm gate
 reaches, so without this target they run nowhere. They are pytest-style, which
@@ -106,7 +113,10 @@ today, because a floor is worth nothing in the module where the next tagged
 file lands.
 
 Each also carries a second run: a `golangci-lint` pass scoped to
-`--enable-only tagliatelle`, the struct-tag-casing linter. `golangci-lint`
+`--enable-only tagliatelle`, the struct-tag-casing linter, over only the
+packages holding a file that names the tag and has a `json` or `toml` struct
+tag. `scripts/gate/golangci-lint-scoped.sh` finds those files on every run, so
+a new one in any module is picked up; with none, no linter starts. `golangci-lint`
 only analyses the files it actually compiles, and the tag-free `lint-golangci`
 run compiles none of the tagged sources, so their struct-tag casing would
 otherwise go unchecked. `--enable-only tagliatelle` keeps each tagged pass to
@@ -147,9 +157,8 @@ config does not prove that the delegated camelCase fields were checked.
 
 ## CI module concurrency
 
-Each lint lane sweeps the whole workspace in one `golangci-lint` invocation
-per build regime (host, `GOOS=darwin`, each build tag) over
-`WORKSPACE_LINT_PATTERNS`; `go.work` resolves cross-module package patterns
+`lint-golangci` sweeps the whole workspace in one `golangci-lint` invocation
+per build regime (host, `GOOS=darwin`) over `WORKSPACE_LINT_PATTERNS`; `go.work` resolves cross-module package patterns
 from the repo root, so no lane starts a process per module any more. CPU is
 bounded by `.golangci.yml`'s `run.concurrency` alone: the lane runs one
 linter process at a time, and the runner's old `LINT_PARALLEL` knob is gone
@@ -221,6 +230,19 @@ hatch when a caller needs a particular cache. Reclaim only the current
 worktree's cache with `make lint-cache-clean`; this does not clean the user's
 global golangci-lint cache or sibling worktrees.
 
+## Serializing golangci-lint
+
+Several sessions linting at once starve each other, so every Make-run
+golangci-lint goes through `scripts/lib/golangci-lint-serial.sh`, which waits
+for any other to finish. The lock is golangci-lint's own
+(`--allow-serial-runners`), a file in its `TMPDIR`; the script points that
+process alone at `${XDG_CACHE_HOME:-$HOME/.cache}/evener/golangci-lint-lock`,
+so sessions with different `TMPDIR`s share it. A killed run releases it. Each
+run says on stderr that it may be waiting, or may have to; the wait has no
+deadline. In a rare handoff two runs can overlap, which costs only CPU. Each
+run holds the lock only while it lints and starts no other, so `make -j` cannot
+deadlock. A `golangci-lint` started by hand does not take part.
+
 ## The shared Go build cache and concurrent cleaning
 
 The Go-backed lint lanes (`lint-evenerfuzz`, `lint-eval`, and
@@ -255,8 +277,8 @@ it fails with cache-miss errors and needs a rerun.
 | --- | --- | --- | --- | --- | --- |
 | `make secret-scan` | Run gitleaks over the whole working tree using the committed .gitleaks.toml ruleset. | No secret matches the committed gitleaks ruleset anywhere in the working tree. | Required CI (via make lint); local pre-merge. | gitleaks. Local absence warns and returns zero; CI sets EVENER_GITLEAKS_REQUIRED=1. | A finding, or a required-tool absence under EVENER_GITLEAKS_REQUIRED=1, is nonzero. |
 | `make lint-naming` | Enforce snake_case naming across every TOML data file in the repo. | Every TOML file's keys use snake_case naming. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain; deterministic, no provider calls. | Any TOML file has a non-snake_case key. |
-| `make lint-evenerfuzz` | The compile floor for the //go:build evenerfuzz sources: host go vet, a GOOS=windows go vet that holds the build-tag discipline the untagged sources get from static-build's cross-vet, and a host tagliatelle-only golangci-lint pass — each as one invocation over WORKSPACE_LINT_PATTERNS, because go.work resolves cross-module patterns and the old per-module loops paid process startup and package loading nine times over per regime. Off Linux, both the vet and the tagliatelle pass repeat with GOOS=linux: agent/execenv's runtime_edges and securepath_edge_program fuzz tests are tagged evenerfuzz && linux and are otherwise invisible to a macOS checkout. See "Why two tagged lint passes exist" in docs/developing-evener/linting.md for the full rationale. | Every evenerfuzz-tagged source across FUZZ_GO_MODULES still compiles for the host, Linux, and Windows and passes its struct-tag casing floor, catching a production signature change that strands a tagged call site, and a Unix-only tagged source that never declared its constraint. | Required CI (via make lint); local pre-merge. ~140s cold, ~10s warm across the workspace on Linux; the GOOS=linux passes run only off Linux, the GOOS=windows vet everywhere. | golangci-lint. Reads .golangci.yml's casing rules, carve-outs, and exclusions via --enable-only tagliatelle. | host, GOOS=linux, or GOOS=windows go vet -tags evenerfuzz fails, or host or GOOS=linux tagliatelle reports a casing violation. |
-| `make lint-eval` | The compile floor for the //go:build eval sources: host go vet and a host tagliatelle-only golangci-lint pass, each as one invocation over WORKSPACE_LINT_PATTERNS. | The eval-tagged live-provider suites (context-compaction quality, forced notes) still compile for the host and Linux and pass their struct-tag casing floor. | Required CI (via make lint); local pre-merge. ~95s cold (the eval tag compiles nowhere else, so most runs measure it near-cold), seconds warm on Linux; the extra cross-GOOS pass runs only off Linux. | golangci-lint. Covers all of FUZZ_GO_MODULES, since eval sources could land in any module. | host or GOOS=linux go vet -tags eval fails, or host or GOOS=linux tagliatelle reports a casing violation. |
+| `make lint-evenerfuzz` | The compile floor for the //go:build evenerfuzz sources: host go vet, a GOOS=windows go vet that holds the build-tag discipline the untagged sources get from static-build's cross-vet, each as one invocation over WORKSPACE_LINT_PATTERNS, and a host tagliatelle-only golangci-lint pass over the packages holding a tagged file with a json/toml struct tag. Off Linux, both the vet and the tagliatelle pass repeat with GOOS=linux: agent/execenv's runtime_edges and securepath_edge_program fuzz tests are tagged evenerfuzz && linux and are otherwise invisible to a macOS checkout. See "Why two tagged lint passes exist" in docs/developing-evener/linting.md for the full rationale. | Every evenerfuzz-tagged source across FUZZ_GO_MODULES still compiles for the host, Linux, and Windows and passes its struct-tag casing floor, catching a production signature change that strands a tagged call site, and a Unix-only tagged source that never declared its constraint. | Required CI (via make lint); local pre-merge. ~140s cold, ~10s warm across the workspace on Linux; the GOOS=linux passes run only off Linux, the GOOS=windows vet everywhere. | golangci-lint. Reads .golangci.yml's casing rules, carve-outs, and exclusions via --enable-only tagliatelle. | host, GOOS=linux, or GOOS=windows go vet -tags evenerfuzz fails, or host or GOOS=linux tagliatelle reports a casing violation. |
+| `make lint-eval` | The compile floor for the //go:build eval sources: host go vet over WORKSPACE_LINT_PATTERNS, and a host tagliatelle-only golangci-lint pass over the packages holding a tagged file with a json/toml struct tag. | The eval-tagged live-provider suites (context-compaction quality, forced notes) still compile for the host and Linux and pass their struct-tag casing floor. | Required CI (via make lint); local pre-merge. ~95s cold (the eval tag compiles nowhere else, so most runs measure it near-cold), seconds warm on Linux; the extra cross-GOOS pass runs only off Linux. | golangci-lint. Covers all of FUZZ_GO_MODULES, since eval sources could land in any module. | host or GOOS=linux go vet -tags eval fails, or host or GOOS=linux tagliatelle reports a casing violation. |
 | `make lint-internal` | Fail if any exported symbol in the `execsupport`, `agent` (plus its `diagnostic`/`execenv`/`mcpconfig`/`plugin`/`provider`/`schema`/`skill`/`task`/`transcript` subpackages), `llm`, or `llm/registry` libraries names a evener-internal type. | Those libraries stay externally importable — no exported symbol leaks an internal type name. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain. | cmd/evener-internalcheck finds an exported symbol naming an internal type. |
 | `make lint-golangci` | golangci-lint across every workspace module in one invocation per build regime, plus the second AppWire/voice camelCase pass over explicitly scoped wire files. The sweep repeats with GOOS=darwin off darwin so _darwin.go files are linted in CI. See "The AppWire and voice camelCase regimes" in docs/developing-evener/linting.md. | golangci-lint's full ruleset (struct-tag casing, formatting, exported-doc comments, and the rest) passes across every FUZZ_GO_MODULES workspace module for the host GOOS and, off darwin, for GOOS=darwin, so a darwin-only source is linted on a Linux host (#2928); and AppWire/voice camelCase holds without exempting unrelated snake_case surfaces. | Required CI (via make lint); local pre-merge. | golangci-lint. Sweeps FUZZ_GO_MODULES, not GO_MODULES, so the fuzz module's ordinary Go is covered too. | golangci-lint fails for the host GOOS or, off darwin, under GOOS=darwin. |
 | `make lint-cache-clean` | Remove the current worktree's golangci-lint cache without touching sibling worktrees or the user's global golangci-lint cache. | The current worktree's isolated cache can be reclaimed on demand. | Local cleanup after a tool upgrade or cache diagnosis. | golangci-lint. | golangci-lint cannot clean the configured worktree cache. |
@@ -270,4 +292,5 @@ it fails with cache-miss errors and needs a rerun.
 | `make lint-js-toolchain-pins` | Fail if Biome, Vitest, TypeScript or React is not an exact version, if the toolchain differs between npm trees (React may), or a biome.jsonc $schema names another Biome. | Every npm tree that declares @biomejs/biome, vitest, @vitest/coverage-v8, typescript, react, react-dom, @types/react or @types/react-dom pins it to an exact version, all trees agree on all but react and react-dom, and each biome.jsonc $schema URL names its tree's Biome version. | Required CI (via make lint); local pre-merge. Well under a second. | node. | A shared toolchain package uses a range, two trees pin different versions, or a biome.jsonc $schema names another Biome version. |
 | `make lint-repo-audit` | Run the repository source audits in internal/devtool/repoaudit: one source for shared constants and configs, safe scratch and recursive deletes in scripts and Makefile recipes, and the repository's layout rules. | The quiet threshold, custom content seed, effort vocabulary, canonical temp-dir helper and e2e providers.toml writer each have one source; projection-work test policy stays in the host; the coverage scripts count through covstmt; the e2e and UI runners isolate through the shared helpers; and no script or recipe mints scratch outside TMPDIR or deletes recursively from a variable beyond the reviewed allowlists; mobile-native/.gitignore keeps the mobile-native/build derived-data tree untracked; no TypeScript test or Vitest config lets a fake clock follow wall time (shouldAdvanceTime); only agent/internal/mcphttp builds an MCP http or sse transport; every registered knob has a consumer; the execsupport packages stay library packages covered by the revive exported rule; scenario cards cite source paths and lines that exist and declare the Go symbols they anchor to; runbooks isolate HOME through e2e_isolate_home; and every Makefile rule is .PHONY with a recipe, in a family file, with LINT_TARGETS defined once and naming every lint rule. | Required CI (via make lint); local pre-merge. | None beyond the Go toolchain and git. | Any check in internal/devtool/repoaudit reports a finding. |
 | `make lint` | Go lint, formatting, tagged floors, generated outputs, imports, repository source audits, and secrets. The frontend's Biome scopes run in `make test-web`, not here. | TOML naming; gofmt over every tracked .go file; the evenerfuzz and eval compile floors; the internal-type check; golangci-lint across every workspace module; generated-output freshness; the fuzz registry check; that no web or native import names the AppWire TypeScript package by path; that Biome, Vitest, TypeScript and React are pinned to one exact version across the npm trees; the repository source audits in internal/devtool/repoaudit; the prompt-eval harness's own tests; and the repo secret scan. | Required CI; local pre-merge. | golangci-lint, gitleaks, python3 with pytest, and the frontend node_modules install. `make tools` installs the first two and not pytest. | Any member of LINT_TARGETS exits nonzero. |
+| `make lint-changed` | The local lint before a push: golangci-lint's usual rules on only the Go packages that differ from the merge base with origin/main, a secret scan of everything new since then, and the checks that are quick over the whole tree. CI runs the full `make lint` set. | Packages with a changed, uncommitted or untracked .go file pass both golangci-lint configs for the host OS, as do all packages if .golangci*.yml or .tool-versions changed; no secret matches the gitleaks ruleset in any line added since the merge base, whether in a commit (even if a later one removes it), uncommitted or untracked; and lint-gofmt, lint-naming, lint-internal, lint-package-imports, lint-js-toolchain-pins and lint-repo-audit pass. | Local, before pushing. Fetch origin first if origin/main is old. | golangci-lint, node, origin/main, and gitleaks, whose local absence only warns. Leaves to CI: unchanged packages that a change breaks, files for another OS, lint-evenerfuzz, lint-eval, lint-generated, lint-fuzz-registry, lint-prompt-eval, lint-go-module-consumer and secret-scan's whole-tree scan. | Any of those checks fails, or git or go cannot tell which packages changed. |
 <!-- END GENERATED -->

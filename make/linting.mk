@@ -1,4 +1,4 @@
-.PHONY: lint lint-naming lint-gofmt lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-repo-audit lint-cache-clean lint-cache-sweep secret-scan
+.PHONY: lint lint-naming lint-gofmt lint-evenerfuzz lint-eval lint-internal lint-golangci lint-generated lint-fuzz-registry lint-prompt-eval lint-package-imports lint-go-module-consumer lint-js-toolchain-pins lint-repo-audit lint-changed lint-cache-clean lint-cache-sweep secret-scan
 
 # secret-scan runs gitleaks over the whole working tree using the committed
 # .gitleaks.toml ruleset. Part of the gate (`make lint`); skips with a warning
@@ -34,11 +34,10 @@ lint-naming: build-dev
 
 ## The compile floor for the //go:build evenerfuzz sources: host go vet, a
 ## GOOS=windows go vet that holds the build-tag discipline the untagged
-## sources get from static-build's cross-vet, and a host tagliatelle-only
-## golangci-lint pass — each as one invocation over
-## WORKSPACE_LINT_PATTERNS, because go.work resolves cross-module patterns
-## and the old per-module loops paid process startup and package loading
-## nine times over per regime. Off Linux, both the vet and the tagliatelle
+## sources get from static-build's cross-vet, each as one invocation over
+## WORKSPACE_LINT_PATTERNS, and a host tagliatelle-only golangci-lint pass
+## over the packages holding a tagged file with a json/toml struct tag. Off
+## Linux, both the vet and the tagliatelle
 ## pass repeat with GOOS=linux: agent/execenv's runtime_edges and
 ## securepath_edge_program fuzz tests are tagged evenerfuzz && linux and are
 ## otherwise invisible to a macOS checkout. See "Why two tagged lint passes
@@ -56,7 +55,7 @@ lint-naming: build-dev
 ## fails-when: host, GOOS=linux, or GOOS=windows go vet -tags evenerfuzz
 ##   fails, or host or GOOS=linux tagliatelle reports a casing violation.
 lint-evenerfuzz:
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; if [ "$$host_goos" != windows ]; then GOOS=windows go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; golangci-lint run --allow-parallel-runners --build-tags evenerfuzz --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux golangci-lint run --allow-parallel-runners --build-tags evenerfuzz --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); fi)
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; if [ "$$host_goos" != windows ]; then GOOS=windows go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi)
 
 # lint-eval is the same compile floor for the //go:build eval sources: the
 # live-provider eval suites (context-compaction quality, forced notes). This tag
@@ -68,9 +67,9 @@ lint-evenerfuzz:
 # today, and a floor is worth nothing in the module where the next one lands.
 # It carries the same tagliatelle pass under its own tag, for the reason
 # lint-evenerfuzz's comment gives.
-## The compile floor for the //go:build eval sources: host go vet and a host
-## tagliatelle-only golangci-lint pass, each as one invocation over
-## WORKSPACE_LINT_PATTERNS.
+## The compile floor for the //go:build eval sources: host go vet over
+## WORKSPACE_LINT_PATTERNS, and a host tagliatelle-only golangci-lint pass
+## over the packages holding a tagged file with a json/toml struct tag.
 ## proves: The eval-tagged live-provider suites (context-compaction quality,
 ##   forced notes) still compile for the host and Linux and pass their
 ##   struct-tag casing floor.
@@ -82,7 +81,7 @@ lint-evenerfuzz:
 ## fails-when: host or GOOS=linux go vet -tags eval fails, or host or
 ##   GOOS=linux tagliatelle reports a casing violation.
 lint-eval:
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; go vet -tags eval $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags eval $(WORKSPACE_LINT_PATTERNS); fi; golangci-lint run --allow-parallel-runners --build-tags eval --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux golangci-lint run --allow-parallel-runners --build-tags eval --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); fi)
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; go vet -tags eval $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags eval $(WORKSPACE_LINT_PATTERNS); fi; scripts/gate/golangci-lint-scoped.sh tagged eval $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged eval $(WORKSPACE_LINT_PATTERNS); fi)
 
 # lint-internal fails if any exported symbol in execsupport, the agent (and its
 # diagnostic/execenv/mcpconfig/plugin/provider/schema/skill/task/transcript
@@ -140,7 +139,7 @@ lint-internal: build-dev
 ## fails-when: golangci-lint fails for the host GOOS or, off darwin, under
 ##   GOOS=darwin.
 lint-golangci:
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; golangci-lint run --allow-parallel-runners $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != darwin ]; then GOOS=darwin golangci-lint run --allow-parallel-runners $(WORKSPACE_LINT_PATTERNS); fi; golangci-lint run --allow-parallel-runners --config .golangci-appwire.yml ./server/... ./agent ./cmd/evener-hub ./cmd/evener-hub/internal/hubcore)
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); fi; scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml $(APPWIRE_LINT_PATTERNS))
 
 ## Remove the current worktree's golangci-lint cache without touching sibling
 ## worktrees or the user's global golangci-lint cache.
@@ -392,3 +391,26 @@ LINT_TARGETS := lint-naming lint-gofmt lint-evenerfuzz lint-eval lint-internal l
 ##   node_modules install. `make tools` installs the first two and not pytest.
 ## fails-when: Any member of LINT_TARGETS exits nonzero.
 lint: $(LINT_TARGETS)
+
+## The local lint before a push: golangci-lint's usual rules on only the Go
+## packages that differ from the merge base with origin/main, a secret scan of
+## everything new since then, and the checks that are quick over the whole
+## tree. CI runs the full `make lint` set.
+## proves: Packages with a changed, uncommitted or untracked .go file pass both
+##   golangci-lint configs for the host OS, as do all packages if
+##   .golangci*.yml or .tool-versions changed; no secret matches the gitleaks
+##   ruleset in any line added since the merge base, whether in a commit
+##   (even if a later one removes it), uncommitted or untracked; and
+##   lint-gofmt, lint-naming, lint-internal, lint-package-imports,
+##   lint-js-toolchain-pins and lint-repo-audit pass.
+## trigger: Local, before pushing. Fetch origin first if origin/main is old.
+## requires: golangci-lint, node, origin/main, and gitleaks, whose local
+##   absence only warns. Leaves to CI: unchanged packages that a change
+##   breaks, files for another OS, lint-evenerfuzz, lint-eval,
+##   lint-generated, lint-fuzz-registry, lint-prompt-eval,
+##   lint-go-module-consumer and secret-scan's whole-tree scan.
+## fails-when: Any of those checks fails, or git or go cannot tell which
+##   packages changed.
+# lint-changed runs part of what LINT_TARGETS runs, for local use; keep it out of LINT_TARGETS, which already covers every package.
+lint-changed: lint-gofmt lint-naming lint-internal lint-package-imports lint-js-toolchain-pins lint-repo-audit
+	$(call run_quiet_lint,set -e; scripts/ops/gitleaks-scan.sh changed; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; scripts/gate/golangci-lint-scoped.sh changed "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)",preserve-gitleaks-warning)
