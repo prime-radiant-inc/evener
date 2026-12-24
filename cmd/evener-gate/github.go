@@ -3,6 +3,7 @@ package gate
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,15 +19,17 @@ import (
 
 // apiRun is the part of GitHub's workflow run object the gate reads.
 type apiRun struct {
-	ID             int64            `json:"id"`
-	RunAttempt     int              `json:"run_attempt"`
-	Status         string           `json:"status"`
-	Conclusion     string           `json:"conclusion"`
-	Path           string           `json:"path"`
-	Event          string           `json:"event"`
-	HeadBranch     string           `json:"head_branch"`
-	HeadSHA        string           `json:"head_sha"`
-	CreatedAt      time.Time        `json:"created_at"`
+	ID         int64     `json:"id"`
+	RunAttempt int       `json:"run_attempt"`
+	Status     string    `json:"status"`
+	Conclusion string    `json:"conclusion"`
+	Path       string    `json:"path"`
+	Event      string    `json:"event"`
+	HeadBranch string    `json:"head_branch"`
+	HeadSHA    string    `json:"head_sha"`
+	CreatedAt  time.Time `json:"created_at"`
+	// RunStartedAt is when the last attempt began.
+	RunStartedAt   time.Time        `json:"run_started_at"`
 	Repository     apiRepository    `json:"repository"`
 	HeadRepository apiRepository    `json:"head_repository"`
 	PullRequests   []apiPullRequest `json:"pull_requests"`
@@ -172,8 +175,25 @@ func (g github) run(id int64) (apiRun, error) {
 	return run, err
 }
 
-// runs lists the runs of ci.yml created in a period that has ended.
+// runs lists the runs of ci.yml created in a period that has ended, newest
+// first. GitHub lists no more than a thousand for one question, so each covers
+// a day.
 func (g github) runs(from, to time.Time) ([]apiRun, error) {
+	const day = 24 * time.Hour
+	var days []time.Time
+	for ; from.Before(to); from = from.Add(day) {
+		days = append(days, from)
+	}
+	listed, err := inParallel(days, func(from time.Time) ([]apiRun, error) {
+		return g.runsWithin(from, slices.MinFunc([]time.Time{from.Add(day), to}, time.Time.Compare))
+	})
+	runs := slices.Concat(listed...)
+	slices.SortFunc(runs, func(a, b apiRun) int { return cmp.Compare(b.ID, a.ID) })
+	// A run created as one day ends and the next begins is in both.
+	return slices.CompactFunc(runs, func(a, b apiRun) bool { return a.ID == b.ID }), err
+}
+
+func (g github) runsWithin(from, to time.Time) ([]apiRun, error) {
 	type page struct {
 		TotalCount   int      `json:"total_count"`
 		WorkflowRuns []apiRun `json:"workflow_runs"`
@@ -206,11 +226,12 @@ func (g github) runs(from, to time.Time) ([]apiRun, error) {
 	if len(byID) < first.TotalCount {
 		return nil, refuse(listShort, fmt.Errorf("GitHub counts %d runs and listed %d", first.TotalCount, len(byID)))
 	}
-	return slices.SortedFunc(maps.Values(byID), func(a, b apiRun) int { return b.CreatedAt.Compare(a.CreatedAt) }), nil
+	return slices.Collect(maps.Values(byID)), nil
 }
 
-// jobs lists a run's jobs in every attempt. A list that lacks one is an error:
-// it could be the failure a later attempt hid.
+// jobs lists a run's jobs in every attempt so far, or none for a run that was
+// stopped before any began or has yet to begin one. A list that lacks one is
+// an error: it could be the failure a later attempt hid.
 func (g github) jobs(run apiRun) ([]apiJob, error) {
 	data, err := g.get(fmt.Sprintf("actions/runs/%d/jobs?filter=all&per_page=100", run.ID), "--paginate")
 	if err != nil {
@@ -239,8 +260,11 @@ func (g github) jobs(run apiRun) ([]apiJob, error) {
 	if len(jobs) < total {
 		return nil, refuse(listShort, fmt.Errorf("run %d has %d jobs and the list %d", run.ID, total, len(jobs)))
 	}
-	for attempt := 1; attempt <= run.RunAttempt; attempt++ {
-		if !slices.ContainsFunc(jobs, func(job apiJob) bool { return job.RunAttempt == attempt }) {
+	// What has begun since the run was listed belongs to its next description.
+	jobs = slices.DeleteFunc(jobs, func(job apiJob) bool { return job.RunAttempt > run.RunAttempt })
+	for attempt := 1; total > 0 && attempt <= run.RunAttempt; attempt++ {
+		begins := attempt == run.RunAttempt && run.Status != "completed"
+		if !begins && !slices.ContainsFunc(jobs, func(job apiJob) bool { return job.RunAttempt == attempt }) {
 			return nil, refuse(listShort, fmt.Errorf("run %d is on attempt %d and the list has no job of attempt %d", run.ID, run.RunAttempt, attempt))
 		}
 	}

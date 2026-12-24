@@ -137,7 +137,7 @@ func startedBy(event string) func(*observed) {
 	return func(o *observed) { o.Run.Event = event }
 }
 
-func (g *ledger) verdict(rev string) (verdict, error) {
+func (g *ledger) verdict(rev string) verdict {
 	g.t.Helper()
 	var runs []observed
 	for _, o := range g.runs {
@@ -149,11 +149,10 @@ func (g *ledger) verdict(rev string) (verdict, error) {
 		g.t.Fatal(err)
 	}
 	holds := map[string][]bool{}
-	for _, commit := range commits {
-		holds[commit] = a.holds(differ[commit])
+	for commit, changes := range differ {
+		holds[commit] = a.holds(changes)
 	}
-	checks, err := a.judge(runs, holds, g.now)
-	return verdict{Commit: tip, Checks: checks}, err
+	return verdict{Commit: tip, Checks: a.judge(runs, holds, g.now)}
 }
 
 // decided are the checks a verdict decided a given way.
@@ -170,10 +169,7 @@ func (v verdict) decided(d decision) []string {
 // requireDecisions checks how the lanes are decided that some run can prove.
 func (g *ledger) requireDecisions(rev string, want map[decision][]string) verdict {
 	g.t.Helper()
-	v, err := g.verdict(rev)
-	if err != nil {
-		g.t.Fatal(err)
-	}
+	v := g.verdict(rev)
 	for _, d := range []decision{reused, waiting, mustRun, disputed} {
 		if got := slices.DeleteFunc(v.decided(d), isNeverReused); !slices.Equal(got, want[d]) {
 			g.t.Errorf("%s = %q\nwant %q", d, got, want[d])
@@ -292,11 +288,7 @@ func TestAResultDecidedOutsideTheTreeIsNeverReused(t *testing.T) {
 	for _, event := range provingEvents {
 		g := newLedger(t)
 		g.prove("HEAD", 1, startedBy(event))
-		v, err := g.verdict("HEAD")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, check := range v.Checks {
+		for _, check := range g.verdict("HEAD").Checks {
 			if check.Check == lane && (check.Decision != mustRun || check.Reason != "never-reused") {
 				t.Errorf("after a %s run passed it: %+v", event, check)
 			}
@@ -359,7 +351,7 @@ func TestACheckAnotherRunIsAtWaitsForIt(t *testing.T) {
 		g := newLedger(t)
 		g.prove("HEAD", 1, begun(lane))
 		g.commit(map[string]*string{"mobile-native/src/app.tsx": new("export const a = 1;\n")})
-		if v, _ := g.verdict("HEAD"); slices.Contains(v.decided(waiting), lane) {
+		if slices.Contains(g.verdict("HEAD").decided(waiting), lane) {
 			t.Error("waits for a run on other files")
 		}
 	})
@@ -375,16 +367,19 @@ func TestAPassExpires(t *testing.T) {
 	g.requireDecisions("HEAD", map[decision][]string{mustRun: reusable()})
 }
 
-func TestAResultFromTheFutureStopsTheVerdict(t *testing.T) {
+// A job that ended in the future ended nobody knows when, so its lane runs.
+func TestAPassFromTheFutureIsNoPass(t *testing.T) {
+	const lane = "native"
 	g := newLedger(t)
-	g.prove("HEAD", 1)
-	ended := g.now.Add(-time.Hour)
-	g.now = ended.Add(-clockTolerance)
+	g.prove("HEAD", 1, begun(lane))
+	pass := g.prove("HEAD", 1).job(lane)
+	pass.CompletedAt = g.now.Add(clockTolerance)
 	g.requireDecisions("HEAD", map[decision][]string{reused: reusable()})
-	g.now = ended.Add(-clockTolerance - time.Second)
-	if _, err := g.verdict("HEAD"); reasonOf(err) != clockDiffers {
-		t.Errorf("%v", err)
-	}
+	pass.CompletedAt = g.now.Add(clockTolerance + time.Second)
+	g.requireDecisions("HEAD", map[decision][]string{mustRun: {lane}, reused: reusable(lane)})
+	pass.Conclusion = "failure"
+	g.prove("HEAD", 1)
+	g.requireDecisions("HEAD", map[decision][]string{disputed: {lane}, reused: reusable(lane)})
 }
 
 // A lane whose job splits its work over a matrix the catalog does not list is

@@ -12,8 +12,8 @@ const (
 	// image, the network and the clock are not in the tree.
 	passLifetime = 72 * time.Hour
 	// clockTolerance allows for GitHub's clock running ahead of the runner's.
-	// A job further in the future means a clock is wrong, and no age can be
-	// trusted.
+	// If the run itself began further in the future, the runner's clock is
+	// wrong, and no age can be trusted.
 	clockTolerance = 2 * time.Minute
 )
 
@@ -23,6 +23,9 @@ const (
 	passed  outcome = "pass"
 	failed  outcome = "fail"
 	running outcome = "running"
+	// unread means the check could have failed: GitHub did not say how its
+	// jobs ended, or says that one ended in the future.
+	unread outcome = "unread"
 )
 
 // result is one outcome of one check in one run, and the job that decided it.
@@ -47,6 +50,12 @@ func (r result) at() time.Time {
 // that differs where every lane reads.
 func (a *analysis) results(o *observed) map[string][]result {
 	found := map[string][]result{}
+	if o.Unread != "" {
+		for _, l := range catalog {
+			found[l.id()] = []result{{o, apiJob{CompletedAt: o.Run.CreatedAt}, unread}}
+		}
+		return found
+	}
 	latest := map[string]apiJob{}
 	for _, job := range o.Jobs {
 		id := a.lanes[job.Name]
@@ -146,8 +155,8 @@ type verdict struct {
 type checkVerdict struct {
 	Check    string   `json:"check"`
 	Decision decision `json:"decision"`
-	// Reason says why the check runs: no-pass, failed, disputed, expired, or
-	// never-reused.
+	// Reason says why the check runs: no-pass, failed, disputed, unread,
+	// expired, or never-reused.
 	Reason string `json:"reason,omitempty"`
 	// Cites is the pass that is reused, the running job to wait for or, when
 	// the check runs despite having some result, the newest that decided so.
@@ -168,22 +177,24 @@ type citation struct {
 // judge decides each check of the tree by the runs of other trees. holds says
 // for each commit, lane by lane, whether a result on it holds here. A check is
 // reused only when such a run passed it, no longer ago than passLifetime, and
-// none failed it. A failure counts however old it is. A check with neither
-// waits when such a run is still at it.
-func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time) ([]checkVerdict, error) {
+// none failed it or could have. A failure counts however old it is. A check
+// with neither waits when such a run is still at it. Of a run whose commit is
+// gone nobody can tell the files, so its failures hold and its passes do not.
+func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time) []checkVerdict {
 	byCheck := map[string][]result{}
 	for i := range runs {
 		o := &runs[i]
+		lanes, known := holds[o.Commit]
 		results := a.results(o)
 		for lane, l := range catalog {
-			if !holds[o.Commit][lane] {
+			if known && !lanes[lane] {
 				continue
 			}
 			for _, r := range results[l.id()] {
-				if r.at().After(now.Add(clockTolerance)) {
-					return nil, refuse(clockDiffers, fmt.Errorf("run %d had a result at %s, and it is %s", o.Run.ID, r.at(), now))
+				if r.outcome != failed && r.at().After(now.Add(clockTolerance)) {
+					r.outcome = unread
 				}
-				if r.outcome == failed || l.provedIn(o.Run.Event) {
+				if r.outcome == failed || r.outcome == unread || known && l.provedIn(o.Run.Event) {
 					byCheck[l.id()] = append(byCheck[l.id()], r)
 				}
 			}
@@ -208,6 +219,7 @@ func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time
 		failure := first(func(r result) bool { return r.outcome == failed })
 		pass := first(func(r result) bool { return r.outcome == passed })
 		started := first(func(r result) bool { return r.outcome == running })
+		unknown := first(func(r result) bool { return r.outcome == unread })
 		switch {
 		case l.provedBy == noRun || l.provedBy == "":
 			check.Reason = "never-reused"
@@ -215,6 +227,8 @@ func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time
 			check.Decision, check.Reason, check.Cites = disputed, "disputed", failure
 		case failure != nil:
 			check.Reason, check.Cites = "failed", failure
+		case unknown != nil:
+			check.Reason, check.Cites = "unread", unknown
 		case pass != nil && pass.AgeSeconds < int64(passLifetime.Seconds()):
 			check.Decision, check.Cites = reused, pass
 		case started != nil:
@@ -226,7 +240,7 @@ func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time
 		}
 		checks = append(checks, check)
 	}
-	return checks, nil
+	return checks
 }
 
 // writeReport lists each check with its decision and what decided it.
@@ -244,5 +258,7 @@ func (v verdict) writeReport(w io.Writer) error {
 			return err
 		}
 	}
-	return nil
+	_, err := fmt.Fprintf(w, "set aside: %d runs without jobs, %d not read, %d commits gone, %d indexes not read\n",
+		v.Cost.NoJobs, len(v.Cost.Unread), len(v.Cost.Gone), v.Cost.IndexesUnread)
+	return err
 }

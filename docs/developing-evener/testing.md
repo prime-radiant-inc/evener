@@ -1199,18 +1199,28 @@ that builds the embedding package and by the Go source lanes, whatever kind of
 file it is. A symbolic link, what it leads to, a submodule, and
 `cmd/evener-cilanes` and `cmd/evener-gate` are read by every lane.
 
-**When nothing is judged**, every check would run, and the verdict says why in
-one word. The missing part could be a failure.
+**What is not known** could be a failure. What is not known of one run matters
+only where that run would:
+
+- A run whose jobs GitHub does not list in full could have failed any check, and
+  a job that ended in the future its own. A check that reads the same files
+  there as here runs, for the reason `unread`.
+- A run whose commit can no longer be fetched tested nobody knows what. Its
+  passes do not count, and its failures count everywhere.
+- A run that had no job, because it was stopped before one began, says nothing.
+- An index that cannot be read is passed over for the one before it.
+
+The verdict and the record say how many of each there were. Only when the whole
+is not known does every check run, and the verdict says why in one word:
 
 | Word | What happened |
 | --- | --- |
-| `no-index`, `index-damaged` | none of main's last five runs left an index, or the last one cannot be read whole |
-| `github-failed`, `rate-limited` | GitHub did not answer, or not in full |
-| `quota-low` | less than a fifth of the token's requests for the hour is left |
-| `list-short` | a list has fewer runs, jobs or attempts than GitHub counts |
-| `commits-missing` | a commit that a run tested can no longer be fetched |
-| `machinery-differs` | `.github`, `make`, `scripts`, the `Makefile`, `cmd/evener-cilanes` or `cmd/evener-gate` is not as in the run on main that left the index |
-| `clock-differs` | a job ended in the future |
+| `no-index`, `index-damaged`, `github-failed` | none of main's last twenty runs left an index, or none of theirs could be read or fetched; or GitHub did not say which runs there are |
+| `list-short` | the list of runs, or of this run's own earlier jobs, has fewer than GitHub counts |
+| `rate-limited`, `quota-low` | GitHub answers no more this hour, or less than a fifth of the token's requests is left |
+| `commits-missing` | the commit that main last tested can no longer be fetched |
+| `machinery-differs` | `.github`, `make`, `scripts`, the `Makefile`, `cmd/evener-cilanes` or `cmd/evener-gate` is not as in the last run on main that left an index |
+| `clock-differs` | the run itself began in the future |
 | `gate-failed` | anything else, such as a tree the rules cannot read |
 
 **The index** is the artifact `gate-index`, which `gate-shadow-record` leaves on
@@ -1218,7 +1228,8 @@ main: GitHub's answers about the runs that have ended, so that a judge asks only
 about the few that are newer. It keeps a failure for 30 days. It is taken only
 from a run that GitHub says was started by a push to this repository's `main`,
 so a run elsewhere can leave whatever it likes. When there is none, the next run
-on main begins one that reaches back three hours.
+on main begins one with the runs of the last 72 hours. Main's run leaves an index
+even when it cannot make its own record.
 
 **The records.** The last line of a `gate-shadow-record` log, and of its summary,
 is `gate-shadow ` and the record as JSON. This adds up those of a period, by the
@@ -1233,14 +1244,17 @@ those `refused` by reason, and then checks: `checks` judged, and how many were
 `reused`, `waited`, `disputed`, `missed` and `unresolved`. `contradicted` counts
 the reused checks that a pull request's run had failed on the same files, and
 `unknown` those that one had failed on files nobody can tell any more, because
-the request's merge ref has moved. To see one verdict, check out the commit a
-run tested and run
+the request's merge ref has moved, or may have failed, because GitHub did not
+list its jobs. `no_jobs` and `unread` count the runs that had no job and those
+whose jobs or record could not be read; neither is among the `runs`.
+
+To see one verdict, check out the commit a run tested and run
 `GITHUB_REPOSITORY=OWNER/NAME GITHUB_RUN_ID=ID go run ./cmd/evener-gate/bin judge --verdict FILE`.
 
 **Before any result may be reused**, all of this has to hold:
 
 - Records of at least a week of merges show no `missed`, and every `unresolved`,
-  `contradicted` and `unknown` has been looked at.
+  `contradicted`, `unknown` and `unread` has been looked at.
 - Past merges have been replayed, with known failures among them, and no failure
   got through. The replay covers every way below.
 - Main still runs every check on every push, so a wrong reuse is found there.
@@ -1257,7 +1271,7 @@ pass expires and why the shadow comes first.
 | The event, the base, a label or an input decides the result | `TestEveryLaneSaysWhoProvesIt`, `TestAResultDecidedOutsideTheTreeIsNeverReused` |
 | A merge group checks less than other runs | `TestAMergeGroupsPassCountsWhereItChecksAsMuch` |
 | The run that failed was cancelled | `TestAFailureInACancelledRunIsNotForgotten` |
-| All jobs were run again, and the first failure is behind the second attempt | `TestRunningEveryJobAgainDoesNotHideTheFailure` |
+| All jobs were run again, and the first failure is behind the second attempt | `TestRunningEveryJobAgainDoesNotHideTheFailure`, `TestARunTheIndexHoldsIsNotJudgedByItself` |
 | A failed run is being run again when the index is written | `TestTheIndexKeepsWhatCanStillMatter` |
 | A deleted test, a new file in a listed directory, a deleted embed, an import of a deleted package | `TestAPathOnlyOneTreeHasCountsAgainstAResult`, `TestEitherTreesRulesSayWhetherAResultHolds` |
 | An embedded file that is not source to its own directory, or a quoted pattern | `TestEmbeddedFileRunsTheEmbeddingPackagesLanes`, `TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes` |
@@ -1266,12 +1280,14 @@ pass expires and why the shadow comes first.
 | A run of a fork, of another workflow or of a pull request claims a pass | `TestOnlyTheRepositorysOwnRunsProve`, `TestOnlyMainsOwnRunLeavesAnIndex` |
 | A tree changes the workflow, the scripts or the gate itself | `TestATreeWithItsOwnMachineryReusesNothing` |
 | Part of a matrix has not passed, or two jobs share a name | `TestALaneSplitIntoPartsNeedsEveryPart`, `TestAWorkflowWhereTwoJobsShareALanesNameIsNotJudged` |
-| An answer of GitHub's is cut short, or a clock is wrong | `TestWithoutEveryAnswerEveryCheckRuns`, `TestAResultFromTheFutureStopsTheVerdict` |
+| An answer of GitHub's is cut short, or a clock is wrong | `TestWithoutEveryAnswerEveryCheckRuns`, `TestWhatIsUnknownOfARunStaysWithItsFiles`, `TestAPassFromTheFutureIsNoPass` |
+| There are more runs than GitHub lists at once | `TestABusyWeekIsListedWhole` |
+| A damaged index brings back what main's workflow and scripts used to be | `TestAnIndexThatCannotBeReadIsPassedOverForAnEarlierOne` |
 | A test reads a path that no literal in its source names: one it computes, or one a helper in another file walks | open |
 | The runner image, the network, a package registry or a restored cache changes | open; a pass expires after 72 hours |
 | A check passes by luck, and nothing failed on those files yet | open |
 | A run more than 72 hours old is started again and fails | open |
-| Someone deletes a run, or its commit | open for the run; the commit stops the verdict |
+| Someone deletes a run | open; the index still holds its failures |
 
 ## CI Caches
 

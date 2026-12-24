@@ -22,6 +22,10 @@ type tally struct {
 	// were cancelled, as a pull request's run is by a newer push.
 	Unrecorded int `json:"unrecorded"`
 	Cancelled  int `json:"cancelled"`
+	// NoJobs counts the runs that ended before any job began, and Unread those
+	// whose jobs or record GitHub did not hand over whole. Neither is in Runs.
+	NoJobs int `json:"no_jobs"`
+	Unread int `json:"unread"`
 	// Refused counts the records in which nothing was judged, by reason.
 	Refused map[string]int `json:"refused"`
 	// Checks were judged. The rest count what became of them.
@@ -73,69 +77,61 @@ func (t *tally) add(s shadow) {
 // tallyCommand adds up the records of the runs that a period started, which it
 // reads from the logs of their record jobs, two requests a run.
 func tallyCommand(g github, from, to time.Time, report io.Writer) error {
-	runs := map[int64]apiRun{}
-	// GitHub lists no more than a thousand runs for one question.
-	const period = 24 * time.Hour
-	for ; from.Before(to); from = from.Add(period) {
-		end := from.Add(period)
-		if end.After(to) {
-			end = to
-		}
-		listed, err := g.runs(from, end)
-		if err != nil {
-			return err
-		}
-		for _, run := range listed {
-			if run.isOwn(g.repository) && run.Status == "completed" {
-				runs[run.ID] = run
-			}
-		}
+	runs, err := g.runs(from, to)
+	if err != nil {
+		return err
 	}
+	runs = slices.DeleteFunc(runs, func(run apiRun) bool { return !run.isOwn(g.repository) || run.Status != "completed" })
 	type account struct {
-		run     apiRun
-		judged  bool
-		records []shadow
+		run                    apiRun
+		noJobs, unread, judged bool
+		records                []shadow
 	}
-	accounts, err := inParallel(slices.Collect(maps.Values(runs)), func(run apiRun) (account, error) {
+	accounts, err := inParallel(runs, func(run apiRun) (account, error) {
 		found := account{run: run}
 		jobs, err := g.jobs(run)
-		if err != nil {
-			return found, err
-		}
+		found.noJobs = len(jobs) == 0
 		found.judged = slices.ContainsFunc(jobs, func(j apiJob) bool { return j.Name == judgeJob })
 		// An attempt that kept the verdict of the one before records it again.
 		byVerdict := map[int]shadow{}
 		for _, j := range jobs {
-			if j.Name != recordJob || j.Conclusion != "success" {
+			if j.Name != recordJob || j.Conclusion != "success" || err != nil {
 				continue
 			}
-			log, err := g.get(fmt.Sprintf("actions/jobs/%d/logs", j.ID))
-			if err != nil {
-				return found, err
-			}
+			var log []byte
+			log, err = g.get(fmt.Sprintf("actions/jobs/%d/logs", j.ID))
 			if line := recordedLine.FindSubmatch(log); line != nil {
 				var s shadow
-				if err := json.Unmarshal(line[1], &s); err != nil {
-					return found, err
-				}
+				err = json.Unmarshal(line[1], &s)
 				byVerdict[s.VerdictAttempt] = s
 			}
 		}
 		found.records = slices.Collect(maps.Values(byVerdict))
-		return found, nil
+		if err != nil && reasonOf(err) != rateLimited {
+			found.unread, err = true, nil
+		}
+		return found, err
 	})
 	if err != nil {
 		return err
 	}
 	byEvent := map[string]*tally{}
 	for _, o := range accounts {
-		if !o.judged {
+		if !o.judged && !o.noJobs && !o.unread {
 			continue
 		}
 		t := byEvent[o.run.Event]
 		if t == nil {
 			t = &tally{Refused: map[string]int{}}
 			byEvent[o.run.Event] = t
+		}
+		if o.unread {
+			t.Unread++
+			continue
+		}
+		if o.noJobs {
+			t.NoJobs++
+			continue
 		}
 		t.Runs++
 		if len(o.records) == 0 {

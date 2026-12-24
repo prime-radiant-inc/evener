@@ -31,10 +31,19 @@ type shadowJob struct {
 	now     time.Time
 }
 
-// cost is what a job asked of GitHub.
+// cost is what a job asked of GitHub, and what it had to do without.
 type cost struct {
 	Requests int64 `json:"requests"`
 	Quota    quota `json:"quota"`
+	// NoJobs counts the runs without a job: they were stopped before any
+	// began, or have yet to begin one.
+	NoJobs int `json:"no_jobs"`
+	// Unread are the runs whose jobs GitHub did not list in full, and Gone the
+	// commits that can no longer be fetched.
+	Unread []int64  `json:"unread,omitempty"`
+	Gone   []string `json:"gone,omitempty"`
+	// IndexesUnread counts the indexes passed over for an earlier one.
+	IndexesUnread int `json:"indexes_unread,omitempty"`
 }
 
 // ask reports whether the quota lets the job ask GitHub for more than its own
@@ -82,22 +91,36 @@ func (job shadowJob) judge(v *verdict) error {
 		return err
 	}
 	v.Attempt = own.RunAttempt
-	x, trusted, err := job.github.latestIndex()
+	if own.RunStartedAt.After(job.now.Add(clockTolerance)) {
+		return refuse(clockDiffers, fmt.Errorf("this run began at %s, and it is %s", own.RunStartedAt, job.now))
+	}
+	x, trusted, err := job.github.latestIndex(&v.Cost)
 	if err != nil {
 		return err
 	}
-	listed, err := job.github.runs(later(x.From, job.now.Add(-passLifetime)), job.now)
+	if job.store.fetch([]string{trusted}) != nil {
+		return refuse(commitsMissing, fmt.Errorf("%s, which main tested, is gone", trusted))
+	}
+	differ, err := job.store.changes(v.Commit, []string{trusted})
 	if err != nil {
 		return err
 	}
-	runs, err := job.github.observe(slices.DeleteFunc(listed, func(run apiRun) bool {
+	if i := slices.IndexFunc(differ[trusted], change.isMachinery); i >= 0 {
+		return refuse(machineryDiffers, fmt.Errorf("%s is not as main has it", differ[trusted][i].path))
+	}
+	listed, err := job.github.runs(job.now.Add(-passLifetime), job.now)
+	if err != nil {
+		return err
+	}
+	others := slices.DeleteFunc(slices.Clone(listed), func(run apiRun) bool {
 		return !run.proves(job.github.repository) || run.ID == job.runID
-	}), x)
+	})
+	runs, err := job.github.observe(others, x, &v.Cost)
 	if err != nil {
 		return err
 	}
 	for _, o := range x.Runs {
-		if o.Run.proves(job.github.repository) && o.Run.ID != job.runID && !slices.ContainsFunc(runs, func(r observed) bool { return r.Run.ID == o.Run.ID }) {
+		if o.Run.proves(job.github.repository) && o.Run.ID != job.runID && !slices.ContainsFunc(listed, func(run apiRun) bool { return run.ID == o.Run.ID }) {
 			runs = append(runs, o)
 		}
 	}
@@ -108,23 +131,13 @@ func (job shadowJob) judge(v *verdict) error {
 		}
 		runs = append(runs, earlier)
 	}
-	commits := commitsOf(runs, trusted)
-	if err := job.store.fetch(commits); err != nil {
-		return err
-	}
-	differ, err := job.store.changes(v.Commit, commits)
+	holds, gone, err := job.store.holding(a, v.Commit, commitsOf(runs))
 	if err != nil {
 		return err
 	}
-	if i := slices.IndexFunc(differ[trusted], change.isMachinery); i >= 0 {
-		return refuse(machineryDiffers, fmt.Errorf("%s is not as main has it", differ[trusted][i].path))
-	}
-	holds := map[string][]bool{}
-	for _, commit := range commits {
-		holds[commit] = a.holds(differ[commit])
-	}
-	v.Checks, err = a.judge(runs, holds, job.now)
-	return err
+	v.Cost.Gone = gone
+	v.Checks = a.judge(runs, holds, job.now)
+	return nil
 }
 
 // earlierFailures are the jobs that failed in the earlier attempts of the run
@@ -135,13 +148,6 @@ func (job shadowJob) earlierFailures(own apiRun, commit string) (observed, error
 	return observed{Run: own, Commit: commit, Jobs: slices.DeleteFunc(jobs, func(j apiJob) bool {
 		return j.RunAttempt >= own.RunAttempt || j.Conclusion == "success"
 	})}, err
-}
-
-func later(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
 }
 
 func write(name string, value any) error {
@@ -183,83 +189,84 @@ type shadowCheck struct {
 	Seconds int64   `json:"seconds,omitempty"`
 	// Missed is set when the check failed and the gate would have let it
 	// through. Unresolved is set when it failed and the job it would have
-	// waited for has not ended.
+	// waited for has not ended, or GitHub does not say how.
 	Missed     bool `json:"missed,omitempty"`
 	Unresolved bool `json:"unresolved,omitempty"`
 	// Contradicted are the pull requests' runs that failed the check on the
 	// same files before it would have been reused. Unknown are those that
-	// failed it on files nobody can tell any more.
+	// failed it on files nobody can tell any more, and those that could have
+	// failed it, because GitHub did not list their jobs.
 	Contradicted []int64 `json:"contradicted,omitempty"`
 	Unknown      []int64 `json:"unknown,omitempty"`
 }
 
 // recordCommand sets the verdict beside the checks' real results and, on main,
-// writes the next index.
+// writes the next index, whether or not it can do the first.
 func recordCommand(job shadowJob, report io.Writer) error {
-	a, err := analyze(job.repo, "HEAD")
-	if err != nil {
-		return err
-	}
-	var v verdict
-	data, err := os.ReadFile(job.verdict)
-	if err == nil && len(data) > 0 {
-		err = json.Unmarshal(data, &v)
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	own, err := job.github.run(job.runID)
 	if err != nil {
 		return err
 	}
-	jobs, err := job.github.jobs(own)
-	if err != nil {
-		return err
-	}
-	s := shadow{Run: own.ID, Attempt: own.RunAttempt, Event: own.Event, Commit: v.Commit, Judged: !v.At.IsZero(), VerdictAttempt: v.Attempt, Refused: v.Refused, Judge: v.Cost}
-	// The verdict of an earlier attempt covers what that attempt ran.
-	jobs = slices.DeleteFunc(jobs, func(j apiJob) bool { return j.RunAttempt < v.Attempt })
-	if err := job.compare(&s, a, v, observed{Run: own, Jobs: jobs}); err != nil {
-		return err
-	}
-	if err := job.consult(&s, a, v, own); err != nil {
+	s := shadow{Run: own.ID, Attempt: own.RunAttempt, Event: own.Event}
+	a, v, failure := job.compare(&s, own)
+	if err := job.consult(&s, own, a, v); err != nil {
 		if _, err := fmt.Fprintln(report, err); err != nil {
 			return err
 		}
+	}
+	if failure != nil {
+		return failure
 	}
 	s.Record.Requests = job.github.requests.Load()
 	return s.writeReport(report)
 }
 
-// consult reads the index for what the record can say of pull requests' runs
-// and, on main, for the next index. An index that cannot be read is replaced; one
+// consult reads the index for the next one, on main, and for what the record
+// can say of pull requests' runs. An index that cannot be read is replaced; one
 // that GitHub does not hand over now is left for the next run on main.
-func (job shadowJob) consult(s *shadow, a *analysis, v verdict, own apiRun) error {
+func (job shadowJob) consult(s *shadow, own apiRun, a *analysis, v verdict) error {
 	var x index
 	err := job.ask(&s.Record)
 	if err == nil {
-		x, _, err = job.github.latestIndex()
+		x, _, err = job.github.latestIndex(&s.Record)
 	}
-	begin := err == nil || slices.Contains([]string{noIndex, indexDamaged}, reasonOf(err))
+	var failure error
+	if own.isMains(job.github.repository) && job.index != "" && (err == nil || slices.Contains([]string{noIndex, indexDamaged}, reasonOf(err))) {
+		var next index
+		if next, failure = job.nextIndex(x, &s.Record); next.Format != 0 {
+			failure = errors.Join(failure, write(job.index, next))
+		}
+	}
 	if err == nil {
 		err = job.contradict(s, a, x, v)
 	}
 	if err != nil {
 		s.PullRequests = reasonOf(err)
 	}
-	if !own.isMains(job.github.repository) || job.index == "" || !begin {
-		return err
-	}
-	next, failure := job.nextIndex(x)
-	if failure == nil {
-		failure = write(job.index, next)
-	}
 	return errors.Join(err, failure)
 }
 
 // compare sets each decision of the verdict beside the check's result in the
 // run, and asks how the jobs ended that a check would have waited for.
-func (job shadowJob) compare(s *shadow, a *analysis, v verdict, own observed) error {
+func (job shadowJob) compare(s *shadow, own apiRun) (a *analysis, v verdict, err error) {
+	if a, err = analyze(job.repo, "HEAD"); err != nil {
+		return a, v, err
+	}
+	data, err := os.ReadFile(job.verdict)
+	if err == nil && len(data) > 0 {
+		err = json.Unmarshal(data, &v)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return a, v, err
+	}
+	jobs, err := job.github.jobs(own)
+	if err != nil {
+		return a, v, err
+	}
+	s.Commit, s.Judged, s.VerdictAttempt, s.Refused, s.Judge = v.Commit, !v.At.IsZero(), v.Attempt, v.Refused, v.Cost
+	// The verdict of an earlier attempt covers what that attempt ran.
+	jobs = slices.DeleteFunc(jobs, func(j apiJob) bool { return j.RunAttempt < v.Attempt })
+	results := a.results(&observed{Run: own, Jobs: jobs})
 	decided := map[string]checkVerdict{}
 	awaited := map[int64]map[string][]result{}
 	for _, check := range v.Checks {
@@ -267,17 +274,15 @@ func (job shadowJob) compare(s *shadow, a *analysis, v verdict, own observed) er
 		if check.Decision != waiting || awaited[check.Cites.Run] != nil {
 			continue
 		}
-		run, err := job.github.run(check.Cites.Run)
-		if err != nil {
-			return err
+		var ahead observed
+		if ahead.Run, err = job.github.run(check.Cites.Run); err == nil {
+			ahead.Jobs, err = job.github.jobs(ahead.Run)
 		}
-		jobs, err := job.github.jobs(run)
 		if err != nil {
-			return err
+			ahead.Unread = reasonOf(err)
 		}
-		awaited[check.Cites.Run] = a.results(&observed{Run: run, Jobs: jobs})
+		awaited[check.Cites.Run] = a.results(&ahead)
 	}
-	results := a.results(&own)
 	for _, l := range catalog {
 		check := decided[l.id()]
 		c := shadowCheck{Check: l.id(), Decision: check.Decision, Reason: check.Reason, Cites: check.Cites}
@@ -291,12 +296,12 @@ func (job shadowJob) compare(s *shadow, a *analysis, v verdict, own observed) er
 			ended := awaited[c.Cites.Run][c.Check]
 			has := func(o outcome) bool { return slices.ContainsFunc(ended, func(r result) bool { return r.outcome == o }) }
 			letThrough = has(passed) && !has(failed)
-			c.Unresolved = c.Outcome == failed && has(running) && !has(failed)
+			c.Unresolved = c.Outcome == failed && (has(running) || has(unread)) && !has(failed)
 		}
 		c.Missed = c.Outcome == failed && letThrough
 		s.Checks = append(s.Checks, c)
 	}
-	return nil
+	return a, v, nil
 }
 
 // contradict notes the failures of pull requests' runs that the judge passed
@@ -309,27 +314,26 @@ func (job shadowJob) contradict(s *shadow, a *analysis, x index, v verdict) erro
 	runs := slices.DeleteFunc(slices.Clone(x.Runs), func(o observed) bool {
 		return o.Run.proves(job.github.repository) || o.Run.ID == s.Run
 	})
-	commits := commitsOf(runs)
-	if err := job.store.fetch(commits); err != nil {
-		return err
-	}
-	differ, err := job.store.changes(v.Commit, commits)
+	holds, gone, err := job.store.holding(a, v.Commit, commitsOf(runs))
 	if err != nil {
 		return err
 	}
+	s.Record.Gone = gone
 	for i := range runs {
 		o := &runs[i]
+		lanes, known := holds[o.Commit]
 		results := a.results(o)
 		for lane := range s.Checks {
 			c := &s.Checks[lane]
-			if c.Decision != reused || !slices.ContainsFunc(results[c.Check], func(r result) bool { return r.outcome == failed && r.at().Before(v.At) }) {
-				continue
+			had := func(is outcome) bool {
+				return slices.ContainsFunc(results[c.Check], func(r result) bool { return r.outcome == is && r.at().Before(v.At) })
 			}
 			switch {
-			case o.Commit == "":
-				c.Unknown = append(c.Unknown, o.Run.ID)
-			case a.holds(differ[o.Commit])[lane]:
+			case c.Decision != reused || known && !lanes[lane]:
+			case known && had(failed):
 				c.Contradicted = append(c.Contradicted, o.Run.ID)
+			case had(failed) || had(unread):
+				c.Unknown = append(c.Unknown, o.Run.ID)
 			}
 		}
 	}

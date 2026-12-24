@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -18,12 +19,21 @@ import (
 )
 
 // ghStub stands in for gh: "gh api [--paginate] PATH" prints the file the test
-// keeps for PATH and logs PATH. It fails for a PATH there is no file for, with
-// the message the test gives it.
+// keeps for PATH and logs PATH. The runs created in a period it takes from a
+// file of them all, no more than a thousand, as GitHub does. It fails for a
+// PATH there is no file for, with the message the test gives it.
 const ghStub = `#!/bin/sh
 for path; do :; done
 echo "$path" >> "$GH_STUB_DIR/log"
-file="$GH_STUB_DIR/$(printf %s "$path" | sed 's/created=[^&]*/created/' | tr '/?&=' '____')"
+file="$GH_STUB_DIR/answers/$(printf %s "$path" | sed 's/created=[^&]*/created/' | tr '/?&=' '____')"
+period=${path#*created=}
+if [ "$period" != "$path" ] && [ ! -e "$file" ] && [ -e "$GH_STUB_DIR/answers/runs" ]; then
+	period=${period%%&*}
+	exec awk -F '\t' -v from="${period%..*}" -v to="${period#*..}" -v page="${path##*page=}" '
+		$1 >= from && $1 <= to && ++n > (page - 1) * 100 && n <= page * 100 && n <= 1000 { runs = runs (runs == "" ? "" : ",") $2 }
+		END { print "{\"total_count\":" n + 0 ",\"workflow_runs\":[" runs "]}" }
+	' "$GH_STUB_DIR/answers/runs"
+fi
 [ -e "$file" ] || cat "$GH_STUB_DIR/failure" >&2
 cat "$file"
 `
@@ -85,7 +95,7 @@ func zipped(t *testing.T, contents ...[]byte) []byte {
 
 const (
 	notFound      = "HTTP 404: Not Found"
-	latestOnMain  = "actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=5"
+	latestOnMain  = "actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=20"
 	firstRunsPage = "actions/workflows/ci.yml/runs?created&per_page=100&page=1"
 	rateLimit     = "rate_limit"
 )
@@ -101,7 +111,7 @@ func (s *githubStub) answers() {
 	var runs, onMain []apiRun
 	for _, o := range slices.Backward(s.runs) {
 		runs = append(runs, o.Run)
-		if o.Run.HeadBranch == "main" && o.Run.Status == "completed" && len(onMain) < 5 {
+		if o.Run.HeadBranch == "main" && o.Run.Status == "completed" && len(onMain) < 20 {
 			onMain = append(onMain, o.Run)
 		}
 		answers[fmt.Sprintf("actions/runs/%d", o.Run.ID)] = o.Run
@@ -114,17 +124,18 @@ func (s *githubStub) answers() {
 		answers[fmt.Sprintf("actions/runs/%d/artifacts?name=%s", o.Run.ID, indexArtifact)] = map[string]any{"artifacts": artifacts}
 	}
 	answers[latestOnMain] = map[string]any{"workflow_runs": onMain}
-	answers[firstRunsPage] = map[string]any{"total_count": len(runs), "workflow_runs": runs}
+	var listed bytes.Buffer
+	for _, run := range runs {
+		line, err := json.Marshal(run)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		fmt.Fprintf(&listed, "%s\t%s\n", run.CreatedAt.Format(time.RFC3339), line)
+	}
+	files := map[string][]byte{"runs": listed.Bytes()}
 	maps.Copy(answers, s.overrides)
 	for path, value := range answers {
-		if path != rateLimit {
-			path = "repos/" + ownRepository + "/" + path
-		}
-		name := filepath.Join(s.dir, strings.NewReplacer("/", "_", "?", "_", "&", "_", "=", "_").Replace(path))
 		if value == nil {
-			if err := os.RemoveAll(name); err != nil {
-				s.t.Fatal(err)
-			}
 			continue
 		}
 		data, isBytes := value.([]byte)
@@ -134,7 +145,20 @@ func (s *githubStub) answers() {
 				s.t.Fatal(err)
 			}
 		}
-		if err := os.WriteFile(name, data, 0o644); err != nil {
+		if path != rateLimit {
+			path = "repos/" + ownRepository + "/" + path
+		}
+		files[strings.NewReplacer("/", "_", "?", "_", "&", "_", "=", "_").Replace(path)] = data
+	}
+	if spoiled, ok := s.overrides[firstRunsPage]; ok && spoiled == nil {
+		delete(files, "runs")
+	}
+	dir := filepath.Join(s.dir, "answers")
+	if err := errors.Join(os.RemoveAll(dir), os.Mkdir(dir, 0o755)); err != nil {
+		s.t.Fatal(err)
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
 			s.t.Fatal(err)
 		}
 	}
@@ -171,14 +195,21 @@ func (s *githubStub) session(run *observed) session {
 
 func (s session) command(name string) string {
 	s.t.Helper()
+	code, stdout, stderr := s.try(name)
+	if code != 0 {
+		s.t.Fatalf("%s: exit %d\n%s", name, code, stderr)
+	}
+	return stdout
+}
+
+// try runs a command that may fail.
+func (s session) try(name string) (code int, stdout, stderr string) {
+	s.t.Helper()
 	s.answers()
 	s.t.Setenv("GITHUB_RUN_ID", strconv.FormatInt(s.run.Run.ID, 10))
-	var stdout, stderr strings.Builder
-	args := []string{name, "--repo", s.checkout, "--verdict", filepath.Join(s.files, "verdict"), "--index", filepath.Join(s.files, "index")}
-	if code := Run(args, &stdout, &stderr); code != 0 {
-		s.t.Fatalf("%s: exit %d\n%s", name, code, stderr.String())
-	}
-	return stdout.String()
+	var out, problem strings.Builder
+	code = Run([]string{name, "--repo", s.checkout, "--verdict", filepath.Join(s.files, "verdict"), "--index", filepath.Join(s.files, "index")}, &out, &problem)
+	return code, out.String(), problem.String()
 }
 
 // judge runs the judge job while the run's other jobs run.
@@ -304,56 +335,50 @@ func TestWithoutEveryAnswerEveryCheckRuns(t *testing.T) {
 	main := s.prove("HEAD", 1)
 	s.ci(main)
 	proof := s.prove("HEAD", 1, onBranch("other"))
-	run, indexes := s.session(s.prove("HEAD", 1)), s.indexes
+	own := s.prove("HEAD", 1)
+	run, indexes := s.session(own), s.indexes
 	for name, tc := range map[string]struct {
-		spoil func(s *githubStub, main, proof *observed)
+		spoil func(s *githubStub, main, proof, own *observed)
 		want  string
 	}{
-		"main left no index":    {func(s *githubStub, main, _ *observed) { delete(s.indexes, main.Run.ID) }, noIndex},
-		"the index is not JSON": {func(s *githubStub, main, _ *observed) { s.indexes[main.Run.ID] = []byte("{") }, indexDamaged},
-		"the index is of another version": {func(s *githubStub, main, _ *observed) {
+		"main left no index":    {func(s *githubStub, main, _, _ *observed) { delete(s.indexes, main.Run.ID) }, noIndex},
+		"the index is not JSON": {func(s *githubStub, main, _, _ *observed) { s.indexes[main.Run.ID] = []byte("{") }, indexDamaged},
+		"the index is of another version": {func(s *githubStub, main, _, _ *observed) {
 			s.indexes[main.Run.ID] = bytes.Replace(s.indexes[main.Run.ID], []byte(`"format":1`), []byte(`"format":2`), 1)
 		}, indexDamaged},
-		"the index is no archive": {func(s *githubStub, main, _ *observed) {
+		"the index is no archive": {func(s *githubStub, main, _, _ *observed) {
 			s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", main.Run.ID)] = []byte("PK")
 		}, indexDamaged},
-		"the index is two files": {func(s *githubStub, main, _ *observed) {
+		"the index is two files": {func(s *githubStub, main, _, _ *observed) {
 			s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", main.Run.ID)] = zipped(s.t, s.indexes[main.Run.ID], nil)
 		}, indexDamaged},
-		"a run's jobs cannot be read":  {func(s *githubStub, _, proof *observed) { s.overrides[jobsOf(proof)] = nil }, githubFailed},
-		"the runs cannot be read":      {func(s *githubStub, _, _ *observed) { s.overrides[firstRunsPage] = nil }, githubFailed},
-		"the answer is no JSON":        {func(s *githubStub, _, _ *observed) { s.overrides[firstRunsPage] = []byte("<html>") }, githubFailed},
-		"GitHub does not say the rate": {func(s *githubStub, _, _ *observed) { s.overrides[rateLimit] = []byte("{}") }, githubFailed},
-		"GitHub limits the rate": {func(s *githubStub, _, proof *observed) {
+		"the runs cannot be read":      {func(s *githubStub, _, _, _ *observed) { s.overrides[firstRunsPage] = nil }, githubFailed},
+		"the answer is no JSON":        {func(s *githubStub, _, _, _ *observed) { s.overrides[firstRunsPage] = []byte("<html>") }, githubFailed},
+		"GitHub does not say the rate": {func(s *githubStub, _, _, _ *observed) { s.overrides[rateLimit] = []byte("{}") }, githubFailed},
+		"GitHub limits the rate": {func(s *githubStub, _, proof, _ *observed) {
 			s.failWith("gh: API rate limit exceeded for installation ID 1. (HTTP 403)")
 			s.overrides[jobsOf(proof)] = nil
 		}, rateLimited},
-		"little is left to ask": {func(s *githubStub, _, _ *observed) {
+		"little is left to ask": {func(s *githubStub, _, _, _ *observed) {
 			s.overrides[rateLimit] = map[string]any{"resources": map[string]any{"core": quota{Limit: 15000, Remaining: 2999}}}
 		}, quotaLow},
-		"the list of runs is short": {func(s *githubStub, _, _ *observed) {
+		"the list of runs is short": {func(s *githubStub, _, _, _ *observed) {
 			s.overrides[firstRunsPage] = []byte(more)
 			s.overrides[strings.TrimSuffix(firstRunsPage, "1")+"2"] = []byte(more)
 		}, listShort},
-		"a run's list of jobs is short": {func(s *githubStub, _, proof *observed) {
-			s.overrides[jobsOf(proof)] = map[string]any{"total_count": len(proof.Jobs) + 1, "jobs": proof.Jobs}
-		}, listShort},
-		"a run's list lacks an attempt": {func(_ *githubStub, _, proof *observed) { proof.Run.RunAttempt = 2 }, listShort},
-		"a commit is gone": {func(_ *githubStub, _, proof *observed) {
-			proof.Run.HeadSHA = strings.Repeat("1", 40)
-		}, commitsMissing},
-		"a clock is wrong": {func(s *githubStub, _, proof *observed) {
-			proof.job("native").CompletedAt = s.now.Add(time.Hour)
+		"main's commit is gone": {func(_ *githubStub, main, _, _ *observed) { main.Run.HeadSHA = goneCommit }, commitsMissing},
+		"the clock is behind": {func(s *githubStub, _, _, own *observed) {
+			own.Run.RunStartedAt = s.now.Add(time.Hour)
 		}, clockDiffers},
 	} {
 		t.Run(name, func(t *testing.T) {
-			before := []observed{*main, *proof}
-			proof.Jobs, s.indexes = slices.Clone(proof.Jobs), maps.Clone(indexes)
-			tc.spoil(s, main, proof)
+			before := []observed{*main, *proof, *own}
+			s.indexes = maps.Clone(indexes)
+			tc.spoil(s, main, proof, own)
 			if v := run.judge(); v.Refused != tc.want || v.Checks != nil {
 				t.Errorf("refused %q, want %q; checks %+v", v.Refused, tc.want, v.Checks)
 			}
-			*main, *proof, s.indexes, s.overrides = before[0], before[1], indexes, map[string]any{}
+			*main, *proof, *own, s.indexes, s.overrides = before[0], before[1], before[2], indexes, map[string]any{}
 			s.failWith(notFound)
 		})
 	}
@@ -377,6 +402,14 @@ func TestMainReplacesAnIndexOnlyWhenItIsDamaged(t *testing.T) {
 	s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", main.Run.ID)] = []byte("PK")
 	if result, _ := jobs.record(); result.PullRequests != indexDamaged || s.indexes[run.Run.ID] == nil {
 		t.Errorf("wrote %q after %q", s.indexes[run.Run.ID], result.PullRequests)
+	}
+
+	// The last index is damaged, and the one before it may still be handed over.
+	s.indexes[run.Run.ID] = []byte("{")
+	s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", main.Run.ID)] = nil
+	next := s.prove("HEAD", 1)
+	if result, _ := s.session(next).record(); result.PullRequests != githubFailed || s.indexes[next.Run.ID] != nil {
+		t.Errorf("wrote %q after %q", s.indexes[next.Run.ID], result.PullRequests)
 	}
 }
 
@@ -504,6 +537,25 @@ func TestRunningEveryJobAgainDoesNotHideTheFailure(t *testing.T) {
 	}
 }
 
+// A run may be started again when it is too old to be listed and the index
+// holds its first attempt.
+func TestARunTheIndexHoldsIsNotJudgedByItself(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	run := s.prove("HEAD", 2, failedAtFirst(lane), func(o *observed) { o.Run.CreatedAt = s.now.Add(-passLifetime - time.Hour) })
+	first := *run
+	first.Run.RunAttempt, first.Jobs = 1, slices.Clone(run.Jobs[1:])
+	for i := range first.Jobs {
+		first.Jobs[i].RunAttempt = 1
+	}
+	first.job(lane).Conclusion = "failure"
+	main := s.prove("HEAD", 1, noJobs)
+	s.leave(main, &first)
+	if v := s.session(run).judge(); v.Refused != "" || v.decided(reused) != nil || v.decided(disputed) != nil {
+		t.Errorf("refused %q, reused %q, disputed %q", v.Refused, v.decided(reused), v.decided(disputed))
+	}
+}
+
 // Running the failed jobs again runs record again and judge not, so the
 // verdict stands beside both attempts.
 func TestAFailureStaysMissedWhenItsJobPassesAgain(t *testing.T) {
@@ -544,8 +596,11 @@ func TestTheShadowGateFollowsTheJobItWouldWaitFor(t *testing.T) {
 		"success":   {[]string{lane}, nil},
 		"failure":   {nil, nil},
 		"cancelled": {nil, nil},
+		"unread":    {nil, []string{lane}},
 	} {
-		if job := ahead.job(lane); ends != "" {
+		if job := ahead.job(lane); ends == "unread" {
+			s.overrides[jobsOf(ahead)] = nil
+		} else if ends != "" {
 			job.Status, job.Conclusion, job.CompletedAt = "completed", ends, job.StartedAt.Add(time.Minute)
 			ahead.Run.Status, ahead.Run.Conclusion = "completed", ends
 		} else {
@@ -556,6 +611,7 @@ func TestTheShadowGateFollowsTheJobItWouldWaitFor(t *testing.T) {
 		if got := result.missed(); !slices.Equal(got, want.missed) || !slices.Equal(unresolved, want.unresolved) {
 			t.Errorf("after %q: missed %q, want %q; unresolved %q, want %q", ends, got, want.missed, unresolved, want.unresolved)
 		}
+		s.overrides = map[string]any{}
 	}
 }
 
@@ -566,7 +622,7 @@ func (s *githubStub) pull(number int, files string, mergeRef func(merge, head st
 	s.t.Helper()
 	commit := func(at time.Time, parents ...string) string {
 		s.t.Setenv("GIT_COMMITTER_DATE", at.Format(time.RFC3339))
-		args := []string{"commit-tree", "-m", "change", files + "^{tree}"}
+		args := []string{"commit-tree", "-m", fmt.Sprintf("request %d", number), files + "^{tree}"}
 		for _, parent := range parents {
 			args = append(args, "-p", parent)
 		}
@@ -636,9 +692,9 @@ func (s *githubStub) aged(age time.Duration) func(*observed) {
 }
 
 // leave puts an index of these runs into the artifacts of a run.
-func (s *githubStub) leave(run *observed, from time.Time, runs ...*observed) {
+func (s *githubStub) leave(run *observed, runs ...*observed) {
 	s.t.Helper()
-	x := index{Format: indexFormat, From: from, To: s.now.Add(-time.Hour)}
+	x := index{Format: indexFormat, To: s.now.Add(-time.Hour)}
 	for _, o := range runs {
 		x.Runs = append(x.Runs, *o)
 	}
@@ -649,23 +705,13 @@ func (s *githubStub) leave(run *observed, from time.Time, runs ...*observed) {
 	s.indexes[run.Run.ID] = data
 }
 
-// list has GitHub's list of runs hold only these.
-func (s *githubStub) list(runs ...*observed) {
-	var listed []apiRun
-	for _, o := range runs {
-		listed = append(listed, o.Run)
-	}
-	s.overrides[firstRunsPage] = map[string]any{"total_count": len(listed), "workflow_runs": listed}
-}
-
 func TestAFailureThatOnlyTheIndexKnowsStillCounts(t *testing.T) {
 	const lane = "native"
 	s := newGithubStub(t)
 	old := s.prove("HEAD", 1, s.aged(passLifetime+time.Hour), failedJob(lane))
 	main := s.prove("HEAD", 1)
-	s.leave(main, s.now.Add(-passLifetime), old)
+	s.leave(main, old)
 	run := s.session(s.prove("HEAD", 1))
-	s.list(main)
 	if v := run.judge(); !slices.Equal(v.decided(disputed), []string{lane}) || !slices.Equal(v.decided(reused), reusable(lane)) {
 		t.Errorf("refused %q, disputed %q, reused %q", v.Refused, v.decided(disputed), v.decided(reused))
 	}
@@ -683,15 +729,20 @@ func TestTheIndexKeepsWhatCanStillMatter(t *testing.T) {
 	again := s.prove("HEAD", 1, s.aged(old), failedJob(lane))
 	pass := s.prove("HEAD", 1)
 	main := s.prove("HEAD", 1)
-	s.leave(main, s.now.Add(-old), oldPass, oldFailure, forgotten, again, pass)
+	missing := func(age time.Duration) *observed {
+		o := s.prove("HEAD", 1, s.aged(age))
+		return &observed{Run: o.Run, Commit: o.Commit, Unread: listShort}
+	}
+	unread, forgottenToo := missing(old), missing(failureLifetime+time.Hour)
+	s.leave(main, oldPass, oldFailure, forgotten, again, pass, unread, forgottenToo)
 	// Its failed job was started again, and nobody has seen how that ended.
 	begun(lane)(again)
 	again.Run.RunAttempt = 2
-	quiet := s.prove("HEAD", 1, startedBy("pull_request"))
-	fork := s.prove("HEAD", 1, strangers["of a fork's main"], failedJob(lane))
-	unfinished := s.prove("HEAD", 1, begun(lane))
+	// These it need not keep, or cannot yet.
+	s.prove("HEAD", 1, startedBy("pull_request"))
+	s.prove("HEAD", 1, strangers["of a fork's main"], failedJob(lane))
+	s.prove("HEAD", 1, begun(lane))
 	run := s.prove("HEAD", 1)
-	s.list(pass, main, again, quiet, fork, unfinished)
 	s.session(run).record()
 
 	next, err := readIndex(s.indexes[run.Run.ID])
@@ -703,17 +754,17 @@ func TestTheIndexKeepsWhatCanStillMatter(t *testing.T) {
 		kept = append(kept, o.Run.ID)
 	}
 	slices.Sort(kept)
-	if want := []int64{oldFailure.Run.ID, again.Run.ID, pass.Run.ID, main.Run.ID}; !slices.Equal(kept, want) {
-		t.Errorf("kept runs %d, want %d, without %d and %d", kept, want, oldPass.Run.ID, forgotten.Run.ID)
+	if want := []int64{oldFailure.Run.ID, again.Run.ID, pass.Run.ID, main.Run.ID, unread.Run.ID}; !slices.Equal(kept, want) {
+		t.Errorf("kept runs %d, want %d, without %d, %d and %d", kept, want, oldPass.Run.ID, forgotten.Run.ID, forgottenToo.Run.ID)
 	}
-	if next.From.Sub(s.now.Add(-passLifetime)).Abs() > 10*time.Minute || next.To.Before(s.now) {
-		t.Errorf("it knows of every run from %s to %s", next.From, next.To)
+	if next.To.Before(s.now) {
+		t.Errorf("it knows of every run until %s", next.To)
 	}
 }
 
 func TestAnIndexIsReadWholeOrNotAtAll(t *testing.T) {
 	g := newLedger(t)
-	whole := index{Format: indexFormat, From: g.now.Add(-time.Hour), To: g.now, Runs: []observed{*g.prove("HEAD", 1, func(o *observed) {
+	whole := index{Format: indexFormat, To: g.now, Runs: []observed{*g.prove("HEAD", 1, func(o *observed) {
 		// GitHub ends a skipped job a second before it begins.
 		skipped := o.job("native")
 		skipped.Conclusion, skipped.CompletedAt = "skipped", skipped.StartedAt.Add(-time.Second)
@@ -721,12 +772,12 @@ func TestAnIndexIsReadWholeOrNotAtAll(t *testing.T) {
 	for name, spoil := range map[string]func(*index){
 		"":                            func(*index) {},
 		"another format":              func(x *index) { x.Format++ },
-		"no beginning":                func(x *index) { x.From = time.Time{} },
-		"an end before its beginning": func(x *index) { x.To = x.From.Add(-time.Second) },
+		"no end":                      func(x *index) { x.To = time.Time{} },
 		"a run without a number":      func(x *index) { x.Runs[0].Run.ID = 0 },
 		"a run twice":                 func(x *index) { x.Runs = append(x.Runs, x.Runs[0]) },
 		"a run that has not ended":    func(x *index) { x.Runs[0].Run.Status = "in_progress" },
 		"a run without jobs":          func(x *index) { x.Runs[0].Jobs = nil },
+		"jobs it says are missing":    func(x *index) { x.Runs[0].Unread = listShort },
 		"a commit that is no commit":  func(x *index) { x.Runs[0].Commit = "main" },
 		"another run's job":           func(x *index) { x.Runs[0].Jobs[0].RunID++ },
 		"a job of an attempt to come": func(x *index) { x.Runs[0].Jobs[0].RunAttempt++ },
@@ -792,6 +843,12 @@ func TestTheTallyCountsWhatBecameOfTheShadowGate(t *testing.T) {
 	// These had no shadow gate, or have not ended.
 	s.prove("HEAD", 1, startedBy("merge_group"))
 	s.prove("HEAD", 1, startedBy("merge_group"), begun(lane))
+	// Of these nobody can say.
+	s.prove("HEAD", 1, startedBy("workflow_dispatch"), noJobs)
+	s.overrides[jobsOf(s.prove("HEAD", 1, startedBy("workflow_dispatch")))] = nil
+	s.prove("HEAD", 1, startedBy("workflow_dispatch"), func(o *observed) {
+		o.Jobs = append(o.Jobs, apiJob{ID: 2, RunID: o.Run.ID, RunAttempt: 1, Name: recordJob, Status: "completed", Conclusion: "success"})
+	})
 	s.answers()
 
 	var stdout, stderr strings.Builder
@@ -816,7 +873,10 @@ func TestTheTallyCountsWhatBecameOfTheShadowGate(t *testing.T) {
 	if group.Missed != 1 || group.Disputed != 1 || group.Waited != 0 || group.Unresolved != 0 || group.MostRequests == 0 {
 		t.Errorf("merge groups: %+v", group)
 	}
-	if len(got) != 2 {
+	if hand := got["workflow_dispatch"]; hand.NoJobs != 1 || hand.Unread != 2 || hand.Runs != 0 {
+		t.Errorf("runs started by hand: %+v", hand)
+	}
+	if len(got) != 3 {
 		t.Errorf("counted %q", slices.Sorted(maps.Keys(got)))
 	}
 }

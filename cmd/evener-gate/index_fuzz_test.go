@@ -11,11 +11,12 @@ import (
 
 // FuzzReadIndex reads files that are cut short, or that another version of the
 // gate wrote. One that is accepted means the same when it is written and read
-// again, and holds only runs that have ended, each with jobs of its own.
+// again, and holds only runs that have ended, each with jobs of its own or the
+// reason it has none.
 func FuzzReadIndex(f *testing.F) {
 	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 	for _, conclusion := range []string{"success", "failure", "cancelled"} {
-		data, err := json.Marshal(index{Format: indexFormat, From: now.Add(-time.Hour), To: now, Runs: []observed{{
+		data, err := json.Marshal(index{Format: indexFormat, To: now, Runs: []observed{{
 			Run:    apiRun{ID: 1, RunAttempt: 1, Status: "completed", Conclusion: conclusion, Path: workflowFile, Event: "push", HeadBranch: "main"},
 			Jobs:   []apiJob{{ID: 2, RunID: 1, RunAttempt: 1, Name: "native", Status: "completed", Conclusion: conclusion, StartedAt: now, CompletedAt: now}},
 			Commit: "0123456789abcdef0123456789abcdef01234567",
@@ -40,7 +41,7 @@ func FuzzReadIndex(f *testing.F) {
 			t.Fatalf("read %+v, wrote it, and read %+v, %v", x, again, err)
 		}
 		for _, o := range x.Runs {
-			if o.Run.Status != "completed" || len(o.Jobs) == 0 {
+			if o.Run.Status != "completed" || len(o.Jobs) == 0 && o.Unread == "" {
 				t.Fatalf("%+v", o)
 			}
 		}

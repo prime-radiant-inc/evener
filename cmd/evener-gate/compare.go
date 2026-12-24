@@ -38,13 +38,32 @@ func openStore(repo, dir string) (store, error) {
 	return s, err
 }
 
-// fetch gets the commits. One that is gone fails the others with it.
-func (s store) fetch(commits []string) error {
+// fetch gets the commits and returns those that are gone. One that is gone
+// fails the others with it, so they are then asked for in ever smaller parts.
+func (s store) fetch(commits []string) (gone []string) {
 	if len(commits) == 0 {
 		return nil
 	}
-	_, err := fed(s.dir, commits, "git", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--depth=1", "--filter=blob:none", "origin", "--stdin")
-	return refuse(commitsMissing, err)
+	if _, err := fed(s.dir, commits, "git", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--depth=1", "--filter=blob:none", "origin", "--stdin"); err == nil {
+		return nil
+	}
+	if len(commits) == 1 {
+		return commits
+	}
+	half := len(commits) / 2
+	return slices.Concat(s.fetch(commits[:half]), s.fetch(commits[half:]))
+}
+
+// holding says for each commit, lane by lane, whether a result on it holds for
+// tip. It leaves out the commits that are gone, and returns them.
+func (s store) holding(a *analysis, tip string, commits []string) (holds map[string][]bool, gone []string, err error) {
+	gone = s.fetch(commits)
+	differ, err := s.changes(tip, slices.DeleteFunc(slices.Clone(commits), func(commit string) bool { return slices.Contains(gone, commit) }))
+	holds = map[string][]bool{}
+	for commit, changes := range differ {
+		holds[commit] = a.holds(changes)
+	}
+	return holds, gone, err
 }
 
 // change is a path at which another tree differs from this one, and the file's
@@ -60,6 +79,9 @@ func (s store) changes(tip string, commits []string) (map[string][]change, error
 		// git prints the change from tip to commit.
 		pairs[i] = commit + " " + tip
 		found[commit] = nil
+	}
+	if len(commits) == 0 {
+		return found, nil
 	}
 	out, err := fed(s.dir, pairs, "git", "diff-tree", "--stdin", "-r", "--no-renames", "--raw", "--no-abbrev", "-z")
 	if err != nil {
@@ -120,9 +142,9 @@ func (c change) isMachinery() bool {
 	return slices.ContainsFunc(machinery, func(p string) bool { return cilanes.AtOrUnder(c.path, p) })
 }
 
-// commitsOf are the commits the runs tested, those that are known, and more.
-func commitsOf(runs []observed, more ...string) []string {
-	commits := more
+// commitsOf are the commits the runs tested, those that are known.
+func commitsOf(runs []observed) []string {
+	var commits []string
 	for _, o := range runs {
 		if o.Commit != "" {
 			commits = append(commits, o.Commit)
