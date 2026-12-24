@@ -1,4 +1,4 @@
-// Command evener-gate keeps the merge gate's proofs; see package gate.
+// Command evener-gate says which checks a merge need not run; see package gate.
 package main
 
 import (

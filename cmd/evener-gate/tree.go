@@ -3,9 +3,6 @@ package gate
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"embed"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
 )
 
 // treeFile is one file of a git tree: its git mode and the id of its content.
@@ -44,7 +43,7 @@ func readGitTree(repo, rev string) (*tree, error) {
 		return nil, err
 	}
 	id = strings.TrimSpace(id)
-	entries, err := gitPaths(repo, "ls-tree", "-r", "-z", "--full-tree", id)
+	entries, err := cilanes.GitPaths(repo, "ls-tree", "-r", "-z", "--full-tree", id)
 	if err != nil {
 		return nil, err
 	}
@@ -188,30 +187,3 @@ func (t *tree) facts(read sourceReader, names []string) (map[string]sourceFacts,
 	workers.Wait()
 	return found, errors.Join(append(errs, err)...)
 }
-
-func digest(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-//go:embed *.go
-var engineSource embed.FS
-
-// engineVersion is a digest of this package's own source. Every key carries
-// it, so no answer outlives the rules that gave it and nobody
-// has to remember to raise a version number.
-var engineVersion = sync.OnceValue(func() string {
-	files, err := engineSource.ReadDir(".")
-	if err != nil {
-		panic(err)
-	}
-	h := sha256.New()
-	for _, file := range files {
-		data, err := engineSource.ReadFile(file.Name())
-		if err != nil {
-			panic(err)
-		}
-		_, _ = fmt.Fprintf(h, "%s %s\n", digest(data), file.Name())
-	}
-	return hex.EncodeToString(h.Sum(nil))
-})

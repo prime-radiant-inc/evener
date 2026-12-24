@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,27 +13,40 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/gittest"
 )
 
 // ghStub stands in for gh: "gh api [--paginate] PATH" prints the file the test
-// keeps for PATH, logs PATH, and fails for one there is no file for.
+// keeps for PATH and logs PATH. It fails for a PATH there is no file for, with
+// the message the test gives it.
 const ghStub = `#!/bin/sh
 for path; do :; done
 echo "$path" >> "$GH_STUB_DIR/log"
-cat "$GH_STUB_DIR/$(printf %s "$path" | tr '/?&=' '____')"
+file="$GH_STUB_DIR/$(printf %s "$path" | sed 's/created=[^&]*/created/' | tr '/?&=' '____')"
+[ -e "$file" ] || cat "$GH_STUB_DIR/failure" >&2
+cat "$file"
 `
 
-// githubStub is a GitHub that knows the runs, jobs and artifacts of a ledger.
+// githubStub is a GitHub that hosts the ledger's repository and knows its runs.
 type githubStub struct {
 	*ledger
-	dir       string
-	artifacts map[string][]apiArtifact
+	dir string
+	// overrides are answers a test gives in place of the true ones; nil is a
+	// failure.
+	overrides map[string]any
+	// indexes hold the index each run left, by run.
+	indexes map[int64][]byte
 }
 
-func newGithubStub(t *testing.T, repo string) *githubStub {
+func newGithubStub(t *testing.T) *githubStub {
 	t.Helper()
-	s := &githubStub{ledger: ledgerFor(t, repo), dir: t.TempDir(), artifacts: map[string][]apiArtifact{proofsArtifact: nil, historyArtifact: nil}}
+	s := &githubStub{ledger: newLedger(t), dir: t.TempDir(), overrides: map[string]any{}, indexes: map[int64][]byte{}}
 	s.now = time.Now().UTC().Truncate(time.Second)
+	for _, setting := range []string{"uploadpack.allowAnySHA1InWant", "uploadpack.allowFilter"} {
+		gittest.Run(t, s.repo, "config", setting, "true")
+	}
+	s.failWith(notFound)
 	if err := os.WriteFile(filepath.Join(s.dir, "gh"), []byte(ghStub), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -42,18 +56,87 @@ func newGithubStub(t *testing.T, repo string) *githubStub {
 	return s
 }
 
-func (s *githubStub) answer(path string, value any) {
+func (s *githubStub) failWith(message string) {
 	s.t.Helper()
-	data, isBytes := value.([]byte)
-	if !isBytes {
-		var err error
-		if data, err = json.Marshal(value); err != nil {
-			s.t.Fatal(err)
+	if err := os.WriteFile(filepath.Join(s.dir, "failure"), []byte(message+"\n"), 0o644); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// zipped is an archive that holds each of the contents in a file of its own.
+func zipped(t *testing.T, contents ...[]byte) []byte {
+	t.Helper()
+	var archive bytes.Buffer
+	w := zip.NewWriter(&archive)
+	for i, content := range contents {
+		file, err := w.Create(fmt.Sprintf("%d.json", i))
+		if err == nil {
+			_, err = file.Write(content)
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
-	name := strings.NewReplacer("/", "_", "?", "_", "&", "_", "=", "_").Replace("repos/" + ownRepository + "/" + path)
-	if err := os.WriteFile(filepath.Join(s.dir, name), data, 0o644); err != nil {
-		s.t.Fatal(err)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return archive.Bytes()
+}
+
+const (
+	notFound      = "HTTP 404: Not Found"
+	latestOnMain  = "actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=5"
+	firstRunsPage = "actions/workflows/ci.yml/runs?created&per_page=100&page=1"
+	rateLimit     = "rate_limit"
+)
+
+func jobsOf(o *observed) string {
+	return fmt.Sprintf("actions/runs/%d/jobs?filter=all&per_page=100", o.Run.ID)
+}
+
+// answers says what GitHub answers now. Its lists begin with the newest run.
+func (s *githubStub) answers() {
+	s.t.Helper()
+	answers := map[string]any{rateLimit: map[string]any{"resources": map[string]any{"core": quota{Limit: 15000, Remaining: 14000}}}}
+	var runs, onMain []apiRun
+	for _, o := range slices.Backward(s.runs) {
+		runs = append(runs, o.Run)
+		if o.Run.HeadBranch == "main" && o.Run.Status == "completed" && len(onMain) < 5 {
+			onMain = append(onMain, o.Run)
+		}
+		answers[fmt.Sprintf("actions/runs/%d", o.Run.ID)] = o.Run
+		answers[jobsOf(o)] = map[string]any{"total_count": len(o.Jobs), "jobs": o.Jobs}
+		artifacts := []map[string]any{}
+		if index, ok := s.indexes[o.Run.ID]; ok {
+			artifacts = append(artifacts, map[string]any{"id": o.Run.ID, "expired": false})
+			answers[fmt.Sprintf("actions/artifacts/%d/zip", o.Run.ID)] = zipped(s.t, index)
+		}
+		answers[fmt.Sprintf("actions/runs/%d/artifacts?name=%s", o.Run.ID, indexArtifact)] = map[string]any{"artifacts": artifacts}
+	}
+	answers[latestOnMain] = map[string]any{"workflow_runs": onMain}
+	answers[firstRunsPage] = map[string]any{"total_count": len(runs), "workflow_runs": runs}
+	maps.Copy(answers, s.overrides)
+	for path, value := range answers {
+		if path != rateLimit {
+			path = "repos/" + ownRepository + "/" + path
+		}
+		name := filepath.Join(s.dir, strings.NewReplacer("/", "_", "?", "_", "&", "_", "=", "_").Replace(path))
+		if value == nil {
+			if err := os.RemoveAll(name); err != nil {
+				s.t.Fatal(err)
+			}
+			continue
+		}
+		data, isBytes := value.([]byte)
+		if !isBytes {
+			var err error
+			if data, err = json.Marshal(value); err != nil {
+				s.t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(name, data, 0o644); err != nil {
+			s.t.Fatal(err)
+		}
 	}
 }
 
@@ -67,358 +150,620 @@ func (s *githubStub) asked(part string) int {
 	return strings.Count(string(log), part)
 }
 
-// upload is an artifact of run holding one file.
-func (s *githubStub) upload(run int64, name string, content []byte) {
-	s.t.Helper()
-	a := apiArtifact{ID: 1}
-	for _, uploaded := range s.artifacts {
-		a.ID += int64(len(uploaded))
-	}
-	a.WorkflowRun.ID, a.WorkflowRun.RepositoryID, a.WorkflowRun.HeadRepositoryID = run, 7, 7
-	s.artifacts[name] = append(s.artifacts[name], a)
-	var archive bytes.Buffer
-	w := zip.NewWriter(&archive)
-	file, err := w.Create("content.json")
-	if err == nil {
-		_, err = file.Write(content)
-	}
-	if err == nil {
-		err = w.Close()
-	}
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	s.answer(fmt.Sprintf("actions/artifacts/%d/zip", a.ID), archive.Bytes())
+// session is one run's jobs of the shadow gate: a checkout with nothing but
+// the run's commit, as actions/checkout makes it, and what judge hands on.
+type session struct {
+	*githubStub
+	run      *observed
+	checkout string
+	files    string
 }
 
-// command runs one job's command for a run whose jobs stand like this, and
-// uploads what the workflow uploads.
-func (s *githubStub) command(name string, run apiRun, jobs apiJobs, out string) (report string, code int) {
+func (s *githubStub) session(run *observed) session {
 	s.t.Helper()
-	s.t.Setenv("GITHUB_RUN_ID", strconv.FormatInt(run.ID, 10))
-	for _, run := range s.runs {
-		s.answer(fmt.Sprintf("actions/runs/%d", run.ID), run)
-	}
-	s.answer(fmt.Sprintf("actions/runs/%d/jobs?filter=all&per_page=100", run.ID), jobs)
-	for name, count := range map[string]int{proofsArtifact: recentArtifacts, historyArtifact: 1} {
-		newest := slices.Clone(s.artifacts[name])
-		slices.Reverse(newest)
-		s.answer(fmt.Sprintf("actions/artifacts?name=%s&per_page=%d", name, count), map[string]any{"artifacts": newest[:min(count, len(newest))]})
-	}
+	checkout := s.t.TempDir()
+	gittest.Run(s.t, checkout, "init", "-q")
+	gittest.Run(s.t, checkout, "remote", "add", "origin", "file://"+s.repo)
+	gittest.Run(s.t, checkout, "fetch", "-q", "--depth=1", "origin", run.Commit)
+	gittest.Run(s.t, checkout, "checkout", "-q", "FETCH_HEAD")
+	return session{s, run, checkout, s.t.TempDir()}
+}
+
+func (s session) command(name string) string {
+	s.t.Helper()
+	s.answers()
+	s.t.Setenv("GITHUB_RUN_ID", strconv.FormatInt(s.run.Run.ID, 10))
 	var stdout, stderr strings.Builder
-	code = Run([]string{name, "--repo", s.repo, "--out", out}, &stdout, &stderr)
-	if code != 0 {
-		s.t.Logf("%s: %s", name, stderr.String())
-		return stdout.String(), code
+	args := []string{name, "--repo", s.checkout, "--verdict", filepath.Join(s.files, "verdict"), "--index", filepath.Join(s.files, "index")}
+	if code := Run(args, &stdout, &stderr); code != 0 {
+		s.t.Fatalf("%s: exit %d\n%s", name, code, stderr.String())
 	}
-	for artifact, file := range map[string]string{proofsArtifact: proofsFile, historyArtifact: historyFile} {
-		if content, err := os.ReadFile(filepath.Join(out, file)); err == nil {
-			s.upload(run.ID, artifact, content)
+	return stdout.String()
+}
+
+// judge runs the judge job while the run's other jobs run.
+func (s session) judge() verdict {
+	s.t.Helper()
+	ends := *s.run
+	s.run.Run.Status, s.run.Run.Conclusion = "in_progress", ""
+	s.run.Jobs = slices.Clone(s.run.Jobs)
+	for i := range s.run.Jobs {
+		if s.run.Jobs[i].RunAttempt == s.run.Run.RunAttempt {
+			s.run.Jobs[i].Status, s.run.Jobs[i].Conclusion, s.run.Jobs[i].CompletedAt = "in_progress", "", time.Time{}
 		}
 	}
-	return stdout.String(), code
-}
-
-// ci is a whole run of the shadow gate on HEAD, whose checks end as given.
-func (s *githubStub) ci(run apiRun, jobs apiJobs) (shadow, string) {
-	s.t.Helper()
-	out := s.t.TempDir()
-	if _, code := s.command("judge", run, started(jobs), out); code != 0 {
-		s.t.Fatalf("judge: exit %d", code)
-	}
-	report, code := s.command("record", run, jobs, out)
-	if code != 0 {
-		s.t.Fatalf("record: exit %d", code)
-	}
-	data, err := os.ReadFile(filepath.Join(out, shadowFile))
+	s.command("judge")
+	*s.run = ends
+	data, err := os.ReadFile(filepath.Join(s.files, "verdict"))
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	var v verdict
+	if err := json.Unmarshal(data, &v); err != nil {
+		s.t.Fatal(err)
+	}
+	return v
+}
+
+// record runs the record job after the others, and keeps the index it leaves.
+func (s session) record() (shadow, string) {
+	s.t.Helper()
+	ends := s.run.Run
+	s.run.Run.Status, s.run.Run.Conclusion = "in_progress", ""
+	report := s.command("record")
+	s.run.Run = ends
+	if data, err := os.ReadFile(filepath.Join(s.files, "index")); err == nil {
+		s.indexes[s.run.Run.ID] = data
+	}
+	_, line, found := strings.Cut(report, "\n"+linePrefix)
+	if !found {
+		s.t.Fatalf("no record in %q", report)
+	}
 	var result shadow
-	if err := json.Unmarshal(data, &result); err != nil {
+	if err := json.Unmarshal([]byte(line), &result); err != nil {
 		s.t.Fatal(err)
 	}
 	return result, report
 }
 
+// ci is a whole run of the shadow gate.
+func (s *githubStub) ci(run *observed) shadow {
+	s.t.Helper()
+	jobs := s.session(run)
+	jobs.judge()
+	result, _ := jobs.record()
+	return result
+}
+
 func (s shadow) checks(is func(shadowCheck) bool) []string {
 	var ids []string
 	for _, c := range s.Checks {
-		if is(c) {
+		if is(c) && !isNeverReused(c.Check) {
 			ids = append(ids, c.Check)
 		}
 	}
 	return ids
 }
 
-func isDecision(d decision) func(shadowCheck) bool {
-	return func(c shadowCheck) bool { return c.Decision == d }
+func (s shadow) decided(d decision) []string {
+	return s.checks(func(c shadowCheck) bool { return c.Decision == d })
 }
 
-func isMissed(c shadowCheck) bool { return c.Missed }
+func (s shadow) missed() []string { return s.checks(func(c shadowCheck) bool { return c.Missed }) }
 
-// started are the jobs as they stand while they all run.
-func started(jobs apiJobs) apiJobs {
-	jobs.Jobs = slices.Clone(jobs.Jobs)
-	for i := range jobs.Jobs {
-		jobs.Jobs[i].Status, jobs.Jobs[i].Conclusion, jobs.Jobs[i].CompletedAt = "in_progress", "", time.Time{}
-	}
-	return jobs
+func onBranch(branch string) func(*observed) {
+	return func(o *observed) { o.Run.HeadBranch = branch }
 }
 
-func failing(jobs apiJobs, lane string) apiJobs {
-	jobs.Jobs = slices.Clone(jobs.Jobs)
-	jobs.Jobs[slices.IndexFunc(jobs.Jobs, func(job apiJob) bool { return job.Name == lane })].Conclusion = "failure"
-	return jobs
-}
-
-// The first run finds no proofs, the second on the same tree finds all of
-// them, and a check that then fails there is what the gate would have missed.
+// The first run on main leaves an index, a run on the same tree finds every
+// check passed there, and one that then fails is what the gate would have
+// missed.
 func TestTheShadowGateSetsEachDecisionBesideTheResult(t *testing.T) {
 	const lane = "native"
-	s := newGithubStub(t, commitFixture(t))
-	first := s.newRun(1)
-	result, _ := s.ci(first, s.jobs(first))
-	if got := result.checks(isDecision(mustRun)); !slices.Equal(got, allLaneIDs()) {
-		t.Errorf("with no proofs, only %q would run", got)
+	s := newGithubStub(t)
+	first := s.prove("HEAD", 1)
+	if result := s.ci(first); result.Refused != noIndex || !result.Judged || len(result.missed()) != 0 {
+		t.Errorf("the first run's record is %+v", result)
 	}
 
-	second := s.newRun(1)
-	result, _ = s.ci(second, s.jobs(second))
-	if got := result.checks(isDecision(reused)); !slices.Equal(got, allLaneIDs()) {
-		t.Errorf("only %q would be reused", got)
-	}
-	if missed := result.checks(isMissed); missed != nil {
-		t.Errorf("missed %q, and every check passed", missed)
+	second := s.prove("HEAD", 1)
+	result := s.ci(second)
+	if got := result.decided(reused); !slices.Equal(got, reusable()) || result.Refused != "" || result.missed() != nil {
+		t.Errorf("refused %q, reused %q, missed %q", result.Refused, got, result.missed())
 	}
 	for _, c := range result.Checks {
-		if c.Outcome != passed || c.Seconds != 60 || c.Proof == nil || c.Proof.Run != second.ID && c.Proof.Run != first.ID {
+		if !isNeverReused(c.Check) && (c.Outcome != passed || c.Seconds != 60 || c.Cites == nil || c.Cites.Run != first.Run.ID) {
 			t.Errorf("%+v", c)
 		}
 	}
 
-	third := s.newRun(1)
-	result, report := s.ci(third, failing(s.jobs(third), lane))
-	if missed := result.checks(isMissed); !slices.Equal(missed, []string{lane}) {
-		t.Errorf("missed %q, want %s", missed, lane)
+	jobs := s.session(s.prove("HEAD", 1, startedBy("merge_group"), failedJob(lane)))
+	jobs.judge()
+	result, report := jobs.record()
+	if got := result.missed(); !slices.Equal(got, []string{lane}) {
+		t.Errorf("missed %q, want %s", got, lane)
 	}
 	if !strings.Contains(report, "\n::warning ") {
 		t.Error("the run carries no warning")
 	}
 
-	fourth := s.newRun(1)
-	result, _ = s.ci(fourth, failing(s.jobs(fourth), lane))
-	if got := result.checks(isDecision(disputed)); !slices.Equal(got, []string{lane}) || result.checks(isMissed) != nil {
-		t.Errorf("disputed %q, missed %q", got, result.checks(isMissed))
+	result = s.ci(s.prove("HEAD", 1))
+	if got := result.decided(disputed); !slices.Equal(got, []string{lane}) || result.missed() != nil {
+		t.Errorf("disputed %q, missed %q", got, result.missed())
+	}
+	if result.Judge.Requests == 0 || result.Judge.Quota.Limit != 15000 || result.Record.Requests == 0 {
+		t.Errorf("the jobs cost %+v and %+v", result.Judge, result.Record)
 	}
 }
 
-// A run in flight is waited for. What it then proved says whether the gate
-// would have let the check through.
-func TestTheShadowGateFollowsTheRunItWouldWaitFor(t *testing.T) {
-	const lane = "native"
-	for name, ahead := range map[string]struct {
-		fails  bool
-		missed []string
+// What GitHub will not say no verdict guesses: every check runs, and the
+// record says why.
+func TestWithoutEveryAnswerEveryCheckRuns(t *testing.T) {
+	const more = `{"total_count":101,"workflow_runs":[]}`
+	s := newGithubStub(t)
+	main := s.prove("HEAD", 1)
+	s.ci(main)
+	proof := s.prove("HEAD", 1, onBranch("other"))
+	run, indexes := s.session(s.prove("HEAD", 1)), s.indexes
+	for name, tc := range map[string]struct {
+		spoil func(s *githubStub, main, proof *observed)
+		want  string
 	}{
-		"which passes": {false, []string{lane}},
-		"which fails":  {true, nil},
+		"main left no index":    {func(s *githubStub, main, _ *observed) { delete(s.indexes, main.Run.ID) }, noIndex},
+		"the index is not JSON": {func(s *githubStub, main, _ *observed) { s.indexes[main.Run.ID] = []byte("{") }, indexDamaged},
+		"the index is of another version": {func(s *githubStub, main, _ *observed) {
+			s.indexes[main.Run.ID] = bytes.Replace(s.indexes[main.Run.ID], []byte(`"format":1`), []byte(`"format":2`), 1)
+		}, indexDamaged},
+		"the index is no archive": {func(s *githubStub, main, _ *observed) {
+			s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", main.Run.ID)] = []byte("PK")
+		}, indexDamaged},
+		"the index is two files": {func(s *githubStub, main, _ *observed) {
+			s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", main.Run.ID)] = zipped(s.t, s.indexes[main.Run.ID], nil)
+		}, indexDamaged},
+		"a run's jobs cannot be read":  {func(s *githubStub, _, proof *observed) { s.overrides[jobsOf(proof)] = nil }, githubFailed},
+		"the runs cannot be read":      {func(s *githubStub, _, _ *observed) { s.overrides[firstRunsPage] = nil }, githubFailed},
+		"the answer is no JSON":        {func(s *githubStub, _, _ *observed) { s.overrides[firstRunsPage] = []byte("<html>") }, githubFailed},
+		"GitHub does not say the rate": {func(s *githubStub, _, _ *observed) { s.overrides[rateLimit] = []byte("{}") }, githubFailed},
+		"GitHub limits the rate": {func(s *githubStub, _, proof *observed) {
+			s.failWith("gh: API rate limit exceeded for installation ID 1. (HTTP 403)")
+			s.overrides[jobsOf(proof)] = nil
+		}, rateLimited},
+		"little is left to ask": {func(s *githubStub, _, _ *observed) {
+			s.overrides[rateLimit] = map[string]any{"resources": map[string]any{"core": quota{Limit: 15000, Remaining: 2999}}}
+		}, quotaLow},
+		"the list of runs is short": {func(s *githubStub, _, _ *observed) {
+			s.overrides[firstRunsPage] = []byte(more)
+			s.overrides[strings.TrimSuffix(firstRunsPage, "1")+"2"] = []byte(more)
+		}, listShort},
+		"a run's list of jobs is short": {func(s *githubStub, _, proof *observed) {
+			s.overrides[jobsOf(proof)] = map[string]any{"total_count": len(proof.Jobs) + 1, "jobs": proof.Jobs}
+		}, listShort},
+		"a run's list lacks an attempt": {func(_ *githubStub, _, proof *observed) { proof.Run.RunAttempt = 2 }, listShort},
+		"a commit is gone": {func(_ *githubStub, _, proof *observed) {
+			proof.Run.HeadSHA = strings.Repeat("1", 40)
+		}, commitsMissing},
+		"a clock is wrong": {func(s *githubStub, _, proof *observed) {
+			proof.job("native").CompletedAt = s.now.Add(time.Hour)
+		}, clockDiffers},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newGithubStub(t, commitFixture(t))
-			first, out := s.newRun(1), t.TempDir()
-			s.runs[0].Status = "in_progress"
-			if _, code := s.command("judge", s.runs[0], started(s.jobs(first)), out); code != 0 {
-				t.Fatalf("exit %d", code)
+			before := []observed{*main, *proof}
+			proof.Jobs, s.indexes = slices.Clone(proof.Jobs), maps.Clone(indexes)
+			tc.spoil(s, main, proof)
+			if v := run.judge(); v.Refused != tc.want || v.Checks != nil {
+				t.Errorf("refused %q, want %q; checks %+v", v.Refused, tc.want, v.Checks)
 			}
-
-			second, behind := s.newRun(1), t.TempDir()
-			if _, code := s.command("judge", second, s.jobs(second), behind); code != 0 {
-				t.Fatalf("exit %d", code)
-			}
-			s.runs[0].Status = "completed"
-			jobs := s.jobs(first)
-			if ahead.fails {
-				jobs = failing(jobs, lane)
-			}
-			if _, code := s.command("record", s.runs[0], jobs, out); code != 0 {
-				t.Fatalf("exit %d", code)
-			}
-			if _, code := s.command("record", second, failing(s.jobs(second), lane), behind); code != 0 {
-				t.Fatalf("exit %d", code)
-			}
-			data, err := os.ReadFile(filepath.Join(behind, shadowFile))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var result shadow
-			if err := json.Unmarshal(data, &result); err != nil {
-				t.Fatal(err)
-			}
-			if got := result.checks(isDecision(waiting)); !slices.Equal(got, allLaneIDs()) {
-				t.Errorf("only %q would wait", got)
-			}
-			if got := result.checks(isMissed); !slices.Equal(got, ahead.missed) {
-				t.Errorf("missed %q, want %q", got, ahead.missed)
-			}
+			*main, *proof, s.indexes, s.overrides = before[0], before[1], indexes, map[string]any{}
+			s.failWith(notFound)
 		})
 	}
-}
-
-// A run whose judge job is started again must not wait for its own checks.
-func TestARunIsNotJudgedByItself(t *testing.T) {
-	s := newGithubStub(t, commitFixture(t))
-	run := s.newRun(1)
-	s.runs[0].Status = "in_progress"
-	var v verdict
-	for range 2 {
-		out := t.TempDir()
-		if _, code := s.command("judge", s.runs[0], started(s.jobs(run)), out); code != 0 {
-			t.Fatalf("exit %d", code)
-		}
-		data, err := os.ReadFile(filepath.Join(out, verdictFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(data, &v); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, check := range v.Checks {
-		if check.Decision != mustRun {
-			t.Errorf("%+v", check)
-		}
+	if v := run.judge(); !slices.Equal(v.decided(reused), reusable()) {
+		t.Errorf("with every answer, only %q would be reused", v.decided(reused))
 	}
 }
 
-// The run's own event says which rules it is judged by.
-func TestAPullRequestsRunIsJudgedAsAPullRequest(t *testing.T) {
-	s := newGithubStub(t, commitFixture(t))
-	merge := s.newRun(1)
-	s.ci(merge, s.jobs(merge))
-	run := s.newRun(1)
-	run.Event = "pull_request"
-	s.runs[1] = run
-	result, _ := s.ci(run, s.jobs(run))
-	if got := result.checks(isDecision(mustRun)); !slices.Equal(got, allLaneIDs()) {
-		t.Errorf("only %q would run", got)
+// An index nobody can read is no use to keep, so main writes one afresh. One
+// that GitHub does not hand over now may hold failures that nothing else does.
+func TestMainReplacesAnIndexOnlyWhenItIsDamaged(t *testing.T) {
+	s := newGithubStub(t)
+	main := s.prove("HEAD", 1)
+	s.ci(main)
+	run := s.prove("HEAD", 1)
+	jobs := s.session(run)
+	s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", main.Run.ID)] = nil
+	if result, _ := jobs.record(); result.PullRequests != githubFailed || result.Judged || s.indexes[run.Run.ID] != nil {
+		t.Errorf("wrote %q after %q", s.indexes[run.Run.ID], result.PullRequests)
+	}
+	s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", main.Run.ID)] = []byte("PK")
+	if result, _ := jobs.record(); result.PullRequests != indexDamaged || s.indexes[run.Run.ID] == nil {
+		t.Errorf("wrote %q after %q", s.indexes[run.Run.ID], result.PullRequests)
 	}
 }
 
-// The jobs read the runs' documents through one history, so a verdict costs a
-// few requests however many runs there have been.
-func TestTheHistorySparesReadingEveryDocument(t *testing.T) {
-	s := newGithubStub(t, commitFixture(t))
-	for range 4 {
-		run := s.newRun(1)
-		s.ci(run, s.jobs(run))
-	}
-	before := s.asked("/zip")
-	run := s.newRun(1)
-	result, _ := s.ci(run, s.jobs(run))
-	if got := result.checks(isDecision(reused)); !slices.Equal(got, allLaneIDs()) {
-		t.Errorf("only %q would be reused", got)
-	}
-	// Each job reads the history and the last run's document, and record
-	// reads its own run's first one too.
-	if asked := s.asked("/zip") - before; asked > 5 {
-		t.Errorf("read %d artifacts", asked)
-	}
-
-	// The history may be gone, as after a quiet day.
-	s.artifacts[historyArtifact] = nil
-	run = s.newRun(1)
-	result, _ = s.ci(run, s.jobs(run))
-	if got := result.checks(isDecision(reused)); !slices.Equal(got, allLaneIDs()) {
-		t.Errorf("without a history only %q would be reused", got)
-	}
-}
-
-func TestTheHistoryKeepsWhatCanStillMatter(t *testing.T) {
-	s := newGithubStub(t, commitFixture(t))
-	document := func(change func(*proof)) []byte {
-		data := s.record("HEAD", s.runs[0], s.jobs(s.runs[0]))
-		var d proofDocument
-		if err := json.Unmarshal([]byte(data), &d); err != nil {
-			t.Fatal(err)
-		}
-		for i := range d.Proofs {
-			change(&d.Proofs[i])
-		}
-		out, err := json.Marshal(d)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	aged := func(age time.Duration, outcome outcome) func(*proof) {
-		return func(p *proof) {
-			p.Outcome, p.StartedAt, p.CompletedAt = outcome, s.now.Add(-age-time.Minute), s.now.Add(-age)
+// Whatever decides which checks run, and how, could make any of them pass. A
+// tree that has it otherwise than main has reuses nothing, not even a pass on
+// that very tree.
+func TestATreeWithItsOwnMachineryReusesNothing(t *testing.T) {
+	s := newGithubStub(t)
+	s.ci(s.prove("HEAD", 1))
+	for _, edit := range []map[string]*string{{"scripts/gate/new.sh": new("true\n")}, {"scripts/gate/run.sh": nil}} {
+		s.commit(edit)
+		s.prove("HEAD", 1, onBranch("other"))
+		if v := s.session(s.prove("HEAD", 1, onBranch("other"))).judge(); v.Refused != machineryDiffers {
+			t.Errorf("refused %q", v.Refused)
 		}
 	}
-	s.newRun(1)
-	for run, content := range [][]byte{
-		1: document(aged(time.Hour, passed)),
-		2: document(aged(proofLifetime+time.Hour, passed)),
-		3: document(aged(proofLifetime+time.Hour, failed)),
-		4: document(aged(failureLifetime+time.Hour, failed)),
-		5: []byte("not a document"),
-		6: []byte(`{"engine":"another","proofs":[{"outcome":"fail","completed_at":"` + s.now.Format(time.RFC3339) + `"}],"new":1}`),
+	// Once main has it, it is like any other tree.
+	s.ci(s.prove("HEAD", 1))
+	if got := s.session(s.prove("HEAD", 1)).judge().decided(reused); !slices.Equal(got, reusable()) {
+		t.Errorf("reused %q", got)
+	}
+	for file, want := range map[string]bool{
+		workflowFile: true, ".github/workflows/new.yml": true, ".github/actions/setup/action.yml": true, "Makefile": true, "make/testing.mk": true,
+		"scripts/gate/run.sh": true, "cmd/evener-gate/lanes.go": true, "cmd/evener-cilanes/lanes.go": true,
+		"go.mod": false, "cmd/evener-dev/bin/main.go": false, "cmd/evener-gateway/main.go": false, "docs/scripts/run.sh": false,
 	} {
-		if content != nil {
-			s.upload(int64(run), proofsArtifact, content)
+		if (change{path: file}).isMachinery() != want {
+			t.Errorf("%s decides which checks run: want %t", file, want)
 		}
 	}
-	s.artifacts[proofsArtifact] = append(s.artifacts[proofsArtifact], func() apiArtifact {
-		fork := apiArtifact{ID: 99}
-		fork.WorkflowRun.ID, fork.WorkflowRun.RepositoryID, fork.WorkflowRun.HeadRepositoryID = 9, 7, 8
-		return fork
-	}())
-	s.answer(fmt.Sprintf("actions/artifacts?name=%s&per_page=%d", proofsArtifact, recentArtifacts), map[string]any{"artifacts": s.artifacts[proofsArtifact]})
-	s.answer(fmt.Sprintf("actions/artifacts?name=%s&per_page=1", historyArtifact), map[string]any{"artifacts": nil})
+}
 
-	archive, err := github{repository: ownRepository}.history(s.now)
+// strangers are runs whose word counts for nothing. A fork's run has whatever
+// branch and code the fork gives it.
+var strangers = map[string]func(*observed){
+	"of a fork's main":  func(o *observed) { o.Run.HeadRepository.ID = 8 },
+	"of a deleted fork": func(o *observed) { o.Run.HeadRepository = apiRepository{} },
+	"of another repository": func(o *observed) {
+		o.Run.Repository = apiRepository{ID: 9, FullName: "owner/other"}
+		o.Run.HeadRepository = o.Run.Repository
+	},
+	"of another workflow":  func(o *observed) { o.Run.Path = ".github/workflows/other.yml" },
+	"of a pull request":    startedBy("pull_request"),
+	"of the fork's action": startedBy("pull_request_target"),
+	"of a schedule":        startedBy("schedule"),
+}
+
+func TestOnlyMainsOwnRunLeavesAnIndex(t *testing.T) {
+	kinds := maps.Clone(strangers)
+	kinds["of a merge group"] = startedBy("merge_group")
+	kinds["started by hand"] = startedBy("workflow_dispatch")
+	s := newGithubStub(t)
+	main := s.prove("HEAD", 1)
+	s.ci(main)
+	run := s.session(s.prove("HEAD", 1))
+	own := *main
+	for name, stranger := range kinds {
+		stranger(main)
+		if v := run.judge(); v.Refused != noIndex {
+			t.Errorf("the index of a run %s: refused %q, reused %q", name, v.Refused, v.decided(reused))
+		}
+		*main = own
+	}
+}
+
+func TestOnlyTheRepositorysOwnRunsProve(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	s.ci(s.prove("HEAD", 1))
+	s.commit(map[string]*string{"mobile-native/src/app.tsx": new("export const a = 1;\n")})
+	proof := s.prove("HEAD", 1)
+	run := s.session(s.prove("HEAD", 1))
+	own := *proof
+	for name, stranger := range strangers {
+		stranger(proof)
+		if v := run.judge(); v.Refused != "" || !slices.Contains(v.decided(mustRun), lane) {
+			t.Errorf("a run %s: refused %q, would run only %q", name, v.Refused, v.decided(mustRun))
+		}
+		*proof = own
+	}
+	if v := run.judge(); !slices.Contains(v.decided(reused), lane) {
+		t.Errorf("only %q would be reused", v.decided(reused))
+	}
+}
+
+// A newer push cancels a pull request's run, and a merge group's run goes when
+// the group does. What had failed by then is known all the same, from the run
+// itself and, later, from the index.
+func TestAFailureInACancelledRunIsNotForgotten(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	s.ci(s.prove("HEAD", 1))
+	cancelled := s.prove("HEAD", 1, startedBy("merge_group"), failedJob(lane), func(o *observed) {
+		o.Run.Conclusion = "cancelled"
+	})
+	for range 2 {
+		result := s.ci(s.prove("HEAD", 1))
+		if got := result.decided(disputed); !slices.Equal(got, []string{lane}) || result.Checks[2].Cites.Run != cancelled.Run.ID {
+			t.Errorf("disputed %q", got)
+		}
+	}
+	if asked := s.asked(fmt.Sprintf("/runs/%d/jobs", cancelled.Run.ID)); asked != 2 {
+		t.Errorf("asked for its jobs %d times: a judge and the next index need them once each", asked)
+	}
+}
+
+// Running every job again leaves the first attempt's failure in the run, and
+// the second attempt's judge has to see it. The first failure is not a miss of
+// the second verdict.
+func TestRunningEveryJobAgainDoesNotHideTheFailure(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	s.ci(s.prove("HEAD", 1))
+	run := s.prove("HEAD", 2, failedAtFirst(lane))
+	result := s.ci(run)
+	if got := result.decided(disputed); !slices.Equal(got, []string{lane}) || result.VerdictAttempt != 2 {
+		t.Errorf("disputed %q by the verdict of attempt %d", got, result.VerdictAttempt)
+	}
+	if failures := result.checks(func(c shadowCheck) bool { return c.Outcome != passed }); failures != nil || result.missed() != nil {
+		t.Errorf("in the second attempt %q did not pass, and the gate missed %q", failures, result.missed())
+	}
+	// Nor do the passes of its own first attempt spare it anything.
+	if slices.ContainsFunc(result.Checks, func(c shadowCheck) bool { return c.Cites != nil && c.Cites.Run == run.Run.ID && c.Check != lane }) {
+		t.Errorf("the run is judged by itself: %+v", result.Checks)
+	}
+}
+
+// Running the failed jobs again runs record again and judge not, so the
+// verdict stands beside both attempts.
+func TestAFailureStaysMissedWhenItsJobPassesAgain(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	s.ci(s.prove("HEAD", 1))
+	run := s.prove("HEAD", 1, failedJob(lane))
+	jobs := s.session(run)
+	jobs.judge()
+	first, _ := jobs.record()
+	again := *run.job(lane)
+	again.ID, again.RunAttempt, again.Conclusion = again.ID+500, 2, "success"
+	run.Jobs, run.Run.RunAttempt = append(run.Jobs, again), 2
+	second, _ := jobs.record()
+	for _, result := range []shadow{first, second} {
+		if got := result.missed(); !slices.Equal(got, []string{lane}) || result.VerdictAttempt != 1 {
+			t.Errorf("missed %q by the verdict of attempt %d", got, result.VerdictAttempt)
+		}
+	}
+}
+
+// A run in flight is waited for. How its job ends says whether the gate would
+// have let the check through, and until it has, nobody can say.
+func TestTheShadowGateFollowsTheJobItWouldWaitFor(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	limited := strings.Replace(fixtureWorkflow(), "  native:\n", "  native:\n    timeout-minutes: 30\n", 1)
+	s.commit(map[string]*string{workflowFile: &limited})
+	s.ci(s.prove("HEAD", 1))
+	s.commit(map[string]*string{"mobile-native/src/app.tsx": new("export const a = 1;\n")})
+	ahead := s.prove("HEAD", 1, begun(lane))
+	jobs := s.session(s.prove("HEAD", 1, failedJob(lane)))
+	if got := jobs.judge().decided(waiting); !slices.Equal(got, []string{lane}) {
+		t.Fatalf("waits for %q", got)
+	}
+	for ends, want := range map[string]struct{ missed, unresolved []string }{
+		"":          {nil, []string{lane}},
+		"success":   {[]string{lane}, nil},
+		"failure":   {nil, nil},
+		"cancelled": {nil, nil},
+	} {
+		if job := ahead.job(lane); ends != "" {
+			job.Status, job.Conclusion, job.CompletedAt = "completed", ends, job.StartedAt.Add(time.Minute)
+			ahead.Run.Status, ahead.Run.Conclusion = "completed", ends
+		} else {
+			begun(lane)(ahead)
+		}
+		result, _ := jobs.record()
+		unresolved := result.checks(func(c shadowCheck) bool { return c.Unresolved })
+		if got := result.missed(); !slices.Equal(got, want.missed) || !slices.Equal(unresolved, want.unresolved) {
+			t.Errorf("after %q: missed %q, want %q; unresolved %q, want %q", ends, got, want.missed, unresolved, want.unresolved)
+		}
+	}
+}
+
+// pull adds a pull request's run on the merge into main of a commit with the
+// files of another. mergeRef says where the request's merge ref leads now, given
+// that merge and a way to commit the same files on other parents.
+func (s *githubStub) pull(number int, files string, mergeRef func(merge, head string, commit func(at time.Time, parents ...string) string) string, changes ...func(*observed)) *observed {
+	s.t.Helper()
+	commit := func(at time.Time, parents ...string) string {
+		s.t.Setenv("GIT_COMMITTER_DATE", at.Format(time.RFC3339))
+		args := []string{"commit-tree", "-m", "change", files + "^{tree}"}
+		for _, parent := range parents {
+			args = append(args, "-p", parent)
+		}
+		return strings.TrimSpace(gittest.Run(s.t, s.repo, args...))
+	}
+	before := s.now.Add(-2 * time.Hour)
+	head := commit(before, "main")
+	merge := commit(before, "main", head)
+	o := s.prove(merge, 1, append([]func(*observed){startedBy("pull_request"), onBranch("topic")}, changes...)...)
+	o.Run.HeadSHA = head
+	o.Run.PullRequests = []apiPullRequest{{Number: number}}
+	gittest.Run(s.t, s.repo, "update-ref", fmt.Sprintf("refs/pull/%d/merge", number), mergeRef(merge, head, commit))
+	return o
+}
+
+// A pull request's run tested a merge that GitHub does not name, so it proves
+// nothing. A check that failed there on files it would be reused for is noted
+// all the same, and so is one that failed on files nobody can tell.
+func TestAPullRequestsFailureThatContradictsAReuseIsNoted(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	gittest.Run(t, s.repo, "branch", "-M", "main")
+	s.ci(s.prove("HEAD", 1))
+	type commits = func(at time.Time, parents ...string) string
+	still := func(merge, _ string, _ commits) string { return merge }
+	// main moved on, and GitHub merged the request into it anew.
+	mergedAnew := func(_, head string, commit commits) string { return commit(s.now, "main", head) }
+	pushedTo := func(_, head string, commit commits) string {
+		return commit(s.now.Add(-2*time.Hour), "main", commit(s.now.Add(-2*time.Hour), head))
+	}
+	same := s.pull(1, "main", still, failedJob(lane))
+	unknown := s.pull(2, "main", mergedAnew, failedJob(lane))
+	unknownToo := s.pull(3, "main", pushedTo, failedJob(lane))
+	s.pull(4, "main", still)
+	gittest.Run(t, s.repo, "checkout", "-q", "-b", "other")
+	s.commit(map[string]*string{"mobile-native/src/app.tsx": new("export const a = 1;\n")})
+	s.pull(5, "other", still, failedJob(lane))
+	gittest.Run(t, s.repo, "checkout", "-q", "main")
+	s.ci(s.prove("HEAD", 1))
+
+	result := s.ci(s.prove("HEAD", 1))
+	if got := result.decided(reused); !slices.Equal(got, reusable()) {
+		t.Fatalf("reused %q", got)
+	}
+	for _, c := range result.Checks {
+		var contradicted, unknowns []int64
+		if c.Check == lane {
+			contradicted, unknowns = []int64{same.Run.ID}, []int64{unknownToo.Run.ID, unknown.Run.ID}
+		}
+		if !slices.Equal(c.Contradicted, contradicted) || !slices.Equal(c.Unknown, unknowns) {
+			t.Errorf("%s is contradicted by %d, want %d; unknown %d, want %d", c.Check, c.Contradicted, contradicted, c.Unknown, unknowns)
+		}
+	}
+	if result.PullRequestsTo.IsZero() || result.PullRequests != "" {
+		t.Errorf("known until %s, %q", result.PullRequestsTo, result.PullRequests)
+	}
+}
+
+// aged puts the run and its jobs that long ago.
+func (s *githubStub) aged(age time.Duration) func(*observed) {
+	return func(o *observed) {
+		o.Run.CreatedAt = s.now.Add(-age - time.Hour)
+		for i := range o.Jobs {
+			o.Jobs[i].StartedAt, o.Jobs[i].CompletedAt = s.now.Add(-age-time.Minute), s.now.Add(-age)
+		}
+	}
+}
+
+// leave puts an index of these runs into the artifacts of a run.
+func (s *githubStub) leave(run *observed, from time.Time, runs ...*observed) {
+	s.t.Helper()
+	x := index{Format: indexFormat, From: from, To: s.now.Add(-time.Hour)}
+	for _, o := range runs {
+		x.Runs = append(x.Runs, *o)
+	}
+	data, err := json.Marshal(x)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.indexes[run.Run.ID] = data
+}
+
+// list has GitHub's list of runs hold only these.
+func (s *githubStub) list(runs ...*observed) {
+	var listed []apiRun
+	for _, o := range runs {
+		listed = append(listed, o.Run)
+	}
+	s.overrides[firstRunsPage] = map[string]any{"total_count": len(listed), "workflow_runs": listed}
+}
+
+func TestAFailureThatOnlyTheIndexKnowsStillCounts(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	old := s.prove("HEAD", 1, s.aged(passLifetime+time.Hour), failedJob(lane))
+	main := s.prove("HEAD", 1)
+	s.leave(main, s.now.Add(-passLifetime), old)
+	run := s.session(s.prove("HEAD", 1))
+	s.list(main)
+	if v := run.judge(); !slices.Equal(v.decided(disputed), []string{lane}) || !slices.Equal(v.decided(reused), reusable(lane)) {
+		t.Errorf("refused %q, disputed %q, reused %q", v.Refused, v.decided(disputed), v.decided(reused))
+	}
+}
+
+// The index holds what GitHub no longer lists as long as it can matter: a
+// failure for a month, a pass until it expires.
+func TestTheIndexKeepsWhatCanStillMatter(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	const old = passLifetime + time.Hour
+	oldPass := s.prove("HEAD", 1, s.aged(old))
+	oldFailure := s.prove("HEAD", 1, s.aged(old), failedJob(lane))
+	forgotten := s.prove("HEAD", 1, s.aged(failureLifetime+time.Hour), failedJob(lane))
+	again := s.prove("HEAD", 1, s.aged(old), failedJob(lane))
+	pass := s.prove("HEAD", 1)
+	main := s.prove("HEAD", 1)
+	s.leave(main, s.now.Add(-old), oldPass, oldFailure, forgotten, again, pass)
+	// Its failed job was started again, and nobody has seen how that ended.
+	begun(lane)(again)
+	again.Run.RunAttempt = 2
+	quiet := s.prove("HEAD", 1, startedBy("pull_request"))
+	fork := s.prove("HEAD", 1, strangers["of a fork's main"], failedJob(lane))
+	unfinished := s.prove("HEAD", 1, begun(lane))
+	run := s.prove("HEAD", 1)
+	s.list(pass, main, again, quiet, fork, unfinished)
+	s.session(run).record()
+
+	next, err := readIndex(s.indexes[run.Run.ID])
 	if err != nil {
 		t.Fatal(err)
 	}
 	var kept []int64
-	for _, a := range archive {
-		kept = append(kept, a.Run)
+	for _, o := range next.Runs {
+		kept = append(kept, o.Run.ID)
 	}
-	if !slices.Equal(kept, []int64{1, 3, 6}) {
-		t.Errorf("kept the documents of runs %d", kept)
+	slices.Sort(kept)
+	if want := []int64{oldFailure.Run.ID, again.Run.ID, pass.Run.ID, main.Run.ID}; !slices.Equal(kept, want) {
+		t.Errorf("kept runs %d, want %d, without %d and %d", kept, want, oldPass.Run.ID, forgotten.Run.ID)
 	}
-	if documents, err := ownDocuments(archive); err != nil || len(documents) != 2 {
-		t.Errorf("this engine reads %d of them, %v", len(documents), err)
-	}
-
-	// A failure could hide in a document of this engine that is damaged.
-	damaged := archived{Artifact: 7, Run: 7, Document: json.RawMessage(`{"engine":"` + engineVersion() + `","format":2}`)}
-	if documents, err := ownDocuments(append(archive, damaged)); err == nil {
-		t.Errorf("read %d documents and not the damaged one", len(documents))
+	if next.From.Sub(s.now.Add(-passLifetime)).Abs() > 10*time.Minute || next.To.Before(s.now) {
+		t.Errorf("it knows of every run from %s to %s", next.From, next.To)
 	}
 }
 
-// What GitHub will not say, no verdict guesses.
-func TestAMissingAnswerStopsTheJob(t *testing.T) {
-	s := newGithubStub(t, commitFixture(t))
-	run := s.newRun(1)
-	s.ci(run, s.jobs(run))
-	s.upload(run.ID, proofsArtifact, nil)
-	if err := os.Remove(filepath.Join(s.dir, strings.ReplaceAll(fmt.Sprintf("repos/%s/actions/artifacts/%d/zip", ownRepository, s.artifacts[proofsArtifact][2].ID), "/", "_"))); err != nil {
+func TestAnIndexIsReadWholeOrNotAtAll(t *testing.T) {
+	g := newLedger(t)
+	whole := index{Format: indexFormat, From: g.now.Add(-time.Hour), To: g.now, Runs: []observed{*g.prove("HEAD", 1, func(o *observed) {
+		// GitHub ends a skipped job a second before it begins.
+		skipped := o.job("native")
+		skipped.Conclusion, skipped.CompletedAt = "skipped", skipped.StartedAt.Add(-time.Second)
+	})}}
+	for name, spoil := range map[string]func(*index){
+		"":                            func(*index) {},
+		"another format":              func(x *index) { x.Format++ },
+		"no beginning":                func(x *index) { x.From = time.Time{} },
+		"an end before its beginning": func(x *index) { x.To = x.From.Add(-time.Second) },
+		"a run without a number":      func(x *index) { x.Runs[0].Run.ID = 0 },
+		"a run twice":                 func(x *index) { x.Runs = append(x.Runs, x.Runs[0]) },
+		"a run that has not ended":    func(x *index) { x.Runs[0].Run.Status = "in_progress" },
+		"a run without jobs":          func(x *index) { x.Runs[0].Jobs = nil },
+		"a commit that is no commit":  func(x *index) { x.Runs[0].Commit = "main" },
+		"another run's job":           func(x *index) { x.Runs[0].Jobs[0].RunID++ },
+		"a job of an attempt to come": func(x *index) { x.Runs[0].Jobs[0].RunAttempt++ },
+		"a job of no attempt":         func(x *index) { x.Runs[0].Jobs[0].RunAttempt = 0 },
+	} {
+		x := whole
+		o := x.Runs[0]
+		o.Jobs = slices.Clone(o.Jobs)
+		x.Runs = []observed{o}
+		spoil(&x)
+		data, err := json.Marshal(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readIndex(data); (err == nil) != (name == "") {
+			t.Errorf("with %q: %v", name, err)
+		}
+	}
+	data, err := json.Marshal(whole)
+	if err != nil {
 		t.Fatal(err)
 	}
-	second, out := s.newRun(1), t.TempDir()
-	if report, code := s.command("judge", second, s.jobs(second), out); code == 0 || report != "" {
-		t.Errorf("exit %d, report %q", code, report)
-	}
-	if _, err := os.Stat(filepath.Join(out, verdictFile)); err == nil {
-		t.Error("a verdict was written")
+	for name, spoiled := range map[string][]byte{
+		"a field it does not know": bytes.Replace(data, []byte(`"format"`), []byte(`"more":1,"format"`), 1),
+		"something after it":       append(slices.Clone(data), "{}"...),
+		"half of it":               data[:len(data)/2],
+	} {
+		if _, err := readIndex(spoiled); err == nil {
+			t.Errorf("read an index with %s", name)
+		}
 	}
 }
 
-func TestRunRequiresACommandAndADirectory(t *testing.T) {
-	for _, args := range [][]string{nil, {"--out", "x"}, {"guess", "--out", "x"}, {"judge"}, {"judge", "--out", "x", "more"}} {
+func TestRunRequiresACommandAndWhatItNeeds(t *testing.T) {
+	for _, args := range [][]string{
+		nil, {"--verdict", "x"}, {"guess", "--verdict", "x"}, {"judge"}, {"judge", "--verdict", "x", "more"},
+	} {
 		var stdout, stderr strings.Builder
 		if code := Run(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 {
 			t.Errorf("%q: exit %d, output %q", args, code, stdout.String())

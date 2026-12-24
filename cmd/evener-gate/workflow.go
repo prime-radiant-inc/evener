@@ -2,9 +2,6 @@ package gate
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -18,9 +15,12 @@ const workflowFile = ".github/workflows/ci.yml"
 // analysis answers questions about the lanes of one tree.
 type analysis struct {
 	tree *tree
+	ws   *workspace
 	jobs map[string]map[string]any
-	// readers holds lanesReading for each of the tree's paths.
-	readers [][]bool
+	// lanes maps each display name of the lanes' jobs to the lane's id.
+	lanes map[string]string
+	// readers holds the answers readersOf has worked out, by path.
+	readers map[string][]bool
 }
 
 // analyze reads the tree of rev in repo.
@@ -41,51 +41,8 @@ func analyzeTree(t *tree) (*analysis, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &analysis{tree: t, jobs: jobs}
-	for _, file := range t.paths {
-		a.readers = append(a.readers, ws.lanesReading(file))
-	}
-	return a, nil
-}
-
-// inputs lists the files the result of catalog[lane] can depend on.
-func (a *analysis) inputs(lane int) []string {
-	var files []string
-	for i, file := range a.tree.paths {
-		if a.readers[i][lane] {
-			files = append(files, file)
-		}
-	}
-	return files
-}
-
-// keys maps each lane's id to its key: a digest of everything the lane's
-// result can depend on. Two trees that give a lane one key give it one
-// result, on any machine. It covers the rules that chose the inputs
-// (engineVersion), the lane, its job as ci.yml defines it, and each input's
-// path, mode and content.
-func (a *analysis) keys() (map[string]string, error) {
-	keys := make(map[string]string, len(catalog))
-	for i, l := range catalog {
-		definition, err := json.Marshal(a.jobs[l.job])
-		if err != nil {
-			return nil, fmt.Errorf("job %s: %w", l.job, err)
-		}
-		h := sha256.New()
-		// Fields end in a NUL, which no path, id or JSON text holds, so
-		// two different inputs never write the same bytes.
-		field := func(values ...string) {
-			for _, value := range values {
-				_, _ = h.Write(append([]byte(value), 0))
-			}
-		}
-		field(engineVersion(), l.id(), string(definition))
-		for _, file := range a.inputs(i) {
-			field(a.tree.files[file].mode, a.tree.files[file].blob, file)
-		}
-		keys[l.id()] = hex.EncodeToString(h.Sum(nil))
-	}
-	return keys, nil
+	lanes, err := laneNames(jobs)
+	return &analysis{tree: t, ws: ws, jobs: jobs, lanes: lanes, readers: map[string][]bool{}}, err
 }
 
 // readWorkflowJobs reads the jobs of ci.yml by id, with YAML anchors
@@ -142,7 +99,7 @@ func displayNames(id string, job map[string]any) (map[string]string, error) {
 // list. The jobs API reports a job by that name alone, so a name that two jobs
 // share is an error: a result would be credited to a lane that did not earn
 // it.
-func (a *analysis) laneNames() (map[string]string, error) {
+func laneNames(jobs map[string]map[string]any) (map[string]string, error) {
 	names := map[string]string{}
 	add := func(name, id string) error {
 		if other, taken := names[name]; taken {
@@ -152,7 +109,7 @@ func (a *analysis) laneNames() (map[string]string, error) {
 		return nil
 	}
 	for _, l := range catalog {
-		job, ok := a.jobs[l.job]
+		job, ok := jobs[l.job]
 		if !ok {
 			continue
 		}
@@ -168,7 +125,7 @@ func (a *analysis) laneNames() (map[string]string, error) {
 			}
 		}
 	}
-	for id, job := range a.jobs {
+	for id, job := range jobs {
 		if slices.ContainsFunc(catalog, func(l lane) bool { return l.job == id }) {
 			continue
 		}

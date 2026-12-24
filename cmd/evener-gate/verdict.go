@@ -8,182 +8,239 @@ import (
 )
 
 const (
-	// proofLifetime bounds how old a proof may be when it is reused: the
-	// runner image, the network and the clock are not part of a key.
-	proofLifetime = 72 * time.Hour
-	// clockTolerance allows for GitHub's clock running ahead of the
-	// runner's. A proof further in the future means a clock is wrong, and
-	// no proof's age can be trusted.
+	// passLifetime bounds how old a pass may be when it is reused: the runner
+	// image, the network and the clock are not in the tree.
+	passLifetime = 72 * time.Hour
+	// clockTolerance allows for GitHub's clock running ahead of the runner's.
+	// A job further in the future means a clock is wrong, and no age can be
+	// trusted.
 	clockTolerance = 2 * time.Minute
 )
+
+type outcome string
+
+const (
+	passed  outcome = "pass"
+	failed  outcome = "fail"
+	running outcome = "running"
+)
+
+// result is one outcome of one check in one run, and the job that decided it.
+// A check has a result for every job of it that failed, and one more if the
+// rest is good: all its jobs passed, or some still run and the others passed.
+type result struct {
+	run     *observed
+	job     apiJob
+	outcome outcome
+}
+
+// at is when the job ended or, if it is running, began.
+func (r result) at() time.Time {
+	if r.outcome == running {
+		return r.job.StartedAt
+	}
+	return r.job.CompletedAt
+}
+
+// results reads a run's jobs as results of the lanes, by lane id. The names
+// are this tree's: a run whose workflow names its jobs otherwise has a tree
+// that differs where every lane reads.
+func (a *analysis) results(o *observed) map[string][]result {
+	found := map[string][]result{}
+	latest := map[string]apiJob{}
+	for _, job := range o.Jobs {
+		id := a.lanes[job.Name]
+		switch outcome := a.outcomeOf(job); {
+		case id == "" || outcome == "":
+		case outcome == failed:
+			found[id] = append(found[id], result{o, job, failed})
+		case job.RunAttempt >= latest[job.Name].RunAttempt:
+			latest[job.Name] = job
+		}
+	}
+	for _, l := range catalog {
+		// The oldest of its jobs is how old the lane's pass is, and one still
+		// running keeps the lane from having passed.
+		var decisive *apiJob
+		complete := true
+		for name, id := range a.lanes {
+			if id != l.id() {
+				continue
+			}
+			job, ok := latest[name]
+			complete = complete && ok
+			if decisive == nil || decisive.Status == "completed" && (job.Status != "completed" || job.CompletedAt.Before(decisive.CompletedAt)) {
+				decisive = &job
+			}
+		}
+		if complete && decisive != nil {
+			found[l.id()] = append(found[l.id()], result{o, *decisive, a.outcomeOf(*decisive)})
+		}
+	}
+	return found
+}
+
+// outcomeOf reports what a job says about its lane, or "" when it says
+// nothing: a skipped job did not run, a job cancelled before its time limit
+// was stopped from outside, as a newer push does, and a running job no runner
+// has started has no start time yet. Any other end but success is a failure,
+// and so is a job cancelled at its limit, give or take a minute, which hung.
+func (a *analysis) outcomeOf(job apiJob) outcome {
+	switch {
+	case job.Status != "completed" && job.StartedAt.IsZero():
+		return ""
+	case job.Status != "completed":
+		return running
+	case job.Conclusion == "skipped":
+		return ""
+	case job.Conclusion == "success":
+		return passed
+	case job.Conclusion == "cancelled" && job.CompletedAt.Sub(job.StartedAt) < a.timeLimit(job.Name)-time.Minute:
+		return ""
+	default:
+		return failed
+	}
+}
+
+// timeLimit is when GitHub stops a job of ci.yml, or no time at all when the
+// job does not say in a way this reads: every cancelled job has then failed.
+func (a *analysis) timeLimit(name string) time.Duration {
+	for _, l := range catalog {
+		if l.id() == a.lanes[name] {
+			minutes, _ := a.jobs[l.job]["timeout-minutes"].(int)
+			return time.Duration(minutes) * time.Minute
+		}
+	}
+	return 0
+}
 
 type decision string
 
 const (
-	// reused means a proof stands in for running the check.
+	// reused means a pass stands in for running the check.
 	reused decision = "reused"
-	// waiting means a run still going is proving the check on this very key.
-	// Its job's end decides: a pass is as good as a finished proof, and after
-	// any other end, or when the caller will wait no longer, the check runs.
+	// waiting means a run still going has the check running on the same
+	// files. Its job's end decides: a pass is as good as a finished one, and
+	// after any other end, or when the caller will wait no longer, the check
+	// runs.
 	waiting decision = "wait"
 	// mustRun means neither does.
 	mustRun decision = "run"
-	// disputed means the check has both passed and failed on this very
-	// key. It runs, and it is unreliable.
+	// disputed means the check has both passed and failed on the same files.
+	// It runs, and it is unreliable.
 	disputed decision = "disputed"
 )
 
 // verdict is what the gate owes one tree.
 type verdict struct {
-	Engine string         `json:"engine"`
-	Tree   string         `json:"tree"`
-	At     time.Time      `json:"at"`
-	Checks []checkVerdict `json:"checks"`
-	// Refused are the proof documents that prove nothing passed.
-	Refused []refusedDocument `json:"refused"`
-}
-
-type refusedDocument struct {
-	Run    int64  `json:"run"`
-	Reason string `json:"reason"`
+	Commit string `json:"commit"`
+	// Attempt is the attempt of the run that asked.
+	Attempt int       `json:"attempt"`
+	At      time.Time `json:"at"`
+	// Refused is why nothing was judged, and every check runs, or empty.
+	Refused string         `json:"refused,omitempty"`
+	Checks  []checkVerdict `json:"checks"`
+	Cost    cost           `json:"cost"`
 }
 
 type checkVerdict struct {
 	Check    string   `json:"check"`
-	Key      string   `json:"key"`
 	Decision decision `json:"decision"`
-	// Reason says why the check runs: no-proof, failed, disputed, expired,
-	// or superseded, when its run has a later attempt the document lacks.
+	// Reason says why the check runs: no-pass, failed, disputed, expired, or
+	// never-reused.
 	Reason string `json:"reason,omitempty"`
-	// Proof is the proof that is reused, the running job to wait for or,
-	// when the check runs despite having some, the newest of them.
-	Proof *provenance `json:"proof,omitempty"`
+	// Cites is the pass that is reused, the running job to wait for or, when
+	// the check runs despite having some result, the newest that decided so.
+	Cites *citation `json:"cites,omitempty"`
 }
 
-// provenance names the job behind a proof.
-type provenance struct {
+// citation names the job behind a decision.
+type citation struct {
 	Run     int64  `json:"run"`
 	Attempt int    `json:"attempt"`
 	Job     int64  `json:"job"`
 	Event   string `json:"event"`
-	Tree    string `json:"tree"`
+	Commit  string `json:"commit"`
 	// AgeSeconds is how long ago the job ended or, if it is running, began.
 	AgeSeconds int64 `json:"age_seconds"`
 }
 
-// evidence is everything the gate was handed to judge a tree with.
-type evidence struct {
-	documents  []proofDocument
-	repository string
-	// forPullRequest is set when the tree is a pull request's and not a merge
-	// candidate's.
-	forPullRequest bool
-	// runs is GitHub's record of the runs, by id.
-	runs map[int64]apiRun
-	now  time.Time
-}
-
-// citedProof is a proof with the document it came from.
-type citedProof struct {
-	proof
-	doc *proofDocument
-}
-
-func (c citedProof) provenance(now time.Time) *provenance {
-	return &provenance{
-		Run: c.doc.Run.ID, Attempt: c.Attempt, Job: c.Job, Event: c.doc.Run.Event, Tree: c.doc.Tree,
-		AgeSeconds: max(0, int64(now.Sub(c.at()).Seconds())),
-	}
-}
-
-// at is when the job ended or, if it is running, began.
-func (p proof) at() time.Time {
-	if p.Outcome == running {
-		return p.StartedAt
-	}
-	return p.CompletedAt
-}
-
-// judge decides each check of the tree with these keys. A check is reused
-// only when its key has a proof that it passed, from a run of this
-// repository's own branches, no older than proofLifetime, and no proof that
-// it failed. A failure counts however old it is. A check with neither waits
-// when a run of the same standing is still proving its key.
-func judge(treeID string, keys map[string]string, e evidence) (verdict, error) {
-	v := verdict{Engine: engineVersion(), Tree: treeID, At: e.now, Refused: []refusedDocument{}}
-	byKey := map[string][]citedProof{}
-	for i := range e.documents {
-		doc := &e.documents[i]
-		reason := doc.refusal(e)
-		if reason != "" {
-			v.Refused = append(v.Refused, refusedDocument{Run: doc.Run.ID, Reason: reason})
-		}
-		for _, p := range doc.Proofs {
-			// Neither a run nobody asked GitHub about nor a merge group may
-			// hide that the check failed.
-			if reason != "" && (reason != runUnknown && reason != checksLess || p.Outcome != failed) {
+// judge decides each check of the tree by the runs of other trees. holds says
+// for each commit, lane by lane, whether a result on it holds here. A check is
+// reused only when such a run passed it, no longer ago than passLifetime, and
+// none failed it. A failure counts however old it is. A check with neither
+// waits when such a run is still at it.
+func (a *analysis) judge(runs []observed, holds map[string][]bool, now time.Time) ([]checkVerdict, error) {
+	byCheck := map[string][]result{}
+	for i := range runs {
+		o := &runs[i]
+		results := a.results(o)
+		for lane, l := range catalog {
+			if !holds[o.Commit][lane] {
 				continue
 			}
-			if p.at().After(e.now.Add(clockTolerance)) {
-				return verdict{}, fmt.Errorf("run %d proved %s at %s, and it is %s", doc.Run.ID, p.Check, p.at(), e.now)
+			for _, r := range results[l.id()] {
+				if r.at().After(now.Add(clockTolerance)) {
+					return nil, refuse(clockDiffers, fmt.Errorf("run %d had a result at %s, and it is %s", o.Run.ID, r.at(), now))
+				}
+				if r.outcome == failed || l.provedIn(o.Run.Event) {
+					byCheck[l.id()] = append(byCheck[l.id()], r)
+				}
 			}
-			byKey[p.Key] = append(byKey[p.Key], citedProof{p, doc})
 		}
 	}
+	var checks []checkVerdict
 	for _, l := range catalog {
-		key := keys[l.id()]
-		check := checkVerdict{Check: l.id(), Key: key, Decision: mustRun}
-		proofs := byKey[key]
-		slices.SortStableFunc(proofs, func(a, b citedProof) int { return b.at().Compare(a.at()) })
-		first := func(is func(citedProof) bool) *provenance {
-			if i := slices.IndexFunc(proofs, is); i >= 0 {
-				return proofs[i].provenance(e.now)
+		check := checkVerdict{Check: l.id(), Decision: mustRun}
+		results := byCheck[l.id()]
+		slices.SortStableFunc(results, func(a, b result) int { return b.at().Compare(a.at()) })
+		first := func(is func(result) bool) *citation {
+			i := slices.IndexFunc(results, is)
+			if i < 0 {
+				return nil
 			}
-			return nil
+			r := results[i]
+			return &citation{
+				Run: r.run.Run.ID, Attempt: r.job.RunAttempt, Job: r.job.ID, Event: r.run.Run.Event, Commit: r.run.Commit,
+				AgeSeconds: max(0, int64(now.Sub(r.at()).Seconds())),
+			}
 		}
-		isPass := func(p citedProof) bool { return p.Check == l.id() && p.Outcome == passed }
-		isCurrent := func(p citedProof) bool { return isPass(p) && e.now.Sub(p.CompletedAt) < proofLifetime }
-		isLatest := func(p citedProof) bool { return p.doc.Run.Attempt == e.runs[p.doc.Run.ID].RunAttempt }
-		isUsable := func(p citedProof) bool { return isCurrent(p) && isLatest(p) }
-		// A document is a moment of its run, which may have ended since.
-		isRunning := func(p citedProof) bool {
-			return p.Outcome == running && isLatest(p) && e.runs[p.doc.Run.ID].Status != "completed"
-		}
-		failure := first(func(p citedProof) bool { return p.Outcome == failed })
+		failure := first(func(r result) bool { return r.outcome == failed })
+		pass := first(func(r result) bool { return r.outcome == passed })
+		started := first(func(r result) bool { return r.outcome == running })
 		switch {
-		case failure != nil && first(isPass) != nil:
-			check.Decision, check.Reason, check.Proof = disputed, "disputed", failure
+		case l.provedBy == noRun || l.provedBy == "":
+			check.Reason = "never-reused"
+		case failure != nil && pass != nil:
+			check.Decision, check.Reason, check.Cites = disputed, "disputed", failure
 		case failure != nil:
-			check.Reason, check.Proof = "failed", failure
-		case first(isUsable) != nil:
-			check.Decision, check.Proof = reused, first(isUsable)
-		case first(isRunning) != nil:
-			check.Decision, check.Proof = waiting, first(isRunning)
-		case first(isCurrent) != nil:
-			check.Reason, check.Proof = "superseded", first(isCurrent)
-		case first(isPass) != nil:
-			check.Reason, check.Proof = "expired", first(isPass)
+			check.Reason, check.Cites = "failed", failure
+		case pass != nil && pass.AgeSeconds < int64(passLifetime.Seconds()):
+			check.Decision, check.Cites = reused, pass
+		case started != nil:
+			check.Decision, check.Cites = waiting, started
+		case pass != nil:
+			check.Reason, check.Cites = "expired", pass
 		default:
-			check.Reason = "no-proof"
+			check.Reason = "no-pass"
 		}
-		v.Checks = append(v.Checks, check)
+		checks = append(checks, check)
 	}
-	return v, nil
+	return checks, nil
 }
 
 // writeReport lists each check with its decision and what decided it.
 func (v verdict) writeReport(w io.Writer) error {
+	if v.Refused != "" {
+		_, err := fmt.Fprintf(w, "every check runs: %s\n", v.Refused)
+		return err
+	}
 	for _, check := range v.Checks {
 		detail := check.Reason
-		if check.Proof != nil {
-			detail = fmt.Sprintf("%s run %d, %s ago", check.Reason, check.Proof.Run, time.Duration(check.Proof.AgeSeconds)*time.Second)
+		if check.Cites != nil {
+			detail = fmt.Sprintf("%s run %d, %s ago", check.Reason, check.Cites.Run, time.Duration(check.Cites.AgeSeconds)*time.Second)
 		}
 		if _, err := fmt.Fprintf(w, "%-8s %-28s %s\n", check.Decision, check.Check, detail); err != nil {
-			return err
-		}
-	}
-	for _, r := range v.Refused {
-		if _, err := fmt.Fprintf(w, "refused  run %d: %s\n", r.Run, r.Reason); err != nil {
 			return err
 		}
 	}

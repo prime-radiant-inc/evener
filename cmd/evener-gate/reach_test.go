@@ -323,13 +323,16 @@ func TestTestOnlyChangeRunsOnlyItsOwnPackagesLanes(t *testing.T) {
 
 // The web gate runs on the dev binary, so the packages it imports reach the
 // web-unit lane.
-func TestDevBinaryDependencyRunsWebUnit(t *testing.T) {
+// The dev binary runs the tests of the lanes that split them, whichever
+// package those are of, and the web lanes' checks.
+func TestDevBinaryDependencyRunsTheLanesItRuns(t *testing.T) {
 	requireRuns(t, reach(t, "agent/tool/tool.go"), append([]string{
 		"fuzz",
 		"tests-parts/root",
 		"tests-parts/nonroot",
+		"race-root-parts/hub",
 		"race-root-parts/rest",
-		"race-module-shards/agent-1", "race-module-shards/agent-2",
+		"race-module-shards/agent-1", "race-module-shards/agent-2", "race-module-shards/nonagent",
 		"web-unit",
 		"web-browser",
 	}, goSourceLanes...)...)
@@ -415,9 +418,12 @@ func TestFrontendFileNoGoPackageNamesRunsOnlyTheTypeScriptLanes(t *testing.T) {
 }
 
 // //go:embed names a path the package compiles in, so what embeds it is
-// changed for every importer too: cmd/evener, and agent/leaf's tests.
+// changed for every importer too: cmd/evener, and agent/leaf's tests. A
+// package whose pattern matches nothing does not even load, so the lanes that
+// load every package read the file as well.
 func TestEmbeddedFileRunsTheEmbeddingPackagesLanes(t *testing.T) {
 	requireRuns(t, reach(t, "cmd/evener-hub/frontend/dist/PLACEHOLDER"), append([]string{
+		"lint-golangci", "lint-tagged", "fuzz-checks",
 		"fuzz",
 		"tests-parts/root",
 		"tests-parts/nonroot",
@@ -433,17 +439,22 @@ func TestEmbeddedFileRunsTheEmbeddingPackagesLanes(t *testing.T) {
 // package that embeds them. A pattern that does not match them does not.
 func TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes(t *testing.T) {
 	bundle := map[string]string{
-		"internal/bundled/bundled.go":               "package bundled\n\nimport \"embed\"\n\n//go:embed agents/*.md all:skills\nvar Files embed.FS\n",
+		"internal/bundled/bundled.go":               "package bundled\n\nimport \"embed\"\n\n//go:embed agents/*.md all:skills \"all:more skills\" `raw ones`\nvar Files embed.FS\n",
 		"internal/bundled/agents/helper/run.go":     "package helper\n",
 		"internal/bundled/skills/jobs/poll.go":      "package main\n",
 		"internal/bundled/skills/jobs/poll_test.go": "package main\n",
+		"internal/bundled/more skills/jobs/poll.go": "package main\n",
+		"internal/bundled/raw ones/poll.go":         "package main\n",
 		"agent/tool/tool.go":                        "package tool\n\nimport _ \"fixture.test/repo/internal/bundled\"\n\nfunc Use() {}\n",
 	}
 	embedder := reachWith(t, bundle, "internal/bundled/bundled.go")
 	if !embedder.runs("race-module-shards/agent-1") || !embedder.runs("web-unit") {
 		t.Fatalf("the embedding package reaches %v", embedder)
 	}
-	for _, file := range []string{"internal/bundled/skills/jobs/poll.go", "internal/bundled/skills/jobs/poll_test.go"} {
+	for _, file := range []string{
+		"internal/bundled/skills/jobs/poll.go", "internal/bundled/skills/jobs/poll_test.go",
+		"internal/bundled/more skills/jobs/poll.go", "internal/bundled/raw ones/poll.go",
+	} {
 		if got := reachWith(t, bundle, file); !maps.Equal(got, embedder) {
 			t.Errorf("%s reaches %v, and the package that embeds it %v", file, got, embedder)
 		}

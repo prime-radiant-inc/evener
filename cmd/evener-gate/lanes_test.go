@@ -1,8 +1,11 @@
 package gate
 
 import (
+	"cmp"
+	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -82,21 +85,61 @@ func TestCatalogMatchesTheWorkflow(t *testing.T) {
 	}
 }
 
+// contexts matches what a step takes from outside its tree.
+var contexts = regexp.MustCompile(`\b(?:github|inputs|vars|secrets|needs)\.[\w.]+`)
+
+// neutral contexts name the run or the tree, or let a step in.
+var neutral = []string{"github.sha", "github.run_id", "github.run_attempt", "github.repository", "github.token"}
+
+// harmless steps use the event and decide no result: they print, or keep a
+// cache.
+var harmless = []string{"Record pull request candidate identity", "actions/cache/save@v6"}
+
+// Every lane says whose pass stands for its own. One whose job looks at the
+// event, the pull request or an input is not the same in every run, and must
+// say so.
+func TestEveryLaneSaysWhoProvesIt(t *testing.T) {
+	_, jobs := readRealWorkflow(t)
+	for _, l := range catalog {
+		if !slices.Contains([]provers{anyRun, strictRuns, noRun}, l.provedBy) {
+			t.Errorf("%s does not say who proves it", l.id())
+		}
+		var outside []string
+		steps, _ := jobs[l.job]["steps"].([]any)
+		for _, value := range steps {
+			step, _ := value.(map[string]any)
+			if slices.Contains(harmless, fmt.Sprint(cmp.Or(step["name"], step["uses"]))) {
+				continue
+			}
+			for _, context := range contexts.FindAllString(fmt.Sprint(step), -1) {
+				if !slices.Contains(neutral, context) {
+					outside = append(outside, context)
+				}
+			}
+		}
+		if len(steps) == 0 || (len(outside) == 0) != (l.provedBy == anyRun) {
+			t.Errorf("%s is proved by %q, and its %d steps look at %q", l.id(), l.provedBy, len(steps), outside)
+		}
+	}
+	if (lane{}).provedIn("push") {
+		t.Error("a lane that does not say who proves it is proved")
+	}
+}
+
 // The shadow gate decides nothing: no job waits for one of its jobs, none of
 // its steps can fail its job, and neither job keeps a cancelled run, and so the
 // newer run of the same pull request, waiting.
 func TestTheShadowGateCannotReachAnotherJob(t *testing.T) {
-	const judge, record = "gate-shadow-judge", "gate-shadow-record"
 	workflow, _ := readRealWorkflow(t)
 	for name, job := range workflow {
-		if name == record {
+		if name == recordJob {
 			continue
 		}
-		if slices.Contains(job.Needs, judge) || slices.Contains(job.Needs, record) {
+		if slices.Contains(job.Needs, judgeJob) || slices.Contains(job.Needs, recordJob) {
 			t.Errorf("%s waits for the shadow gate", name)
 		}
 	}
-	for _, name := range []string{judge, record} {
+	for _, name := range []string{judgeJob, recordJob} {
 		job, ok := workflow[name]
 		if !ok || !job.ContinueOnError || len(job.Steps) == 0 {
 			t.Errorf("%s = %+v", name, job)
@@ -110,22 +153,22 @@ func TestTheShadowGateCannotReachAnotherJob(t *testing.T) {
 			t.Errorf("%s runs in a cancelled run", name)
 		}
 	}
-	if needs := workflow[judge].Needs; len(needs) != 0 {
-		t.Errorf("%s waits for %q", judge, needs)
+	if needs := workflow[judgeJob].Needs; len(needs) != 0 {
+		t.Errorf("%s waits for %q", judgeJob, needs)
 	}
 	for _, l := range catalog {
-		if !slices.Contains(workflow[record].Needs, l.job) {
-			t.Errorf("%s does not wait for %s", record, l.job)
+		if !slices.Contains(workflow[recordJob].Needs, l.job) {
+			t.Errorf("%s does not wait for %s", recordJob, l.job)
 		}
 	}
 }
 
-// Proofs are credited by the display name GitHub gives a job, so every lane
+// Results are credited by the display name GitHub gives a job, so every lane
 // of the real workflow must have one the engine can work out, and no other
 // job may share it.
 func TestEveryLaneHasADisplayNameOfItsOwn(t *testing.T) {
 	_, jobs := readRealWorkflow(t)
-	names, err := (&analysis{jobs: jobs}).laneNames()
+	names, err := laneNames(jobs)
 	if err != nil {
 		t.Fatal(err)
 	}

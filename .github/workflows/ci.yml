@@ -1184,11 +1184,11 @@ jobs:
 
   # The shadow gate (docs/developing-evener/testing.md, "The Shadow Gate").
   # Beside the lanes, judge says which of them the merge gate would have
-  # skipped because earlier runs already proved them, and after the lanes,
-  # record saves what this run proved and sets each decision beside the lane's
-  # real result. It decides nothing: no job needs either one, a failure in
-  # them fails nothing, and a cancelled run does not wait for them. They keep
-  # their files as artifacts and leave the caches alone.
+  # skipped because they already passed on the same files, and after the lanes,
+  # record sets each decision beside the lane's real result. It decides nothing:
+  # no job needs either one, a failure in them fails nothing, and a cancelled run
+  # does not wait for them. On main, record leaves the index of ended runs that
+  # the next judges start from. They leave the caches alone.
   gate-shadow-judge:
     if: ${{ github.event.pull_request.head.repo.fork != true }}
     runs-on: ubuntu-24.04
@@ -1197,6 +1197,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      verdict: ${{ steps.judge.outputs.verdict }}
     steps:
       - uses: actions/checkout@v7
         continue-on-error: true
@@ -1209,28 +1211,17 @@ jobs:
           go-version-file: go.work
           cache: false
 
-      - name: Judge this tree by the proofs of earlier runs
+      - name: Judge this tree by the results of earlier runs
+        id: judge
         continue-on-error: true
+        timeout-minutes: 5
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: go run ./cmd/evener-gate/bin judge --out "$RUNNER_TEMP/gate" | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@v7
-        continue-on-error: true
-        with:
-          name: gate-verdict
-          path: ${{ runner.temp }}/gate/verdict.json
-          retention-days: 4
-          overwrite: true
-
-      - uses: actions/upload-artifact@v7
-        continue-on-error: true
-        with:
-          name: gate-proofs
-          path: ${{ runner.temp }}/gate/proofs.json
-          retention-days: 4
-          overwrite: true
+          VERDICT: ${{ runner.temp }}/verdict.json
+        run: |
+          go run ./cmd/evener-gate/bin judge --verdict "$VERDICT" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "verdict=$(cat "$VERDICT")" >> "$GITHUB_OUTPUT"
 
   gate-shadow-record:
     if: ${{ !cancelled() && github.event.pull_request.head.repo.fork != true }}
@@ -1253,41 +1244,23 @@ jobs:
           go-version-file: go.work
           cache: false
 
-      - uses: actions/download-artifact@v8
+      - name: Set the verdict beside the results
         continue-on-error: true
-        with:
-          name: gate-verdict
-          path: ${{ runner.temp }}/gate
-
-      - name: Record what this run proved
-        continue-on-error: true
+        timeout-minutes: 5
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: go run ./cmd/evener-gate/bin record --out "$RUNNER_TEMP/gate" | tee -a "$GITHUB_STEP_SUMMARY"
+          VERDICT: ${{ needs.gate-shadow-judge.outputs.verdict }}
+        run: |
+          printf %s "$VERDICT" > "$RUNNER_TEMP/verdict.json"
+          go run ./cmd/evener-gate/bin record --verdict "$RUNNER_TEMP/verdict.json" --index "$RUNNER_TEMP/index.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
-          name: gate-proofs
-          path: ${{ runner.temp }}/gate/proofs.json
+          name: gate-index
+          path: ${{ runner.temp }}/index.json
+          if-no-files-found: ignore
           retention-days: 4
-          overwrite: true
-
-      # Pull requests are the most runs, and their code is not reviewed yet.
-      - uses: actions/upload-artifact@v7
-        if: github.event_name != 'pull_request'
-        continue-on-error: true
-        with:
-          name: gate-history
-          path: ${{ runner.temp }}/gate/history.json
-          retention-days: 1
-          overwrite: true
-
-      - uses: actions/upload-artifact@v7
-        continue-on-error: true
-        with:
-          name: gate-shadow
-          path: ${{ runner.temp }}/gate/shadow.json
-          retention-days: 30
           overwrite: true

@@ -1145,67 +1145,120 @@ the gate would have done:
 - `gate-shadow-judge` starts with the lanes and says, for each check, whether
   the gate would have reused an earlier result, waited for a run still going, or
   run the check.
-- `gate-shadow-record` starts after the lanes, saves what this run proved, and
-  sets each decision beside the lane's real result. A check the gate would have
-  let through and that then failed is **missed**: it is a warning on the run and
-  `missed` in the record.
+- `gate-shadow-record` starts after the lanes and sets each decision beside the
+  lane's real result. A check the gate would have let through and that then
+  failed is **missed**: it is a warning on the run and `missed` in the record.
 
 No job needs either of them, a failure in them fails nothing, and a cancelled
-run does not wait for them. Runs of forks have neither job.
+run does not wait for them. Runs of forks have neither job. A run does end about
+half a minute later than its last lane, and `go-dependency-label.yml`, which
+leaves a pull request alone while its CI is running, waits that much longer. The
+commands themselves are stopped after five minutes.
 
-**The words.** A *check* is one lane of the catalog: a job, or one cell of its
-matrix. Its *key* is a digest of everything its result can depend on: the
-engine's own source, the check's name, its job in `ci.yml`, and the path, mode
-and content of every input file. Keys come from a git tree alone; nothing is
-run. A *proof* is one job's outcome for one check and its key, taken from the
-conclusion GitHub gave the job. A check whose job is split over a matrix passed
-only if every part did. A job cancelled before its time limit proves nothing;
-one cancelled at the limit hung, and failed.
+**The rule.** A *check* is one lane of the catalog in
+`cmd/evener-gate/lanes.go`: a job, or one cell of its matrix. A check would be
+reused only when a run that counts passed it in the last 72 hours on a commit
+where every path the check reads is the same as here, and no run that counts
+ever failed it on such a commit. Everything comes from GitHub's API and from
+git, and nothing from what a run says about itself:
 
-**The rule.** A check would be reused only when its key has a proof that it
-passed, from a run of `ci.yml` on this repository's own branches, no more than
-72 hours old, and no proof that it failed. The age limit is there because a key
-does not cover the runner image, the network or the clock. A check that both
-passed and failed on one key is *disputed* and would run, so a retry cannot hide
-a flake. A check that a run still going is proving would wait for that run's
-job, and run after any end of it but a pass. Everything else would run. A pull
-request is not judged by a merge group's passes, because a merge group checks
-less: `go-dependency-review` passes without looking, and `web-unit` and `tests`
-only warn about their time budgets.
+- **How a check ended** is the conclusion GitHub gave its job, in every attempt
+  of the run, cancelled runs included. A check whose job is split over a matrix
+  passed only if every part did. A job cancelled before its time limit says
+  nothing; one cancelled at the limit hung, and failed.
+- **Which paths differ** is git's comparison of the two commits. A path counts
+  whether it was added, changed or deleted, and in whichever tree it is. The
+  rules of the judged tree say which checks read it, whether or not the tree has
+  it: a check that runs on this tree looks at the paths it reads and at nothing
+  else, so where the other tree is the same at all of them, the check does there
+  what it does here. A path no rule places is read by every check.
+- **Which runs count** are runs of `ci.yml` on this repository's own branches
+  that a push, a merge group or a dispatch started. A pull request's run tests a
+  merge commit that GitHub does not name, so it proves nothing.
+- **What a pass is worth** in another run is the lane's `provedBy`. The result of
+  `go-dependency-review` depends on the pull request's base and label, so no
+  pass of it is reused. A merge group only warns about a time budget, so its pass
+  of a lane with one does not count. A lane that does not say is never reused.
 
-**Inputs** are placed by the rules of the previous section, with these
+A check that both passed and failed on the same files is *disputed* and would
+run, so a retry cannot hide a flake. A check that a run still going has running
+on the same files would wait for that job, and run after any end of it but a
+pass. If that job has not ended when a check that waited for it fails, the record
+says `unresolved` and not `missed`.
+
+**Paths** are placed by the rules of the previous section, with these
 differences. A path in a tree no lane compiles (`docs`, `docs-site`, `ios`,
-`specs`, `test/scenarios`, and documents at the repository root) is an input of
-the lanes whose Go or TypeScript source names it or a directory holding it, not
-of every lane. `web-unit` and `web-browser` build commands and run none of their
-tests, so those tests are not their inputs. `lint-repository` and
-`go-dependency-review` read everything. A file that a `//go:embed` pattern takes
-in is an input of every lane that builds the embedding package, Go files
-included. A symbolic link, what it leads to, a
-submodule, and `cmd/evener-cilanes` and `cmd/evener-gate` are inputs of every
-lane. `cmd/evener-gate/lanes.go` is this engine's own catalog, and
-`TestCatalogMatchesTheWorkflow` there holds it to `ci.yml`.
+`specs`, `test/scenarios`, and documents at the repository root) is read by the
+lanes whose Go or TypeScript source names it or a directory holding it, not by
+every lane. `web-unit` and `web-browser` build commands and run none of their
+tests, so those tests are not read. The lanes whose tests the dev binary runs
+read what it is built from. `lint-repository` and `go-dependency-review` read
+everything. A file that a `//go:embed` pattern takes in is read by every lane
+that builds the embedding package and by the Go source lanes, whatever kind of
+file it is. A symbolic link, what it leads to, a submodule, and
+`cmd/evener-cilanes` and `cmd/evener-gate` are read by every lane.
 
-**The files** are artifacts, and none of them is a cache:
+**When nothing is judged**, every check would run, and the verdict says why in
+one word. The missing part could be a failure.
 
-| Artifact | Holds | Kept |
-| --- | --- | --- |
-| `gate-verdict` | the decision on each check, with the run and job behind it | 4 days |
-| `gate-proofs` | what the run is proving, then what it proved | 4 days |
-| `gate-history` | the proofs of the recent runs, so a job reads one file and the few that are newer; pull requests read it and do not write it | 1 day |
-| `gate-shadow` | each decision beside the result, and what was missed | 30 days |
+| Word | What happened |
+| --- | --- |
+| `no-index`, `index-damaged` | none of main's last five runs left an index, or the last one cannot be read whole |
+| `github-failed`, `rate-limited` | GitHub did not answer, or not in full |
+| `quota-low` | less than a fifth of the token's requests for the hour is left |
+| `list-short` | a list has fewer runs, jobs or attempts than GitHub counts |
+| `commits-missing` | a commit that a run tested can no longer be fetched |
+| `machinery-differs` | `.github`, `make`, `scripts`, the `Makefile`, `cmd/evener-cilanes` or `cmd/evener-gate` is not as in the run on main that left the index |
+| `clock-differs` | a job ended in the future |
+| `gate-failed` | anything else, such as a tree the rules cannot read |
 
-Collect the records of the latest runs, or run a job's command by hand against
-a finished run from a checkout of the commit it tested:
+**The index** is the artifact `gate-index`, which `gate-shadow-record` leaves on
+main: GitHub's answers about the runs that have ended, so that a judge asks only
+about the few that are newer. It keeps a failure for 30 days. It is taken only
+from a run that GitHub says was started by a push to this repository's `main`,
+so a run elsewhere can leave whatever it likes. When there is none, the next run
+on main begins one that reaches back three hours.
 
-~~~sh
-gh api 'repos/OWNER/NAME/actions/artifacts?name=gate-shadow&per_page=100'
-GITHUB_REPOSITORY=OWNER/NAME GITHUB_RUN_ID=ID go run ./cmd/evener-gate/bin record --out DIR
-~~~
+**The records.** The last line of a `gate-shadow-record` log, and of its summary,
+is `gate-shadow ` and the record as JSON. To see one verdict, check out the commit a
+run tested and run
+`GITHUB_REPOSITORY=OWNER/NAME GITHUB_RUN_ID=ID go run ./cmd/evener-gate/bin judge --verdict FILE`.
 
-**What cannot be read stops the command**, which then writes no verdict: an
-answer GitHub does not give, a job list that lacks a job or an attempt, or a
-document of this engine that is damaged. The missing part could be a failure.
+**Before any result may be reused**, all of this has to hold:
+
+- Records of at least a week of merges show no `missed`, and every `unresolved`,
+  `contradicted` and `unknown` has been looked at.
+- Past merges have been replayed, with known failures among them, and no failure
+  got through. The replay covers every way below.
+- Main still runs every check on every push, so a wrong reuse is found there.
+- A change to the paths of `machinery-differs` needs a review, because such a
+  change can make any check pass once it is on main.
+- One setting, which only a repository administrator can change, turns reuse off.
+
+**Ways a reuse could be wrong.** Each of these was found in a real run or tree,
+or by trying to forge one. Those with a test stay closed; the others are why a
+pass expires and why the shadow comes first.
+
+| Way | Closed by |
+| --- | --- |
+| The event, the base, a label or an input decides the result | `TestEveryLaneSaysWhoProvesIt`, `TestAResultDecidedOutsideTheTreeIsNeverReused` |
+| A merge group checks less than other runs | `TestAMergeGroupsPassCountsWhereItChecksAsMuch` |
+| The run that failed was cancelled | `TestAFailureInACancelledRunIsNotForgotten` |
+| All jobs were run again, and the first failure is behind the second attempt | `TestRunningEveryJobAgainDoesNotHideTheFailure` |
+| A failed run is being run again when the index is written | `TestTheIndexKeepsWhatCanStillMatter` |
+| A deleted test, a new file in a listed directory, a deleted embed, an import of a deleted package | `TestAPathOnlyOneTreeHasCountsAgainstAResult`, `TestEitherTreesRulesSayWhetherAResultHolds` |
+| An embedded file that is not source to its own directory, or a quoted pattern | `TestEmbeddedFileRunsTheEmbeddingPackagesLanes`, `TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes` |
+| The program that runs a lane's tests changes | `TestDevBinaryDependencyRunsTheLanesItRuns` |
+| A symbolic link, a submodule or a file's mode | `TestEveryLaneReadsWhatALinkLeadsTo`, `TestEveryLaneReadsASubmodulesCommit`, `TestAChangedModeCountsAgainstAResult` |
+| A run of a fork, of another workflow or of a pull request claims a pass | `TestOnlyTheRepositorysOwnRunsProve`, `TestOnlyMainsOwnRunLeavesAnIndex` |
+| A tree changes the workflow, the scripts or the gate itself | `TestATreeWithItsOwnMachineryReusesNothing` |
+| Part of a matrix has not passed, or two jobs share a name | `TestALaneSplitIntoPartsNeedsEveryPart`, `TestAWorkflowWhereTwoJobsShareALanesNameIsNotJudged` |
+| An answer of GitHub's is cut short, or a clock is wrong | `TestWithoutEveryAnswerEveryCheckRuns`, `TestAResultFromTheFutureStopsTheVerdict` |
+| A test reads a path that no literal in its source names: one it computes, or one a helper in another file walks | open |
+| The runner image, the network, a package registry or a restored cache changes | open; a pass expires after 72 hours |
+| A check passes by luck, and nothing failed on those files yet | open |
+| A run more than 72 hours old is started again and fails | open |
+| Someone deletes a run, or its commit | open for the run; the commit stops the verdict |
 
 ## CI Caches
 

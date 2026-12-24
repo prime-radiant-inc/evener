@@ -7,11 +7,19 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
 )
 
 // lanesReading reports, for each lane of the catalog in order, whether the
-// lane's result can depend on file. It decides what a lane's key covers
-// (keys.go).
+// lane's result can depend on what is, or is not, at file. The tree need not
+// have the file: a lane that lists a directory, matches a pattern or builds a
+// package looks for files that are not there too.
+//
+// So one tree's rules say whether a result on another tree holds for it. A
+// lane that runs on this tree looks at the paths it reads and at nothing else.
+// Where the other tree is the same at every one of them, the lane does there
+// what it does here, whatever else the other tree holds.
 //
 // A path that steers every lane, that a symbolic link leads to, or that no
 // rule below places, is read by every lane. The rest are placed by what they
@@ -24,7 +32,7 @@ import (
 //     runs or builds a package whose source names it, or a directory in the
 //     tree holding it, with that package's own dependents.
 //   - A path that a //go:embed pattern takes in is part of its package's build,
-//     whatever else it is.
+//     whatever else it is, and read by the Go source lanes.
 //   - A path TypeScript source names, or one in a directory it names, is read
 //     by the TypeScript lanes.
 //
@@ -32,11 +40,11 @@ import (
 // whole repository, reads every file.
 func (ws *workspace) lanesReading(file string) []bool {
 	tree := treeOf(file)
-	pkgDir, isPackageSource := ws.packageSource(file)
+	pkgDir, isPackageSource := ws.PackageSource(file)
 	if steersEveryLane(file) || ws.isLinked(file) || (strings.HasSuffix(file, ".go") && !isPackageSource) || (tree == "" && !isPackageSource) {
 		return ws.lanesWhere("every", func(lane) bool { return true }, nil, nil)
 	}
-	typeScript := typeScriptTreeOf(file) != ""
+	typeScript := cilanes.TypeScriptTreeOf(file) != ""
 	for p := file; !typeScript && p != "."; p = path.Dir(p) {
 		typeScript = ws.namedByTypeScript[p]
 	}
@@ -48,11 +56,15 @@ func (ws *workspace) lanesReading(file string) []bool {
 	default:
 		buildSeeds = append(buildSeeds, pkgDir)
 	}
-	for p := file; tree != "" && atOrUnder(p, tree); p = path.Dir(p) {
+	for p := file; tree != "" && cilanes.AtOrUnder(p, tree); p = path.Dir(p) {
 		buildSeeds = append(buildSeeds, ws.builders.byPath[p]...)
 		testSeeds = append(testSeeds, ws.testers.byPath[p]...)
 	}
+	// A package whose pattern matches nothing does not load, so to a lane that
+	// loads every package an embedded file is as good as source.
+	isSource := isPackageSource
 	for _, e := range ws.embeds {
+		isSource = isSource || e.takesIn(file)
 		switch {
 		case !e.takesIn(file):
 		case e.inTests:
@@ -63,9 +75,9 @@ func (ws *workspace) lanesReading(file string) []bool {
 	}
 	// Files with the same seeds have the same readers, and most of a
 	// package's files do.
-	class := fmt.Sprint(isPackageSource, typeScript, buildSeeds, testSeeds)
+	class := fmt.Sprint(isSource, typeScript, buildSeeds, testSeeds)
 	return ws.lanesWhere(class, func(l lane) bool {
-		return l.wholeTree || (l.goSource && isPackageSource) || (l.typeScript && typeScript)
+		return l.wholeTree || (l.goSource && isSource) || (l.typeScript && typeScript)
 	}, buildSeeds, testSeeds)
 }
 
@@ -80,7 +92,7 @@ func (ws *workspace) lanesWhere(class string, matches func(lane) bool, buildSeed
 	for i, l := range catalog {
 		lanes[i] = matches(l) || slices.ContainsFunc(l.builds, func(dir string) bool { return built[dir] })
 		for dir := range tested {
-			lanes[i] = lanes[i] || l.runsPackage != nil && l.runsPackage(dir, ws.moduleOf(dir))
+			lanes[i] = lanes[i] || l.runsPackage != nil && l.runsPackage(dir, ws.ModuleOf(dir))
 		}
 	}
 	ws.lanesOf[class] = lanes
@@ -88,13 +100,8 @@ func (ws *workspace) lanesWhere(class string, matches func(lane) bool, buildSeed
 }
 
 func steersEveryLane(file string) bool {
-	if slices.Contains(everyLaneBaseNames, path.Base(file)) {
-		return true
-	}
-	return slices.ContainsFunc(everyLanePaths, func(p string) bool { return atOrUnder(file, p) })
+	return cilanes.SteersEveryLane(file) || holding(gatePackages, file) != ""
 }
-
-func typeScriptTreeOf(file string) string { return holding(typeScriptTrees, file) }
 
 // treeOf is the TypeScript or read tree holding file, or "". A document at the
 // repository root is a tree of its own.
@@ -102,11 +109,11 @@ func treeOf(file string) string {
 	if path.Dir(file) == "." && path.Ext(file) == ".md" {
 		return file
 	}
-	return cmp.Or(typeScriptTreeOf(file), holding(readTrees, file))
+	return cmp.Or(cilanes.TypeScriptTreeOf(file), holding(readTrees, file))
 }
 
 func holding(trees []string, file string) string {
-	if i := slices.IndexFunc(trees, func(tree string) bool { return atOrUnder(file, tree) }); i >= 0 {
+	if i := slices.IndexFunc(trees, func(tree string) bool { return cilanes.AtOrUnder(file, tree) }); i >= 0 {
 		return trees[i]
 	}
 	return ""

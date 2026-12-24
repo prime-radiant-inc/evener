@@ -1,7 +1,6 @@
 package gate
 
 import (
-	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,23 +14,34 @@ import (
 
 const ownRepository = "owner/repo"
 
-// ledger is a repository whose runs prove things: GitHub's view of its runs,
-// and the documents they left.
+// ledger is a repository and what GitHub says of the runs that tested it.
 type ledger struct {
-	t      *testing.T
-	repo   string
-	proofs []string
-	now    time.Time
-	runs   []apiRun
-	// forPullRequest judges trees as a pull request's.
-	forPullRequest bool
-	// analyses holds each tree's, by the tree's id.
+	t    *testing.T
+	repo string
+	now  time.Time
+	runs []*observed
+	// analyses holds each commit's.
 	analyses map[string]*analysis
+}
+
+func newLedger(t *testing.T) *ledger {
+	t.Helper()
+	return ledgerFor(t, commitFixture(t))
+}
+
+func ledgerFor(t *testing.T, repo string) *ledger {
+	t.Helper()
+	return &ledger{t: t, repo: repo, analyses: map[string]*analysis{}, now: time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)}
+}
+
+func (g *ledger) resolve(rev string) string {
+	g.t.Helper()
+	return strings.TrimSpace(gittest.Run(g.t, g.repo, "rev-parse", rev))
 }
 
 func (g *ledger) analyze(rev string) *analysis {
 	g.t.Helper()
-	id := gittest.Run(g.t, g.repo, "rev-parse", rev+"^{tree}")
+	id := g.resolve(rev)
 	if g.analyses[id] == nil {
 		a, err := analyze(g.repo, rev)
 		if err != nil {
@@ -40,17 +50,6 @@ func (g *ledger) analyze(rev string) *analysis {
 		g.analyses[id] = a
 	}
 	return g.analyses[id]
-}
-
-func newLedger(t *testing.T) *ledger {
-	t.Helper()
-	return ledgerFor(t, commitFixture(t))
-}
-
-// ledgerFor is a ledger of an existing repository, with nothing proved yet.
-func ledgerFor(t *testing.T, repo string) *ledger {
-	t.Helper()
-	return &ledger{t: t, repo: repo, analyses: map[string]*analysis{}, now: time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)}
 }
 
 // commit changes files in the repository and returns the new commit. A nil
@@ -74,105 +73,87 @@ func (g *ledger) commit(edits map[string]*string) string {
 	}
 	gittest.Run(g.t, g.repo, "add", "-A")
 	gittest.Run(g.t, g.repo, "commit", "-q", "-m", "change")
-	return strings.TrimSpace(gittest.Run(g.t, g.repo, "rev-parse", "HEAD"))
+	return g.resolve("HEAD")
 }
 
-// newRun is a run of this repository's CI that nothing is wrong with.
-func (g *ledger) newRun(attempt int) apiRun {
-	run := apiRun{
-		ID: int64(len(g.runs) + 1), RunAttempt: attempt, Status: "completed", Path: workflowFile, Event: "merge_group", HeadBranch: "queue",
-		HeadSHA:    strings.Repeat("a", 40),
-		Repository: apiRepository{ownRepository}, HeadRepository: apiRepository{ownRepository},
-	}
-	g.runs = append(g.runs, run)
-	return run
-}
-
-// jobs are a run's jobs for every lane, all successful in its last attempt an
-// hour ago. Each failure is a lane that failed in attempt 1 first.
-func (g *ledger) jobs(run apiRun, failures ...string) apiJobs {
-	defined, err := readWorkflowJobs(memoryTree(fixtureFiles()))
-	if err != nil {
-		g.t.Fatal(err)
-	}
-	names, err := (&analysis{jobs: defined}).laneNames()
-	if err != nil {
-		g.t.Fatal(err)
-	}
-	var list apiJobs
-	add := func(name, conclusion string, attempt int) {
-		done := g.now.Add(-time.Hour)
-		list.Jobs = append(list.Jobs, apiJob{
-			ID: run.ID*1000 + int64(len(list.Jobs)), RunID: run.ID, RunAttempt: attempt, Name: name,
-			Status: "completed", Conclusion: conclusion, StartedAt: done.Add(-time.Minute), CompletedAt: done,
+// prove adds a run of this repository's CI on rev. Every job of it succeeded an
+// hour ago, in its last attempt, but for the changes.
+func (g *ledger) prove(rev string, attempt int, changes ...func(*observed)) *observed {
+	g.t.Helper()
+	id := int64(len(g.runs) + 1)
+	own := apiRepository{ID: 7, FullName: ownRepository}
+	done := g.now.Add(-time.Hour)
+	o := &observed{Commit: g.resolve(rev), Run: apiRun{
+		ID: id, RunAttempt: attempt, Status: "completed", Conclusion: "success", Path: workflowFile, Event: "push", HeadBranch: "main",
+		HeadSHA: g.resolve(rev), CreatedAt: done.Add(-2 * time.Minute), Repository: own, HeadRepository: own,
+	}}
+	for _, name := range slices.Sorted(maps.Keys(g.analyze(rev).lanes)) {
+		o.Jobs = append(o.Jobs, apiJob{
+			ID: id*1000 + int64(len(o.Jobs)), RunID: id, RunAttempt: attempt, Name: name,
+			Status: "completed", Conclusion: "success", StartedAt: done.Add(-time.Minute), CompletedAt: done,
 		})
 	}
-	for _, name := range slices.Sorted(maps.Keys(names)) {
-		if slices.Contains(failures, names[name]) {
-			add(name, "failure", 1)
-		}
-		add(name, "success", run.RunAttempt)
+	for _, change := range changes {
+		change(o)
 	}
-	list.TotalCount = len(list.Jobs)
-	return list
+	g.runs = append(g.runs, o)
+	return o
 }
 
-// record returns the document a run of rev leaves, or "" when there is none.
-func (g *ledger) record(rev string, run apiRun, pages ...apiJobs) string {
-	g.t.Helper()
-	document, err := recordProofs(g.analyze(rev), run.proofRun(), pages)
-	if err != nil {
-		return ""
+// job is the run's last job of this name.
+func (o *observed) job(name string) *apiJob {
+	for i := len(o.Jobs) - 1; i >= 0; i-- {
+		if o.Jobs[i].Name == name {
+			return &o.Jobs[i]
+		}
 	}
-	data, err := json.Marshal(document)
+	panic("no job " + name)
+}
+
+// begun leaves the job unfinished.
+func begun(name string) func(*observed) {
+	return func(o *observed) {
+		job := o.job(name)
+		job.Status, job.Conclusion, job.CompletedAt = "in_progress", "", time.Time{}
+		o.Run.Status, o.Run.Conclusion = "in_progress", ""
+	}
+}
+
+// failedJob makes the job a failure.
+func failedJob(name string) func(*observed) {
+	return func(o *observed) { o.job(name).Conclusion, o.Run.Conclusion = "failure", "failure" }
+}
+
+// failedAtFirst gives the job a failure in the first attempt.
+func failedAtFirst(name string) func(*observed) {
+	return func(o *observed) {
+		first := *o.job(name)
+		first.ID, first.RunAttempt, first.Conclusion = first.ID+500, 1, "failure"
+		o.Jobs = append([]apiJob{first}, o.Jobs...)
+	}
+}
+
+func startedBy(event string) func(*observed) {
+	return func(o *observed) { o.Run.Event = event }
+}
+
+func (g *ledger) verdict(rev string) (verdict, error) {
+	g.t.Helper()
+	var runs []observed
+	for _, o := range g.runs {
+		runs = append(runs, *o)
+	}
+	a, tip, commits := g.analyze(rev), g.resolve(rev), commitsOf(runs)
+	differ, err := store{g.repo}.changes(tip, commits)
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	return string(data)
-}
-
-// prove records a run of rev and stores its document.
-func (g *ledger) prove(rev string, failures ...string) apiRun {
-	g.t.Helper()
-	attempt := 1
-	if len(failures) > 0 {
-		attempt = 2
+	holds := map[string][]bool{}
+	for _, commit := range commits {
+		holds[commit] = a.holds(differ[commit])
 	}
-	run := g.newRun(attempt)
-	g.proveWith(rev, run, g.jobs(run, failures...))
-	return run
-}
-
-func (g *ledger) proveWith(rev string, run apiRun, jobs apiJobs) {
-	g.t.Helper()
-	document := g.record(rev, run, jobs)
-	if document == "" {
-		g.t.Fatal("record wrote no document")
-	}
-	g.proofs = append(g.proofs, document)
-}
-
-// verdict judges rev by the documents. ok is false when there is none.
-func (g *ledger) verdict(rev string) (v verdict, ok bool) {
-	g.t.Helper()
-	e := evidence{repository: ownRepository, forPullRequest: g.forPullRequest, now: g.now, runs: map[int64]apiRun{}}
-	for _, run := range g.runs {
-		e.runs[run.ID] = run
-	}
-	for _, data := range g.proofs {
-		document, err := readProofDocument([]byte(data))
-		if err != nil {
-			return verdict{}, false
-		}
-		e.documents = append(e.documents, document)
-	}
-	a := g.analyze(rev)
-	keys, err := a.keys()
-	if err != nil {
-		g.t.Fatal(err)
-	}
-	v, err = judge(a.tree.id, keys, e)
-	return v, err == nil
+	checks, err := a.judge(runs, holds, g.now)
+	return verdict{Commit: tip, Checks: checks}, err
 }
 
 // decided are the checks a verdict decided a given way.
@@ -186,126 +167,96 @@ func (v verdict) decided(d decision) []string {
 	return ids
 }
 
+// requireDecisions checks how the lanes are decided that some run can prove.
 func (g *ledger) requireDecisions(rev string, want map[decision][]string) verdict {
 	g.t.Helper()
-	v, ok := g.verdict(rev)
-	if !ok {
-		g.t.Fatal("the verdict failed")
+	v, err := g.verdict(rev)
+	if err != nil {
+		g.t.Fatal(err)
 	}
 	for _, d := range []decision{reused, waiting, mustRun, disputed} {
-		if got := v.decided(d); !slices.Equal(got, want[d]) {
+		if got := slices.DeleteFunc(v.decided(d), isNeverReused); !slices.Equal(got, want[d]) {
 			g.t.Errorf("%s = %q\nwant %q", d, got, want[d])
 		}
 	}
 	return v
 }
 
-func without(ids []string, drop ...string) []string {
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(drop, id) })
+func isNeverReused(id string) bool {
+	return slices.ContainsFunc(catalog, func(l lane) bool { return l.id() == id && l.provedBy == noRun })
 }
 
-func TestATreeAlreadyProvedRunsNothing(t *testing.T) {
-	g := newLedger(t)
-	run := g.prove("HEAD")
+// reusable are the lanes that some run can prove, but for these.
+func reusable(drop ...string) []string {
+	return slices.DeleteFunc(allLaneIDs(), func(id string) bool { return isNeverReused(id) || slices.Contains(drop, id) })
+}
 
-	v := g.requireDecisions("HEAD", map[decision][]string{reused: allLaneIDs()})
+func TestATreeThatPassedRunsNothing(t *testing.T) {
+	g := newLedger(t)
+	run := g.prove("HEAD", 1).Run
+
+	v := g.requireDecisions("HEAD", map[decision][]string{reused: reusable()})
 	for _, check := range v.Checks {
-		if check.Proof == nil || check.Proof.Run != run.ID || check.Proof.AgeSeconds != 3600 {
-			t.Errorf("%s cites %+v, want run %d an hour ago", check.Check, check.Proof, run.ID)
+		if check.Decision == reused && (check.Cites == nil || check.Cites.Run != run.ID || check.Cites.AgeSeconds != 3600) {
+			t.Errorf("%s cites %+v, want run %d an hour ago", check.Check, check.Cites, run.ID)
 		}
 	}
 }
 
 func TestAChangeRunsTheChecksItReaches(t *testing.T) {
 	g := newLedger(t)
-	g.prove("HEAD")
+	g.prove("HEAD", 1)
 	g.commit(map[string]*string{"docs/developing-evener/testing.md": new("changed\n"), "README.md": new("new\n")})
-	g.prove("HEAD")
+	g.prove("HEAD", 1)
 	g.commit(map[string]*string{"mobile-native/src/app.tsx": new("export const a = 1;\n")})
 
 	// No Go package names this file of the native app.
-	runs := []string{"web-unit", "web-browser", "native", "api-package", "static-build", "lint-repository", "go-dependency-review"}
-	g.requireDecisions("HEAD", map[decision][]string{mustRun: runs, reused: without(allLaneIDs(), runs...)})
+	runs := []string{"web-unit", "web-browser", "native", "api-package", "static-build", "lint-repository"}
+	g.requireDecisions("HEAD", map[decision][]string{mustRun: runs, reused: reusable(runs...)})
 }
 
-func TestADeletedOrRenamedFileRunsTheChecksItReached(t *testing.T) {
-	const leaf = "agent/leaf/leaf.go"
-	for name, edits := range map[string]map[string]*string{
-		"deleted": {leaf: nil},
-		"renamed": {leaf: nil, "agent/leaf/other.go": new(fixtureFiles()[leaf])},
-	} {
-		t.Run(name, func(t *testing.T) {
-			g := newLedger(t)
-			g.prove("HEAD")
-			g.commit(edits)
-			v, ok := g.verdict("HEAD")
-			if !ok {
-				t.Fatal("the verdict failed")
-			}
-			if got := v.decided(mustRun); !slices.Contains(got, "race-module-shards/agent-1") || !slices.Contains(got, "tests-parts/nonroot") {
-				t.Errorf("only %q run", got)
-			}
-			if got := v.decided(reused); !slices.Contains(got, "native") {
-				t.Errorf("only %q are reused", got)
-			}
-		})
-	}
-}
-
-// A check that failed and then passed on one key is not proved by the pass:
-// it runs, and it is reported apart from the checks that merely lack proof.
+// A check that failed and then passed on the same files is not proved by the
+// pass: it runs, and it is reported apart from the checks that merely lack one.
 func TestAFailureIsNotHiddenByALaterPass(t *testing.T) {
-	const flaky = "race-root-parts/hub"
-	want := map[decision][]string{disputed: {flaky}, reused: without(allLaneIDs(), flaky)}
+	const flaky, name = "race-root-parts/hub", "race-root-parts / hub"
+	want := map[decision][]string{disputed: {flaky}, reused: reusable(flaky)}
 
 	t.Run("in a later attempt", func(t *testing.T) {
 		g := newLedger(t)
-		g.prove("HEAD", flaky)
+		g.prove("HEAD", 2, failedAtFirst(name))
 		g.requireDecisions("HEAD", want)
 	})
 	t.Run("in another run, long ago", func(t *testing.T) {
 		g := newLedger(t)
-		run := g.newRun(1)
-		jobs := g.jobs(run)
-		for i, job := range jobs.Jobs {
-			if job.Name == "race-root-parts / hub" {
-				jobs.Jobs[i].Conclusion = "failure"
+		g.prove("HEAD", 1, failedJob(name), func(o *observed) {
+			for i := range o.Jobs {
+				o.Jobs[i].StartedAt = o.Jobs[i].StartedAt.AddDate(0, 0, -29)
+				o.Jobs[i].CompletedAt = o.Jobs[i].CompletedAt.AddDate(0, 0, -29)
 			}
-			jobs.Jobs[i].StartedAt = job.StartedAt.AddDate(0, 0, -30)
-			jobs.Jobs[i].CompletedAt = job.CompletedAt.AddDate(0, 0, -30)
-		}
-		g.proveWith("HEAD", run, jobs)
-		g.prove("HEAD")
-		g.requireDecisions("HEAD", want)
-
-		// GitHub's list of runs has a page limit, and the old run drops off.
-		g.runs = g.runs[1:]
+		})
+		g.prove("HEAD", 1)
 		g.requireDecisions("HEAD", want)
 	})
 }
 
 // A job that never ran to a success proves nothing; one that was skipped or
-// has not finished is not evidence at all.
+// that no runner has taken is not evidence at all.
 func TestOnlySuccessProves(t *testing.T) {
 	repo := commitFixture(t)
 	for conclusion, status := range map[string]string{
 		"failure": "completed", "timed_out": "completed", "action_required": "completed",
-		"skipped": "completed", "": "in_progress",
+		"skipped": "completed", "": "queued",
 	} {
 		t.Run(status+" "+conclusion, func(t *testing.T) {
 			g := ledgerFor(t, repo)
-			run := g.newRun(1)
-			jobs := g.jobs(run)
-			for i, job := range jobs.Jobs {
-				if job.Name == "native" {
-					jobs.Jobs[i].Conclusion, jobs.Jobs[i].Status = conclusion, status
-					if status != "completed" {
-						jobs.Jobs[i].CompletedAt = time.Time{}
-					}
+			g.prove("HEAD", 1, func(o *observed) {
+				job := o.job("native")
+				job.Conclusion, job.Status = conclusion, status
+				if status != "completed" {
+					job.StartedAt, job.CompletedAt = time.Time{}, time.Time{}
 				}
-			}
-			g.proveWith("HEAD", run, jobs)
-			g.requireDecisions("HEAD", map[decision][]string{mustRun: {"native"}, reused: without(allLaneIDs(), "native")})
+			})
+			g.requireDecisions("HEAD", map[decision][]string{mustRun: {"native"}, reused: reusable("native")})
 		})
 	}
 }
@@ -319,310 +270,120 @@ func TestACancelledJobFailedOnlyAtItsLimit(t *testing.T) {
 	g := newLedger(t)
 	g.commit(map[string]*string{workflowFile: &limited})
 	for ran, want := range map[time.Duration]map[decision][]string{
-		limit / 2:           {reused: allLaneIDs()},
-		limit:               {disputed: {lane}, reused: without(allLaneIDs(), lane)},
-		limit + time.Second: {disputed: {lane}, reused: without(allLaneIDs(), lane)},
+		limit / 2:           {reused: reusable()},
+		limit:               {disputed: {lane}, reused: reusable(lane)},
+		limit + time.Second: {disputed: {lane}, reused: reusable(lane)},
 	} {
-		g.proofs, g.runs = nil, nil
-		g.prove("HEAD")
-		run := g.newRun(1)
-		jobs := g.jobs(run)
-		job := &jobs.Jobs[slices.IndexFunc(jobs.Jobs, func(job apiJob) bool { return job.Name == lane })]
-		job.Conclusion, job.StartedAt = "cancelled", job.CompletedAt.Add(-ran)
-		g.proveWith("HEAD", run, jobs)
+		g.runs = nil
+		g.prove("HEAD", 1)
+		g.prove("HEAD", 1, func(o *observed) {
+			job := o.job(lane)
+			job.Conclusion, job.StartedAt = "cancelled", job.CompletedAt.Add(-ran)
+		})
 		g.requireDecisions("HEAD", want)
 	}
 }
 
-// A merge group checks less than a pull request, so its pass is no pass for
-// one. Its failure is a failure all the same.
-func TestAPullRequestIsNotJudgedByAMergeGroupsPasses(t *testing.T) {
-	const lane = "native"
+// The result of go-dependency-review depends on the pull request's base, its
+// label or approval and the event, none of which is in the tree. A pass on this
+// very tree says nothing about the next run of it.
+func TestAResultDecidedOutsideTheTreeIsNeverReused(t *testing.T) {
+	const lane = "go-dependency-review"
+	for _, event := range provingEvents {
+		g := newLedger(t)
+		g.prove("HEAD", 1, startedBy(event))
+		v, err := g.verdict("HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, check := range v.Checks {
+			if check.Check == lane && (check.Decision != mustRun || check.Reason != "never-reused") {
+				t.Errorf("after a %s run passed it: %+v", event, check)
+			}
+		}
+	}
+}
+
+// A merge group only warns about a time budget that every other run enforces,
+// so its pass of a lane that has one is no pass. Its failure is a failure.
+func TestAMergeGroupsPassCountsWhereItChecksAsMuch(t *testing.T) {
+	budgeted := []string{"web-unit", "tests-parts/root", "tests-parts/nonroot"}
 	g := newLedger(t)
-	g.prove("HEAD")
-	g.forPullRequest = true
-	g.requireDecisions("HEAD", map[decision][]string{mustRun: allLaneIDs()})
+	g.prove("HEAD", 1, startedBy("merge_group"))
+	g.requireDecisions("HEAD", map[decision][]string{mustRun: budgeted, reused: reusable(budgeted...)})
 
-	g.runs[0].Event = "pull_request"
-	g.proofs = nil
-	g.proveWith("HEAD", g.runs[0], g.jobs(g.runs[0]))
-	g.requireDecisions("HEAD", map[decision][]string{reused: allLaneIDs()})
-
-	g.prove("HEAD", lane)
-	g.requireDecisions("HEAD", map[decision][]string{disputed: {lane}, reused: without(allLaneIDs(), lane)})
+	g.prove("HEAD", 1)
+	g.requireDecisions("HEAD", map[decision][]string{reused: reusable()})
+	g.prove("HEAD", 1, startedBy("merge_group"), failedJob("web-unit"))
+	g.requireDecisions("HEAD", map[decision][]string{disputed: {"web-unit"}, reused: reusable("web-unit")})
 }
 
-// stillRunning is a run of rev whose job for one lane has not ended, recorded
-// at that moment.
-func (g *ledger) stillRunning(rev, lane string, attempt int) apiRun {
-	g.t.Helper()
-	run := g.newRun(attempt)
-	run.Status = "in_progress"
-	g.runs[len(g.runs)-1] = run
-	jobs := g.jobs(run)
-	for i := range jobs.Jobs {
-		if attempt > 1 {
-			// The first attempt passed whole.
-			earlier := jobs.Jobs[i]
-			earlier.ID, earlier.RunAttempt = earlier.ID+500, 1
-			jobs.Jobs = append(jobs.Jobs, earlier)
-		}
-		if job := &jobs.Jobs[i]; job.Name == lane {
-			job.Status, job.Conclusion, job.CompletedAt = "in_progress", "", time.Time{}
-		}
-	}
-	jobs.TotalCount = len(jobs.Jobs)
-	g.proveWith(rev, run, jobs)
-	return run
-}
-
-// Two candidates that give a check one key need it run once: the second
+// Two candidates whose check reads the same files need it run once: the second
 // waits for the first's job.
-func TestACheckAnotherRunIsProvingWaitsForIt(t *testing.T) {
+func TestACheckAnotherRunIsAtWaitsForIt(t *testing.T) {
 	const lane = "native"
-	others := without(allLaneIDs(), lane)
-	wait := map[decision][]string{waiting: {lane}, reused: others}
-	again := map[decision][]string{mustRun: {lane}, reused: others}
+	wait := map[decision][]string{waiting: {lane}, reused: reusable(lane)}
 	repo := commitFixture(t)
-	// ended is a run whose job for the lane ended this way.
-	ended := func(g *ledger, run apiRun, conclusion string) {
-		jobs := g.jobs(run)
-		jobs.Jobs[slices.IndexFunc(jobs.Jobs, func(job apiJob) bool { return job.Name == lane })].Conclusion = conclusion
-		g.proveWith("HEAD", run, jobs)
-	}
 
 	t.Run("and says which", func(t *testing.T) {
 		g := ledgerFor(t, repo)
-		run := g.stillRunning("HEAD", lane, 1)
+		run := g.prove("HEAD", 1, begun(lane)).Run
 		v := g.requireDecisions("HEAD", wait)
 		i := slices.IndexFunc(v.Checks, func(c checkVerdict) bool { return c.Check == lane })
-		if got := v.Checks[i].Proof; got == nil || got.Run != run.ID || got.AgeSeconds != 3660 {
+		if got := v.Checks[i].Cites; got == nil || got.Run != run.ID || got.AgeSeconds != 3660 {
 			t.Errorf("waits for %+v, want run %d, begun 61 minutes ago", got, run.ID)
 		}
 	})
-	t.Run("unless a finished proof will do", func(t *testing.T) {
+	t.Run("unless it has passed elsewhere", func(t *testing.T) {
 		g := ledgerFor(t, repo)
-		g.prove("HEAD")
-		g.stillRunning("HEAD", lane, 1)
-		g.requireDecisions("HEAD", map[decision][]string{reused: allLaneIDs()})
+		g.prove("HEAD", 1)
+		g.prove("HEAD", 1, begun(lane))
+		g.requireDecisions("HEAD", map[decision][]string{reused: reusable()})
 	})
-	t.Run("and a job run again is not yet proved", func(t *testing.T) {
+	t.Run("and a job run again has not yet passed", func(t *testing.T) {
 		g := ledgerFor(t, repo)
-		g.stillRunning("HEAD", lane, 2)
+		g.prove("HEAD", 2, func(o *observed) {
+			first := *o.job(lane)
+			first.ID, first.RunAttempt = first.ID+500, 1
+			o.Jobs = append([]apiJob{first}, o.Jobs...)
+		}, begun(lane))
 		g.requireDecisions("HEAD", wait)
 	})
-	t.Run("but not once the check has failed", func(t *testing.T) {
+	t.Run("but not once it has failed", func(t *testing.T) {
 		g := ledgerFor(t, repo)
-		ended(g, g.newRun(1), "failure")
-		g.stillRunning("HEAD", lane, 1)
-		g.requireDecisions("HEAD", again)
+		g.prove("HEAD", 1, failedJob(lane))
+		g.prove("HEAD", 1, begun(lane))
+		g.requireDecisions("HEAD", map[decision][]string{mustRun: {lane}, reused: reusable(lane)})
 	})
-	t.Run("nor for a run that ended otherwise", func(t *testing.T) {
-		for _, conclusion := range []string{"failure", "cancelled", "timed_out"} {
-			g := ledgerFor(t, repo)
-			run := g.stillRunning("HEAD", lane, 1)
-			g.runs[0].Status = "completed"
-			g.requireDecisions("HEAD", again)
-			ended(g, run, conclusion)
-			g.requireDecisions("HEAD", again)
-		}
-	})
-	t.Run("nor for a run whose proofs would not count", func(t *testing.T) {
-		for name, change := range map[string]func(*apiRun){
-			"a fork's":                 func(run *apiRun) { run.HeadRepository.FullName = "someone/repo" },
-			"another workflow's":       func(run *apiRun) { run.Path = ".github/workflows/docs.yml" },
-			"one started again":        func(run *apiRun) { run.RunAttempt = 2 },
-			"one GitHub does not list": func(run *apiRun) { run.ID += 100 },
-		} {
-			g := ledgerFor(t, repo)
-			g.stillRunning("HEAD", lane, 1)
-			change(&g.runs[0])
-			if v, ok := g.verdict("HEAD"); !ok || len(v.decided(mustRun)) != len(catalog) {
-				t.Errorf("%s: runs only %q", name, v.decided(mustRun))
-			}
-		}
-	})
-	t.Run("nor for a changed input", func(t *testing.T) {
+	t.Run("nor for changed files", func(t *testing.T) {
 		g := newLedger(t)
-		g.stillRunning("HEAD", lane, 1)
+		g.prove("HEAD", 1, begun(lane))
 		g.commit(map[string]*string{"mobile-native/src/app.tsx": new("export const a = 1;\n")})
 		if v, _ := g.verdict("HEAD"); slices.Contains(v.decided(waiting), lane) {
-			t.Error("waits for another key")
+			t.Error("waits for a run on other files")
 		}
 	})
 }
 
-// Nothing in a document vouches for the document: a run GitHub does not
-// describe, describes differently, or ran for a fork, proves nothing.
-func TestAForeignOrForgedDocumentProvesNothing(t *testing.T) {
-	repo := commitFixture(t)
-	for name, forge := range map[string]func(g *ledger, run *apiRun) (recorded apiRun){
-		"a fork's branch": func(_ *ledger, run *apiRun) apiRun {
-			run.HeadRepository.FullName = "someone/repo"
-			return *run
-		},
-		"another repository's run": func(_ *ledger, run *apiRun) apiRun {
-			run.Repository.FullName, run.HeadRepository.FullName = "someone/repo", "someone/repo"
-			return *run
-		},
-		"a fork's run that says it is ours": func(_ *ledger, run *apiRun) apiRun {
-			recorded := *run
-			run.HeadRepository.FullName = "someone/repo"
-			return recorded
-		},
-		"a run GitHub does not list": func(g *ledger, run *apiRun) apiRun {
-			recorded := *run
-			run.ID += 100
-			return recorded
-		},
-		"another commit's run": func(_ *ledger, run *apiRun) apiRun {
-			recorded := *run
-			run.HeadSHA = strings.Repeat("b", 40)
-			return recorded
-		},
-		"an attempt GitHub has not seen": func(_ *ledger, run *apiRun) apiRun {
-			recorded := *run
-			recorded.RunAttempt = 2
-			return recorded
-		},
-		"another workflow": func(_ *ledger, run *apiRun) apiRun {
-			run.Path = ".github/workflows/docs.yml"
-			return *run
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			g := ledgerFor(t, repo)
-			run := g.newRun(1)
-			listed := run
-			recorded := forge(g, &listed)
-			g.runs[0] = listed
-			jobs := g.jobs(recorded)
-			if recorded.RunAttempt > 1 {
-				jobs.Jobs[0].RunAttempt = 1
-			}
-			g.proveWith("HEAD", recorded, jobs)
-			v := g.requireDecisions("HEAD", map[decision][]string{mustRun: allLaneIDs()})
-			if len(v.Refused) != 1 || v.Refused[0].Run != recorded.ID {
-				t.Errorf("refused = %+v", v.Refused)
-			}
-		})
-	}
-}
-
-// A document written before its run was re-run does not know how the later
-// attempt ended.
-func TestADocumentOlderThanItsRunsLastAttemptProvesNothing(t *testing.T) {
+func TestAPassExpires(t *testing.T) {
 	g := newLedger(t)
-	g.prove("HEAD")
-	g.runs[0].RunAttempt = 2
-	g.requireDecisions("HEAD", map[decision][]string{mustRun: allLaneIDs()})
+	g.prove("HEAD", 1)
+	ended := g.now.Add(-time.Hour)
+	g.now = ended.Add(passLifetime - time.Second)
+	g.requireDecisions("HEAD", map[decision][]string{reused: reusable()})
+	g.now = ended.Add(passLifetime)
+	g.requireDecisions("HEAD", map[decision][]string{mustRun: reusable()})
 }
 
-func TestAProofExpires(t *testing.T) {
+func TestAResultFromTheFutureStopsTheVerdict(t *testing.T) {
 	g := newLedger(t)
-	g.prove("HEAD")
-	proved := g.now.Add(-time.Hour)
-	g.now = proved.Add(proofLifetime - time.Second)
-	g.requireDecisions("HEAD", map[decision][]string{reused: allLaneIDs()})
-	g.now = proved.Add(proofLifetime)
-	g.requireDecisions("HEAD", map[decision][]string{mustRun: allLaneIDs()})
-}
-
-// A proof from the future means a clock is wrong, and then no proof's age
-// means anything.
-func TestAProofFromTheFutureStopsTheVerdict(t *testing.T) {
-	g := newLedger(t)
-	g.prove("HEAD")
-	proved := g.now.Add(-time.Hour)
-	g.now = proved.Add(-clockTolerance)
-	g.requireDecisions("HEAD", map[decision][]string{reused: allLaneIDs()})
-	g.now = proved.Add(-clockTolerance - time.Second)
-	if _, ok := g.verdict("HEAD"); ok {
-		t.Error("a verdict was given")
-	}
-}
-
-// A document that cannot be read whole may hold the failure that matters, so
-// one of them stops the verdict even beside a good one.
-func TestAnUnreadableDocumentStopsTheVerdict(t *testing.T) {
-	edit := func(change func(doc map[string]any)) func(string) string {
-		return func(good string) string {
-			var doc map[string]any
-			if err := json.Unmarshal([]byte(good), &doc); err != nil {
-				t.Fatal(err)
-			}
-			change(doc)
-			data, err := json.Marshal(doc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return string(data)
-		}
-	}
-	repo := commitFixture(t)
-	firstProof := func(doc map[string]any) map[string]any { return doc["proofs"].([]any)[0].(map[string]any) }
-	for name, damage := range map[string]func(good string) string{
-		"truncated":         func(good string) string { return good[:len(good)/2] },
-		"empty":             func(string) string { return "" },
-		"followed by more":  func(good string) string { return good + good },
-		"not a document":    func(string) string { return "[]" },
-		"a later format":    edit(func(doc map[string]any) { doc["format"] = proofFormat + 1 }),
-		"no format":         edit(func(doc map[string]any) { delete(doc, "format") }),
-		"an unknown field":  edit(func(doc map[string]any) { doc["void"] = true }),
-		"no tree":           edit(func(doc map[string]any) { doc["tree"] = "" }),
-		"an unknown result": edit(func(doc map[string]any) { firstProof(doc)["outcome"] = "maybe" }),
-		"no key":            edit(func(doc map[string]any) { firstProof(doc)["key"] = "" }),
-		"no time":           edit(func(doc map[string]any) { delete(firstProof(doc), "completed_at") }),
-		"a check with two keys": edit(func(doc map[string]any) {
-			again := maps.Clone(firstProof(doc))
-			again["key"], again["job"] = strings.Repeat("0", 64), 1
-			doc["proofs"] = append(doc["proofs"].([]any), again)
-		}),
-		"a job listed twice": edit(func(doc map[string]any) {
-			doc["proofs"] = append(doc["proofs"].([]any), firstProof(doc))
-		}),
-	} {
-		t.Run(name, func(t *testing.T) {
-			g := ledgerFor(t, repo)
-			g.prove("HEAD")
-			if _, ok := g.verdict("HEAD"); !ok {
-				t.Fatal("the verdict failed before the damage")
-			}
-			g.proofs = append(g.proofs, damage(g.proofs[0]))
-			if _, ok := g.verdict("HEAD"); ok {
-				t.Error("a verdict was given")
-			}
-		})
-	}
-}
-
-// A list that misses a job, or a whole attempt, may miss the failure.
-func TestRecordNeedsEveryJobOfEveryAttempt(t *testing.T) {
-	g := newLedger(t)
-	run := g.newRun(2)
-	whole := g.jobs(run, "native")
-	if g.record("HEAD", run, whole) == "" {
-		t.Fatal("the whole list was refused")
-	}
-	half := len(whole.Jobs) / 2
-	first, second := whole, whole
-	first.Jobs, second.Jobs = whole.Jobs[:half], whole.Jobs[half:]
-	if g.record("HEAD", run, first, second) == "" {
-		t.Error("the whole list was refused in two pages")
-	}
-	if g.record("HEAD", run, first) != "" {
-		t.Error("one page of two was believed")
-	}
-	if g.record("HEAD", run) != "" {
-		t.Error("an empty list was believed")
-	}
-	if g.record("HEAD", run, g.jobs(run)) != "" {
-		t.Error("a list without the first attempt was believed")
-	}
-	other := g.jobs(run, "native")
-	other.Jobs[0].RunID++
-	if g.record("HEAD", run, other) != "" {
-		t.Error("another run's job was believed")
+	g.prove("HEAD", 1)
+	ended := g.now.Add(-time.Hour)
+	g.now = ended.Add(-clockTolerance)
+	g.requireDecisions("HEAD", map[decision][]string{reused: reusable()})
+	g.now = ended.Add(-clockTolerance - time.Second)
+	if _, err := g.verdict("HEAD"); reasonOf(err) != clockDiffers {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -634,7 +395,7 @@ func TestALaneSplitIntoPartsNeedsEveryPart(t *testing.T) {
 		"  native:\n    name: native / ${{ matrix.part }}\n    strategy: {matrix: {part: [checks, tests-1, tests-2]}}\n", 1)
 	for name, tc := range map[string]struct {
 		conclusions map[string]string
-		// expired is a part that passed longer ago than a proof lasts.
+		// expired is a part that passed longer ago than a pass lasts.
 		expired string
 		want    decision
 	}{
@@ -650,42 +411,38 @@ func TestALaneSplitIntoPartsNeedsEveryPart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newLedger(t)
 			g.commit(map[string]*string{workflowFile: &split})
-			run := g.newRun(1)
-			jobs := g.jobs(run)
-			whole := slices.IndexFunc(jobs.Jobs, func(job apiJob) bool { return job.Name == lane })
-			unsplit := jobs.Jobs[whole]
-			jobs.Jobs = slices.Delete(jobs.Jobs, whole, whole+1)
-			for _, name := range slices.Sorted(maps.Keys(tc.conclusions)) {
-				part := unsplit
-				part.ID, part.Name, part.Conclusion = run.ID*1000+500+int64(len(jobs.Jobs)), lane+" / "+name, tc.conclusions[name]
-				if part.Conclusion == "" {
-					part.Status, part.CompletedAt = "in_progress", time.Time{}
-					g.runs[0].Status = "in_progress"
+			g.prove("HEAD", 1, func(o *observed) {
+				for _, part := range []string{"checks", "tests-1", "tests-2"} {
+					conclusion, ran := tc.conclusions[part]
+					job := o.job(lane + " / " + part)
+					job.Conclusion = conclusion
+					switch {
+					case !ran:
+						id := job.ID
+						o.Jobs = slices.DeleteFunc(o.Jobs, func(j apiJob) bool { return j.ID == id })
+					case conclusion == "":
+						begun(job.Name)(o)
+					case part == tc.expired:
+						job.StartedAt, job.CompletedAt = job.StartedAt.Add(-passLifetime), job.CompletedAt.Add(-passLifetime)
+					}
 				}
-				if name == tc.expired {
-					part.StartedAt, part.CompletedAt = part.StartedAt.Add(-proofLifetime), part.CompletedAt.Add(-proofLifetime)
-				}
-				jobs.Jobs = append(jobs.Jobs, part)
-			}
-			jobs.TotalCount = len(jobs.Jobs)
-			g.proveWith("HEAD", run, jobs)
-			want := map[decision][]string{reused: allLaneIDs()}
+			})
+			want := map[decision][]string{reused: reusable()}
 			if tc.want != reused {
-				want = map[decision][]string{reused: without(allLaneIDs(), lane), tc.want: {lane}}
+				want = map[decision][]string{reused: reusable(lane), tc.want: {lane}}
 			}
 			g.requireDecisions("HEAD", want)
 		})
 	}
 }
 
-// The jobs API names a job only by its display name, so a second job with a
-// lane's name could earn the lane a proof.
-func TestRecordRefusesAWorkflowWhereTwoJobsShareALanesName(t *testing.T) {
+// GitHub reports a job by its name alone, so a result could be credited to a
+// lane that did not earn it.
+func TestAWorkflowWhereTwoJobsShareALanesNameIsNotJudged(t *testing.T) {
 	g := newLedger(t)
 	impostor := fixtureWorkflow() + "  impostor:\n    name: race-root-parts / hub\n"
 	g.commit(map[string]*string{workflowFile: &impostor})
-	run := g.newRun(1)
-	if g.record("HEAD", run, g.jobs(run)) != "" {
-		t.Error("the run was believed")
+	if _, err := analyze(g.repo, "HEAD"); err == nil {
+		t.Error("the tree was analyzed")
 	}
 }
