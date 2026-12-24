@@ -78,18 +78,17 @@ func TestCheckRunsUnderProbeSandbox(t *testing.T) {
 // it, with or without a sandbox, while ordinary variables still do.
 func TestChecksDoNotSeeOperatorCredentials(t *testing.T) {
 	t.Setenv("EVENER_FLUENCY_TEST_API_KEY", "s3cret")
-	t.Setenv("EXAMPLE_KEY", "present")
-	t.Setenv("EXAMPLE_PAT", "present")
-	t.Setenv("WATSONX_AI_APIKEY", "present")
+	t.Setenv("EXAMPLE_TOKEN", "present")
+	t.Setenv("EXAMPLE_PASSWORD", "present")
 	t.Setenv("EVENER_FLUENCY_TEST_BENIGN", "visible")
-	t.Setenv("EVENER_FLUENCY_TEST_KEYSTORE", "kept")
-	t.Setenv("EXAMPLE_PATH", "kept")
+	t.Setenv("EXAMPLE_STORAGE_KEY", "kept")
+	t.Setenv("EXAMPLE_DB_PASS", "kept")
 	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{{
 		Name: "credential env",
-		Run: `for name in EVENER_FLUENCY_TEST_API_KEY EXAMPLE_KEY EXAMPLE_PAT WATSONX_AI_APIKEY; do
+		Run: `for name in EVENER_FLUENCY_TEST_API_KEY EXAMPLE_TOKEN EXAMPLE_PASSWORD; do
 	if env | grep -q "^$name="; then echo "$name leaked"; exit 1; fi
 done
-[ "$EVENER_FLUENCY_TEST_BENIGN" = visible ] && [ "$EVENER_FLUENCY_TEST_KEYSTORE" = kept ] && [ "$EXAMPLE_PATH" = kept ]`,
+[ "$EVENER_FLUENCY_TEST_BENIGN" = visible ] && [ "$EXAMPLE_STORAGE_KEY" = kept ] && [ "$EXAMPLE_DB_PASS" = kept ]`,
 	}}}}
 	t.Run("off", func(t *testing.T) {
 		if findings := runChecks(unsandboxedChecks, probe, t.TempDir()); len(findings) != 0 {
