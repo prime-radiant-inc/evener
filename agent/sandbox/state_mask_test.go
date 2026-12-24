@@ -153,14 +153,9 @@ func TestStateRootMaskIsIndependentOfTheConfigDenylist(t *testing.T) {
 }
 
 // The probe finds Evener's state root the way Evener does: under
-// $XDG_STATE_HOME, else ~/.local/state, a relative XDG_STATE_HOME resolved
-// against the working directory.
+// $XDG_STATE_HOME, else ~/.local/state, a relative XDG_STATE_HOME ignored.
 func TestProbeFindsEvenerStateRoot(t *testing.T) {
 	t.Parallel()
-	rel, err := filepath.Abs(filepath.Join("rel", "evener"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
@@ -168,7 +163,7 @@ func TestProbeFindsEvenerStateRoot(t *testing.T) {
 	}{
 		{"default", nil, "/Users/tester/.local/state/evener"},
 		{"XDG_STATE_HOME", map[string]string{"XDG_STATE_HOME": "/xdg-state"}, "/xdg-state/evener"},
-		{"relative XDG_STATE_HOME", map[string]string{"XDG_STATE_HOME": "rel"}, rel},
+		{"relative XDG_STATE_HOME is ignored", map[string]string{"XDG_STATE_HOME": "rel"}, "/Users/tester/.local/state/evener"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

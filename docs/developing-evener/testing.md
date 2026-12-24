@@ -1779,8 +1779,11 @@ The hub is a host singleton guarded by an exclusive flock on
 `$XDG_STATE_HOME/evener/hub.lock` (`$HOME/.local/state/evener/hub.lock` when
 `XDG_STATE_HOME` is unset), and that path is deliberately not independently
 overridable: the lock, the run dir, the state root, and the auth token all derive
-from `userdirs.DefaultStateRoot()` (XDG_STATE_HOME, else `os.UserHomeDir()`, else
-an error), so they only stay coherent when they move **together**. The blessed way
+from `userdirs.DefaultStateRoot()` (an absolute XDG_STATE_HOME, else an absolute
+`$HOME`, else the account database's home when HOME is unset, else an error), so
+they only stay coherent when they move **together**. Unsetting HOME does not
+isolate anything: the resolvers then find the real account home. A test that
+needs "no home" sets HOME to a relative path, which names none. The blessed way
 to run a second, disposable hub (an e2e harness, a scratch verification hub) is a
 fresh HOME **plus** clearing every variable that can redirect evener away from it.
 Both halves matter: `HOME=$(mktemp -d)` alone moves nothing when `XDG_STATE_HOME`

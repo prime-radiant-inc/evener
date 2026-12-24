@@ -514,7 +514,7 @@ func TestEnvFrameRecorderStateRoot(t *testing.T) {
 	}
 
 	t.Setenv(envvars.XDGStateHome.Name, "")
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Chdir(t.TempDir())
 	if rec := newEnvFrameRecorder(); rec != nil {
 		_ = rec.Close()

@@ -1,13 +1,11 @@
 package doctor
 
 import (
-	"os"
-
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 )
 
-var doctorUserHomeDir = os.UserHomeDir
+var doctorUserHomeDir = userdirs.HomeDir
 
 // ResolveStateBase resolves the doctor's state base with evener's session-state
 // precedence: the --state-dir flag › EVENER_STATE_DIR env › $XDG_STATE_HOME ›

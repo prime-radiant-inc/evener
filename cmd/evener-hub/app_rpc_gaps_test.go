@@ -15,7 +15,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
-	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -65,21 +65,19 @@ func TestHubLaunchConfigRootSet(t *testing.T) {
 func TestHubLaunchConfigRootUnset(t *testing.T) {
 	cfg := hubcore.WebConfig{}
 	got := hubLaunchConfigRoot(cfg)
-	if got != cmdutil.DefaultConfigRoot() {
-		t.Fatalf("expected default config root %q, got %q", cmdutil.DefaultConfigRoot(), got)
+	if got != userdirs.DefaultConfigRoot() {
+		t.Fatalf("expected default config root %q, got %q", userdirs.DefaultConfigRoot(), got)
 	}
 }
 
-// TestHubLaunchConfigRootRejectsRelative pins that a relative root never
-// reaches launchconfig. cmdutil.DefaultConfigRoot substitutes the relative
-// ./.config/evener when neither XDG_CONFIG_HOME nor a home directory resolves,
-// and launchconfig joins that root with launch.toml, so a relative root would
-// resolve against the process working directory: a repository-controlled
-// launch config. The root must be absolute or absent, never relative.
-func TestHubLaunchConfigRootRejectsRelative(t *testing.T) {
-	got := hubLaunchConfigRoot(hubcore.WebConfig{LaunchConfigRoot: "./.config/evener"})
-	if got != "" {
-		t.Fatalf("relative LaunchConfigRoot resolved to %q, want \"\"", got)
+// With only relative HOME and XDG_CONFIG_HOME no default root resolves, so
+// launchconfig applies no user-level layer rather than one under the working
+// directory.
+func TestHubLaunchConfigRootUnsetWithoutConfigRoot(t *testing.T) {
+	t.Setenv("HOME", "home")
+	t.Setenv("XDG_CONFIG_HOME", "xdg")
+	if got := hubLaunchConfigRoot(hubcore.WebConfig{}); got != "" {
+		t.Fatalf("hubLaunchConfigRoot = %q, want no root", got)
 	}
 }
 

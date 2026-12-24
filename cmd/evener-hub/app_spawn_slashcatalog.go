@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -161,7 +160,7 @@ func freshSpawnDisplayHTMLAvailable(resolved launchconfig.Resolved) bool {
 		}
 		return os.LookupEnv(name)
 	}
-	root, err := cmdutil.StateRootFromLookup(runtime.GOOS, lookup)
+	root, err := cmdutil.LocalStateRootFromLookup(lookup)
 	if err != nil {
 		return false
 	}

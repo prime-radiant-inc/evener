@@ -322,7 +322,7 @@ func TestPersonalDocPath_ConfiguredWins(t *testing.T) {
 // daemon would take whatever file sits in its working directory as the user's
 // own instructions.
 func TestPersonalDocPath_EmptyRootIsEmpty(t *testing.T) {
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_CONFIG_HOME", "")
 	if got := personalDocPath(""); got != "" {
 		t.Fatalf("personalDocPath = %q, want no path when the config root is unresolvable", got)
@@ -338,14 +338,19 @@ func TestPersonalDocPath_DefaultsUnderTheConfigRoot(t *testing.T) {
 	}
 }
 
-// A relative config root — XDG_CONFIG_HOME set to a relative value — derives a
-// relative personal-doc path, which a daemon would resolve against its own
-// working directory: the repository's conf/evener/AGENTS.md would become the
-// user's standing instructions.
-func TestPersonalDocPath_RefusesARelativeRoot(t *testing.T) {
+// A relative XDG_CONFIG_HOME is ignored, so the repository's
+// conf/evener/AGENTS.md never becomes the user's standing instructions: the
+// path falls back to the home, and with a relative home too there is none.
+func TestPersonalDocPath_IgnoresARelativeRoot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "conf")
+	if got, want := personalDocPath(""), filepath.Join(home, ".config", "evener", UserDocFile); got != want {
+		t.Fatalf("personalDocPath = %q, want %q", got, want)
+	}
+	t.Setenv("HOME", "home")
 	if got := personalDocPath(""); got != "" {
-		t.Fatalf("personalDocPath = %q, want no path when the config root is relative", got)
+		t.Fatalf("personalDocPath = %q, want no path when every base is relative", got)
 	}
 }
 

@@ -28,7 +28,7 @@ func TestResolveStateBase_Precedence(t *testing.T) {
 func TestResolveStateBase_NoStateHomeIsAnError(t *testing.T) {
 	t.Setenv("EVENER_STATE_DIR", "")
 	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 
 	if got, err := ResolveStateBase(""); !errors.Is(err, userdirs.ErrNoStateHome) || got != "" {
 		t.Errorf("got %q, %v, want ErrNoStateHome", got, err)

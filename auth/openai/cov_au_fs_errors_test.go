@@ -14,15 +14,11 @@ import (
 )
 
 // TestDefaultStateDirWithStateHomeReportsNoStateHome covers the arm where the
-// home directory cannot be resolved (HOME unset): the state dir is an error,
-// not a temp-dir guess.
+// home directory cannot be resolved (a relative HOME): the state dir is an
+// error, not a temp-dir or working-directory guess.
 func TestDefaultStateDirWithStateHomeReportsNoStateHome(t *testing.T) {
 	t.Setenv(envvars.XDGStateHome.Name, "")
-	t.Setenv("HOME", "")
-
-	if _, err := os.UserHomeDir(); err == nil {
-		t.Skip("os.UserHomeDir still resolves with HOME unset on this platform")
-	}
+	t.Setenv("HOME", "home") // relative: names no home
 
 	if got, err := DefaultStateDirWithStateHome(""); !errors.Is(err, userdirs.ErrNoStateHome) || got != "" {
 		t.Fatalf("DefaultStateDirWithStateHome(\"\") = %q, %v, want ErrNoStateHome", got, err)

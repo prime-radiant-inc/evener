@@ -231,7 +231,7 @@ func hostAmbientCredentialsPath(credsConfig, providersConfig, xdgConfigHome, hom
 		return credsConfig
 	case strings.TrimSpace(providersConfig) != "":
 		return filepath.Join(filepath.Dir(providersConfig), "credentials.toml")
-	case xdgConfigHome != "":
+	case filepath.IsAbs(xdgConfigHome):
 		return filepath.Join(xdgConfigHome, "evener", "credentials.toml")
 	default:
 		return filepath.Join(home, ".config", "evener", "credentials.toml")

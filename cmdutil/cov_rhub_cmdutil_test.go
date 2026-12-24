@@ -116,25 +116,6 @@ func TestResolveSessionMeta(t *testing.T) {
 	}
 }
 
-func TestDefaultConfigRootAndSubdirs(t *testing.T) {
-	t.Setenv(envvars.XDGConfigHome.Name, "/xdg")
-	if got := DefaultConfigRoot(); got != "/xdg/evener" {
-		t.Fatalf("DefaultConfigRoot with XDG=%q", got)
-	}
-	if got := DefaultSkillsDir(); got != "/xdg/evener/skills" {
-		t.Fatalf("DefaultSkillsDir=%q", got)
-	}
-	if got := DefaultPluginsRoot(); got != "/xdg/evener/plugins" {
-		t.Fatalf("DefaultPluginsRoot=%q", got)
-	}
-
-	t.Setenv(envvars.XDGConfigHome.Name, "")
-	t.Setenv("HOME", "/home/tester")
-	if got := DefaultConfigRoot(); got != "/home/tester/.config/evener" {
-		t.Fatalf("DefaultConfigRoot home fallback=%q", got)
-	}
-}
-
 func TestEnsureUserConfigDirs(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv(envvars.XDGConfigHome.Name, root)
@@ -149,7 +130,7 @@ func TestEnsureUserConfigDirs(t *testing.T) {
 	if err := EnsureUserConfigDirs(); err != nil {
 		t.Fatalf("EnsureUserConfigDirs: %v", err)
 	}
-	for _, dir := range []string{DefaultConfigRoot(), DefaultSkillsDir(), DefaultPluginsRoot()} {
+	for _, dir := range []string{filepath.Join(root, "evener"), filepath.Join(root, "evener", "skills"), filepath.Join(root, "evener", "plugins")} {
 		info, err := os.Stat(dir)
 		if err != nil || !info.IsDir() {
 			t.Fatalf("expected dir %q to exist: err=%v", dir, err)

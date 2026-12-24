@@ -10,13 +10,12 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
-	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
-var configUserHomeDir = os.UserHomeDir
+var configUserHomeDir = userdirs.HomeDir
 var configReadFile = os.ReadFile
 
 // HostConfig is one [[hosts]] entry: a controller's connection entry for a
@@ -247,10 +246,11 @@ func DefaultHubStateRoot() (string, error) {
 }
 
 // DefaultConfigPath returns the hub's optional config file:
-// cmdutil.DefaultConfigRoot()/hub.toml ($XDG_CONFIG_HOME/evener/hub.toml, or
-// ~/.config/evener/hub.toml when XDG_CONFIG_HOME is unset).
+// userdirs.DefaultConfigRoot()/hub.toml ($XDG_CONFIG_HOME/evener/hub.toml, or
+// ~/.config/evener/hub.toml when XDG_CONFIG_HOME is unset). It is empty when
+// no config root resolves: the hub then runs on its defaults.
 func DefaultConfigPath() string {
-	return filepath.Join(cmdutil.DefaultConfigRoot(), "hub.toml")
+	return userdirs.Subdir(userdirs.DefaultConfigRoot(), "hub.toml")
 }
 
 // DefaultStateGlob returns the project state roots indexed by the hub.

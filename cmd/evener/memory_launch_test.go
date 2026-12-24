@@ -245,7 +245,7 @@ func TestMemoryLaunchWithoutStateHome(t *testing.T) {
 	for _, disabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "enabled", true: "disabled"}[disabled], func(t *testing.T) {
 			dir := memoryLaunchFixture(t)
-			t.Setenv("HOME", "")
+			t.Setenv("HOME", "home") // relative: names no home
 			t.Setenv("XDG_STATE_HOME", "")
 			stop := errors.New("fixture constructor reached")
 			captured := false
@@ -277,7 +277,7 @@ func TestMemoryLaunchWithoutStateHome(t *testing.T) {
 // starts without a home.
 func TestServeWithoutStateHomeFailsBeforeConstructingASession(t *testing.T) {
 	dir := memoryLaunchFixture(t)
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("EVENER_RUN_DIR", "")
 	installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
@@ -308,7 +308,7 @@ func TestResumeOfOptedOutSessionWithoutStateHomeDoesNotWarn(t *testing.T) {
 	if err := schema.SaveSessionMeta(state, schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-test", Config: schema.ConfigSnapshot{DisableMemory: true}}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_STATE_HOME", "")
 	stop := errors.New("fixture resume reached")
 	old := runRestoreSession

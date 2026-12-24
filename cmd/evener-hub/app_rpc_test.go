@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/plugins"
@@ -1039,7 +1040,7 @@ func TestHubRPCTestServerGivesEachTestItsOwnRoots(t *testing.T) {
 		shared string
 	}{
 		{"HubStateRoot", func(c hubcore.WebConfig) string { return c.HubStateRoot }, mustStateRoot(t)},
-		{"LaunchConfigRoot", func(c hubcore.WebConfig) string { return c.LaunchConfigRoot }, cmdutil.DefaultConfigRoot()},
+		{"LaunchConfigRoot", func(c hubcore.WebConfig) string { return c.LaunchConfigRoot }, userdirs.DefaultConfigRoot()},
 		{"PluginRoot", func(c hubcore.WebConfig) string { return c.PluginRoot }, plugins.DefaultRoot()},
 	} {
 		a, b := root.got(firstWeb.cfg), root.got(secondWeb.cfg)

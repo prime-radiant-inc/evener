@@ -103,9 +103,9 @@ Keys are secrets.
 
 | Variable | Use |
 | --- | --- |
-| `HOME` | Fallback for user directories. |
-| `XDG_CONFIG_HOME` | Config base, default `$HOME/.config`. Evener appends `/evener`. |
-| `XDG_STATE_HOME` | State base, default `$HOME/.local/state`. Evener appends `/evener`. With neither this nor `HOME`, Evener reports an error. |
+| `HOME` | Fallback for user directories. When `HOME` is unset, Evener uses the home directory your account database records. A relative `HOME` is ignored. |
+| `XDG_CONFIG_HOME` | Config base, default `$HOME/.config`. Evener appends `/evener`. A relative value is ignored. With no config base at all, Evener reads and writes no user config, and never uses the working directory instead. |
+| `XDG_STATE_HOME` | State base, default `$HOME/.local/state`. Evener appends `/evener`. A relative value is ignored. With no state base at all, Evener reports an error. |
 | `XDG_CACHE_HOME` | Cache base. |
 | `PATH`, `SHELL` | Program lookup and shell. Session commands can use the login shell's `PATH`. |
 | `LANG`, `TERM`, `USER` | Inherited by core-only command environments. |

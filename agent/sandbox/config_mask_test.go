@@ -27,14 +27,9 @@ func TestEvenerConfigRootIsMaskedWhereverItLives(t *testing.T) {
 }
 
 // The probe finds Evener's config root the way Evener does: under
-// $XDG_CONFIG_HOME, else ~/.config, a relative XDG_CONFIG_HOME resolved against
-// the working directory.
+// $XDG_CONFIG_HOME, else ~/.config, a relative XDG_CONFIG_HOME ignored.
 func TestProbeFindsEvenerConfigRoot(t *testing.T) {
 	t.Parallel()
-	rel, err := filepath.Abs(filepath.Join("rel", "evener"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
@@ -42,7 +37,7 @@ func TestProbeFindsEvenerConfigRoot(t *testing.T) {
 	}{
 		{"default", nil, "/Users/tester/.config/evener"},
 		{"XDG_CONFIG_HOME", map[string]string{"XDG_CONFIG_HOME": "/xdg"}, "/xdg/evener"},
-		{"relative XDG_CONFIG_HOME", map[string]string{"XDG_CONFIG_HOME": "rel"}, rel},
+		{"relative XDG_CONFIG_HOME is ignored", map[string]string{"XDG_CONFIG_HOME": "rel"}, "/Users/tester/.config/evener"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -30,15 +30,16 @@ func ProvidersConfigPath() (path string, noUserLayer bool) {
 	case ok:
 		return v, false
 	}
-	if root := userdirs.DefaultConfigRoot(); root != "" {
-		return filepath.Join(root, "providers.toml"), false
+	if path := userdirs.Subdir(userdirs.DefaultConfigRoot(), "providers.toml"); path != "" {
+		return path, false
 	}
 	return "", true
 }
 
 // CredentialsPath is credentials.toml's location: EVENER_CREDENTIALS_CONFIG
 // when set, else the sibling of the providers path, else
-// <config-root>/credentials.toml (spec §10).
+// <config-root>/credentials.toml (spec §10). It is empty when none of those
+// resolves: there is no credentials file then.
 func CredentialsPath() string {
 	if v, ok := envvars.EVENERCredentialsConfig.LookupEnv(); ok && strings.TrimSpace(v) != "" {
 		return v
@@ -46,7 +47,7 @@ func CredentialsPath() string {
 	if path, none := ProvidersConfigPath(); !none && path != "" {
 		return filepath.Join(filepath.Dir(path), "credentials.toml")
 	}
-	return filepath.Join(DefaultConfigRoot(), "credentials.toml")
+	return userdirs.Subdir(userdirs.DefaultConfigRoot(), "credentials.toml")
 }
 
 // StoreCredentialSource exposes credentials.toml's file layer to the
@@ -79,7 +80,17 @@ func LoadRegistry(opts ...registry.Option) (*registry.Registry, *credentials.Sto
 	// OAuth records) so read-only commands keep working; the operations that
 	// persist state resolve the root themselves and report the error.
 	stateRoot, _ := userdirs.DefaultStateRoot()
-	all := append([]registry.Option{registry.WithCredentials(StoreCredentialSource{Store: store}), registry.WithStateRoot(stateRoot)}, opts...)
+	all := []registry.Option{registry.WithCredentials(StoreCredentialSource{Store: store}), registry.WithStateRoot(stateRoot)}
+	// The default user layer comes from this process's config root, which
+	// falls back to the account home when HOME is unset; the registry's own
+	// default reads only its environment. EVENER_PROVIDERS_CONFIG, when set,
+	// stays the registry's to interpret.
+	if _, set := envvars.EVENERProvidersConfig.LookupEnv(); !set {
+		if path, _ := ProvidersConfigPath(); path != "" {
+			all = append(all, registry.WithConfigPath(path))
+		}
+	}
+	all = append(all, opts...)
 	r, err := registry.Load(all...)
 	if err != nil {
 		return nil, store, err

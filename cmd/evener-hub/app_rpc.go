@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -1012,12 +1011,9 @@ func allowsPastFallbackAfterLiveReadFailure(source appsource.Source, params appw
 
 // hubLaunchConfigRoot resolves cfg.LaunchConfigRoot, falling back to
 // userdirs.DefaultConfigRoot() when unset (a zero-value WebConfig built
-// directly, as some tests do), and returns "" when no absolute root resolves.
-// The root has to be absolute: a relative one - what cmdutil.DefaultConfigRoot
-// substitutes when neither XDG_CONFIG_HOME nor a home directory resolves -
-// would resolve launch.toml against the process working directory, letting a
-// repository control the hub's launch config. An empty result means "no user
-// config root": launchconfig then applies no user-level layers.
+// directly, as some tests do), and returns "" when no root resolves. An empty
+// result means "no user config root": launchconfig then applies no user-level
+// layers.
 func hubLaunchConfigRoot(cfg hubcore.WebConfig) string {
 	if cfg.NoLaunchConfigUserLayer {
 		// An explicitly empty root applies no user-level layer; do not fall
@@ -1027,12 +1023,7 @@ func hubLaunchConfigRoot(cfg hubcore.WebConfig) string {
 	}
 	root := cfg.LaunchConfigRoot
 	if root == "" {
-		// userdirs, not cmdutil: this one reports an unresolvable root as
-		// empty instead of substituting a relative path.
 		root = userdirs.DefaultConfigRoot()
-	}
-	if root == "" || !filepath.IsAbs(root) {
-		return ""
 	}
 	return root
 }

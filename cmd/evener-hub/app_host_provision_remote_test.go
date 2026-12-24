@@ -178,6 +178,7 @@ func provisionTestConfig(t *testing.T, env map[string]string) (hubcore.WebConfig
 		ProvidersConfigPath: tomlPath,
 		HubStateRoot:        dir,
 		LaunchConfigRoot:    configRoot,
+		UserConfigRoot:      configRoot,
 		CredsStore:          credsStore,
 	}, credsStore
 }
@@ -343,7 +344,7 @@ func TestProvisionRemote_ApplyConfigProvidersLocksReloadsAndBroadcasts(t *testin
 	bridge := startProvisionBridge(t, hubcore.WebConfig{
 		Past:                hubcore.NewPastIndex(""),
 		Registry:            newTestRegistry(t, dir, tomlPath, credsStore, map[string]string{"ANTHROPIC_API_KEY": "sk-live-secret"}),
-		ProvidersConfigPath: tomlPath, HubStateRoot: dir, LaunchConfigRoot: configRoot, CredsStore: credsStore,
+		ProvidersConfigPath: tomlPath, HubStateRoot: dir, LaunchConfigRoot: configRoot, UserConfigRoot: configRoot, CredsStore: credsStore,
 	})
 	incoming := "schema = 2\ndefault = \"custom\"\n\n[providers.custom]\nbase = \"openai\"\napi_key_env = [\"CUSTOM_KEY\"]\n\n[providers.anthropic]\nbase = \"anthropic\"\napi_key_env = [\"AUTHORED_KEY\"]\n"
 
@@ -415,7 +416,7 @@ func TestProvisionRemote_ApplyConfigFailureIsolation(t *testing.T) {
 		}
 		bridge := startProvisionBridge(t, hubcore.WebConfig{
 			Past: hubcore.NewPastIndex(""), Registry: broken,
-			ProvidersConfigPath: tomlPath, HubStateRoot: dir, LaunchConfigRoot: configRoot, CredsStore: credsStore,
+			ProvidersConfigPath: tomlPath, HubStateRoot: dir, LaunchConfigRoot: configRoot, UserConfigRoot: configRoot, CredsStore: credsStore,
 		})
 		params := userFilesParams
 		params.ProvidersTOML = "[providers.custom]\nbase = \"openai\"\napi_key_env = [\"CUSTOM_KEY\"]\n"
@@ -443,7 +444,7 @@ func TestProvisionRemote_ApplyConfigFailureIsolation(t *testing.T) {
 			Registry: newTestRegistry(t, dir, "", credsStore, map[string]string{
 				"OPENAI_COMPATIBLE_BASE_URL": "https://local.example/v1",
 			}),
-			NoUserLayer: true, HubStateRoot: dir, LaunchConfigRoot: configRoot, CredsStore: credsStore,
+			NoUserLayer: true, HubStateRoot: dir, LaunchConfigRoot: configRoot, UserConfigRoot: configRoot, CredsStore: credsStore,
 		})
 		inspect := mustBridgeInspect(t, bridge)
 		if !inspect.ProvidersWritesRefused {
@@ -699,7 +700,10 @@ func TestProvisionRemote_LaunchEnvXDGConfigHomeRoutesUserFiles(t *testing.T) {
 		t.Errorf("after apply names: mcp=%q skills=%q cmds=%q", names(after.MCPServers), names(after.Skills), names(after.Commands))
 	}
 
-	t.Run("relative XDG_CONFIG_HOME is unavailable and writes nothing", func(t *testing.T) {
+	t.Run("relative XDG_CONFIG_HOME is ignored for the home root", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Chdir(t.TempDir())
 		relCfg, _ := provisionTestConfig(t, nil)
 		relRoot := relCfg.LaunchConfigRoot
 		for _, rel := range []string{"mcp.json", "skills", "commands"} {
@@ -707,23 +711,19 @@ func TestProvisionRemote_LaunchEnvXDGConfigHomeRoutesUserFiles(t *testing.T) {
 		}
 		writeRelFile(t, relRoot, "launch.toml", "model = \"gpt-x\"\n\n[env]\nXDG_CONFIG_HOME = 'relative/xdg'\n")
 		relBridge := startProvisionBridge(t, relCfg)
-		relInspect := mustBridgeInspect(t, relBridge)
-		if relInspect.ConfigRootAvailable || len(relInspect.MCPServers) != 0 || len(relInspect.Skills) != 0 || len(relInspect.Commands) != 0 {
-			t.Fatalf("relative XDG_CONFIG_HOME inspect = %+v", relInspect)
-		}
 		relResp := mustBridgeApplyConfig(t, relBridge, appwire.HostProvisionApplyConfigParams{
-			MCPServers: []appwire.ProvisionMCPServerPayload{{Name: "added", RawJSON: json.RawMessage(`{"command":"added-cmd"}`)}},
-			Commands:   []appwire.ProvisionCommandPayload{{Name: "added-command", Content: "added command body\n"}},
+			Commands: []appwire.ProvisionCommandPayload{{Name: "added-command", Content: "added command body\n"}},
 		})
-		assertApplyActions(t, relResp.Results, map[string]appwire.ProvisionResultAction{
-			"mcp:added": appwire.ProvisionResultFailed, "command:added-command": appwire.ProvisionResultFailed,
-		})
+		assertApplyActions(t, relResp.Results, map[string]appwire.ProvisionResultAction{"command:added-command": appwire.ProvisionResultAdded})
+		if _, err := os.Stat(filepath.Join(home, ".config", "evener", "commands", "added-command.md")); err != nil {
+			t.Errorf("command missing under the home config root: %v", err)
+		}
 		cwd, _ := os.Getwd()
 		if _, err := os.Lstat(filepath.Join(cwd, "relative")); !errors.Is(err, os.ErrNotExist) {
 			t.Error("applyConfig wrote relative path in CWD")
 		}
-		if _, err := os.Lstat(filepath.Join(relRoot, "mcp.json")); !errors.Is(err, os.ErrNotExist) {
-			t.Error("applyConfig wrote mcp.json under hub root")
+		if _, err := os.Lstat(filepath.Join(relRoot, "commands")); !errors.Is(err, os.ErrNotExist) {
+			t.Error("applyConfig wrote commands under hub root")
 		}
 	})
 }
@@ -859,6 +859,8 @@ func TestProvisionRemote_LaunchConfigRootDoesNotMoveUserFiles(t *testing.T) {
 	})
 
 	t.Run("unresolvable user root still follows the launch env override", func(t *testing.T) {
+		t.Setenv("HOME", "home")
+		t.Setenv("XDG_CONFIG_HOME", "xdg")
 		dir := t.TempDir()
 		launchRoot := filepath.Join(dir, "launch")
 		movedXDG := filepath.Join(dir, "moved")
@@ -866,9 +868,8 @@ func TestProvisionRemote_LaunchConfigRootDoesNotMoveUserFiles(t *testing.T) {
 		writeRelFile(t, launchRoot, "launch.toml", "model = \"gpt-x\"\n\n[env]\nXDG_CONFIG_HOME = '"+movedXDG+"'\n")
 		writeUserFileSet(t, movedRoot)
 
-		// What cmdutil.DefaultConfigRoot() returns when neither HOME nor
-		// XDG_CONFIG_HOME resolves: a relative root the hub refuses.
-		bridge := startProvisionBridge(t, provisionSplitRootsConfig(t, launchRoot, filepath.Join(".", ".config", "evener")))
+		// No user config root resolved for the hub.
+		bridge := startProvisionBridge(t, provisionSplitRootsConfig(t, launchRoot, ""))
 		inspect := mustBridgeInspect(t, bridge)
 		if !inspect.ConfigRootAvailable || !slices.Equal(provisionDigestNames(inspect.MCPServers), []string{"local"}) {
 			t.Fatalf("inspect rows = %v available=%v, want the launch layer's XDG override", provisionDigestNames(inspect.MCPServers), inspect.ConfigRootAvailable)
@@ -902,15 +903,17 @@ func TestProvisionRemote_LaunchConfigRootDoesNotMoveUserFiles(t *testing.T) {
 	})
 
 	t.Run("no resolvable user root writes nothing", func(t *testing.T) {
+		// Relative bases name no default root either.
+		t.Setenv("HOME", "home")
+		t.Setenv("XDG_CONFIG_HOME", "xdg")
 		dir := t.TempDir()
 		launchRoot := filepath.Join(dir, "launch")
 		writeRelFile(t, launchRoot, "launch.toml", "model = \"gpt-x\"\n")
 		writeRelFile(t, launchRoot, "mcp.json", decoyMCP)
 
-		// The relative root cmdutil.DefaultConfigRoot() yields when neither
-		// HOME nor XDG_CONFIG_HOME resolves; the hub must never fall back to
-		// the launch root.
-		bridge := startProvisionBridge(t, provisionSplitRootsConfig(t, launchRoot, filepath.Join(".", ".config", "evener")))
+		// No user config root resolved for the hub; it must never fall back
+		// to the launch root.
+		bridge := startProvisionBridge(t, provisionSplitRootsConfig(t, launchRoot, ""))
 		inspect := mustBridgeInspect(t, bridge)
 		if inspect.ConfigRootAvailable || len(inspect.MCPServers) != 0 || len(inspect.Skills) != 0 || len(inspect.Commands) != 0 {
 			t.Fatalf("inspect with no user root = %+v", inspect)

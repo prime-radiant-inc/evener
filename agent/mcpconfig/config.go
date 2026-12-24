@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -1898,13 +1897,13 @@ func DiscoverTrusted(extraFiles, inlineSpecs []string) ([]ServerConfig, []string
 // globalMCPConfigPathInEnv resolves the global config path the way the
 // expansion environment's session would: XDG_CONFIG_HOME and the home
 // directory come through lookup (a launch layer's overlay answers first, the
-// process environment after), with os.UserHomeDir's own GOOS home spellings —
+// process environment after), with userdirs.LocalHomeFromLookup's home rules —
 // so an overlay redirects the probe's global layer exactly where it
 // redirects a spawned session's.
 func globalMCPConfigPathInEnv(lookup func(string) (string, bool)) string {
 	xdg, _ := lookup(envvars.XDGConfigHome.Name)
 	home := func() (string, error) {
-		if home := userdirs.HomeFromLookup(runtime.GOOS, lookup); home != "" {
+		if home := userdirs.LocalHomeFromLookup(lookup); home != "" {
 			return home, nil
 		}
 		return "", errors.New("home directory unresolvable from the expansion environment")

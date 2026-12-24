@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -26,29 +25,23 @@ func agentsDocPath(configRoot string) string {
 }
 
 // hubAgentsDocPath is the personal AGENTS.md this hub edits and hands to the
-// sessions it spawns, or "" when there is none to point at. The root has to be
-// absolute: a relative one - what cmdutil.DefaultConfigRoot() substitutes when
-// neither XDG_CONFIG_HOME nor a home directory resolves - would resolve against
-// whatever directory the process happens to sit in, and a repository's own
-// .config/evener/AGENTS.md must never become the user's standing instructions.
-// An empty result means "no personal doc": the spawn and resume builders then
-// omit --agents-doc and the settings handlers refuse, which is the rule
+// sessions it spawns, or "" when there is none to point at. An empty result
+// means "no personal doc": the spawn and resume builders then omit
+// --agents-doc and the settings handlers refuse, which is the rule
 // agent.personalDocPath already applies on the daemon side.
 func hubAgentsDocPath(cfg hubcore.WebConfig) string {
 	return agentsDocPath(hubUserConfigRoot(cfg))
 }
 
+// hubUserConfigRoot is the user config root the hub's own files live under:
+// cfg.UserConfigRoot, else userdirs.DefaultConfigRoot() for a WebConfig built
+// directly. It never falls back to the launch root: EVENER_LAUNCH_CONFIG_ROOT
+// moves only launch.toml.
 func hubUserConfigRoot(cfg hubcore.WebConfig) string {
-	root := cmp.Or(cfg.UserConfigRoot, cfg.LaunchConfigRoot) // literal configs set only the latter
-	if root == "" {
-		// Not hubLaunchConfigRoot: EVENER_LAUNCH_CONFIG_ROOT="" suppresses
-		// only launch.toml, not the personal AGENTS.md.
-		root = userdirs.DefaultConfigRoot()
+	if cfg.UserConfigRoot != "" {
+		return cfg.UserConfigRoot
 	}
-	if root == "" || !filepath.IsAbs(root) {
-		return ""
-	}
-	return root
+	return userdirs.DefaultConfigRoot()
 }
 
 // errNoAgentsDocPath is what the settings handlers answer when no user config

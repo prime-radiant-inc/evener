@@ -204,7 +204,7 @@ func TestDefaultDir_RespectsXDGStateHome(t *testing.T) {
 }
 
 func TestDefaultDir_NoHomeNoXDGIsAnError(t *testing.T) {
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_STATE_HOME", "")
 	got, err := DefaultDir()
 	if !errors.Is(err, userdirs.ErrNoStateHome) || got != "" {

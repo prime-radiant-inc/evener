@@ -22,7 +22,7 @@ import (
 
 func TestHubRPCAgentsDocGetReportsAMissingFile(t *testing.T) {
 	root := t.TempDir()
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root})
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
 
@@ -41,7 +41,7 @@ func TestHubRPCAgentsDocGetReadsAnExistingFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# mine\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root})
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
 
@@ -65,7 +65,7 @@ func TestHubRPCAgentsDocGetReportsABlankFileAsExisting(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("  \n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root})
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
 
@@ -81,7 +81,7 @@ func TestHubRPCAgentsDocGetReportsABlankFileAsExisting(t *testing.T) {
 
 func TestHubRPCAgentsDocSetWritesVerbatimAndBroadcasts(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "evener") // the config root itself may not exist yet
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root})
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	clientA := dialHubRPC(t, hub)
 	defer clientA.Close()
@@ -129,7 +129,7 @@ func TestHubRPCAgentsDocSetWritesVerbatimAndBroadcasts(t *testing.T) {
 
 func TestHubRPCAgentsDocSetReplacesThePreviousContent(t *testing.T) {
 	root := t.TempDir()
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root})
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)
 	for _, content := range []string{"first\n", "second\n", ""} {
@@ -153,7 +153,7 @@ func TestHubRPCAgentsDocSetReplacesThePreviousContent(t *testing.T) {
 // it. Every subscriber sees one notification, and no second one trails it.
 func TestHubRPCAgentsDocSetBroadcastsExactlyOnce(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "evener")
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root})
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	clientA := dialHubRPC(t, hub)
 	defer clientA.Close()
@@ -254,7 +254,7 @@ func TestAgentsDocStoreSerializesSaveThroughItsCommit(t *testing.T) {
 // content the file holds.
 func TestHubRPCAgentsDocConcurrentSavesLeaveTheFinalNotificationMatchingTheFile(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "evener")
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root})
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	observer := dialHubRPC(t, hub)
 	defer observer.Close()
@@ -333,7 +333,7 @@ func TestHubRPCAgentsDocSetSurfacesTheFailureWhenTheReadBackFails(t *testing.T) 
 	}
 	path := agentsDocPath(root)
 	linkChainBeyondTheKernel(t, path, realFile)
-	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root})
+	hub := newHubRPCTestServer(t, hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root})
 	defer hub.Close()
 	clientA := dialHubRPC(t, hub)
 	defer clientA.Close()
@@ -645,7 +645,8 @@ func receiveAgentsDocChanged(t *testing.T, client *appwire.Client) appwire.Agent
 // root; this pins them together so neither can move on its own.
 func TestThreadStartHandsSpawnedSessionsThePathSettingsEdits(t *testing.T) {
 	spawner := &recordingSpawner{}
-	cfg := hubcore.WebConfig{LaunchConfigRoot: t.TempDir(), PluginRoot: t.TempDir(), Spawner: spawner}
+	root := t.TempDir()
+	cfg := hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root, PluginRoot: t.TempDir(), Spawner: spawner}
 
 	if _, err := hubThreadStart(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadStartParams{
 		CWD:   t.TempDir(),
@@ -676,22 +677,21 @@ func TestThreadStartHandsSpawnedSessionsThePathSettingsEdits(t *testing.T) {
 }
 
 // The hub's own path derivation has to be as strict as the daemon's
-// (agent.personalDocPath): a root that resolves to nothing, or to a relative
-// directory, yields no path at all.
-func TestHubAgentsDocPath_RefusesARelativeOrUnresolvableRoot(t *testing.T) {
-	t.Setenv("HOME", "")
+// (agent.personalDocPath): a root that resolves to nothing yields no path at
+// all.
+func TestHubAgentsDocPath_RefusesAnUnresolvableRoot(t *testing.T) {
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_CONFIG_HOME", "")
 
 	if got := hubAgentsDocPath(hubcore.WebConfig{}); got != "" {
 		t.Fatalf("hubAgentsDocPath = %q, want no path when no user config root resolves", got)
 	}
-	relative := filepath.Join(".", ".config", "evener")
-	if got := hubAgentsDocPath(hubcore.WebConfig{LaunchConfigRoot: relative}); got != "" {
-		t.Fatalf("hubAgentsDocPath = %q, want no path for the relative root %q", got, relative)
-	}
 	root := t.TempDir()
+	if got := hubAgentsDocPath(hubcore.WebConfig{LaunchConfigRoot: root}); got != "" {
+		t.Fatalf("hubAgentsDocPath = %q, want no path: the launch root never stands in for the user root", got)
+	}
 	want := filepath.Join(root, "AGENTS.md")
-	if got := hubAgentsDocPath(hubcore.WebConfig{LaunchConfigRoot: root}); got != want {
+	if got := hubAgentsDocPath(hubcore.WebConfig{LaunchConfigRoot: root, UserConfigRoot: root}); got != want {
 		t.Fatalf("hubAgentsDocPath = %q, want %q", got, want)
 	}
 }
@@ -756,7 +756,7 @@ func TestHubAgentsDocPathIgnoresNoLaunchConfigUserLayer(t *testing.T) {
 // Without a path there is no file to serve, and the handlers must say so
 // rather than fall back to a repository-relative AGENTS.md.
 func TestHubRPCAgentsDocRefusesWithoutAConfigRoot(t *testing.T) {
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_CONFIG_HOME", "")
 	// startHubRPCTestServer, not the fixture: this test is about there being
 	// no launch config root at all, and the fixture would default one.
@@ -790,7 +790,7 @@ func TestHubRPCAgentsDocRefusesWithoutAConfigRoot(t *testing.T) {
 // A spawn with nothing to point at hands the child no --agents-doc rather
 // than a relative one; the daemon then resolves (or refuses) on its own.
 func TestThreadStartOmitsTheAgentsDocFlagWithoutAConfigRoot(t *testing.T) {
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_CONFIG_HOME", "")
 	spawner := &recordingSpawner{}
 	cfg := hubcore.WebConfig{PluginRoot: t.TempDir(), Spawner: spawner}

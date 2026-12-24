@@ -764,7 +764,7 @@ func TestDoctorTranscriptTurnNumbersAgreeWithReadTranscript(t *testing.T) {
 func TestDoctorEvener_NoStateHomeOnlyBlocksStateScopedCommands(t *testing.T) {
 	t.Setenv("EVENER_STATE_DIR", "")
 	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	if _, err := execDoctorEvener(context.Background(), nil, map[string]any{"command": "sessions"}); !errors.Is(err, userdirs.ErrNoStateHome) {

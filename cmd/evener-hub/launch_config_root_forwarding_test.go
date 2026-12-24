@@ -260,7 +260,7 @@ func TestHubLaunchConfigRoot(t *testing.T) {
 	})
 
 	t.Run("unset with no resolvable root disables the user layer", func(t *testing.T) {
-		t.Setenv("HOME", "")
+		t.Setenv("HOME", "home") // relative: names no home
 		t.Setenv("XDG_CONFIG_HOME", "")
 		if err := os.Unsetenv("XDG_CONFIG_HOME"); err != nil {
 			t.Fatal(err)
@@ -355,7 +355,7 @@ func TestBuildWebKeepsThePersonalAgentsDocOnTheUserConfigRoot(t *testing.T) {
 	})
 
 	t.Run("no resolvable user root", func(t *testing.T) {
-		t.Setenv("HOME", "")
+		t.Setenv("HOME", "home") // relative: names no home
 		t.Setenv("XDG_CONFIG_HOME", "")
 		launchRoot := filepath.Join(t.TempDir(), "launch")
 		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)

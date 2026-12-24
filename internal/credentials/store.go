@@ -1,5 +1,5 @@
 // Package credentials owns credentials.toml, a sibling of providers.toml
-// under the evener config root (cmdutil.DefaultConfigRoot,
+// under the evener config root (userdirs.DefaultConfigRoot,
 // ~/.config/evener by default). Provider API keys are stored verbatim with
 // chmod 600; encryption-at-rest is deliberately not provided (see spec
 // §5.5 non-goals).

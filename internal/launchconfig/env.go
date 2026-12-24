@@ -86,13 +86,9 @@ func ToEnv(in EnvInputs) []string {
 		if root == "" {
 			root = userdirs.DefaultConfigRoot()
 		}
-		if filepath.IsAbs(root) {
-			out = envvars.Set(out, envvars.EVENERLaunchConfigRoot.Name, root)
-		} else {
-			// No absolute root resolved; disabling the user layer keeps a
-			// relative inherited value from reaching the child.
-			out = envvars.Set(out, envvars.EVENERLaunchConfigRoot.Name, "")
-		}
+		// An empty root disables the user layer, so an inherited value
+		// never reaches the child in its place.
+		out = envvars.Set(out, envvars.EVENERLaunchConfigRoot.Name, root)
 	}
 
 	// 1. Per-launch env: applied last so it wins, in sorted key order

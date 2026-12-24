@@ -77,7 +77,7 @@ func TestHubRPCSkillDirsGetAppliesGlobalLaunchEnvAtRequestTime(t *testing.T) {
 }
 
 func TestHubRPCSkillDirsGetOmitsRootsItCannotResolve(t *testing.T) {
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_CONFIG_HOME", "")
 	hub := newHubRPCTestServer(t, hubcore.WebConfig{})
 	defer hub.Close()

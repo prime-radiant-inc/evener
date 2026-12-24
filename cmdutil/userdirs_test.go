@@ -6,21 +6,6 @@ import (
 	"testing"
 )
 
-func TestUserConfigDirsUseXDGConfigHome(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
-
-	if got, want := DefaultConfigRoot(), filepath.Join(root, "evener"); got != want {
-		t.Fatalf("DefaultConfigRoot = %q, want %q", got, want)
-	}
-	if got, want := DefaultSkillsDir(), filepath.Join(root, "evener", "skills"); got != want {
-		t.Fatalf("DefaultSkillsDir = %q, want %q", got, want)
-	}
-	if got, want := DefaultPluginsRoot(), filepath.Join(root, "evener", "plugins"); got != want {
-		t.Fatalf("DefaultPluginsRoot = %q, want %q", got, want)
-	}
-}
-
 func TestEnsureUserConfigDirsCreatesExtensionRoots(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", root)
@@ -49,5 +34,27 @@ func TestEnsureUserConfigDirsCreatesExtensionRoots(t *testing.T) {
 		if !info.IsDir() {
 			t.Fatalf("%s is not a directory", dir)
 		}
+	}
+}
+
+// Without an absolute config root startup creates no config directories, and
+// in particular none under the working directory.
+func TestEnsureUserConfigDirsWithoutConfigRootCreatesNothing(t *testing.T) {
+	t.Setenv("HOME", "home")
+	t.Setenv("XDG_CONFIG_HOME", "xdg")
+	t.Setenv("XDG_STATE_HOME", "state")
+	t.Setenv("EVENER_STATE_DIR", "")
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	if err := EnsureUserConfigDirs(); err != nil {
+		t.Fatalf("EnsureUserConfigDirs: %v", err)
+	}
+	entries, err := os.ReadDir(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("EnsureUserConfigDirs created %v under the working directory", entries)
 	}
 }

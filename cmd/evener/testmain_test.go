@@ -45,7 +45,7 @@ func productEvenerEnvVars() []envvars.Var {
 // (evener run/serve's EVENER_STATE_DIR precedence, cmd/evener/run.go) sees a
 // predictable, empty fixture instead of a per-project XDG path. Provider
 // config (providers.toml/credentials.toml) is governed separately by
-// XDG_CONFIG_HOME/cmdutil.DefaultConfigRoot, also redirected below into
+// XDG_CONFIG_HOME/userdirs.DefaultConfigRoot, also redirected below into
 // envRoot, so it never touches the user's real ~/.config/evener either.
 // EVENER_PROVIDERS_CONFIG is cleared so a stray value in the dev shell cannot
 // leak in; tests that need specific provider config set it (and

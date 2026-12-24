@@ -107,7 +107,7 @@ func TestCLIStateDirSandboxedSessionMasksMCPOAuthStore(t *testing.T) {
 
 func TestSessionMCPOAuthStoreRootWithoutStateHome(t *testing.T) {
 	// Not parallel: t.Setenv mutates process-wide environment state.
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
 	t.Setenv("EVENER_HUB_SPAWNED", "")
@@ -134,7 +134,7 @@ func TestSessionStartupWithoutStateHomeUsesEmptyMCPOAuthStore(t *testing.T) {
 	dir := memoryLaunchFixture(t)
 	stateDir := t.TempDir()
 	t.Setenv("EVENER_STATE_DIR", stateDir)
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
 	t.Setenv("EVENER_HUB_SPAWNED", "")

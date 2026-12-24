@@ -33,7 +33,7 @@ func productEvenerEnvVars() []envvars.Var {
 
 // TestMain isolates the launchcheck test package from the developer's real
 // environment. XDG_CONFIG_HOME is pointed at a throwaway directory so anything
-// resolving the evener config root (cmdutil.DefaultConfigRoot — the
+// resolving the evener config root (userdirs.DefaultConfigRoot — the
 // providers.toml + credentials.toml location) sees an empty fixture rather than
 // the user's real ~/.config/evener. Tests that need specific provider config
 // set it (and OPENAI_BASE_URL / provider key envs) explicitly.

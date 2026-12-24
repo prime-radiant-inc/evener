@@ -37,13 +37,12 @@ func TestStateRootFromLookup(t *testing.T) {
 			wantParts: []string{"/state", "evener"},
 		},
 		{
-			// os.UserHomeDir's callers read XDG_STATE_HOME raw (rendezvous,
-			// appwire, agent/runtime_dir); the shared chain must not trim it
-			// or it would diverge from them.
-			name:      "xdg state home is used verbatim",
+			// The XDG spec makes a relative base invalid; " /state" is one, so
+			// the chain neither trims it nor uses it.
+			name:      "relative xdg state home falls through to home",
 			goos:      "linux",
-			env:       map[string]string{envvars.XDGStateHome.Name: "  /state  "},
-			wantParts: []string{"  /state  ", "evener"},
+			env:       map[string]string{envvars.XDGStateHome.Name: "  /state  ", envvars.Home.Name: "/home/u"},
+			wantParts: []string{"/home/u", ".local", "state", "evener"},
 		},
 		{
 			name:      "empty xdg state home falls through to home",
@@ -60,8 +59,8 @@ func TestStateRootFromLookup(t *testing.T) {
 		{
 			name:      "windows userprofile wins over msys home",
 			goos:      "windows",
-			env:       map[string]string{envvars.UserProfile.Name: `C:\Users\u`, envvars.Home.Name: `C:\msys\home\u`},
-			wantParts: []string{`C:\Users\u`, ".local", "state", "evener"},
+			env:       map[string]string{envvars.UserProfile.Name: "/Users/u", envvars.Home.Name: "/msys/home/u"},
+			wantParts: []string{"/Users/u", ".local", "state", "evener"},
 		},
 		{
 			// os.UserHomeDir has no HOMEDRIVE/HOMEPATH arm; the old hub did,

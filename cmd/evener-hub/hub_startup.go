@@ -337,7 +337,7 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 	r.configIdentity = configIdentity
 	// hubStateRoot holds durable hub credentials, fences and preferences plus
 	// coordination artifacts. The past index, daemon and project paths resolve
-	// independently. Provider config remains under cmdutil.DefaultConfigRoot.
+	// independently. Provider config remains under userdirs.DefaultConfigRoot.
 	r.hubStateRoot = cfg.HubStateRoot
 	// Resolve the host-local MCP OAuth store root once, before any child
 	// launch-env overlay, and carry it explicitly to spawned and resumed
@@ -547,10 +547,8 @@ func (r *hubRuntime) hubLaunchConfigRoot() (string, bool, error) {
 		}
 		return root, false, nil
 	}
-	// userdirs, not cmdutil: this one reports an unresolvable root as
-	// empty instead of substituting a relative path.
 	root = userdirs.DefaultConfigRoot()
-	if root == "" || !filepath.IsAbs(root) {
+	if root == "" {
 		return "", true, nil
 	}
 	return root, false, nil
@@ -779,7 +777,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		HubStateRoot:              cfg.HubStateRoot,
 		MCPOAuthStoreRoot:         r.mcpOAuthStoreRoot,
 		LaunchConfigRoot:          r.launchConfigRoot,
-		UserConfigRoot:            cmdutil.DefaultConfigRoot(),
+		UserConfigRoot:            userdirs.DefaultConfigRoot(),
 		NoLaunchConfigUserLayer:   r.noLaunchConfigUserLayer,
 		MachineRoots:              cfg.Roots,
 		PluginRoot:                r.pluginRoot,

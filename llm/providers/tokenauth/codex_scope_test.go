@@ -94,7 +94,7 @@ func TestCodexScopedPreservesCredentialsSeam(t *testing.T) {
 func TestCodexAuthScopeWithoutStateHomeIsAnError(t *testing.T) {
 	// Not parallel: uses t.Setenv.
 	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	c := &Codex{}
 	_, _, err := c.AuthScope(context.Background(), registry.Resolved{Instance: "openai-codex", Credential: registry.Credential{Source: "oauth"}})
 	if !errors.Is(err, userdirs.ErrNoStateHome) {
