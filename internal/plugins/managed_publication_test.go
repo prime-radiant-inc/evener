@@ -691,6 +691,21 @@ func TestAuditDropsLinksThatLeaveTheTree(t *testing.T) {
 	}
 }
 
+func TestAuditReportsUnreadableContent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission-based refusal is invisible to root")
+	}
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "secret", "entry"), "token")
+	if err := os.Chmod(filepath.Join(dir, "secret"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "secret"), 0o700) })
+	if _, err := auditPluginContent(dir); err == nil {
+		t.Fatal("an unreadable content tree passed the audit")
+	}
+}
+
 func TestRelForDiagnosticFallsBackToBaseOutsideRoot(t *testing.T) {
 	t.Parallel()
 	if got := relForDiagnostic("relative-root", "/absolute/path.md"); got != "path.md" {

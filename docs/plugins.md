@@ -63,7 +63,7 @@ Ask Evener:
 
 > Make a plugin from my release-check skill so I can share it with my team.
 
-A plugin is a folder with `.claude-plugin/plugin.json` and the parts beside it. Share the folder or a repository, or list it in a marketplace. Leave secrets out of it. Links that stay inside the plugin folder install as they are, and a link to a file elsewhere in the same repository installs as a copy of that file. Any other link is skipped, and the install says which.
+A plugin is a folder with `.claude-plugin/plugin.json` and the parts beside it. Share the folder or a repository, or list it in a marketplace. Leave secrets out of it. When Evener installs a copy of a plugin, it keeps only the links that resolve inside that copy. It skips every other link, and the install says which. A plugin listed in a marketplace folder on your machine is used in place, links and all.
 
 ## Add a delegate role
 

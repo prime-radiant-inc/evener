@@ -153,15 +153,17 @@ func fetchPluginSource(ctx context.Context, src Source, marketplaceRoot, destDir
 
 // resolveCatalogSource checks a catalog plugin source against the marketplace
 // that declared it and returns the directory to serve in place, or "" when the
-// source must be fetched. A relative or git-subdir path must stay inside its
-// repository and out of Git metadata. An absolute directory is honored only
-// from a directory marketplace, whose catalog the user keeps on this machine;
-// a fetched catalog cannot select local directories.
+// source must be fetched. A directory marketplace is a catalog the user keeps
+// on this machine, so its relative and absolute directory entries are served
+// in place wherever they point. Every other relative path, and every
+// git-subdir path, is copied out of a clone and must stay inside it and out of
+// its Git metadata; a fetched catalog cannot select local directories.
 func resolveCatalogSource(ref MarketplaceRef, src Source) (string, error) {
-	if (src.Rel || src.Kind == SourceGitSubdir) && (!filepath.IsLocal(src.Path) || hasGitComponent(src.Path)) {
+	local := ref.Source.Kind == SourceDirectory
+	if (src.Kind == SourceGitSubdir || (src.Rel && !local)) && (!filepath.IsLocal(src.Path) || hasGitComponent(src.Path)) {
 		return "", fmt.Errorf("plugin source path %q leaves its repository", src.Path)
 	}
-	if ref.Source.Kind == SourceDirectory {
+	if local {
 		switch {
 		case src.Rel:
 			return filepath.Join(ref.InstallLocation, src.Path), nil
@@ -275,14 +277,15 @@ func isHexPair(name string) bool {
 // skipped. A named pipe or other non-regular entry fails the copy rather than
 // blocking on its open.
 func copyTree(root, src, dst string) error {
-	src, contained := resolveInside(root, src)
-	if !contained {
-		return fmt.Errorf("plugin source %q leaves its repository", src)
-	}
 	info, err := sourceStat(src)
 	if err != nil {
 		return err
 	}
+	resolved, contained := resolveInside(root, src)
+	if !contained {
+		return fmt.Errorf("plugin source %q leaves its repository", src)
+	}
+	src = resolved
 	if !info.IsDir() {
 		return fmt.Errorf("source %q is not a directory", src)
 	}

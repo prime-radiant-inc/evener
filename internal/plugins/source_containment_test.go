@@ -2,6 +2,8 @@ package plugins
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -216,11 +218,11 @@ func TestInstallRefusesCatalogSourcesOutsideTheirRepository(t *testing.T) {
 	}
 }
 
-// TestDirectoryMarketplaceRelativeSourceStaysInside pins the same rule for a
-// marketplace read in place: a relative entry that climbs out of the
-// marketplace directory is refused, and an absolute directory entry, which
-// the user's own local catalog may name, is still served in place.
-func TestDirectoryMarketplaceRelativeSourceStaysInside(t *testing.T) {
+// TestDirectoryMarketplaceServesLocalEntriesInPlace pins that a marketplace
+// the user keeps on this machine may name plugin folders anywhere on it: a
+// relative entry beside the marketplace directory and an absolute directory
+// entry are both served in place.
+func TestDirectoryMarketplaceServesLocalEntriesInPlace(t *testing.T) {
 	_, outsideDir := writeOutsideSentinel(t)
 	writePlugin(t, outsideDir, "widget", nil)
 	dir := filepath.Join(t.TempDir(), "local")
@@ -235,14 +237,24 @@ func TestDirectoryMarketplaceRelativeSourceStaysInside(t *testing.T) {
 	m, ctx := newManagerCtx(t)
 	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceDirectory, Path: dir})
 
-	if entry, err := m.Install(ctx, "widget", "local"); err == nil {
-		t.Fatalf("a relative entry above the directory marketplace installed: %+v", entry)
+	for _, name := range []string{"widget", "elsewhere"} {
+		entry, err := m.Install(ctx, name, "local")
+		if err != nil {
+			t.Fatalf("%s: a local entry of a directory marketplace was refused: %v", name, err)
+		}
+		if filepath.Clean(entry.InstallPath) != filepath.Clean(outsideDir) {
+			t.Fatalf("%s: served from %q, want %q in place", name, entry.InstallPath, outsideDir)
+		}
 	}
-	entry, err := m.Install(ctx, "elsewhere", "local")
-	if err != nil {
-		t.Fatalf("an absolute directory entry of a directory marketplace was refused: %v", err)
-	}
-	if entry.InstallPath != outsideDir {
-		t.Fatalf("absolute directory entry served from %q, want %q in place", entry.InstallPath, outsideDir)
+}
+
+// TestCopyTreeReportsMissingSource pins that a source folder absent from its
+// repository fails the copy as not found, not as a containment refusal.
+func TestCopyTreeReportsMissingSource(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	err := copyTree(root, filepath.Join(root, "missing"), filepath.Join(t.TempDir(), "copied"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("copyTree(missing source) = %v, want not-exist", err)
 	}
 }
