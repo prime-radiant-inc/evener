@@ -285,7 +285,7 @@ function sourceIndexFromDataset(element: HTMLElement): number | undefined {
 
 function focusMetadataFor(el: HTMLElement): CapturedFocusMetadata | undefined {
   const active = el.ownerDocument.activeElement;
-  if (!(active instanceof HTMLElement)) return undefined;
+  if (!(active instanceof HTMLElement) || active === el || !el.contains(active)) return undefined;
   const anchor = Array.from(el.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).find(
     (candidate) => candidate === active || candidate.contains(active),
   );
