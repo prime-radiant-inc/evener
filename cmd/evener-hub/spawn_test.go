@@ -79,7 +79,7 @@ func TestBuildSpawnArgs(t *testing.T) {
 		"--state-dir":        "/Users/jesse/.local/state/evener/projects/foo",
 		"--run-dir":          "/Users/jesse/.cache/evener/run",
 		"--agents-doc":       "/Users/jesse/.config/evener/AGENTS.md",
-		"--addr":             "127.0.0.1:0",
+		"--addr":             rendezvous.UnixListenAddr,
 	}
 	got := pairsToMap(args)
 	for k, v := range want {
@@ -111,7 +111,7 @@ func TestBuildSpawnArgs_FromResolved(t *testing.T) {
 	got := buildSpawnArgs(req)
 	m := pairsToMap(got)
 	wantPairs := map[string]string{
-		"--addr":       "127.0.0.1:0",
+		"--addr":       rendezvous.UnixListenAddr,
 		"--dir":        "/wd",
 		"--state-dir":  "/st",
 		"--run-dir":    "/rn",
