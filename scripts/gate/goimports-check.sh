@@ -9,7 +9,7 @@
 # golangci-lint can run goimports too, but it starts a `go env` process for
 # each file. On macOS every start forks golangci-lint's multi-gigabyte process,
 # and the page faults that follow took most of the lint's CPU. The goimports
-# command asks once for all its files.
+# command asks once however many files it is given.
 set -euo pipefail
 
 case "${1:-}" in

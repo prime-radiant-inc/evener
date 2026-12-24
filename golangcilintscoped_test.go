@@ -155,9 +155,10 @@ func TestChangedLintSelectsChangedPackages(t *testing.T) {
 	}
 }
 
-// TestGoimportsCheckCoversItsFiles runs the goimports this workspace pins, so
-// it also proves that a finding, which goimports reports with exit status 0,
-// fails the check.
+// TestGoimportsCheckCoversItsFiles puts a stand-in for goimports behind the go
+// command, because building the real one can need the network. Like goimports
+// it exits 0 when it lists a file, so what is under test is which files real
+// git selects and that a finding or any failed command fails the check.
 func TestGoimportsCheckCoversItsFiles(t *testing.T) {
 	t.Parallel()
 	repo := newScopedLintRepo(t)
@@ -166,9 +167,16 @@ func TestGoimportsCheckCoversItsFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyRepositoryFile(t, self, repo, "scripts/gate/goimports-check.sh", 0o755)
+	tools := t.TempDir()
+	writeTestFile(t, filepath.Join(tools, "go"), []byte(`#!/bin/sh
+[ "$1 $2 $3" = "run golang.org/x/tools/cmd/goimports -l" ] || exit 9
+shift 3
+grep -q BROKEN "$@" && exit 1
+grep -l MIXED "$@" || :
+`), 0o755)
 	run := func(mode string) (string, error) {
 		cmd := lintScript(repo, "scripts/gate/goimports-check.sh", mode)
-		cmd.Env = append(cmd.Env, "GOWORK="+filepath.Join(self, "go.work"))
+		cmd.Env = append(cmd.Env, "PATH="+tools+":"+os.Getenv("PATH"))
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -186,8 +194,7 @@ func TestGoimportsCheckCoversItsFiles(t *testing.T) {
 		t.Helper()
 		writeTestFile(t, filepath.Join(repo, name), []byte(body), 0o644)
 	}
-	// gofmt accepts this import group; goimports splits it.
-	const mixed = "\n\nimport (\n\t\"fmt\"\n\t\"github.com/a/b\"\n)\n\nvar _ = fmt.Sprint(b.X)\n"
+	const mixed = " // MIXED\n"
 
 	check(nil)
 
@@ -211,7 +218,7 @@ func TestGoimportsCheckCoversItsFiles(t *testing.T) {
 	write("sub/deep/deep.go", "package deep"+mixed)
 	check(map[string][]string{"all": {"sub/deep/deep.go", "wire/wire.go"}, "changed": {"sub/deep/deep.go"}})
 
-	write("sub/deep/deep.go", "package deep\n\nfunc {\n")
+	write("sub/deep/deep.go", "package deep // BROKEN\n")
 	for _, mode := range []string{"all", "changed"} {
 		if out, err := run(mode); err == nil {
 			t.Errorf("%s: a failed goimports must fail the check\n%s", mode, out)
