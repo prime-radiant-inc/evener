@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/rendezvous"
@@ -1150,7 +1151,7 @@ func (f *daemonRetirementProcessFixture) dialDaemon() (*appwire.Client, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), f.watchdogBudget())
 	defer cancel()
-	transport, err := appwire.DialWebSocketWithHeaders(ctx, f.entry.Endpoint, nil, header)
+	transport, err := daemonprocess.DialAppWire(ctx, f.entry.Endpoint, nil, header)
 	if err != nil {
 		return nil, err
 	}

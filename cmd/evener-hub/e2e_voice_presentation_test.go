@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -167,18 +168,18 @@ func voicePresentationRetry(t *testing.T, f *voiceCorrectionStack, intent hubcor
 	if err != nil {
 		t.Fatal(err)
 	}
-	var address string
+	var endpoint string
 	header := http.Header{}
 	for _, entry := range entries {
 		if entry.InstanceID == f.instance && entry.WorkspaceRef == f.ref {
-			address = entry.Address
+			endpoint = entry.Endpoint
 			header.Set("Authorization", "Bearer "+entry.HubToken)
 		}
 	}
-	if address == "" {
+	if endpoint == "" {
 		t.Fatal("original daemon rendezvous missing")
 	}
-	transport, err := appwire.DialWebSocketWithHeaders(f.ctx, "ws://"+address+"/rpc", nil, header)
+	transport, err := daemonprocess.DialAppWire(f.ctx, endpoint, nil, header)
 	if err != nil {
 		t.Fatal(err)
 	}

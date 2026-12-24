@@ -791,7 +791,7 @@ func (p *Protocol) decodeStream(sctx context.Context, cancel context.CancelFunc,
 				return llm.NewStreamError(res.Instance, "responses stream stalled without completion", parseErr)
 			case parseErr != nil:
 				// The read failed. Surface its cause.
-				return llm.NewStreamError(res.Instance, "responses stream ended without completion", parseErr)
+				return transport.StreamReadError(res.Instance, "responses stream ended without completion", parseErr)
 			case !sawResponsesEvent:
 				// The stream closed cleanly, 200 OK, without a single event
 				// this decoder recognizes as the Responses API: the model

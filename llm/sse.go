@@ -15,7 +15,7 @@ import (
 // ErrSSEReadTimeout identifies a provider-owned timeout between stream reads.
 var ErrSSEReadTimeout = errors.New("stream read timeout")
 
-// ErrSSEEventTooLarge identifies an event that outgrew the configured bound
+// ErrSSEEventTooLarge identifies an event that outgrew [maxSSEEventBytes]
 // before it could be delivered.
 var ErrSSEEventTooLarge = errors.New("sse event too large")
 
@@ -54,7 +54,6 @@ type SSEEvent struct {
 
 type sseOptions struct {
 	streamReadTimeout time.Duration
-	maxEventBytes     int
 }
 
 // SSEOption configures ParseSSE behavior.
@@ -67,14 +66,14 @@ func WithStreamReadTimeout(d time.Duration) SSEOption {
 	return func(o *sseOptions) { o.streamReadTimeout = d }
 }
 
-// WithMaxEventBytes bounds one SSE event's data. A line, or a run of data lines
-// accumulated into one event, longer than n bytes fails the parse with
+// maxSSEEventBytes bounds one SSE event's data. A line, or a run of data lines
+// accumulated into one event, longer than this fails the parse with
 // [ErrSSEEventTooLarge] instead of buffering without bound. A line carries its
 // field prefix, so a data line that is exactly at the payload bound may exceed
-// it. A zero or negative n disables the bound.
-func WithMaxEventBytes(n int) SSEOption {
-	return func(o *sseOptions) { o.maxEventBytes = n }
-}
+// it. The largest real event is a closing event that repeats a whole reply
+// together with any images, a few tens of MiB at most. Decoded JSON takes far
+// more memory than its bytes, so the bound stays close above that.
+const maxSSEEventBytes = 64 << 20
 
 // eventTooLargeError names the bound that a streamed event exceeded.
 func eventTooLargeError(maxBytes int) error {
@@ -90,7 +89,7 @@ type readResult struct {
 // sseParser holds state for parsing SSE lines into events.
 type sseParser struct {
 	curEvent string
-	// maxEventBytes bounds the accumulated payload; zero disables the bound.
+	// maxEventBytes bounds the accumulated payload.
 	maxEventBytes int
 	// data accumulates the current event's payload, one data line at a time.
 	// flush hands it to the callback whole and starts the next event from nil,
@@ -139,7 +138,7 @@ const sseMaxEmptyReads = 100
 type sseLineScanner struct {
 	r io.Reader
 	// maxEventBytes rejects a line that outgrows the bound while still
-	// unbounded; zero disables the bound.
+	// unterminated.
 	maxEventBytes int
 	buf           []byte // bytes read, from the current line's first byte onward
 	at            int    // index in buf of the current line's first byte
@@ -171,7 +170,7 @@ func (s *sseLineScanner) next() ([]byte, error) {
 			// fill may already have buffered it together with the lines after it,
 			// and delivering those first would settle the stream before the
 			// violation is reported.
-			if s.maxEventBytes > 0 && len(line) > s.maxEventBytes {
+			if len(line) > s.maxEventBytes {
 				return nil, eventTooLargeError(s.maxEventBytes)
 			}
 			return line, nil
@@ -285,7 +284,7 @@ func (s *sseLineScanner) fill() error {
 	// A buffer holding complete lines can outgrow the bound without violating
 	// it: they are served and discarded one at a time. Only a run with no line
 	// terminator is accumulating without limit.
-	if s.maxEventBytes > 0 && len(s.buf)-s.at > s.maxEventBytes && !bytes.ContainsAny(s.buf[s.at:], "\r\n") {
+	if len(s.buf)-s.at > s.maxEventBytes && !bytes.ContainsAny(s.buf[s.at:], "\r\n") {
 		return eventTooLargeError(s.maxEventBytes)
 	}
 	if n == 0 && err == nil {
@@ -312,7 +311,7 @@ func (p *sseParser) processLine(line []byte, fn func(SSEEvent) error) (bool, err
 	case hasFieldPrefix(line, "data:"):
 		data := bytes.TrimLeft(line[len("data:"):], " ")
 		p.data = append(p.data, data...)
-		if p.maxEventBytes > 0 && len(p.data) > p.maxEventBytes {
+		if len(p.data) > p.maxEventBytes {
 			return false, eventTooLargeError(p.maxEventBytes)
 		}
 		p.data = append(p.data, '\n')
@@ -330,10 +329,12 @@ func hasFieldPrefix(line []byte, prefix string) bool {
 
 // ParseSSE parses Server-Sent Events from r and invokes fn for each complete event.
 // It handles "event:" and "data:" lines and emits an event on blank-line boundaries.
-// The caller retains ownership of r: ParseSSE never closes it. With a read
-// timeout, a background read may remain blocked after ParseSSE returns; callers
-// must close or otherwise interrupt their reader to release it. An arbitrary
-// borrowed io.Reader cannot be forcibly interrupted by this parser.
+// An event longer than maxSSEEventBytes fails the parse with
+// [ErrSSEEventTooLarge]. The caller retains ownership of r: ParseSSE never
+// closes it. With a read timeout, a background read may remain blocked after
+// ParseSSE returns; callers must close or otherwise interrupt their reader to
+// release it. An arbitrary borrowed io.Reader cannot be forcibly interrupted
+// by this parser.
 func ParseSSE(ctx context.Context, r io.Reader, fn func(ev SSEEvent) error, opts ...SSEOption) error {
 	var cfg sseOptions
 	for _, o := range opts {
@@ -342,10 +343,10 @@ func ParseSSE(ctx context.Context, r io.Reader, fn func(ev SSEEvent) error, opts
 
 	// Fast path: no stream-read timeout — use the simple blocking loop.
 	if cfg.streamReadTimeout <= 0 {
-		return parseSSEBlocking(ctx, r, fn, cfg.maxEventBytes)
+		return parseSSEBlocking(ctx, r, fn, maxSSEEventBytes)
 	}
 
-	return parseSSEWithTimeout(ctx, r, fn, cfg.streamReadTimeout, cfg.maxEventBytes)
+	return parseSSEWithTimeout(ctx, r, fn, cfg.streamReadTimeout, maxSSEEventBytes)
 }
 
 // parseSSEBlocking is the original blocking implementation, used when no

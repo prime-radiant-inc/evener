@@ -12,7 +12,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -359,7 +358,6 @@ type acpMCPPolicy struct {
 // helper's call is admitted, and only with this binding's grant. The grant is
 // minted for this live binding, kept in memory, and never persisted or logged.
 type acpMCPService struct {
-	dir        string
 	addr       string
 	grant      string
 	server     *http.Server
@@ -415,19 +413,12 @@ type acpMCPService struct {
 // seam, so the service shares the worker's lifecycle. A failed setup admits
 // nothing.
 func startACPMCPService(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), policy acpMCPPolicy, promptLive func() bool, activeTurn func() string, cwd, stateDir, sessionID string, tasks *taskpkg.TaskStore, emit func(events.SessionEvent), steer func(text, kind string) error) (*acpMCPService, error) {
-	// A Unix socket address is length-bounded, so the service's directory must
-	// be short: the ambient temp dir can be far longer than the limit.
-	dir, err := os.MkdirTemp("/tmp", "evr-")
+	listener, err := listenPrivateSocket(ctx, listen, "m")
 	if err != nil {
-		return nil, err
-	}
-	listener, err := listen(ctx, "unix", filepath.Join(dir, "m"))
-	if err != nil {
-		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	serviceCtx, serviceCancel := context.WithCancel(ctx)
-	s := &acpMCPService{dir: dir, addr: listener.Addr().String(), grant: rand.Text(), cancel: serviceCancel, finished: make(chan struct{}), policy: policy, promptLive: promptLive, activeTurn: activeTurn, cwd: cwd, stateDir: stateDir, sessionID: sessionID, tasks: tasks, emit: emit, steer: steer, audit: newMCPMemoryAuditWriter()}
+	s := &acpMCPService{addr: listener.Addr().String(), grant: rand.Text(), cancel: serviceCancel, finished: make(chan struct{}), policy: policy, promptLive: promptLive, activeTurn: activeTurn, cwd: cwd, stateDir: stateDir, sessionID: sessionID, tasks: tasks, emit: emit, steer: steer, audit: newMCPMemoryAuditWriter()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /call", s.answerCall)
 	mux.HandleFunc("GET /tools", s.answerTools)
@@ -1831,8 +1822,9 @@ func decodeDelegateCursor(cursor, run string) (int, error) {
 	return decoded.Offset, nil
 }
 
-// Close ends the service, cancels and drains any in-flight tool executions,
-// and removes its private socket directory; it is safe to call more than once.
+// Close ends the service, which removes its private socket directory, and
+// cancels and drains any in-flight tool executions; it is safe to call more
+// than once.
 func (s *acpMCPService) Close() {
 	if s == nil {
 		return
@@ -1847,6 +1839,5 @@ func (s *acpMCPService) Close() {
 		_ = s.server.Close()
 		<-s.finished
 		s.inflight.Wait()
-		_ = os.RemoveAll(s.dir)
 	})
 }

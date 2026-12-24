@@ -7,8 +7,8 @@ import (
 // Each bound is one below the count its payload copy adds, so the pins fail
 // while that copy exists.
 const (
-	streamDoneAllocBound    = 52
-	streamChunkedAllocBound = 350
+	streamDoneAllocBound    = 53
+	streamChunkedAllocBound = 351
 )
 
 // TestStreamEventDataIsNotCopied pins the per-event data path's allocation

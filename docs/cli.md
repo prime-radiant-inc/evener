@@ -81,7 +81,7 @@ Each command has its own flags: run `evener COMMAND --help`. The one-shot option
 
 | Command | Use |
 | --- | --- |
-| `serve` | Run one session's HTTP/AppWire daemon. Default address: `127.0.0.1:9131`. |
+| `serve` | Run one session's HTTP/AppWire daemon. Default address: `127.0.0.1:9131`; `--addr unix` serves on an owner-only socket in the run directory. |
 | `hub` | Run the web app and route clients to sessions. Subcommands: `attach`, `endpoint`, `login-url`, `restart`. See [Run the hub](evener-hub.md). |
 | `launch-check` | Validate a provider/model before starting work. |
 | `models` | `list`, `inspect`, `refresh`: the model registry. |
