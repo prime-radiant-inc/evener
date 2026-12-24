@@ -80,6 +80,10 @@ func clientMutationProjection(snapshot clientMutationSnapshot) (appwire.QueueSta
 			(pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue) {
 			continue
 		}
+		// Clients render this projection as the user's own unsent input.
+		if pending.Method == clientMutationMethodSessionMessage {
+			continue
+		}
 		pending.Input = cloneClientMutationInput(pending.Input)
 		pendingFileInputMetadata(pending.Input, snapshot.Journal[id].Files)
 		pending.QueueEntryIDs = append([]string(nil), pending.QueueEntryIDs...)
@@ -207,6 +211,7 @@ func (s *Session) hasPendingUserInputToRun() bool {
 	// store's serializer must never wait on s.mu.
 	inFlight := s.steeringInFlightSample()
 	steeringRunnable := s.hasPendingUserSteering() && !s.steeringParkedNow()
+	askPending := s.HasPendingAsk()
 	runnable := false
 	store.read(func(snapshot *clientMutationSnapshot) {
 		if queueHeadClaimable(snapshot) {
@@ -216,7 +221,7 @@ func (s *Session) hasPendingUserInputToRun() bool {
 		if !steeringRunnable || !steeringCarrierRailOpen(snapshot) {
 			return
 		}
-		_, turnID := claimableSteeringCarrier(snapshot, inFlight)
+		_, turnID := claimableSteeringCarrier(snapshot, inFlight, askPending)
 		runnable = turnID != ""
 	})
 	return runnable
@@ -413,12 +418,13 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 	// the serializer never waits on s.mu.
 	writer := s.attachedTranscript()
 	answerToTurnIDs := s.pendingAnswerTurnIDs()
+	askPending := s.HasPendingAsk()
 	var carrier queuedInput
 	err := s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
 		if !steeringCarrierRailOpen(snapshot) {
 			return nil
 		}
-		if id, turnID := claimableSteeringCarrier(snapshot, inFlight); turnID != "" {
+		if id, turnID := claimableSteeringCarrier(snapshot, inFlight, askPending); turnID != "" {
 			// The refusal is part of the claim decision, on the generation this
 			// claim commits against. Returning it from the mutation is what
 			// keeps the refusal from committing anything -- a nil return would
@@ -426,7 +432,8 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 			if refusal := s.refuseOnUnhealthyTranscript(writer); refusal != nil {
 				return refusal
 			}
-			if steeringAnswersAsk(events.SteeringSourceUser, steeringOriginFromJournal(snapshot.Journal, id), "") {
+			origin := steeringOriginFromJournal(snapshot.Journal, id)
+			if steeringAnswersAsk(origin.source(), origin, "") {
 				record := snapshot.Journal[id]
 				if resolution := record.Preconditions.askResolution(); resolution != nil {
 					record.AnswerToTurnIDs = askResolutionTurnIDs(resolution, turnID)
@@ -481,13 +488,20 @@ func steeringCarrierRailOpen(snapshot *clientMutationSnapshot) bool {
 // is appending, or one whose append landed and whose incorporation write the
 // store refused, is accepted in the store and absent from the queue. A carrier
 // claimed for it would drain nothing of its own, so it is not eligible.
-func claimableSteeringCarrier(snapshot *clientMutationSnapshot, inFlight map[string]string) (clientMutationID, turnID string) {
+//
+// A carrier enters as user input, which a pending ask_user question accepts.
+// While askPending, another session's message is therefore not eligible: it
+// waits for the turn that carries the user's answer.
+func claimableSteeringCarrier(snapshot *clientMutationSnapshot, inFlight map[string]string, askPending bool) (clientMutationID, turnID string) {
 	for _, id := range snapshot.SteeringOrder {
 		pending, exists := snapshot.PendingExecutions[id]
 		if !exists || pending.ExecutionState != "accepted" || pending.TurnID == "" {
 			continue
 		}
 		if _, ok := inFlight[id]; ok {
+			continue
+		}
+		if askPending && pending.Method == clientMutationMethodSessionMessage {
 			continue
 		}
 		return id, pending.TurnID
@@ -1288,7 +1302,7 @@ func reserveClientMutationTurnID(snapshot *clientMutationSnapshot, record *clien
 // result rather than repeating the switch.
 func acceptedClientMutationProjection(method string) appwire.MutationProjectionState {
 	switch method {
-	case clientMutationMethodNotesHumanSet, clientMutationMethodStart,
+	case clientMutationMethodNotesHumanSet, clientMutationMethodSessionMessage, clientMutationMethodStart,
 		clientMutationMethodSteer,
 		clientMutationMethodQueue,
 		clientMutationMethodDrain,
@@ -1514,7 +1528,8 @@ func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessa
 			Images:       queued.Images,
 			SkillNames:   queued.SkillNames,
 			CommandNames: queued.CommandNames,
-			Source:       events.SteeringSourceUser,
+			Source:       origin.source(),
+			Provenance:   peerMessageProvenance(snapshot.Journal[id]),
 			// The kind survives the restart because it rode the durable
 			// journal record (see SteeringKind on clientMutationRecord),
 			// not the reflected in-memory entry. Plain user steering

@@ -254,7 +254,7 @@ func headlessSteeringInputs(snapshot *clientMutationSnapshot) []HeadlessSteering
 			StableTurnID:         pending.TurnID,
 			Text:                 rebuiltSteeringText(origin, queued.Text),
 			Actor:                schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
-			Source:               events.SteeringSourceUser,
+			Source:               origin.source(),
 			SteeringKind:         origin.steeringKind(),
 			ConversationInputIDs: slices.Clone(snapshot.Journal[id].ConversationInputIDs),
 		})
@@ -384,7 +384,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn() (HeadlessInputClaim, bool,
 		}
 		// 3. Pending user steering carrier.
 		if steeringCarrierRailOpen(snapshot) {
-			if id, turnID := claimableSteeringCarrier(snapshot, nil); id != "" && turnID != "" {
+			if id, turnID := claimableSteeringCarrier(snapshot, nil, false); id != "" && turnID != "" {
 				steering := headlessSteeringInputs(snapshot)
 				if len(steering) > 0 {
 					snapshot.ActiveTurnID = turnID
@@ -442,20 +442,16 @@ func (s *HeadlessClientMutationStore) IncorporateClaim(claim HeadlessInputClaim)
 				snapshot.PendingExecutions[claim.ClientMutationID] = pending
 			}
 		}
+		deliveredDaemon := make(map[string]bool)
 		for _, steer := range claim.Steering {
-			if steer.Source != events.SteeringSourceUser {
+			if steer.Source == "" {
+				deliveredDaemon[steer.ClientMutationID] = true
 				continue
 			}
 			if _, ok := snapshot.PendingExecutions[steer.ClientMutationID]; !ok {
 				continue
 			}
 			finalizeSteeringInSnapshot(snapshot, steer.ClientMutationID, "incorporated")
-		}
-		deliveredDaemon := make(map[string]bool)
-		for _, steer := range claim.Steering {
-			if steer.Source != events.SteeringSourceUser {
-				deliveredDaemon[steer.ClientMutationID] = true
-			}
 		}
 		if len(deliveredDaemon) > 0 {
 			snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry headlessDaemonSteering) bool {

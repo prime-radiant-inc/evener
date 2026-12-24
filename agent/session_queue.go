@@ -1150,7 +1150,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	t.ClientMutationID = msg.ClientMutationID
 	t.Files = cloneAttachedFiles(msg.Files)
 	attachVoicePresentation(&t, msg.VoicePresentation, msg.ClientMutationID)
-	if msg.ClientMutationID != "" || msg.Source == events.SteeringSourceUser {
+	if msg.Source == events.SteeringSourceUser || (msg.ClientMutationID != "" && msg.Source != events.SteeringSourcePeer) {
 		t.ConversationInputIDs = s.conversationInputIDs(msg.ClientMutationID)
 	}
 	t.Actor = msg.Actor
@@ -1500,10 +1500,14 @@ func (s *Session) hasPendingUserSteering() bool {
 }
 
 // hasPendingUserSteeringLocked is hasPendingUserSteering for a caller holding
-// s.mu.
+// s.mu. Another session's message starts a turn too, except while a question to
+// the user is pending: it then waits for the turn that carries their answer.
 func (s *Session) hasPendingUserSteeringLocked() bool {
 	for _, msg := range s.steeringQueue {
 		if msg.Source == events.SteeringSourceUser {
+			return true
+		}
+		if msg.Source == events.SteeringSourcePeer && len(s.askPending) == 0 {
 			return true
 		}
 	}
