@@ -1,6 +1,9 @@
 package cilanes
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // A lane is one CI job, or one cell of a job's matrix, that a pull request
 // may skip. Jobs absent from the catalog always run.
@@ -29,7 +32,9 @@ func (l lane) id() string {
 }
 
 const (
+	repoPackage      = "."
 	hubPackage       = "cmd/evener-hub"
+	cliPackage       = "cmd/evener"
 	devBinaryPackage = "cmd/evener-dev/bin"
 )
 
@@ -45,14 +50,27 @@ func isPackage(dirs ...string) func(string, string) bool {
 	return func(dir, _ string) bool { return slices.Contains(dirs, dir) }
 }
 
+// internalRootPackage is the root module's internal part.
+func internalRootPackage(dir, moduleDir string) bool {
+	return moduleDir == "." && strings.HasPrefix(dir, "internal/")
+}
+
+// otherRootPackage is the root module's rest part: every package no other part
+// runs.
+func otherRootPackage(dir, moduleDir string) bool {
+	return moduleDir == "." && !internalRootPackage(dir, moduleDir) &&
+		!slices.Contains([]string{repoPackage, hubPackage, cliPackage}, dir)
+}
+
 // catalog lists the skippable lanes in ci.yml's job order, with what each
 // one runs. web-unit runs the frontend gate through the dev binary, and
 // web-browser runs the Playwright E2E smoke suite against the built hub and
 // evener-dev web-e2e-server; static-build's make build compiles the frontend
-// into the hub. The matrix
-// lanes mirror make test's TEST_SCOPE and make test-race's RACE_SCOPE and
-// RACE_ROOT_PART, and race-module-shards splits the agent module across two
-// cells by RACE_AGENT_PART. make fuzz replays the seed corpus in every module.
+// into the hub. The per-cell lanes mirror make test's TEST_SCOPE and
+// TEST_ROOT_PART and make test-race's RACE_SCOPE, RACE_ROOT_PART and
+// RACE_AGENT_PART. web-unit and native are matrix jobs whose cells split one
+// suite, so each runs or skips whole. make fuzz replays the seed corpus in
+// every module.
 var catalog = []lane{
 	{job: "web-unit", typeScript: true, runsPackage: isPackage(devBinaryPackage)},
 	{job: "web-browser", typeScript: true, runsPackage: isPackage(hubPackage, devBinaryPackage)},
@@ -62,12 +80,25 @@ var catalog = []lane{
 	{job: "lint-golangci", goSource: true},
 	{job: "lint-tagged", goSource: true},
 	{job: "fuzz-checks", goSource: true},
-	{job: "race-root-parts", cell: "hub", runsPackage: isPackage(hubPackage)},
-	{job: "race-root-parts", cell: "rest", runsPackage: func(dir, m string) bool { return m == "." && dir != hubPackage }},
+	{job: "race-root-parts", cell: "hub-1", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-2", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-3", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-4", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "cli", runsPackage: isPackage(cliPackage)},
+	{job: "race-root-parts", cell: "repo", runsPackage: isPackage(repoPackage)},
+	{job: "race-root-parts", cell: "internal", runsPackage: internalRootPackage},
+	{job: "race-root-parts", cell: "rest", runsPackage: otherRootPackage},
 	{job: "race-module-shards", cell: "agent-1", runsPackage: inModule("agent")},
 	{job: "race-module-shards", cell: "agent-2", runsPackage: inModule("agent")},
+	{job: "race-module-shards", cell: "agent-3", runsPackage: inModule("agent")},
+	{job: "race-module-shards", cell: "agent-subpackages", runsPackage: inModule("agent")},
 	{job: "race-module-shards", cell: "nonagent", runsPackage: outsideModules(".", "agent")},
-	{job: "tests-parts", cell: "root", runsPackage: inModule(".")},
+	{job: "tests-parts", cell: "root-hub-1", runsPackage: isPackage(hubPackage)},
+	{job: "tests-parts", cell: "root-hub-2", runsPackage: isPackage(hubPackage)},
+	{job: "tests-parts", cell: "root-cli", runsPackage: isPackage(cliPackage)},
+	{job: "tests-parts", cell: "root-repo", runsPackage: isPackage(repoPackage)},
+	{job: "tests-parts", cell: "root-internal", runsPackage: internalRootPackage},
+	{job: "tests-parts", cell: "root-rest", runsPackage: otherRootPackage},
 	{job: "tests-parts", cell: "nonroot", runsPackage: outsideModules(".")},
 	{job: "hub-integration", runsPackage: isPackage(hubPackage)},
 	{job: "fuzz", runsPackage: func(string, string) bool { return true }},

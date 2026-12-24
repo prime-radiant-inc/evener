@@ -201,6 +201,25 @@ SCOPE_MODULES_nonroot := $(filter-out .,$(GO_MODULES))
 SCOPE_MODULES_agent := $(filter agent,$(GO_MODULES))
 SCOPE_MODULES_nonagent := $(filter-out . agent,$(GO_MODULES))
 TEST_SCOPE ?= all
+TEST_ROOT_PART ?= all
+
+# $(call root_part_toggles,SCOPE,PART) is the shell that exports the toggles
+# running one part of the root module (scripts/lib/gate-root-shards.sh). CI
+# gives each part its own runner: hub-k/m is part k of m of cmd/evener-hub's
+# shards, cli is cmd/evener's shards, repo the repository's own test package,
+# internal the packages under internal/, and rest every other package. all
+# leaves the caller's toggles alone.
+define root_part_toggles
+case "$(2)" in \
+		all) ;; \
+		hub-*/*) export CLI_SHARDS=elsewhere ROOT_REST=0 HUB_SHARD_NO_SURVEY=1 HUB_SHARD_PART="$(patsubst hub-%,%,$(2))";; \
+		cli) export HUB_SHARDS=elsewhere ROOT_REST=0;; \
+		repo) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=repo;; \
+		internal) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=internal;; \
+		rest) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=others;; \
+		*) echo "make $@: the root module's part must be all, hub-k/m, cli, repo, internal, or rest (got $(2))" >&2; exit 2;; esac; \
+		test "$(2)" = all || test "$(1)" = root || { echo "make $@: a root module part ($(2)) needs the root scope (got $(1))" >&2; exit 2; }
+endef
 
 # test covers the Go modules AND the frontend. The frontend gate runs as a third
 # concurrent stream inside run-module-tests.sh (MAKE is passed through so it can
@@ -222,11 +241,15 @@ TEST_SCOPE ?= all
 ##   fuzz-family tests, even at reduced depth. WEB=0 skips the frontend
 ##   stream.
 ##   TEST_SCOPE picks the Go modules: all (default), root (the root module
-##   alone) or nonroot (every other module); CI runs root and nonroot on
-##   separate runners.
+##   alone) or nonroot (every other module). TEST_ROOT_PART (root scope only)
+##   splits the root module: all (default), hub-k/m (part k of m of
+##   cmd/evener-hub's shards), cli (cmd/evener), repo (the repository's own
+##   test package), internal (the packages under internal/), or rest (every
+##   other root package). CI runs each on its own runner.
 ## fails-when: Any module, frontend stream, or setup failure is nonzero.
 test:
 	@case "$(TEST_SCOPE)" in all|root|nonroot) ;; *) echo "make test: TEST_SCOPE must be all, root, or nonroot (got $(TEST_SCOPE))" >&2; exit 2;; esac; \
+		$(call root_part_toggles,$(TEST_SCOPE),$(TEST_ROOT_PART)); \
 		MODULES="$(strip $(SCOPE_MODULES_$(TEST_SCOPE)))" MAKE="$(MAKE)" scripts/gate/run-module-tests.sh -short -count=1
 
 # merge-approval-gate is the canonical serial post-merge gate. Keep the
@@ -276,28 +299,25 @@ RACE_AGENT_PART ?= all
 ##   cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub
 ##   shards, no cost survey: under -race the survey costs as much as the run).
 ##   RACE_SCOPE defaults to all; CI uses the
-##   explicit root scope plus two agent parts and nonagent on separate
-##   runners. The two
-##   new scopes derive from GO_MODULES; nonroot remains the local aggregate.
-##   RACE_ROOT_PART (root scope only) splits the root module across runners:
-##   all (default), hub (only cmd/evener-hub's shards), or rest (everything
-##   else in the root module). RACE_AGENT_PART (agent scope only) splits the
-##   agent module the same way: all (default, one unsharded go test) or k/m,
-##   which runs part k of m of 8 equally weighted agent shards, the module's
-##   subpackages riding with the last part.
+##   root, agent and nonagent scopes, the first two in parts, each on its own
+##   runner. The agent and nonagent scopes derive from GO_MODULES; nonroot
+##   remains the local aggregate. RACE_ROOT_PART (root scope only) splits the
+##   root module as make test's TEST_ROOT_PART does. RACE_AGENT_PART (agent scope only) splits the
+##   agent module: all (default, one unsharded go test), k/m,
+##   which runs part k of m of its equally weighted agent shards, or
+##   subpackages, which runs the module's other packages.
 ## fails-when: Any race report, test failure, or setup failure is nonzero.
 test-race:
 	@case "$(RACE_SCOPE)" in all|root|nonroot|agent|nonagent) ;; *) echo "make test-race: RACE_SCOPE must be all, root, nonroot, agent, or nonagent (got $(RACE_SCOPE))" >&2; exit 2;; esac; \
-		case "$(RACE_ROOT_PART)" in all) hub=1; cli=1; rest=1;; hub) hub=1; cli=elsewhere; rest=0;; rest) hub=elsewhere; cli=1; rest=1;; *) echo "make test-race: RACE_ROOT_PART must be all, hub, or rest (got $(RACE_ROOT_PART))" >&2; exit 2;; esac; \
-		test "$(RACE_ROOT_PART)" = all || test "$(RACE_SCOPE)" = root || { echo "make test-race: RACE_ROOT_PART=$(RACE_ROOT_PART) needs RACE_SCOPE=root" >&2; exit 2; }; \
-		case "$(RACE_AGENT_PART)" in all) agent=0; agent_part=;; */*) agent=1; agent_part="$(RACE_AGENT_PART)";; *) echo "make test-race: RACE_AGENT_PART must be all or k/m (got $(RACE_AGENT_PART))" >&2; exit 2;; esac; \
+		$(call root_part_toggles,$(RACE_SCOPE),$(RACE_ROOT_PART)); \
+		case "$(RACE_AGENT_PART)" in all) agent=0; agent_part=; agent_rest=1;; */*) agent=1; agent_part="$(RACE_AGENT_PART)"; agent_rest=0;; subpackages) agent=elsewhere; agent_part=; agent_rest=1;; *) echo "make test-race: RACE_AGENT_PART must be all, k/m, or subpackages (got $(RACE_AGENT_PART))" >&2; exit 2;; esac; \
 		test "$(RACE_AGENT_PART)" = all || test "$(RACE_SCOPE)" = agent || { echo "make test-race: RACE_AGENT_PART=$(RACE_AGENT_PART) needs RACE_SCOPE=agent" >&2; exit 2; }; \
 		modules="$(strip $(SCOPE_MODULES_$(RACE_SCOPE)))"; \
 		test -n "$$modules" || { echo "make test-race: RACE_SCOPE=$(RACE_SCOPE) selects no modules from GO_MODULES" >&2; exit 2; }; \
-		MODULES="$$modules" WEB=0 AGENT_SHARDS=$$agent AGENT_PARALLEL=6 \
+		MODULES="$$modules" WEB=0 AGENT_SHARDS=$$agent AGENT_REST=$$agent_rest AGENT_PARALLEL=6 \
 		AGENT_SHARD_NO_SURVEY=1 AGENT_SHARD_PART=$$agent_part \
 		EVENER_GATE_KEEP_HUB_INTEGRATION=1 \
-		HUB_SHARDS=$$hub CLI_SHARDS=$$cli ROOT_REST=$$rest HUB_SHARD_COUNT=12 HUB_SHARD_NO_SURVEY=1 CLI_SHARD_NO_SURVEY=1 \
+		HUB_SHARD_COUNT=$${HUB_SHARD_COUNT:-12} HUB_SHARD_NO_SURVEY=1 CLI_SHARD_NO_SURVEY=1 \
 		scripts/gate/run-module-tests.sh -race -short -count=1
 
 ## go vet across every non-fuzz workspace module.

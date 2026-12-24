@@ -1191,7 +1191,7 @@ func TestCheckedInTimingBudgetEnforcesPackageRatios(t *testing.T) {
 
 // TestCheckedInTimingBudgetAcceptsHealthyWebMeasurement pairs with the test
 // above: with the ratios armed, the "web" row must be a CI-class number, so a
-// healthy web-unit measurement (the slowest seen was 547.26s) passes.
+// healthy frontend measurement (the slowest seen was 547.26s) passes.
 func TestCheckedInTimingBudgetAcceptsHealthyWebMeasurement(t *testing.T) {
 	dir := t.TempDir()
 	measured := filepath.Join(dir, "measured.tsv")
@@ -1203,7 +1203,7 @@ func TestCheckedInTimingBudgetAcceptsHealthyWebMeasurement(t *testing.T) {
 }
 
 // TestTimingTSVLibParsesFromAnyDirectoryWithoutRepoRoot pins the way CI's
-// web-unit lane uses the lib: sourced in a bare step by a relative path, with
+// timing-budget job uses the lib: sourced in a bare step by a relative path, with
 // no repo_root set and a report path relative to the caller's directory, after
 // the caller has changed directory. The lib must find its own checkout and read
 // the report where the caller meant it.
