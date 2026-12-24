@@ -522,7 +522,14 @@ export function VirtualList({
               const selfWrite = selfWriteRef.current;
               if (selfWrite !== null) {
                 selfWriteRef.current = null;
-                publish(Math.abs(offset - selfWrite.target) <= 1.5 ? selfWrite.target : offset, isScrolling);
+                // A measured adjustment is already in the core's offset. Let it
+                // consume the write without starting a scroll and a second
+                // layout when the scroll settles. Keep an active gesture active.
+                const echo = offset === selfWrite.target && offset === instance.scrollOffset;
+                publish(
+                  Math.abs(offset - selfWrite.target) <= 1.5 ? selfWrite.target : offset,
+                  isScrolling && (!echo || instance.isScrolling),
+                );
               } else {
                 if (isScrolling) {
                   // A reader's own scroll re-baselines the reading point here,
