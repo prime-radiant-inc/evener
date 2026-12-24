@@ -8,7 +8,7 @@
 #   golangci-lint-scoped.sh changed 'PATTERN...' 'APPWIRE_PATTERN...'
 #       The main and AppWire configs on packages whose Go files differ from the
 #       merge base with origin/main, uncommitted and untracked files included.
-#       Everything, if the linter's version or configuration differs.
+#       Everything, if .golangci*.yml or .tool-versions differs.
 #
 # Candidates are intersected with what `go list` finds for the patterns, so
 # deleted packages, testdata and other modules drop out exactly as they do from
@@ -21,6 +21,7 @@ lint=scripts/lib/golangci-lint-serial.sh
 lint_packages_of() {
 	local files=$1 tag=$2 patterns=$3 listed packages
 	shift 3
+	[ -n "$patterns" ] || { echo "golangci-lint: no package patterns given" >&2; return 2; }
 	# shellcheck disable=SC2086 # patterns is a word list
 	listed=$(go list -find -tags "$tag" -f '{{.Dir}}' $patterns)
 	packages=$(ROOT=$PWD awk '

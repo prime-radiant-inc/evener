@@ -52,14 +52,19 @@ func newScopedLintRepo(t *testing.T) string {
 	return repo
 }
 
+// lintScript is one of the fixture's scripts, found and run as Make would.
+func lintScript(repo, script string, args ...string) *exec.Cmd {
+	cmd := exec.Command(script, args...)
+	cmd.Dir = repo
+	cmd.Env = append(gittest.Env(), "PWD="+repo, "PATH="+filepath.Join(repo, "bin")+":"+os.Getenv("PATH"),
+		"XDG_CACHE_HOME="+filepath.Join(repo, "cache"), "GOWORK=", "GOFLAGS=", "GOTMPDIR=")
+	return cmd
+}
+
 // runScopedLint returns the arguments of each golangci-lint run.
 func runScopedLint(t *testing.T, repo string, args ...string) (runs []string, output string, err error) {
 	t.Helper()
-	cmd := exec.Command("scripts/gate/golangci-lint-scoped.sh", args...)
-	cmd.Dir = repo
-	cmd.Env = append(gittest.Env(), "PWD="+repo, "PATH="+filepath.Join(repo, "bin")+":"+os.Getenv("PATH"),
-		"XDG_CACHE_HOME="+filepath.Join(repo, "cache"), "GOWORK=", "GOFLAGS=")
-	out, err := cmd.CombinedOutput()
+	out, err := lintScript(repo, "scripts/gate/golangci-lint-scoped.sh", args...).CombinedOutput()
 	for line := range strings.Lines(string(out)) {
 		if run, ok := strings.CutPrefix(line, "RUN run --allow-serial-runners "); ok {
 			runs = append(runs, strings.TrimSpace(run))
@@ -96,6 +101,9 @@ func TestTaggedLintSelectsPackagesWithTaggedStructTags(t *testing.T) {
 		t.Fatalf("runs = %q, err = %v; want %q\n%s", runs, err, want, out)
 	}
 
+	if runs, out, err = runScopedLint(t, repo, "tagged", "eval", "./missing/..."); err == nil {
+		t.Fatalf("runs = %q; a failed package listing must fail the lint\n%s", runs, out)
+	}
 	if err := os.RemoveAll(filepath.Join(repo, ".git")); err != nil {
 		t.Fatal(err)
 	}
@@ -147,40 +155,32 @@ func TestChangedLintSelectsChangedPackages(t *testing.T) {
 
 // TestGolangciLintRunsShareOneLockDirectory pins what makes golangci-lint's
 // own lock, a file in its TMPDIR, cover sessions with different TMPDIRs, and
-// that a run which may have to wait for it says so past a captured stderr.
+// that a run says past a captured stderr whether it is waiting for it.
 func TestGolangciLintRunsShareOneLockDirectory(t *testing.T) {
 	t.Parallel()
 	repo := newScopedLintRepo(t)
 	run := func(tmp string) (lockDir, notice string) {
 		t.Helper()
-		cmd := exec.Command("bash", "-c", `scripts/lib/golangci-lint-serial.sh ./... 9>&2 2>/dev/null`)
-		cmd.Dir = repo
-		cmd.Env = append(gittest.Env(), "PATH="+filepath.Join(repo, "bin")+":"+os.Getenv("PATH"),
-			"XDG_CACHE_HOME="+filepath.Join(repo, "cache"), "TMPDIR="+tmp, "GOTMPDIR=")
+		cmd := lintScript(repo, "bash", "-c", "scripts/lib/golangci-lint-serial.sh ./... 9>&2 2>/dev/null")
+		cmd.Env = append(cmd.Env, "TMPDIR="+tmp)
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("%v\n%s", err, stderr.String())
-		}
 		_, env, _ := strings.Cut(string(out), "ENV ")
 		dirs := strings.Fields(env)
-		if len(dirs) != 2 || dirs[1] != tmp {
-			t.Fatalf("the go command's scratch moved from %s: %q", tmp, out)
+		if err != nil || len(dirs) != 2 || dirs[1] != tmp {
+			t.Fatalf("err = %v, want the go command's scratch left in %s: %q\n%s", err, tmp, out, stderr.String())
 		}
 		return dirs[0], stderr.String()
 	}
 
-	first, notice := run(t.TempDir())
-	if notice != "" {
-		t.Errorf("a run with nothing to wait for printed %q", notice)
-	}
+	first, starting := run(t.TempDir())
 	writeTestFile(t, filepath.Join(first, "golangci-lint.lock"), nil, 0o600)
-	second, notice := run(t.TempDir())
+	second, waiting := run(t.TempDir())
 	if first != second {
 		t.Errorf("two TMPDIRs lock in %s and %s; they must share one directory", first, second)
 	}
-	if notice == "" {
-		t.Error("a run that finds the lock file printed nothing")
+	if starting == "" || waiting == "" || starting == waiting {
+		t.Errorf("a waiting run cannot be told from a starting one: %q and %q", waiting, starting)
 	}
 }

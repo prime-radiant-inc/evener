@@ -431,6 +431,7 @@ func TestLintSweepsAreMergedPerBuildRegime(t *testing.T) {
 	// loop re-expanded by make multiplies them. (A shell for-loop prints
 	// its body once under -n, so that shape is caught by the sweep-pattern
 	// assertion below instead.)
+	sweep := " " + strings.Join(mergedSweepModules, " ")
 	laneRegimes := map[string]struct {
 		vetInvocations   []string
 		vetRunCount      int
@@ -446,8 +447,8 @@ func TestLintSweepsAreMergedPerBuildRegime(t *testing.T) {
 			// the host pass, the GOOS=linux pass, and the GOOS=windows pass
 			vetRunCount: 3,
 			golangciRuns: []string{
-				"scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz",
-				"GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz",
+				"scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz" + sweep,
+				"GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz" + sweep,
 			},
 			// the host pass plus the GOOS=linux pass
 			golangciRunCount: 2,
@@ -460,23 +461,31 @@ func TestLintSweepsAreMergedPerBuildRegime(t *testing.T) {
 			// the host pass plus the GOOS=linux pass
 			vetRunCount: 2,
 			golangciRuns: []string{
-				"scripts/gate/golangci-lint-scoped.sh tagged eval",
-				"GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged eval",
+				"scripts/gate/golangci-lint-scoped.sh tagged eval" + sweep,
+				"GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged eval" + sweep,
 			},
 			// the host pass plus the GOOS=linux pass
 			golangciRunCount: 2,
 		},
 		"lint-golangci": {
 			golangciRuns: []string{
-				"scripts/lib/golangci-lint-serial.sh",
-				"GOOS=darwin scripts/lib/golangci-lint-serial.sh",
+				"scripts/lib/golangci-lint-serial.sh" + sweep,
+				"GOOS=darwin scripts/lib/golangci-lint-serial.sh" + sweep,
 				"scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml",
 			},
 			golangciRunCount: 3, // the host, darwin, and appwire passes
 		},
+		"lint-changed": {
+			golangciRuns: []string{
+				`scripts/gate/golangci-lint-scoped.sh changed "` + sweep[1:] + `" "./server/... ./agent ./cmd/evener-hub `,
+				// run_quiet_lint leaves the caller's stderr open for the lock notice.
+				`9>&2 >"$log"`,
+			},
+			golangciRunCount: 1,
+		},
 	}
 
-	for _, lane := range []string{"lint-evenerfuzz", "lint-eval", "lint-golangci"} {
+	for _, lane := range []string{"lint-evenerfuzz", "lint-eval", "lint-golangci", "lint-changed"} {
 		dryRun := dryRunOf(lane)
 		regimes := laneRegimes[lane]
 
@@ -490,6 +499,10 @@ func TestLintSweepsAreMergedPerBuildRegime(t *testing.T) {
 		}
 		if got := len(golangciInvocation.FindAllString(dryRun, -1)); got != regimes.golangciRunCount {
 			t.Errorf("%s runs %d golangci-lint invocations, want %d: one per build regime. A higher count means a per-module loop returned; a lower one means a regime was dropped.", lane, got, regimes.golangciRunCount)
+		}
+
+		if strings.Contains(dryRun, "golangci-lint run") {
+			t.Errorf("%s starts golangci-lint without golangci-lint-serial.sh, so it does not wait its turn", lane)
 		}
 
 		// (a) every workspace module appears in the lane's sweep patterns.
