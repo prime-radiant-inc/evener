@@ -541,7 +541,7 @@ wait primitive. See [job control](../internals/job-control.md).
 
 S06 requires local `hub_state_root` storage with best-effort OS classification,
 not an exhaustive filesystem allowlist. Hub startup, session construction, session
-restore and ACP harness serving keep the state root owner-only: a missing root is created
+restore and ACP harness serving keep the state root owner-only, and sessions with memory on do the same for the default state root that native memory lives under: a missing root is created
 `0700`, a looser root the user owns is tightened to `0700` without touching its
 contents, and a root another account owns is refused with one error. Unpersisted
 sessions keep their work dirs in a per-process private temp directory that each

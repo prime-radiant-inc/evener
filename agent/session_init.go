@@ -536,7 +536,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
-	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
+	if err := ensurePrivateSessionStateRoots(cfg); err != nil {
 		return nil, err
 	}
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
@@ -1273,7 +1273,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}()
 	// After the transcript is accepted, so a resume refused for a damaged
 	// transcript leaves the state dir exactly as it found it.
-	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
+	if err := ensurePrivateSessionStateRoots(cfg); err != nil {
 		return nil, err
 	}
 
@@ -3634,4 +3634,18 @@ func PickFreshSessionID(env execenv.ExecutionEnvironment, cfg *SessionConfig) er
 	}
 	nameRootScratch(env, cfg.SessionID, cfg.SessionID)
 	return nil
+}
+
+// ensurePrivateSessionStateRoots makes every state root the session writes
+// under owner-only: the root its state dir belongs to and, when memory is on,
+// the root native memory lives under, which is the default state root even
+// when the state dir was chosen explicitly.
+func ensurePrivateSessionStateRoots(cfg SessionConfig) error {
+	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
+		return err
+	}
+	if memoryNamespaceUnavailable(cfg) {
+		return nil
+	}
+	return userdirs.EnsurePrivateStateRoot(cfg.MemoryStateRoot)
 }
