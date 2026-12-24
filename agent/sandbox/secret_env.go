@@ -2,10 +2,6 @@ package sandbox
 
 import "strings"
 
-// secretNameMarkers are the substrings that mark an environment variable name as
-// a credential.
-var secretNameMarkers = []string{"API_KEY", "SECRET", "TOKEN", "PASSWORD", "CREDENTIAL"}
-
 // IsSecretEnvName reports whether an environment variable NAME marks it as a
 // credential that must not survive into a spawned process. It is the single deny
 // predicate shared by every spawn surface (execenv shell/exec, plugin command
@@ -16,12 +12,11 @@ var secretNameMarkers = []string{"API_KEY", "SECRET", "TOKEN", "PASSWORD", "CRED
 // TOKENIZERS_PARALLELISM is kept.
 func IsSecretEnvName(name string) bool {
 	u := strings.ReplaceAll(strings.ToUpper(name), "TOKENIZ", "")
-	for _, marker := range secretNameMarkers {
-		if strings.Contains(u, marker) {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(u, "API_KEY") ||
+		strings.Contains(u, "SECRET") ||
+		strings.Contains(u, "TOKEN") ||
+		strings.Contains(u, "PASSWORD") ||
+		strings.Contains(u, "CREDENTIAL")
 }
 
 // ScrubSecretEnv returns a copy of env ("NAME=VALUE" entries) with every
