@@ -1619,11 +1619,12 @@ func prepareTieredReminder(t *testing.T, window func(used, namesTokens int) int)
 	return s, texts[0]
 }
 
-// namesTierWindow admits the names tier with one token to spare.
-func namesTierWindow(used, namesTokens int) int { return used + namesTokens + 1 }
+// namesTierWindow is the smallest window whose remaining room is twice the
+// names tier's cost.
+func namesTierWindow(used, namesTokens int) int { return used + 2*namesTokens }
 
-// countTierWindow leaves the names tier no token to spare.
-func countTierWindow(used, namesTokens int) int { return used + namesTokens }
+// countTierWindow is one token short of admitting the names tier.
+func countTierWindow(used, namesTokens int) int { return used + 2*namesTokens - 1 }
 
 // TestSkillReloadReminder_DegradesToFitTheWindow pins the reminder's tiers:
 // when the complete inventory does not fit the remaining window the reminder
@@ -1754,16 +1755,17 @@ func TestSkillReloadReminder_LaterReceiptDegradesAfterEarlierFills(t *testing.T)
 	t.Parallel()
 	t.Run("room for a complete first reminder", func(t *testing.T) {
 		t.Parallel()
-		checkTwoReminderReceipts(t, 1, true)
+		checkTwoReminderReceipts(t, 0, true)
 	})
 	t.Run("one token short", func(t *testing.T) {
 		t.Parallel()
-		checkTwoReminderReceipts(t, 0, false)
+		checkTwoReminderReceipts(t, -1, false)
 	})
 }
 
 // checkTwoReminderReceipts prepares two reminder receipts in a window that
-// leaves spare tokens beyond one complete and one smallest reminder.
+// leaves spare tokens beyond the room one complete reminder needs and one
+// smallest reminder.
 func checkTwoReminderReceipts(t *testing.T, spare int, wantFirstComplete bool) {
 	t.Helper()
 	root := t.TempDir()
@@ -1789,7 +1791,7 @@ func checkTwoReminderReceipts(t *testing.T, spare int, wantFirstComplete bool) {
 	}
 	canUseSkill := s.canInstructTool("use_skill")
 	const used = 5000
-	window := used + skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderFull)) +
+	window := used + 2*skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderFull)) +
 		skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderCount)) + spare
 	s.profile = withContextWindow(s.profile, window)
 
@@ -2503,19 +2505,18 @@ func pendingPublicationIDs(s *Session) []string {
 // TestSkillReloadReminder_EveryInventorySizeDispatches pins the reminder's fit
 // at request admission rather than at the tier check: whichever tier an
 // inventory lands in, and whichever input limit binds, the request carrying it
-// reaches the model. Each sweep must cross both tier boundaries. The input
-// limit sweep stops at the reminder's own request because automatic compaction
-// is paced by the context window, not by a lower input limit.
+// reaches the model with usable output room, and so does every later turn,
+// including the ones that carry a compaction nudge listing the same skills.
+// Each sweep must cross both tier boundaries.
 func TestSkillReloadReminder_EveryInventorySizeDispatches(t *testing.T) {
 	t.Parallel()
 	const description = "bulk fixture description"
 	cases := []struct {
 		name     string
 		maxInput int
-		turns    int
 	}{
-		{name: "context window", turns: 4},
-		{name: "input limit below the window", maxInput: 45000, turns: 1},
+		{name: "context window"},
+		{name: "input limit below the window", maxInput: 45000},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2538,13 +2539,17 @@ func TestSkillReloadReminder_EveryInventorySizeDispatches(t *testing.T) {
 					plantPreloadRecord(t, s, fmt.Sprintf("bulk%04d%s", i, strings.Repeat("n", 500)), strings.Repeat(description+" ", 20))
 				}
 				foldWithReloadSelection(t, s, schema.SkillReloadSelection{State: "absent"})
-				for turn := range tc.turns {
+				for turn := range 4 {
 					before := len(main.Requests())
 					if _, err := s.ProcessInput(context.Background(), fmt.Sprintf("REQUEST_%d", turn), nil); err != nil {
 						t.Errorf("%d entries, turn %d: %v", entries, turn, err)
 					}
 					if len(main.Requests()) == before {
 						t.Errorf("%d entries, turn %d never reached the model", entries, turn)
+						continue
+					}
+					if sent := main.Requests()[before]; sent.MaxTokens != nil && *sent.MaxTokens < 4000 {
+						t.Errorf("%d entries, turn %d left the model %d output tokens", entries, turn, *sent.MaxTokens)
 					}
 					if turn > 0 {
 						continue
@@ -2565,6 +2570,64 @@ func TestSkillReloadReminder_EveryInventorySizeDispatches(t *testing.T) {
 			}
 			if len(tiers) != 3 {
 				t.Fatalf("the sweep reached tiers %v, want all three", tiers)
+			}
+		})
+	}
+}
+
+// TestCompactNudge_OversizedInventoryDispatches pins the compaction nudge's own
+// fit: it lists the loaded skills only while the list leaves the request room,
+// so an inventory larger than the input limit never blocks the turn the nudge
+// joins, and a list that fits is still delivered.
+func TestCompactNudge_OversizedInventoryDispatches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		entries  int
+		wantList bool
+	}{
+		{name: "list fits", entries: 5, wantList: true},
+		{name: "list exceeds the input limit", entries: 400, wantList: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			markGitRoot(t, root)
+			maxInput := 45000
+			profile := withContextWindow(WithCheapModel(newAnthropicProfile("claude-test"), "reload-cheap/sum"), 60000)
+			res := profile.Resolved()
+			res.Caps.MaxInputTokens = &maxInput
+			s, main, _ := newReloadSession(t, root, 60000, func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
+			}, reloadSummaryResponder("SUMMARY_nudge", nil), withProfile(profile.WithResolved(res)))
+			seedNumberedSessionHistory(t, s, 12)
+			for i := range tc.entries {
+				plantPreloadRecord(t, s, fmt.Sprintf("bulk%04d%s", i, strings.Repeat("n", 500)), "bulk fixture description")
+			}
+			for turn := range 3 {
+				before := len(main.Requests())
+				if _, err := s.ProcessInput(context.Background(), strings.Repeat("filler ", 6000), nil); err != nil {
+					t.Fatalf("turn %d: %v", turn, err)
+				}
+				if len(main.Requests()) == before {
+					t.Fatalf("turn %d never reached the model", turn)
+				}
+			}
+			var nudges, lists int
+			for _, turn := range currentHistory(t, s) {
+				if turn.Kind != schema.TurnSteering {
+					continue
+				}
+				nudges++
+				if strings.Contains(turn.Message.Text(), "bulk0000") {
+					lists++
+				}
+			}
+			if nudges == 0 {
+				t.Fatal("test setup: no compaction nudge was delivered")
+			}
+			if got := lists > 0; got != tc.wantList {
+				t.Fatalf("nudge lists the loaded skills = %v, want %v", got, tc.wantList)
 			}
 		})
 	}

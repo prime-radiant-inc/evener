@@ -727,15 +727,23 @@ func (d skillReminderDetail) String() string {
 	}
 }
 
-// fittingSkillReloadReminder renders the most detailed tier that keeps a
-// request already holding used input tokens under ceiling (0 means no known
-// limit), and logs a diagnostic when it delivers less than the full tier. The
+// skillListLeavesRoom reports whether text naming the loaded skills takes at
+// most half of the input room left in a request already holding used input
+// tokens under ceiling (0 means no known limit). The text stays in history, so
+// the other half is what the reply and the following turns have to work with.
+func skillListLeavesRoom(content string, used, ceiling int) bool {
+	return ceiling <= 0 || used+2*skillReloadTurnTokens(content) <= ceiling
+}
+
+// fittingSkillReloadReminder renders the most detailed tier that leaves room
+// in a request already holding used input tokens (see skillListLeavesRoom), and
+// logs a diagnostic when it delivers less than the full tier. The
 // count tier is a constant-size notice returned without a fit check, so an
 // inventory's size never fails preparation.
 func (s *Session) fittingSkillReloadReminder(reminder schema.SkillReloadReminder, canUseSkill bool, used, ceiling int) string {
 	detail := skillReminderFull
 	content := renderSkillReloadReminder(reminder, canUseSkill, detail)
-	for detail < skillReminderCount && ceiling > 0 && used+skillReloadTurnTokens(content) >= ceiling {
+	for detail < skillReminderCount && !skillListLeavesRoom(content, used, ceiling) {
 		detail++
 		content = renderSkillReloadReminder(reminder, canUseSkill, detail)
 	}
