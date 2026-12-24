@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -402,13 +403,19 @@ func SetMCPMode(root, id, mode string) error {
 		return fmt.Errorf("ACP profile %q: %w", id, ErrFullModeUnsupported)
 	}
 
-	doc := map[string]any{}
+	raw, err := os.ReadFile(manualPath)
 	fileExists := true
-	if _, err := toml.DecodeFile(manualPath, &doc); err != nil {
+	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return registryFileError(manualPath, err)
 		}
 		fileExists = false
+	}
+	doc := map[string]any{}
+	if fileExists {
+		if _, err := toml.Decode(string(raw), &doc); err != nil {
+			return registryFileError(manualPath, err)
+		}
 	}
 	var mcpTable map[string]any
 	if existing, ok := doc["mcp"]; ok {
@@ -443,35 +450,110 @@ func SetMCPMode(root, id, mode string) error {
 		if hadBlock && existingMode == MCPModeFull {
 			return nil
 		}
-		block["mode"] = MCPModeFull
-		mcpTable[id] = block
-		doc["mcp"] = mcpTable
 	} else {
 		if !hadBlock || !hasModeKey {
 			return nil
 		}
-		delete(block, "mode")
-		if len(block) == 0 {
-			delete(mcpTable, id)
-		} else {
-			mcpTable[id] = block
-		}
-		if len(mcpTable) == 0 {
-			delete(doc, "mcp")
-		} else {
-			doc["mcp"] = mcpTable
-		}
 	}
-	if !fileExists && len(doc) == 0 {
-		return nil
-	}
+
+	// Prefer a surgical text edit so operator comments, commented-out entries,
+	// key order, and formatting survive every toggle byte-for-byte. Verify the
+	// resulting TOML decodes with the requested mode before writing; fall back
+	// to structured re-encoding only for non-standard table forms (such as an
+	// inline table under [mcp]).
 	var data []byte
-	if len(doc) > 0 {
-		encoded, err := toml.Marshal(doc)
-		if err != nil {
-			return err
+	patched, ok := patchMCPModeTOML(raw, id, mode, hadBlock)
+	if ok && verifyPatchedMCPMode(patched, id, mode) {
+		data = patched
+	} else {
+		if mode == MCPModeFull {
+			block["mode"] = MCPModeFull
+			mcpTable[id] = block
+			doc["mcp"] = mcpTable
+		} else {
+			delete(block, "mode")
+			if len(block) == 0 {
+				delete(mcpTable, id)
+			} else {
+				mcpTable[id] = block
+			}
+			if len(mcpTable) == 0 {
+				delete(doc, "mcp")
+			} else {
+				doc["mcp"] = mcpTable
+			}
 		}
-		data = encoded
+		if len(doc) > 0 {
+			encoded, err := toml.Marshal(doc)
+			if err != nil {
+				return err
+			}
+			data = encoded
+		}
+		if !verifyPatchedMCPMode(data, id, mode) {
+			return registryFileError(manualPath, fmt.Errorf("updated [mcp.%s] mode did not verify", id))
+		}
 	}
-	return fsatomic.Write(manualPath, data, 0600)
+
+	// Follow symlinks (e.g., dotfiles-managed acp-harnesses.toml) so atomic
+	// rename lands on the managed target instead of replacing the symlink.
+	target := manualPath
+	resolved, err := filepath.EvalSymlinks(manualPath)
+	switch {
+	case err == nil:
+		target = resolved
+	case !errors.Is(err, fs.ErrNotExist):
+		return registryFileError(manualPath, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	perm := os.FileMode(0o600)
+	if info, statErr := os.Stat(target); statErr == nil && info.Mode().Perm() != 0 {
+		perm = info.Mode().Perm()
+	}
+	if err := fsatomic.Write(target, data, perm); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+		return err
+	}
+	return nil
+}
+
+// verifyPatchedMCPMode decodes candidate acp-harnesses.toml bytes through the
+// same parser rules as manualProfiles and confirms that id's effective MCP mode
+// equals wantMode.
+func verifyPatchedMCPMode(data []byte, id, wantMode string) bool {
+	var config struct {
+		MCP     toml.Primitive `toml:"mcp"`
+		Harness []struct {
+			ID, Label, Command string
+			Args, Env          []string
+		}
+	}
+	md, err := toml.Decode(string(data), &config)
+	if err != nil {
+		return false
+	}
+	keys := slices.DeleteFunc(md.Undecoded(), func(key toml.Key) bool {
+		return len(key) > 0 && key[0] == "mcp"
+	})
+	if len(keys) > 0 {
+		return false
+	}
+	gotMode := MCPModeTraditional
+	if md.IsDefined("mcp") {
+		var blocks map[string]toml.Primitive
+		if err := md.PrimitiveDecode(config.MCP, &blocks); err != nil {
+			return false
+		}
+		if block, ok := blocks[id]; ok {
+			policy, valid := decodeMCPBlock(&md, block)
+			if !valid {
+				return false
+			}
+			if policy.mode == MCPModeFull {
+				gotMode = MCPModeFull
+			}
+		}
+	}
+	return gotMode == wantMode
 }

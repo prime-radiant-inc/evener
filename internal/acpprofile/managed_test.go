@@ -783,3 +783,122 @@ func TestConcurrentSetMCPModeRetainsEverySelection(t *testing.T) {
 		}
 	}
 }
+
+func TestSetMCPModePreservesCommentsAndFormattingAcrossToggles(t *testing.T) {
+	root := t.TempDir()
+	original := `# Leading operator comment
+# [[harness]]
+# id = "disabled-custom"
+# command = "/opt/bin/custom"
+
+[[harness]]
+id = "office"
+label = "Office"
+command = "/bin/sh" # inline harness comment
+
+[mcp.pi]
+# keep this comment
+tools = true
+`
+	writeRegistry(t, root, original)
+
+	if err := SetMCPMode(root, "pi", MCPModeFull); err != nil {
+		t.Fatalf("SetMCPMode pi full: %v", err)
+	}
+	afterFull, err := os.ReadFile(filepath.Join(root, "acp-harnesses.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# Leading operator comment",
+		`# id = "disabled-custom"`,
+		"# inline harness comment",
+		"# keep this comment",
+		"tools = true",
+		`mode = "full"`,
+	} {
+		if !strings.Contains(string(afterFull), want) {
+			t.Fatalf("after full missing %q:\n%s", want, afterFull)
+		}
+	}
+	if row := inventoryByID(t, root, "pi"); row.MCPMode != MCPModeFull {
+		t.Fatalf("pi mode after full = %+v", row)
+	}
+
+	if err := SetMCPMode(root, "pi", MCPModeTraditional); err != nil {
+		t.Fatalf("SetMCPMode pi traditional: %v", err)
+	}
+	afterTraditional, err := os.ReadFile(filepath.Join(root, "acp-harnesses.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterTraditional) != original {
+		t.Fatalf("round-trip did not preserve original file:\ngot:\n%s\nwant:\n%s", afterTraditional, original)
+	}
+
+	// Appending a brand-new [mcp.claude] block and removing it again preserves
+	// all comments and leaves no empty [mcp.claude] header behind.
+	if err := SetMCPMode(root, "claude", MCPModeFull); err != nil {
+		t.Fatalf("SetMCPMode claude full: %v", err)
+	}
+	if row := inventoryByID(t, root, "claude"); row.MCPMode != MCPModeFull {
+		t.Fatalf("claude mode after full = %+v", row)
+	}
+	if err := SetMCPMode(root, "claude", MCPModeTraditional); err != nil {
+		t.Fatalf("SetMCPMode claude traditional: %v", err)
+	}
+	afterClaudeRoundTrip, err := os.ReadFile(filepath.Join(root, "acp-harnesses.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterClaudeRoundTrip) != original {
+		t.Fatalf("append/remove round-trip altered file:\ngot:\n%s\nwant:\n%s", afterClaudeRoundTrip, original)
+	}
+}
+
+func TestSetMCPModeFollowsSymlinkToDotfilesTarget(t *testing.T) {
+	root := t.TempDir()
+	dotfilesDir := t.TempDir()
+	target := filepath.Join(dotfilesDir, "acp-harnesses.toml")
+	initial := "# Dotfiles managed registry\n[mcp.pi]\ntools = true\n"
+	if err := os.WriteFile(target, []byte(initial), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "acp-harnesses.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SetMCPMode(root, "pi", MCPModeFull); err != nil {
+		t.Fatalf("SetMCPMode through symlink: %v", err)
+	}
+
+	fi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("acp-harnesses.toml symlink was replaced with regular file (mode %v)", fi.Mode())
+	}
+	targetBytes, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(targetBytes), "# Dotfiles managed registry") || !strings.Contains(string(targetBytes), `mode = "full"`) {
+		t.Fatalf("dotfiles target content = %q", targetBytes)
+	}
+	if row := inventoryByID(t, root, "pi"); row.MCPMode != MCPModeFull {
+		t.Fatalf("pi row after symlink toggle = %+v", row)
+	}
+}
+
+func TestSetMCPModeHandlesInlineTableFallback(t *testing.T) {
+	root := t.TempDir()
+	writeRegistry(t, root, "[mcp]\npi = { mode = \"full\", tools = true }\n")
+	if err := SetMCPMode(root, "pi", MCPModeTraditional); err != nil {
+		t.Fatalf("SetMCPMode inline traditional: %v", err)
+	}
+	if row := inventoryByID(t, root, "pi"); row.MCPMode != MCPModeTraditional {
+		t.Fatalf("pi row after inline traditional = %+v", row)
+	}
+}
