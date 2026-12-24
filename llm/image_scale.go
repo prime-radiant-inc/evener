@@ -178,7 +178,7 @@ func PrepareImageForModel(data []byte) (PreparedImage, error) {
 	}
 	cfg, format := header.config, header.format
 	flattenedFrames := 0
-	if header.frames > 1 {
+	if header.gif.count > 1 {
 		if len(data) <= MaxModelImageBytes && header.gif.area <= maxDecodedImagePixels {
 			if err := decodeGIFFrames(data); err != nil {
 				return PreparedImage{}, err
@@ -192,7 +192,7 @@ func PrepareImageForModel(data []byte) (PreparedImage, error) {
 				Height:         cfg.Height,
 			}, nil
 		}
-		flattenedFrames = header.frames
+		flattenedFrames = header.gif.count
 	}
 
 	wireType := ImageBlockMediaType(format)

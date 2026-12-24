@@ -181,8 +181,6 @@ const maxDecodedImagePixels = 100_000_000
 type imageHeader struct {
 	config image.Config
 	format string
-	// frames is a GIF's frame count, and 1 for every other format.
-	frames int
 	// gif is a GIF's block structure, and zero for every other format.
 	gif gifFrames
 }
@@ -201,14 +199,12 @@ func checkDecodeBudget(data []byte) (imageHeader, error) {
 	if config.Width <= 0 || config.Height <= 0 || config.Width > maxDecodedImagePixels/config.Height {
 		return imageHeader{}, fmt.Errorf("decoded image %dx%d exceeds the %d-pixel budget", config.Width, config.Height, maxDecodedImagePixels)
 	}
-	header := imageHeader{config: config, format: format, frames: 1}
+	header := imageHeader{config: config, format: format}
 	if format == "gif" {
-		stats, err := gifFrameStats(data, nil)
+		header.gif, err = gifFrameStats(data, nil)
 		if err != nil {
 			return imageHeader{}, err
 		}
-		header.frames = stats.count
-		header.gif = stats
 	}
 	return header, nil
 }
@@ -299,7 +295,7 @@ func NormalizeOpenAIImageInput(data []byte, claimedMediaType string) ([]byte, st
 	if err != nil {
 		return nil, "", fmt.Errorf("invalid OpenAI image input %q: %w", claimedMediaType, err)
 	}
-	if header.frames > 1 {
+	if header.gif.count > 1 {
 		first, err := decodeFirstFrame(data, header)
 		if err != nil {
 			return nil, "", fmt.Errorf("decode OpenAI GIF input %q: %w", claimedMediaType, err)
