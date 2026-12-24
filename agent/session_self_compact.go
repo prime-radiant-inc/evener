@@ -361,6 +361,12 @@ func (s *Session) maybeSteerCompact(sysPromptChars int, opts compactSteerOptions
 	if !earlyEligible || !foldable || !s.canInstructTool("compact_context") {
 		return false
 	}
+	// An explicit compact_at_percent or model compaction_threshold is the
+	// operator's chosen prompt point. Do not add an earlier disclosure on top
+	// of it; the configured warn and checkpoint layers still run.
+	if s.contextMgr.HasExplicitCompactConfig(prof) {
+		return false
+	}
 	threshold := earlyCompactThresholdTokens(metrics.Window, opts.taskSeam)
 	if threshold <= 0 || metrics.Used < threshold {
 		return false

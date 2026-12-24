@@ -44,6 +44,47 @@ func newEarlyCompactTestSession(t *testing.T, model string, window int, extraOpt
 	return s
 }
 
+func TestEarlyCompactDisclosure_SuppressedByExplicitConfig(t *testing.T) {
+	t.Parallel()
+	const (
+		window = 1_000_000
+		used   = 250_000
+	)
+
+	cases := []struct {
+		name string
+		opts []sessionOpt
+	}{
+		{
+			name: "compact_at_percent",
+			opts: []sessionOpt{withConfig(SessionConfig{
+				StateDir:         t.TempDir(),
+				NonInteractive:   true,
+				CompactAtPercent: 70,
+			})},
+		},
+		{
+			name: "model_compaction_threshold",
+			opts: []sessionOpt{withProfile(withModelCompactionThreshold(
+				withContextWindow(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), window),
+				window, 900_000,
+			))},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newEarlyCompactTestSession(t, "deepseek-4.1-flash", window, tc.opts...)
+			seedFoldableTurns(t, s, 10)
+			recordUsedTokens(t, s, used)
+			if s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true}) {
+				t.Fatal("early disclosure fired despite explicit compaction config")
+			}
+		})
+	}
+}
+
 func TestEarlyCompactDisclosure_ThresholdAndLatch(t *testing.T) {
 	t.Parallel()
 	const millionWindow = 1_000_000
