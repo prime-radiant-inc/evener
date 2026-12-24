@@ -210,7 +210,7 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 func (c *systemCommandRuntime) Start() error {
 	// The launcher has its own copy of the private child-env fd once started,
 	// and an unstarted command needs none.
-	defer closeExtraFiles(c.cmd)
+	defer sandbox.ReleaseChildEnv(c.cmd)
 	if c.scriptErr != nil {
 		return c.scriptErr
 	}
@@ -642,13 +642,4 @@ func wrapCommandForSandbox(cmd *exec.Cmd, wrapper *sandbox.Wrapper, dir string) 
 	}
 	cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, wrapper.Policy(), wrapper.SessionTmp(), dir)
 	return wrapper.Confine(cmd, dir)
-}
-
-// closeExtraFiles releases this process's copy of every extra fd a command
-// carries.
-func closeExtraFiles(cmd *exec.Cmd) {
-	for _, f := range cmd.ExtraFiles {
-		_ = f.Close()
-	}
-	cmd.ExtraFiles = nil
 }

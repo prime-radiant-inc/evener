@@ -524,10 +524,7 @@ func releaseChildEnvChannel(t mcpsdk.Transport) {
 	if !ok || ct.Command == nil {
 		return
 	}
-	for _, f := range ct.Command.ExtraFiles {
-		_ = f.Close()
-	}
-	ct.Command.ExtraFiles = nil
+	sandbox.ReleaseChildEnv(ct.Command)
 }
 
 // connectAndRelease starts transport and connects to it, then closes this

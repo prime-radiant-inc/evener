@@ -257,8 +257,8 @@ var launcherEnv = []string{"PATH=/usr/bin:/bin"}
 // that the launcher reads at startup: bwrap's --args, or a reader process after
 // sandbox-exec's "--". The values never appear in the launcher's environment or
 // argv, and they apply on the far side of the confinement, where the loader
-// that reads them is the child's own. The spawn site owns that fd and closes it
-// once the launcher has started.
+// that reads them is the child's own. The spawn site owns that fd and releases
+// it with ReleaseChildEnv once the launcher has started.
 //
 // It is the single helper every kernel-wrapped spawn routes through (execenv,
 // hooks, mcp). A nil wrapper leaves cmd unchanged (an unsandboxed spawn's
@@ -316,6 +316,17 @@ func (w *Wrapper) confine(cmd *exec.Cmd, dir string, trustedInfra bool) error {
 	cmd.Args = argv
 	cmd.Env = slices.Clone(launcherEnv)
 	return nil
+}
+
+// ReleaseChildEnv closes this process's copy of every extra fd cmd carries,
+// which for a confined spawn is Confine's private child-env channel. Call it
+// once the launcher has started (it holds its own copy from exec on) or when
+// cmd will not start.
+func ReleaseChildEnv(cmd *exec.Cmd) {
+	for _, f := range cmd.ExtraFiles {
+		_ = f.Close()
+	}
+	cmd.ExtraFiles = nil
 }
 
 // envDelta is the childEnvDelta that turns the launcher environment into the

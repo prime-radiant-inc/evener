@@ -138,15 +138,10 @@ func (r systemCommandHookRuntime) Run(ctx context.Context, invocation commandHoo
 		cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, sbx.Policy(), sbx.SessionTmp(), workingDir)
 		// Confine wraps the argv and, for Seatbelt, sets cmd.Dir to the worktree
 		// (sandbox-exec has no chdir flag, unlike bwrap's --chdir).
-		cmd.ExtraFiles = nil
 		if err := sbx.Confine(cmd, workingDir); err != nil {
 			return hookResult{}, err
 		}
-		defer func() {
-			for _, f := range cmd.ExtraFiles {
-				_ = f.Close()
-			}
-		}()
+		defer sandbox.ReleaseChildEnv(cmd)
 	}
 
 	// Capped captures drain the whole stream, so a flooding hook still runs to

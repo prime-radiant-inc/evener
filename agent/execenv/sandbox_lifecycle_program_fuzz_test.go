@@ -271,7 +271,7 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	if err := wrapCommandForSandbox(cmd, wrapped.Wrapper, worktree); err != nil {
 		t.Fatalf("wrapCommandForSandbox: %v", err)
 	}
-	defer closeExtraFiles(cmd)
+	defer sandbox.ReleaseChildEnv(cmd)
 	if cmd.Path != "/fixture/bwrap" || len(cmd.Args) == 0 || cmd.Args[0] != "/fixture/bwrap" || len(cmd.ExtraFiles) != 1 || cmd.ExtraFiles[0] == fd {
 		t.Fatalf("wrapped command = path=%q args=%v extra=%v", cmd.Path, cmd.Args, cmd.ExtraFiles)
 	}

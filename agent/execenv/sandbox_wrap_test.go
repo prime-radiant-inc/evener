@@ -80,7 +80,7 @@ func TestWrapForSandboxRewritesArgvAndRaisesEnvFloor(t *testing.T) {
 	if err := wrapCommandForSandbox(cmd, env.Wrapper, cwd); err != nil {
 		t.Fatalf("wrapCommandForSandbox: %v", err)
 	}
-	t.Cleanup(func() { closeExtraFiles(cmd) })
+	t.Cleanup(func() { sandbox.ReleaseChildEnv(cmd) })
 
 	if cmd.Args[0] != "/usr/bin/bwrap" || cmd.Path != "/usr/bin/bwrap" {
 		t.Errorf("sandboxed spawn must exec bwrap: args[0]=%q path=%q", cmd.Args[0], cmd.Path)
@@ -117,7 +117,7 @@ func TestNoInheritedFDs(t *testing.T) {
 	if err := wrapCommandForSandbox(cmd, env.Wrapper, env.RootDir); err != nil {
 		t.Fatalf("wrapCommandForSandbox: %v", err)
 	}
-	t.Cleanup(func() { closeExtraFiles(cmd) })
+	t.Cleanup(func() { sandbox.ReleaseChildEnv(cmd) })
 
 	// The only extra fd is the sandbox's own private child-env channel.
 	if len(cmd.ExtraFiles) != 1 || cmd.ExtraFiles[0] == f {
