@@ -30,15 +30,13 @@ func ProviderRedirectPolicy(res registry.Resolved, next func(*http.Request, []*h
 		} else if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
-		if len(via) == 0 || via[0].URL == nil || req.URL == nil {
-			return nil
-		}
+		first, last := via[0].URL, via[len(via)-1].URL
 		// Once a request is on https it never continues in plaintext. Sending
 		// it again gets the same redirect, so the error is not retryable.
-		if last := via[len(via)-1].URL; last != nil && last.Scheme == "https" && req.URL.Scheme != "https" {
+		if last.Scheme == "https" && req.URL.Scheme != "https" {
 			return &ConfigurationError{Message: "refusing a redirect from https to " + req.URL.Scheme}
 		}
-		if !sameRedirectHost(via[0].URL, req.URL) {
+		if !sameRedirectHost(first, req.URL) {
 			for _, name := range credentialHeaders {
 				req.Header.Del(name)
 			}
@@ -46,7 +44,7 @@ func ProviderRedirectPolicy(res registry.Resolved, next func(*http.Request, []*h
 			// subdomains. Plain-http gateways rely on that, for example to
 			// upgrade to https on another port; an https request keeps its
 			// credential only on the host it was sent to.
-			if via[0].URL.Scheme == "https" {
+			if first.Scheme == "https" {
 				req.Header.Del("Authorization")
 			}
 		}

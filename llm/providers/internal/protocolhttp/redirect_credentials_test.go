@@ -168,13 +168,24 @@ func TestDoDropsCredentialsWhenHTTPSRedirectChangesHost(t *testing.T) {
 	}
 }
 
-func TestDoKeepsCredentialsAcrossPlainHTTPGatewayRedirects(t *testing.T) {
+// A redirect that only spells the host in another case or names the default port
+// stays on the same host. A plain-http gateway also keeps its bearer when it
+// moves to another port or a subdomain.
+func TestDoKeepsCredentialsAcrossGatewayRedirects(t *testing.T) {
 	for _, tc := range []struct {
 		name, auth, from, to string
 		want                 map[string]string
 	}{
 		{"header on one http host spelled differently", registry.AuthHeader, "http://Gateway.test:80", "http://gateway.test",
 			map[string]string{"X-Api-Key": "key-secret", "X-Gateway-Key": "gw-secret"}},
+		{"header on one https host naming the default port", registry.AuthHeader, "https://gateway.test:443", "https://gateway.test",
+			map[string]string{"X-Api-Key": "key-secret", "X-Gateway-Key": "gw-secret"}},
+		{"header on one https host in another case", registry.AuthHeader, "https://Gateway.test", "https://gateway.test",
+			map[string]string{"X-Api-Key": "key-secret", "X-Gateway-Key": "gw-secret"}},
+		{"bearer on one https host naming the default port", registry.AuthBearer, "https://gateway.test:443", "https://gateway.test",
+			map[string]string{"Authorization": "Bearer key-secret", "X-Gateway-Key": "gw-secret"}},
+		{"bearer on one https host in another case", registry.AuthBearer, "https://Gateway.test", "https://gateway.test",
+			map[string]string{"Authorization": "Bearer key-secret", "X-Gateway-Key": "gw-secret"}},
 		{"header upgrade on one host", registry.AuthHeader, "http://gateway.test", "https://gateway.test",
 			map[string]string{"X-Api-Key": "key-secret", "X-Gateway-Key": "gw-secret"}},
 		{"header upgrade on one explicit https port", registry.AuthHeader, "http://gateway.test:443", "https://Gateway.test:443",
@@ -201,25 +212,6 @@ func TestDoKeepsCredentialsAcrossPlainHTTPGatewayRedirects(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A base URL that spells the host in another case or names the default port
-// still redirects to the same host.
-func TestDoKeepsCredentialsWhenRedirectRespellsTheHost(t *testing.T) {
-	for _, auth := range []string{registry.AuthHeader, registry.AuthBearer} {
-		for _, from := range []string{"https://gateway.test:443", "https://Gateway.test"} {
-			received, err := followRedirect(t, auth, from, "https://gateway.test")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if received.Get("X-Api-Key") == "" && received.Get("Authorization") == "" {
-				t.Errorf("%s auth: redirect from %s lost the credential", auth, from)
-			}
-			if received.Get("X-Gateway-Key") == "" {
-				t.Errorf("%s auth: redirect from %s lost the credential header", auth, from)
-			}
-		}
 	}
 }
 
