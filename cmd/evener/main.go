@@ -465,6 +465,7 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 		install: runInstall,
 		plugin:  runPlugin,
 		hub: func(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			defer startQuietRelease()()
 			// The hub's attach subcommand bridges AppWire over this process's
 			// stdin/stdout, so they must be threaded through rather than dropped:
 			// nil makes it fall back to os.Stdin/os.Stdout, which breaks callers
@@ -499,6 +500,7 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 // session, so it may set that process's limits.
 func runServeDaemon(args []string) error {
 	limitServeProcs(runtime.GOMAXPROCS)
+	defer startQuietRelease()()
 	return runServeWithScratchReclaim(args)
 }
 
