@@ -3,27 +3,9 @@ package cmdutil
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"primeradiant.com/evener/envvars/userdirs"
 )
-
-// DefaultConfigRoot returns the user config root for evener:
-// $XDG_CONFIG_HOME/evener, or ~/.config/evener when XDG_CONFIG_HOME is unset.
-func DefaultConfigRoot() string {
-	if root := userdirs.DefaultConfigRoot(); root != "" {
-		return root
-	}
-	return filepath.Join(".", ".config", "evener")
-}
-
-func DefaultSkillsDir() string {
-	return filepath.Join(DefaultConfigRoot(), "skills")
-}
-
-func DefaultPluginsRoot() string {
-	return filepath.Join(DefaultConfigRoot(), "plugins")
-}
 
 // CheckLegacyDataDirs is the read-only half of EnsureUserConfigDirs: it
 // reports stranded legacy data and creates nothing. A command that must not
@@ -35,6 +17,7 @@ func CheckLegacyDataDirs() error {
 }
 
 // EnsureUserConfigDirs creates the user-managed Evener extension directories.
+// With no config root (userdirs.DefaultConfigRoot is empty) it creates none.
 // Runtime state remains lazy and is created by the subsystem that writes it.
 //
 // It is the first side-effecting call in every product binary's startup
@@ -45,10 +28,14 @@ func EnsureUserConfigDirs() error {
 	if err := CheckLegacyDataDirs(); err != nil {
 		return err
 	}
+	root := userdirs.DefaultConfigRoot()
+	if root == "" {
+		return nil
+	}
 	for _, dir := range []string{
-		DefaultConfigRoot(),
-		DefaultSkillsDir(),
-		DefaultPluginsRoot(),
+		root,
+		userdirs.UserSkills(root),
+		userdirs.PluginStore(root),
 	} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create user config dir %s: %w", dir, err)

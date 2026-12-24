@@ -186,13 +186,17 @@ func TestDefaultConfigRootWithoutXDG(t *testing.T) {
 	}
 }
 
-// An unset or empty HOME leaves the config root unavailable instead of
-// resolving it against the process working directory.
+// An unset, empty, or relative HOME leaves the config root unavailable
+// instead of resolving it against the process working directory, and a
+// relative XDG_CONFIG_HOME is ignored.
 func TestDefaultConfigRootWithoutHome(t *testing.T) {
 	t.Parallel()
 	for _, env := range []map[string]string{
 		{},
 		{"HOME": ""},
+		{"HOME": "home"},
+		{"HOME": "home", "XDG_CONFIG_HOME": "xdg"},
+		{"XDG_CONFIG_HOME": "xdg"},
 	} {
 		if got := defaultConfigRoot(mapEnv(env)); got != "" {
 			t.Fatalf("defaultConfigRoot(%v) = %q, want no config root", env, got)
@@ -236,6 +240,23 @@ func TestUserLayerConfigRootRequiresHome(t *testing.T) {
 		r := load(t, nil)
 		if _, ok := r.AuthoredProvider("cwdprobe"); ok {
 			t.Fatal("user layer loaded from the working directory with HOME unset")
+		}
+	})
+
+	t.Run("relative HOME and XDG_CONFIG_HOME skip the working directory", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		writeConfig(t, filepath.Join(dir, "home"))
+		xdgDir := filepath.Join(dir, "xdg", "evener")
+		if err := os.MkdirAll(xdgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(xdgDir, "providers.toml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := load(t, map[string]string{"HOME": "home", "XDG_CONFIG_HOME": "xdg"})
+		if _, ok := r.AuthoredProvider("cwdprobe"); ok {
+			t.Fatal("user layer loaded from the working directory through a relative base")
 		}
 	})
 

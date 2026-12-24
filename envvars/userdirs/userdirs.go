@@ -5,25 +5,67 @@ package userdirs
 import (
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
+	"runtime"
 
 	"primeradiant.com/evener/envvars"
 )
 
-// ConfigRoot resolves the Evener config root from an XDG config base and a
-// caller-supplied home-directory lookup. A failed home lookup produces an
-// empty path so callers that cannot safely fall back do not scan a relative
-// directory by accident.
+// ConfigHome resolves the XDG config home (the parent of the "evener" config
+// root) from an XDG config base and a caller-supplied home-directory lookup.
+// The result is absolute or empty: a relative XDG base is ignored, as the XDG
+// Base Directory spec requires, and a failed, empty, or relative home
+// produces an empty path, so no caller ever resolves user config against the
+// process working directory.
+func ConfigHome(xdgConfigHome string, userHomeDir func() (string, error)) string {
+	if filepath.IsAbs(xdgConfigHome) {
+		return xdgConfigHome
+	}
+	home, err := userHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return ""
+	}
+	return filepath.Join(home, ".config")
+}
+
+// ConfigRoot resolves the Evener config root, ConfigHome's "evener"
+// subdirectory. It is absolute or empty.
 func ConfigRoot(xdgConfigHome string, userHomeDir func() (string, error)) string {
-	base := xdgConfigHome
-	if base == "" {
-		home, err := userHomeDir()
-		if err != nil {
+	return Subdir(ConfigHome(xdgConfigHome, userHomeDir), "evener")
+}
+
+// errNoHome reports that neither the environment nor the account database
+// names a home directory.
+var errNoHome = errors.New("no home directory: HOME is unset and the account database records none")
+
+// HomeDir is the process user's home directory: LocalHomeFromLookup applied
+// to the process environment.
+func HomeDir() (string, error) {
+	if home := LocalHomeFromLookup(os.LookupEnv); home != "" {
+		return home, nil
+	}
+	return "", errNoHome
+}
+
+// LocalHomeFromLookup is the home directory a process started on this host
+// under lookup's environment uses: the environment's home variable
+// (HomeFromLookup) when it is set and not empty, else the home the account
+// database records for the current user, so a daemon started without HOME
+// still finds the user's own config and state. The result is absolute or
+// empty: a relative home variable names no directory, so it yields none.
+func LocalHomeFromLookup(lookup func(string) (string, bool)) string {
+	if home := HomeFromLookup(runtime.GOOS, lookup); home != "" {
+		if !filepath.IsAbs(home) {
 			return ""
 		}
-		base = filepath.Join(home, ".config")
+		return home
 	}
-	return filepath.Join(base, "evener")
+	account, err := user.Current()
+	if err != nil || !filepath.IsAbs(account.HomeDir) {
+		return ""
+	}
+	return account.HomeDir
 }
 
 // HomeVarName returns the environment variable name HomeFromLookup consults
@@ -68,17 +110,18 @@ var ErrNoStateHome = errors.New("no state home: neither XDG_STATE_HOME nor a hom
 
 // StateHome resolves the XDG state home (the parent of the "evener" state
 // root) from an XDG state base and a caller-supplied home-directory lookup.
-// It returns ErrNoStateHome when the base is empty and the home lookup fails
-// or yields nothing.
+// The result is absolute: a relative XDG base is ignored, as the XDG Base
+// Directory spec requires, and it returns ErrNoStateHome when the home lookup
+// then fails or yields an empty or relative path.
 func StateHome(xdgStateHome string, userHomeDir func() (string, error)) (string, error) {
-	if xdgStateHome != "" {
+	if filepath.IsAbs(xdgStateHome) {
 		return xdgStateHome, nil
 	}
 	home, err := userHomeDir()
 	if err != nil {
 		return "", errors.Join(ErrNoStateHome, err)
 	}
-	if home == "" {
+	if !filepath.IsAbs(home) {
 		return "", ErrNoStateHome
 	}
 	return filepath.Join(home, ".local", "state"), nil
@@ -124,12 +167,12 @@ func UserSkills(root string) string { return Subdir(root, "skills") }
 
 // DefaultConfigRoot resolves the user config root from the process environment.
 func DefaultConfigRoot() string {
-	return ConfigRoot(envvars.XDGConfigHome.Getenv(), os.UserHomeDir)
+	return ConfigRoot(envvars.XDGConfigHome.Getenv(), HomeDir)
 }
 
 // DefaultStateHome resolves the XDG state home from the process environment.
 func DefaultStateHome() (string, error) {
-	return StateHome(envvars.XDGStateHome.Getenv(), os.UserHomeDir)
+	return StateHome(envvars.XDGStateHome.Getenv(), HomeDir)
 }
 
 // DefaultStateRoot resolves the Evener state root from the process
@@ -144,7 +187,7 @@ func DefaultStateHome() (string, error) {
 // different concept from this evener-wide root, and XDG_STATE_HOME is already
 // the standard override for it.
 func DefaultStateRoot() (string, error) {
-	return StateRoot(envvars.XDGStateHome.Getenv(), os.UserHomeDir)
+	return StateRoot(envvars.XDGStateHome.Getenv(), HomeDir)
 }
 
 // StateHomeForBucketDir reports the XDG-style state home that a project

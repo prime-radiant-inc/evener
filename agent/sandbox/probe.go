@@ -412,7 +412,7 @@ type probeSystem interface {
 
 type hostProbeSystem struct{}
 
-var probeUserHomeDir = os.UserHomeDir
+var probeUserHomeDir = userdirs.HomeDir
 
 func (hostProbeSystem) goos() string { return runtime.GOOS }
 
@@ -1177,40 +1177,21 @@ func goPathEntries(host HostFacts) []string {
 	return entries
 }
 
-// probeEvenerConfigRoot returns Evener's config root as Evener resolves it:
-// $XDG_CONFIG_HOME/evener, else ~/.config/evener. A relative XDG_CONFIG_HOME is
-// resolved against the working directory, as Evener's own process does, so the
-// mask covers the directory it really uses. "" when it cannot be resolved.
+// probeEvenerConfigRoot returns Evener's config root as Evener resolves it
+// (userdirs.ConfigRoot): an absolute $XDG_CONFIG_HOME/evener, else
+// ~/.config/evener, so the mask covers the directory it really uses. "" when
+// it cannot be resolved.
 func probeEvenerConfigRoot(system probeSystem) string {
-	root := userdirs.ConfigRoot(system.getenv(envvars.XDGConfigHome.Name), system.userHomeDir)
-	if root == "" || filepath.IsAbs(root) {
-		return root
-	}
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return ""
-	}
-	return abs
+	return userdirs.ConfigRoot(system.getenv(envvars.XDGConfigHome.Name), system.userHomeDir)
 }
 
-// probeEvenerStateRoot returns Evener's state root as Evener resolves it:
-// $XDG_STATE_HOME/evener, else ~/.local/state/evener. A relative
-// XDG_STATE_HOME is resolved against the working directory, as Evener's own
-// process does, so the mask covers the credentials under the directory it
-// really uses. "" when it cannot be resolved.
+// probeEvenerStateRoot returns Evener's state root as Evener resolves it
+// (userdirs.StateRoot): an absolute $XDG_STATE_HOME/evener, else
+// ~/.local/state/evener, so the mask covers the credentials under the
+// directory it really uses. "" when it cannot be resolved.
 func probeEvenerStateRoot(system probeSystem) string {
-	root, err := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
-	if err != nil || root == "" {
-		return ""
-	}
-	if filepath.IsAbs(root) {
-		return root
-	}
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return ""
-	}
-	return abs
+	root, _ := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
+	return root
 }
 
 // commandLineToolsRoot is the fixed location the standalone Xcode Command Line

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -103,7 +102,7 @@ func hubSpawnSlashCatalog(ctx context.Context, cfg hubcore.WebConfig, params app
 	// invocation controls and availability verdict copied verbatim — the
 	// frontend keeps only available && user-invocable rows, so zero-valued
 	// flags would silently advertise nothing.
-	home, _ := os.UserHomeDir()
+	home, _ := userdirs.HomeDir()
 	sources, _ := plugin.SkillSources(pluginDirs)
 	catalog := skill.Discover(env, skill.DiscoverOptions{
 		HomeDir:       home,
@@ -161,7 +160,7 @@ func freshSpawnDisplayHTMLAvailable(resolved launchconfig.Resolved) bool {
 		}
 		return os.LookupEnv(name)
 	}
-	root, err := cmdutil.StateRootFromLookup(runtime.GOOS, lookup)
+	root, err := cmdutil.LocalStateRootFromLookup(lookup)
 	if err != nil {
 		return false
 	}

@@ -564,10 +564,13 @@ func TestProvidersAddWritesEntryAndSkipsProbeWithoutCredential(t *testing.T) {
 func TestProvidersAddConfigRootAvailability(t *testing.T) {
 	clearConfigEnv := func(t *testing.T) {
 		t.Helper()
-		for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "EVENER_PROVIDERS_CONFIG", "EVENER_CREDENTIALS_CONFIG"} {
+		for _, name := range []string{"XDG_STATE_HOME", "EVENER_PROVIDERS_CONFIG", "EVENER_CREDENTIALS_CONFIG"} {
 			t.Setenv(name, "")
 			os.Unsetenv(name)
 		}
+		// Relative bases name no config root.
+		t.Setenv("HOME", "home")
+		t.Setenv("XDG_CONFIG_HOME", "xdg")
 	}
 	t.Run("no config root refuses the write", func(t *testing.T) {
 		dir := t.TempDir()

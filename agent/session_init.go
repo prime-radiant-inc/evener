@@ -2091,7 +2091,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 	// The tool-fluency harness sets this so an eval round sees only bundled,
 	// project, and explicitly added skills, not the operator's own (#3227).
 	if envvars.EVENERNoUserSkills.Getenv() != "1" {
-		home, _ = os.UserHomeDir()
+		home, _ = userdirs.HomeDir()
 		userSkillsDir = userdirs.UserSkills(userdirs.DefaultConfigRoot())
 		sources, diagnostics = plugin.SkillSources(s.cfg.PluginDirs)
 	}

@@ -887,7 +887,7 @@ func TestLoadConfig_HostProbeAndFreeSpaceKnobs(t *testing.T) {
 func TestLoadConfigReportsNoStateHome(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "hub.toml")
 	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 
 	if _, err := LoadConfig(missing); !errors.Is(err, userdirs.ErrNoStateHome) {
 		t.Fatalf("LoadConfig error = %v, want ErrNoStateHome", err)

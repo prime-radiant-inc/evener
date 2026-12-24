@@ -361,10 +361,13 @@ func TestCopilotRecordWatcherObservesExternalLoginWithoutUserLayer(t *testing.T)
 }
 
 func TestHubWithoutConfigRootListsBuiltinsAndRefusesWrites(t *testing.T) {
-	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "EVENER_PROVIDERS_CONFIG", "EVENER_CREDENTIALS_CONFIG"} {
+	for _, name := range []string{"EVENER_PROVIDERS_CONFIG", "EVENER_CREDENTIALS_CONFIG"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
+	// Relative bases name no config root.
+	t.Setenv("HOME", "home")
+	t.Setenv("XDG_CONFIG_HOME", "xdg")
 	path, noUserLayer := cmdutil.ProvidersConfigPath()
 	stateDir := t.TempDir()
 	store := newTestCredentialsStore(t)

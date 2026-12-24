@@ -44,8 +44,8 @@ const UserDocFile = "AGENTS.md"
 // relative path is never trusted, whichever way it was named. A daemon would
 // resolve it against its own working directory and read whatever file the
 // repository put there as the user's standing instructions, so a root that
-// cannot be resolved (empty), a relative root (XDG_CONFIG_HOME=conf), and an
-// operator's `--agents-doc ./x` are all refused alike. The hub only ever hands
+// cannot be resolved (empty; userdirs.DefaultConfigRoot is never relative)
+// and an operator's `--agents-doc ./x` are both refused. The hub only ever hands
 // an absolute path, and LoadUserDoc already reports an empty path as an absent
 // doc.
 func personalDocPath(configured string) string {

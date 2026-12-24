@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -921,65 +922,30 @@ func TestOpenAIStateDirFromEnvUsesLaunchEnvStateHome(t *testing.T) {
 	}
 }
 
-// TestOpenAIStateDirFromLookupUsesLaunchEnvHome pins the other half of the
+// TestOpenAIStateDirFromEnvMapUsesLaunchEnvHome pins the other half of the
 // launch override: when the launch env redirects the home directory and
 // XDG_STATE_HOME is unset, the home arm must read that supplied home, not the
 // process environment. Delegating the whole arm to the process-based
 // userdirs.DefaultStateRoot() silently ignored the launch env, so a hub handed a
-// redirecting environment read and wrote OAuth state in the ambient home.
-//
-// goos is passed explicitly so the Windows arm is pinned from any host; a test
-// that only set HOME would pass on Unix and fail on Windows, where HOME is not
-// consulted.
-func TestOpenAIStateDirFromLookupUsesLaunchEnvHome(t *testing.T) {
-	lookup := func(env map[string]string) func(string) (string, bool) {
-		return func(key string) (string, bool) {
-			value, ok := env[key]
-			return value, ok
-		}
+// redirecting environment read and wrote OAuth state in the ambient home. A
+// launch env with no home falls back to the account database's home, as the
+// session started under it does, and a relative home names none.
+func TestOpenAIStateDirFromEnvMapUsesLaunchEnvHome(t *testing.T) {
+	launchHome := t.TempDir()
+	got, err := openAIStateDirFromEnvMap(map[string]string{envvars.Home.Name: launchHome})
+	if want := filepath.Join(launchHome, ".local", "state", "evener"); err != nil || got != want {
+		t.Fatalf("stateDir=%q, %v, want launch home %q", got, err, want)
 	}
-	tests := []struct {
-		name      string
-		goos      string
-		env       map[string]string
-		wantParts []string
-		wantErr   bool
-	}{
-		{
-			name:      "unix home",
-			goos:      "linux",
-			env:       map[string]string{envvars.Home.Name: "/launch/home"},
-			wantParts: []string{"/launch/home", ".local", "state", "evener"},
-		},
-		{
-			name:      "windows userprofile",
-			goos:      "windows",
-			env:       map[string]string{envvars.UserProfile.Name: `C:\launch\u`},
-			wantParts: []string{`C:\launch\u`, ".local", "state", "evener"},
-		},
-		{
-			// A launch env that carries only the removed HOMEDRIVE/HOMEPATH
-			// spelling resolves like cmdutil: no profile, so no state root.
-			name:    "windows homedrive and homepath are not a home",
-			goos:    "windows",
-			env:     map[string]string{"HOMEDRIVE": "D:", "HOMEPATH": `\Users\u`},
-			wantErr: true,
-		},
+	if _, err := openAIStateDirFromEnvMap(map[string]string{envvars.Home.Name: "home"}); !errors.Is(err, userdirs.ErrNoStateHome) {
+		t.Fatalf("relative launch home: error = %v, want ErrNoStateHome", err)
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := openAIStateDirFromLookup(tc.goos, lookup(tc.env))
-			if tc.wantErr {
-				if !errors.Is(err, userdirs.ErrNoStateHome) {
-					t.Fatalf("stateDir error = %v, want ErrNoStateHome", err)
-				}
-				return
-			}
-			want := filepath.Join(tc.wantParts...)
-			if err != nil || got != want {
-				t.Fatalf("stateDir=%q, %v, want launch home %q", got, err, want)
-			}
-		})
+	account, err := user.Current()
+	if err != nil || !filepath.IsAbs(account.HomeDir) {
+		t.Skipf("no absolute account home for the current user: %v", err)
+	}
+	got, err = openAIStateDirFromEnvMap(map[string]string{})
+	if want := filepath.Join(account.HomeDir, ".local", "state", "evener"); err != nil || got != want {
+		t.Fatalf("stateDir=%q, %v, want the account home's %q", got, err, want)
 	}
 }
 
@@ -999,16 +965,14 @@ func TestOpenAIStateDirFromEnvMatchesDefaultStateRoot(t *testing.T) {
 }
 
 // TestOpenAIStateDirFromEnvReportsNoStateHomeWhenNoHome pins the last-resort
-// arm: a supplied environment with neither XDG_STATE_HOME nor a home resolves
-// to an error, not back into the process environment. A launch env that
-// deliberately carries no home therefore cannot silently read or write OAuth
-// state under the ambient one.
+// arm: a supplied environment with no XDG_STATE_HOME and only a relative home
+// resolves to an error, not back into the process environment's home.
 func TestOpenAIStateDirFromEnvReportsNoStateHomeWhenNoHome(t *testing.T) {
 	t.Setenv(envvars.XDGStateHome.Name, t.TempDir())
 	t.Setenv(envvars.Home.Name, t.TempDir())
 	t.Setenv(envvars.UserProfile.Name, t.TempDir())
 
-	got, err := openAIStateDirFromEnv(map[string]string{})
+	got, err := openAIStateDirFromEnv(map[string]string{envvars.Home.Name: "home"})
 	if !errors.Is(err, userdirs.ErrNoStateHome) || got != "" {
 		t.Fatalf("stateDir=%q, %v; the supplied env must win and report ErrNoStateHome", got, err)
 	}
@@ -2293,7 +2257,7 @@ func mustStateRoot(t *testing.T) string {
 // home exists works again.
 func TestHubAuthControllerWithoutStateHomeRefusesRecords(t *testing.T) {
 	t.Setenv(envvars.XDGStateHome.Name, "")
-	t.Setenv(envvars.Home.Name, "")
+	t.Setenv(envvars.Home.Name, "home") // relative: names no home
 	t.Chdir(t.TempDir())
 
 	ctrl := newHubAuthControllerWithStore("", nil)
@@ -2335,7 +2299,7 @@ func TestHubAuthControllerWithoutStateHomeRefusesRecords(t *testing.T) {
 // directory there is no OAuth record to collide with or clean up.
 func TestHubInstancesWithoutStateHomeSeeNoOAuthRecords(t *testing.T) {
 	t.Setenv(envvars.XDGStateHome.Name, "")
-	t.Setenv(envvars.Home.Name, "")
+	t.Setenv(envvars.Home.Name, "home") // relative: names no home
 	store, err := credentials.LoadStore(filepath.Join(t.TempDir(), "credentials.toml"))
 	if err != nil {
 		t.Fatal(err)

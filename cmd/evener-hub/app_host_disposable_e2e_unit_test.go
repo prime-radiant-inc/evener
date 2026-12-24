@@ -61,7 +61,7 @@ func TestHostAmbientCredentialsPathMatchesCmdutil(t *testing.T) {
 		{"whitespace credentials falls through", "   ", "", ""},
 		{"whitespace providers falls through", "", "   ", ""},
 		{"padded credentials used raw", " /p ", "", ""},
-		{"whitespace xdg used raw", "", "", "   "},
+		{"relative xdg is ignored", "", "", "   "},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

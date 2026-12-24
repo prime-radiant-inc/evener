@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/plugins"
@@ -427,4 +428,28 @@ func TestHubSpawnSlashCatalog_MigratesALegacyNameAndBroadcasts(t *testing.T) {
 		t.Fatalf("hubSpawnSlashCatalog: %v", err)
 	}
 	assertBroadcastMethods(t, broadcaster, appwire.NotifyEvenerMarketplaceUpdated, appwire.NotifyEvenerPluginUpdated)
+}
+
+// A relative HOME names no home directory, so neither the fresh-spawn catalog
+// nor a past thread's catalog lists home skills from under the working
+// directory.
+func TestSkillCatalogsScanNoHomeSkillsForARelativeHOME(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv("HOME", "relative-home")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	writeSlashCatalogSkill(t, filepath.Join(cwd, "relative-home", ".agents", "skills"), "cwdhome", "cwdhome", "Under the working directory")
+
+	resp, err := hubSpawnSlashCatalog(context.Background(), hubcore.WebConfig{}, appwire.SpawnSlashCatalogParams{CWD: t.TempDir()})
+	if err != nil {
+		t.Fatalf("hubSpawnSlashCatalog: %v", err)
+	}
+	if _, ok := slashCatalogSkillNames(resp)["cwdhome"]; ok {
+		t.Fatal("fresh-spawn catalog listed a home skill under the working directory")
+	}
+	past := discoverPastThreadSkills(schema.SessionMeta{})
+	if hasSkill(past.Skills, "cwdhome") {
+		t.Fatal("past-thread catalog listed a home skill under the working directory")
+	}
 }

@@ -58,7 +58,7 @@ func TestCodexApplyResolvesThroughTheDefaultService(t *testing.T) {
 func TestCodexCredentialLookupWithoutAStateHomeFails(t *testing.T) {
 	// Not parallel: uses t.Setenv.
 	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	c := &Codex{}
 	req, _ := http.NewRequest(http.MethodPost, "https://x", nil)
 	err := c.Apply(context.Background(), req, codexRes("openai-codex"))

@@ -155,11 +155,7 @@ func DefaultStoreRoot() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("mcpauth: resolve state root: %w", err)
 	}
-	root, err := filepath.Abs(StoreRootForStateDir(stateRoot))
-	if err != nil {
-		return "", fmt.Errorf("mcpauth: resolve default store root: %w", err)
-	}
-	return root, nil
+	return StoreRootForStateDir(stateRoot), nil
 }
 
 // StoreRootFromEnv resolves the store root carried by the hub in

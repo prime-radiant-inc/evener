@@ -65,11 +65,6 @@ func FuzzCmdutilCoverage(f *testing.F) {
 		_, _ = StartTrace(filepath.Join(t.TempDir(), "second-trace"))
 		stopTrace()
 
-		t.Setenv(envvars.XDGStateHome.Name, "")
-		t.Setenv(envvars.XDGConfigHome.Name, "")
-		t.Setenv("HOME", "")
-		_ = DefaultConfigRoot()
-
 		badSessions := filepath.Join(t.TempDir(), "sessions-file")
 		if err := os.WriteFile(badSessions, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
@@ -125,7 +120,6 @@ func FuzzCmdutilScenarioReplay(f *testing.F) {
 			name string
 			fn   func(*testing.T)
 		}{
-			{"user-config-xdg", TestUserConfigDirsUseXDGConfigHome},
 			{"user-config-create", TestEnsureUserConfigDirsCreatesExtensionRoots},
 			{"state-linked-worktree", TestDefaultProjectStateDir_LinkedWorktreeSameAsMain},
 			{"state-non-repo", TestDefaultProjectStateDir_NotInRepo_FallsBackToWorkDir},
@@ -155,7 +149,7 @@ func FuzzCmdutilScenarioReplay(f *testing.F) {
 			{"resume-missing", TestResolveResumeModelRefNoModel},
 			{"git-origin", TestGitOriginURLFromDir},
 			{"session-meta", TestResolveSessionMeta},
-			{"config-subdirs", TestDefaultConfigRootAndSubdirs},
+			{"config-without-root", TestEnsureUserConfigDirsWithoutConfigRootCreatesNothing},
 			{"ensure-dirs", TestEnsureUserConfigDirs},
 			{"ensure-dirs-error", TestEnsureUserConfigDirsSurfacesMkdirError},
 			{"cpu-profile", TestStartCPUProfile},

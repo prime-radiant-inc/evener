@@ -155,6 +155,7 @@ func newTwoHubProvisionFixture(t *testing.T) *twoHubProvisionFixture {
 	remoteCfg := hubcore.WebConfig{
 		HubStateRoot:        fx.remoteState,
 		LaunchConfigRoot:    fx.remoteConfig,
+		UserConfigRoot:      fx.remoteConfig,
 		PluginRoot:          remotePlugins,
 		ProvidersConfigPath: remoteProvidersPath,
 		Registry:            newTestRegistry(t, fx.remoteState, remoteProvidersPath, remoteCreds, nil),
@@ -178,6 +179,7 @@ func newTwoHubProvisionFixture(t *testing.T) *twoHubProvisionFixture {
 	controllerCfg := hubcore.WebConfig{
 		HubStateRoot:               fx.controllerState,
 		LaunchConfigRoot:           fx.controllerConfig,
+		UserConfigRoot:             fx.controllerConfig,
 		PluginRoot:                 controllerPlugins,
 		ProvidersConfigPath:        controllerProvidersPath,
 		Registry:                   newTestRegistry(t, fx.controllerState, controllerProvidersPath, controllerCreds, nil),

@@ -18,12 +18,22 @@ import (
 // yields neither XDG_STATE_HOME nor a home directory.
 //
 // goos selects the home-directory spelling the way os.UserHomeDir does, so
-// callers and tests can pin Windows behavior from any host. XDG_STATE_HOME is
-// used verbatim, matching the rendezvous and appwire callers that read it raw.
+// callers and tests can pin another OS's behavior from any host. A relative
+// XDG_STATE_HOME is ignored (userdirs.StateHome).
 func StateRootFromLookup(goos string, lookup func(string) (string, bool)) (string, error) {
 	stateHome, _ := lookup(envvars.XDGStateHome.Name)
 	return userdirs.StateRoot(stateHome, func() (string, error) {
 		return userdirs.HomeFromLookup(goos, lookup), nil
+	})
+}
+
+// LocalStateRootFromLookup is StateRootFromLookup for an environment a
+// process on this host runs under: with no home in lookup it uses the account
+// database's home, as that process would (userdirs.LocalHomeFromLookup).
+func LocalStateRootFromLookup(lookup func(string) (string, bool)) (string, error) {
+	stateHome, _ := lookup(envvars.XDGStateHome.Name)
+	return userdirs.StateRoot(stateHome, func() (string, error) {
+		return userdirs.LocalHomeFromLookup(lookup), nil
 	})
 }
 

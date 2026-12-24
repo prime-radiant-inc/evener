@@ -326,6 +326,8 @@ func wppRuntimePaths(t *testing.T, token string) {
 func wppPromptDataAndRender(t *testing.T, token string) {
 	t.Helper()
 	root := t.TempDir()
+	// An empty HOME left by an earlier step resolves the real account home.
+	t.Setenv("HOME", root)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	appendPath := filepath.Join(root, "append.md")
 	wppWrite(t, root, "append.md", "append "+token+"\n")

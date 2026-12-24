@@ -3,6 +3,7 @@ package userdirs
 import (
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -20,7 +21,10 @@ func TestConfigRoot(t *testing.T) {
 	}{
 		{name: "xdg wins", xdg: "/xdg", home: "/home", want: "/xdg/evener"},
 		{name: "home fallback", home: "/home", want: "/home/.config/evener"},
-		{name: "empty home fallback", want: ".config/evener"},
+		{name: "relative xdg is ignored", xdg: "xdg", home: "/home", want: "/home/.config/evener"},
+		{name: "empty home", want: ""},
+		{name: "relative home", home: "home", want: ""},
+		{name: "relative xdg and relative home", xdg: "xdg", home: "home", want: ""},
 		{name: "home lookup failure", err: os.ErrNotExist, want: ""},
 	}
 
@@ -136,8 +140,11 @@ func TestStateRoot(t *testing.T) {
 		{name: "xdg wins", xdg: "/xdg", home: "/home", want: "/xdg/evener"},
 		{name: "xdg wins without a home", xdg: "/xdg", err: os.ErrNotExist, want: "/xdg/evener"},
 		{name: "home fallback", home: "/home", want: "/home/.local/state/evener"},
+		{name: "relative xdg is ignored", xdg: "xdg", home: "/home", want: "/home/.local/state/evener"},
 		{name: "both unset", err: os.ErrNotExist, wantErr: true},
 		{name: "empty home", wantErr: true},
+		{name: "relative home", home: "home", wantErr: true},
+		{name: "relative xdg and relative home", xdg: "xdg", home: "home", wantErr: true},
 	}
 
 	for _, tc := range tests {
@@ -188,11 +195,81 @@ func TestDefaultStateRootReadsProcessEnvironment(t *testing.T) {
 		t.Fatalf("DefaultStateRoot home fallback = %q, %v", got, err)
 	}
 
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home")
 	if _, err := DefaultStateRoot(); !errors.Is(err, ErrNoStateHome) {
-		t.Fatalf("DefaultStateRoot with no XDG_STATE_HOME and no HOME error = %v, want ErrNoStateHome", err)
+		t.Fatalf("DefaultStateRoot with no XDG_STATE_HOME and a relative HOME error = %v, want ErrNoStateHome", err)
 	}
 	if _, err := DefaultStateHome(); !errors.Is(err, ErrNoStateHome) {
-		t.Fatalf("DefaultStateHome with no XDG_STATE_HOME and no HOME error = %v, want ErrNoStateHome", err)
+		t.Fatalf("DefaultStateHome with no XDG_STATE_HOME and a relative HOME error = %v, want ErrNoStateHome", err)
+	}
+}
+
+// accountHome is the home directory the account database records for the
+// test process's user, or skips the test when the platform has none.
+func accountHome(t *testing.T) string {
+	t.Helper()
+	u, err := user.Current()
+	if err != nil || !filepath.IsAbs(u.HomeDir) {
+		t.Skipf("no absolute account home for the current user: %v", err)
+	}
+	return u.HomeDir
+}
+
+// A process started without HOME (a daemon unit, env -i) still resolves the
+// user's real config and state roots from the account database, never a
+// directory relative to where it happens to run.
+func TestDefaultRootsFallBackToTheAccountHomeWithoutHOME(t *testing.T) {
+	home := accountHome(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", "")
+	if err := os.Unsetenv("HOME"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := HomeDir(); err != nil || got != home {
+		t.Fatalf("HomeDir() = %q, %v, want the account home %q", got, err, home)
+	}
+	if got, want := DefaultConfigRoot(), filepath.Join(home, ".config", "evener"); got != want {
+		t.Fatalf("DefaultConfigRoot() = %q, want %q", got, want)
+	}
+	if got, err := DefaultStateRoot(); err != nil || got != filepath.Join(home, ".local", "state", "evener") {
+		t.Fatalf("DefaultStateRoot() = %q, %v, want it under the account home %q", got, err, home)
+	}
+}
+
+func TestHomeDirPrefersHOME(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got, err := HomeDir(); err != nil || got != home {
+		t.Fatalf("HomeDir() = %q, %v, want %q", got, err, home)
+	}
+}
+
+// Every home the home resolvers return is absolute: a relative HOME names no
+// directory, so they report none rather than a path the working directory
+// would anchor.
+func TestHomeResolversReportNoHomeForARelativeHOME(t *testing.T) {
+	t.Setenv("HOME", "relative-home")
+	if got, err := HomeDir(); err == nil || got != "" {
+		t.Fatalf("HomeDir() = %q, %v, want no home", got, err)
+	}
+	lookup := func(name string) (string, bool) {
+		if name == "HOME" {
+			return "relative-home", true
+		}
+		return "", false
+	}
+	if got := LocalHomeFromLookup(lookup); got != "" {
+		t.Fatalf("LocalHomeFromLookup() = %q, want no home", got)
+	}
+}
+
+// An empty HOME is the same as an unset one: the account home answers.
+func TestHomeDirTreatsAnEmptyHOMEAsUnset(t *testing.T) {
+	home := accountHome(t)
+	t.Setenv("HOME", "")
+	if got, err := HomeDir(); err != nil || got != home {
+		t.Fatalf("HomeDir() = %q, %v, want the account home %q", got, err, home)
 	}
 }

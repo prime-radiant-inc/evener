@@ -234,7 +234,7 @@ func (h *hostProvisionRemote) ApplyConfig(ctx context.Context, params appwire.Ho
 
 // userFilesRoot resolves where a launched session reads its user files: a
 // launch.toml env overlay moves them with XDG_CONFIG_HOME or the OS home
-// directory. A root that is not absolute is no root, so nothing leaves the CWD.
+// directory. An empty root is no root: there are no user files to read.
 func (h *hostProvisionRemote) userFilesRoot(layer launchconfig.Layer) string {
 	return userFilesRootFor(h.userRoot, layer)
 }
@@ -242,9 +242,6 @@ func (h *hostProvisionRemote) userFilesRoot(layer launchconfig.Layer) string {
 // userFilesRootFor is userFilesRoot for any config root, so the controller's
 // plan and this host's apply/inspect read the same user files.
 func userFilesRootFor(configRoot string, layer launchconfig.Layer) string {
-	if configRoot != "" && !filepath.IsAbs(configRoot) {
-		return ""
-	}
 	if !userFilesEnvMovesRoot(layer.Env) {
 		// No override means the hub root already is that root; an embedder's
 		// isolated root must not fall back to the ambient environment.
@@ -260,14 +257,10 @@ func userFilesRootFor(configRoot string, layer launchconfig.Layer) string {
 		value, ok := values[name]
 		return value, ok
 	}
-	home := userdirs.HomeFromLookup(runtime.GOOS, lookup)
-	root := userdirs.ConfigRoot(values[envvars.XDGConfigHome.Name], func() (string, error) {
+	home := userdirs.LocalHomeFromLookup(lookup)
+	return userdirs.ConfigRoot(values[envvars.XDGConfigHome.Name], func() (string, error) {
 		return home, nil
 	})
-	if root == "" || !filepath.IsAbs(root) {
-		return ""
-	}
-	return root
 }
 
 // resolveUserFilesRoot names why a user-file root is unusable, if it is.

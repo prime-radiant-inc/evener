@@ -14,7 +14,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 )
 
-var evenerwideUserHomeDir = os.UserHomeDir
+var evenerwideUserHomeDir = userdirs.HomeDir
 
 // execSpanPattern matches a !`cmd` execution span in a command body. The
 // same shape as command.cmdOrFilePattern's first alternative.

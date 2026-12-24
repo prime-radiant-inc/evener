@@ -1,5 +1,5 @@
 // Package credentials owns credentials.toml, a sibling of providers.toml
-// under the evener config root (cmdutil.DefaultConfigRoot,
+// under the evener config root (userdirs.DefaultConfigRoot,
 // ~/.config/evener by default). Provider API keys are stored verbatim with
 // chmod 600; encryption-at-rest is deliberately not provided (see spec
 // §5.5 non-goals).
@@ -43,6 +43,11 @@ type Store struct {
 	mu   sync.RWMutex
 	data fileShape
 }
+
+// ErrNoFile is every write's refusal on a store with no file: LoadStore("")
+// when no config root resolves. There is nowhere to persist the change, and a
+// write kept only in memory would be a credential no launch can resolve.
+var ErrNoFile = errors.New("credentials: no credentials file: no config root resolves")
 
 // LoadStore reads path. Missing returns an empty Store. Non-missing files
 // must have mode 0600 (group/world bits unset).
@@ -128,6 +133,9 @@ func (s *Store) Clear(name string) error {
 	defer s.mu.Unlock()
 	name = strings.ToLower(name)
 	prev, had := s.data.Providers[name]
+	if !had {
+		return nil
+	}
 	delete(s.data.Providers, name)
 	if err := s.save(); err != nil {
 		restoreEntry(s.data.Providers, name, prev, had)
@@ -181,7 +189,7 @@ func restoreEntry(providers map[string]providerSection, name string, prev provid
 // choosing, the same class #1040 fixed for the target itself.
 func (s *Store) save() error {
 	if s.path == "" {
-		return nil
+		return ErrNoFile
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return fmt.Errorf("credentials: mkdir: %w", err)

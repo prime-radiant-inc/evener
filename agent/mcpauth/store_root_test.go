@@ -13,24 +13,26 @@ import (
 
 func TestDefaultStoreRootAbsoluteAndLaunchconfigCarried(t *testing.T) {
 	// Not parallel: t.Setenv and t.Chdir mutate process-wide state.
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
 	if _, err := mcpauth.DefaultStoreRoot(); !errors.Is(err, userdirs.ErrNoStateHome) {
 		t.Fatalf("DefaultStoreRoot without state home error = %v, want ErrNoStateHome", err)
 	}
 
-	workDir := t.TempDir()
-	t.Chdir(workDir)
+	// A relative XDG_STATE_HOME is ignored: the store lives under the home,
+	// never under the working directory.
+	t.Chdir(t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	relativeStateHome := filepath.Join("relative", "state")
 	t.Setenv("XDG_STATE_HOME", relativeStateHome)
 	root, err := mcpauth.DefaultStoreRoot()
 	if err != nil {
 		t.Fatalf("DefaultStoreRoot: %v", err)
 	}
-	want := filepath.Join(workDir, relativeStateHome, "evener", "mcp-oauth")
-	if !filepath.IsAbs(root) || root != want {
-		t.Fatalf("DefaultStoreRoot = %q, want absolute %q", root, want)
+	if want := filepath.Join(home, ".local", "state", "evener", "mcp-oauth"); root != want {
+		t.Fatalf("DefaultStoreRoot = %q, want %q", root, want)
 	}
 
 	env := launchconfig.ToEnv(launchconfig.EnvInputs{

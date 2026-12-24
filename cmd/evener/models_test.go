@@ -310,7 +310,7 @@ func listedRow(out, ref string) string {
 func TestModelsReadOnlyCommandsNeedNoStateHome(t *testing.T) {
 	modelsTestEnv(t)
 	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 
 	var stdout, stderr bytes.Buffer
 	if err := runModels([]string{"list", "--all"}, strings.NewReader(""), &stdout, &stderr); err != nil {

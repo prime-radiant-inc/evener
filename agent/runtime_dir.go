@@ -46,7 +46,7 @@ func RuntimeDirForProjectWithStateHome(project identifier.Project, stateHome str
 	if stateHome == "" {
 		stateHome = envvars.XDGStateHome.Getenv()
 	}
-	root, err := userdirs.StateRoot(stateHome, os.UserHomeDir)
+	root, err := userdirs.StateRoot(stateHome, userdirs.HomeDir)
 	if err != nil {
 		return "", err
 	}

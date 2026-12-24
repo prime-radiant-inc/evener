@@ -13,7 +13,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 )
 
-var pluginUserHomeDir = os.UserHomeDir
+var pluginUserHomeDir = userdirs.HomeDir
 
 // Manager owns all on-disk plugin state under Root (~/.config/evener/plugins).
 type Manager struct {

@@ -792,3 +792,37 @@ func TestRunRejectsPositionalArgs(t *testing.T) {
 		t.Fatalf("refused run must not move %s: %v", legacy, err)
 	}
 }
+
+// A relative XDG_CONFIG_HOME names no directory, so migrate uses the home's
+// config base, as every evener binary does, and leaves the working directory
+// alone.
+func TestRunIgnoresARelativeXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(envvars.XDGConfigHome.Name, "relative-config")
+	t.Setenv(envvars.XDGStateHome.Name, "")
+	t.Chdir(cwd)
+
+	cwdLegacy := filepath.Join(cwd, "relative-config", "serf", "skills")
+	homeLegacy := filepath.Join(home, ".config", "serf", "skills")
+	for _, dir := range []string{cwdLegacy, homeLegacy} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run(nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d, want 0; stderr = %q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "evener", "skills")); err != nil {
+		t.Fatalf("home config root not migrated: %v", err)
+	}
+	if _, err := os.Stat(cwdLegacy); err != nil {
+		t.Fatalf("legacy config under the working directory was touched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "relative-config", "evener")); !os.IsNotExist(err) {
+		t.Fatalf("migrate wrote a config root under the working directory: %v", err)
+	}
+}

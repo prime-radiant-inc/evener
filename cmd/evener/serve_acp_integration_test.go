@@ -1498,7 +1498,7 @@ func TestACPResumeWithoutADiagnosticClearsTheEarlierOne(t *testing.T) {
 	}
 	// With no state root the resumed worker's open cannot build a diagnostic.
 	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	entry, done, stop := r.startRegistered(t, "--resume", fresh.SessionID, "--acp-harness", "fixture")
 	requireNoHarnessFailure(t, r.state, entry.SessionID)
 	row := readOwnerThread(t, connectOwner(t, entry), entry)

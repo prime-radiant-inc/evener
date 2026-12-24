@@ -213,21 +213,15 @@ func defaultOptions() *options {
 	return &options{env: os.LookupEnv, log: componentlog.New("registry")}
 }
 
-// errNoConfigHome reports that neither XDG_CONFIG_HOME nor a home directory
-// is available, so there is no honest place for the user config root.
-var errNoConfigHome = errors.New("no config home: neither XDG_CONFIG_HOME nor a home directory is available")
-
 // defaultConfigRoot resolves the registry's config root from its injected
 // environment function so tests do not depend on the process environment.
-// An unset or empty HOME leaves the root unavailable rather than resolving
-// it against the process working directory.
+// It is absolute or empty (userdirs.ConfigRoot): an unset or relative HOME
+// leaves the root unavailable rather than resolving it against the process
+// working directory.
 func defaultConfigRoot(env func(string) (string, bool)) string {
 	xdg, _ := env("XDG_CONFIG_HOME")
 	return userdirs.ConfigRoot(xdg, func() (string, error) {
-		home, ok := env("HOME")
-		if !ok || home == "" {
-			return "", errNoConfigHome
-		}
+		home, _ := env("HOME")
 		return home, nil
 	})
 }

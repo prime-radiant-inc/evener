@@ -3,6 +3,7 @@ package cmdutil
 import (
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"testing"
 
@@ -37,13 +38,12 @@ func TestStateRootFromLookup(t *testing.T) {
 			wantParts: []string{"/state", "evener"},
 		},
 		{
-			// os.UserHomeDir's callers read XDG_STATE_HOME raw (rendezvous,
-			// appwire, agent/runtime_dir); the shared chain must not trim it
-			// or it would diverge from them.
-			name:      "xdg state home is used verbatim",
+			// The XDG spec makes a relative base invalid; " /state" is one, so
+			// the chain neither trims it nor uses it.
+			name:      "relative xdg state home falls through to home",
 			goos:      "linux",
-			env:       map[string]string{envvars.XDGStateHome.Name: "  /state  "},
-			wantParts: []string{"  /state  ", "evener"},
+			env:       map[string]string{envvars.XDGStateHome.Name: "  /state  ", envvars.Home.Name: "/home/u"},
+			wantParts: []string{"/home/u", ".local", "state", "evener"},
 		},
 		{
 			name:      "empty xdg state home falls through to home",
@@ -60,8 +60,8 @@ func TestStateRootFromLookup(t *testing.T) {
 		{
 			name:      "windows userprofile wins over msys home",
 			goos:      "windows",
-			env:       map[string]string{envvars.UserProfile.Name: `C:\Users\u`, envvars.Home.Name: `C:\msys\home\u`},
-			wantParts: []string{`C:\Users\u`, ".local", "state", "evener"},
+			env:       map[string]string{envvars.UserProfile.Name: "/Users/u", envvars.Home.Name: "/msys/home/u"},
+			wantParts: []string{"/Users/u", ".local", "state", "evener"},
 		},
 		{
 			// os.UserHomeDir has no HOMEDRIVE/HOMEPATH arm; the old hub did,
@@ -123,6 +123,30 @@ func TestStateRootFromLookup(t *testing.T) {
 				t.Fatalf("StateRootFromLookup(%q, %v) = %q, %v, want %q", tc.goos, tc.env, got, err, want)
 			}
 		})
+	}
+}
+
+// An environment with no HOME resolves the state root a process on this host
+// would: under the account database's home, as the child daemon does.
+func TestLocalStateRootFromLookupUsesTheAccountHomeWithoutHOME(t *testing.T) {
+	account, err := user.Current()
+	if err != nil || !filepath.IsAbs(account.HomeDir) {
+		t.Skipf("no absolute account home for the current user: %v", err)
+	}
+	noHome := func(string) (string, bool) { return "", false }
+	got, err := LocalStateRootFromLookup(noHome)
+	if want := filepath.Join(account.HomeDir, ".local", "state", "evener"); err != nil || got != want {
+		t.Fatalf("LocalStateRootFromLookup(no HOME) = %q, %v, want %q", got, err, want)
+	}
+	xdg := t.TempDir()
+	withXDG := func(name string) (string, bool) {
+		if name == envvars.XDGStateHome.Name {
+			return xdg, true
+		}
+		return "", false
+	}
+	if got, err := LocalStateRootFromLookup(withXDG); err != nil || got != filepath.Join(xdg, "evener") {
+		t.Fatalf("LocalStateRootFromLookup(XDG_STATE_HOME) = %q, %v, want it under %q", got, err, xdg)
 	}
 }
 

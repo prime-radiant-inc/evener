@@ -111,7 +111,7 @@ func TestCacheDir_Default(t *testing.T) {
 // and the directory resolves again once a home exists.
 func TestRuntimeDir_NoStateHomeIsAnError(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
+	t.Setenv("HOME", "home") // relative: names no home
 	workDir := t.TempDir()
 
 	if _, dir, err := RuntimeDir(workDir, ""); !errors.Is(err, userdirs.ErrNoStateHome) || dir != "" {

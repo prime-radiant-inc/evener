@@ -252,15 +252,19 @@ func (h *HubSpawner) projectEndpointEnvExclusions(providersConfigPath string, no
 		noUserLayer = value == ""
 	}
 	trustedEnv := trustedLaunchEnvLookup(resolved)
+	// The child resolves its state root, and so its catalog cache, with the
+	// account home when HOME is unset; the registry's own default reads only
+	// the environment, so resolve the root the child's way.
+	stateRoot, _ := cmdutil.LocalStateRootFromLookup(trustedEnv)
 	if noUserLayer {
-		reg, err := registry.Load(registry.WithNoUserLayer(), registry.WithOffline(true), registry.WithEnv(trustedEnv))
+		reg, err := registry.Load(registry.WithNoUserLayer(), registry.WithOffline(true), registry.WithEnv(trustedEnv), registry.WithStateRoot(stateRoot))
 		if err != nil {
 			return nil, fmt.Errorf("load built-in provider endpoints: %w", err)
 		}
 		return reg.EndpointEnvNames(), nil
 	}
 	if providersConfigPath != "" {
-		reg, err := registry.Load(registry.WithConfigPath(providersConfigPath), registry.WithOffline(true), registry.WithEnv(trustedEnv))
+		reg, err := registry.Load(registry.WithConfigPath(providersConfigPath), registry.WithOffline(true), registry.WithEnv(trustedEnv), registry.WithStateRoot(stateRoot))
 		if err != nil {
 			return nil, fmt.Errorf("load child provider configuration: %w", err)
 		}

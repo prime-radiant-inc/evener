@@ -64,9 +64,9 @@ func FuzzSpawnMainHelpers(f *testing.F) {
 				t.Fatal("tiny interval not floored")
 			}
 		case 1:
-			env := map[string]string{}
-			// A supplied env with no XDG_STATE_HOME and no home resolves to
-			// ErrNoStateHome; it never reads the process env.
+			// A supplied env with no XDG_STATE_HOME and only a relative home
+			// resolves to ErrNoStateHome; it never reads the process env.
+			env := map[string]string{envvars.Home.Name: "home"}
 			want := ""
 			switch data {
 			case "xdg":

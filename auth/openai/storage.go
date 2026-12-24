@@ -85,7 +85,7 @@ func DefaultStateDirWithStateHome(stateHome string) (string, error) {
 	if base == "" {
 		base = envvars.XDGStateHome.Trimmed()
 	}
-	return userdirs.StateRoot(base, os.UserHomeDir)
+	return userdirs.StateRoot(base, userdirs.HomeDir)
 }
 
 // LoadAuth reads and validates the stored auth record for instanceName under

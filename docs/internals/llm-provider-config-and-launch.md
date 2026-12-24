@@ -331,10 +331,13 @@ Each subprocess loads its own provider registry. The hub forwards configuration 
 
 **The hub does not create a default `providers.toml` at startup.**
 `EVENER_PROVIDERS_CONFIG` is tri-state: unset selects the default path, a path
-selects that file, and an empty value selects no user layer. When neither
-`XDG_CONFIG_HOME` nor `HOME` is set (leaving no default config root), the user
-layer is skipped and provider listings stay read-only instead of resolving
-against the process working directory. After a failed
+selects that file, and an empty value selects no user layer. An unset or empty
+`HOME` uses the home directory the account database records, so a hub started
+without `HOME` still finds the user's config. Only when no absolute config root
+resolves (a relative `HOME` and no absolute `XDG_CONFIG_HOME`) is the user layer
+skipped, with provider listings read-only; the process working directory is
+never used instead. To run with no user layer, set `EVENER_PROVIDERS_CONFIG` to
+an empty value. After a failed
 provider-file load, children receive a private snapshot of the last good user
 layer if the hub retained one; otherwise they receive no user layer. Project
 overrides still apply with their normal precedence. See

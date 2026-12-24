@@ -20,9 +20,8 @@ func TestProbeFindsEvenerContentRoots(t *testing.T) {
 	}{
 		{"default", nil, "/Users/tester/.config/evener"},
 		{"XDG_CONFIG_HOME", map[string]string{"XDG_CONFIG_HOME": "/xdg"}, "/xdg/evener"},
-		// Evener resolves a relative XDG_CONFIG_HOME against its working
-		// directory, and the probe records that absolute root.
-		{"relative XDG_CONFIG_HOME", map[string]string{"XDG_CONFIG_HOME": "rel"}, mustAbs(filepath.Join("rel", "evener"))},
+		// Evener ignores a relative XDG_CONFIG_HOME, as the XDG spec requires.
+		{"relative XDG_CONFIG_HOME is ignored", map[string]string{"XDG_CONFIG_HOME": "rel"}, "/Users/tester/.config/evener"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -46,14 +45,6 @@ func TestProbeLeavesUserSkillsOutWhenTheyAreNotLoaded(t *testing.T) {
 	if !slices.Contains(facts.EvenerContentRoots, "/Users/tester/.config/evener/plugins/cache") {
 		t.Errorf("installed plugins must stay: %v", facts.EvenerContentRoots)
 	}
-}
-
-func mustAbs(p string) string {
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		panic(err)
-	}
-	return abs
 }
 
 // contentHost is a bwrap host whose installed plugins and user skills sit where

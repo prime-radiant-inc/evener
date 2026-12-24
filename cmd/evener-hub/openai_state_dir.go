@@ -1,8 +1,6 @@
 package hub
 
 import (
-	"runtime"
-
 	"primeradiant.com/evener/cmdutil"
 )
 
@@ -14,16 +12,8 @@ import (
 // against the supplied env rather than the process env, so the hub lands on the
 // same root the rest of evener would (#1012).
 func openAIStateDirFromEnvMap(env map[string]string) (string, error) {
-	return openAIStateDirFromLookup(runtime.GOOS, func(key string) (string, bool) {
+	return cmdutil.LocalStateRootFromLookup(func(key string) (string, bool) {
 		value, ok := env[key]
 		return value, ok
 	})
-}
-
-// openAIStateDirFromLookup resolves the state root from a supplied environment
-// lookup and OS. openAIStateDirFromEnvMap passes the host OS; taking goos as an
-// argument keeps cmdutil's per-OS home spelling drivable from any host in tests.
-// The chain itself is cmdutil's, so the hub keeps no resolution logic of its own.
-func openAIStateDirFromLookup(goos string, lookup func(string) (string, bool)) (string, error) {
-	return cmdutil.StateRootFromLookup(goos, lookup)
 }

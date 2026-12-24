@@ -162,7 +162,7 @@ func TestRunMainReportsDefaultPathsWithoutStateHome(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			t.Setenv("HOME", "")
+			t.Setenv("HOME", "home") // relative: names no home
 			t.Setenv("XDG_STATE_HOME", "")
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 

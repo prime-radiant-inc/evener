@@ -48,7 +48,7 @@ var ErrLegacySerfData = errors.New("legacy Serf data")
 // run by the user from a project root when ready, not something a binary
 // launch should block on.
 func checkLegacyDataDirs() error {
-	home, err := os.UserHomeDir()
+	home, err := userdirs.HomeDir()
 	if err != nil {
 		return nil //nolint:nilerr // no home directory to compare against; the state and config root resolvers report this case themselves, so do not error here too
 	}
@@ -58,10 +58,7 @@ func checkLegacyDataDirs() error {
 	}
 	var pairs []pair
 
-	configBase := envvars.XDGConfigHome.Getenv()
-	if configBase == "" {
-		configBase = filepath.Join(home, ".config")
-	}
+	configBase := userdirs.ConfigHome(envvars.XDGConfigHome.Getenv(), func() (string, error) { return home, nil })
 	pairs = append(pairs, pair{
 		legacy: filepath.Join(configBase, "serf"),
 		target: filepath.Join(configBase, "evener"),

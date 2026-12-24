@@ -34,7 +34,7 @@ func runHostDeployEnvironmentProbe() error {
 		return err
 	}
 	paths := map[string]string{
-		"home": os.Getenv("HOME"), "config": cmdutil.DefaultConfigRoot(),
+		"home": os.Getenv("HOME"), "config": userdirs.DefaultConfigRoot(),
 		"state": state, "cache": cache,
 		"providers": providers, "credentials": cmdutil.CredentialsPath(),
 		"state_override": os.Getenv("EVENER_STATE_DIR"),
