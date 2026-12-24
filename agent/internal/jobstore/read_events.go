@@ -42,7 +42,8 @@ type ScanLimits struct {
 	// those two, it is not a truncation knob: a line beyond it returns
 	// ErrLineTooLong with no partial result, which establishes only that the
 	// line exceeded this scan's budget, not that the journal is damaged — no
-	// scan observed a byte it could not decode. See ScanEventsFrom for the per-error contract.
+	// scan observed a byte it could not decode. See ScanEventsFrom for the
+	// per-error contract.
 	MaxLineBytes int64
 	// EndOffset, when positive, is the last byte this scan may read: the
 	// scan behaves as though the file ended there, returning cleanly at that
