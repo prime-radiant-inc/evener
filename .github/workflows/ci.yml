@@ -627,8 +627,13 @@ jobs:
             pr="$(gh pr view "$HEAD_REF" --repo "$GITHUB_REPOSITORY" \
               --json baseRefOid,labels,reviews 2>/dev/null || true)"
             if [ -z "$pr" ]; then
-              echo "No pull request is associated with $HEAD_REF; pass the base input." >&2
-              exit 1
+              if [ -z "$base" ]; then
+                echo "No pull request is associated with $HEAD_REF; pass the base input." >&2
+                exit 1
+              fi
+              # Without a pull request there is no label or approval, so the
+              # comparison runs unacknowledged and fails on a changed graph.
+              acknowledged=false
             fi
             if [ -z "$base" ]; then
               base="$(jq -r '.baseRefOid // empty' <<<"$pr")"
