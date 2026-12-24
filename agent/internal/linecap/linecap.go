@@ -1,12 +1,10 @@
-// Package linecap reads one newline-delimited line at a time with its memory
-// cost bounded independently of how much file surrounds it, and independent
-// of any separate ceiling on the file as a whole. A file-level scan ceiling
-// alone only incidentally bounds a single line's cost, by bounding the
-// whole file: raising or removing that ceiling reopens a
-// single-pathological-line hole unless something else bounds a line's own
-// memory cost directly, which is what this package provides
-// (agent/internal/jobstore and agent/internal/delegatestore's journal
-// scanners both need exactly this).
+// Package linecap reads one newline-delimited line at a time, streaming it
+// through a fixed read buffer, and pages a journal under a byte budget while
+// carrying a line wider than one page across calls. A caller may bound one
+// line's memory cost with maxLineBytes, independently of any ceiling on the
+// file as a whole. The journal readers in agent/internal/jobstore and
+// agent/internal/delegatestore pass no bound by default, because their stores
+// never refuse a line and a reader must accept every line its store writes.
 //
 // The same technique already exists as agent/transcript.ReadLine, for
 // transcript files specifically; this package is the one place jobstore and

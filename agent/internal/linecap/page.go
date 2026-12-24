@@ -59,7 +59,12 @@ func ReadJournalPage(ctx context.Context, path string, cursor *JournalCursor, by
 	if err != nil {
 		return nil, false, err
 	}
-	next := JournalCursor{Offset: cursor.Offset, Pending: append([]byte(nil), cursor.Pending...)}
+	// Pending grows in place, so paging one line costs memory in proportion to
+	// the line. Appending writes only past the caller's len(cursor.Pending), so a
+	// call that fails or is canceled still leaves the caller's bytes unchanged.
+	// A cursor belongs to the read it came from: once a call advances it, read
+	// on from the advanced cursor, never from an earlier copy.
+	next := JournalCursor{Offset: cursor.Offset, Pending: cursor.Pending}
 	if _, err := file.Seek(next.Offset, io.SeekStart); err != nil {
 		return nil, false, err
 	}

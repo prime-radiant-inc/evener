@@ -27,8 +27,8 @@ type PageCursor struct {
 }
 
 // ReadPage caps newly read journal bytes and individual event decodes. One
-// event is atomic under the store's existing line-size ceiling; cancellation is
-// checked before and after decoding it. No whole batch of Events is allocated.
+// event is atomic, however wide its line; cancellation is checked before and
+// after decoding it. No whole batch of Events is allocated.
 // Callers fold in order and publish authoritative outcomes only once complete.
 func ReadPage(ctx context.Context, path string, cursor *PageCursor, maxBytes int64, maxEvents int) ([]Event, bool, error) {
 	if err := ctx.Err(); err != nil {
