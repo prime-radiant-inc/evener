@@ -64,9 +64,6 @@ const (
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).
 	tailBytes = 4096
-
-	// maxLineBytes bounds one transcript line, as the server's readers do.
-	maxLineBytes = 128 << 20
 )
 
 // updateLogRecords is how many of the newest update log records the index
@@ -287,7 +284,7 @@ func validatePersistedPos(m meta, p persistedPos) error {
 	if p.Length == 0 {
 		return nil
 	}
-	if p.Offset < 0 || int64(p.Length) > maxLineBytes || p.Offset > m.Length || int64(p.Length) > m.Length-p.Offset {
+	if p.Offset < 0 || p.Offset > m.Length || int64(p.Length) > m.Length-p.Offset {
 		return fmt.Errorf("%w: persisted position outside the covered transcript", errCorrupt)
 	}
 	return nil
@@ -838,7 +835,7 @@ func (x *Index) adopt(m meta) error {
 	if m.Length < 0 || m.Length > transcriptInfo.Size() {
 		return fmt.Errorf("%w: length exceeds the transcript", errCorrupt)
 	}
-	if m.HeaderLength < 0 || m.HeaderOffset < 0 || m.HeaderLength > maxLineBytes ||
+	if m.HeaderLength < 0 || m.HeaderOffset < 0 ||
 		m.HeaderOffset > m.Length || m.HeaderLength > m.Length-m.HeaderOffset {
 		return fmt.Errorf("%w: header_offset/header_length outside the covered transcript", errCorrupt)
 	}
@@ -1464,7 +1461,7 @@ func (x *Index) scan(length int64) error {
 	// be paid per entry, which a cold rebuild pays for the entire transcript.
 	var lines transcript.LineBuffer
 	for {
-		line, complete, n, err := lines.ReadLine(reader, maxLineBytes)
+		line, complete, n, err := lines.ReadLine(reader, transcript.DefaultMaxLineBytes)
 		if err != nil {
 			return err
 		}

@@ -262,7 +262,7 @@ const retirementNonBlockingJournalMaxBytes = 4 << 20
 // an unreadable journal as clear. The strict reader still decides the actual
 // refusal. MaxLineBytes is set to the same bound because jobstore checks
 // MaxBytes only after a whole line decodes: an append that grows one line past
-// the cap is refused instead of buffering the default 128 MiB line limit.
+// the cap is refused instead of buffering the whole line.
 func (jm *jobManager) retirementNonBlockingJournalPending(sessionID string) bool {
 	if jm == nil || jm.dir == "" {
 		return false

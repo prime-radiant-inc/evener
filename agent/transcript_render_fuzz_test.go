@@ -411,19 +411,6 @@ func TestTrenderEntryLinesAreProjection(t *testing.T) {
 	}
 }
 
-// TestTrenderScanLines_ScanError verifies that trender_scanLines reports
-// ok=false (rather than silently returning a truncated line list) when a
-// single line exceeds transcript.DefaultMaxLineBytes.
-func TestTrenderScanLines_ScanError(t *testing.T) {
-	t.Parallel()
-	tooLong := bytes.Repeat([]byte("x"), transcript.DefaultMaxLineBytes+10)
-	content := append([]byte("short line\n"), tooLong...)
-	lines, ok := trender_scanLines(content)
-	if ok {
-		t.Fatalf("expected ok=false on an over-length line, got ok=true lines=%v", lines)
-	}
-}
-
 // FuzzRawLinesForRange drives rawLinesForRange over fuzzed transcript content and
 // a fuzzed seq range. Oracles:
 //   - never panics;

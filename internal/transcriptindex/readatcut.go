@@ -178,7 +178,7 @@ func (x *Index) scanSuffixEffects(length int64) (suffix suffixEffects, err error
 	suffix.identityIDs = map[string]bool{}
 	reader := bufio.NewReaderSize(io.NewSectionReader(x.transcript, length, x.meta.Length-length), 4<<10)
 	for {
-		line, complete, _, err := transcript.ReadLine(reader, maxLineBytes)
+		line, complete, _, err := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
 		if err != nil {
 			return suffix, err
 		}
@@ -471,7 +471,7 @@ func (x *Index) foldTurnAtCut(record turnRecord, length int64, itemCount uint32,
 	spanModel := ""
 span:
 	for offset < length {
-		line, complete, n, err := transcript.ReadLine(reader, maxLineBytes)
+		line, complete, n, err := transcript.ReadLine(reader, transcript.DefaultMaxLineBytes)
 		if err != nil || !complete {
 			return turnRecord{}, errNotDerivable
 		}

@@ -153,11 +153,15 @@ parsing the whole payload.
 
 Remember that encoding changes size. Go's JSON encoder escapes `<`, `>`, and
 `&` as six-byte `\u00XX` sequences, so a legal 2 MiB tool argument can become
-12.6 MB on disk. `jobstore.DefaultMaxLineBytes`
-([agent/internal/jobstore/read_events.go](../../agent/internal/jobstore/read_events.go))
-is sized from that encoded worst case, not from the raw argument limit. Any
-bound on encoded data needs the same check with the most expansion-heavy legal
-input.
+12.6 MB on disk. Any bound on encoded data needs a check with the most
+expansion-heavy legal input.
+
+A journal's writer never refuses a record, so its readers place no limit on a
+line: `transcript.DefaultMaxLineBytes`, `jobstore.DefaultMaxLineBytes` and
+`delegatestore.DefaultMaxLineBytes` are unbounded, and the readers grow their
+buffer to fit the line. A reader that needs a memory budget for one line, such
+as the doctor's bounded scans, passes its own bound and degrades on
+`ErrLineTooLong`.
 
 ### Concurrency multiplies buffers
 
