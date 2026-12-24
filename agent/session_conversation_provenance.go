@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"iter"
 	"slices"
 
 	"primeradiant.com/evener/agent/events"
@@ -44,7 +45,7 @@ type conversationState struct {
 // restoreConversation replays canonical records, not their fold copies. The
 // latest frontier is sufficient to continue the delta chain without rewriting
 // every earlier input on the next request.
-func (s *Session) restoreConversation(entries []transcript.Entry) {
+func (s *Session) restoreConversation(entries iter.Seq2[int, transcript.Entry]) {
 	for _, entry := range entries {
 		t := entry.Turn
 		if t.OriginalOrdinal != nil {

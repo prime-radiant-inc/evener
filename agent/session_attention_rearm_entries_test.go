@@ -79,7 +79,8 @@ func rearmFixtureSessionWithConfig(t *testing.T, restoreCfg RestoreSessionConfig
 func TestRootDelegateAttention_RestoreRearmFoldsTheRetainedEntries(t *testing.T) {
 	var foldedEntries []transcript.Entry
 	restoreCfg := RestoreSessionConfig{}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(entries []transcript.Entry) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+		entries := restored.Retained()
 		foldedEntries = entries
 		return foldDelegateAttention(entries)
 	}
@@ -119,7 +120,8 @@ func TestRootDelegateAttention_RestoreRearmFoldsTheRetainedEntries(t *testing.T)
 func TestRootDelegateAttention_RearmFromTranscriptDoesNotOpenTheFile(t *testing.T) {
 	var foldedEntries []transcript.Entry
 	restoreCfg := RestoreSessionConfig{}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(entries []transcript.Entry) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+		entries := restored.Retained()
 		foldedEntries = entries
 		return foldDelegateAttention(entries)
 	}
@@ -140,7 +142,7 @@ func TestRootDelegateAttention_RearmFromTranscriptDoesNotOpenTheFile(t *testing.
 	restored.rootAttentionWake = false
 	restored.rootAttentionWakeIDs = nil
 	restored.attentionMu.Unlock()
-	if err := restored.rearmRootDelegateAttentionFromTranscript(foldedEntries, 0); err != nil {
+	if err := restored.rearmRootDelegateAttentionFromTranscript(transcript.EntriesOf(foldedEntries)); err != nil {
 		t.Fatalf("rearmRootDelegateAttentionFromTranscript after file removal: %v", err)
 	}
 	restored.attentionMu.Lock()
@@ -166,7 +168,8 @@ func TestRootDelegateAttention_RearmFromTranscriptDoesNotOpenTheFile(t *testing.
 func TestRootDelegateAttention_RearmYieldsSamePendingIDsAsFileFold(t *testing.T) {
 	var foldedEntries []transcript.Entry
 	restoreCfg := RestoreSessionConfig{}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(entries []transcript.Entry) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+		entries := restored.Retained()
 		foldedEntries = entries
 		return foldDelegateAttention(entries)
 	}
@@ -195,7 +198,8 @@ func TestRootDelegateAttention_RearmYieldsSamePendingIDsAsFileFold(t *testing.T)
 func TestRestoredSessionRetainsNoDecodedTranscript(t *testing.T) {
 	var first weak.Pointer[transcript.Entry]
 	restoreCfg := RestoreSessionConfig{}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(entries []transcript.Entry) (delegateAttentionFold, error) {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+		entries := restored.Retained()
 		if len(entries) > 0 {
 			first = weak.Make(&entries[0])
 		}
@@ -280,13 +284,13 @@ func TestRestoreHoldsNoSupersededPayloads(t *testing.T) {
 
 	var replies []string
 	restoreCfg := RestoreSessionConfig{StateDir: stateDir}
-	restoreCfg.testOnly.delegateAttentionFoldEntries = func(entries []transcript.Entry) (delegateAttentionFold, error) {
-		for _, entry := range entries {
+	restoreCfg.testOnly.delegateAttentionFoldEntries = func(restored *transcript.Entries) (delegateAttentionFold, error) {
+		for _, entry := range restored.All() {
 			if entry.Turn.Kind == schema.TurnAssistant {
 				replies = append(replies, entry.Turn.Message.Text())
 			}
 		}
-		return foldDelegateAttention(entries)
+		return extendDelegateAttention(newDelegateAttentionFold(), restored.All())
 	}
 	restored, err := RestoreSessionFromMetaWithConfig(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, restoreCfg)
 	if err != nil {
@@ -295,5 +299,68 @@ func TestRestoreHoldsNoSupersededPayloads(t *testing.T) {
 	defer restored.Close()
 	if want := []string{"", "current"}; !slices.Equal(replies, want) {
 		t.Fatalf("assistant text restore holds = %q, want %q", replies, want)
+	}
+}
+
+// A crash leaves its execution open, and restore records the close. The steps
+// after that must see it without the superseded entries coming back at full
+// size, which on a long session is most of the file.
+func TestRestoreAfterACrashReadsOnlyWhatItAppended(t *testing.T) {
+	stateDir := t.TempDir()
+	rootID := identifier.MustNewSessionID()
+	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := transcript.NewWriter(transcriptPath(stateDir, rootID), transcript.Header{SessionID: rootID, ProfileID: "openai", Model: "gpt-5.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := schema.NewTurn(schema.TurnUserInput, llm.User("go"))
+	open.Format, open.TurnID, open.TurnKind = schema.TurnFormatIdentity, "turn_crashed", schema.TurnSpanExecution
+	for _, turn := range []schema.Turn{
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("superseded text")),
+		schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint")),
+		open,
+	} {
+		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	var folded *transcript.Entries
+	cfg := RestoreSessionConfig{StateDir: stateDir}
+	cfg.testOnly.delegateAttentionFoldEntries = func(entries *transcript.Entries) (delegateAttentionFold, error) {
+		folded = entries
+		return extendDelegateAttention(newDelegateAttentionFold(), entries.All())
+	}
+	restored, err := RestoreSessionFromMetaWithConfig(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+
+	onDisk, err := readTranscriptFull(context.Background(), transcriptPath(stateDir, rootID), stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folded.Len() < 4 || folded.Len() != len(onDisk.Entries) {
+		t.Fatalf("restore folded %d entries, the file holds %d", folded.Len(), len(onDisk.Entries))
+	}
+	for i, entry := range folded.All() {
+		if want := onDisk.Entries[i]; entry.Seq != want.Seq || entry.Turn.Kind != want.Turn.Kind {
+			t.Errorf("entry %d = %d %s, want %d %s", i, entry.Seq, entry.Turn.Kind, want.Seq, want.Turn.Kind)
+		}
+	}
+	if transcript.ExecutionTurns(folded.All())["turn_crashed"] {
+		t.Error("the crashed execution is still open in the entries later restore steps read")
+	}
+	if content := folded.At(0).Turn.Message.Content; len(content) != 0 {
+		t.Errorf("a superseded entry came back with its message: %+v", content)
 	}
 }

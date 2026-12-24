@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"slices"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -28,6 +29,29 @@ var openTranscriptFile = func(path, root string) (io.ReadCloser, error) {
 	return execenv.OpenRegularNoFollow(path)
 }
 
+// openTranscriptFileAt is openTranscriptFile positioned at offset.
+func openTranscriptFileAt(path, root string, offset int64) (io.ReadCloser, error) {
+	f, err := openTranscriptFile(path, root)
+	if err != nil {
+		return nil, fmt.Errorf("open transcript: %w", err)
+	}
+	if offset > 0 {
+		// The confined open hands back a regular file, so the read starts at
+		// offset instead of streaming and discarding everything before it. A
+		// seam-held reader that cannot seek still lands there.
+		if seeker, ok := f.(io.Seeker); ok {
+			_, err = seeker.Seek(offset, io.SeekStart)
+		} else {
+			_, err = io.CopyN(io.Discard, f, offset)
+		}
+		if err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("seek to transcript entry at %d: %w", offset, err)
+		}
+	}
+	return f, nil
+}
+
 // readTranscriptEntryAt decodes the single entry line occupying
 // [offset, offset+length) in a transcript file. A recorded line is immutable,
 // so this is the one read a stubbed turn needs to restore its payloads.
@@ -38,23 +62,11 @@ func readTranscriptEntryAt(ctx context.Context, path, root string, offset, lengt
 	if offset < 0 || length <= 0 {
 		return transcript.Entry{}, fmt.Errorf("read transcript entry: invalid range offset=%d length=%d", offset, length)
 	}
-	f, err := openTranscriptFile(path, root)
+	f, err := openTranscriptFileAt(path, root, offset)
 	if err != nil {
-		return transcript.Entry{}, fmt.Errorf("open transcript: %w", err)
+		return transcript.Entry{}, err
 	}
 	defer func() { _ = f.Close() }()
-	if offset > 0 {
-		// The confined open hands back a regular file, so the range read starts
-		// at its entry instead of streaming and discarding everything before
-		// it. A seam-held reader that cannot seek still lands on the entry.
-		if seeker, ok := f.(io.Seeker); ok {
-			if _, err := seeker.Seek(offset, io.SeekStart); err != nil {
-				return transcript.Entry{}, fmt.Errorf("seek to transcript entry at %d: %w", offset, err)
-			}
-		} else if _, err := io.CopyN(io.Discard, f, offset); err != nil {
-			return transcript.Entry{}, fmt.Errorf("seek to transcript entry at %d: %w", offset, err)
-		}
-	}
 	line := make([]byte, length)
 	if _, err := io.ReadFull(f, line); err != nil {
 		return transcript.Entry{}, fmt.Errorf("read transcript entry at %d: %w", offset, err)
@@ -155,9 +167,9 @@ func wrapTranscriptCorrupt(sentinel error, err error) error {
 // compaction turn, or 0 when the transcript never compacted. Callers that need to
 // map a position in the full transcript onto the resumed history read it here, so
 // the window rule lives in one place.
-func retainedFrom(entries []transcript.Entry) int {
-	for i := range slices.Backward(entries) {
-		if entries[i].Turn.Kind.IsCompaction() {
+func retainedFrom(entries *transcript.Entries) int {
+	for i, entry := range entries.Backward() {
+		if entry.Turn.Kind.IsCompaction() {
 			return i
 		}
 	}
@@ -172,24 +184,21 @@ func retainedFrom(entries []transcript.Entry) int {
 // coordinate mappers over the same entries share one fold with them through
 // resumeHistoryIndexedWithSuperseded.
 func resumeHistoryIndexed(entries []transcript.Entry) ([]schema.Turn, []int) {
-	return resumeHistoryIndexedWithSuperseded(entries, supersededDelegateAttentionIDs(entries))
+	all := transcript.EntriesOf(entries)
+	return resumeHistoryIndexedWithSuperseded(all, supersededDelegateAttentionIDs(all))
 }
 
 // resumeHistoryIndexedWithSuperseded is resumeHistoryIndexed for a caller
 // that already folded the entries' superseded attention identities and hands
 // the same fold to the coordinate mappers: a restore reads those facts once,
 // whatever number of reopen markers and boundaries it maps over them.
-// resumeHistoryIndexedWithSuperseded is resumeHistoryIndexed for a caller
-// that already folded the entries' superseded attention identities and hands
-// the same fold to the coordinate mappers: a restore reads those facts once,
-// whatever number of reopen markers and boundaries it maps over them.
-func resumeHistoryIndexedWithSuperseded(entries []transcript.Entry, superseded map[string]bool) ([]schema.Turn, []int) {
+func resumeHistoryIndexedWithSuperseded(entries *transcript.Entries, superseded map[string]bool) ([]schema.Turn, []int) {
 	// The whole transcript when it never compacted, else the last compaction
 	// turn and everything after it. Transcript-only entries never enter
 	// history: they exist for the history projection alone.
-	retained := entries[retainedFrom(entries):]
-	turns := make([]schema.Turn, 0, len(retained))
-	for _, e := range retained {
+	start := retainedFrom(entries)
+	turns := make([]schema.Turn, 0, entries.Len()-start)
+	for _, e := range entries.From(start) {
 		if !e.Turn.Kind.TranscriptOnly() {
 			turns = append(turns, e.Turn)
 		}
@@ -206,13 +215,17 @@ func resumeHistoryIndexedWithSuperseded(entries []transcript.Entry, superseded m
 // row carries the same content, so both the history build and the coordinate
 // mappers must leave them out. A fold that cannot verify names none: the
 // ledger's own reader reports the corruption.
-func supersededDelegateAttentionIDs(entries []transcript.Entry) map[string]bool {
-	if !slices.ContainsFunc(entries, func(e transcript.Entry) bool {
-		return e.Turn.AttentionID != ""
-	}) {
+func supersededDelegateAttentionIDs(entries *transcript.Entries) map[string]bool {
+	attention := false
+	for _, entry := range entries.All() {
+		if attention = entry.Turn.AttentionID != ""; attention {
+			break
+		}
+	}
+	if !attention {
 		return nil
 	}
-	fold, err := foldDelegateAttention(entries)
+	fold, err := extendDelegateAttention(newDelegateAttentionFold(), entries.All())
 	if err != nil {
 		return nil
 	}
@@ -308,7 +321,7 @@ func mapDivergenceThroughResumedHistory(divergence, retained int, insertions []i
 // records its notification before it mutates or removes the matching
 // obligation, so a failed metadata save leaves the snapshot holding a
 // transition the transcript already committed.
-func reconcileSkillCompactionReceipts(entries []transcript.Entry, snapshot *schema.SkillLifecycleSnapshot, sessionID string) {
+func reconcileSkillCompactionReceipts(entries iter.Seq2[int, transcript.Entry], snapshot *schema.SkillLifecycleSnapshot, sessionID string) {
 	if snapshot == nil {
 		return
 	}
@@ -377,7 +390,7 @@ func reconcileSkillCompactionReceipts(entries []transcript.Entry, snapshot *sche
 // entries (including pre-compaction entries that ResumeHistory discards) to
 // recover the latest committed code_workspace generation ID and its compact
 // L2 variable manifest from Turn.CodeCalls.
-func latestCommittedWorkspaceFromTranscript(entries []transcript.Entry) (genID, manifest string) {
+func latestCommittedWorkspaceFromTranscript(entries iter.Seq2[int, transcript.Entry]) (genID, manifest string) {
 	for _, entry := range entries {
 		for _, cc := range entry.Turn.CodeCalls.Slice() {
 			if cc.WorkspaceGenID != "" {
@@ -411,7 +424,7 @@ func latestCommittedWorkspaceFromTranscript(entries []transcript.Entry) (genID, 
 // chronological: a later carrier (a retry that finally reloaded the repaired
 // source) supersedes an earlier failure notice for the same invocation, while
 // an earlier pending carrier never erases the notification that follows it.
-func reconcileSkillDeliveryNotifications(entries []transcript.Entry, snapshot *schema.SkillLifecycleSnapshot, sessionID string) {
+func reconcileSkillDeliveryNotifications(entries iter.Seq2[int, transcript.Entry], snapshot *schema.SkillLifecycleSnapshot, sessionID string) {
 	if snapshot == nil || len(snapshot.Obligations) == 0 {
 		return
 	}
@@ -505,7 +518,7 @@ func applySkillCompactionReceipt(snapshot *schema.SkillLifecycleSnapshot, receip
 // The entries' superseded attention identities arrive precomputed — the same
 // one fold resumeHistoryIndexedWithSuperseded consumes — so mapping a
 // boundary never pays a fold of its own.
-func resumedDivergence(entries []transcript.Entry, divergence int, insertions []int, superseded map[string]bool) int {
+func resumedDivergence(entries *transcript.Entries, divergence int, insertions []int, superseded map[string]bool) int {
 	return mapDivergenceThroughResumedHistory(
 		historyIndex(entries, divergence, superseded),
 		historyIndex(entries, retainedFrom(entries), superseded),
@@ -523,10 +536,12 @@ func resumedDivergence(entries []transcript.Entry, divergence int, insertions []
 // Only the scanned prefix clamps to len(entries), not kept: a 1-based tip
 // divergence (len(entries)+1, as AsideSession and ForkSessionAtUserTurn write)
 // sits one past the tip and must stay past every kept turn.
-func historyIndex(entries []transcript.Entry, i int, superseded map[string]bool) int {
-	prefix := entries[:min(max(i, 0), len(entries))]
+func historyIndex(entries *transcript.Entries, i int, superseded map[string]bool) int {
 	kept := i
-	for _, e := range prefix {
+	for at, e := range entries.All() {
+		if at >= i {
+			break
+		}
 		if e.Turn.Kind.TranscriptOnly() || (e.Turn.AttentionID != "" && superseded[e.Turn.AttentionID]) {
 			kept--
 		}

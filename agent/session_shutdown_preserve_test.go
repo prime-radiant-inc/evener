@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -145,7 +146,7 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read transcript after shutdown: %v", err)
 	}
-	if !transcript.ExecutionTurns(entries)[f.started.Turn.ID] {
+	if !transcript.ExecutionTurns(slices.All(entries))[f.started.Turn.ID] {
 		t.Fatal("preserved turn's transcript execution was closed at shutdown")
 	}
 	for _, entry := range entries {
@@ -198,7 +199,7 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read transcript after reclaim: %v", err)
 	}
-	if transcript.ExecutionTurns(entries)[f.started.Turn.ID] {
+	if transcript.ExecutionTurns(slices.All(entries))[f.started.Turn.ID] {
 		t.Fatalf("reclaimed turn %q is still open after completion", f.started.Turn.ID)
 	}
 	if restored.clientMutations.retirementInputPending() {

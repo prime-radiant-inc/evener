@@ -50,7 +50,7 @@ func TestRestoreScanSupersedesOnlyEntriesBeforeTheLastCompaction(t *testing.T) {
 			if !slices.Equal(superseded, tc.want) {
 				t.Errorf("superseded entries %v, want %v", superseded, tc.want)
 			}
-			for i, entry := range entries {
+			for i, entry := range entries.All() {
 				if dropped := entry.Turn.Message.Content == nil; dropped != slices.Contains(tc.want, i) {
 					t.Errorf("entry %d payload dropped = %v", i, dropped)
 				}

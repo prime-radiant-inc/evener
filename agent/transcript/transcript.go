@@ -535,8 +535,16 @@ func (w *Writer) TrackFailures(seed []Entry, fromEntryOrdinal int) {
 	if w == nil {
 		return
 	}
-	counter := NewFailureCounter(fromEntryOrdinal)
-	for _, entry := range seed {
+	w.ContinueFailures(NewFailureCounter(fromEntryOrdinal), seed)
+}
+
+// ContinueFailures is TrackFailures for a caller whose counter has already
+// observed the entries before rest.
+func (w *Writer) ContinueFailures(counter *FailureCounter, rest []Entry) {
+	if w == nil {
+		return
+	}
+	for _, entry := range rest {
 		counter.Observe(entry.Turn)
 	}
 	w.mu.Lock()
@@ -1096,7 +1104,7 @@ func OpenWriter(path string) (*Writer, error) {
 // belong to expectedSessionID and returning the validated semantic entries.
 func OpenWriterForSession(path, expectedSessionID string) (*Writer, []Entry, error) {
 	writer, entries, _, err := openWriter(path, expectedSessionID, false, nil)
-	return writer, entries, err
+	return writer, entries.Retained(), err
 }
 
 // OpenWriterForRestore is OpenWriterForSession for the caller that projects a
@@ -1108,7 +1116,8 @@ func OpenWriterForSession(path, expectedSessionID string) (*Writer, []Entry, err
 // compaction replaced, in file order and as soon as it reads that compaction.
 // A long session is mostly superseded entries, so a caller that drops what it
 // will not read from them keeps the scan from ever holding the whole transcript.
-func OpenWriterForRestore(path, expectedSessionID string, supersede func(*Entry)) (*Writer, []Entry, []schema.TurnStored, error) {
+// What supersede leaves on an entry is what the returned Entries yield for it.
+func OpenWriterForRestore(path, expectedSessionID string, supersede func(*Entry)) (*Writer, *Entries, []schema.TurnStored, error) {
 	return openWriter(path, expectedSessionID, true, supersede)
 }
 
@@ -1123,10 +1132,10 @@ func OpenWriterForRestore(path, expectedSessionID string, supersede func(*Entry)
 // tail of its own, so two writers on one file through it are not coordinated.
 func OpenWriterForSessionWithFS(fs afero.Fs, path, expectedSessionID string) (*Writer, []Entry, error) {
 	writer, entries, _, err := resumeWriterScan(fs, func() (afero.File, error) { return fs.OpenFile(path, os.O_RDWR, 0o644) }, expectedSessionID, false, nil)
-	return writer, entries, err
+	return writer, entries.Retained(), err
 }
 
-func openWriter(path, expectedSessionID string, wantRanges bool, supersede func(*Entry)) (*Writer, []Entry, []schema.TurnStored, error) {
+func openWriter(path, expectedSessionID string, wantRanges bool, supersede func(*Entry)) (*Writer, *Entries, []schema.TurnStored, error) {
 	return resumeWriterScan(afero.NewOsFs(), func() (afero.File, error) { return openTranscriptAppendFile(path) }, expectedSessionID, wantRanges, supersede)
 }
 
@@ -1138,7 +1147,7 @@ func openWriterFS(fs afero.Fs, path string) (*Writer, error) {
 	return w, err
 }
 
-func resumeWriterScan(fs afero.Fs, open func() (afero.File, error), expectedSessionID string, wantRanges bool, supersede func(*Entry)) (*Writer, []Entry, []schema.TurnStored, error) {
+func resumeWriterScan(fs afero.Fs, open func() (afero.File, error), expectedSessionID string, wantRanges bool, supersede func(*Entry)) (*Writer, *Entries, []schema.TurnStored, error) {
 	f, tail, err := openAppendTail(open)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1156,7 +1165,7 @@ func resumeWriterScan(fs afero.Fs, open func() (afero.File, error), expectedSess
 	// Another writer still open on the file may have used more of the sequence
 	// than the file shows; never go back below it.
 	tail.nextSeq = max(tail.nextSeq, nextSeq)
-	tail.nextOrdinal = max(tail.nextOrdinal, uint64(len(entries)))
+	tail.nextOrdinal = max(tail.nextOrdinal, uint64(entries.Len()))
 	tail.recordedLength = max(tail.recordedLength, recordedLength)
 	// The scan cut any partial line off the end, so the file ends in whole
 	// records again; only the writer that left the line stays poisoned.
@@ -1181,7 +1190,7 @@ type resumeDecodeStats struct {
 // sequence number, the recorded length, and the decode work it did. See
 // resumeDecodeStats. When wantRanges is set it also returns each entry's byte
 // range in entry order; otherwise that slice is nil.
-func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bool, supersede func(*Entry)) (Header, []Entry, []schema.TurnStored, int, int64, resumeDecodeStats, error) {
+func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bool, supersede func(*Entry)) (Header, *Entries, []schema.TurnStored, int, int64, resumeDecodeStats, error) {
 	// Validate complete v2 records while finding the next sequence and the byte
 	// boundary before any crash tail. The shared framer drains an arbitrarily
 	// large unterminated tail without retaining the file in memory.
@@ -1254,8 +1263,8 @@ func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bo
 	if entryErr != nil {
 		return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("parse transcript entry: %w", entryErr)
 	}
-	if wantRanges && len(entries) != len(stored) {
-		return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("resume scan decoded %d entries from %d records", len(entries), len(stored))
+	if wantRanges && entries.Len() != len(stored) {
+		return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("resume scan decoded %d entries from %d records", entries.Len(), len(stored))
 	}
 	if !headerRead {
 		if hasPartialTail && validLen == 0 {
@@ -1271,7 +1280,7 @@ func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bo
 	}
 
 	maxSeq := -1
-	for _, entry := range entries {
+	for _, entry := range entries.All() {
 		if entry.Seq > maxSeq {
 			maxSeq = entry.Seq
 		}
@@ -1288,5 +1297,6 @@ func scanForResumeCounting(f afero.File, expectedSessionID string, wantRanges bo
 		return Header{}, nil, nil, 0, 0, stats, fmt.Errorf("seek to end of transcript: %w", err)
 	}
 
+	entries.end = validLen
 	return header, entries, stored, nextSeq, validLen, stats, nil
 }

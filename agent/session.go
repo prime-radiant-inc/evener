@@ -4294,7 +4294,7 @@ func (s *Session) holdTurnUntilTranscriptReady(t schema.Turn) bool {
 // writer: w is nil for a session with no state directory and for one whose
 // writer could not be opened, and marking those ready is what stops their turns
 // accumulating for the session's lifetime.
-func (s *Session) attachTranscript(w *transcript.Writer, existing []transcript.Entry) {
+func (s *Session) attachTranscript(w *transcript.Writer, existing *transcript.Entries) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
 	s.mu.Lock()

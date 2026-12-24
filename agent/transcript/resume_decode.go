@@ -123,13 +123,11 @@ type resumeDecoder struct {
 
 	// entries and firstErr belong to the collector alone. finish reads them
 	// after collected is closed, which orders that read after every write.
-	entries  []Entry
+	entries  *Entries
 	firstErr error
 
-	// supersede, when set, is given each entry a later compaction replaced,
-	// and superseded counts the entries it has been given.
-	supersede  func(*Entry)
-	superseded int
+	// supersede, when set, is given each entry a later compaction replaced.
+	supersede func(*Entry)
 
 	// batch is the run being gathered. It is the submitting scanner's alone.
 	batch resumeDecodeBatch
@@ -146,7 +144,7 @@ func newResumeDecoder(workers int, supersede func(*Entry)) *resumeDecoder {
 		// entries is non-nil even for a header-only transcript: the
 		// delegate-attention fold keys on nilness to decide whether it can fold
 		// in memory or must re-read the file.
-		entries:   make([]Entry, 0),
+		entries:   EntriesOf(make([]Entry, 0)),
 		collected: make(chan struct{}),
 		supersede: supersede,
 	}
@@ -185,7 +183,7 @@ func (d *resumeDecoder) flush() {
 // finish closes the pool, waits for every worker and the collector, and
 // returns the decoded entries in file order with the first file-order error.
 // It is safe to call only after the last submit.
-func (d *resumeDecoder) finish() ([]Entry, error) {
+func (d *resumeDecoder) finish() (*Entries, error) {
 	d.closed.Do(func() {
 		d.flush()
 		close(d.jobs)
@@ -234,6 +232,7 @@ func (d *resumeDecoder) collect() {
 	startResumeDecoderGoroutine()
 	defer stopResumeDecoderGoroutine()
 	defer close(d.collected)
+	defer d.entries.trim()
 	pending := make(map[int]resumeDecodeResult)
 	next := 0
 	for res := range d.results {
@@ -246,11 +245,9 @@ func (d *resumeDecoder) collect() {
 			delete(pending, next)
 			for _, entry := range ready.entries {
 				if d.supersede != nil && entry.Turn.Kind.IsCompaction() {
-					for ; d.superseded < len(d.entries); d.superseded++ {
-						d.supersede(&d.entries[d.superseded])
-					}
+					d.entries.supersede(d.supersede)
 				}
-				d.entries = append(d.entries, entry)
+				d.entries.retained = append(d.entries.retained, entry)
 			}
 			if d.firstErr == nil {
 				d.firstErr = ready.err

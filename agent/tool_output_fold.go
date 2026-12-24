@@ -356,14 +356,14 @@ func extractLiveArtifactRef(raw string, store artifactStore) (body, ref string, 
 // otherwise using read_transcript(transcript_ref="current", expand_turn=N).
 func foldTranscriptGrepResults(
 	turns []schema.Turn,
-	entries []transcript.Entry,
+	entries *transcript.Entries,
 	superseded map[string]bool,
 	repairInsertions []int,
 	foldAll bool,
 	limits map[string]schema.ToolOutputLimit,
 	store artifactStore,
 ) []schema.Turn {
-	if len(turns) == 0 || len(entries) == 0 || hasExplicitToolOutputLimitInMap(limits, "grep") {
+	if len(turns) == 0 || entries.Len() == 0 || hasExplicitToolOutputLimitInMap(limits, "grep") {
 		return turns
 	}
 	lastConsuming := len(turns)
@@ -373,32 +373,32 @@ func foldTranscriptGrepResults(
 			return turns
 		}
 	}
-	entryPubSeq := make([]int, len(entries))
+	entryPubSeq := make([]int, entries.Len())
 	pubCount := 0
-	for i := range entries {
-		if entries[i].Turn.InPublicTranscript() {
+	for i, entry := range entries.All() {
+		if entry.Turn.InPublicTranscript() {
 			entryPubSeq[i] = pubCount
 			pubCount++
 		} else {
 			entryPubSeq[i] = -1
 		}
 	}
-	for i := range entries {
-		if entries[i].Turn.OriginalOrdinal != nil {
-			orig := int(*entries[i].Turn.OriginalOrdinal)
-			if orig >= 0 && orig < len(entries) {
+	for i, entry := range entries.All() {
+		if entry.Turn.OriginalOrdinal != nil {
+			orig := int(*entry.Turn.OriginalOrdinal)
+			if orig >= 0 && orig < entries.Len() {
 				entryPubSeq[i] = entryPubSeq[orig]
 			}
 		}
 	}
 
 	start := retainedFrom(entries)
-	preRepair := make([]int, 0, len(entries)-start)
-	for i := start; i < len(entries); i++ {
-		if entries[i].Turn.Kind.TranscriptOnly() {
+	preRepair := make([]int, 0, entries.Len()-start)
+	for i, entry := range entries.From(start) {
+		if entry.Turn.Kind.TranscriptOnly() {
 			continue
 		}
-		if len(superseded) > 0 && superseded[entries[i].Turn.AttentionID] {
+		if len(superseded) > 0 && superseded[entry.Turn.AttentionID] {
 			continue
 		}
 		preRepair = append(preRepair, entryPubSeq[i])

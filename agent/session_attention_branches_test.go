@@ -436,7 +436,7 @@ func TestHistoryIndexCountsSupersededAttentionRowsAsSkipped(t *testing.T) {
 		reopenMarker("t_attempt"),
 		{Turn: schema.NewTurn(schema.TurnUserInput, llm.User("after"))},
 	}
-	if got := resumedDivergence(entries, 5, nil, supersededDelegateAttentionIDs(entries)); got != 3 {
+	if got := resumedDivergence(transcript.EntriesOf(entries), 5, nil, supersededDelegateAttentionIDs(transcript.EntriesOf(entries))); got != 3 {
 		t.Fatalf("resumed divergence = %d, want 3 with the superseded source skipped", got)
 	}
 }

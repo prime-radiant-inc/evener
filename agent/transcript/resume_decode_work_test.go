@@ -46,8 +46,8 @@ func TestResumeDecodesEachEntryOnce(t *testing.T) {
 	}
 	decoded := resumeDecodedEntryBytes.Load() - before
 
-	if len(entries) != resumeDecodeFixtureEntries {
-		t.Fatalf("resumed %d entries, want %d", len(entries), resumeDecodeFixtureEntries)
+	if entries.Len() != resumeDecodeFixtureEntries {
+		t.Fatalf("resumed %d entries, want %d", entries.Len(), resumeDecodeFixtureEntries)
 	}
 	if stats.EntriesDecoded != resumeDecodeFixtureEntries {
 		t.Fatalf("decode stats report %d entries decoded, want %d", stats.EntriesDecoded, resumeDecodeFixtureEntries)
@@ -66,10 +66,10 @@ func TestResumeDecodesEachEntryOnce(t *testing.T) {
 	if decoded > ceiling {
 		t.Fatalf("resume handed decoders %d bytes for %d entries (%d payload bytes, one parse = %d), want at most %d: "+
 			"the scan must parse each record once, and the second parse is what issue #6418 measured at 4 s per resume",
-			decoded, len(entries), entryBytes, once, ceiling)
+			decoded, entries.Len(), entryBytes, once, ceiling)
 	}
 	t.Logf("decoded %d bytes for %d entries: %d payload bytes + %d header, one parse = %d, ceiling %d, ratio %.2fx",
-		decoded, len(entries), entryBytes, headerBytes, once, ceiling, float64(decoded)/float64(once))
+		decoded, entries.Len(), entryBytes, headerBytes, once, ceiling, float64(decoded)/float64(once))
 }
 
 // writeResumeDecodeFixture writes a transcript shaped like a real resume: a

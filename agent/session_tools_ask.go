@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -790,7 +791,7 @@ type acceptedCommunicateKey struct {
 // execution's TurnCompletion confirmed it as the accepted final reply.
 type acceptedCommunicateCallSet map[acceptedCommunicateKey]bool
 
-func collectAcceptedCommunicateCalls(entries []transcript.Entry) acceptedCommunicateCallSet {
+func collectAcceptedCommunicateCalls(entries iter.Seq2[int, transcript.Entry]) acceptedCommunicateCallSet {
 	var accepted acceptedCommunicateCallSet
 	for _, entry := range entries {
 		if entry.Turn.Kind != schema.TurnCompletion || entry.Turn.Completion == nil {
@@ -838,22 +839,22 @@ func (s acceptedCommunicateCallSet) confirmed(turnID, callID string) bool {
 //   - Everything else — including compaction markers (TurnSummary /
 //     TurnCheckpoint), quiet yields, and recorded turn failures — is
 //     bookkeeping, so the scan keeps going to the pause it rested on.
-func deriveRestoredAwaitingAnswer(entries []transcript.Entry, resultToolName string, divergenceTurn int, origins map[string]steeringOrigin) (bool, string) {
-	if len(entries) == 0 {
+func deriveRestoredAwaitingAnswer(entries *transcript.Entries, resultToolName string, divergenceTurn int, origins map[string]steeringOrigin) (bool, string) {
+	if entries.Len() == 0 {
 		return false, ""
 	}
 	var acceptedCalls acceptedCommunicateCallSet
 	var acceptedLoaded bool
 	isConfirmed := func(turnID, callID string) bool {
 		if !acceptedLoaded {
-			acceptedCalls = collectAcceptedCommunicateCalls(entries)
+			acceptedCalls = collectAcceptedCommunicateCalls(entries.All())
 			acceptedLoaded = true
 		}
 		return acceptedCalls.confirmed(turnID, callID)
 	}
-	boundaryStart := steeringOriginBoundary(divergenceTurn, len(entries))
-	for i := range slices.Backward(entries) {
-		turn := entries[i].Turn
+	boundaryStart := steeringOriginBoundary(divergenceTurn, entries.Len())
+	for i, entry := range entries.Backward() {
+		turn := entry.Turn
 		if turn.OriginalOrdinal != nil {
 			continue
 		}
@@ -912,12 +913,12 @@ func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnO
 // restoredAwaitingTurnIDFromEntries returns the pause's turn identity from the
 // full transcript entries, falling back to the nearest preceding original
 // assistant turn when a legacy entry recorded none.
-func restoredAwaitingTurnIDFromEntries(entries []transcript.Entry, i int, turnID string) string {
+func restoredAwaitingTurnIDFromEntries(entries *transcript.Entries, i int, turnID string) string {
 	if turnID != "" {
 		return turnID
 	}
 	for j := i - 1; j >= 0; j-- {
-		t := entries[j].Turn
+		t := entries.At(j).Turn
 		if t.OriginalOrdinal == nil && t.Kind == schema.TurnAssistant && t.TurnID != "" {
 			return t.TurnID
 		}

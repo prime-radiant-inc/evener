@@ -1,40 +1,59 @@
 package agent
 
 import (
+	"time"
+
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
 
-// releaseSupersededPayload returns the restore scan's treatment of an entry a
+// releaseSupersededEntry returns the restore scan's treatment of an entry a
 // later compaction replaced. Restore reads such an entry for the facts that
-// outlive a compaction and never for what the model said, a tool returned or
-// the provider reported, so an assistant or tool-results turn loses its usage
-// and keeps, of its message, only which tools ran and how they ended. A
-// communicate result also keeps its tool state, which says whether the session
-// still awaits an answer. Every other kind keeps its message: attention and
-// steering text decide restore questions, and those turns are small.
-func releaseSupersededPayload(resultToolName string) func(*transcript.Entry) {
+// outlive a compaction, and reads its message for these only:
+//   - Steering and user input can answer a question the session asked.
+//   - A delegate's attention is delivered again from its turn.
+//   - The communicate tool's state says whether the session still awaits an answer.
+//   - A delegate delivery names the tool result that carried it.
+//
+// The rest of the message goes, and with the model's own turns what the response
+// cost and came from. The scan is the only reader of how each tool call ended,
+// so failures observes the entry first.
+func releaseSupersededEntry(resultToolName string, failures *transcript.FailureCounter) func(*transcript.Entry) {
 	return func(entry *transcript.Entry) {
 		turn := &entry.Turn
-		if turn.Kind != schema.TurnAssistant && turn.Kind != schema.TurnToolResults {
+		failures.Observe(*turn)
+		if turn.Kind == schema.TurnSteering || turn.Kind == schema.TurnUserInput || turn.AttentionID != "" {
 			return
 		}
 		var kept []llm.ContentPart
 		for _, part := range turn.Message.Content {
-			switch {
-			case part.Kind == llm.ContentToolCall && part.ToolCall != nil:
-				kept = append(kept, llm.ContentPart{Kind: part.Kind, ToolCall: &llm.ToolCallData{ID: part.ToolCall.ID, Name: part.ToolCall.Name}})
-			case part.Kind == llm.ContentToolResult && part.ToolResult != nil:
-				result := &llm.ToolResultData{ToolCallID: part.ToolResult.ToolCallID, Name: part.ToolResult.Name, IsError: part.ToolResult.IsError}
-				if apptranscript.IsCommunicateTool(result.Name, resultToolName) {
-					result.ToolState = part.ToolResult.ToolState
-				}
+			if part.Kind != llm.ContentToolResult || part.ToolResult == nil {
+				continue
+			}
+			result := &llm.ToolResultData{ToolCallID: part.ToolResult.ToolCallID, Name: part.ToolResult.Name, IsError: part.ToolResult.IsError}
+			communicate := apptranscript.IsCommunicateTool(result.Name, resultToolName)
+			if communicate {
+				result.ToolState = part.ToolResult.ToolState
+			}
+			if communicate || len(turn.DelegateDeliveryCommits) != 0 {
 				kept = append(kept, llm.ContentPart{Kind: part.Kind, ToolResult: result})
 			}
 		}
 		turn.Message.Content = kept
+		if turn.Kind != schema.TurnAssistant && turn.Kind != schema.TurnToolResults {
+			return
+		}
+		turn.Timestamp = time.Time{}
 		turn.Usage = llm.Usage{}
+		turn.Authorship = nil
+		turn.Model, turn.RoundID, turn.AttemptGroupID = "", "", ""
+		turn.ResponseContextBoundary, turn.ResponseContextMarker = "", ""
+		turn.ResponseEndpoint, turn.ResponseEndpointFamily = "", ""
+		turn.ResponseID, turn.ResponseIDHash = "", ""
+		turn.ResponseModel, turn.ResponseProtocol, turn.ResponseProvider = "", "", ""
+		turn.ResponseRequestFingerprint, turn.ResponseRequestModel = "", ""
+		turn.ResponseStorageScopeFingerprint = ""
 	}
 }

@@ -242,7 +242,8 @@ func TestResumeDecodeReportsTheFirstFileOrderError(t *testing.T) {
 	}()
 	<-sent
 
-	entries, err := decode.finish()
+	decoded, err := decode.finish()
+	entries := decoded.Retained()
 	if !errors.Is(err, firstInFile) {
 		t.Fatalf("decode error = %v, want the first line in file order (%v)", err, firstInFile)
 	}

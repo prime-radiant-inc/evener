@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -277,7 +278,7 @@ func (s *Session) admitPendingSkillSelections() error {
 // selection's group; a failure warns and leaves the durable record for the
 // next restore. It reports whether any carrier turn joined the history, so
 // the caller can refresh its retained transcript entry list.
-func (s *Session) reconcilePendingSkillSelections(ctx context.Context, entries []transcript.Entry) bool {
+func (s *Session) reconcilePendingSkillSelections(ctx context.Context, entries iter.Seq2[int, transcript.Entry]) bool {
 	covered := map[string]bool{}
 	s.mu.Lock()
 	for _, obligation := range s.skillLifecycle.Obligations {
@@ -289,8 +290,8 @@ func (s *Session) reconcilePendingSkillSelections(ctx context.Context, entries [
 		}
 	}
 	s.mu.Unlock()
-	for i := range entries {
-		state := entries[i].Turn.SkillState
+	for _, entry := range entries {
+		state := entry.Turn.SkillState
 		if state == nil {
 			continue
 		}
@@ -302,8 +303,8 @@ func (s *Session) reconcilePendingSkillSelections(ctx context.Context, entries [
 		}
 	}
 	appended := false
-	for i := range entries {
-		turn := &entries[i].Turn
+	for _, entry := range entries {
+		turn := &entry.Turn
 		if turn.SkillState == nil || turn.SkillState.Input == nil {
 			continue
 		}

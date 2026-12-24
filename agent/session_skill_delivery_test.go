@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1967,7 +1968,7 @@ func TestSkillDelivery_SaveFailureNotificationReconciledAtRestore(t *testing.T) 
 				t.Fatalf("remove the fixture source: %v", err)
 			}
 		})
-		reconcileSkillCompactionReceipts(entries, stale, s.id)
+		reconcileSkillCompactionReceipts(slices.All(entries), stale, s.id)
 		if len(stale.Obligations) != 0 {
 			t.Fatalf("reconciled obligations = %+v, want none: the durable failure notification already finalized it", stale.Obligations)
 		}
@@ -1998,7 +1999,7 @@ func TestSkillDelivery_SaveFailureNotificationReconciledAtRestore(t *testing.T) 
 		if delivered.Identity == before {
 			t.Fatal("test setup: the source change did not produce a new identity")
 		}
-		reconcileSkillCompactionReceipts(entries, stale, s.id)
+		reconcileSkillCompactionReceipts(slices.All(entries), stale, s.id)
 		if len(stale.Obligations) != 1 {
 			t.Fatalf("reconciled obligations = %+v, want the one corrected obligation", stale.Obligations)
 		}

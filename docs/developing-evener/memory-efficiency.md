@@ -83,10 +83,14 @@ Do not read a file or journal to answer a small question:
   `SelectJobs` copy only what they return; `Load` copies every job the session
   ever ran.
 - Drop payloads during the scan, not after it. A resume decodes the whole
-  transcript, and `releaseSupersededPayload`
+  transcript, and `releaseSupersededEntry`
   ([agent/superseded_entries.go](../../agent/superseded_entries.go)) strips
   each entry as soon as the scan passes the compaction that replaced it. A new
   restore step that reads an older entry's message must extend what it keeps.
+- Keep what is left in a form its own size. `transcript.Entries`
+  ([agent/transcript/entries.go](../../agent/transcript/entries.go)) holds a
+  replaced entry in a tenth of an `Entry`, and `ReadAppended` adds what a restore
+  step wrote instead of reading the transcript again.
 - Checkpoint a fold whose answer is a small part of a large file. A resume reads
   every delegate transcript for the attention it owes, and
   [agent/attention_checkpoint.go](../../agent/attention_checkpoint.go) keeps the
