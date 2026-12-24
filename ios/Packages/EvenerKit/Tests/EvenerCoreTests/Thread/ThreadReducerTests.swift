@@ -188,6 +188,15 @@ struct ThreadReducerTests {
         #expect(named.model.tasks?.remaining == 4)
     }
 
+    @Test func taskCountsNoIntCanSubtractDeriveNoRemainingCount() {
+        let model = plain()
+        for (total, done) in [(Int.min, 1), (-1, Int.max)] {
+            let next = model.applying(
+                .taskUpdated(TaskUpdatedParams(threadId: K.threadId, ref: K.ref, total: total, done: done, cancelled: 1)))
+            #expect(next.model.tasks?.remaining == 0)
+        }
+    }
+
     @Test func queueAndProvenanceReplaceTheirState() {
         let queue = QueueState(depth: 1, revision: 2, ids: ["q1"])
         let next = plain()
