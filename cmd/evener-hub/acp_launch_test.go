@@ -266,7 +266,7 @@ func TestACPSpawnSkipsNativeChecksAndUsesOnlyHostEnvironment(t *testing.T) {
 	if filepath.Dir(file) != filepath.Join(run, daemonLogDirName) {
 		t.Fatalf("diagnostic file %q is not beside the daemon log", file)
 	}
-	if got != fmt.Sprintf("serve\n--addr\n127.0.0.1:0\n--dir\n%s\n--state-dir\n%s\n--run-dir\n%s\n--acp-harness\nfixture\n%s\n%s\n", plan.workingDir, defaultState, run, home, os.Getenv("XDG_STATE_HOME")) {
+	if got != fmt.Sprintf("serve\n--addr\n%s\n--dir\n%s\n--state-dir\n%s\n--run-dir\n%s\n--acp-harness\nfixture\n%s\n%s\n", rendezvous.UnixListenAddr, plan.workingDir, defaultState, run, home, os.Getenv("XDG_STATE_HOME")) {
 		t.Fatalf("unexpected worker arguments or authority: %q", b)
 	}
 }
