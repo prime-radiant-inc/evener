@@ -162,9 +162,11 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// (a main checkout's whole worktree, a linked worktree's per-worktree git dir),
 	// a leaf git creates lazily — packed-refs and its packed-refs.lock /
 	// packed-refs.new siblings, index.lock, logs — is still creatable through that
-	// parent, so skipping the leaf costs nothing.
+	// parent, so skipping the leaf costs nothing. An existing leaf is left to that
+	// parent too: git replaces index and packed-refs by rename, which the kernel
+	// refuses on a mountpoint.
 	for _, w := range sp.WriteRoots {
-		if pathExists(w) {
+		if pathExists(w) && !coveredByWriteRoot(w, sp.WriteRoots) {
 			bindWritable(w)
 		}
 	}
@@ -395,6 +397,15 @@ func commonDirWriteGrant(rp ResolvedPolicy) string {
 		}
 	}
 	return ""
+}
+
+// coveredByWriteRoot reports whether another of roots already makes path
+// writable. A path that leads out of that root through a symlink is not covered.
+func coveredByWriteRoot(path string, roots []string) bool {
+	return slices.ContainsFunc(roots, func(r string) bool {
+		return r != path && identifier.PathUnder(path, r) &&
+			identifier.PathUnder(identifier.ResolveClean(path), identifier.ResolveClean(r))
+	})
 }
 
 // overlayFlags is the read-real / write-private overlay mount bwrap makes over a

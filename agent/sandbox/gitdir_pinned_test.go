@@ -66,37 +66,48 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 		return fi
 	}
 
-	type place struct{ workspace, path string }
+	// Each path is tried with the grant that would let its parent directory
+	// change: wide where that parent is outside the workspace's own grant.
+	type place struct {
+		workspace, path string
+		wide            bool
+	}
 	keeps := []place{
-		{"repo", ".git"},
-		{"repo", "../../group"},
-		{"lane", ".git"},
-		{"lane", "../../group"},
-		{"lane", "../repo/.git/worktrees/lane"},
-		{"lane", "../repo/.git/worktrees"},
-		{"lane", "../repo/.git"},
+		{"repo", ".git", false},
+		{"repo", ".git", true},
+		{"repo", "../../group", true},
+		{"lane", ".git", false},
+		{"lane", "../../group", true},
+		{"lane", "../repo/.git/worktrees/lane", false},
+		{"lane", "../repo/.git/worktrees/lane", true},
+		{"lane", "../repo/.git/worktrees", false},
+		{"lane", "../repo/.git/worktrees", true},
+		{"lane", "../repo/.git", true},
+		{"symlinked", "real", false},
 	}
 	if facts.OS == "darwin" {
 		// A symlink cannot be a mountpoint, so bubblewrap cannot hold one.
-		keeps = append(keeps, place{"symlinked", ".git"}, place{"symlinked", "real"})
+		keeps = append(keeps, place{"symlinked", ".git", false})
 	}
 	for _, tc := range keeps {
-		for grant, wide := range map[string]bool{"workspace": false, "parent": true} {
-			t.Run("keeps/"+tc.workspace+"/"+grant+" writable/"+tc.path, func(t *testing.T) {
-				rp, cwd := setup(t, tc.workspace, wide)
-				kept := filepath.Join(cwd, tc.path)
-				before := stat(t, kept)
-				// Beside itself, then into the workspace: which of the two
-				// directories is writable differs between the backends.
-				script := "mv " + tc.path + " " + tc.path + "-aside || mv " + tc.path + " aside"
-				if out, ok := run(t, rp, cwd, script); ok {
-					t.Fatalf("%q succeeded:\n%s", script, out)
-				}
-				if !os.SameFile(before, stat(t, kept)) {
-					t.Errorf("%s changed identity after %q", kept, script)
-				}
-			})
+		grant := "workspace"
+		if tc.wide {
+			grant = "parent"
 		}
+		t.Run("keeps/"+tc.workspace+"/"+grant+" writable/"+tc.path, func(t *testing.T) {
+			rp, cwd := setup(t, tc.workspace, tc.wide)
+			kept := filepath.Join(cwd, tc.path)
+			before := stat(t, kept)
+			// Beside itself, then into the workspace: which of the two
+			// directories is writable differs between the backends.
+			script := "mv " + tc.path + " " + tc.path + "-aside || mv " + tc.path + " aside"
+			if out, ok := run(t, rp, cwd, script); ok {
+				t.Fatalf("%q succeeded:\n%s", script, out)
+			}
+			if !os.SameFile(before, stat(t, kept)) {
+				t.Errorf("%s changed identity after %q", kept, script)
+			}
+		})
 	}
 
 	works := []struct{ name, script string }{

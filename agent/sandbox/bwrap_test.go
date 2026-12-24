@@ -177,8 +177,39 @@ func TestBuildBwrapArgvPinsGitDirBeneathWorktree(t *testing.T) {
 	if !hasSeq(args[pin:], "--bind", cwd, cwd) {
 		t.Errorf("worktree %q must be bound writable over the pinned git dir: %v", cwd, args)
 	}
-	if hasSeq(args, "--ro-bind", cwd, cwd) {
+	// A workspace under /tmp is re-bound read-only before its writable bind.
+	if hasSeq(args[seqIndex(args, "--bind", cwd, cwd):], "--ro-bind", cwd, cwd) {
 		t.Errorf("write root %q is a mountpoint already and needs no pin: %v", cwd, args)
+	}
+}
+
+// Git replaces .git/index and packed-refs by renaming a new file over them, which
+// the kernel refuses when the old one is a mountpoint. A writable root the
+// worktree bind already covers therefore gets no bind of its own, and one that
+// leads outside the worktree through a symlink keeps it.
+func TestBuildBwrapArgvBindsOnlyUncoveredWriteRoots(t *testing.T) {
+	rp, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, true)
+	gitDir := filepath.Join(cwd, ".git")
+	index := filepath.Join(gitDir, "index")
+	if err := os.WriteFile(index, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logs := filepath.Join(gitDir, "logs")
+	if err := os.Symlink(t.TempDir(), logs); err != nil {
+		t.Fatal(err)
+	}
+	args := buildBwrapArgv(rp, "", cwd)
+
+	for _, p := range []string{index, logs} {
+		if !slices.Contains(rp.Spawned.WriteRoots, p) {
+			t.Fatalf("fixture: %q must be a write root: %v", p, rp.Spawned.WriteRoots)
+		}
+	}
+	if hasSeq(args, "--bind", index, index) {
+		t.Errorf("%q is covered by the worktree bind and must not be a mountpoint: %v", index, args)
+	}
+	if !hasSeq(args, "--bind", logs, logs) {
+		t.Errorf("%q leads outside the worktree and needs its own bind: %v", logs, args)
 	}
 }
 
