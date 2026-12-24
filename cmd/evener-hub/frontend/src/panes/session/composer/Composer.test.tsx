@@ -138,6 +138,11 @@ test.each([
       await mountComposerWithHandle("ref_a", { status: { type: "active" } });
       const editor = textarea();
       const card = screen.getByTestId("composer-input-card");
+      // jsdom has no layout. Give the two shapes distinct natural heights so
+      // the card can take its ordinary-motion path when the editor opens.
+      Object.defineProperty(card, "offsetHeight", {
+        get: () => (card.hasAttribute("data-folded") ? 46 : 104),
+      });
       expect(card.closest("[data-iphone-composer]") !== null).toBe(!!(hosted || safari));
       const order = () =>
         [...card.querySelectorAll("button")]
@@ -165,7 +170,12 @@ test.each([
       expect(card.getAttribute("data-folded")).toBe(compact ? null : "true");
       expect(card.getAttribute("data-folded-compact")).toBe(null);
 
-      act(() => replaceEditorText(editor, "draft"));
+      await userEvent.setup({ delay: null }).keyboard("x");
+      expect(document.activeElement).toBe(editor);
+      expect(editor.textContent).toBe("x");
+      expect(editorCursor(editor)).toBe(1);
+      expect(card.style.height).toBe("");
+      expect(card.hasAttribute("data-animating")).toBe(false);
       expect(editor.style.minHeight).toBe(hosted || (safari && phone) ? "1lh" : "2lh");
       expect(card.hasAttribute("data-folded")).toBe(false);
       expect(card.hasAttribute("data-folded-compact")).toBe(false);

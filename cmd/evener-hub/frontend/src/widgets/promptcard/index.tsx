@@ -16,8 +16,7 @@ export interface PromptCardProps {
   /** Optional stable hook for a caller-owned control-row behavior test. */
   controlsTestId?: string;
   /** The empty, resting shape: the field and the control row share one line
-   * instead of stacking, and the card animates the height between the two
-   * shapes. Callers own what the row contains; the card only lays it out. */
+   * instead of stacking. The card folds with motion and opens immediately. */
   folded?: boolean;
   /** Use the folded one-line row even when the card is narrower than its
    * normal width threshold. The caller guarantees its control row fits; the
@@ -77,7 +76,9 @@ export function PromptCard({
   const reducedMotion = useReducedMotion();
 
   if (priorShape.current.folded !== folded) {
-    priorShape.current = { folded, height: cardRef.current?.offsetHeight ?? null };
+    // Holding the folded height while opening clips the first line above the controls.
+    const height = folded ? (cardRef.current?.offsetHeight ?? null) : null;
+    priorShape.current = { folded, height };
     shapeChanged.current = true;
   }
   // The commit that swaps the shape lays out the new one, and any layout read

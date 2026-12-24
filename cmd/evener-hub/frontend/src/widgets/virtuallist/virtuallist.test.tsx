@@ -946,6 +946,50 @@ describe("anchorToEnd", () => {
     }
   });
 
+  test.each([
+    { placement: "settled", cancel: true, displacement: 1 },
+    { placement: "pending", cancel: true, displacement: 1 },
+    { placement: "repeated", cancel: true, displacement: 1 },
+    { placement: "settled", cancel: false, displacement: 1 },
+    { placement: "settled", cancel: true, displacement: 2 },
+  ])(
+    "reader movement survives a $placement index placement (cancel=$cancel, displacement=$displacement)",
+    async ({ placement, cancel, displacement }) => {
+      const external = installMeasuredGeometry([500, 500, 500, 500, 500]);
+      const frames = holdReaderFrames();
+      let layout: ReaderLayout | undefined;
+      try {
+        const { root, current } = await renderMeasuredList(true, true, {
+          estimate: 500,
+          onLayout: (value) => {
+            layout = value;
+          },
+        });
+        await act(async () => external.notify());
+        expect(root.scrollTop).toBe(0);
+        await act(async () => current().scrollToIndex(4, { align: "end" }));
+        if (placement !== "pending") await act(async () => frames.release());
+        if (placement === "repeated") {
+          await act(async () => current().scrollToIndex(4, { align: "end" }));
+          await act(async () => frames.release());
+        }
+        expect(root.scrollTop).toBe(2000);
+        expect(frames.pending.size > 0).toBe(placement === "pending");
+        await act(async () => {
+          if (cancel) layout?.cancelPendingScroll();
+          root.scrollTop = 2000 - displacement;
+          frames.release();
+        });
+        expect(root.scrollTop).toBe(2000 - displacement);
+        expect(current().scrollOffset).toBe(2000 - displacement);
+      } finally {
+        cleanup();
+        external.restore();
+        frames.restore();
+      }
+    },
+  );
+
   test("reader cancellation replaces an outstanding actual index reconciliation", async () => {
     const external = installMeasuredGeometry([500, 500, 500, 500, 500]);
     const frames = holdReaderFrames();
@@ -1233,6 +1277,18 @@ describe("anchorToEnd", () => {
       expect(scrollToSpy).not.toHaveBeenCalled();
       expect(current().scrollOffset).toBe(480);
 
+      // A completed placement cannot retire a later native drag.
+      await act(async () => current().scrollToIndex(2, { align: "start" }));
+      await act(async () => frames.release());
+      await act(async () => {
+        root.scrollTop = 900;
+        frames.release();
+      });
+      expect(current().scrollDirection).toBe("backward");
+      await act(async () => layout?.cancelPendingScroll());
+      expect(current().isScrolling).toBe(true);
+      expect(current().scrollDirection).toBe("backward");
+
       // An active scrollToIndex reconcile is still cancelled without issuing a
       // DOM scrollTo write on cancellation.
       await act(async () => current().scrollToIndex(4, { align: "start" }));
@@ -1450,7 +1506,10 @@ describe("anchorToEnd", () => {
     return { geometry, ...external };
   }
 
-  async function renderCrossingRow(rowHeights: number[], options?: { readingPoint?: boolean }) {
+  async function renderCrossingRow(
+    rowHeights: number[],
+    options?: { readingPoint?: boolean; onLayout?(layout: ReaderLayout): void },
+  ) {
     const { geometry, ...external } = installCrossingGeometry(rowHeights);
     const frames = holdReaderFrames();
     const ref = createRef<VirtualListHandle>();
@@ -1481,6 +1540,7 @@ describe("anchorToEnd", () => {
         estimateSize={() => 96}
         getItemKey={(index) => `row-${index}`}
         {...(options?.readingPoint === false ? {} : { readingPoint })}
+        {...(options?.onLayout ? { onLayout: options.onLayout } : {})}
         onChange={(value) => {
           instance = value;
         }}
@@ -1704,14 +1764,25 @@ describe("anchorToEnd", () => {
     }
   });
 
-  test.each(["above first", "crossing first"] as const)(
+  test.each(["above first", "crossing first", "reader cancels placement"] as const)(
     "iOS touch defers an above-viewport full resize and a crossing partial resize (%s) into one settled adjustment",
     async (order) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const restoreUserAgent = installIosUserAgent();
-      const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000]);
+      let layout: ReaderLayout | undefined;
+      const scene = await renderCrossingRow([6000, 1000, 6000, 6000, 6000], {
+        onLayout: (value) => {
+          layout = value;
+        },
+      });
       try {
-        await scene.scroll(6500);
+        if (order === "reader cancels placement") {
+          await act(async () => layout?.scrollToOffset(6500));
+          await act(async () => scene.frames.release());
+          expect(scene.root.scrollTop).toBe(6500);
+        } else {
+          await scene.scroll(6500);
+        }
         await scene.scroll(6100);
         await act(async () => vi.advanceTimersByTime(200));
         fireEvent.touchStart(scene.root);
@@ -1722,6 +1793,7 @@ describe("anchorToEnd", () => {
           await scene.grow(100, 10);
           await scene.grow(30, 0, 0);
         }
+        if (order === "reader cancels placement") await act(async () => layout?.cancelPendingScroll());
         expect(scene.root.scrollTop).toBe(6100);
         fireEvent.touchEnd(scene.root);
         await act(async () => vi.advanceTimersByTime(200));

@@ -683,6 +683,44 @@ test("an append's in-flight end target survives an ungestured measurement scroll
   expect(result.current.isFollowingBottom()).toBe(true);
 });
 
+test("the first pixel of an upward wheel survives a settled live-end placement", async () => {
+  const scene = await act(async () =>
+    mountReaderScene("hook-wheel-first-pixel", [700, 723], { estimate: 700, viewportHeight: 1197 }),
+  );
+  try {
+    await act(async () => scene.external.notify());
+    await act(async () => scene.frames.release());
+    const port = scene.port();
+    expect(port.scrollTop).toBe(226);
+    expect(scene.frames.pending.size).toBe(0);
+
+    // WebKit can deliver the wheel before the first small compositor step.
+    await act(async () => {
+      port.dispatchEvent(new WheelEvent("wheel", { deltaY: -1197, bubbles: true }));
+      port.scrollTop = 225;
+      scene.frames.release();
+    });
+    expect(port.scrollTop).toBe(225);
+    expect(scene.layout().virtualizer.scrollOffset).toBe(225);
+
+    await act(async () => {
+      port.scrollTop = 100;
+      scene.frames.release();
+    });
+    expect(scene.flow().isFollowingBottom()).toBe(false);
+    await act(async () => scene.flow().jumpToBottom());
+    await act(async () => scene.frames.release());
+    expect(port.scrollTop).toBe(226);
+    scene.geometry.rowHeights[1] = 823;
+    await act(async () => scene.external.notify());
+    await act(async () => scene.frames.release());
+    expect(port.scrollTop).toBe(326);
+    expect(scene.flow().isFollowingBottom()).toBe(true);
+  } finally {
+    scene.dispose();
+  }
+});
+
 test("an away wheel retires end-follow before its delayed scroll can be read as a measurement growth", async () => {
   const scene = await act(async () =>
     mountReaderScene("hook-wheel-delayed-reanchor", [1600, 500, 500, 500, 500], {

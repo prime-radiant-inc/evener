@@ -277,8 +277,6 @@ export function VirtualList({
 }: VirtualListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const clampedScrollRef = useRef<{ offset: number; clampedOffset: number } | null>(null);
-  const suppressScrollWriteRef = useRef(false);
-  const pendingProgrammaticScrollRef = useRef(false);
   const [, requestGeometryCommit] = useReducer((revision: number) => revision + 1, 0);
   const measuredHeightsRef = useRef(new WeakMap<Element, number>());
   const publishOffsetRef = useRef<((offset: number, isScrolling: boolean) => void) | null>(null);
@@ -387,13 +385,6 @@ export function VirtualList({
     options: { adjustments?: number; behavior?: "auto" | "smooth" | "instant" },
     instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
   ) => {
-    if (suppressScrollWriteRef.current) {
-      clampedScrollRef.current = null;
-      return;
-    }
-    if (options.adjustments === undefined && options.behavior !== undefined) {
-      pendingProgrammaticScrollRef.current = true;
-    }
     if (options.adjustments === undefined) {
       // An absolute command supersedes any deferred compensation.
       deferredCrossingRef.current = null;
@@ -778,22 +769,14 @@ export function VirtualList({
     const port = scrollRef.current;
     if (!port) return;
     const scrollTop = port.scrollTop;
-    const hadPendingScroll = pendingProgrammaticScrollRef.current;
-    pendingProgrammaticScrollRef.current = false;
-    if (hadPendingScroll) {
-      // Replace an active scrollToIndex/scrollToOffset reconcile target without
-      // writing to the DOM scroll port: calling scrollTo() mid-touch interrupts
-      // browser drag and fling momentum.
-      suppressScrollWriteRef.current = true;
-      try {
-        virtualizer.scrollToOffset(scrollTop, { align: "start", behavior: "auto" });
-      } finally {
-        suppressScrollWriteRef.current = false;
-      }
-    }
-    if (hadPendingScroll || hadClampedScroll || virtualizer.scrollOffset !== scrollTop) {
-      publishOffsetRef.current?.(scrollTop, false);
-    }
+    // The queued frame reads the current target. Replacing it with the port's
+    // offset would undo a one-pixel gesture and discard deferred iOS resizes.
+    // biome-ignore lint/complexity/useLiteralKeys: Use typed access until TanStack exposes public scroll cancellation.
+    virtualizer["scrollState"] = null;
+    // Even a same-offset command can leave an unread write echo that would
+    // swallow the first pixel. Consume it without ending a native drag.
+    const scrolling = !hadClampedScroll && virtualizer.scrollOffset === scrollTop && virtualizer.isScrolling;
+    publishOffsetRef.current?.(scrollTop, scrolling);
   };
   const syncReaderMovement = (beforeOffset: number) => {
     const port = scrollRef.current;

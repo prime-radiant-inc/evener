@@ -152,7 +152,8 @@ persistent Sessions board column), and a phone's pane-to-pane navigation.
 User-initiated geometry: something the user resized, folded or opened changes shape in
 place. These are the only places a layout property is animated.
 
-- The composer folding and unfolding (height).
+- The composer animates its height when folding. It opens immediately so the first
+  line and caret stay visible above the controls.
 - The inline Goal editor in Overview → About unfolding and folding its action bar (height, keeping the goal text itself stationary at zero shift while its field border responds on `--motion-duration-hover` and its action row reveals via `bodyReveal`).
 - A zoom column opening, or narrowing into its spine (width).
 - `--motion-duration-spatial`, `--motion-easing-standard`, both directions.
