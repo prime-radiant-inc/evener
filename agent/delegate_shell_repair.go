@@ -285,6 +285,18 @@ func hasActiveSendWatchFor(watches map[string]*jobstore.WatchRecord, jobID strin
 	return false
 }
 
+// jobIDs is every job the plan names.
+func (plan delegateShellRepairPlan) jobIDs() map[string]bool {
+	ids := make(map[string]bool)
+	for _, jobID := range slices.Concat(plan.runningJobIDs, plan.terminalWatchJobIDs) {
+		ids[jobID] = true
+	}
+	for _, identity := range slices.Concat(plan.pendingNotification, plan.unnotifiedTerminal) {
+		ids[identity.jobID] = true
+	}
+	return ids
+}
+
 func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (err error) {
 	if plan.storePath == "" {
 		return errors.New("delegate shell repair store path is empty")
@@ -301,7 +313,8 @@ func executeDelegateShellRepair(plan delegateShellRepairPlan, now time.Time) (er
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	records, err := store.Load()
+	planned := plan.jobIDs()
+	records, err := store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return planned[rec.JobID] })
 	if err != nil {
 		return err
 	}

@@ -1530,7 +1530,10 @@ func (jm *jobManager) appendJobOutputWithProvenance(jobID string, output *jobsto
 }
 
 func (jm *jobManager) reconcileLostJobs() error {
-	return jm.reconcileLostJobsWithLoad(jm.store.Load, jm.store.LoadWatches)
+	loadRunning := func() (map[string]*jobstore.JobRecord, error) {
+		return jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return rec.Status == jobstore.StatusRunning })
+	}
+	return jm.reconcileLostJobsWithLoad(loadRunning, jm.store.LoadWatches)
 }
 
 func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*jobstore.JobRecord, error), loadWatches func() (map[string]*jobstore.WatchRecord, error)) error {

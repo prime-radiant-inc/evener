@@ -2920,8 +2920,9 @@ func TestLiveActivityBase_UnreliableTimestampsRefoldASameLengthJournal(t *testin
 // Two lanes, side by side on the SAME journal, because the comparison is the
 // point and a single number would not show it:
 //
-//   - before: Store.Load, the cached whole-history read, which decodes nothing
-//     on an unchanged journal but still clones every record on each call.
+//   - before: Store.Load, the cached whole-history read, which decodes
+//     only finished jobs' starts on an unchanged journal but still clones every
+//     record on each call.
 //   - after: the incremental fold, which reads only what was appended since the
 //     previous refresh.
 //
@@ -2972,8 +2973,8 @@ func benchRefresh(b *testing.B, total int, shape string, fold bool) {
 	// the records it returns.
 	//
 	// Those are different numbers for the baseline. Store.Load serves its
-	// cached fold once the journal is unchanged, so it decodes nothing and
-	// returns the whole history: a "rows" metric built from the returned slice
+	// cached fold once the journal is unchanged, so with no finished job here it
+	// decodes nothing and returns the whole history: a "rows" metric built from the returned slice
 	// would report the baseline at 6000 rows per refresh no matter what it cost,
 	// and comparing the incremental path against that number would be comparing
 	// a decode count against a record count. The seams below are where each lane

@@ -81,7 +81,8 @@ Do not read a file or journal to answer a small question:
   (`LoadEventsWhere`, `ReadEventsWhere`).
 - Ask a store for the records you use. `LoadJob`, `LoadJobsWhere`, and
   `SelectJobs` copy only what they return; `Load` copies every job the session
-  ever ran.
+  ever ran. A finished job's command, description, intent, task, and output path
+  stay in the journal, so each one returned also costs a read and a decode.
 - Drop payloads during the scan, not after it. A resume decodes the whole
   transcript, and `releaseSupersededEntry`
   ([agent/superseded_entries.go](../../agent/superseded_entries.go)) strips

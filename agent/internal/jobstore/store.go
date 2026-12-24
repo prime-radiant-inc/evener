@@ -11,6 +11,7 @@ import (
 	"hash"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -149,7 +150,8 @@ type Store struct {
 // completely means re-reading the prefix on every load, which is the cost this
 // cursor exists to remove; a stat-derived identity (inode, change time) does not
 // close it either, since a filesystem whose mtime is coarse rounds its ctime the
-// same way.
+// same way. The text a finished job leaves in the journal is read from there each
+// time, so after such a rewrite that job's load fails or shows the rewritten text.
 //
 // CRASH SAFETY. The cursor is process memory only, never persisted, and no
 // durable byte depends on it: appends still write and fsync exactly as before,
@@ -350,7 +352,8 @@ func (s *Store) AppendBatch(events []Event) error {
 }
 
 // Load returns an independent snapshot of all current job records. It copies the
-// whole history, so a caller after a few records uses LoadJob or LoadJobsWhere.
+// whole history and reads the start of every finished job from the journal, so a
+// caller after a few records uses LoadJob or LoadJobsWhere.
 func (s *Store) Load() (map[string]*JobRecord, error) {
 	return s.LoadJobsWhere(func(*JobRecord) bool { return true })
 }
@@ -363,12 +366,22 @@ func (s *Store) LoadJob(jobID string) (*JobRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	return folds.jobs[jobID].Clone(), nil
+	record := folds.jobs[jobID]
+	if record == nil {
+		return nil, nil
+	}
+	snapshots, err := s.snapshotLocked([]*JobRecord{record})
+	if err != nil {
+		return nil, err
+	}
+	return snapshots[0], nil
 }
 
 // LoadJobsWhere returns independent snapshots of the job records match accepts.
 // match runs under the store's lock on the store's own records: it must only
-// read them, and must not keep them or call back into the store.
+// read them, and must not keep them or call back into the store. A finished job
+// can have an empty Command, Description, Intent, Task and OutputPath there; its
+// snapshot has them all.
 func (s *Store) LoadJobsWhere(match func(*JobRecord) bool) (map[string]*JobRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -376,13 +389,21 @@ func (s *Store) LoadJobsWhere(match func(*JobRecord) bool) (map[string]*JobRecor
 	if err != nil {
 		return nil, err
 	}
-	matched := make(map[string]*JobRecord)
-	for id, record := range folds.jobs {
+	var matched []*JobRecord
+	for _, record := range folds.jobs {
 		if match(record) {
-			matched[id] = record.Clone()
+			matched = append(matched, record)
 		}
 	}
-	return matched, nil
+	snapshots, err := s.snapshotLocked(matched)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*JobRecord, len(snapshots))
+	for _, snapshot := range snapshots {
+		byID[snapshot.JobID] = snapshot
+	}
+	return byID, nil
 }
 
 // SelectJobs returns independent snapshots of the records choose picks, in the
@@ -395,12 +416,45 @@ func (s *Store) SelectJobs(choose func(jobs map[string]*JobRecord) []*JobRecord)
 	if err != nil {
 		return nil, err
 	}
-	chosen := choose(folds.jobs)
-	out := make([]*JobRecord, len(chosen))
-	for i, record := range chosen {
-		out[i] = record.Clone()
+	return s.snapshotLocked(choose(folds.jobs))
+}
+
+// snapshotLocked returns independent copies of records, in order, with the start
+// text a retained record leaves in the journal.
+func (s *Store) snapshotLocked(records []*JobRecord) (snapshots []*JobRecord, err error) {
+	snapshots = make([]*JobRecord, len(records))
+	var journal afero.File
+	defer func() {
+		if journal != nil {
+			_ = journal.Close()
+		}
+	}()
+	var line []byte
+	for i, record := range records {
+		snapshot := record.Clone()
+		snapshots[i] = snapshot
+		if record.startTextReleased() {
+			if journal == nil {
+				if journal, err = s.fs.Open(s.path); err != nil {
+					return nil, fmt.Errorf("jobstore: read %s: %w", s.path, err)
+				}
+			}
+			line = slices.Grow(line[:0], record.startLine.length)[:record.startLine.length]
+			if _, err := journal.ReadAt(line, record.startLine.offset); err != nil {
+				return nil, fmt.Errorf("jobstore: read the start of job %s: %w", record.JobID, err)
+			}
+			var started Event
+			if err := DecodeJournalEvent(trimLineTerminator(line), &started); err != nil {
+				return nil, fmt.Errorf("jobstore: parse the start of job %s: %w", record.JobID, err)
+			}
+			if started.Kind != EventJobStarted || started.JobID != record.JobID {
+				return nil, fmt.Errorf("jobstore: the journal no longer holds the start of job %s", record.JobID)
+			}
+			snapshot.setStartText(&started)
+		}
+		snapshot.startLine = journalRange{}
 	}
-	return out, nil
+	return snapshots, nil
 }
 
 // foldsLocked returns the folds of every durable event. The caller borrows them:
@@ -430,7 +484,7 @@ func (s *Store) foldsLocked() (*journalFolds, error) {
 	}
 	var folds journalFolds
 	for _, e := range orderedBySeq(events) {
-		folds.apply(e)
+		folds.apply(e, journalRange{})
 	}
 	if len(tail) == 0 && consumed == s.cursor.offset {
 		s.cursor.folds = folds
@@ -1290,7 +1344,7 @@ func (s *Store) noteUnresolvableTimestampLocked(startOffset, endOffset int64, ve
 // It is a variable for the same reason openScanEventsFile beside it is: a
 // caller measuring what a read COSTS has to be able to count the records
 // actually decoded, and a returned slice cannot say that. A cached
-// whole-history read (Store.Load) serves its fold without decoding anything,
+// whole-history read (Store.Load) decodes only the start of each finished job,
 // so counting the records it RETURNS prices a refresh of an unchanged journal
 // as a full decode of the history — the very cost the incremental path is
 // compared against. Replacing this is a measurement seam, not a policy one:
@@ -1315,11 +1369,12 @@ func (s *Store) advanceCursorLocked() (tail []Event, err error) {
 			}
 			return
 		}
+		at := journalRange{offset: s.cursor.offset, length: len(line.raw)}
 		s.cursor.lines++
 		s.cursor.offset += int64(len(line.raw))
 		_, _ = s.cursor.prefixSum.Write(line.raw)
 		if line.event != nil {
-			s.cursor.folds.apply(*line.event)
+			s.cursor.folds.apply(*line.event, at)
 		}
 	})
 	if err != nil {
