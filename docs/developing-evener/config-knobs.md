@@ -164,6 +164,8 @@ Dev tooling and test rigs declare these themselves.
 | `EVENER_SHARD_JSON_PACKAGE` | none | `cmd/evener-dev` |
 | `EVENER_SHARD_RUN_FILE` | [developing-evener/testing.md](../developing-evener/testing.md) | `internal/devtool/shardrun` |
 | `EVENER_WEB_VITEST_JSON` | none | `cmd/evener-dev` |
+| `GITHUB_REPOSITORY` | none | `cmd/evener-gate` |
+| `GITHUB_RUN_ID` | none | `cmd/evener-gate` |
 | `GITHUB_STEP_SUMMARY` | none | `cmd/evener-go-deps` |
 | `SHARDRUN_PROBE_CHILD` | none | `internal/devtool/shardrun` |
 
