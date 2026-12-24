@@ -421,7 +421,7 @@ func wppPromptDataAndRender(t *testing.T, token string) {
 	}
 
 	defs := []llm.ToolDefinition{{Name: "a", Description: "  alpha  "}, {Name: "", Description: ""}, {Name: "a"}, {Name: "b"}}
-	if got := strings.Join(toolNamesFromDefinitions(defs), ","); got != "a,b c" {
+	if got := strings.Join(toolNamesFromDefinitions(defs), ","); got != "a,b" {
 		t.Fatalf("tool names = %q", got)
 	}
 	if names := toolNameSetFromDefinitions(defs); len(names) != 2 || !names["a"] || !names["b"] {
