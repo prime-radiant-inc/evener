@@ -698,6 +698,23 @@ func DefJobListNamed(resultTool string) llm.ToolDefinition {
 	}
 }
 
+// WithPeerListing adds the argument that lists the hub's other sessions to a
+// job_list definition.
+func WithPeerListing(def llm.ToolDefinition) llm.ToolDefinition {
+	def.Description += " Pass `peers` alone to list this hub's other running sessions and what each says it is working on; check it before changing shared work such as a branch, a pull request, or files outside your worktree."
+	def.Parameters = CloneSchemaMap(def.Parameters)
+	def.Parameters["properties"].(map[string]any)["peers"] = map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"search": map[string]any{"type": "string", "description": "Case-insensitive text to find in a session's name, project, directory, branch, task or whiteboard."},
+			"cursor": map[string]any{"type": "string", "description": "`nextCursor` from the previous page."},
+		},
+		"description": "List other running sessions (`{}` for all).",
+	}
+	return def
+}
+
 func DefJobStop() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "job_stop",
