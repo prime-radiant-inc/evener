@@ -101,6 +101,7 @@ const ATTENTION_STATES: ReadonlySet<ConnectionState> = new Set(["reconnecting", 
  *     here would be redundant at best and could race a second attempt at
  *     worst. Tone is "attention" (amber, heads-up): the connection is
  *     self-healing and may need you only if it stalls past the reveal delay.
+ *     A hub that refuses this browser shows the sign-in prompt instead.
  *   - "closed": terminal from the client's own perspective (it never
  *     retries past this point) - offers Retry, which constructs and
  *     connects a genuinely fresh client (see handleRetry below) rather than
@@ -146,6 +147,10 @@ export function ConnectionBanner({
     return () => clearTimeout(timer);
   }, [state, delayMs]);
 
+  // A redial that outlasts the reveal delay may be one the hub refuses: this
+  // browser was signed out while its page stayed open.
+  const probing = state === "closed" || (state === "reconnecting" && visible);
+
   // Re-probes whenever `state` transitions into "closed" (from any other
   // state, same client) OR whenever the wired client's own IDENTITY changes
   // while still closed (a retry whose fresh client also ends up closed -
@@ -156,7 +161,7 @@ export function ConnectionBanner({
   // effect body, purely so a client swap re-runs the probe.
   // biome-ignore lint/correctness/useExhaustiveDependencies: client is a deliberate trigger-only dep, see above
   useEffect(() => {
-    if (state !== "closed") {
+    if (!probing) {
       setClosedReason(null);
       return;
     }
@@ -178,7 +183,7 @@ export function ConnectionBanner({
     return () => {
       cancelled = true;
     };
-  }, [state, client]);
+  }, [probing, state, client]);
 
   async function handleRetry(): Promise<void> {
     setRetrying(true);
@@ -229,13 +234,10 @@ export function ConnectionBanner({
   // while the state prop and the store have briefly diverged is harmless
   // either way.
   if (state === "reconnecting") {
-    return (
-      <Banner
-        tone="attention"
-        message={RECONNECTING_MESSAGE}
-        action={{ label: "Retry now", onClick: () => client?.retryNow() }}
-      />
-    );
+    const action: BannerAction = { label: "Retry now", onClick: () => client?.retryNow() };
+    if (closedReason === "auth")
+      return <Banner tone="danger" message={CLOSED_MESSAGES.auth} action={action} reason="auth" />;
+    return <Banner tone="attention" message={RECONNECTING_MESSAGE} action={action} />;
   }
 
   if (state !== "closed") return null;

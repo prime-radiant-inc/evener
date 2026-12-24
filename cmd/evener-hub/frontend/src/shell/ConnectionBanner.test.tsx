@@ -91,6 +91,7 @@ for (const state of QUIET_STATES) {
 
 describe('state "reconnecting"', () => {
   test("shows a quiet, informative message", () => {
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>(() => {})));
     render(<ConnectionBanner state="reconnecting" delayMs={0} />);
     expect(screen.getByText(/reconnecting to the server/i)).toBeTruthy();
   });
@@ -194,6 +195,17 @@ describe('state "closed" - hub below the protocol floor', () => {
     // The client knows this reason exactly, so neither hub probe runs.
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
+});
+
+// A browser signed out from elsewhere keeps redialing a hub that refuses it.
+test('state "reconnecting" on a hub that refuses this browser says so, and can still retry', async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
+  const fake = new FakeClient("reconnecting");
+  connectionStore.getState().connect(fake);
+  render(<ConnectionBanner state="reconnecting" delayMs={0} />);
+  await waitFor(() => expect(screen.getByRole("status").getAttribute("data-reason")).toBe("auth"));
+  await userEvent.click(screen.getByRole("button"));
+  expect(fake.retryNowCalls).toBe(1);
 });
 
 describe('state "closed" - unauthenticated (401)', () => {
@@ -443,6 +455,7 @@ describe("clicking Retry", () => {
 // test in this file; these tests exercise the actual timer path.
 describe("reveal delay", () => {
   test("stays hidden until the delay elapses, then shows", () => {
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>(() => {})));
     vi.useFakeTimers();
     render(<ConnectionBanner state="reconnecting" delayMs={10_000} />);
     // Immediately: hidden.

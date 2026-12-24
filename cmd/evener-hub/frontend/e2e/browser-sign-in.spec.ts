@@ -59,4 +59,38 @@ test.describe("browser sign-in", () => {
     }
     await installed.close();
   });
+
+  test("a link from Settings signs in one browser, which Settings can sign out while it is open", async ({
+    page,
+    browser,
+  }) => {
+    const info = await authenticate(page);
+    await page.goto("/settings/clients");
+    const link = await page.locator('[data-field="hub-link"]').getByText("/auth/code/").innerText();
+
+    const other = await browser.newContext({ baseURL: info.base_url });
+    const otherPage = await other.newPage();
+    expect((await otherPage.goto(link))?.status()).toBe(200);
+    expect(await other.cookies()).toHaveLength(0);
+    await otherPage.getByRole("button").click();
+    await otherPage.locator("[data-mobile], [data-desktop-workspace]").waitFor();
+    const late = await browser.newContext();
+    expect((await late.request.post(link)).status()).toBe(401);
+    await late.close();
+
+    // The list reads newest first after the browser it runs in.
+    await page.reload();
+    const rows = page.locator("[data-sign-in]");
+    await expect(rows.first()).toHaveAttribute("aria-current", "true");
+    const newest = await rows.nth(1).getAttribute("data-sign-in");
+    const otherRow = page.locator(`[data-sign-in="${newest}"]`);
+    await otherRow.getByRole("button").click();
+    await page.getByRole("dialog").getByRole("button", { name: "Sign out" }).click();
+    await expect(otherRow).toHaveCount(0);
+
+    await expect(otherPage.locator('[role="status"][data-reason="auth"]')).toBeVisible({ timeout: 20_000 });
+    expect((await other.request.get("/")).status()).toBe(401);
+    await other.close();
+    expect((await page.reload())?.status()).toBe(200);
+  });
 });

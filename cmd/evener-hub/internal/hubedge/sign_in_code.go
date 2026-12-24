@@ -94,13 +94,14 @@ const signInPageHead = `<!doctype html>
 body { font: 1rem/1.5 system-ui, sans-serif; max-width: 26rem; margin: 15vh auto 0; padding: 0 1.5rem; }
 h1 { font-size: 1.375rem; }
 button { font: inherit; font-weight: 600; min-height: 2.75rem; padding: 0 1.5rem; }
+code { white-space: nowrap; }
 </style>
 `
 
 // The form ignores a second press: it would find the code spent and could
 // replace the response that carries the browser's cookie.
 const signInCodeBody = `<h1>Sign in to Evener</h1>
-<p>This link signs in one browser. Sign in here to use it for this one.</p>
+<p>This link works once, for one browser. Sign in to use it for this one.</p>
 <form method="post" onsubmit="if (this.dataset.sent) return false; this.dataset.sent = 'true'">
 <button type="submit">Sign in</button>
 </form>
