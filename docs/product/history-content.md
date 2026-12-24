@@ -831,8 +831,8 @@ The note-elicitation and summarization requests follow the same rule. They copy
 stored turns into a helper prompt, so model-authored prose there is escaped the
 same way, genuine replies and stored turns keep every byte, and the escapes do
 not change the prompt size caps. The compaction summarizer, its partner-message
-condenser and the session-log fork summarizer render each entry as a heading
-over a fenced body, so a tool result, a model reply or a tool name cannot start
+condenser, the session-log fork summarizer and the note elicitor render each
+entry as a heading over a fenced body, so a tool result, a model reply or a tool name cannot start
 an entry of its own and read as the person's message. An input an agent wrote,
 such as a delegate's assignment or a parent's steer, reads under the
 agent-message heading the checkpoint uses, never as the person's entry. Tool
