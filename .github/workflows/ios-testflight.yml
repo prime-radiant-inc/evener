@@ -42,41 +42,16 @@ env:
   IOS_BUNDLE_IDENTIFIER: com.primeradiant.evener.native
 
 jobs:
-  validate-dispatch:
-    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Reject non-main dispatch
-        run: |
-          set -euo pipefail
-          echo "TestFlight workflow dispatches are allowed only from main (got $GITHUB_REF)" >&2
-          exit 1
-
   archive-and-upload:
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.recovery_run_id == '' && github.ref == 'refs/heads/main')
     runs-on: xcode-27
+    environment: apple-release
     timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Verify the release tag is on main
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        run: |
-          set -euo pipefail
-          # actions/checkout fetches a single commit for the tag; fetch main
-          # so the tag's ancestry can be checked.
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
-            # Deepen a shallow checkout before concluding the tag is off main:
-            # truncated history must not masquerade as a missing ancestor.
-            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-              git fetch --no-tags --unshallow origin main
-            fi
-            if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
-              echo "Release tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not on main" >&2
-              exit 1
-            fi
-          fi
+      - name: Verify this commit is on main
+        run: scripts/ops/verify-commit-on-main.sh "$GITHUB_SHA"
       - name: Select and verify Xcode
         run: |
           sudo xcode-select --switch "/Applications/Xcode_${XCODE_VERSION}.app"
@@ -315,6 +290,7 @@ jobs:
   verify-upload:
     if: github.event_name == 'workflow_dispatch' && inputs.recovery_run_id != '' && github.ref == 'refs/heads/main'
     runs-on: xcode-27
+    environment: apple-release
     permissions:
       contents: read
       actions: read
@@ -364,15 +340,7 @@ jobs:
           if [ "$tag_push" = "true" ]; then
             head_sha="$(ruby -rjson -e 'puts JSON.parse(File.read(ENV.fetch("RUNNER_TEMP") + "/recovery-run.json"))["head_sha"]')"
             [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Recovery run has no valid commit sha" >&2; exit 1; }
-            git fetch --no-tags origin main
-            if ! git merge-base --is-ancestor "$head_sha" FETCH_HEAD; then
-              # This checkout is shallow, so an older commit can be missing from
-              # the object graph; deepen main before rejecting the run.
-              if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-                git fetch --no-tags --unshallow origin main
-              fi
-              git merge-base --is-ancestor "$head_sha" FETCH_HEAD || { echo "Recovery run commit $head_sha is not on main" >&2; exit 1; }
-            fi
+            "$GITHUB_WORKSPACE/scripts/ops/verify-commit-on-main.sh" "$head_sha"
           fi
           shasum -a 256 -c build/artifact-sha256.txt
           bundle exec ruby -rfastlane_core/ipa_file_analyser -e '

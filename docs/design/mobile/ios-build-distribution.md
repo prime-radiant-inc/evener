@@ -80,6 +80,18 @@ configured internal group can see it, and the English (US) What to Test text
 matches the archived release notes. A dispatch with `recovery_run_id` checks
 the original artifact and Apple receipt without uploading another build.
 
+The release workflows read the Apple signing certificates, provisioning
+profiles and App Store Connect key from the `apple-release` GitHub Environment,
+which admits only `main` and `v*` tags. That policy covers only the
+Environment's own secrets, so store Apple credentials nowhere else. Every job
+that reads them (TestFlight's archive and recovery jobs, and macOS signing in
+the [binaries workflow](../../../.github/workflows/binaries.yml)) declares that
+Environment. Before signing or uploading, the archive and macOS signing jobs
+run `scripts/ops/verify-commit-on-main.sh` on the commit they build, and the
+recovery job runs it on the original run's commit when that run was a tag push.
+A branch dispatch of the binaries workflow still builds unsigned artifacts and
+skips signing.
+
 Apple associates uploads with an existing record using the app's bundle ID
 and version. [Apple's build upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
 
