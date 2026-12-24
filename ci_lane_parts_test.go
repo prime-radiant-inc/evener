@@ -371,6 +371,50 @@ func TestCINativeLanesRunTheWholeGateOnce(t *testing.T) {
 	}
 }
 
+// The fuzz cells run every command of `make fuzz` once. Two of its commands take
+// the modules to replay, so those count once per module.
+func TestCIFuzzLanesRunTheWholeReplayOnce(t *testing.T) {
+	makePath, err := exec.LookPath("make")
+	if err != nil {
+		t.Skipf("make is not on PATH: %v", err)
+	}
+	seedReplay := regexp.MustCompile(`^for m in (.*?); do (.*)$`)
+	rapidReplay := regexp.MustCompile(`^(scripts/fuzz/rapid-replay\.sh) (.*)$`)
+	// The workspace file's path is the directory make ran in.
+	workspace := regexp.MustCompile(`GOWORK="[^"]*/go\.work"`)
+	commands := func(recipe string) []string {
+		var out []string
+		for line := range strings.Lines(recipe) {
+			line = workspace.ReplaceAllString(strings.TrimSpace(line), "GOWORK=go.work")
+			modules, command := "", ""
+			if m := seedReplay.FindStringSubmatch(line); m != nil {
+				modules, command = m[1], m[2]
+			} else if m := rapidReplay.FindStringSubmatch(line); m != nil {
+				modules, command = m[2], m[1]
+			} else if line != "" {
+				out = append(out, line)
+			}
+			for module := range strings.FieldsSeq(modules) {
+				out = append(out, module+": "+command)
+			}
+		}
+		return out
+	}
+	want := commands(makeTargetsDryRun(t, makePath, "fuzz"))
+	if modules := makeVariable(t, "FUZZ_GO_MODULES"); len(want) <= 2*len(modules) {
+		t.Fatalf("make fuzz runs %q, want both replays of each of %v and the tagged tests", want, modules)
+	}
+	var got []string
+	for _, cell := range laneCells(t, "fuzz-parts", "fuzz") {
+		got = append(got, commands(makeRecipe(t, cell))...)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the cells run\n%q\nwant what the whole gate runs\n%q", got, want)
+	}
+}
+
 // The lint cells run every golangci-lint and vet invocation of the unsplit
 // targets once.
 func TestCILintLanesRunTheWholeLintOnce(t *testing.T) {

@@ -31,7 +31,7 @@ permissions:
 
 env:
   # The verdict of every aggregate job below (web, static, race-root,
-  # race-modules, tests), read from toJSON(needs): each lane succeeded, or
+  # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
   # was skipped because the changes job named it. A skip nothing named (a
   # cancelled run, or any skip in a merge group or on main, where changes
   # names none) fails the aggregate.
@@ -59,6 +59,7 @@ jobs:
       exclude_race_root_parts: ${{ steps.plan.outputs.exclude_race_root_parts }}
       exclude_race_module_shards: ${{ steps.plan.outputs.exclude_race_module_shards }}
       exclude_tests_parts: ${{ steps.plan.outputs.exclude_tests_parts }}
+      exclude_fuzz_parts: ${{ steps.plan.outputs.exclude_fuzz_parts }}
     steps:
       # The pull request's merge commit and its first parent, the base it
       # merges onto: HEAD^1...HEAD is exactly what the merge changes.
@@ -1146,13 +1147,17 @@ jobs:
           echo "$RESULTS"
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
-  # fuzz is a required check with no aggregate of its own, and a skip
-  # reports as passing. It skips when the changes job names it, or when the
-  # run is cancelled first; a cancelled run fails the aggregates, so it
-  # cannot pass the required checks either way.
-  fuzz:
+  # The agent module compiles and replays about as long as every other module
+  # together, so each half has its own runner.
+  fuzz-parts:
+    name: fuzz / ${{ matrix.part }}
     needs: [changes]
-    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'fuzz') }}
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'fuzz-parts') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [agent, others]
+        exclude: ${{ fromJSON(needs.changes.outputs.exclude_fuzz_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -1169,12 +1174,32 @@ jobs:
           go-cache-kind: fuzz
 
       - name: Fuzz seed-corpus replay (committed crashers — no search, deterministic)
-        run: make fuzz
+        env:
+          PART: ${{ matrix.part }}
+        run: make fuzz FUZZ_PART="$PART"
+
+      # As in lint-golangci: the saver fills what the other part restores.
+      - name: Fill the cache the others part restores
+        if: ${{ github.event_name == 'push' && matrix.part == 'agent' }}
+        run: make fuzz FUZZ_PART=others
 
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'agent' }}
         with:
           job-status: ${{ job.status }}
+
+  fuzz:
+    if: always()
+    needs: [changes, fuzz-parts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require every fuzz lane
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
   # The repository's Actions cache holds 10GB and evicts the least recently
   # accessed entries beyond it. Every main push saves a new entry for each Go

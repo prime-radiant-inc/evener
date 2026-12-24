@@ -48,6 +48,8 @@ func outsideModules(moduleDirs ...string) func(string, string) bool {
 	return func(_, m string) bool { return !slices.Contains(moduleDirs, m) }
 }
 
+func anyPackage(string, string) bool { return true }
+
 func isPackage(dirs ...string) func(string, string) bool {
 	return func(dir, _ string) bool { return slices.Contains(dirs, dir) }
 }
@@ -107,7 +109,8 @@ var catalog = []lane{
 	{job: "tests-parts", cell: "agent-2", runsPackage: inModule("agent")},
 	{job: "tests-parts", cell: "nonroot-rest", runsPackage: outsideModules(".")},
 	{job: "hub-integration", runsPackage: isPackage(hubPackage)},
-	{job: "fuzz", runsPackage: func(string, string) bool { return true }},
+	{job: "fuzz-parts", cell: "agent", runsPackage: anyPackage},
+	{job: "fuzz-parts", cell: "others", runsPackage: anyPackage},
 }
 
 // matrixKeys names each matrix job's matrix variable in ci.yml.
@@ -115,6 +118,7 @@ var matrixKeys = map[string]string{
 	"race-root-parts":    "part",
 	"race-module-shards": "scope",
 	"tests-parts":        "scope",
+	"fuzz-parts":         "part",
 }
 
 // typeScriptTrees are the directories the TypeScript lanes build and test.
