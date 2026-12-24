@@ -92,15 +92,26 @@ var lintGateCommands = map[string]string{
 // Empty output is the vacuity failure. It means make never reached the point
 // of printing a recipe, so every assertion built on the output would hold
 // against nothing; it fails loudly here instead.
-// cleanMakeEnv is the process environment with a parent make's own flags, job
-// server, and recursion depth removed. A parent make (this suite runs under
-// `make test`) exports them, and inheriting them makes the child warn about an
-// unavailable job server and can change what it prints.
+// fromParentMake reports whether a parent make (this suite runs under
+// `make test`) put the variable into the environment: its own flags, job
+// server and recursion depth, which make a child make warn about an
+// unavailable job server and change what it prints, or a setting from its
+// command line, which make exports. A CI lane's part settings arrive that way,
+// and a child make would take them for its own.
+func fromParentMake(name string) bool {
+	switch name {
+	case "MFLAGS", "GNUMAKEFLAGS", "WEB_PART", "NATIVE_SHARD", "LINT_GOLANGCI_PASS", "TEST_SCOPE", "TEST_ROOT_PART", "RACE_SCOPE", "RACE_ROOT_PART", "RACE_AGENT_PART":
+		return true
+	}
+	return strings.HasPrefix(name, "MAKE")
+}
+
+// cleanMakeEnv is the process environment without what a parent make put there.
 func cleanMakeEnv() []string {
 	env := make([]string, 0, len(os.Environ()))
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if name == "MAKEFLAGS" || name == "MFLAGS" || name == "MAKELEVEL" {
+		if fromParentMake(name) {
 			continue
 		}
 		env = append(env, entry)

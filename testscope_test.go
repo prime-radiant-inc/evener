@@ -22,7 +22,9 @@ func makeVariable(t *testing.T, name string) []string {
 	if err := os.WriteFile(wrapper, []byte(rule), 0o600); err != nil {
 		t.Fatalf("write wrapper makefile: %v", err)
 	}
-	out, err := exec.Command("make", "--no-print-directory", "-s", "-f", wrapper, "print-var-"+name).CombinedOutput()
+	cmd := exec.Command("make", "--no-print-directory", "-s", "-f", wrapper, "print-var-"+name)
+	cmd.Env = cleanMakeEnv()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make print-var-%s: %v\n%s", name, err, out)
 	}

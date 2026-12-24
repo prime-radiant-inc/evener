@@ -75,7 +75,7 @@ func runnerEnv(t *testing.T, overrides ...string) []string {
 	base := make([]string, 0, len(os.Environ()))
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
-		if controlled[name] || slices.ContainsFunc([]string{"GATE_", "ROOT_", "AGENT_", "HUB_SHARD", "CLI_SHARD"},
+		if controlled[name] || fromParentMake(name) || slices.ContainsFunc([]string{"GATE_", "ROOT_", "AGENT_", "HUB_SHARD", "CLI_SHARD"},
 			func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			continue
 		}
