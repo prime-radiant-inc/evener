@@ -542,6 +542,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	}
 
 	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
+	masked = withRelocatedBrowserProfileMasks(masked, host)
 	masked = withEvenerStateMask(masked, host.EvenerHubStateRoot)
 	masked = withEvenerStateMask(masked, host.EvenerStateRoot)
 	masked = withMCPOAuthStoreMask(masked, host.EvenerMCPOAuthStoreRoot)
@@ -1369,6 +1370,29 @@ func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy)
 		return append(slices.Clone(masked), cr), nil
 	}
 	return append(slices.Clone(masked), cr), append(configMasks, cr)
+}
+
+// withRelocatedBrowserProfileMasks returns the masked set with every Linux
+// browser profile it masks under ~/.config also masked under the host's XDG
+// config home, when XDG_CONFIG_HOME moved it: the browsers keep their profiles
+// there. HostFacts.EvenerConfigRoot is $XDG_CONFIG_HOME/evener, so its parent is
+// that config home. A profile removed from the denylist stays removed at both.
+func withRelocatedBrowserProfileMasks(masked []string, host HostFacts) []string {
+	if !filepath.IsAbs(host.EvenerConfigRoot) {
+		return masked
+	}
+	defaultHome := filepath.Join(host.Home, ".config")
+	configHome := filepath.Dir(filepath.Clean(host.EvenerConfigRoot))
+	if configHome == defaultHome {
+		return masked
+	}
+	out := slices.Clone(masked)
+	for _, name := range configHomeBrowserProfiles {
+		if slices.Contains(masked, filepath.Join(defaultHome, name)) {
+			out = appendUnique(out, filepath.Join(configHome, name))
+		}
+	}
+	return out
 }
 
 // sameDir reports whether a and b name the same directory: by file identity,

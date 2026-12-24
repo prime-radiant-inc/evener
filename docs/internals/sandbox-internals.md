@@ -400,7 +400,10 @@ file tool nor a spawned process can read them:
   `~/Library/Cookies` and `~/Library/Containers/com.apple.Safari`; the Linux
   `~/.config` profile directories of the same Chromium-family browsers,
   `~/.mozilla` and `~/.config/mozilla`, and their snap (`~/snap/<name>`) and
-  flatpak (`~/.var/app/<id>`) homes. Both platforms' paths are listed on every
+  flatpak (`~/.var/app/<id>`) homes. When `XDG_CONFIG_HOME` moves the config
+  home, the Linux profile directories listed in `configHomeBrowserProfiles` are
+  masked there as well, because those browsers keep their profiles wherever it
+  points; removing a `~/.config/<browser>` entry from the denylist removes both. Both platforms' paths are listed on every
   host; a path that does not exist costs nothing (bwrap skips it, seatbelt's
   deny matches nothing, and the file tools still refuse it if it appears later).
   A separate browser with its own `--user-data-dir` outside these paths,

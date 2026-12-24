@@ -216,7 +216,7 @@ var wantBrowserProfiles = []string{
 }
 
 // TestPolicyDenylistRemoveReopensBrowserProfile proves a browser profile is an
-// ordinary removable credential entry: a human-configured DenylistRemove opts
+// ordinary removable credential entry: a DenylistRemove entry opts
 // one profile back in while every other browser profile stays masked.
 func TestPolicyDenylistRemoveReopensBrowserProfile(t *testing.T) {
 	t.Parallel()

@@ -19,6 +19,7 @@ package sandbox
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -166,7 +167,7 @@ var defaultPseudoFSPaths = []string{
 // defaultSecretHomePaths are the credential directories/files masked in every
 // sandboxed mode, expressed relative to $HOME and resolved against the concrete
 // home at policy-resolution time.
-var defaultSecretHomePaths = []string{
+var defaultSecretHomePaths = slices.Concat([]string{
 	".ssh",
 	".aws",
 	".config/gcloud",
@@ -200,20 +201,8 @@ var defaultSecretHomePaths = []string{
 	"Library/Safari",
 	"Library/Cookies",
 	"Library/Containers/com.apple.Safari",
-	".config/google-chrome",
-	".config/google-chrome-beta",
-	".config/google-chrome-unstable",
-	".config/google-chrome-canary",
-	".config/chromium",
-	".config/BraveSoftware",
-	".config/microsoft-edge",
-	".config/microsoft-edge-beta",
-	".config/microsoft-edge-dev",
-	".config/vivaldi",
-	".config/vivaldi-snapshot",
-	".config/opera",
+}, underDefaultConfigHome(configHomeBrowserProfiles), []string{
 	".mozilla",
-	".config/mozilla",
 	"snap/firefox",
 	"snap/chromium",
 	"snap/brave",
@@ -224,6 +213,34 @@ var defaultSecretHomePaths = []string{
 	".var/app/com.microsoft.Edge",
 	".var/app/com.vivaldi.Vivaldi",
 	".var/app/com.opera.Opera",
+})
+
+// configHomeBrowserProfiles are the Linux browser profile directories kept in
+// the XDG config home: ~/.config by default, $XDG_CONFIG_HOME when set, since
+// Chromium-family browsers and Firefox both follow that variable.
+var configHomeBrowserProfiles = []string{
+	"google-chrome",
+	"google-chrome-beta",
+	"google-chrome-unstable",
+	"google-chrome-canary",
+	"chromium",
+	"BraveSoftware",
+	"microsoft-edge",
+	"microsoft-edge-beta",
+	"microsoft-edge-dev",
+	"vivaldi",
+	"vivaldi-snapshot",
+	"opera",
+	"mozilla",
+}
+
+// underDefaultConfigHome returns names as home-relative paths under ~/.config.
+func underDefaultConfigHome(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, filepath.Join(".config", name))
+	}
+	return out
 }
 
 // DefaultDenylist returns the spec's default masked set as absolute paths: the

@@ -56,3 +56,35 @@ func writeBrowserFixture(t *testing.T, path string) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+// TestResolveMasksBrowserProfilesUnderRelocatedConfigHome proves a Linux
+// browser profile stays masked when XDG_CONFIG_HOME moves it out of
+// ~/.config, since Chromium-family browsers and Firefox follow that variable.
+func TestResolveMasksBrowserProfilesUnderRelocatedConfigHome(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	configHome := filepath.Join(t.TempDir(), "xdg-config")
+	chrome := filepath.Join(configHome, "google-chrome", "Default", "Cookies")
+	firefox := filepath.Join(configHome, "mozilla", "firefox", "profiles.ini")
+	writeBrowserFixture(t, chrome)
+	writeBrowserFixture(t, firefox)
+	other := filepath.Join(configHome, "editor", "settings.json")
+	writeBrowserFixture(t, other)
+	facts := bwrapFacts(home)
+	facts.EvenerConfigRoot = filepath.Join(configHome, "evener")
+	cwd := materializeWorkspace(t, MainCheckout)
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, cwd)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	for _, profile := range []string{chrome, firefox} {
+		if rp.FileToolCanRead(profile) {
+			t.Errorf("the file tools must not read a browser profile under a relocated config home: %s", profile)
+		}
+	}
+	if !rp.FileToolCanRead(other) {
+		t.Errorf("an ordinary file under a relocated config home must stay readable: %s", other)
+	}
+}
