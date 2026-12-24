@@ -388,6 +388,9 @@ type acpMCPService struct {
 	store atomic.Pointer[acpbridge.Store]
 	// fullHost is the headless ToolsOnly Evener session backing ACP mode="full".
 	fullHost atomic.Pointer[agent.Session]
+	// toolStates buffers structured Evener ToolState from InvokeExternalTool
+	// until the matching terminal ACP tool_call_update consumes it.
+	toolStates atomic.Pointer[acpToolStateCache]
 	// cwd is the session working directory bare URL paths resolve against.
 	cwd string
 	// stateDir and sessionID name the worker's session, so the memory audit
@@ -473,6 +476,12 @@ func (s *acpMCPService) bindFullHost(host *agent.Session) {
 	}
 }
 
+func (s *acpMCPService) bindToolStates(cache *acpToolStateCache) {
+	if s != nil {
+		s.toolStates.Store(cache)
+	}
+}
+
 // updateMetaThroughStore routes ToolsOnly session metadata updates (notes and
 // URLs) through the worker's bound acpbridge.Store once open.
 func (s *acpMCPService) updateMetaThroughStore(mutate func(*schema.SessionMeta)) error {
@@ -513,7 +522,7 @@ func (s *acpMCPService) answerCall(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !s.committed.Load():
 		writeMCPRefusal(w, acpMCPBindingRefusalCode)
-	case call.Tool == "delegate_start" || call.Tool == "delegate_send":
+	case call.Tool == "delegate_start" || (call.Tool == "delegate_send" && s.routeDelegateSendToACP(call.Arguments)):
 		turnID := s.activeParentTurn()
 		switch {
 		case !s.policy.delegationEver || s.policy.delegationRevoked:
@@ -561,6 +570,74 @@ func (s *acpMCPService) answerCall(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeMCPRefusal(w, acpMCPNotImplementedRefusalCode)
 	}
+}
+
+func (s *acpMCPService) routeDelegateSendToACP(arguments json.RawMessage) bool {
+	if !s.policy.fullEver {
+		return true
+	}
+	if !s.policy.delegationEver {
+		return false
+	}
+	if isManagerDelegateSendCall(arguments) && s.hasFullTool(s.fullHost.Load(), "delegate_send") {
+		return false
+	}
+	return true
+}
+
+func isManagerDelegateSendCall(raw json.RawMessage) bool {
+	args, err := toolArguments(raw)
+	if err != nil {
+		return false
+	}
+	if _, hasInputMode := args["input_mode"]; hasInputMode {
+		return true
+	}
+	_, hasChildID := args["child_id"]
+	if hasChildID {
+		return false
+	}
+	_, hasTo := args["to"]
+	_, hasRef := args["ref"]
+	return hasTo || hasRef
+}
+
+// appendACPMCPDelegationTools appends ACP delegation tools to full-mode tools,
+// merging/deduplicating delegate_send when Manager mode already exposes a hub
+// delegate_send tool on the ToolsOnly host.
+func appendACPMCPDelegationTools(tools []reviewmcp.Tool) []reviewmcp.Tool {
+	existing := make(map[string]int, len(tools))
+	for i, td := range tools {
+		existing[td.Name] = i
+	}
+	for _, dt := range acpMCPDelegationTools() {
+		if idx, dup := existing[dt.Name]; dup {
+			if dt.Name == "delegate_send" {
+				merged := tools[idx]
+				merged.Description = strings.TrimSpace(merged.Description) + " For ACP child delegates, pass child_id and message (or use to + input_mode for Manager-managed sessions)."
+				if mergedSchema, ok := merged.InputSchema.(map[string]any); ok {
+					if schemaMap, ok := mergedSchema["properties"].(map[string]any); ok {
+						props := make(map[string]any, len(schemaMap)+3)
+						maps.Copy(props, schemaMap)
+						if dtSchema, ok := dt.InputSchema.(map[string]any); ok {
+							if delProps, ok := dtSchema["properties"].(map[string]any); ok {
+								for k, v := range delProps {
+									if _, present := props[k]; !present {
+										props[k] = v
+									}
+								}
+							}
+						}
+						merged.InputSchema = acpMCPObject(props)
+					}
+				}
+				tools[idx] = merged
+			}
+			continue
+		}
+		tools = append(tools, dt)
+	}
+	return tools
 }
 
 func (s *acpMCPService) hasFullTool(host *agent.Session, name string) bool {
@@ -620,6 +697,10 @@ func (s *acpMCPService) answerFullTool(ctx context.Context, w http.ResponseWrite
 		}
 	}
 	callID, _ := call.Meta["claudecode/toolUseId"].(string)
+	execCtx := ctx
+	if s.activeTurn != nil {
+		execCtx = agent.WithExternalTurnID(execCtx, s.activeTurn())
+	}
 	type execOutcome struct {
 		res agent.ExternalToolResult
 		err error
@@ -628,13 +709,22 @@ func (s *acpMCPService) answerFullTool(ctx context.Context, w http.ResponseWrite
 	handedOff = true
 	go func() {
 		defer s.inflight.Done()
-		res, err := host.InvokeExternalTool(ctx, callID, call.Tool, call.Arguments)
+		res, err := host.InvokeExternalTool(execCtx, callID, call.Tool, call.Arguments)
 		if auditJournal != "" {
 			outcome := "ok"
 			if err != nil || res.IsError {
 				outcome = "failed"
 			}
 			s.mcpMemoryAuditResult(auditJournal, auditOp, auditPage, outcome)
+		}
+		if err == nil && len(res.ToolState) > 0 {
+			if cache := s.toolStates.Load(); cache != nil {
+				toolName := res.ToolName
+				if toolName == "" {
+					toolName = call.Tool
+				}
+				cache.Record(callID, res.CallID, toolName, res.ToolState)
+			}
 		}
 		doneCh <- execOutcome{res: res, err: err}
 	}()
@@ -729,7 +819,7 @@ func (s *acpMCPService) answerTools(w http.ResponseWriter, r *http.Request) {
 	if s.policy.fullEver {
 		tools := fullHostMCPTools(s.fullHost.Load())
 		if s.policy.delegationEver {
-			tools = append(tools, acpMCPDelegationTools()...)
+			tools = appendACPMCPDelegationTools(tools)
 		}
 		_ = json.NewEncoder(w).Encode(tools)
 		return

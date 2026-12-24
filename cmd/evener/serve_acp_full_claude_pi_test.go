@@ -64,7 +64,7 @@ func TestClaudeFullAdapterPrepareLaunchAndUnwrap(t *testing.T) {
 
 	cmd := exec.Command(fakeConnector)
 	cmd.Env = []string{"PATH=" + binDir}
-	spec, err := adapter.prepareLaunch(cmd, profile, t.TempDir(), identifier.MustNewSessionID(), "SENTINEL_CLAUDE_PROMPT", nil)
+	spec, err := adapter.prepareLaunch(t.Context(), cmd, profile, t.TempDir(), identifier.MustNewSessionID(), "SENTINEL_CLAUDE_PROMPT", nil)
 	if err != nil {
 		t.Fatalf("prepareLaunch: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestClaudeFullAdapterPrepareLaunchAndUnwrap(t *testing.T) {
 	// Existing CLAUDE_CODE_EXECUTABLE in cmd.Env must not be overwritten.
 	cmdExplicit := exec.Command(fakeConnector)
 	cmdExplicit.Env = []string{"CLAUDE_CODE_EXECUTABLE=/custom/claude"}
-	if _, err := adapter.prepareLaunch(cmdExplicit, profile, t.TempDir(), identifier.MustNewSessionID(), "SENTINEL_CLAUDE_PROMPT", nil); err != nil {
+	if _, err := adapter.prepareLaunch(t.Context(), cmdExplicit, profile, t.TempDir(), identifier.MustNewSessionID(), "SENTINEL_CLAUDE_PROMPT", nil); err != nil {
 		t.Fatalf("prepareLaunch explicit env: %v", err)
 	}
 	if got, _ := lookupEnvValue(cmdExplicit.Env, "CLAUDE_CODE_EXECUTABLE"); got != "/custom/claude" {
@@ -168,7 +168,7 @@ func TestPiFullAdapterPrepareLaunchAndPermissions(t *testing.T) {
 		"PI_ACP_PI_BIN=" + fakePi,
 		"PI_ACP_SUBAGENTS=1",
 	}
-	spec, err := adapter.prepareLaunch(cmd, acpprofile.Profile{ID: "pi", Agent: "pi"}, sessionDir, sessionID, promptWithMeta, nil)
+	spec, err := adapter.prepareLaunch(t.Context(), cmd, acpprofile.Profile{ID: "pi", Agent: "pi"}, sessionDir, sessionID, promptWithMeta, nil)
 	if err != nil {
 		t.Fatalf("prepareLaunch: %v", err)
 	}

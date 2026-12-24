@@ -205,6 +205,8 @@ type InventoryEntry struct {
 	Leftover          bool
 	Fingerprint       string
 	TurnLoginRequired bool
+	MCPMode           string
+	FullModeSupported bool
 }
 
 var loginCommands = map[string][]string{
@@ -259,7 +261,16 @@ func Inspect(root, id string) (entry InventoryEntry, found bool, err error) {
 
 func inventoryEntry(root string, row registryRow) InventoryEntry {
 	_, builtIn := recipes[row.ID]
-	entry := InventoryEntry{ID: row.ID, Label: row.Label, BuiltIn: builtIn, Manual: row.manual, Registered: row.registered, Installed: row.installed()}
+	entry := InventoryEntry{
+		ID:                row.ID,
+		Label:             row.Label,
+		BuiltIn:           builtIn,
+		Manual:            row.manual,
+		Registered:        row.registered,
+		Installed:         row.installed(),
+		MCPMode:           row.MCPMode(),
+		FullModeSupported: row.SupportsFullMode(),
+	}
 	entry.ManagedConnector = row.binDir != ""
 	entry.LaunchBlocked = row.launchBlocked
 	// These two facts describe the profile Lookup would return, so they share

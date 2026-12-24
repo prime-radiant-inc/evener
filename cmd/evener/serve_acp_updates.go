@@ -167,10 +167,11 @@ type acpUpdates struct {
 	// breached is the bound that ended this run's observation. A breach is
 	// terminal for the capture: later updates are dropped, while the rows
 	// captured before it still reach the store through Flush.
-	breached     acpBreach
-	observedCall int
-	observedMax  int
-	unwrapTool   func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
+	breached      acpBreach
+	observedCall  int
+	observedMax   int
+	unwrapTool    func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
+	takeToolState func(callID, toolName string) json.RawMessage
 }
 
 func newACPUpdates(turnID string, emit func(events.SessionEvent), appendTurn func(string, schema.Turn) error) *acpUpdates {
@@ -184,6 +185,15 @@ func (p *acpUpdates) setToolUnwrapper(fn func(name string, rawInput json.RawMess
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.unwrapTool = fn
+}
+
+// setToolStateLookup installs an optional callback that supplies structured
+// Evener ToolState captured during full-mode MCP execution so terminal
+// unwrapped tool calls preserve native diff, exit-code, job, and ask cards.
+func (p *acpUpdates) setToolStateLookup(fn func(callID, toolName string) json.RawMessage) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.takeToolState = fn
 }
 
 // limitObservedActivity pins the distinct-call ceiling this run may observe.
@@ -411,6 +421,7 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 	c.name, c.title, c.input, c.rawOutput, c.content = name, title, input, raw, content
 	displayName := name
 	displayInput := input
+	unwrapped := false
 	if p.unwrapTool != nil {
 		// Name is authoritative when populated; fall back to Title only when
 		// Name is absent (as pi-acp sends on mcp__evener__* tool updates).
@@ -419,6 +430,7 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 			candidate = title
 		}
 		if unwrappedName, unwrappedInput, ok := p.unwrapTool(candidate, input); ok {
+			unwrapped = true
 			displayName = acpDisplayText(unwrappedName)
 			displayInput = unwrappedInput
 			if len(displayInput) > acpItemBytes {
@@ -467,7 +479,20 @@ func (p *acpUpdates) updateTool(key [sha256.Size]byte, u *acp.SessionToolCallUpd
 			output = c.rawPreview
 		}
 	}
-	state, err := json.Marshal(map[string]any{"acp": observed})
+	stateMap := map[string]any{"acp": observed}
+	if unwrapped && p.takeToolState != nil {
+		if extra := p.takeToolState(id, displayName); len(extra) > 0 {
+			var fields map[string]any
+			if json.Unmarshal(extra, &fields) == nil {
+				for k, v := range fields {
+					if k != "acp" {
+						stateMap[k] = v
+					}
+				}
+			}
+		}
+	}
+	state, err := json.Marshal(stateMap)
 	if err != nil {
 		return err
 	}

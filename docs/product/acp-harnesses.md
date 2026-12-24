@@ -110,7 +110,7 @@ With `evener serve --acp-harness codex` and the adapter's `INITIAL_AGENT_MODE=re
 
 Run these on the host that runs the harness, under the account that runs the hub.
 
-`evener doctor harnesses [--harness <id>] [--json]` is read-only. It prints the records root and, for each registered profile, the connector, the agent path, a missing program with its install pointer, shadowed copies of the same program later on `PATH`, Node, and the profile's latest failure. It says when your shell resolves a different connector, command, agent or `PATH` than the one recorded with the failure, which is the usual reason a harness works in a terminal and fails under the hub. See [Register a harness manually](#register-a-harness-manually) for why a hub started by a service sees a different `PATH`. The command exits 1 when a registered profile is not launchable or the registry cannot be read (a parse or validation error, reported with that file's path and the reason). The `doctor_evener` agent tool exposes it as command `harnesses` without the Detail tier below.
+`evener doctor harnesses [--harness <id>] [--json]` is read-only. It prints the records root and, for each registered profile, the connector, the agent path, a missing program with its install pointer, shadowed copies of the same program later on `PATH`, Node, the MCP mode when set to `full`, any full-mode version-floor error (such as `pi < 1.10.0` with `[mcp.pi] mode = "full"`), and the profile's latest failure. It says when your shell resolves a different connector, command, agent or `PATH` than the one recorded with the failure, which is the usual reason a harness works in a terminal and fails under the hub. See [Register a harness manually](#register-a-harness-manually) for why a hub started by a service sees a different `PATH`. The command exits 1 when a registered profile is not launchable (including a Pi binary below `1.10.0` configured for `mode = "full"`) or the registry cannot be read (a parse or validation error, reported with that file's path and the reason). The `doctor_evener` agent tool exposes it as command `harnesses` without the Detail tier below.
 
 `evener harness check <id> [--json]` opens and closes one ACP session in a temporary directory, using this shell's environment and without the hub's sandbox admission. It exits 0 when a session opened, 1 when it did not, and 2 for a usage error, and it writes no record. A pass proves neither login nor model access.
 
@@ -191,6 +191,17 @@ Use the second-terminal command above with the matching registry ID and `-acp-pr
 
 Claude uses a different wire format. The check served the repository's [Anthropic Messages SSE response](../../llm/provider_wire_testkit_test.go) at `POST /v1/messages`. In an empty home, the `claude` profile passed `ANTHROPIC_BASE_URL` pointing to that loopback server and `ANTHROPIC_API_KEY=loopback-only`, a placeholder the server ignored. `TestLiveProfile -acp-profile=claude -acp-prompt` reached the fixture twice. The adapter sent the fixture's exact `hello` as an ACP `agent_message_chunk` with text content, followed by `stopReason: end_turn`.
 
+### Qualify `mode = "full"` end-to-end
+
+To verify full tool replacement (`read_file`, `edit_file`, `shell`, `task_list`, and optionally `compact_context`) against an installed Antigravity, Claude Code, or Pi harness in a disposable workspace:
+
+```sh
+EVENER_LIVE_TESTS=1 go test -count=1 -v ./cmd/evener \
+  -run '^TestLiveACPFullProfile$' -args -acp-full-profile=claude
+```
+
+Add `-acp-full-compact` for compaction-capable harnesses (`claude`, `pi`) to exercise `compact_context` over MCP. Like `TestLiveProfile`, this sends live prompts only when both `EVENER_LIVE_TESTS=1` and `-acp-full-profile` are set.
+
 ## Give the harness Evener’s MCP tools
 
 An ACP session starts in `traditional` mode without Evener’s tools. Opt a
@@ -228,48 +239,19 @@ mode = "full"
 children = ["antigravity"]
 ```
 
-In `full` mode, the worker hosts a headless tools-only Evener session (sharing
-Evener’s file, search, shell, job, watch, web fetch, skill, note, URL, task,
-goal, transcript, and memory tools—omitting `communicate` because ACP owns
-replies, omitting `ask_user` because the harness asks questions directly in
-assistant text, omitting `manage_worktree` because external vendor processes
-keep a fixed launch working directory, omitting native `delegate` in favor of
-ACP delegation, and omitting `compact_context` where the harness cannot run
-`/compact` under tool replacement). Long-running full-mode tool calls stream
-MCP progress notifications over the relay instead of timing out after a fixed
-30-second window, and image reads return MCP image content directly.
+In `full` mode, the worker hosts a headless tools-only Evener session sharing Evener’s native tool surface: file, search, shell, background job, watch, web fetch, skill, note, URL, task, goal, transcript, memory, code-mode, and external MCP tools, plus interactive `ask_user` on interactive roots. It omits `communicate` because ACP owns assistant replies, omits `manage_worktree` because external vendor processes keep a fixed launch working directory, omits native `delegate` in favor of ACP delegation, and omits `compact_context` where the harness cannot run `/compact` under tool replacement. Long-running full-mode tool calls stream MCP progress notifications over the relay instead of timing out after a fixed 30-second window, image reads return MCP image content directly, and structured Evener `ToolState` (file diffs, shell exit codes, background job metadata, and structured `ask_user` cards) merges into both live `ToolCallEnd` events and saved transcript rows (correlated by `claudecode/toolUseId` when present, with per-tool FIFO fallback) so Web and mobile clients render native Evener tool cards alongside ACP observation metadata.
+
+Full-mode roots also load Evener plugins, plugin skills, and plugin hooks (`PreToolUse`, `PostToolUse`, `SessionStart`) using the same plugin resolution path as native sessions:
+
+- **Safe `SessionStart` delivery:** On a fresh launch, `SessionStart` hooks run during startup and buffer any `ModelContext` for the first user turn instead of enqueueing autonomous steering that would start a turn before the human writes. On resume, `SessionStart` (`resume`) hooks defer until the first user turn (and never run on a history-only resume). If a `SessionStart` hook returns `continue: false`, the first turn refuses cleanly without prompting the harness.
+- **Interactive `ask_user`:** Interactive `full`-mode roots register `ask_user` over MCP and project `AskPending`, `PendingQuestion`, and `PendingAsk` (including paginated pending-ask reads) onto `thread/read` and status notifications; answering on a subsequent human turn, user steer, or Stop clears the pending set. Non-interactive sessions (`--non-interactive`) and delegated children omit `ask_user`.
+- **Native tool-host CLI flags:** When launching `evener serve --acp-harness <id>` in `mode = "full"`, native tool-host flags (`--sandbox`, `--sandbox-net`, `--disable-memory`, `--skills-dir`, `--plugin-dir`, `--enabled-plugins`, `--plugin-root`, `--mcp`, `--mcp-config`, `--system-prompt`, `--system-prompt-append`, `--agents-doc`, `--agent`, `--non-interactive`, `--manager`, `--preload-tool`, `--code-mode`, `--tool-mode`, `--commit-provenance`) configure the tools-only host and persist across restart (with sandbox, memory, plugin, manager, and interactive choices remaining immutable on resume). Provider and LLM-loop flags (`--model`, `--reasoning-effort`, `--max-rounds`, `--context-strategy`, `--code-llm-model`, `--share-task-store`, etc.) remain refused in both modes, and tool-host flags remain refused in `traditional` mode. Passing `--sandbox` confines Evener’s tools-only execution environment while the hub’s host-level sandbox admission still refuses launching an external vendor process when the host or project requires confining the agent process itself.
 
 Full-mode harness adapters:
 
-- **Antigravity (`agy acp`):** Evener stages an isolated custom agent under
-  `<sessionDir>/agy-stage` with `excludeDefaultComponents: true` and an empty
-  `.git` boundary so target-repo instructions are not double-loaded, embeds
-  Evener’s frozen system prompt and tool catalog, launches `agy acp` with
-  `--agent`, `--include-default-customizations=false`, `--add-dir`, and
-  `--dangerously-skip-permissions`, and unwraps `call_mcp_tool` calls targeting
-  `ServerName = "evener"` back into canonical Evener tool names and arguments in
-  live events and the saved transcript. Because `excludeDefaultComponents: true`
-  removes `/compact`, `compact_context` is omitted for Antigravity.
-- **Claude Code (`claude-agent-acp`):** Evener negotiates ACP
-  `clientCapabilities.session.compaction`, verifies that the connector
-  advertises `sessionCapabilities.systemPrompt.mode.override`, and passes
-  Evener’s frozen system prompt via `systemPrompt` (`mode: "override"`) along
-  with `_meta.claudeCode.options` (`tools: []`, `settingSources: []`,
-  `allowedTools: ["mcp__evener__*"]`, `extraArgs: {"strict-mcp-config": null}`) on
-  both `session/new` and `session/resume`, setting `CLAUDE_CODE_EXECUTABLE` to
-  the resolved `claude` binary when not explicitly configured. Observed
-  `mcp__evener__<tool>` calls unwrap back into canonical Evener tool names.
-- **Pi (`pi-acp` with `pi >= 1.10.0`):** Evener stages Evener’s frozen system
-  prompt under `<sessionDir>/pi-stage/system-prompt.txt` and launches the
-  resolved `pi` binary through a staged wrapper (`PI_ACP_PI_BIN`,
-  `PI_ACP_SUBAGENTS=0`) passing `--no-builtin-tools --no-context-files
-  --no-skills --no-prompt-templates --no-extensions -e builtin:mcp --tools
-  'mcp__evener__*' --system-prompt ...`. Observed `mcp__evener__<tool>` calls
-  unwrap back into canonical Evener tool names, and ACP permission requests
-  strictly targeting `mcp__evener__*` tools are auto-approved (preferring
-  `allow_always`, falling back to `allow_once`) on both root sessions and
-  delegated children so Evener’s sandbox and escalation surfaces remain the
-  single approval gate; non-Evener permission requests are never auto-approved.
+- **Antigravity (`agy acp`):** Evener stages an isolated custom agent under `<sessionDir>/agy-stage` with `excludeDefaultComponents: true` and an empty `.git` boundary so target-repo instructions are not double-loaded, embeds Evener’s frozen system prompt and tool catalog, launches `agy acp` with `--agent`, `--include-default-customizations=false`, `--add-dir`, and `--dangerously-skip-permissions`, and unwraps `call_mcp_tool` calls targeting `ServerName = "evener"` back into canonical Evener tool names and arguments in live events and the saved transcript. Because `excludeDefaultComponents: true` removes `/compact`, `compact_context` is omitted for Antigravity.
+- **Claude Code (`claude-agent-acp`):** Evener negotiates ACP `clientCapabilities.session.compaction`, verifies that the connector advertises `sessionCapabilities.systemPrompt.mode.override`, and passes Evener’s frozen system prompt via `systemPrompt` (`mode: "override"`) along with `_meta.claudeCode.options` (`tools: []`, `settingSources: []`, `allowedTools: ["mcp__evener__*"]`, `extraArgs: {"strict-mcp-config": null}`) on both `session/new` and `session/resume`, setting `CLAUDE_CODE_EXECUTABLE` to the resolved `claude` binary when not explicitly configured. Observed `mcp__evener__<tool>` calls unwrap back into canonical Evener tool names, and `claudecode/toolUseId` correlates exact Evener `ToolState` onto each tool card.
+- **Pi (`pi-acp` with `pi >= 1.10.0`):** Evener probes the resolved `pi` binary before launch and fails fast with a retryable launch refusal (and reports the profile unlaunchable in `evener doctor harnesses`) when `pi` reports a version older than `1.10.0`, which lacks `pi.registerMcpServer` and `builtin:mcp`. For `pi >= 1.10.0`, Evener stages Evener’s frozen system prompt under `<sessionDir>/pi-stage/system-prompt.txt` and launches the resolved `pi` binary through a staged wrapper (`PI_ACP_PI_BIN`, `PI_ACP_SUBAGENTS=0`) passing `--no-builtin-tools --no-context-files --no-skills --no-prompt-templates --no-extensions -e builtin:mcp --tools 'mcp__evener__*' --system-prompt ...`. Observed `mcp__evener__<tool>` calls unwrap back into canonical Evener tool names, and ACP permission requests strictly targeting `mcp__evener__*` tools are auto-approved (preferring `allow_always`, falling back to `allow_once`) on both root sessions and delegated children so Evener’s sandbox and escalation surfaces remain the single approval gate; non-Evener permission requests are never auto-approved.
 
 On harnesses that support compaction (`claude` and `pi`), root `full`-mode
 sessions register `compact_context` using a two-phase turn-seam protocol gated
@@ -288,10 +270,11 @@ request from an earlier process.
 
 When a `full`-mode root delegates to a child harness via `children`, harnesses
 that support `full` mode receive their own headless tools-only Evener host and
-private `evener` MCP server under Evener’s subagent tool restrictions (omitting
-memory mutations, URL mutations, `manage_worktree`, `job_watch`, `ask_user`,
-`compact_context`, and nested delegation); other allowlisted harnesses run in
-traditional child mode. Resuming
+private `evener` MCP server (inheriting the parent’s plugins, skills, sandbox,
+memory-disable, and commit-provenance settings) under Evener’s subagent tool
+restrictions (omitting memory mutations, URL mutations, `manage_worktree`,
+`job_watch`, `ask_user`, `compact_context`, and nested delegation); other
+allowlisted harnesses run in traditional child mode. Resuming
 a `full`-mode session preserves its mode; if the overlay has since removed
 `mode = "full"`, the binding stays in revoked state and refuses tool calls on
 both the root and any full-mode delegated children while saved history, notes,

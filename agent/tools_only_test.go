@@ -14,9 +14,12 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 )
 
 func TestToolsOnlySessionLifecycleAndToolDispatch(t *testing.T) {
@@ -102,12 +105,12 @@ func TestToolsOnlySessionLifecycleAndToolDispatch(t *testing.T) {
 	for _, d := range defs {
 		defNames = append(defNames, d.Name)
 	}
-	for _, want := range []string{"read_file", "edit_file", "write_file", "shell", "task_list", "notes_agent_set"} {
+	for _, want := range []string{"read_file", "edit_file", "write_file", "shell", "task_list", "notes_agent_set", "ask_user"} {
 		if !slices.Contains(defNames, want) {
 			t.Fatalf("ExternalToolDefinitions missing %q (got %v)", want, defNames)
 		}
 	}
-	for _, forbidden := range []string{"communicate", "compact_context", "ask_user", "delegate", "delegate_send", "manage_worktree"} {
+	for _, forbidden := range []string{"communicate", "compact_context", "delegate", "delegate_send", "manage_worktree"} {
 		if slices.Contains(defNames, forbidden) {
 			t.Fatalf("ExternalToolDefinitions must omit %q in ToolsOnly mode", forbidden)
 		}
@@ -458,5 +461,334 @@ func TestToolsOnlyExternalCompactionAndSkillReload(t *testing.T) {
 		if d.Name == "compact_context" {
 			t.Fatal("ToolsOnlyChild must never register compact_context")
 		}
+	}
+}
+
+func TestToolsOnlyPluginHooksSkillsAndDeferredSessionStart(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	stateDir := t.TempDir()
+	pluginDir := makePluginDir(t, "acp-parity-plugin")
+
+	// Add a plugin skill so we verify plugin skills load into the prompt and use_skill.
+	skillDir := filepath.Join(pluginDir, "skills", "deploy-check")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"),
+		[]byte("---\nname: deploy-check\ndescription: Plugin deploy check\n---\nPLUGIN_SKILL_BODY_7711\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add SessionStart hooks for startup and resume emitting ModelContext.
+	hooksDir := filepath.Join(pluginDir, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooksJSON := `{
+		"hooks": {
+			"SessionStart": [
+				{
+					"matcher": "startup",
+					"hooks": [{"type": "command", "command": "printf '{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"STARTUP_HOOK_CTX_901\"}}'"}]
+				},
+				{
+					"matcher": "resume",
+					"hooks": [{"type": "command", "command": "printf '{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"RESUME_HOOK_CTX_902\"}}'"}]
+				}
+			]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(hooksJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prof := provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{HarnessID: "claude"})
+	fresh, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:        true,
+		StateDir:         stateDir,
+		PluginDirs:       []string{pluginDir},
+		SessionStartKind: plugin.SessionStartKindStartup,
+		testOnly:         testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(ToolsOnly fresh with plugin): %v", err)
+	}
+	defer fresh.Close()
+
+	// SessionStart ModelContext must NOT enter the steering queue (which would
+	// wake an idle ACP thread before the user sends a prompt).
+	var drained []ExternalNotification
+	fresh.DrainExternalNotifications(func(n ExternalNotification) error {
+		drained = append(drained, n)
+		return nil
+	})
+	if len(drained) != 0 {
+		t.Fatalf("expected no autonomous steering notifications from SessionStart hook, got %+v", drained)
+	}
+
+	contexts, stopReason := fresh.TakeExternalStartupContext()
+	if stopReason != "" {
+		t.Fatalf("unexpected stopReason: %q", stopReason)
+	}
+	if len(contexts) != 1 || !strings.Contains(contexts[0], "STARTUP_HOOK_CTX_901") {
+		t.Fatalf("TakeExternalStartupContext() = %q, want STARTUP_HOOK_CTX_901", contexts)
+	}
+	// Second drain is a no-op.
+	if again, _ := fresh.TakeExternalStartupContext(); len(again) != 0 {
+		t.Fatalf("second TakeExternalStartupContext() = %q, want empty", again)
+	}
+
+	// Plugin skill is advertised in the frozen prompt and activatable via use_skill.
+	if !strings.Contains(fresh.SystemPrompt(), "acp-parity-plugin:deploy-check") {
+		t.Fatalf("SystemPrompt missing plugin skill catalog entry")
+	}
+	skillRes, err := fresh.InvokeExternalTool(t.Context(), "call-plugin-skill", "use_skill", json.RawMessage(`{"skill_name":"acp-parity-plugin:deploy-check"}`))
+	if err != nil || skillRes.IsError || !strings.Contains(skillRes.Output, "PLUGIN_SKILL_BODY_7711") {
+		t.Fatalf("use_skill(plugin skill) = %+v err=%v", skillRes, err)
+	}
+
+	// Resume defers SessionStart(resume) until PrepareExternalSessionStart is called.
+	resumed, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:        true,
+		ToolsOnlyResume:  true,
+		StateDir:         stateDir,
+		PluginDirs:       []string{pluginDir},
+		SessionStartKind: plugin.SessionStartKindResume,
+		testOnly:         testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(ToolsOnly resume with plugin): %v", err)
+	}
+	defer resumed.Close()
+	if before, _ := resumed.TakeExternalStartupContext(); len(before) != 0 {
+		t.Fatalf("expected resume SessionStart hook to be deferred before PrepareExternalSessionStart, got %q", before)
+	}
+	resumed.PrepareExternalSessionStart(t.Context())
+	after, _ := resumed.TakeExternalStartupContext()
+	if len(after) != 1 || !strings.Contains(after[0], "RESUME_HOOK_CTX_902") {
+		t.Fatalf("after PrepareExternalSessionStart = %q, want RESUME_HOOK_CTX_902", after)
+	}
+}
+
+func TestToolsOnlyAskUserRootOnlyAndPendingSnapshot(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	stateDir := t.TempDir()
+	prof := provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{HarnessID: "claude"})
+
+	root, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly: true,
+		StateDir:  stateDir,
+		testOnly:  testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(ToolsOnly root): %v", err)
+	}
+	defer root.Close()
+	root.SetBootGeneration("gen-7")
+
+	askCtx := WithExternalTurnID(t.Context(), "turn-ask-1")
+	args := json.RawMessage(`{"questions":[{"header":"Region","question":"Which region should we target?","options":[{"label":"us-east-1","description":"Virginia"},{"label":"eu-west-1","description":"Ireland"}]}]}`)
+	res, err := root.InvokeExternalTool(askCtx, "call-ask-1", "ask_user", args)
+	if err != nil || res.IsError {
+		t.Fatalf("InvokeExternalTool(ask_user): res=%+v err=%v", res, err)
+	}
+	if len(res.ToolState) == 0 {
+		t.Fatalf("expected structured AskUserState in ToolState")
+	}
+	var askState schema.AskUserState
+	if err := json.Unmarshal(res.ToolState, &askState); err != nil {
+		t.Fatalf("unmarshal AskUserState: %v", err)
+	}
+	if len(askState.Questions) != 1 || askState.Questions[0].Question != "Which region should we target?" {
+		t.Fatalf("unexpected AskUserState: %+v", askState)
+	}
+
+	q, state := root.PendingAskSnapshot()
+	if q == nil || q.TurnID != "turn-ask-1" || q.CallID != "call-ask-1" {
+		t.Fatalf("PendingAskSnapshot question = %+v, want turn-ask-1/call-ask-1", q)
+	}
+	if state == nil || state.BootGeneration != "gen-7" || len(state.Calls) != 1 || state.Calls[0].TurnID != "turn-ask-1" {
+		t.Fatalf("PendingAskSnapshot state = %+v", state)
+	}
+
+	root.ClearExternalPendingAsk()
+	if qAfter, stateAfter := root.PendingAskSnapshot(); qAfter != nil || len(stateAfter.Calls) != 0 {
+		t.Fatalf("expected ClearExternalPendingAsk to clear pending questions, got q=%+v state=%+v", qAfter, stateAfter)
+	}
+
+	// Non-interactive and ToolsOnlyChild omit ask_user.
+	for _, tc := range []struct {
+		name string
+		cfg  SessionConfig
+	}{
+		{name: "non-interactive", cfg: SessionConfig{ToolsOnly: true, NonInteractive: true, StateDir: stateDir, testOnly: testConfig{skipGitSnapshot: true}}},
+		{name: "child", cfg: SessionConfig{ToolsOnly: true, ToolsOnlyChild: true, StateDir: stateDir, testOnly: testConfig{skipGitSnapshot: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), tc.cfg)
+			if err != nil {
+				t.Fatalf("NewSession(%s): %v", tc.name, err)
+			}
+			defer s.Close()
+			for _, def := range s.ExternalToolDefinitions() {
+				if def.Name == "ask_user" {
+					t.Fatalf("%s ToolsOnly session must omit ask_user", tc.name)
+				}
+			}
+		})
+	}
+
+	// RestoreExternalPendingAskFromTranscript restores unanswered asks even when
+	// the ACP harness emitted trailing assistant text after ask_user, and drops
+	// asks whose turn settled as interrupted (Stop).
+	writeTranscript := func(turns []schema.Turn) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "transcript.jsonl")
+		w, err := transcript.NewWriter(p, transcript.Header{SessionID: root.ID(), WorkingDir: workDir})
+		if err != nil {
+			t.Fatalf("NewWriter: %v", err)
+		}
+		for _, turn := range turns {
+			if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorSynced, Place: transcript.PlaceInTurn(turn.TurnID)}); err != nil {
+				_ = w.Close()
+				t.Fatalf("Record: %v", err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		return p
+	}
+	askStateJSON, err := json.Marshal(schema.AskUserState{
+		Version: 1,
+		Questions: []schema.AskUserQuestion{{
+			Header:   "Region",
+			Question: "Which region should we target?",
+			Options:  []schema.AskUserOption{{Label: "us-east-1"}, {Label: "eu-west-1"}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	askTurnWithTrailingText := []schema.Turn{
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnUserInput, Message: llm.User("deploy")},
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnAssistant, Message: llm.Message{
+			Role: llm.RoleAssistant,
+			Content: []llm.ContentPart{{
+				Kind:     llm.ContentToolCall,
+				ToolCall: &llm.ToolCallData{ID: "acp-call-1", Name: "ask_user", Arguments: args},
+			}},
+		}},
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnToolResults, Message: llm.Message{
+			Role: llm.RoleTool,
+			Content: []llm.ContentPart{{
+				Kind:       llm.ContentToolResult,
+				ToolResult: &llm.ToolResultData{ToolCallID: "acp-call-1", Name: "ask_user", Content: askUserAckText, ToolState: askStateJSON},
+			}},
+		}},
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnAssistant, Message: llm.Assistant("Waiting for your choice.")},
+		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}},
+	}
+	restored, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:       true,
+		ToolsOnlyResume: true,
+		StateDir:        stateDir,
+		testOnly:        testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(restored): %v", err)
+	}
+	defer restored.Close()
+	restored.RestoreExternalPendingAskFromTranscript(writeTranscript(askTurnWithTrailingText))
+	if q, st := restored.PendingAskSnapshot(); q == nil || q.CallID != "acp-call-1" || q.TurnID != "turn-acp-1" || len(st.Calls) != 1 {
+		t.Fatalf("restored pending ask with trailing text = q:%+v st:%+v, want acp-call-1/turn-acp-1", q, st)
+	}
+
+	// Interrupted turn (Stop) must not restore pending ask.
+	interruptedTurns := append(slices.Clone(askTurnWithTrailingText[:len(askTurnWithTrailingText)-1]),
+		schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnInterrupted}},
+	)
+	restoredStopped, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:       true,
+		ToolsOnlyResume: true,
+		StateDir:        stateDir,
+		testOnly:        testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(restoredStopped): %v", err)
+	}
+	defer restoredStopped.Close()
+	restoredStopped.RestoreExternalPendingAskFromTranscript(writeTranscript(interruptedTurns))
+	if q, st := restoredStopped.PendingAskSnapshot(); q != nil || len(st.Calls) != 0 {
+		t.Fatalf("interrupted turn must not restore pending ask, got q:%+v st:%+v", q, st)
+	}
+}
+
+func TestToolsOnlyCodeModeOnlySurfaceAndNonInteractiveAgentPlan(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	stateDir := t.TempDir()
+	prof := provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{HarnessID: "claude"})
+
+	// code_mode_only advertises run_code (and direct surface tools) while omitting read_file.
+	codeSess, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:         true,
+		StateDir:          stateDir,
+		CodeMode:          true,
+		ToolMode:          ToolModeCodeModeOnly,
+		CodeWorkerCommand: []string{"/bin/true"},
+		testOnly:          testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(code_mode_only): %v", err)
+	}
+	defer codeSess.Close()
+	var codeNames []string
+	for _, def := range codeSess.ExternalToolDefinitions() {
+		codeNames = append(codeNames, def.Name)
+	}
+	if !slices.Contains(codeNames, "run_code") {
+		t.Fatalf("code_mode_only ExternalToolDefinitions missing run_code: %v", codeNames)
+	}
+	if slices.Contains(codeNames, "read_file") {
+		t.Fatalf("code_mode_only ExternalToolDefinitions must omit read_file: %v", codeNames)
+	}
+
+	// Non-interactive ToolsOnly root with an agent defining default tasks buffers
+	// the task plan in externalStartupContext instead of waking the idle session.
+	pluginDir := makePluginDir(t, "plan-plugin")
+	agentsDir := filepath.Join(pluginDir, "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agentMD := "---\nname: planner\ndescription: Planner agent\ntasks:\n  - description: Inspect repo\n    prompt: PLAN_STEP_SENTINEL_77\n---\nPlanner instructions.\n"
+	if err := os.WriteFile(filepath.Join(agentsDir, "planner.md"), []byte(agentMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	planSess, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		ToolsOnly:      true,
+		NonInteractive: true,
+		StateDir:       stateDir,
+		PluginDirs:     []string{pluginDir},
+		AgentName:      "plan-plugin:planner",
+		testOnly:       testConfig{skipGitSnapshot: true},
+	})
+	if err != nil {
+		t.Fatalf("NewSession(non-interactive planner): %v", err)
+	}
+	defer planSess.Close()
+	var autonomous int
+	planSess.DrainExternalNotifications(func(_ ExternalNotification) error {
+		autonomous++
+		return nil
+	})
+	if autonomous != 0 {
+		t.Fatalf("expected non-interactive agent task plan not to wake idle session, got %d autonomous notifications", autonomous)
+	}
+	contexts, _ := planSess.TakeExternalStartupContext()
+	if len(contexts) == 0 || !strings.Contains(strings.Join(contexts, "\n"), "PLAN_STEP_SENTINEL_77") {
+		t.Fatalf("expected TakeExternalStartupContext to carry agent task plan, got %q", contexts)
 	}
 }

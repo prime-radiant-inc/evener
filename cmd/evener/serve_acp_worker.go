@@ -71,6 +71,8 @@ type acpWorker struct {
 	driver                  *acpDelegateDriver
 	surfaces                *acpMCPService
 	fullHost                *acpFullHost
+	fullRevoked             bool
+	toolStates              *acpToolStateCache
 	unwrapTool              func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
 	autoApprovePermission   func(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
 	compactCommandAvailable atomic.Bool
@@ -372,6 +374,12 @@ func (w *acpWorker) interrupt(_ context.Context, p appwire.TurnInterruptParams) 
 	w.mu.Lock()
 	w.publishQueueLocked()
 	w.mu.Unlock()
+	if w.fullHost != nil {
+		w.fullHost.session.ClearExternalPendingAsk()
+		if srv := w.srv.Load(); srv != nil {
+			srv.RefreshPendingAskAndNotify()
+		}
+	}
 	return response, nil
 }
 
@@ -392,6 +400,14 @@ func (w *acpWorker) cancelActiveAndWait() {
 		// Latch the turn and its children under w.mu: a redelivered interrupt
 		// keeps its recorded target, never the turn now running.
 		drain = controller.LatchParentTurnInterrupt(active.id)
+	}
+	if w.fullHost != nil {
+		// Clear pending ask before signalling stop so settleLocked's idle
+		// thread/status/changed notification stamps AskPending: false.
+		w.fullHost.session.ClearExternalPendingAsk()
+		if srv := w.srv.Load(); srv != nil {
+			srv.RefreshPendingAsk()
+		}
 	}
 	if active.stop != nil && !w.unavailableLocked() {
 		close(active.stop)

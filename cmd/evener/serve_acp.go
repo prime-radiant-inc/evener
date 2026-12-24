@@ -36,14 +36,28 @@ import (
 	"primeradiant.com/evener/server"
 )
 
-// Native sandbox, plugin and provider flags configure the Evener agent only.
-// Accepting them for an independent executable would promise a different run.
-func validateACPLaunch(fs *flag.FlagSet) error {
+// Native provider and LLM-loop flags configure the Evener agent only; tool-host
+// flags (sandbox, plugins, skills, MCP, prompt, code-mode, memory) apply when
+// the ACP harness runs in mode="full" and are rejected in traditional mode.
+func validateACPLaunch(fs *flag.FlagSet, fullMode bool) error {
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "acp-harness", "acp-config-option", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last":
 			return
+		case "sandbox", "sandbox-net", "disable-memory",
+			"skills-dir", "plugin-dir", "enabled-plugins", "plugin-root",
+			"mcp", "mcp-config",
+			"system-prompt", "system-prompt-append", "agents-doc", "agent",
+			"non-interactive", "manager",
+			"preload-tool", "code-mode", "tool-mode",
+			"commit-provenance":
+			if fullMode {
+				return
+			}
+			if f.Value.String() != f.DefValue && err == nil {
+				err = fmt.Errorf("--%s is only supported by ACP harnesses in full mode", f.Name)
+			}
 		default:
 			if f.Value.String() != f.DefValue && err == nil {
 				err = fmt.Errorf("--%s is not supported by ACP harnesses", f.Name)
@@ -98,7 +112,7 @@ func initialConfigOptions(entries []string) ([]acp.InitialSessionConfigOption, e
 	return out, nil
 }
 
-func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string, diagnosticFile string) (result error) {
+func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string, diagnosticFile string, fullCfg acpFullLaunchConfig) (result error) {
 	configuredHubToken := envvars.EVENERHubToken.Getenv()
 	bindAddr, err := checkServeTokenAddress(addr, configuredHubToken, deps.resolveTCPAddr)
 	if err != nil {
@@ -232,6 +246,59 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 		}
 		if fullEver {
+			effectiveLaunch := fullCfg
+			if effectiveLaunch.provisionSandbox == nil {
+				effectiveLaunch.provisionSandbox = deps.provisionSandbox
+			}
+			if hasResumedMeta {
+				// Persisted start-time sandbox, memory, plugin, manager, and
+				// interactive choices remain immutable across restart (even when
+				// off/false/empty), matching native evener serve.
+				effectiveLaunch.sandbox = resumedMeta.Config.Sandbox
+				if resumedMeta.Config.SandboxNet != nil && !*resumedMeta.Config.SandboxNet {
+					effectiveLaunch.sandboxNet = "off"
+				} else {
+					effectiveLaunch.sandboxNet = "on"
+				}
+				effectiveLaunch.disableMemory = effectiveLaunch.disableMemory || resumedMeta.Config.DisableMemory
+				effectiveLaunch.pluginDirs = slices.Clone(resumedMeta.Config.PluginDirs)
+				effectiveLaunch.manager = resumedMeta.Config.Manager || resumedMeta.Manager
+				effectiveLaunch.nonInteractive = resumedMeta.Config.NonInteractive
+				if len(resumedMeta.Config.SkillsDirs) > 0 && len(effectiveLaunch.skillsDirs) == 0 {
+					effectiveLaunch.skillsDirs = slices.Clone(resumedMeta.Config.SkillsDirs)
+				}
+				if len(resumedMeta.Config.MCPConfigFiles) > 0 && len(effectiveLaunch.mcpConfigs) == 0 {
+					effectiveLaunch.mcpConfigs = slices.Clone(resumedMeta.Config.MCPConfigFiles)
+				}
+				if len(resumedMeta.Config.MCPInline) > 0 && len(effectiveLaunch.mcpInline) == 0 {
+					effectiveLaunch.mcpInline = slices.Clone(resumedMeta.Config.MCPInline)
+				}
+				if resumedMeta.Config.SystemPromptFile != "" && effectiveLaunch.systemPromptFile == "" {
+					effectiveLaunch.systemPromptFile = resumedMeta.Config.SystemPromptFile
+				}
+				if len(resumedMeta.Config.SystemPromptAppend) > 0 && len(effectiveLaunch.systemPromptAppend) == 0 {
+					effectiveLaunch.systemPromptAppend = slices.Clone(resumedMeta.Config.SystemPromptAppend)
+				}
+				if resumedMeta.Config.AgentsDocPath != "" && effectiveLaunch.agentsDocPath == "" {
+					effectiveLaunch.agentsDocPath = resumedMeta.Config.AgentsDocPath
+				}
+				if resumedMeta.Config.AgentName != "" && effectiveLaunch.agentName == "" {
+					effectiveLaunch.agentName = resumedMeta.Config.AgentName
+				}
+				if resumedMeta.Config.CommitProvenance != "" && effectiveLaunch.commitProvenance == "" {
+					effectiveLaunch.commitProvenance = resumedMeta.Config.CommitProvenance
+				}
+				if resumedMeta.Config.CodeMode && !effectiveLaunch.codeMode {
+					effectiveLaunch.codeMode = true
+				}
+				if resumedMeta.Config.ToolMode != "" && effectiveLaunch.toolMode == "" {
+					effectiveLaunch.toolMode = resumedMeta.Config.ToolMode
+				}
+				if len(resumedMeta.Config.PreloadTools) > 0 && len(effectiveLaunch.preloadTools) == 0 {
+					effectiveLaunch.preloadTools = slices.Clone(resumedMeta.Config.PreloadTools)
+				}
+			}
+			fullCfg = effectiveLaunch
 			var externalCompaction func(ctx context.Context, req agent.ExternalCompactionRequest) (string, error)
 			if !fullRevoked {
 				externalCompaction = w.handleExternalCompaction
@@ -246,6 +313,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				tasks:                tasks,
 				updateMeta:           surfaces.updateMetaThroughStore,
 				resumed:              resume != "",
+				launch:               effectiveLaunch,
 				externalChildSession: w.liveChildFullHostSession,
 				externalCompaction:   externalCompaction,
 				emit:                 w.emit,
@@ -262,7 +330,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				fullHost.session.SyncExternalNotes(humanNote, resumedMeta.AgentNote, resumedMeta.SessionURLs)
 				fullHost.session.SyncExternalSkills(resumedMeta.Skills)
 			}
+			w.toolStates = newACPToolStateCache()
 			surfaces.bindFullHost(fullHost.session)
+			surfaces.bindToolStates(w.toolStates)
 			w.unwrapTool = fullHost.adapter.unwrapToolCall
 			if !fullRevoked {
 				w.autoApprovePermission = fullHost.adapter.autoApprovePermission
@@ -284,10 +354,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 			tools := fullHostMCPTools(fullHost.session)
 			if delegationEver {
-				tools = append(tools, acpMCPDelegationTools()...)
+				tools = appendACPMCPDelegationTools(tools)
 			}
 			var prepErr error
-			launchSpec, prepErr = fullHost.adapter.prepareLaunch(cmd, profile, sessionDir, id, fullHost.session.SystemPrompt(), tools)
+			launchSpec, prepErr = fullHost.adapter.prepareLaunch(ctx, cmd, profile, sessionDir, id, fullHost.session.SystemPrompt(), tools)
 			if prepErr != nil {
 				return nil, prepErr
 			}
@@ -411,11 +481,43 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			meta.MCPToolsEnabled = surfaceEver || fullEver
 			if fullEver {
 				meta.MCPMode = acpprofile.MCPModeFull
+				meta.Config.DisableMemory = fullCfg.disableMemory
+				meta.Config.PluginDirs = slices.Clone(fullCfg.pluginDirs)
+				meta.Config.SkillsDirs = slices.Clone(fullCfg.skillsDirs)
+				meta.Config.MCPConfigFiles = slices.Clone(fullCfg.mcpConfigs)
+				meta.Config.MCPInline = slices.Clone(fullCfg.mcpInline)
+				meta.Config.SystemPromptFile = fullCfg.systemPromptFile
+				meta.Config.SystemPromptAppend = slices.Clone(fullCfg.systemPromptAppend)
+				meta.Config.AgentsDocPath = fullCfg.agentsDocPath
+				meta.Config.AgentName = fullCfg.agentName
+				meta.Config.NonInteractive = fullCfg.nonInteractive
+				meta.Config.Manager = fullCfg.manager
+				meta.Manager = fullCfg.manager
+				meta.Config.CommitProvenance = fullCfg.commitProvenance
+				meta.Config.PreloadTools = slices.Clone(fullCfg.preloadTools)
+				meta.Config.CodeMode = fullCfg.codeMode
+				meta.Config.ToolMode = fullCfg.toolMode
+				var normSandbox agent.SessionConfig
+				sandboxMode := fullCfg.sandbox
+				if strings.TrimSpace(sandboxMode) == "" {
+					sandboxMode = "off"
+				}
+				sandboxNet := fullCfg.sandboxNet
+				if strings.TrimSpace(sandboxNet) == "" {
+					sandboxNet = "on"
+				}
+				if err := cmdutil.ConfigureSandbox(&normSandbox, sandboxMode, sandboxNet); err == nil && normSandbox.Sandbox != "" && normSandbox.Sandbox != "off" {
+					meta.Config.Sandbox = normSandbox.Sandbox
+					if normSandbox.SandboxNet != nil {
+						netVal := *normSandbox.SandboxNet
+						meta.Config.SandboxNet = &netVal
+					}
+				}
 			}
 			if delegationEver {
 				meta.MCPChildrenEnabled = admittedChildren
 			}
-			if surfaceEver || fullEver {
+			if (surfaceEver || fullEver) && !fullCfg.disableMemory {
 				meta.Config.MemoryProjectID = resolveMemoryProjectID(execenv.NewLocalExecutionEnvironment(cwd), deps.diagnosticOut())
 			}
 			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
@@ -430,6 +532,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		driver.diagnosticOut = deps.diagnosticOut()
 		driver.fullMode = fullEver
 		driver.fullRevoked = fullRevoked
+		driver.fullLaunchCfg = fullCfg
 		driver.listen = deps.listen
 		controller, controllerErr := acpdelegate.New(acpdelegate.Options{
 			StateDir:       stateDir,
@@ -482,7 +585,8 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	mcpToolsEnabled := surfaceEver
 	mcpDelegationEnabled := delegationEver
 	mcpFullMode := fullEver
-	if (!mcpToolsEnabled || !mcpDelegationEnabled || !mcpFullMode) && resume != "" {
+	mcpManager := fullEver && fullCfg.manager
+	if (!mcpToolsEnabled || !mcpDelegationEnabled || !mcpFullMode || !mcpManager) && resume != "" {
 		// A resumed root that opted in keeps its human-verb, task, and activity
 		// surfaces even when the harness could not be restored: the persisted
 		// opt-in outlives the profile that recorded it, and the verbs below
@@ -492,6 +596,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			mcpToolsEnabled = mcpToolsEnabled || meta.MCPToolsEnabled
 			mcpDelegationEnabled = mcpDelegationEnabled || len(meta.MCPChildrenEnabled) > 0
 			mcpFullMode = mcpFullMode || meta.MCPMode == acpprofile.MCPModeFull
+			mcpManager = mcpManager || (mcpFullMode && (meta.Manager || meta.Config.Manager))
 		}
 	}
 	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, MCPDelegationEnabled: mcpDelegationEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
@@ -626,6 +731,14 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	w.mu.Unlock()
 	w.surfaces = surfaces
 	w.fullHost = fullHost
+	w.fullRevoked = fullRevoked
+	if fullHost != nil {
+		fullHost.attachEvents(w.emit)
+		fullHost.session.SetBootGeneration(w.store.BootGeneration())
+		if resume != "" {
+			fullHost.session.RestoreExternalPendingAskFromTranscript(w.store.TranscriptPath())
+		}
+	}
 	// A resumed worker re-admits every child its journal holds; project each
 	// one's descendant row now so an idle child stays readable by its own ref
 	// and subscribable before a follow-up binds its vendor session.
@@ -645,6 +758,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	srv.UpdateSessionInfo(id, "", "")
 	srv.SetWorkingDir(cwd)
+	srv.SetManager(mcpManager)
 	srv.SetState(appwire.ThreadStatusIdle)
 	srv.SetShutdownFunc(cancel)
 	srv.SetPreShutdownFunc(func() {
@@ -675,6 +789,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	srv.SetClientMutationStatusFunc(w.clientMutationStatus)
 	srv.SetClientMutationProjectionFunc(w.queueProjection)
 	srv.SetClientConversationProvenanceFunc(w.conversationProvenance)
+	if fullHost != nil {
+		srv.SetPendingAskSnapshotFunc(fullHost.session.PendingAskSnapshot)
+		srv.SetSessionTools(func() *agent.Session { return fullHost.session })
+	}
 	srv.RefreshThreadEnvelope()
 	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{
 		Start:     w.start,
@@ -731,6 +849,12 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			w.launch.Launcher = acpdiag.LauncherResume
 		}
 		w.observeExit(child)
+	}
+	if child != nil && fullHost != nil && !fullRevoked && resume != "" && w.input != nil {
+		queue, pending := w.input.QueueProjection()
+		if queue.Depth > 0 || len(pending) > 0 {
+			fullHost.session.PrepareExternalSessionStart(ctx)
+		}
 	}
 	w.mu.Lock()
 	w.startNextLocked()

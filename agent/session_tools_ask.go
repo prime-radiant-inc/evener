@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
@@ -214,9 +215,16 @@ func (s *Session) setAskPendingLocked(pending []askQuestion) {
 // call, not per question, so the two slices generally differ in length.
 // Callers hold s.mu already.
 func (s *Session) appendAskPendingLocked(parsed []askQuestion, argsJSON []byte, callID string) {
+	s.appendAskPendingWithTurnLocked(parsed, argsJSON, s.execution.turnID, callID)
+}
+
+func (s *Session) appendAskPendingWithTurnLocked(parsed []askQuestion, argsJSON []byte, turnID, callID string) {
+	if turnID == "" {
+		turnID = s.execution.turnID
+	}
 	full, err := ParseAskUserCallArguments(argsJSON)
 	for i := range parsed {
-		parsed[i].TurnID = s.execution.turnID
+		parsed[i].TurnID = turnID
 		parsed[i].CallID = callID
 		if err == nil && i < len(full) {
 			q := full[i]
@@ -235,7 +243,7 @@ func (s *Session) appendAskPendingLocked(parsed []askQuestion, argsJSON []byte, 
 	}
 	s.askPending = append(s.askPending, parsed...)
 	s.askPendingCallArgs = append(s.askPendingCallArgs, argsJSON)
-	s.askPendingCallIDs = append(s.askPendingCallIDs, appwire.PendingAskCall{TurnID: s.execution.turnID, CallID: callID})
+	s.askPendingCallIDs = append(s.askPendingCallIDs, appwire.PendingAskCall{TurnID: turnID, CallID: callID})
 	s.askPendingRevision++
 	s.syncIdleBlockedLocked()
 }
@@ -593,8 +601,14 @@ func projectAskUserQuestions(normalized map[string]any, parsed []askQuestion) []
 // the session is interactive and root (spec §7 point 1); the exec-time guard
 // below is defense in depth for config drift (spec §7 point 4).
 func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) {
+	def := tool.DefAskUserNamed(s.resultToolName())
+	if s.cfg.ToolsOnly {
+		// ToolsOnly sessions omit the result tool (communicate), so strip that
+		// parenthetical while keeping native LLM sessions byte-identical.
+		def.Description = strings.Replace(def.Description, " (`"+s.resultToolName()+"` in the same round still delivers)", "", 1)
+	}
 	_ = reg.Register(tool.RegisteredTool{
-		Definition: tool.DefAskUserNamed(s.resultToolName()),
+		Definition: def,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			release, err := s.beginRetirementMutation("question")
 			if err != nil {
@@ -627,7 +641,7 @@ func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) {
 			questions := projectAskUserQuestions(args, parsed)
 
 			s.mu.Lock()
-			s.appendAskPendingLocked(parsed, argsJSON, callIDFromContext(ctx))
+			s.appendAskPendingWithTurnLocked(parsed, argsJSON, externalTurnIDFromContext(ctx), callIDFromContext(ctx))
 			s.mu.Unlock()
 
 			return tool.StateResult{Output: askUserAckText, State: schema.AskUserState{Version: 1, Questions: questions}}, nil

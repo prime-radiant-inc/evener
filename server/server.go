@@ -306,6 +306,9 @@ type Server struct {
 	// clientConversationProvenance samples the materialized input provenance
 	// for an owner with no native session (an ACP worker).
 	clientConversationProvenance func() *appwire.ConversationProvenanceState
+	// pendingAskSnapshot samples pending ask_user questions for an owner with
+	// no full ThreadEnvelopeSource (a full-mode ACP root).
+	pendingAskSnapshot func() (*appwire.PendingQuestion, *appwire.PendingAskState)
 	// appActivity is the root tree's pulse meter (S5). The projection commits
 	// feed it and the thread list reads it, all under mu; see activityMeter.
 	appActivity activityMeter
@@ -613,6 +616,15 @@ func (s *Server) updateSessionAdvertisedModelLocked(sessionID, model, profile st
 func (s *Server) SetWorkingDir(dir string) {
 	s.mu.Lock()
 	s.status.WorkingDir = dir
+	s.mu.Unlock()
+}
+
+// SetManager publishes the start-time Manager property onto the thread
+// envelope for owners without a full ThreadEnvelopeSource (such as a full-mode
+// ACP root), so thread/read and thread/list advertise Evener.Manager accurately.
+func (s *Server) SetManager(on bool) {
+	s.mu.Lock()
+	s.appEnvelope.Manager = on
 	s.mu.Unlock()
 }
 

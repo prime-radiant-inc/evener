@@ -154,6 +154,12 @@ func steerDelegatePlan(sess *Session, store *taskpkg.TaskStore) error {
 	if current != nil {
 		plan = withCurrentStep(plan, *current)
 	}
+	if sess.cfg.ToolsOnly {
+		sess.mu.Lock()
+		sess.externalStartupContext = append(sess.externalStartupContext, plan)
+		sess.mu.Unlock()
+		return nil
+	}
 	return sess.steerKind(plan, events.SteeringKindTaskList)
 }
 
