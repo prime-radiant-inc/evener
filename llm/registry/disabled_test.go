@@ -39,7 +39,7 @@ func TestParseConfig_DisabledGlobRow(t *testing.T) {
 func TestLoad_DisabledRowMerges(t *testing.T) {
 	t.Parallel()
 	r := fixtureLoad(t, nil, "[providers.anthropic.models.\"claude-opus-4-6\"]\ndisabled = true\n")
-	row := r.explicit["anthropic"].head.Models["claude-opus-4-6"]
+	row := r.explicit["anthropic"].rows["claude-opus-4-6"]
 	if !BoolValue(row.Disabled) {
 		t.Fatalf("merged row.Disabled = %v, want true: %+v", row.Disabled, row)
 	}

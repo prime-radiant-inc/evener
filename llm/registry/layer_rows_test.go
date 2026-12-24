@@ -55,7 +55,8 @@ func TestFold_SharesCapabilityRows(t *testing.T) {
 			src.Models = tc.rows
 			rec := &record{
 				name: "folded",
-				head: Provider{ID: "folded", Models: map[string]Model{"existing": {ID: "existing"}}},
+				head: Provider{ID: "folded"},
+				rows: map[string]mergedRow{"existing": {ID: "existing"}},
 			}
 
 			if err := rec.fold(src, LayerSnapshot, nil); err != nil {
@@ -67,10 +68,10 @@ func TestFold_SharesCapabilityRows(t *testing.T) {
 			if reflect.ValueOf(rec.layers[0].rows).Pointer() != reflect.ValueOf(src.Models).Pointer() {
 				t.Fatal("capability replay retained a duplicate model map")
 			}
-			if reflect.ValueOf(rec.head.Models).Pointer() == reflect.ValueOf(src.Models).Pointer() {
+			if reflect.ValueOf(rec.rows).Pointer() == reflect.ValueOf(src.Models).Pointer() {
 				t.Fatal("merged row metadata aliases the source map")
 			}
-			if _, ok := rec.head.Models["existing"]; !ok {
+			if _, ok := rec.rows["existing"]; !ok {
 				t.Fatal("fold dropped the record's pre-existing merged row")
 			}
 
@@ -84,10 +85,10 @@ func TestFold_SharesCapabilityRows(t *testing.T) {
 					t.Fatalf("empty source rows became %v", rec.layers[0].rows)
 				}
 			case "populated":
-				if got, want := sortedKeys(rec.head.Models), []string{"a*", "alpha", "beta", "existing"}; !slices.Equal(got, want) {
+				if got, want := sortedKeys(rec.rows), []string{"a*", "alpha", "beta", "existing"}; !slices.Equal(got, want) {
 					t.Fatalf("merged rows = %v, want %v", got, want)
 				}
-				if got := rec.head.Models["alpha"].Headers["X-Alpha"]; got != "alpha" {
+				if got := rec.rows["alpha"].Headers["X-Alpha"]; got != "alpha" {
 					t.Fatalf("merged alpha header = %q", got)
 				}
 				if got := rec.layers[0].rows["alpha"]; got.Caps.ContextWindow == nil || *got.Caps.ContextWindow != 8192 {
@@ -95,9 +96,9 @@ func TestFold_SharesCapabilityRows(t *testing.T) {
 				}
 
 				// Mutating the merged head must not reach the borrowed source
-				// rows: foldModel copies the row's own data into head.Models.
-				rec.head.Models["alpha"].Headers["X-Alpha"] = "changed"
-				delete(rec.head.Models, "beta")
+				// rows: foldRow copies the row's own data into the record's rows.
+				rec.rows["alpha"].Headers["X-Alpha"] = "changed"
+				delete(rec.rows, "beta")
 				if got := src.Models["alpha"].Headers["X-Alpha"]; got != "alpha" {
 					t.Fatalf("source alpha header changed to %q", got)
 				}
@@ -114,7 +115,7 @@ func TestFold_SharedRowsSurviveInheritance(t *testing.T) {
 	src := foldFixtureProvider()
 	before := foldFixtureProvider()
 
-	base := &record{name: "base", head: Provider{ID: "base", Models: map[string]Model{}}}
+	base := &record{name: "base", head: Provider{ID: "base"}, rows: map[string]mergedRow{}}
 	if err := base.fold(src, LayerSnapshot, nil); err != nil {
 		t.Fatalf("fold base: %v", err)
 	}
@@ -143,13 +144,13 @@ func TestFold_SharedRowsSurviveInheritance(t *testing.T) {
 		t.Fatalf("fold detached child: %v", err)
 	}
 
-	if got, want := sortedKeys(base.head.Models), []string{"a*", "alpha", "beta"}; !slices.Equal(got, want) {
+	if got, want := sortedKeys(base.rows), []string{"a*", "alpha", "beta"}; !slices.Equal(got, want) {
 		t.Fatalf("base rows = %v, want %v", got, want)
 	}
-	if got, want := sortedKeys(filtered.head.Models), []string{"a*", "a-child", "alpha"}; !slices.Equal(got, want) {
+	if got, want := sortedKeys(filtered.rows), []string{"a*", "a-child", "alpha"}; !slices.Equal(got, want) {
 		t.Fatalf("filtered child rows = %v, want %v", got, want)
 	}
-	if got, want := sortedKeys(detached.head.Models), []string{"b-child"}; !slices.Equal(got, want) {
+	if got, want := sortedKeys(detached.rows), []string{"b-child"}; !slices.Equal(got, want) {
 		t.Fatalf("detached child rows = %v, want %v", got, want)
 	}
 	if got, want := sortedKeys(filtered.layers[0].rows), []string{"a*", "alpha"}; !slices.Equal(got, want) {

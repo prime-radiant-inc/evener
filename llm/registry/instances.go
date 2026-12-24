@@ -317,8 +317,8 @@ func (r *Registry) firstPartyEndpoint(rec *record, transport Transport, proto, r
 func (r *Registry) canonicalRow(base *record, ref, altID, rowID string) Model {
 	var row Model
 	if rowID != "" {
-		if m, ok := base.head.Models[rowID]; ok {
-			row = cloneModel(m)
+		if m, ok := base.rows[rowID]; ok {
+			row = m.model()
 		}
 	}
 	// The caps and provenance sinks are discarded: only the transport
