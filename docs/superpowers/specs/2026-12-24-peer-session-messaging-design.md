@@ -18,6 +18,7 @@ Jesse decided:
 - **Messages go straight in.** Nothing is held for approval, even when the sender is more tightly sandboxed than the receiver.
 - **Messages travel through the hub.**
 - **Messages are wrapped in faux XML as notifications.**
+- **One switch per hub: all on or all off.** There is no per-project or per-session setting.
 
 The earlier [Manager design](2026-10-20-session-manager-design.md) also applies: extend `delegate_send` rather than add a second send tool, and reuse existing controls and notifications.
 
@@ -213,7 +214,17 @@ The existing instruction to keep the whiteboard current gains a reason: other se
 - **Received:** a "From session" row with the sender's name, linked to that session, and the message text. It uses the existing notification card on web and phone, so no new widget is needed.
 - **Sent:** the ordinary `delegate_send` tool row, with the target's name linked.
 - **Older clients:** a generic "System steered" row containing the text. The wire actor type is unchanged, because current clients reject unknown actor fields.
-- **Setting:** `peer_messaging`, on by default, at global, project and per-launch level, following `memory_enabled`. Off removes both tool features from that session and refuses incoming messages. The session still appears in other sessions' lists.
+
+## The hub switch
+
+`peer_messaging` in `hub.toml` turns the whole feature on or off: listing, sending and receiving, for every session on that hub. It defaults to `true` and takes effect when the hub restarts.
+
+- **The hub enforces it.** When off, it refuses every `peers` and `message` request, including messages from connected hosts. This covers sessions that were already running when the switch changed.
+- **Sessions are told at launch**, through a runtime-only launch parameter like `--daemon-idle-timeout`. When off, the tool arguments and prompt rule don't appear.
+- **After turning it off**, a running session may still show the tools until its process restarts. Using them returns a refusal saying the hub has peer messaging off.
+- **After turning it on**, a running session can receive messages at once, but gets the tools only when its process restarts. Changing the tools mid-session would discard its prompt cache.
+- **Messages already accepted** are still delivered after a switch to off. They are in the receiver's journal.
+- **Connected hosts** each follow their own hub's switch, so both must be on.
 
 ## Connected hosts
 
@@ -250,7 +261,7 @@ Tests use the scripted provider with real hub and daemon code below it, and asse
 - **Timing:** one test for each row under [When it is read](#when-it-is-read), including that Jesse's next steer after a Stop is delivered.
 - **Once only:** a retry, and a crash between acceptance and reading, each produce one transcript entry. Cover native and headless sessions.
 - **Limits:** a two-session and a three-session loop both stop. Each cap refuses and reports.
-- **Setting:** off blocks both directions.
+- **Hub switch:** off refuses listing, sending and bridged messages, including from a session launched while it was on. New sessions don't get the tools.
 - **Clients:** both render the row and its link, and an unknown sender still shows the text.
 
 ## Delivery
@@ -259,13 +270,13 @@ Estimates are production lines.
 
 | PR | Contents | Estimate |
 |---|---|---|
-| **See** | Whiteboard in the roster, `peers` operation, `job_list` argument | 250 |
-| **Message** | Send, hub admission, receiving, limits, prompt, setting, client rows | 750 |
+| **See** | Hub switch, whiteboard in the roster, `peers` operation, `job_list` argument | 300 |
+| **Message** | Send, hub admission, receiving, limits, prompt, client rows | 700 |
 | **Connected hosts** | Bridge method, remote listing and routing | 150 |
 
-That is about 1,150 lines, more than my first estimate of 600 to 900. The extra is the source handling, the Stop and question rules, and the setting. "See" is useful alone and can merge first.
+That is about 1,150 lines, more than my first estimate of 600 to 900. The extra is the source handling, the Stop and question rules, and the hub switch. "See" is useful alone and can merge first.
 
-Each PR updates the docs it affects: the subsystem map, session input, session questions, daily work and the generated protocol reference.
+Each PR updates the docs it affects: the subsystem map, session input, session questions, daily work, the hub settings reference and the generated protocol reference.
 
 ## To confirm while planning
 
@@ -280,6 +291,6 @@ I haven't verified these in code:
 
 1. **Messages wake idle sessions and restart exited ones.** This spends tokens without Jesse present. The alternative is to reach only running sessions, which breaks replies after an hour.
 2. **Stop and pending questions win.** A peer message waits until Jesse acts.
-3. **On by default**, for every project.
+3. **The hub switch defaults to on**, and covers seeing as well as messaging.
 4. **Managers receive peer messages** like any other session.
 5. **The limits:** 10 messages per exchange, 20 per 10 minutes, 20 unread, 16 KiB.
