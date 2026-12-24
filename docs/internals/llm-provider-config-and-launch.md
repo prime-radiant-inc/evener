@@ -348,15 +348,16 @@ before.
 **Implicit instances are computed identically and independently by every
 process** from the same inputs — the environment and the credentials store.
 The hub does not inject the launched instance's key into the child: the subprocess environment carries process-coordination
-vars (`EVENER_HUB_SPAWNED=1`, `EVENER_RUN_DIR`, `EVENER_STATE_DIR`,
-`EVENER_HUB_TOKEN`), the config-path variables (`EVENER_PROVIDERS_CONFIG`,
+vars (`EVENER_HUB_SPAWNED=1`, `EVENER_RUN_DIR`, `EVENER_STATE_DIR`), the
+config-path variables (`EVENER_PROVIDERS_CONFIG`,
 `EVENER_CREDENTIALS_CONFIG`, and tri-state `EVENER_LAUNCH_CONFIG_ROOT`),
 per-launch env overrides (sorted, last-write-wins, with checkout-controlled
 project-layer provider endpoint variables filtered out via
 `ProjectEnvExclusions` so global, trusted repo, and per-launch choices stand
 instead), and hub-stamped sandbox/store roots (`EVENER_HUB_STATE_ROOT` and
 `EVENER_MCP_OAUTH_STORE_ROOT`, applied last over both launch and parent
-environments) — no provider credential. The child
+environments) — no provider credential and no `EVENER_HUB_TOKEN`, which the
+child mints itself. The child
 resolves its own from the registry, the `credentials.toml` named by
 `EVENER_CREDENTIALS_CONFIG`, and its own environment, exactly as the hub
 would for the same instance.

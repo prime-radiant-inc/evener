@@ -788,7 +788,7 @@ func processExpansionEnv() valueexpr.Env {
 // envvars.ApplyOverlay, the one application launchconfig.ToEnv also uses.
 // The probe's command environment is the residue a config file can see from
 // that: the hub's parent environment plus the user's launch overlay, without
-// the per-spawn control variables (EVENER_HUB_TOKEN and siblings) only a
+// the per-spawn control variables (EVENER_RUN_DIR and siblings) only a
 // real child receives. An empty overlay is the process environment, the
 // session-side contract.
 func launchExpansionEnv(overlay map[string]string) valueexpr.Env {

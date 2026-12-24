@@ -4,10 +4,10 @@ How the hub authenticates, stores state, restarts, updates, deploys to hosts and
 
 ## Daemon tokens and the dial lock
 
-Daemons spawned by the hub authenticate to it with a separate per-hub bearer
-token recorded in their rendezvous file, and are forced to loopback. Direct
-`evener serve` also defaults to loopback. When `EVENER_HUB_TOKEN` is unset it
-mints a per-daemon token and records that in its rendezvous file; a
+Each daemon the hub spawns mints its own bearer token, records it only in its
+owner-only rendezvous file, and is forced to loopback; the hub dials each daemon
+with the token from that file. Direct `evener serve` also defaults to loopback.
+When `EVENER_HUB_TOKEN` is unset it mints a per-daemon token the same way; a
 non-loopback `--addr` requires an explicit token and refuses to start without
 one. The hub serves a strict content security policy. When you expose it
 further, put it behind an SSH tunnel, VPN or private-network firewall, or an
