@@ -97,6 +97,7 @@ type WebServer struct {
 	transcriptDisplayStoreErr error
 	keybindingsStoreErr       error
 	creationStoreErr          error
+	browserSessions           *hubedge.BrowserSessions
 }
 
 var manifestMarshal = json.Marshal
@@ -219,6 +220,7 @@ func newWebServer(cfg hubcore.WebConfig, appwireTrace *appserver.WebSocketTrace)
 		transcriptDisplayStoreErr: transcriptDisplayStoreErr,
 		keybindingsStoreErr:       keybindingsStoreErr,
 		creationStoreErr:          cfg.CreationStoreErr,
+		browserSessions:           hubedge.LoadBrowserSessions(cfg.HubStateRoot, cfg.AuthToken, hubLogFor(cfg)),
 	}
 	// Transcript-index repairs hang off the server's lifetime like the rest
 	// of its background work: construction arms the repair registry with the
@@ -365,9 +367,9 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("/api/health", s.handleAPIHealth)
 	mux.HandleFunc("/api/debug/subscriptions", s.handleAPIDebugSubscriptions)
 
-	mux.HandleFunc("/auth/", hubedge.HandleAuth(s.cfg.AuthToken))
+	mux.HandleFunc("/auth/", hubedge.HandleAuth(s.cfg.AuthToken, s.browserSessions))
 
-	auth := hubedge.AuthGuard(s.cfg.AuthToken)
+	auth := hubedge.AuthGuard(s.cfg.AuthToken, s.browserSessions)
 	// Optional opt-in (EVENER_RECORD_HTTP) inbound-request recorder for fuzz-corpus
 	// harvesting; identity middleware when unset, so the stack is unchanged.
 	record := newHTTPRequestRecorder(s.cfg.HubStateRoot)

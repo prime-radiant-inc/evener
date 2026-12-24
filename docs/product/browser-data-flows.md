@@ -25,8 +25,16 @@ flowchart LR
 - **Address and authorization.** The page origin selects the controller hub.
   Its [HTTP handler](../../cmd/evener-hub/web.go) serves the app at deep links
   as well as `/`. With authentication enabled, [the `/auth/<token>` link](../../cmd/evener-hub/internal/hubedge/auth_token.go)
-  sets an HttpOnly cookie and redirects. The browser supplies it on protected
-  HTTP requests and the WebSocket upgrade. Host pickers route work through that same controller.
+  sets an HttpOnly cookie and redirects. The cookie holds a random secret of
+  that browser's own, never the hub token, and lasts a year from its last
+  request. The hub keeps [each signed-in browser](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
+  secret as a hash in `browser-sessions.json` beside `auth-token`, so sign-in
+  survives hub restarts and upgrades. Replacing the hub token signs every
+  browser out. A cookie that still holds the hub token is swapped for a
+  secret of the browser's own on its next request. Opening the link again, as
+  an installed app does on each launch, keeps the browser's session. The
+  browser supplies the cookie on protected HTTP requests and the WebSocket
+  upgrade. Host pickers route work through that same controller.
 - **Placement.** [AppShell](../../cmd/evener-hub/frontend/src/shell/AppShell.tsx)
   initializes display preferences and notifications. Routes, browser history
   and pane actions update the [workspace](../../cmd/evener-hub/frontend/src/shell/workspace.ts):
