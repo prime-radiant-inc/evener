@@ -838,12 +838,14 @@ jobs:
       # the saver does not, the saver builds them too, on main alone, so every
       # part's builds stay warm without a kind of its own. -exec true runs none
       # of their tests, so what those tests build without cgo, for a sandbox
-      # that shows no shared library, is built here too.
+      # that shows no shared library, is built here too, and the fixture that
+      # testredundancy's tests build with -trimpath.
       - name: Build what the other race-root-rest parts build
         if: ${{ github.event_name == 'push' && matrix.part == 'repo' }}
         run: |
           go test -race -exec true $(go list ./... | grep -vx primeradiant.com/evener/cmd/evener-hub)
           CGO_ENABLED=0 go build -o /dev/null internal/codeworker/testdata/containmentprobe/main.go
+          (cd internal/devtool/testredundancy/testdata/fixture && GOWORK=off go test -trimpath -cover -exec true .)
 
       # The hub parts all build the same test binary, and two hub tests build
       # those of cmd/evener and server.
@@ -936,11 +938,12 @@ jobs:
             /dev/shm/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
             /tmp/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
 
-      # As in race-root: the saver also builds the subpackages' test binaries.
+      # As in race-root: the saver also builds the subpackages' test binaries,
+      # and the agent without the race detector, which one of its tests loads.
       - name: Build what the other race-agent parts build
         if: ${{ github.event_name == 'push' && matrix.scope == 'agent-1' }}
         working-directory: agent
-        run: go test -race -exec true ./...
+        run: go test -race -exec true ./... && go build .
 
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() && contains(fromJSON('["agent-1", "nonagent"]'), matrix.scope) }}
@@ -1076,11 +1079,12 @@ jobs:
         run: |
           go test -exec true ./...
           CGO_ENABLED=0 go build -o /dev/null ./cmd/evener
+          (cd internal/devtool/testredundancy/testdata/fixture && GOWORK=off go test -trimpath -cover -exec true .)
 
       - name: Build what the other tests-nonroot parts build
         if: ${{ github.event_name == 'push' && matrix.scope == 'nonroot-rest' }}
         run: |
-          (cd agent && go test -exec true ./...)
+          (cd agent && go test -exec true ./... && go build .)
           CGO_ENABLED=0 go build -o /dev/null ./cmd/evener
 
       - uses: ./.github/actions/go-cache-save
