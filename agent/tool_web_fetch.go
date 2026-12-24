@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -341,14 +342,21 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		return nil, fmt.Errorf("HTTP %d %s", resp.StatusCode, resp.Status)
 	}
 
-	// Read body with size limit.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, webFetchMaxBytes))
+	// Read body with size limit, keeping one extra byte to detect overflow.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, webFetchMaxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading response body: %w", err)
+	}
+	bodyTruncated := len(body) > webFetchMaxBytes
+	if bodyTruncated {
+		body = body[:webFetchMaxBytes]
 	}
 
 	contentType := resp.Header.Get("Content-Type")
 	rawExt := extFromContentType(contentType)
+	if rawExt != ".pdf" && bytes.HasPrefix(body, []byte("%PDF-")) {
+		rawExt = ".pdf"
+	}
 	isHTML := rawExt == ".html"
 	sizeBytes := len(body)
 
@@ -375,6 +383,7 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 			"url":               rawURL,
 			"content_type":      contentType,
 			"size_bytes":        sizeBytes,
+			"truncated":         bodyTruncated,
 			"content_untrusted": true,
 		}, nil
 	}
@@ -402,20 +411,21 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 	// content for the bounded raw fallback below.
 	contentChars := utf8.RuneCountInString(readableContent)
 	modelContent := runetrim.Cut(readableContent, webFetchMaxContent)
-	truncated := modelContent != readableContent
+	truncated := bodyTruncated || modelContent != readableContent
 
 	// ToolsOnly sessions carry no Evener auxiliary LLM provider; return the
 	// bounded converted content directly to the external harness's own model.
 	if s.cfg.ToolsOnly {
 		return webFetchRawFallbackResult(webFetchFallback{
-			reason:      "tools_only_raw_content",
-			content:     readableContent,
-			contentType: contentType,
-			sizeBytes:   sizeBytes,
-			rawPath:     rawPath,
-			mdPath:      mdPath,
-			rawURL:      rawURL,
-			question:    question,
+			reason:        "tools_only_raw_content",
+			content:       readableContent,
+			contentType:   contentType,
+			sizeBytes:     sizeBytes,
+			rawPath:       rawPath,
+			mdPath:        mdPath,
+			rawURL:        rawURL,
+			question:      question,
+			bodyTruncated: bodyTruncated,
 		}), nil
 	}
 
@@ -437,14 +447,15 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 				fallbackReason = "tools_forbidden"
 			}
 			return webFetchRawFallbackResult(webFetchFallback{
-				reason:      fallbackReason,
-				content:     readableContent,
-				contentType: contentType,
-				sizeBytes:   sizeBytes,
-				rawPath:     rawPath,
-				mdPath:      mdPath,
-				rawURL:      rawURL,
-				question:    question,
+				reason:        fallbackReason,
+				content:       readableContent,
+				contentType:   contentType,
+				sizeBytes:     sizeBytes,
+				rawPath:       rawPath,
+				mdPath:        mdPath,
+				rawURL:        rawURL,
+				question:      question,
+				bodyTruncated: bodyTruncated,
 			}), nil
 		}
 		return nil, fmt.Errorf("cheap model call failed: %w", err)
@@ -469,14 +480,15 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 // webFetchFallback describes the bounded raw-content result returned when the
 // fast summarizer cannot produce an answer.
 type webFetchFallback struct {
-	reason      string
-	content     string
-	contentType string
-	sizeBytes   int
-	rawPath     string
-	mdPath      string
-	rawURL      string
-	question    string
+	reason        string
+	content       string
+	contentType   string
+	sizeBytes     int
+	rawPath       string
+	mdPath        string
+	rawURL        string
+	question      string
+	bodyTruncated bool
 }
 
 // webFetchRawFallbackResult emits the converted page itself, bounded for the
@@ -485,6 +497,7 @@ type webFetchFallback struct {
 // converted.
 func webFetchRawFallbackResult(f webFetchFallback) map[string]any {
 	fallbackContent, truncated := truncateWebFetchContent(f.content, webFetchRawFallbackMaxContent)
+	truncated = truncated || f.bodyTruncated
 	result := map[string]any{
 		"fallback":          "raw",
 		"fallback_reason":   f.reason,
