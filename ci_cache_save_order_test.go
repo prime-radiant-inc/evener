@@ -57,10 +57,13 @@ type cacheWorkflowStep struct {
 	Run  string            `yaml:"run"`
 	With map[string]string `yaml:"with"`
 	Env  map[string]string `yaml:"env"`
+
+	ContinueOnError bool `yaml:"continue-on-error"`
 }
 
 type cacheWorkflowJob struct {
 	If          string            `yaml:"if"`
+	Env         map[string]string `yaml:"env"`
 	Permissions map[string]string `yaml:"permissions"`
 	Strategy    struct {
 		Matrix map[string]any `yaml:"matrix"`
