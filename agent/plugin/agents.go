@@ -221,6 +221,7 @@ func discoverPluginAgents(pluginDir string, agentsOverride json.RawMessage, plug
 			skipped = append(skipped, SkippedComponent{Kind: "agent", File: file, Reason: err.Error()})
 			continue
 		}
+		agent.SystemPrompt = expandPluginRoot(agent.SystemPrompt, pluginDir)
 		key := pluginName + ":" + agent.Name
 		agents[key] = agent
 	}

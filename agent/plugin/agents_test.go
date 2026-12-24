@@ -592,6 +592,9 @@ Body.
 
 func TestDiscoverPluginAgents(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "/other-plugin")
+	t.Setenv("PLUGIN_ROOT", "/other-plugin")
+	t.Setenv("OTHER_VAR", "private")
 
 	agentsDir := filepath.Join(dir, "agents")
 	if err := os.MkdirAll(agentsDir, 0755); err != nil {
@@ -608,7 +611,9 @@ func TestDiscoverPluginAgents(t *testing.T) {
 name: agent-a
 description: Agent A
 ---
-# A
+${CLAUDE_PLUGIN_ROOT}/references/a.md
+${PLUGIN_ROOT}/references/b.md
+${OTHER_VAR}
 `)
 	writeAgent("agent-b", `---
 name: agent-b
@@ -634,8 +639,9 @@ color: green
 	if a.Name != "agent-a" || a.Description != "Agent A" {
 		t.Errorf("agent-a = %+v", a)
 	}
-	if a.SystemPrompt != "# A\n" {
-		t.Errorf("agent-a SystemPrompt = %q", a.SystemPrompt)
+	want := dir + "/references/a.md\n" + dir + "/references/b.md\n${OTHER_VAR}\n"
+	if a.SystemPrompt != want {
+		t.Errorf("agent-a SystemPrompt = %q, want %q", a.SystemPrompt, want)
 	}
 
 	b, ok := agents["my-plugin:agent-b"]

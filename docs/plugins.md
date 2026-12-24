@@ -73,6 +73,8 @@ A role gives a delegate its own instructions and tool list. Ask Evener to add a 
 
 Check that a delegate actually starts. A reply that only describes a review isn't proof. A role can't have more access than the session that starts it.
 
+To point the reviewer to a file in your plugin, use `${CLAUDE_PLUGIN_ROOT}/references/checklist.md` in the body of `agents/reviewer.md`. When Evener loads the role, it replaces `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}` with that plugin's directory. Other variables stay literal.
+
 ## Bundled plugins
 
 Two ship with Evener and load only when you name them:
