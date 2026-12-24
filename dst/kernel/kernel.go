@@ -33,6 +33,7 @@ type Program func(p *Proc) int
 // Proc is a simulated process.
 type Proc struct {
 	k          *Kernel
+	On         *Machine
 	Pid        int
 	Ppid       int
 	Pgid       int
@@ -84,7 +85,7 @@ type file struct {
 	pidW    int // write end that hangs up at exit
 }
 
-// Kernel is one simulated machine.
+// Kernel runs the simulated machines. Most runs have one.
 type Kernel struct {
 	Root     string // directory every simulated path lives under
 	Programs map[string]Program
@@ -92,15 +93,13 @@ type Kernel struct {
 	Unknown func(argv0 string, argv []string) Program
 	Net     *Network
 	Trace   *Trace
-	Disk    Disk
+	Disk    Disk // of the first machine
 
-	procs   map[int]*Proc
-	images  map[int32]*Proc
-	owner   map[int]*Proc
-	nextPid int
-	waits   []*pending
-	bootAt  int64
-	scratch []byte
+	machines []*Machine
+	images   map[int32]*Proc
+	owner    map[int]*Proc
+	waits    []*pending
+	scratch  []byte
 	// Outside counts absolute paths used outside Root, when not nil.
 	Outside map[string]int
 	gaps    map[string]int
@@ -150,6 +149,7 @@ type pending struct {
 	gp    uintptr
 	image int32
 	try   func() (r1, errno uintptr, done bool)
+	reads bool // it waits for a pipe to have something to read
 }
 
 var (
@@ -157,24 +157,22 @@ var (
 	nextImage int32
 )
 
-// Current is the running machine.
+// Current is the running kernel.
 func Current() *Kernel { return current }
 
-// New makes a machine whose files live under root and makes it current.
+// New makes a kernel with one machine, whose files live under root, and makes
+// it current.
 func New(root string) *Kernel {
 	k := &Kernel{
 		Root:     root,
 		Programs: map[string]Program{},
-		procs:    map[int]*Proc{},
 		images:   map[int32]*Proc{},
 		owner:    map[int]*Proc{},
-		nextPid:  1000,
 		gaps:     map[string]int{},
 		locks:    map[inode][]recordLock{},
 		scratch:  make([]byte, 0, 4096),
-		bootAt:   time.Now().Add(-1000 * time.Second).UnixNano(),
 	}
-	k.Disk.FullAfter = -1
+	k.newMachine(root, &k.Disk)
 	k.Net = newNetwork(k)
 	k.Trace = &Trace{k: k}
 	current = k
@@ -232,24 +230,13 @@ func Self() *Proc {
 	return current.self()
 }
 
-// Procs lists the live processes by pid.
+// Procs lists the live processes by machine and pid.
 func (k *Kernel) Procs() []*Proc {
 	var out []*Proc
-	for _, p := range k.procs {
-		if !p.Exited {
-			out = append(out, p)
-		}
+	for _, m := range k.machines {
+		out = append(out, m.Procs()...)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Pid < out[j].Pid })
 	return out
-}
-
-// Proc finds a live process.
-func (k *Kernel) Proc(pid int) *Proc {
-	if p := k.procs[pid]; p != nil && !p.Exited {
-		return p
-	}
-	return nil
 }
 
 // Spec describes a process to start.
@@ -261,6 +248,7 @@ type Spec struct {
 	Cwd    string
 	Stdout string // file to append standard output and error to; "" discards
 	Parent *Proc
+	On     *Machine // where it runs without a parent; nil is the first machine
 }
 
 // Start runs a process from outside the simulation, as init would.
@@ -298,25 +286,35 @@ func (k *Kernel) spawn(s Spec, stdio [3]int) (*Proc, error) {
 	if pr == nil {
 		return nil, syscall.ENOENT
 	}
-	k.nextPid++
-	p := &Proc{k: k, Pid: k.nextPid, Ppid: 1, Label: s.Label, Argv: append([]string(nil), s.Argv...), Exe: s.Exe,
+	on := s.On
+	if s.Parent != nil {
+		on = s.Parent.On
+	} else if on == nil {
+		on = k.machines[0]
+	}
+	if on.Off {
+		return nil, syscall.EHOSTDOWN
+	}
+	for on.nextPid++; on.procs[on.nextPid] != nil; on.nextPid++ {
+	}
+	p := &Proc{k: k, On: on, Pid: on.nextPid, Ppid: 1, Label: s.Label, Argv: append([]string(nil), s.Argv...), Exe: s.Exe,
 		Cwd: s.Cwd, Start: time.Now().UnixNano(), fds: map[int]*file{}, stdio: stdio, conns: map[*Conn]bool{}, lists: map[*Listener]bool{}, umask: 0o22}
 	if p.Cwd == "" {
-		p.Cwd = k.Root
+		p.Cwd = on.Root
 	}
 	p.Pgid, p.Sid = p.Pid, p.Pid
 	if s.Parent != nil {
 		p.Ppid, p.Pgid, p.Sid = s.Parent.Pid, s.Parent.Pgid, s.Parent.Sid
 	}
 	if p.Label == "" {
-		p.Label = fmt.Sprintf("%s[%d]", filepath.Base(s.Exe), p.Pid)
+		p.Label = p.label()
 	}
 	for _, fd := range stdio {
 		if fd >= 0 {
 			k.track(p, fd, "", 0, false)
 		}
 	}
-	k.procs[p.Pid] = p
+	on.procs[p.Pid] = p
 	k.Trace.add(p, "spawn", strings.Join(p.Argv, " "))
 	if k.OnSpawn != nil {
 		k.OnSpawn(p)
@@ -393,6 +391,9 @@ func (k *Kernel) Kill(p *Proc, why string) {
 		k.end(p, uint32(syscall.SIGKILL), why)
 	}
 }
+
+// Then runs f once the process is gone.
+func (p *Proc) Then(f func()) { p.onExit = append(p.onExit, f) }
 
 // CrashAt arms a crash at the n-th state-changing system call from now.
 func (p *Proc) CrashAt(n int, at CrashPoint) {
@@ -485,11 +486,17 @@ func (k *Kernel) end(p *Proc, status uint32, why string) {
 }
 
 func (k *Kernel) gone(p *Proc) {
+	if p.Exited {
+		return // its machine lost power while it was being taken down
+	}
 	p.Ending, p.Exited = false, true
 	for _, f := range sortedFiles(p.fds) {
 		k.closeFD(p, f.fd)
 	}
 	for _, c := range sortedConns(p.conns) {
+		if p.On.Off {
+			c.lose()
+		}
 		c.vanish()
 	}
 	for _, l := range sortedListeners(p.lists) {
@@ -503,7 +510,7 @@ func (k *Kernel) gone(p *Proc) {
 		k.OnExit(p)
 	}
 	// Orphans are inherited by init, and init reaps.
-	for _, c := range k.procs {
+	for _, c := range p.On.procs {
 		if c.Ppid == p.Pid {
 			c.Ppid = 1
 			if c.Exited {
@@ -663,8 +670,12 @@ func (k *Kernel) exec(argv0 string, argv []string, envv []string) error {
 		l.Close()
 	}
 	k.stopImage(p)
+	unnamed := p.Label == p.label()
 	p.Argv = append([]string(nil), argv...)
 	p.Exe = argv0
+	if unnamed {
+		p.Label = p.label()
+	}
 	k.run(p, pr, envv)
 	simrt.SetNode(old)
 	select {} // this image is dead: the goroutine never runs again
@@ -705,6 +716,7 @@ func (k *Kernel) closeFD(p *Proc, fd int) error {
 	delete(p.fds, fd)
 	delete(k.owner, fd)
 	err := unix.Close(fd)
+	k.wakeReaders()
 	if f != nil && f.locked != 0 {
 		k.wake()
 	}

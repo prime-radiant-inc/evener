@@ -44,7 +44,6 @@ var sim struct {
 	node0     int32 // node numbers are hashed relative to this
 	ids       *[simIDs]simID
 	idCount   uint64
-	shared    uintptr // memory below this existed before the run and is seen by every node
 	held      [64]simHeld
 	log       []uint64 // when set, records the first scheduling decisions
 	logged    int
@@ -93,11 +92,20 @@ type simHeld struct {
 	kind uint8
 }
 
+// simOwn reports whether memory was allocated during the run. All other memory
+// is seen by every node.
+//
+//go:nosplit
+func simOwn(addr uintptr) bool {
+	s := spanOf(addr)
+	return s != nil && s.simnew
+}
+
 //go:linkname sim_locked sync.runtime_simLocked
 //go:nosplit
 func sim_locked(addr unsafe.Pointer, kind uint8) {
 	gp := getg()
-	if uintptr(addr) >= sim.shared || gp.simnode == 0 {
+	if gp.simnode == 0 || simOwn(uintptr(addr)) {
 		return
 	}
 	gp.simlocks++
@@ -123,7 +131,7 @@ func sim_locked(addr unsafe.Pointer, kind uint8) {
 //go:nosplit
 func sim_unlocked(addr unsafe.Pointer, kind uint8) {
 	gp := getg()
-	if uintptr(addr) >= sim.shared || gp.simnode == 0 {
+	if gp.simnode == 0 || simOwn(uintptr(addr)) {
 		return
 	}
 	for i := range sim.held {
@@ -420,7 +428,13 @@ func sim_enable(now int64) {
 	}
 	faketime = now
 	sim.base = now
-	sim.shared = mheap_.curArena.base
+	// Nothing allocated from here on may share a span with what was there before.
+	c := getMCache(getg().m)
+	c.tiny, c.tinyoffset = 0, 0
+	for i := range c.alloc {
+		c.alloc[i] = &emptymspan
+		c.reusableNoscan[i] = 0
+	}
 }
 
 //go:linkname sim_reseed simrt.reseed

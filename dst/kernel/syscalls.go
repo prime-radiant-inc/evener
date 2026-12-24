@@ -96,12 +96,7 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 		}
 		if h := k.holdDue(p, nr, a); h != nil {
 			k.Trace.add(p, "slow", unixName(nr)+" "+k.short(k.target(p, nr, a)))
-			call := func() (uintptr, uintptr) {
-				if int(nr) == unix.SYS_FSYNC || int(nr) == unix.SYS_FDATASYNC {
-					return 0, 0
-				}
-				return k.call(p, nr, a)
-			}
+			call := func() (uintptr, uintptr) { return k.call(p, nr, a) }
 			if h.After {
 				r, e := call()
 				call = func() (uintptr, uintptr) { return r, e }
@@ -111,13 +106,25 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 			return
 		}
 	}
-	if len(k.Disk.Bad) > 0 {
+	if len(p.On.Disk.Bad) > 0 {
 		if r, e, failed := k.badFile(p, nr, a); failed {
 			simrt.Finish(gp, r, 0, e, true)
 			return
 		}
 	}
 	switch int(nr) {
+	case unix.SYS_READ:
+		if fd := p.realFD(int(int32(a[0]))); fd >= 0 && fifo(fd) {
+			a[0] = uintptr(fd)
+			k.readPipe(p, gp, a)
+			return
+		}
+	case unix.SYS_WRITE:
+		if fd := p.realFD(int(int32(a[0]))); fd >= 0 && fifo(fd) && (a[0] < 3 || blocks(fd)) {
+			a[0] = uintptr(fd)
+			k.writePipe(p, gp, a)
+			return
+		}
 	case unix.SYS_FLOCK:
 		k.flock(p, gp, a)
 		return
@@ -151,14 +158,14 @@ func (k *Kernel) trap(p *Proc, gp, nr uintptr, a [6]uintptr) {
 		k.wait(gp, image, time.Duration(d), func() (uintptr, uintptr, bool) { return 0, 0, false }, func() (uintptr, uintptr) { return 0, 0 })
 		return
 	case unix.SYS_FSYNC, unix.SYS_FDATASYNC, unix.SYS_SYNC_FILE_RANGE:
-		var r, e uintptr
 		if f := p.fds[int(a[0])]; f != nil {
 			k.Trace.file(p, "fsync", f.path, 0)
 		}
-		if k.Disk.SyncDelay > 0 {
-			k.wait(gp, image, k.Disk.SyncDelay, func() (uintptr, uintptr, bool) { return 0, 0, false }, func() (uintptr, uintptr) { return r, e })
+		if p.On.Disk.SyncDelay > 0 {
+			k.wait(gp, image, p.On.Disk.SyncDelay, func() (uintptr, uintptr, bool) { return 0, 0, false }, func() (uintptr, uintptr) { return k.call(p, unix.SYS_FSYNC, a) })
 			return
 		}
+		r, e := k.call(p, unix.SYS_FSYNC, a)
 		simrt.Finish(gp, r, 0, e, false)
 		return
 	case unix.SYS_KILL, unix.SYS_PIDFD_SEND_SIGNAL:
@@ -199,7 +206,7 @@ func (k *Kernel) badFile(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr, b
 	default:
 		return 0, 0, false
 	}
-	errno, bad := k.Disk.bad(op, k.short(path))
+	errno, bad := p.On.Disk.bad(op, k.short(path))
 	if !bad {
 		return 0, 0, false
 	}
@@ -282,12 +289,12 @@ func (k *Kernel) diskFault(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr,
 	default:
 		return 0, 0, false
 	}
-	k.Disk.Written += size
-	if k.Disk.FullAfter >= 0 && !k.Disk.Full {
-		if k.Disk.FullAfter -= size; k.Disk.FullAfter < 0 {
-			k.Disk.Full = true
-			left := size + k.Disk.FullAfter
-			k.Disk.FullAfter = -1
+	p.On.Disk.Written += size
+	if p.On.Disk.FullAfter >= 0 && !p.On.Disk.Full {
+		if p.On.Disk.FullAfter -= size; p.On.Disk.FullAfter < 0 {
+			p.On.Disk.Full = true
+			left := size + p.On.Disk.FullAfter
+			p.On.Disk.FullAfter = -1
 			k.Trace.add(p, "disk", "full")
 			if left > 0 {
 				a[2] = uintptr(left)
@@ -296,7 +303,7 @@ func (k *Kernel) diskFault(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr,
 			}
 		}
 	}
-	if k.Disk.Full {
+	if p.On.Disk.Full {
 		k.Trace.add(p, "disk", "no space for "+k.short(k.target(p, nr, a)))
 		r, e := fail(syscall.ENOSPC)
 		return r, e, true
@@ -309,8 +316,8 @@ func (k *Kernel) onDisk(p *Proc, fd int) bool {
 	return f != nil && strings.HasPrefix(f.path, k.Root)
 }
 
-// call runs a system call that never waits.
-func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
+// do runs a system call that never waits, see call.
+func (k *Kernel) do(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 	switch int(nr) {
 	case unix.SYS_FSYNC, unix.SYS_FDATASYNC:
 		return 0, 0
@@ -346,7 +353,7 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		}
 		return r, 0
 	case unix.SYS_OPEN:
-		return k.call(p, unix.SYS_OPENAT, [6]uintptr{atFDCWD, a[0], a[1], a[2]})
+		return k.do(p, unix.SYS_OPENAT, [6]uintptr{atFDCWD, a[0], a[1], a[2]})
 	case unix.SYS_CLOSE:
 		fd := int(int32(a[0]))
 		if fd >= 0 && fd < 3 {
@@ -363,6 +370,7 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		}
 		a[0] = uintptr(fd)
 		r, e := raw(nr, a)
+		k.wakeReaders()
 		if f := p.fds[fd]; f != nil && e == 0 && strings.HasPrefix(f.path, k.Root) {
 			k.stampFD(fd)
 			if int(nr) == unix.SYS_WRITE || int(nr) == unix.SYS_PWRITE64 {
@@ -450,17 +458,17 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		}
 		return r, e
 	case unix.SYS_RENAME:
-		return k.call(p, unix.SYS_RENAMEAT2, [6]uintptr{atFDCWD, a[0], atFDCWD, a[1], 0})
+		return k.do(p, unix.SYS_RENAMEAT2, [6]uintptr{atFDCWD, a[0], atFDCWD, a[1], 0})
 	case unix.SYS_MKDIR:
-		return k.call(p, unix.SYS_MKDIRAT, [6]uintptr{atFDCWD, a[0], a[1]})
+		return k.do(p, unix.SYS_MKDIRAT, [6]uintptr{atFDCWD, a[0], a[1]})
 	case unix.SYS_UNLINK:
-		return k.call(p, unix.SYS_UNLINKAT, [6]uintptr{atFDCWD, a[0], 0})
+		return k.do(p, unix.SYS_UNLINKAT, [6]uintptr{atFDCWD, a[0], 0})
 	case unix.SYS_RMDIR:
-		return k.call(p, unix.SYS_UNLINKAT, [6]uintptr{atFDCWD, a[0], unix.AT_REMOVEDIR})
+		return k.do(p, unix.SYS_UNLINKAT, [6]uintptr{atFDCWD, a[0], unix.AT_REMOVEDIR})
 	case unix.SYS_LINK:
-		return k.call(p, unix.SYS_LINKAT, [6]uintptr{atFDCWD, a[0], atFDCWD, a[1], 0})
+		return k.do(p, unix.SYS_LINKAT, [6]uintptr{atFDCWD, a[0], atFDCWD, a[1], 0})
 	case unix.SYS_SYMLINK:
-		return k.call(p, unix.SYS_SYMLINKAT, [6]uintptr{a[0], atFDCWD, a[1]})
+		return k.do(p, unix.SYS_SYMLINKAT, [6]uintptr{a[0], atFDCWD, a[1]})
 	case unix.SYS_STAT, unix.SYS_LSTAT, unix.SYS_ACCESS, unix.SYS_READLINK, unix.SYS_STATFS, unix.SYS_CHMOD, unix.SYS_TRUNCATE,
 		unix.SYS_GETXATTR, unix.SYS_LISTXATTR, unix.SYS_LGETXATTR, unix.SYS_LLISTXATTR, unix.SYS_CHOWN, unix.SYS_LCHOWN:
 		if path, dir := k.path(p, atFDCWD, a[0]); dir {
@@ -519,7 +527,7 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 	case unix.SYS_GETPGID, unix.SYS_GETSID, unix.SYS_GETPGRP:
 		t := p
 		if int(nr) != unix.SYS_GETPGRP && a[0] != 0 {
-			if t = k.Proc(int(a[0])); t == nil {
+			if t = p.On.Proc(int(a[0])); t == nil {
 				return fail(syscall.ESRCH)
 			}
 		}
@@ -536,7 +544,7 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		now := time.Now().UnixNano()
 		switch int(a[0]) {
 		case unix.CLOCK_BOOTTIME, unix.CLOCK_MONOTONIC, unix.CLOCK_MONOTONIC_RAW, unix.CLOCK_MONOTONIC_COARSE:
-			now -= k.bootAt
+			now -= p.On.bootAt
 		}
 		b := mem(a[1], 16)
 		binary.LittleEndian.PutUint64(b, uint64(now/1e9))
@@ -563,7 +571,7 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		p.Cwd = path
 		return 0, 0
 	case unix.SYS_PIDFD_OPEN:
-		t := k.Proc(int(a[0]))
+		t := p.On.Proc(int(a[0]))
 		if t == nil {
 			return fail(syscall.ESRCH)
 		}
@@ -583,6 +591,8 @@ func (k *Kernel) call(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 		return 0, 0
 	case unix.SYS_GETPRIORITY:
 		return 20, 0
+	case unix.SYS_UNAME:
+		return p.On.uname(a)
 	case unix.SYS_SOCKET, unix.SYS_SOCKETPAIR:
 		return fail(syscall.EAFNOSUPPORT)
 	case unix.SYS_FCHMOD, unix.SYS_FCHOWN, unix.SYS_FUTIMESAT, unix.SYS_FSETXATTR, unix.SYS_FGETXATTR, unix.SYS_FLISTXATTR,
@@ -601,11 +611,11 @@ func (k *Kernel) gap(p *Proc, what string) {
 	}
 }
 
-// tmp keeps the machine's temporary directories inside Root.
-func (k *Kernel) tmp(s string) (string, bool) {
+// tmp keeps the machine's temporary directories inside its root.
+func (m *Machine) tmp(s string) (string, bool) {
 	s = strings.TrimPrefix(s, "/var")
 	if s == "/tmp" || strings.HasPrefix(s, "/tmp/") {
-		return k.Root + s, true
+		return m.Root + s, true
 	}
 	return "", false
 }
@@ -630,10 +640,14 @@ func (k *Kernel) path(p *Proc, dirfd, ptr uintptr) (path string, whole bool) {
 		}
 		return s, false
 	}
-	if t, ok := k.tmp(s); ok {
+	if t, ok := p.On.tmp(s); ok {
 		return t, true
 	}
 	if filepath.IsAbs(s) {
+		if t, ok := p.On.absent(s); ok {
+			k.Trace.add(p, "absent", k.short(s)+" is on another machine")
+			return t, true
+		}
 		return s, true
 	}
 	if int32(dirfd) == unix.AT_FDCWD {
@@ -646,7 +660,7 @@ func (k *Kernel) path(p *Proc, dirfd, ptr uintptr) (path string, whole bool) {
 }
 
 func (k *Kernel) fdPath(p *Proc, dirfd int, rel string) string {
-	if t, ok := k.tmp(rel); ok {
+	if t, ok := p.On.tmp(rel); ok {
 		return t
 	}
 	if filepath.IsAbs(rel) {
@@ -747,13 +761,13 @@ func (k *Kernel) kill(p *Proc, nr uintptr, a [6]uintptr) (uintptr, uintptr) {
 	}
 	var targets []*Proc
 	if pid > 0 {
-		if t := k.Proc(pid); t != nil {
+		if t := p.On.Proc(pid); t != nil {
 			targets = append(targets, t)
-		} else if t := k.procs[pid]; t != nil && !t.reaped {
+		} else if t := p.On.procs[pid]; t != nil && !t.reaped {
 			return 0, 0 // a zombie accepts signals
 		}
 	} else {
-		for _, t := range k.Procs() {
+		for _, t := range p.On.Procs() {
 			if t.Pgid == -pid || pid == 0 && t.Pgid == p.Pgid {
 				targets = append(targets, t)
 			}
@@ -785,7 +799,7 @@ func (k *Kernel) waitChild(p *Proc, gp, nr uintptr, a [6]uintptr) {
 	try := func() (uintptr, uintptr, bool) {
 		any := false
 		var found *Proc
-		for _, c := range k.procs {
+		for _, c := range p.On.procs {
 			if c.Ppid != p.Pid || c.reaped || pid > 0 && c.Pid != pid {
 				continue
 			}
@@ -838,10 +852,13 @@ func (k *Kernel) procPath(p *Proc, path string) string {
 	name, tail, _ := strings.Cut(rest, "/")
 	text, ok := machine[rest]
 	if rest == "stat" {
-		text, ok = fmt.Sprintf("cpu  1000 0 1000 100000 0 0 0 0 0 0\nbtime %d\n", k.bootAt/1e9), true
+		text, ok = fmt.Sprintf("cpu  1000 0 1000 100000 0 0 0 0 0 0\nbtime %d\n", p.On.bootAt/1e9), true
+	}
+	if own, mine := p.On.proc(rest); mine {
+		text, ok = own, true
 	}
 	if ok {
-		file := filepath.Join(k.Root, ".proc", strings.ReplaceAll(rest, "/", "_"))
+		file := filepath.Join(p.On.Root, ".proc", strings.ReplaceAll(rest, "/", "_"))
 		_ = os.WriteFile(file, []byte(text), 0o600)
 		return file
 	}
@@ -855,9 +872,9 @@ func (k *Kernel) procPath(p *Proc, path string) string {
 		}
 		return ""
 	}
-	dir := filepath.Join(k.Root, ".proc", name)
+	dir := filepath.Join(p.On.Root, ".proc", name)
 	os.RemoveAll(dir)
-	t := k.Proc(pid)
+	t := p.On.Proc(pid)
 	if t == nil {
 		return filepath.Join(dir, tail)
 	}
@@ -872,7 +889,7 @@ func (k *Kernel) procPath(p *Proc, path string) string {
 	}
 	write("cmdline", args)
 	write("comm", filepath.Base(t.Exe)+"\n")
-	ticks := (t.Start - k.bootAt) / 1e7
+	ticks := (t.Start - p.On.bootAt) / 1e7
 	fields := []string{"S", strconv.Itoa(t.Ppid), strconv.Itoa(t.Pgid), strconv.Itoa(t.Sid), "0", "-1", strconv.Itoa(flags)}
 	for len(fields) < 19 {
 		fields = append(fields, "0")

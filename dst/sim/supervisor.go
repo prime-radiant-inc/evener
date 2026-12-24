@@ -3,58 +3,175 @@
 package sim
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"simrt"
+	"slices"
 	"syscall"
 	"unsafe"
 )
 
-// supervisor runs plans, each in a fork of this process. The parent never
-// starts the simulation, so what one run did cannot reach the next, and a run
-// that breaks the simulator costs only itself.
+// supervisor runs plans. Each worker has a nursery: this program again,
+// started with fixed arguments and an empty environment, which does nothing but
+// fork. So every run starts from the same memory, whatever ran before it, and a
+// run that breaks the simulator costs only itself.
 type supervisor struct {
 	kinds   Kinds
 	hostDir string
 	limit   int64 // real nanoseconds a run may take
 	o       options
+	shift   int
+	twice   bool // every second run has other memory addresses than the one before
 	workers []*worker
 }
 
 type worker struct {
 	hosts  map[string]*Host
-	pid    int
-	pidfd  int
-	out    *os.File // the child writes its result here
+	pid    int      // of the nursery, which leads a process group
+	jobs   *os.File // jobs go to the nursery here
+	ended  int      // and it says here how they ended
+	out    *os.File // the run writes its result here
+	busy   bool
 	since  int64
 	plan   Plan
 	number int
 }
 
-func (s *supervisor) startHosts(w *worker) error {
+// job is what a run needs to know.
+type job struct {
+	Plan  Plan
+	Opt   options
+	Shift int // bytes to waste first, so that everything has another address
+}
+
+// start starts the client hosts and the nursery of a worker.
+func (s *supervisor) start(w *worker) error {
 	w.hosts = map[string]*Host{}
-	for _, k := range s.kinds {
-		if w.hosts[k] != nil {
-			continue // named twice to be drawn more often
-		}
+	files := []uintptr{0, 1, 2, 0, 0, w.out.Fd()}
+	for _, k := range slices.Compact(slices.Sorted(slices.Values(s.kinds))) { // one named twice is drawn more often
 		h, err := StartHost(k, hostCommand(s.hostDir, k))
 		if err != nil {
 			return err
 		}
 		w.hosts[k] = h
+		files = append(files, uintptr(h.in), uintptr(h.fd))
 	}
+	var jobs, ended [2]int
+	if err := errors.Join(syscall.Pipe2(jobs[:], syscall.O_CLOEXEC), syscall.Pipe2(ended[:], syscall.O_CLOEXEC)); err != nil {
+		return err
+	}
+	files[3], files[4] = uintptr(jobs[0]), uintptr(ended[1])
+	argv := append([]string{"dst"}, slices.Sorted(maps.Keys(w.hosts))...)
+	pid, err := syscall.ForkExec("/proc/self/exe", argv, &syscall.ProcAttr{Env: []string{nurseryEnv + "=1"}, Files: files, Sys: &syscall.SysProcAttr{Setpgid: true}})
+	if err != nil {
+		return fmt.Errorf("start the simulator again: %w", err)
+	}
+	syscall.Close(jobs[0])
+	syscall.Close(ended[1])
+	w.pid, w.jobs, w.ended = pid, os.NewFile(uintptr(jobs[1]), "jobs"), ended[0]
 	return nil
 }
 
-func (s *supervisor) stopHosts(w *worker) {
+func (s *supervisor) stop(w *worker) {
+	_ = syscall.Kill(-w.pid, syscall.SIGKILL)
+	_, _ = syscall.Wait4(w.pid, nil, 0, nil)
+	w.jobs.Close()
+	syscall.Close(w.ended)
 	for _, h := range w.hosts {
 		h.Close()
 	}
 }
+
+const nurseryEnv = "DST_NURSERY"
+
+// The files of a nursery.
+const (
+	jobFile = 3 + iota
+	endedFile
+	resultFile
+	hostFiles
+)
+
+// nursery forks one run for each job until its input ends. It must not allocate
+// in between: the next run would see it. A run reads its job itself.
+func nursery(kinds []string) {
+	hosts := map[string]*Host{}
+	for i, k := range kinds {
+		hosts[k] = newHost(k, hostFiles+2*i, hostFiles+2*i+1)
+	}
+	var one [1]byte
+	var status [1]uint32
+	for {
+		n, _, e := syscall.RawSyscall(syscall.SYS_READ, jobFile, uintptr(unsafe.Pointer(&one)), 1)
+		if e == syscall.EINTR {
+			continue
+		}
+		if e != 0 || n != 1 {
+			os.Exit(0)
+		}
+		pid, errno := simrt.Fork()
+		if pid == 0 && errno == 0 {
+			born(hosts)
+		}
+		status[0] = 1 << 8
+		for errno == 0 {
+			_, _, e := syscall.RawSyscall6(syscall.SYS_WAIT4, uintptr(pid), uintptr(unsafe.Pointer(&status)), 0, 0, 0, 0)
+			if e != syscall.EINTR {
+				break
+			}
+		}
+		_, _, _ = syscall.RawSyscall(syscall.SYS_WRITE, endedFile, uintptr(unsafe.Pointer(&status)), 4)
+	}
+}
+
+// born is the life of a forked run.
+func born(hosts map[string]*Host) {
+	var j job
+	b := make([]byte, jobSize)
+	if _, err := io.ReadFull(os.NewFile(jobFile, "jobs"), b); err != nil {
+		fatal(err)
+	}
+	if err := json.Unmarshal(b, &j); err != nil {
+		fatal(err)
+	}
+	for n := j.Shift; n > 0; n -= 1000 {
+		wasted = append(wasted, make([]byte, 1+n%1000))
+	}
+	root, err := ownDisk()
+	if err != nil {
+		fatal(err)
+	}
+	if j.Opt.Cost {
+		for _, h := range hosts {
+			h.Cost = map[string][2]int64{}
+		}
+	}
+	r := child(j.Plan, root, j.Opt, hosts)
+	if j.Opt.Keep {
+		if err := keep(j.Opt.Root+"/kept", os.DirFS(root)); err != nil {
+			fmt.Fprintln(os.Stderr, "dst: keep the disk:", err)
+		}
+	}
+	b, _ = json.Marshal(r)
+	if _, err := os.NewFile(resultFile, "result").WriteAt(b, 0); err != nil {
+		fatal(err)
+	}
+	os.Exit(0)
+}
+
+var wasted [][]byte
+
+// jobSize is the length of a job on its way to the nursery, filled up with
+// spaces: a run must not read a part of the next one.
+const jobSize = 1 << 18
 
 // open starts n workers with their client hosts.
 func (s *supervisor) open(n int, o options) error {
@@ -62,17 +179,17 @@ func (s *supervisor) open(n int, o options) error {
 	if s.limit == 0 {
 		s.limit = 120e9
 	}
-	if err := os.MkdirAll(o.root, 0o755); err != nil {
+	if err := os.MkdirAll(o.Root, 0o755); err != nil {
 		return err
 	}
 	for i := range n {
 		w := &worker{}
 		s.workers = append(s.workers, w)
 		var err error
-		if w.out, err = os.Create(filepath.Join(o.root, fmt.Sprintf("w%d.%d.result", os.Getpid(), i))); err != nil {
+		if w.out, err = os.Create(filepath.Join(o.Root, fmt.Sprintf("w%d.%d.result", os.Getpid(), i))); err != nil {
 			return err
 		}
-		if err := s.startHosts(w); err != nil {
+		if err := s.start(w); err != nil {
 			return err
 		}
 	}
@@ -81,7 +198,7 @@ func (s *supervisor) open(n int, o options) error {
 
 func (s *supervisor) close() {
 	for _, w := range s.workers {
-		s.stopHosts(w)
+		s.stop(w)
 		w.out.Close()
 		_ = os.Remove(w.out.Name())
 	}
@@ -93,14 +210,18 @@ func (s *supervisor) run(next func() (Plan, bool), done func(int, *Result)) erro
 	busy, count := 0, 0
 	for {
 		for _, w := range s.workers {
-			if w.pid != 0 {
+			if w.busy {
 				continue
 			}
 			p, ok := next()
 			if !ok {
 				break
 			}
-			if err := s.start(w, p); err != nil {
+			shift := s.shift
+			if s.twice && count%2 == 1 {
+				shift += 5e6
+			}
+			if err := s.give(w, p, shift); err != nil {
 				return err
 			}
 			w.number = count
@@ -120,8 +241,8 @@ func (s *supervisor) run(next func() (Plan, bool), done func(int, *Result)) erro
 		busy--
 		r := s.finish(w)
 		if r.Died != "" { // its client hosts may be out of step
-			s.stopHosts(w)
-			if err := s.startHosts(w); err != nil {
+			s.stop(w)
+			if err := s.start(w); err != nil {
 				return err
 			}
 		}
@@ -143,38 +264,21 @@ func (s *supervisor) all(plans []Plan) ([]*Result, error) {
 	return out, err
 }
 
-func (s *supervisor) start(w *worker, p Plan) error {
-	o := s.o
+func (s *supervisor) give(w *worker, p Plan, shift int) error {
 	if err := w.out.Truncate(0); err != nil {
 		return err
 	}
-	pid, errno := simrt.Fork()
-	if errno != 0 {
-		return syscall.Errno(errno)
+	b, err := json.Marshal(job{Plan: p, Opt: s.o, Shift: shift})
+	if err != nil {
+		return err
 	}
-	if pid == 0 {
-		root, err := ownDisk(o.root)
-		if err != nil {
-			fatal(err)
-		}
-		r := child(p, root, o, w.hosts)
-		if o.keep {
-			if err := keep(o.root+"/kept", os.DirFS(root)); err != nil {
-				fmt.Fprintln(os.Stderr, "dst: keep the disk:", err)
-			}
-		}
-		b, _ := json.Marshal(r)
-		if _, err := w.out.WriteAt(b, 0); err != nil {
-			fatal(err)
-		}
-		os.Exit(0)
+	if len(b) > jobSize {
+		return fmt.Errorf("the plan of seed %d is too long", p.Seed)
 	}
-	fd, _, e := syscall.Syscall(434 /* pidfd_open */, uintptr(pid), 0, 0)
-	if e != 0 {
-		return e
-	}
-	w.pid, w.pidfd, w.since, w.plan = pid, int(fd), simrt.RealNow(), p
-	return nil
+	w.busy, w.since, w.plan = true, simrt.RealNow(), p
+	b = append(append(make([]byte, 0, 1+jobSize), '\n'), b...)
+	_, err = w.jobs.Write(append(b, bytes.Repeat([]byte{' '}, jobSize+1-len(b))...))
+	return err
 }
 
 // keep replaces the disk kept from an earlier run.
@@ -187,7 +291,7 @@ func keep(dir string, disk fs.FS) error {
 
 // ownDisk gives this run a RAM disk of its own. Every run sees it at the same
 // path, because paths end up in prompts, records and hashes.
-func ownDisk(dir string) (string, error) {
+func ownDisk() (string, error) {
 	root := "/dev/shm/evener-dst/disk"
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
@@ -215,8 +319,8 @@ func (s *supervisor) wait() (*worker, error) {
 	var fds []pollFd
 	var who []*worker
 	for _, w := range s.workers {
-		if w.pid != 0 {
-			fds = append(fds, pollFd{fd: int32(w.pidfd), events: 1})
+		if w.busy {
+			fds = append(fds, pollFd{fd: int32(w.ended), events: 1})
 			who = append(who, w)
 		}
 	}
@@ -230,24 +334,26 @@ func (s *supervisor) wait() (*worker, error) {
 			return w, nil
 		}
 		if now-w.since > s.limit {
-			_ = syscall.Kill(w.pid, syscall.SIGKILL)
+			_ = syscall.Kill(-w.pid, syscall.SIGKILL) // the nursery too
 		}
 	}
 	return nil, nil
 }
 
 func (s *supervisor) finish(w *worker) *Result {
-	var status syscall.WaitStatus
-	_, err := syscall.Wait4(w.pid, &status, 0, nil)
-	syscall.Close(w.pidfd)
-	w.pid = 0
+	var b [4]byte
+	n, err := syscall.Read(w.ended, b[:])
+	status := syscall.WaitStatus(binary.NativeEndian.Uint32(b[:]))
+	w.busy = false
 	r := &Result{Plan: w.plan}
 	switch {
 	case err != nil:
 		r.Died = err.Error()
-	case status.Signaled() && simrt.RealNow()-w.since > s.limit:
+	case n == 0 && simrt.RealNow()-w.since > s.limit:
 		r.Died = "took too long"
-	case status.Signaled() || status.ExitStatus() != 0:
+	case n == 0:
+		r.Died = "the nursery ended"
+	case status != 0:
 		r.Died = fmt.Sprintf("ended with status %#x", uint32(status))
 	default:
 		b, err := os.ReadFile(w.out.Name())

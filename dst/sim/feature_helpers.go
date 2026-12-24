@@ -115,6 +115,9 @@ func (rec *Record) results(tool string) bool {
 	return done
 }
 
+// plain undoes the ways in which a quoted answer is written.
+var plain = strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", "&lt;", "<", "&gt;", ">")
+
 // checkDeliveries checks that every report of a job, a helper or a timer that
 // a living session was promised arrived in it, once.
 func (r *Runner) checkDeliveries(records map[int]*Record) {
@@ -146,7 +149,7 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 		if c.Daemon.Exited {
 			continue // delivered when the session is resumed
 		}
-		text := told.String()
+		text := plain.Replace(told.String())
 		for _, x := range rec.Entries {
 			for _, call := range x.Calls {
 				if !call.Result {
@@ -156,16 +159,27 @@ func (r *Runner) checkDeliveries(records map[int]*Record) {
 					r.W.fault("lost", fmt.Sprintf("chat %d never heard that background job %s ended", c.Slot, m[1]))
 				}
 				d, child := delegateID.FindStringSubmatch(call.Text), childID.FindStringSubmatch(call.Text)
-				if d == nil || child == nil {
+				if d == nil || child == nil || r.isLost(child[1]) {
 					continue
 				}
 				said := r.lastWords(c, child[1])
-				if said != "" && !strings.Contains(text, said) && !strings.Contains(text, strings.NewReplacer("<", `\u003c`, ">", `\u003e`).Replace(said)) {
+				if said != "" && !strings.Contains(text, said) && !brokeOff(text, d[1]) {
 					r.W.fault("lost", fmt.Sprintf("chat %d never heard the answer %s of helper %s", c.Slot, said, d[1]))
 				}
 			}
 		}
 	}
+}
+
+// brokeOff reports whether a conversation was told that a helper's work ended
+// without a report. What it had said is then to be read in its own record.
+func brokeOff(text, id string) bool {
+	for _, notice := range report.FindAllString(text, -1) {
+		if strings.Contains(notice, `delegate_id="`+id+`"`) && strings.Contains(notice, `"kind":"terminal_error"`) {
+			return true
+		}
+	}
+	return false
 }
 
 // lastWords is the mark of the last answer that a session gave to its caller.
@@ -176,7 +190,7 @@ func (r *Runner) lastWords(parent *Chat, session string) string {
 	}
 	for _, x := range slices.Backward(rec.Entries) {
 		if x.Kind == "COMMUNICATE" {
-			return answerMark.FindString(strings.NewReplacer(`\u003c`, "<", `\u003e`, ">").Replace(x.Raw))
+			return answerMark.FindString(plain.Replace(x.Raw))
 		}
 	}
 	return ""

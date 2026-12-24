@@ -43,6 +43,9 @@ var _ = Register(&Feature{
 				continue
 			}
 			file := strings.Replace(strings.TrimSuffix(c.File, ".transcript.jsonl"), "/sessions/", "/tasks/", 1) + ".json"
+			if r.isSpoiled(file) {
+				continue
+			}
 			b, _ := os.ReadFile(file)
 			var saved []string
 			if len(b) > 0 && !json.Valid(b) {

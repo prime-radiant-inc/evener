@@ -54,6 +54,10 @@ func (f fdReader) Read(b []byte) (int, error) {
 	}
 }
 
+func newHost(kind string, in, out int) *Host {
+	return &Host{Kind: kind, in: in, fd: fdReader(out), out: bufio.NewReaderSize(fdReader(out), 1<<20)}
+}
+
 // StartHost starts a client host. It must run before the simulation is on.
 func StartHost(kind string, argv []string) (*Host, error) {
 	var in, out [2]int
@@ -69,7 +73,8 @@ func StartHost(kind string, argv []string) (*Host, error) {
 	}
 	syscall.Close(in[0])
 	syscall.Close(out[1])
-	h := &Host{Kind: kind, pid: pid, in: in[1], fd: fdReader(out[0]), out: bufio.NewReaderSize(fdReader(out[0]), 1<<20)}
+	h := newHost(kind, in[1], out[0])
+	h.pid = pid
 	r, err := h.call(map[string]any{"op": "hello"})
 	if err != nil {
 		return nil, err
@@ -178,11 +183,11 @@ type Client struct {
 }
 
 type socket struct {
-	id      string
-	cancel  context.CancelFunc
-	methods map[string]string // what each unanswered request asked
-	out     []outFrame
-	wake    chan struct{}
+	id     string
+	cancel context.CancelFunc
+	asks   map[string]ask // what each unanswered request asked
+	out    []outFrame
+	wake   chan struct{}
 }
 
 type outFrame struct {
@@ -383,7 +388,7 @@ func (c *Client) client() *http.Client {
 // connect opens a WebSocket from the client's own machine.
 func (c *Client) connect(e Effect) {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &socket{id: e.Conn, cancel: cancel, methods: map[string]string{}, wake: make(chan struct{}, 1)}
+	s := &socket{id: e.Conn, cancel: cancel, asks: map[string]ask{}, wake: make(chan struct{}, 1)}
 	c.conns[e.Conn] = s
 	event := func(m map[string]any) {
 		m["op"], m["conn"] = "ws", e.Conn
@@ -429,7 +434,7 @@ func (c *Client) connect(e Effect) {
 						_ = ws.Close(websocket.StatusCode(code), f.reason)
 						return
 					}
-					s.asked(f.data)
+					c.asked(s, f.data)
 					if err := ws.Write(ctx, websocket.MessageText, []byte(f.data)); err != nil {
 						return
 					}

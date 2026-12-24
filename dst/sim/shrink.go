@@ -4,14 +4,18 @@ package sim
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 )
 
 // shrink cuts a failing plan down while it keeps failing in the same way:
 // first the steps, then the clients, then the details of what is left.
-func (s *supervisor) shrink(r *Result, say func(string, ...any)) (*Result, error) {
-	kind := r.signature()
+func (s *supervisor) shrink(r *Result, want *regexp.Regexp, say func(string, ...any)) (*Result, error) {
+	kind := r.signature(want)
+	if kind == "" {
+		return r, nil
+	}
 	best := r
 	// try runs the candidates side by side and keeps the first that still fails.
 	try := func(cs []Plan) (bool, error) {
@@ -22,7 +26,7 @@ func (s *supervisor) shrink(r *Result, say func(string, ...any)) (*Result, error
 				return false, err
 			}
 			for _, x := range rs {
-				if x.Died == "" && x.signature() == kind {
+				if x.Died == "" && x.signature(want) == kind {
 					best = x
 					return true, nil
 				}
@@ -64,14 +68,17 @@ func (s *supervisor) shrink(r *Result, say func(string, ...any)) (*Result, error
 	return best, nil
 }
 
-// signature is what a shrunk plan must keep: how the first problem reads
-// without what differs from run to run.
-func (r *Result) signature() string {
-	if len(r.Problems) == 0 {
-		return ""
+// signature is what a shrunk plan must keep: how a problem reads without what
+// differs from run to run. It is the first one, or the first that matches want.
+func (r *Result) signature(want *regexp.Regexp) string {
+	for _, p := range r.Problems {
+		if what := template(p.Detail); want == nil {
+			return p.Kind + ": " + what[:min(len(what), 60)]
+		} else if m := want.FindString(p.Kind + ": " + p.Detail); m != "" {
+			return "a match of " + want.String()
+		}
 	}
-	what := template(r.Problems[0].Detail)
-	return r.Problems[0].Kind + ": " + what[:min(len(what), 60)]
+	return ""
 }
 
 // simpler lists plans that are one small simplification away.

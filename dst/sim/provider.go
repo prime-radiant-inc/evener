@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"simrt"
 	"strconv"
@@ -31,28 +32,33 @@ type Provider struct {
 	w      *World
 	Calls  []*Call
 	asked  map[string]int
-	Down   bool // refuses every request
-	Think  int  // the longest time the model takes to begin an answer, in ms
+	Down   bool           // refuses every request
+	Think  int            // the longest time the model takes to begin an answer, in ms
+	rounds map[string]int // answered so far, by session and marker
 	active int
+	away   int // how many of them on the second machine
 	named  int
 }
 
 // Call is one request the provider served.
 type Call struct {
-	At      int64    `json:"at"`
-	Session string   `json:"session"`
-	Marker  string   `json:"marker"`
-	Round   int      `json:"round"`
-	Try     int      `json:"try"`
-	Users   []string `json:"users"` // markers of the user messages in the request, in order
-	Did     string   `json:"did"`
-	Done    bool     `json:"done"` // the whole answer was handed to the network
-	Ended   int64    `json:"ended"`
-	Side    bool     `json:"side"` // not part of a conversation, such as naming
-	bare    bool     // answers with text instead of the communicate tool
+	At      int64         `json:"at"`
+	Session string        `json:"session"`
+	Marker  string        `json:"marker"`
+	Round   int           `json:"round"`
+	Try     int           `json:"try"`
+	Users   []string      `json:"users"` // markers of the user messages in the request, in order
+	Did     string        `json:"did"`
+	Done    bool          `json:"done"` // the whole answer was handed to the network
+	Ended   int64         `json:"ended"`
+	Side    bool          `json:"side"` // not part of a conversation, such as naming
+	bare    bool          // answers with text instead of the communicate tool
+	heard   []chatMessage // the request, until it is answered
 }
 
-func newProvider(w *World) *Provider { return &Provider{w: w, asked: map[string]int{}} }
+func newProvider(w *World) *Provider {
+	return &Provider{w: w, asked: map[string]int{}, rounds: map[string]int{}}
+}
 
 func (p *Provider) run(*kernel.Proc) int {
 	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", providerPort))
@@ -107,12 +113,28 @@ var Marker = regexp.MustCompile(`\b[md][0-9]+(?: \[|\b)`)
 var (
 	message = regexp.MustCompile(`\b([md][0-9]+)((?: ?\[[a-z][^\]]*\])+)`)
 	bracket = regexp.MustCompile(`\[([a-z][^\]]*)\]`)
+	report  = regexp.MustCompile(`(?s)<delegate-notification .*?</delegate-notification>`) // quotes the brief of a helper
 )
 
 type directive struct {
 	verb string
 	word string // the first argument as written
 	n, m int
+	more []int // the arguments behind the second
+}
+
+// arg returns an argument behind the second, or 0.
+func (d directive) arg(i int) int {
+	if i < len(d.more) {
+		return d.more[i]
+	}
+	return 0
+}
+
+// numberOf is the number in a marker.
+func numberOf(marker string) int {
+	n, _ := strconv.Atoi(marker[1:])
+	return n
 }
 
 func parseScript(s string) []directive {
@@ -130,6 +152,10 @@ func parseScript(s string) []directive {
 		}
 		if len(f) > 2 {
 			d.m, _ = strconv.Atoi(f[2])
+		}
+		for i := 3; i < len(f); i++ {
+			n, _ := strconv.Atoi(f[i])
+			d.more = append(d.more, n)
 		}
 		for range times {
 			out = append(out, d)
@@ -163,20 +189,30 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	}
 	p.active++
 	defer func() { p.active-- }()
+	if p.w.remote(kernel.Self()) {
+		p.away++
+		defer func() { p.away-- }()
+	}
 	c := &Call{At: p.w.Now().Microseconds(), Session: r.Header.Get("session_id")}
 	p.Calls = append(p.Calls, c)
 	defer func() { c.Ended = p.w.Now().Microseconds() }()
 	if len(body.Tools) == 0 {
 		c.Side = true
-		p.side(rw, body.Stream, c)
+		prompt := ""
+		for _, m := range body.Messages {
+			prompt += m.text()
+		}
+		p.side(rw, body.Stream, c, prompt)
 		return
 	}
 	var script []directive
 	asker := true // the last word is a user's message, not a notice
+	folded := false
 	for _, m := range body.Messages {
 		switch m.Role {
 		case "user":
-			for _, found := range message.FindAllStringSubmatch(m.text(), -1) {
+			folded = folded || strings.Contains(m.text(), "[CONTEXT CHECKPOINT")
+			for _, found := range message.FindAllStringSubmatch(report.ReplaceAllString(m.text(), ""), -1) {
 				if found[1][0] == 'd' && c.Marker != "" && c.Marker[0] == 'm' {
 					continue // a notice about a delegate quotes its brief
 				}
@@ -191,7 +227,16 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 			c.Round++
 		}
 	}
-	key := fmt.Sprintf("%s/%s.%d", c.Session, c.Marker, c.Round)
+	turn := c.Session + "/" + c.Marker
+	if folded { // the rounds before the summary are not in the request any more
+		c.Round = max(c.Round, p.rounds[turn])
+	}
+	defer func() {
+		if c.Done {
+			p.rounds[turn] = c.Round + 1
+		}
+	}()
+	key := fmt.Sprintf("%s.%d", turn, c.Round)
 	p.asked[key]++
 	c.Try = p.asked[key]
 	d := directive{verb: "say"}
@@ -201,6 +246,8 @@ func (p *Provider) chat(rw http.ResponseWriter, r *http.Request) {
 	c.bare = asker && mix(p.w.Seed^uint64(len(p.Calls)))%4 == 0
 	c.Did = d.verb
 	p.w.K.Trace.Note("provider", "asked", fmt.Sprintf("%s round %d try %d: %s", c.Marker, c.Round, c.Try, d.verb))
+	c.heard = body.Messages
+	defer func() { c.heard = nil }()
 	if !pause(r, p.thinks()) {
 		return
 	}
@@ -219,11 +266,21 @@ func (p *Provider) thinks() time.Duration {
 
 // side answers a request that belongs to no conversation, such as naming a
 // session.
-func (p *Provider) side(rw http.ResponseWriter, stream bool, c *Call) {
+func (p *Provider) side(rw http.ResponseWriter, stream bool, c *Call, prompt string) {
 	c.Did = "side"
 	p.named++
 	time.Sleep(time.Duration(mix(p.w.Seed+uint64(p.named))%1500) * time.Millisecond)
 	text := fmt.Sprintf(`{"name":"Title %d"}`, p.named)
+	if strings.Contains(prompt, `"changed"`) {
+		text = fmt.Sprintf(`{"changed":%v,"name":"Title %d"}`, p.named%2 == 0, p.named)
+	}
+	for _, f := range features {
+		if f.Side != nil {
+			if t, ok := f.Side(p, prompt); ok {
+				text = t
+			}
+		}
+	}
 	if stream {
 		s := sse(rw)
 		s.delta(map[string]any{"role": "assistant", "content": text})
@@ -326,7 +383,7 @@ func (p *Provider) answer(rw http.ResponseWriter, r *http.Request, streaming boo
 	case "job": // a background command that takes n ms
 		tool(0, "shell", map[string]any{"mode": "background", "command": fmt.Sprintf("mark %s; sleep %.3f; echo done-%s", id(0), float64(d.n)/1000, id(0))})
 	case "write":
-		tool(0, "write_file", map[string]any{"file_path": p.w.path("work/" + c.Marker + ".txt"), "content": mark + "\n"})
+		tool(0, "write_file", map[string]any{"file_path": filepath.Join(kernel.Self().On.Root, "home/work", c.Marker+".txt"), "content": mark + "\n"})
 	case "ask":
 		tool(0, "ask_user", map[string]any{"questions": []any{map[string]any{"header": "Q " + c.Marker, "question": "which way for " + mark + "?",
 			"options": []any{map[string]any{"label": "left", "description": "go left"}, map[string]any{"label": "right", "description": "go right"}}}}})

@@ -49,10 +49,7 @@ const session = (phone) => (refOf(phone) === null ? null : phone.screen);
 
 async function open(phone, { session: ref }) {
   if (refOf(phone) === ref) return taken;
-  // Back out of whatever is in front until the Board shows.
-  for (let i = 0; phone.route !== null && phone.route.name !== "Sessions"; i++) {
-    if (i > 8 || phone.route.name === "Hubs" || !(await phone.back())) return refused("the session list cannot be reached");
-  }
+  if (!(await toBoard(phone))) return refused("the session list cannot be reached");
   const row = () => (phone.screen === null ? null : find(phone.screen, (el) => isRow(el) && rowOf(el)?.row.ref === ref));
   if (row() !== null) await phone.press(row());
   else {
@@ -65,6 +62,14 @@ async function open(phone, { session: ref }) {
     await phone.settled();
   }
   return (await phone.until(() => refOf(phone) === ref, PATIENCE)) ? taken : refused("the session did not open");
+}
+
+// Backs out of whatever is in front until the Board shows.
+async function toBoard(phone) {
+  for (let i = 0; phone.route !== null && phone.route.name !== "Sessions"; i++) {
+    if (i > 8 || phone.route.name === "Hubs" || !(await phone.back())) return false;
+  }
+  return true;
 }
 
 async function leave(phone) {
@@ -271,13 +276,17 @@ const prompt = (phone) => (phone.screen === null ? null : find(phone.screen, tes
 const row = (phone, label) => find(phone.screen, (el) => el.type === "Pressable" && labelOf(el).split(",")[0] === label);
 
 // Without a text it presses Start for what the form already holds.
-async function start(phone, { text, images = [], cwd, model }) {
+async function start(phone, { text, images = [], host, cwd, model }) {
   if (prompt(phone) === null) {
-    if (phone.route?.name !== "Sessions") return refused("the session list is not on screen");
+    if (!(await toBoard(phone)) || phone.route === null) return refused("the session list is not on screen");
     const control = find(phone.screen, testId("new-session"));
     if (control === null || !enabled(control)) return refused(control === null ? "no New session control" : "New session is disabled");
     await phone.press(control);
     if (!(await phone.until(() => prompt(phone) !== null, PATIENCE))) return refused("the new-session form did not appear");
+  }
+  if (host !== undefined) {
+    const reason = await chooseHost(phone, host);
+    if (reason !== null) return refused(reason);
   }
   if (cwd !== undefined) {
     const reason = await chooseProject(phone, cwd);
@@ -300,6 +309,22 @@ async function start(phone, { text, images = [], cwd, model }) {
   }
   await phone.press(control());
   return taken;
+}
+
+// The form names a host only while the hub knows more than its own machine, which heads the list.
+async function chooseHost(phone, host) {
+  const control = row(phone, "Host");
+  if (control === null) return host === "local" ? null : "no Host control";
+  await phone.press(control);
+  const rows = () => findAll(phone.screen, (el) => el.type === "Pressable" && propsAbove(el, (p) => p.checked !== undefined && p.label !== undefined) !== null);
+  await phone.until(() => rows().length > 0, PATIENCE);
+  const choice = (host === "local" ? rows()[0] : rows().find((el) => labelOf(el).split(",")[0] === host)) ?? null;
+  if (choice !== null && enabled(choice)) {
+    await phone.press(choice);
+    return null;
+  }
+  await phone.back();
+  return choice === null ? "the host is not offered" : "the host is offline";
 }
 
 // A project is one of the recent ones or a folder reached from the last one's parent or from home.

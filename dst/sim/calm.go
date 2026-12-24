@@ -31,8 +31,8 @@ func (r *Runner) calm(at, before, after time.Duration) bool {
 }
 
 // hadBadDisk reports whether the disk failed a program between two times.
-func (r *Runner) hadBadDisk(from, to time.Duration) bool {
-	return slices.ContainsFunc(r.W.troubles, func(t *trouble) bool {
+func (w *World) hadBadDisk(from, to time.Duration) bool {
+	return slices.ContainsFunc(w.troubles, func(t *trouble) bool {
 		return (t.what == "bad file" || t.what == "full disk") && t.to >= from && t.from <= to
 	})
 }
@@ -40,10 +40,13 @@ func (r *Runner) hadBadDisk(from, to time.Duration) bool {
 // refused reports an action that the product turned down although nothing had
 // been disturbed for a while. A person sees such a refusal as a malfunction.
 func (r *Runner) refused(c *Client, what, why string) {
+	if r.Plan.Guards != "" && why != "pending" {
+		r.W.fault("harness", fmt.Sprintf("a step of this plan was not carried out: %s: %s", what, why))
+	}
 	if c == nil || !c.Running() || !c.joined || r.W.Now()-c.since < 5*time.Second || !r.calm(r.W.Now(), 10*time.Second, 0) {
 		return
 	}
-	if !strings.Contains(why, "failed: ") { // the control was not there
+	if !strings.Contains(why, "failed: ") && (what != "start" || why == "pending") { // the control was not there
 		return
 	}
 	r.W.fault("refused", fmt.Sprintf("%s refused to %s: %s", c.ID, what, why))
@@ -57,7 +60,10 @@ func (r *Runner) checkRefusals(kept map[string]string) {
 		if !s.Taken || s.Withdrawn != "" || !(strings.HasPrefix(how, "in the draft") || strings.HasPrefix(how, "failed")) {
 			continue
 		}
-		if r.calm(time.Duration(s.At)*time.Microsecond, 10*time.Second, 5*time.Second) {
+		excused := slices.ContainsFunc(r.W.Refusals, func(x Refusal) bool {
+			return x.Client == s.Client && x.Method == "turn/start" && x.Info == "conflict" && x.Asked >= s.At && x.Asked < s.At+5e6 && r.together(x)
+		})
+		if !excused && r.calm(time.Duration(s.At)*time.Microsecond, 10*time.Second, 5*time.Second) {
 			r.W.fault("refused", fmt.Sprintf("message %s of %s for chat %d was given back to the person: %s", s.Marker, s.Client, s.Chat, how))
 		}
 	}

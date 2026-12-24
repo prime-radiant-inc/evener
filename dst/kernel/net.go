@@ -23,30 +23,32 @@ type Link struct {
 	Down     bool          // nothing arrives, nobody is told
 	Refuse   bool          // new connections are refused
 	Window   int           // bytes in flight before a writer waits
+	Forgets  time.Duration // how long an accepting half waits for a peer that vanished
 	conns    map[*Conn]bool
+	late     []func() // held arrivals of connections that are closed, see Conn.hold
 }
 
 // Network carries TCP between simulated processes.
 type Network struct {
 	k        *Kernel
-	ports    map[string]*Listener
-	nextPort int
 	Loopback *Link
 	// LinkOf picks the link for a new connection.
 	LinkOf func(from *Proc, to *Proc) *Link
-	links  []*Link
-	nconn  int
+	// Between is the link from one machine to another, whoever answers there.
+	Between *Link
+	links   []*Link
+	nconn   int
 }
 
 func newNetwork(k *Kernel) *Network {
-	n := &Network{k: k, ports: map[string]*Listener{}, nextPort: 40000}
+	n := &Network{k: k}
 	n.Loopback = n.NewLink("loopback", 20*time.Microsecond, 200*time.Microsecond)
 	return n
 }
 
 // NewLink adds a link.
 func (n *Network) NewLink(name string, lo, hi time.Duration) *Link {
-	l := &Link{Name: name, Min: lo, Max: hi, Window: 1 << 20, conns: map[*Conn]bool{}}
+	l := &Link{Name: name, Min: lo, Max: hi, Window: 1 << 20, Forgets: 150 * time.Second, conns: map[*Conn]bool{}}
 	n.links = append(n.links, l)
 	return l
 }
@@ -119,16 +121,18 @@ func (n *Network) listen(address string) (*Listener, error) {
 	if err != nil {
 		return nil, err
 	}
+	p := n.k.self()
+	m := p.On
 	if port == "0" || port == "" {
 		for {
-			n.nextPort++
-			port = strconv.Itoa(n.nextPort)
-			if n.ports[port] == nil {
+			m.nextPort++
+			port = strconv.Itoa(m.nextPort)
+			if m.ports[port] == nil {
 				break
 			}
 		}
 	}
-	if n.ports[port] != nil {
+	if m.ports[port] != nil {
 		return nil, os.NewSyscallError("bind", syscall.EADDRINUSE)
 	}
 	num, err := strconv.Atoi(port)
@@ -139,9 +143,8 @@ func (n *Network) listen(address string) (*Listener, error) {
 	if host == "localhost" || ip == nil {
 		ip = net.IPv4(127, 0, 0, 1)
 	}
-	p := n.k.self()
 	l := &Listener{n: n, p: p, addr: &net.TCPAddr{IP: ip, Port: num}}
-	n.ports[port] = l
+	m.ports[port] = l
 	p.lists[l] = true
 	return l, nil
 }
@@ -163,13 +166,24 @@ func (n *Network) dial(ctx context.Context, address string) (*Conn, error) {
 	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 	}
+	return n.connect(ctx, n.k.self().On, port)
+}
+
+// connect opens a connection from the calling process to a port of m.
+func (n *Network) connect(ctx context.Context, m *Machine, port string) (*Conn, error) {
 	p := n.k.self()
-	l := n.ports[port]
+	from, to := net.IPv4(127, 0, 0, 1), net.IPv4(127, 0, 0, 1)
+	if p.On != m {
+		from, to = p.On.IP, m.IP
+	}
+	l := m.ports[port]
 	link := n.Loopback
 	if l != nil {
 		link = n.linkOf(p, l.p)
+	} else if p.On != m && n.Between != nil {
+		link = n.Between
 	}
-	for again := time.Second; link.Down; again *= 2 { // the handshake is sent again, as TCP does
+	for again := time.Second; link.Down || m.Off; again *= 2 { // the handshake is sent again, as TCP does
 		select {
 		case <-time.After(again):
 		case <-ctx.Done():
@@ -181,14 +195,17 @@ func (n *Network) dial(ctx context.Context, address string) (*Conn, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if l = n.ports[port]; l == nil || l.closed || link.Refuse {
+	if l = m.ports[port]; l == nil || l.closed || link.Refuse {
 		return nil, os.NewSyscallError("connect", syscall.ECONNREFUSED)
 	}
 	n.nconn++
-	n.nextPort++
-	local := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: n.nextPort}
-	a := &Conn{n: n, p: p, link: link, id: n.nconn, local: local, remote: l.addr}
-	b := &Conn{n: n, p: l.p, link: link, id: n.nconn, local: l.addr, remote: local}
+	p.On.nextPort++
+	local, remote := &net.TCPAddr{IP: from, Port: p.On.nextPort}, l.addr
+	if p.On != m {
+		remote = &net.TCPAddr{IP: to, Port: l.addr.Port}
+	}
+	a := &Conn{n: n, p: p, link: link, id: n.nconn, local: local, remote: remote}
+	b := &Conn{n: n, p: l.p, link: link, id: n.nconn, local: remote, remote: local}
 	a.peer, b.peer, b.server = b, a, true
 	link.conns[a], link.conns[b] = true, true
 	p.conns[a], l.p.conns[b] = true, true
@@ -231,7 +248,7 @@ func (l *Listener) Close() error {
 		return net.ErrClosed
 	}
 	l.closed = true
-	delete(l.n.ports, strconv.Itoa(l.addr.Port))
+	delete(l.p.On.ports, strconv.Itoa(l.addr.Port))
 	delete(l.p.lists, l)
 	for _, c := range l.queue {
 		c.vanish()
@@ -335,8 +352,8 @@ func (c *Conn) send(arrive func()) {
 		if c.gone {
 			return
 		}
-		if c.link.Down || len(c.held) > 0 {
-			c.held = append(c.held, next)
+		if c.link.Down || c.peer.p.On.Off || len(c.held) > 0 {
+			c.hold(next)
 			return
 		}
 		next()
@@ -348,13 +365,36 @@ func (c *Conn) send(arrive func()) {
 // retransmission would deliver it.
 func (l *Link) Heal() {
 	l.Down = false
+	l.arrive(func(*Conn) bool { return true })
+	late := l.late
+	l.late = nil
+	for _, f := range late {
+		f()
+	}
+}
+
+// arrive lets the held segments of some connections reach the other end.
+func (l *Link) arrive(of func(c *Conn) bool) {
 	for _, c := range sortedConns(l.conns) {
+		if !of(c) {
+			continue
+		}
 		held := c.held
 		c.held = nil
 		for _, f := range held {
 			f()
 		}
 	}
+}
+
+// hold keeps a segment until the link is back. Between machines that includes
+// the end of a connection whose process is gone by then.
+func (c *Conn) hold(arrive func()) {
+	if c.closed && c.link == c.n.Between {
+		c.link.late = append(c.link.late, arrive)
+		return
+	}
+	c.held = append(c.held, arrive)
 }
 
 // Reset breaks every connection on the link. With silent set, only the
@@ -390,9 +430,20 @@ func (l *Link) Vanish() {
 		}
 		c.gone, c.held = true, nil
 		if c.server {
-			time.AfterFunc(150*time.Second, func() { c.fail(syscall.ETIMEDOUT, syscall.ETIMEDOUT) })
+			time.AfterFunc(l.Forgets, func() { c.fail(syscall.ETIMEDOUT, syscall.ETIMEDOUT) })
 		}
 	}
+}
+
+// Connected reports whether the process has a connection whose other end is
+// there and would answer.
+func (p *Proc) Connected() bool {
+	for c := range p.conns {
+		if !c.closed && !c.gone && c.inErr == nil && !c.link.Down && !c.peer.closed && c.peer.inErr == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Conns counts the open connections on the link.
@@ -432,6 +483,15 @@ func (c *Conn) vanish() {
 		ring(&q.readWait)
 		ring(&q.writeWait)
 	})
+}
+
+// lose ends a connection whose machine lost power. The other end hears of it
+// when it next sends something.
+func (c *Conn) lose() {
+	if !c.closed {
+		c.closed = true
+		c.release()
+	}
 }
 
 func (c *Conn) release() {
@@ -526,5 +586,6 @@ func sortedListeners(m map[*Listener]bool) []*Listener {
 
 func (c *Conn) String() string { return fmt.Sprintf("conn %d on %s", c.id, c.link.Name) }
 
-// Listening reports whether something accepts connections on port.
-func (n *Network) Listening(port int) bool { return n.ports[strconv.Itoa(port)] != nil }
+// Listening reports whether something on the first machine accepts connections
+// on port.
+func (n *Network) Listening(port int) bool { return n.k.machines[0].Listening(port) }

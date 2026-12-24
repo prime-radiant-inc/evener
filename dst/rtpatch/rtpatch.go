@@ -35,9 +35,13 @@ var edits = []edit{
 	// The collector is off from the first instruction: when it ran would show
 	// in heap addresses.
 	{"runtime/mgcpacer.go", "func readGOGC() int32 {\n", "func readGOGC() int32 {\n\tif true {\n\t\treturn -1\n\t}\n", 0},
-	{"runtime/alg.go", "\treturn maps.MemHash(p, h, s)\n", "\tif s == 8 {\n\t\treturn maps.MemHash64(simHashKey(readUnaligned64(p)), h)\n\t}\n\treturn maps.MemHash(p, h, s)\n", 0},
+	{"runtime/alg.go", "\treturn maps.MemHash(p, h, s)\n", "\tif s == 8 {\n\t\treturn maps.MemHash64(simHashKey(readUnaligned64(p)), h)\n\t}\n\tif s%8 == 0 && s <= 64 {\n\t\tvar b [8]uint64\n\t\tfor i := uintptr(0); i < s/8; i++ {\n\t\t\tb[i] = simHashKey(readUnaligned64(add(p, i*8)))\n\t\t}\n\t\treturn maps.MemHash(noescape(unsafe.Pointer(&b)), h, s)\n\t}\n\treturn maps.MemHash(p, h, s)\n", 0},
 	{"runtime/alg.go", "\treturn maps.MemHash64(readUnaligned64(p), seed)\n", "\treturn maps.MemHash64(simHashKey(readUnaligned64(p)), seed)\n", 0},
 	{"runtime/proc.go", "\n\tmallocinit()\n", "\n\tmallocinit()\n\tsimInit()\n", 0},
+
+	// Memory remembers whether a run or the simulator allocated it.
+	{"runtime/mheap.go", "\tstartAddr uintptr // address of first byte of span aka s.base()\n", "\tstartAddr uintptr // address of first byte of span aka s.base()\n\tsimnew bool\n", 0},
+	{"runtime/mheap.go", "func (span *mspan) init(base uintptr, npages uintptr) {\n", "func (span *mspan) init(base uintptr, npages uintptr) {\n\tspan.simnew = sim.on\n", 0},
 
 	// The seeded choice of the next goroutine.
 	{"runtime/proc.go", "func runqget(pp *p) (gp *g, inheritTime bool) {\n", "func runqget(pp *p) (gp *g, inheritTime bool) {\n\tif sim.on {\n\t\treturn simPick(pp), false\n\t}\n", 0},

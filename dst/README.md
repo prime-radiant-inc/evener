@@ -13,15 +13,34 @@ be lost, repeated, out of order, stuck, or shown differently in two places.
 
 ## Run it
 
+Linux only. The simulator needs root (or `CAP_SYS_ADMIN`), because every run gets a
+disk in memory that it mounts for itself alone. Start it in the root of a checkout
+with the JavaScript packages of `cmd/evener-hub/frontend` (for `web`) and
+`mobile-native` (for `expo`) installed.
+
 ```bash
 go run ./dst/cmd/dstbuild -o /tmp/dst ./cmd/evener   # first build: some minutes
-/tmp/dst -clients web,ios,expo -seed 1 -n 100 -j 2   # seeds 1 to 100
+/tmp/dst -clients web,expo -seed 1 -n 100 -j 2       # seeds 1 to 100
 /tmp/dst -clients web -seed 87 -v                    # one seed, with every event
 /tmp/dst -clients web -seed 87 -shrink               # the fewest steps that still fail
-/tmp/dst -clients web -plan plan.json -film run.json # one plan, filmed for the page
+/tmp/dst -plan plan.json -film run.json              # one plan, filmed for the page
 ```
 
-Useful flags: `-features a,b` (exactly these features), `-keep` (copy the disk to
+The `ios` client is the Swift code of the iPhone app, built for Linux once:
+
+```bash
+dst/clients/ios/toolchain.sh                         # fetches Swift into /opt/swift-root
+dst/clients/ios/build.sh
+/tmp/dst -clients ios,web -seed 1 -n 100 -j 2
+```
+
+The web and Expo clients are bundled on first use. After a change to their code, set
+`DST_REBUILD=1` for one run, or the simulator goes on with the old bundle. After a
+change to the iPhone code, run `build.sh` again.
+
+Useful flags: `-twice` (run each plan again at other memory addresses and report a
+difference), `-plan DIR` (every plan in a directory), `-features a,b` (exactly these
+features), `-want REGEX` (with `-shrink`: the problem to keep), `-keep` (copy the disk to
 `ROOT/kept`; client wire logs are in `kept/log/<client>.jsonl`, daemon logs in
 `kept/home/.local/state/evener/run/logs`), `-show` (what each client shows at the
 end), `-results FILE` (one JSON line per run), `-limit 60s`, `-root DIR` (a
@@ -30,6 +49,12 @@ directory of its own for each simulator that runs at the same time).
 `dst/cmd/dstbuild -undo fix.patch` builds the program with one past fix taken out
 again. `dst/cmd/dstrecall` does that for a directory of past fixes and counts how
 many the simulator notices.
+
+`dst/plans` holds the plans of defects that are fixed. `make crash-sim-plans` replays
+them, and CI does so on pull requests; every one must end without a problem. When a
+defect is fixed, add its plan here, with times instead of counted disk writes, so that
+it still means the same after the code has changed. `make crash-sim` searches with new
+seeds, as the nightly CI run does.
 
 ## Parts
 
@@ -63,6 +88,18 @@ clock, a map's order or `math/rand`. A plan must hold everything a replay needs.
 A step can wait for a moment: `Step.When` holds a process inside its n-th write
 and carries the step out there. That is how races are aimed at.
 
+## The second machine
+
+Runs with the feature `machine` have a second machine, `far`: a `kernel.Machine`
+with its own files (`far/` under the run's disk), processes, ports, `/proc`, host
+name and hub. The first machine's hub reaches it through the simulated `ssh`
+(`sim/ssh.go`), whose remote end runs commands in a small shell
+(`sim/loginshell.go`). `"host":"far"` in a `start` step begins a conversation
+there; every other step finds it by its number. The link is called `ssh` in
+`cut`, `stall` and `vanish`; `far-hub` ends the other hub in some way, `reboot`
+takes the power from the machine, and `"when":{"on":"far",...}` waits for a write
+of its hub.
+
 ## Rules for checks
 
 - A check states something a person would call wrong. It must hold for current
@@ -78,6 +115,9 @@ and carries the step out there. That is how races are aimed at.
 
 - Processor time costs nothing: only waiting, the network, slow disks and program
   start-up take time.
-- The disk keeps every write that was made before a crash of a process. Losing
-  writes that were never synced (power loss) is a separate fault.
+- The disk keeps every write that was made before a crash of a process. Writes
+  that were never synced are lost only by the `power` fault, which follows ext4 or,
+  with mode `lazy`, a file system like XFS.
+- `ssh` speaks a protocol of its own. It has OpenSSH's exit codes, messages and
+  time limits, but no keys, host keys, configuration files or shared connections.
 - One processor: goroutines interleave but never run at the same instant.

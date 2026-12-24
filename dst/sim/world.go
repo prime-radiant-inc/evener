@@ -36,8 +36,10 @@ type World struct {
 	Config
 	K        *kernel.Kernel
 	Hub      *kernel.Proc
+	Off      bool // the machine has no power
 	HubPort  int
 	Provider *Provider
+	Far      *Far // the second machine, in runs that have one
 	Start    time.Time
 
 	Clients []*Client
@@ -49,6 +51,8 @@ type World struct {
 
 	troubles []*trouble
 	Refusals []Refusal
+	busy     map[string]bool    // conversations that run a turn, as last told to any client
+	began    map[string][]int64 // when they became busy
 	at       []alarm
 	Problems []Problem
 	Known    []Problem // happened as an open case of docs/product/friction.md says
@@ -62,6 +66,9 @@ type Problem struct {
 }
 
 func (w *World) fault(kind, detail string) {
+	if len(detail) > 3000 {
+		detail = detail[:2000] + " ... " + detail[len(detail)-500:]
+	}
 	w.Problems = append(w.Problems, Problem{kind, detail, w.Now().Microseconds()})
 	w.K.Trace.Note("checker", "PROBLEM", kind+": "+detail)
 }
@@ -95,8 +102,8 @@ func NewWorld(c Config, programs map[string]kernel.Program, yield int) (*World, 
 		c.Limit = 5 * time.Minute
 	}
 	simrt.Reseed(mix(c.Seed), mix(c.Seed^0x5eed), uint32(yield)*4294967, Epoch.UnixNano(), kernel.ImageBase())
-	w := &World{Config: c, HubPort: hubPort, Start: Epoch}
-	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "work", "log"} {
+	w := &World{Config: c, HubPort: hubPort, Start: Epoch, busy: map[string]bool{}, began: map[string][]int64{}}
+	for _, d := range []string{".proc", "bin", "home/.config/evener", "home/.local/state/evener", "tmp", "home/work", "log"} {
 		if err := os.MkdirAll(filepath.Join(c.Root, d), 0o700); err != nil {
 			return nil, err
 		}
@@ -176,12 +183,15 @@ func (w *World) file(name, text string, mode os.FileMode) error {
 	return os.WriteFile(w.path(name), []byte(text), mode)
 }
 
-func (w *World) env() []string {
+func (w *World) env() []string { return envAt(w.Root) }
+
+// envAt is the environment of programs on the machine whose files are in root.
+func envAt(root string) []string {
 	return []string{
-		"HOME=" + w.path("home"),
-		"PATH=" + w.path("bin"),
-		"SHELL=" + w.path("bin/sh"),
-		"TMPDIR=" + w.path("tmp"),
+		"HOME=" + filepath.Join(root, "home"),
+		"PATH=" + filepath.Join(root, "bin"),
+		"SHELL=" + filepath.Join(root, "bin/sh"),
+		"TMPDIR=" + filepath.Join(root, "tmp"),
 		"USER=sim", "LOGNAME=sim", "LANG=C.UTF-8", "TERM=dumb", "TZ=UTC",
 		"EVENER_OFFLINE=1",
 	}

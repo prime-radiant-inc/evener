@@ -51,6 +51,11 @@ func (w *World) shell(p *kernel.Proc) int {
 			time.Sleep(time.Duration(s * float64(time.Second)))
 		case "echo", "printf":
 			fmt.Println(strings.Join(f[1:], " "))
+		case "fill":
+			n, _ := strconv.Atoi(f[1])
+			for ; n > 0; n -= 80 {
+				fmt.Println(filler(min(n, 80) - 1))
+			}
 		case "env":
 			for _, e := range os.Environ() {
 				fmt.Println(e)

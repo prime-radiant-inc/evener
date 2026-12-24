@@ -68,9 +68,9 @@ func (k *Kernel) recordLock(p *Proc, gp uintptr, a [6]uintptr) {
 		if cmd == unix.F_GETLK {
 			b := mem(a[2], 32)
 			l := blocker()
-			if l == nil {
-				binary.LittleEndian.PutUint16(b, uint16(unix.F_UNLCK))
-				return done(0)
+			if l == nil { // locks that belong to an open file are real ones
+				r, e := raw(unix.SYS_FCNTL, [6]uintptr{uintptr(f.fd), a[1], a[2]})
+				return r, e, true
 			}
 			kind := uint16(unix.F_RDLCK)
 			if l.write {

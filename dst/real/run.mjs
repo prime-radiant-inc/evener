@@ -21,7 +21,7 @@ const USAGE = `node dst/real/run.mjs --bin <evener> --plan <plan.json> [options]
                     this, the process of the plan's crash step (or, without one, the daemon of chat 1 from its birth)
                     is killed with SIGKILL as soon as a file matching GLOB contains TEXT. GLOB is matched against the
                     end of the path, e.g. 'mutations/*.json:"applied"' or 'work/.ran:m1.0.0#1' (the moment the first
-                    command runs). The simulator's -v prints the writes of a run. A step may carry its own "when".
+                    command runs). The simulator's -v prints the writes of a run. A crash step may carry this as "once".
   --gap MS          cut longer waits between steps to this (default: keep them)
   --calm MS         how long nothing may happen before the run counts as settled (default: 20000, as simulated)
   --headed          show the browser
@@ -163,7 +163,20 @@ async function stopHub(step, stop) {
   stop(machine.hub.pid);
   gone.then(() => later("start hub", step.for, () => machine.hub === null && machine.startHub()));
 }
-const crashAt = (step) => ({ n: step.n, mode: step.mode, when: step.when ?? opt["crash-when"] });
+const crashAt = (step) => ({ n: step.n, mode: step.mode, when: step.once ?? opt["crash-when"] });
+
+// Says why a plan cannot be replayed as it is written, or "" if it can. A plan that aims a step at one write of the
+// simulated machine is a different plan without the aim: a clean result would prove nothing.
+function unsupported() {
+  for (const [i, s] of plan.steps.entries()) {
+    const aim = s.when ? "when" : s.do === "crash" && s.text && !s.once ? "text" : "";
+    const hint = s.do === "crash" ? '; give the step "once" in its place, or use --crash-when' : "; take it out and give the step a time";
+    if (aim && !(aim === "text" && opt["crash-when"])) return `step ${i + 1} (${s.do}) waits for a write ("${aim}"), which cannot be aimed at here${hint}`;
+    if (DO[s.do] === undefined) return `step ${i + 1} is "${s.do}", which cannot be done here`;
+  }
+  const other = plan.clients.find((c) => c.kind !== "web");
+  return other ? `${other.id} is a ${other.kind} client; only web clients run here` : "";
+}
 
 const DO = {
   async start(c, s) {
@@ -268,7 +281,6 @@ async function play() {
     const c = clients.get(s.on);
     // Messages, Stop and pending rows go to whatever is on the screen.
     if (["send", "stop", "edit", "remove"].includes(s.do) && c?.running) s.chat = [...chats.values()].find((x) => x.id && refOf(x) === c.ref())?.slot ?? s.chat;
-    if (DO[s.do] === undefined) throw new Error(`unknown step ${s.do}`);
     await DO[s.do](c, s, chats.get(s.chat));
     base += now() - from; // a hand takes time; the plan's pauses are counted from when it is done
   }
@@ -322,6 +334,11 @@ async function close() {
 }
 
 async function main() {
+  const why = unsupported();
+  if (why) {
+    console.error(why);
+    process.exit(2);
+  }
   await machine.layOut({ smallDisk: plan.steps.some((s) => s.do === "full") });
   note("machine", "root", machine.root);
   await provider.listen(machine.providerPort);
@@ -329,7 +346,6 @@ async function main() {
   const { chromium } = createRequire(import.meta.url)("playwright");
   browser = await chromium.launch({ headless: !opt.headed });
   for (const c of plan.clients) {
-    if (c.kind !== "web") throw new Error(`${c.id}: only web clients run here`);
     await addClient(c);
   }
   await sleep(2000);

@@ -190,17 +190,14 @@ func (o *options) seeds(bin string, env []string, dir string, from uint64, n int
 	cmd := exec.CommandContext(context.Background(), bin, "-seed", strconv.FormatUint(from, 10), "-n", strconv.Itoa(n), "-j", strconv.Itoa(o.jobs), "-q",
 		"-clients", o.clients, "-results", file, "-limit", limit.String())
 	cmd.Env = env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		if exit := new(exec.ExitError); !errors.As(err, &exit) {
-			return nil, fmt.Errorf("%w: %.300s", err, out)
-		}
+	out, failed := cmd.CombinedOutput()
+	if exit := new(exec.ExitError); failed != nil && !errors.As(failed, &exit) {
+		return nil, fmt.Errorf("%w: %.300s", failed, out)
 	}
 	f, err := os.Open(file)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
 	if err != nil {
-		return nil, err
+		// Problems found also end the simulator with an error, but it writes them down first.
+		return nil, fmt.Errorf("the simulator wrote no results (%w): %.300s", errors.Join(failed, err), out)
 	}
 	defer func() { _ = f.Close() }()
 	var list []finding

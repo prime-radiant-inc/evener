@@ -256,12 +256,16 @@ async function press(page, { testid, label }) {
 // ---- starting a session ----
 
 // Without a text it presses Start for what the form already holds.
-async function start(page, { text, images = [], cwd, model }) {
+async function start(page, { text, images = [], host, cwd, model }) {
   const { document: doc, realm } = page;
   const card = () => find(doc, "[data-testid=spawn-prompt-card]");
   if (card() === null) {
     if (!(await page.click(button(doc, /^new session$/i)))) return refused("no New session control");
     if (!(await realm.until(() => card() !== null, PATIENCE))) return refused("the new-session form did not appear");
+  }
+  if (host !== undefined) {
+    const reason = await chooseHost(page, host);
+    if (reason !== null) return refused(reason);
   }
   if (cwd !== undefined) {
     const shown = find(doc, "[data-testid=spawn-cwd-value]")?.getAttribute("title") ?? "";
@@ -288,6 +292,24 @@ async function start(page, { text, images = [], cwd, model }) {
   if (submit() === null || !enabled(submit())) return refused(find(doc, "[data-testid=spawn-start-reason]")?.textContent ?? "Start is disabled");
   await page.click(submit());
   return taken;
+}
+
+// The form offers a host only while the hub knows more than its own machine, whose id is local.
+async function chooseHost(page, host) {
+  const { document: doc, realm } = page;
+  const summary = find(doc, "[data-testid=spawn-host-summary]")?.closest("summary") ?? null;
+  if (summary === null) return host === "local" ? null : "no host control";
+  await page.click(summary);
+  const list = () => find(doc, "[aria-label='Host options']");
+  if (!(await realm.until(() => list() !== null, PATIENCE))) return "the hosts did not appear";
+  const { options, value } = propsAbove(list(), (p) => p.options !== undefined && p.onConnect !== undefined);
+  const at = options.findIndex((option) => option.id === host);
+  if (at < 0 || !options[at].online || value === host) {
+    await page.click(summary);
+    return value === host ? null : at < 0 ? "the host is not offered" : "the host is offline";
+  }
+  await page.click(find(findAll(list(), "li")[at], "button"));
+  return null;
 }
 
 async function chooseDirectory(page, cwd) {

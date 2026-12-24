@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"runtime/pprof"
 	"simglobals"
@@ -23,46 +24,20 @@ import (
 var programs map[string]kernel.Program
 
 type options struct {
-	root       string
-	echo       bool
-	keep       bool
-	show, cost bool
-	dump       string
-	profile    string
-	steps      string
-	film       string
+	Root    string
+	Echo    bool
+	Keep    bool
+	Show    bool
+	Cost    bool
+	Dump    string
+	Profile string
+	Steps   string
+	Film    string
 }
 
 // Main is the simulator's command line. evener is the program under test.
 func Main(evener func()) {
 	debug.SetGCPercent(-1)
-	var o options
-	seed := flag.Uint64("seed", 1, "first seed")
-	runs := flag.Int("n", 1, "how many seeds to run")
-	jobs := flag.Int("j", 1, "runs at the same time")
-	quiet := flag.Bool("q", false, "print only runs with problems")
-	shrink := flag.Bool("shrink", false, "cut each failing plan down to the steps that matter")
-	planFile := flag.String("plan", "", "run this plan instead of a seed's")
-	results := flag.String("results", "", "append one JSON line per run to this file")
-	flag.StringVar(&o.root, "root", "/dev/shm/evener-dst", "directory for results; the disks of the runs live in RAM")
-	flag.BoolVar(&o.echo, "v", false, "print every event")
-	flag.BoolVar(&o.keep, "keep", false, "copy the disk of the run to <root>/kept")
-	flag.BoolVar(&o.cost, "cost", false, "print what the client hosts spend their time on")
-	flag.BoolVar(&o.show, "show", false, "print the plan and what every client shows at the end")
-	clients := flag.String("clients", "web", "client kinds that may take part")
-	use := flag.String("features", "", "use exactly these features in generated plans, for work on one of them")
-	hostDir := flag.String("hosts", "dst/clients", "directory of the client hosts")
-	flag.StringVar(&o.dump, "dump", "", "at the end, print the goroutines of processes whose label starts with this")
-	flag.StringVar(&o.profile, "cpuprofile", "", "write a CPU profile of the simulator")
-	flag.StringVar(&o.steps, "steps", "", "write the scheduler's decisions to this file")
-	flag.StringVar(&o.film, "film", "", "record what every client shows to this file")
-	limit := flag.Duration("limit", 0, "start no more runs after this long")
-	flag.Parse()
-	if *use != "" {
-		only = strings.Split(*use, ",")
-	}
-
-	kinds := Kinds(strings.Split(*clients, ","))
 	kernel.InitImage = func(p *kernel.Proc) {
 		simglobals.InitAll()
 		os.Args = p.Argv
@@ -72,19 +47,59 @@ func Main(evener func()) {
 		"evener": func(*kernel.Proc) int { evener(); return 0 },
 	}
 	_ = time.Now().Local().String()
+	if os.Getenv(nurseryEnv) != "" {
+		nursery(os.Args[1:])
+	}
 
-	var plan *Plan
+	var o options
+	seed := flag.Uint64("seed", 1, "first seed")
+	runs := flag.Int("n", 1, "how many seeds to run")
+	jobs := flag.Int("j", 1, "runs at the same time")
+	quiet := flag.Bool("q", false, "print only runs with problems")
+	shrink := flag.Bool("shrink", false, "cut each failing plan down to the steps that matter")
+	want := flag.String("want", "", "with -shrink: keep a problem that matches this regular expression, not the first one")
+	planFile := flag.String("plan", "", "run this plan, or every plan in this directory, instead of a seed's")
+	results := flag.String("results", "", "append one JSON line per run to this file")
+	flag.StringVar(&o.Root, "root", "/dev/shm/evener-dst", "directory for results; the disks of the runs live in RAM")
+	flag.BoolVar(&o.Echo, "v", false, "print every event")
+	flag.BoolVar(&o.Keep, "keep", false, "copy the disk of the run to <root>/kept")
+	flag.BoolVar(&o.Cost, "cost", false, "print what the client hosts spend their time on")
+	flag.BoolVar(&o.Show, "show", false, "print the plan and what every client shows at the end")
+	clients := flag.String("clients", "web", "client kinds that may take part (with -plan, those of the plans)")
+	use := flag.String("features", "", "use exactly these features in generated plans, for work on one of them")
+	hostDir := flag.String("hosts", "dst/clients", "directory of the client hosts")
+	flag.StringVar(&o.Dump, "dump", "", "at the end, print the goroutines of processes whose label starts with this")
+	flag.StringVar(&o.Profile, "cpuprofile", "", "write a CPU profile of the simulator")
+	flag.StringVar(&o.Steps, "steps", "", "write the scheduler's decisions to this file")
+	flag.StringVar(&o.Film, "film", "", "record what every client shows to this file")
+	twice := flag.Bool("twice", false, "run every plan twice, at other memory addresses, and report a difference as a problem")
+	shift := flag.Int("shift", 0, "waste this many bytes of memory first; with -steps, this shows where runs of -twice part")
+	limit := flag.Duration("limit", 0, "start no more runs after this long")
+	flag.Parse()
+	if *use != "" {
+		only = strings.Split(*use, ",")
+	}
+
+	kinds := Kinds(strings.Split(*clients, ","))
+	var plans []Plan
 	if *planFile != "" {
-		b, err := os.ReadFile(*planFile)
-		if err != nil {
+		var err error
+		if plans, err = readPlans(*planFile); err != nil {
 			fatal(err)
 		}
-		plan = &Plan{}
-		if err := json.Unmarshal(b, plan); err != nil {
-			fatal(err)
+		*runs *= len(plans)
+		if !given("clients") {
+			kinds = nil
+			for _, p := range plans {
+				for _, c := range p.Clients {
+					if !slices.Contains(kinds, c.Kind) {
+						kinds = append(kinds, c.Kind)
+					}
+				}
+			}
 		}
 	}
-	s := &supervisor{kinds: kinds, hostDir: *hostDir}
+	s := &supervisor{kinds: kinds, hostDir: *hostDir, twice: *twice, shift: *shift}
 	if err := s.open(min(*jobs, max(*runs, 1)), o); err != nil {
 		fatal(err)
 	}
@@ -101,17 +116,41 @@ func Main(evener func()) {
 	bad := 0
 	began := simrt.RealNow()
 	var failed []*Result
+	first := map[int]*Result{} // with -twice: runs whose other half is still to come
+	var again *Plan
 	err := s.run(func() (Plan, bool) {
+		if again != nil {
+			p := *again
+			again = nil
+			return p, true
+		}
 		if next >= *runs || *limit > 0 && simrt.RealNow()-began > int64(*limit) {
 			return Plan{}, false
 		}
 		next++
-		if plan != nil {
-			return *plan, true
+		p := Plan{}
+		if plans != nil {
+			p = plans[(next-1)%len(plans)]
+		} else {
+			p = Generate(*seed+uint64(next-1), kinds)
 		}
-		return Generate(*seed+uint64(next-1), kinds), true
-	}, func(_ int, r *Result) {
-		if len(r.Problems) > 0 || r.Died != "" {
+		if *twice {
+			again = &p
+		}
+		return p, true
+	}, func(n int, r *Result) {
+		if *twice {
+			x := first[n/2]
+			if x == nil {
+				first[n/2] = r
+				return
+			}
+			delete(first, n/2)
+			if x.Trace != r.Trace || x.Sched != r.Sched || x.Died != r.Died {
+				r.Problems = append(r.Problems, Problem{Kind: "harness", Detail: fmt.Sprintf("not repeatable: %d events %s and %d events %s", x.Events, x.Trace, r.Events, r.Trace)})
+			}
+		}
+		if r.bad() {
 			bad++
 			failed = append(failed, r)
 		}
@@ -127,9 +166,14 @@ func Main(evener func()) {
 		fatal(err)
 	}
 	fmt.Printf("%d runs, %d with problems\n", next, bad)
+	s.twice = false
 	if *shrink {
+		var wanted *regexp.Regexp
+		if *want != "" {
+			wanted = regexp.MustCompile(*want)
+		}
 		for _, r := range failed {
-			small, err := s.shrink(r, func(f string, a ...any) { fmt.Printf(f+"\n", a...) })
+			small, err := s.shrink(r, wanted, func(f string, a ...any) { fmt.Printf(f+"\n", a...) })
 			if err != nil {
 				fatal(err)
 			}
@@ -138,6 +182,41 @@ func Main(evener func()) {
 			fmt.Printf("plan %s\n", b)
 		}
 	}
+	if bad > 0 {
+		s.close()
+		os.Exit(1)
+	}
+}
+
+func given(name string) (is bool) {
+	flag.Visit(func(f *flag.Flag) { is = is || f.Name == name })
+	return is
+}
+
+// readPlans reads a plan, or every plan in a directory in the order of their names.
+func readPlans(name string) ([]Plan, error) {
+	files := []string{name}
+	if st, err := os.Stat(name); err != nil {
+		return nil, err
+	} else if st.IsDir() {
+		if files, err = filepath.Glob(filepath.Join(name, "*.json")); err != nil {
+			return nil, err
+		}
+	}
+	plans := []Plan{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		var p Plan
+		if err := json.Unmarshal(b, &p); err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		p.Name = strings.TrimSuffix(filepath.Base(f), ".json")
+		plans = append(plans, p)
+	}
+	return plans, nil
 }
 
 // Result is what a run leaves behind.
@@ -157,13 +236,23 @@ type Result struct {
 	Logged    []string  `json:"logged,omitempty"`
 }
 
+// bad reports whether the run failed: a plan that guards against something
+// fails only when that has come back, or when the plan was not carried out.
+func (r *Result) bad() bool {
+	if r.Died != "" || r.Plan.Guards == "" {
+		return r.Died != "" || len(r.Problems) > 0
+	}
+	guards := regexp.MustCompile(r.Plan.Guards)
+	return slices.ContainsFunc(r.Problems, func(x Problem) bool { return x.Kind == "harness" || guards.MatchString(x.Kind+": "+x.Detail) })
+}
+
 func (r *Result) print() {
 	if r.Died != "" {
-		fmt.Printf("seed %d: the simulator failed: %s\n", r.Plan.Seed, r.Died)
+		fmt.Printf("%s: the simulator failed: %s\n", r.Plan.title(), r.Died)
 		return
 	}
-	fmt.Printf("seed %d: %d events %s, %d switches %s, %.0f s simulated in %.0f ms (clients %.0f ms), %d problems\n",
-		r.Plan.Seed, r.Events, r.Trace, r.Switches, r.Sched, r.Simulated, r.RealMS, r.ClientMS, len(r.Problems))
+	fmt.Printf("%s: %d events %s, %d switches %s, %.0f s simulated in %.0f ms (clients %.0f ms), %d problems\n",
+		r.Plan.title(), r.Events, r.Trace, r.Switches, r.Sched, r.Simulated, r.RealMS, r.ClientMS, len(r.Problems))
 	for _, x := range r.Problems {
 		fmt.Printf("  %.3fs %s: %.1500s\n", float64(x.At)/1e6, x.Kind, x.Detail)
 	}
@@ -184,8 +273,8 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 		}
 	}()
 	began := simrt.RealNow()
-	if o.profile != "" {
-		f, err := os.Create(o.profile)
+	if o.Profile != "" {
+		f, err := os.Create(o.Profile)
 		if err != nil {
 			fatal(err)
 		}
@@ -194,43 +283,43 @@ func child(p Plan, root string, o options, hosts map[string]*Host) (out *Result)
 	}
 	simrt.Enable(Epoch.UnixNano())
 	kernel.Install()
-	if o.steps != "" {
+	if o.Steps != "" {
 		buf := make([]uint64, 1<<22)
 		simrt.Log(buf)
-		defer writeSteps(o.steps, buf)
+		defer writeSteps(o.Steps, buf)
 	}
-	r, err := Execute(p, Config{Seed: p.Seed, Root: root, Echo: o.echo, Keep: o.keep, Film: o.film != ""}, hosts)
+	r, err := Execute(p, Config{Seed: p.Seed, Root: root, Echo: o.Echo, Keep: o.Keep, Film: o.Film != ""}, hosts)
 	if err != nil {
 		return &Result{Plan: p, Died: err.Error()}
 	}
 	w := r.W
-	if o.echo {
+	if o.Echo {
 		for _, path := range slices.Sorted(maps.Keys(w.K.Outside)) {
 			fmt.Println("outside:", path, w.K.Outside[path])
 		}
 	}
-	if o.dump != "" {
+	if o.Dump != "" {
 		for _, p := range w.K.Procs() {
-			if strings.HasPrefix(p.Label, o.dump) {
+			if strings.HasPrefix(p.Label, o.Dump) {
 				fmt.Printf("== %s\n%s\n", p.Label, p.Stacks())
 			}
 		}
 	}
-	if o.show {
+	if o.Show {
 		r.print()
 	}
 	steps, hash, _ := simrt.State()
 	out = &Result{Plan: p, Events: uint64(w.K.Trace.Count), Trace: fmt.Sprintf("%016x", w.K.Trace.Hash), Sched: fmt.Sprintf("%016x", hash),
 		Switches: steps, Simulated: w.Now().Seconds(), Problems: w.Problems, Known: w.Known, Refusals: w.Refusals, Logged: w.logged()}
 	if r.Film != nil {
-		if err := r.Film.write(o.film, r, out.Trace); err != nil {
+		if err := r.Film.write(o.Film, r, out.Trace); err != nil {
 			out.Died = err.Error()
 		}
 	}
 	w.Close()
 	for _, h := range hosts {
 		out.ClientMS += float64(h.Time) / 1e6
-		if o.cost {
+		if o.Cost {
 			for _, op := range slices.Sorted(maps.Keys(h.Cost)) {
 				x := h.Cost[op]
 				fmt.Printf("  %-6s %-22s %6d calls %8.1f ms\n", h.Kind, op, x[0], float64(x[1])/1e6)
@@ -260,12 +349,14 @@ func Execute(p Plan, c Config, hosts map[string]*Host) (*Runner, error) {
 		return nil, err
 	}
 	for _, h := range hosts {
-		h.Time, h.N, h.Cost = 0, 0, map[string][2]int64{}
 		if _, err := h.call(map[string]any{"op": "reset", "seed": p.Seed}); err != nil {
 			return nil, err
 		}
 	}
 	w.Provider.Think = p.Think
+	if p.uses("power") {
+		w.K.First().Volatile()
+	}
 	r := &Runner{W: w, Plan: p}
 	if c.Film {
 		r.Film = newFilm(p)

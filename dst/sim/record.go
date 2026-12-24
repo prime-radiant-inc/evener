@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // Record is a conversation as saved on disk.
@@ -19,6 +20,7 @@ type Record struct {
 // Entry is one saved line.
 type Entry struct {
 	Seq   int
+	At    time.Time
 	Kind  string
 	Turn  string
 	Text  string
@@ -67,15 +69,19 @@ func ReadRecord(file string) (*Record, error) {
 	return r, nil
 }
 
-// parseEntry reads one line. A line that is not an entry has no Kind.
+// parseEntry reads one line. A line that is not an entry has no Kind, nor has
+// a copy: when older history is folded into a summary, what is kept is written
+// again behind the summary, with the number of the entry it repeats.
 func parseEntry(line []byte) (Entry, bool) {
 	var e struct {
 		Kind string `json:"kind"`
 		Seq  int    `json:"seq"`
 		Turn struct {
-			Kind        string `json:"kind"`
-			TurnID      string `json:"turn_id"`
-			Attention   string `json:"attention_id"`
+			Kind        string    `json:"kind"`
+			TurnID      string    `json:"turn_id"`
+			At          time.Time `json:"timestamp"`
+			CopyOf      int       `json:"original_ordinal"`
+			Attention   string    `json:"attention_id"`
 			Communicate struct {
 				EndTurn bool   `json:"end_turn"`
 				CallID  string `json:"call_id"`
@@ -96,10 +102,10 @@ func parseEntry(line []byte) (Entry, bool) {
 	if json.Unmarshal(line, &e) != nil {
 		return Entry{}, false
 	}
-	if e.Kind != "entry" {
+	if e.Kind != "entry" || e.Turn.CopyOf != 0 {
 		return Entry{}, true
 	}
-	x := Entry{Seq: e.Seq, Kind: e.Turn.Kind, Turn: e.Turn.TurnID, Raw: string(line), Attention: e.Turn.Attention, Final: e.Turn.Communicate.EndTurn, Said: e.Turn.Communicate.CallID}
+	x := Entry{Seq: e.Seq, At: e.Turn.At, Kind: e.Turn.Kind, Turn: e.Turn.TurnID, Raw: string(line), Attention: e.Turn.Attention, Final: e.Turn.Communicate.EndTurn, Said: e.Turn.Communicate.CallID}
 	var text []string
 	for _, c := range e.Turn.Message.Content {
 		if c.Text != "" {

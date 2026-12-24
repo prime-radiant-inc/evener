@@ -4,7 +4,6 @@ package sim
 
 import (
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -16,7 +15,7 @@ func (r *Runner) activity() (n int, busy bool) {
 		busy = true
 	}
 	for _, p := range w.K.Procs() {
-		if strings.HasPrefix(p.Label, "sh[") || strings.HasPrefix(p.Label, "bash[") {
+		if name := base(p.Exe); name == "sh" || name == "bash" {
 			busy = true
 		}
 	}
@@ -83,6 +82,11 @@ func (r *Runner) Settle() {
 	if r.vanished > 0 { // clients find out by their heartbeats
 		w.Run(r.vanished+2*time.Minute-w.Now(), nil)
 	}
+	r.each(func(f *Feature) {
+		if f.Settle != nil {
+			f.Settle(r)
+		}
+	})
 	r.retryFirst()
 	r.settled()
 	for _, c := range w.Clients {
@@ -94,6 +98,12 @@ func (r *Runner) Settle() {
 	r.settled()
 	if r.Plan.Wake {
 		r.wake()
+	}
+	if len(r.spoils) > 0 {
+		// Healthy work goes on beside what is damaged. What cannot be done
+		// without the damaged file is given up after some minutes.
+		r.checkWork(false)
+		w.Run(7*time.Minute, nil)
 	}
 	r.listen(2 * time.Minute)
 }
@@ -131,6 +141,7 @@ func (r *Runner) settled() {
 	if !r.quiet(20*time.Second, 5*time.Minute) && !r.W.stopped() {
 		r.W.fault("busy", "still working 5 minutes after the last disturbance")
 	}
+	r.files.look()
 }
 
 // scrollUp loads the older part of a long conversation, page by page.

@@ -14,6 +14,17 @@ import (
 // seed uses only some of them, so that rare ones get whole runs to themselves.
 type Feature struct {
 	Name string
+	// Apart draws whether a seed uses the feature from numbers of its own, so
+	// that the plans of all other seeds stay what they were without it.
+	Apart bool
+	// Setup changes the installation before anything of it runs, Ready waits
+	// for it to be complete, and Settle repairs what the feature broke.
+	Setup  func(r *Runner) error
+	Ready  func(r *Runner)
+	Settle func(r *Runner)
+	// Begin changes the step that starts a conversation and says how long
+	// people wait for it, in ms.
+	Begin func(g *generator, s *Step) int64
 	// Script writes one bracket of a user message, without the brackets, such
 	// as "task 3 10". Its first word is a key of Model. ScriptWeight compares
 	// with the built-in brackets, which add up to 100.
@@ -21,6 +32,11 @@ type Feature struct {
 	ScriptWeight int
 	// Model answers one round of a turn for a bracket.
 	Model map[string]func(t *Round, d directive)
+	// Side answers a request outside of any conversation, or reports that the
+	// prompt is not for it.
+	Side func(p *Provider, prompt string) (string, bool)
+	// Settings are lines for the launch.toml of the installation.
+	Settings func(g *generator) string
 	// User and Fault make a step of client c, or report that there is none to
 	// make now. The weights compare with the built-in steps, which add up to
 	// 100.
@@ -79,6 +95,15 @@ func (t *Round) Text(text string) {
 
 // ID names a call of this round uniquely in the run.
 func (t *Round) ID(i int) string { return fmt.Sprintf("%s.%d.%d#%d", t.Marker, t.Round, i, t.Try) }
+
+// each calls f for the features of the plan.
+func (r *Runner) each(do func(f *Feature)) {
+	for _, f := range features {
+		if slices.Contains(r.Plan.Uses, f.Name) {
+			do(f)
+		}
+	}
+}
 
 func modelVerb(verb string) func(t *Round, d directive) {
 	for _, f := range features {

@@ -51,7 +51,7 @@ func (e Entry) marks() []string {
 // markersIn lists the user messages that a text consists of.
 func markersIn(text string) []string {
 	var out []string
-	for _, m := range message.FindAllStringSubmatch(text, -1) {
+	for _, m := range message.FindAllStringSubmatch(report.ReplaceAllString(text, ""), -1) {
 		out = append(out, m[1])
 	}
 	return out
@@ -77,6 +77,8 @@ func (r *Runner) Check() {
 		records[c.Slot] = rec
 	}
 	r.checkFiles()
+	r.files.check()
+	r.checkState()
 	r.checkWire()
 	r.checkLogs()
 	e := &Evidence{Records: records}
@@ -88,11 +90,12 @@ func (r *Runner) Check() {
 	r.checkCommands(records)
 	r.checkRequests(records)
 	r.checkDeliveries(records)
-	for _, f := range features {
-		if f.Check != nil && slices.Contains(r.Plan.Uses, f.Name) {
+	r.checkWork(true)
+	r.each(func(f *Feature) {
+		if f.Check != nil {
 			f.Check(r, e)
 		}
-	}
+	})
 }
 
 func (r *Runner) chats() []*Chat {
@@ -231,11 +234,14 @@ func listLines(list []Listed) []string {
 // diffRows compares two lists of rows. A body that only one side has loaded is
 // no difference.
 func diffRows(a, b []Row) string {
-	partial := map[string]bool{}
+	partial, texts := map[string]bool{}, map[string]string{}
 	for _, x := range append(slices.Clone(a), b...) {
-		if x.Partial {
+		// Of a message over 16 KiB, a list of rows holds only the beginning.
+		y, both := texts[x.Key]
+		if x.Partial || both && max(len(x.Text), len(y)) > 16<<10 && (strings.HasPrefix(x.Text, y) || strings.HasPrefix(y, x.Text)) {
 			partial[x.Key] = true
 		}
+		texts[x.Key] = x.Text
 	}
 	return diff(rowLines(a, partial), rowLines(b, partial))
 }
@@ -345,12 +351,13 @@ func (r *Runner) checkRecords(records map[int]*Record, owner map[string]int) {
 func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string]*PaneState) {
 	w := r.W
 	saved := map[string]int{}
+	entry := map[string]Entry{}
 	for _, c := range r.chats() {
 		if rec := records[c.Slot]; rec != nil {
 			for i, e := range rec.Entries {
 				if e.Kind == "USER_INPUT" || e.Kind == "STEERING" {
 					for _, m := range markersIn(e.Text) {
-						saved[m] = i + 1
+						saved[m], entry[m] = i+1, e
 					}
 				}
 			}
@@ -383,6 +390,9 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		}
 	}
 	r.checkRefusals(kept)
+	if r.Plan.Name != "" && !slices.ContainsFunc(r.Sent, func(s *Submission) bool { return s.Taken }) {
+		w.fault("harness", "no message of this plan was taken, so it shows nothing")
+	}
 	type lane struct {
 		client string
 		chat   int
@@ -400,7 +410,14 @@ func (r *Runner) checkMessages(records map[int]*Record, shown map[int]map[string
 		if s.Mode == "" && s.Taken && saved[s.Marker] != 0 {
 			k := lane{s.Client, s.Chat}
 			if p := last[k]; p != nil && saved[p.Marker] > saved[s.Marker] && !r.stoppedBetween(s.Chat, p.At, s.At) {
-				w.fault("order", fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat))
+				what := fmt.Sprintf("%s sent %s before %s in chat %d, but they are saved the other way round", s.Client, p.Marker, s.Marker, s.Chat)
+				if a, b := entry[p.Marker], entry[s.Marker]; a.Kind == "STEERING" && b.Kind == "USER_INPUT" && a.Turn == b.Turn {
+					// docs/product/session-input.md: pending steering rides in
+					// the prompt of the next queued message, after its text.
+					w.known("steering rides behind", what)
+				} else {
+					w.fault("order", what)
+				}
 			}
 			last[k] = s
 		}
@@ -417,7 +434,11 @@ func (r *Runner) stoppedBetween(chat int, from, to int64) bool {
 // accepted returns the messages that daemons have taken over but not finished.
 func (r *Runner) accepted() map[string]bool {
 	out := map[string]bool{}
-	files, _ := filepath.Glob(r.W.path("home/.local/state/evener/projects/*/mutations/*.json"))
+	var files []string
+	for _, root := range r.W.roots() {
+		some, _ := filepath.Glob(filepath.Join(root, "home/.local/state/evener/projects/*/mutations/*.json"))
+		files = append(files, some...)
+	}
 	for _, f := range files {
 		var j struct {
 			Journal map[string]struct {
@@ -484,12 +505,18 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 				}
 			}
 		}
-		for _, e := range rec.Entries {
+		for i, e := range rec.Entries {
+			end := w.Now() // until the next entry was saved
+			if i+1 < len(rec.Entries) {
+				end = rec.Entries[i+1].At.Sub(Epoch)
+			}
 			for _, x := range e.Calls {
 				if x.Result {
 					continue
 				}
-				if n := results[x.ID]; n != 1 && !(n == 0 && c.Daemon != nil && c.Daemon.Exited) { // resuming the session settles it
+				if n := results[x.ID]; n == 0 && w.hadBadDisk(e.At.Sub(Epoch), end) {
+					w.known("R01", fmt.Sprintf("the result of tool call %s (%s) in chat %d met a disk that took nothing", x.ID, x.Name, c.Slot))
+				} else if n != 1 && !(n == 0 && c.Daemon != nil && c.Daemon.Exited) { // resuming the session settles it
 					kind := "lost"
 					if n > 1 {
 						kind = "repeated"
@@ -508,7 +535,12 @@ func (r *Runner) checkAnswers(records map[int]*Record) {
 		if c.Side || !c.Done || c.Marker == "" || c.Marker[0] != 'm' || count[AnswerMark(c)] > 0 || r.disturbed(c) {
 			continue
 		}
-		w.fault("lost", fmt.Sprintf("answer %s, given at %.3fs, is not saved", AnswerMark(c), float64(c.At)/1e6))
+		what := fmt.Sprintf("answer %s, given at %.3fs, is not saved", AnswerMark(c), float64(c.At)/1e6)
+		if w.hadBadDisk(time.Duration(c.At)*time.Microsecond, time.Duration(c.Ended)*time.Microsecond+time.Second) {
+			w.known("R01", what)
+			continue
+		}
+		w.fault("lost", what)
 	}
 }
 
@@ -584,13 +616,15 @@ func (r *Runner) stoppedChat(c *Chat) bool {
 
 // checkFiles looks for leftovers that later runs would trip over.
 func (r *Runner) checkFiles() {
-	home := r.W.path("home/.local/state/evener")
-	_ = filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
-		if err == nil && strings.Contains(d.Name(), ".corrupt") {
-			r.W.fault("rewritten", "the product found a damaged file: "+strings.TrimPrefix(path, home))
-		}
-		return nil
-	})
+	for _, root := range r.W.roots() {
+		home := filepath.Join(root, "home/.local/state/evener")
+		_ = filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
+			if err == nil && strings.Contains(d.Name(), ".corrupt") {
+				r.W.fault("rewritten", "the product found a damaged file: "+strings.TrimPrefix(path, home))
+			}
+			return nil
+		})
+	}
 }
 
 // watchProcesses records process deaths. A process that nobody disturbed must

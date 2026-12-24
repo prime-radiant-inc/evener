@@ -23,19 +23,53 @@ type Refusal struct {
 	Outcome string  `json:"outcome,omitempty"`
 	Retry   string  `json:"retry,omitempty"`
 	Message string  `json:"message"`
+	Thread  string  `json:"thread,omitempty"`
+	Answer  bool    `json:"answer,omitempty"` // it carried the answer to a question
+	Asked   int64   `json:"asked"`
 	At      int64   `json:"at"`
 	Quiet   float64 `json:"quiet"` // seconds since something was last broken or repaired
 }
 
+// ask is a request that waits for its answer.
+type ask struct {
+	method, thread string
+	answer         bool
+	at             int64
+}
+
 // asked remembers what a client asked for on a connection.
-func (s *socket) asked(data string) {
+func (c *Client) asked(s *socket, data string) {
 	var m struct {
 		ID     json.Number `json:"id"`
 		Method string      `json:"method"`
+		Params struct {
+			Ref      string `json:"ref"`
+			Revision *int64 `json:"expectedAskRevision"`
+		} `json:"params"`
 	}
 	if json.Unmarshal([]byte(data), &m) == nil && m.ID != "" && m.Method != "" {
-		s.methods[m.ID.String()] = m.Method
+		s.asks[m.ID.String()] = ask{m.Method, m.Params.Ref, m.Params.Revision != nil, c.w.Now().Microseconds()}
 	}
+}
+
+// told notes when any client first heard that a conversation became busy.
+func (w *World) told(data []byte) {
+	var m struct {
+		Params struct {
+			Ref    string `json:"ref"`
+			Status struct {
+				Type string `json:"type"`
+			} `json:"status"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(data, &m) != nil {
+		return
+	}
+	busy := m.Params.Status.Type == "active"
+	if busy && !w.busy[m.Params.Ref] {
+		w.began[m.Params.Ref] = append(w.began[m.Params.Ref], w.Now().Microseconds())
+	}
+	w.busy[m.Params.Ref] = busy
 }
 
 // answered looks at a message from the hub and notes a refusal.
@@ -54,16 +88,19 @@ func (c *Client) answered(s *socket, data []byte) {
 		} `json:"error"`
 	}
 	head := data[:min(len(data), 60)]
+	if strings.Contains(string(head), `"thread/status/changed"`) {
+		c.w.told(data)
+	}
 	if !strings.Contains(string(head), `"id":`) || json.Unmarshal(data, &m) != nil || m.ID == "" {
 		return
 	}
-	method := s.methods[m.ID.String()]
-	delete(s.methods, m.ID.String())
+	from := s.asks[m.ID.String()]
+	delete(s.asks, m.ID.String())
 	if m.Error == nil {
 		return
 	}
 	e := m.Error
-	c.w.Refusals = append(c.w.Refusals, Refusal{Method: method, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
+	c.w.Refusals = append(c.w.Refusals, Refusal{Method: from.method, Thread: from.thread, Answer: from.answer, Asked: from.at, Client: c.ID, Code: e.Code, Info: e.Data.Info, Cause: e.Data.Cause,
 		Outcome: e.Data.Outcome, Retry: e.Data.Retry, Message: template(e.Message), At: c.w.Now().Microseconds(), Quiet: c.w.quiet()})
 }
 
@@ -89,8 +126,11 @@ func template(line string) string {
 // logged returns what the hub and the daemons wrote to their logs, as
 // templates.
 func (w *World) logged() []string {
-	files, _ := filepath.Glob(w.path("home/.local/state/evener/run/logs/*.log"))
-	files = append(files, w.path("log/hub.log"))
+	var files []string
+	for _, root := range w.roots() {
+		some, _ := filepath.Glob(filepath.Join(root, "home/.local/state/evener/run/logs/*.log"))
+		files = append(append(files, some...), filepath.Join(root, "log/hub.log"))
+	}
 	var out []string
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -117,36 +157,43 @@ func (r *Runner) checkWire() {
 	w := r.W
 	for _, x := range w.Refusals {
 		at := time.Duration(x.At) * time.Microsecond
-		if !slices.Contains(wordy, x.Method) || x.Retry == "automatic" || x.Info == "mutationOutcomeUnknown" || r.hadBadDisk(at-time.Minute, at) {
+		if !slices.Contains(wordy, x.Method) || x.Retry == "automatic" || x.Info == "mutationOutcomeUnknown" || r.W.hadBadDisk(at-time.Minute, at) {
+			continue
+		}
+		// The other machine may be away: the client keeps the words and says so.
+		if strings.HasPrefix(x.Message, "remote hub unavailable") && !r.calm(at, 3*time.Minute, 0) {
 			continue
 		}
 		what := fmt.Sprintf("the hub refused %s of %s for good: %s (%s)", x.Method, x.Client, x.Message, x.Info)
 		if x.Method == "turn/start" && x.Info == "conflict" && r.together(x) {
-			w.known("two senders", what)
+			w.known("another turn began", what)
 			continue
 		}
 		w.fault("refused", what)
 	}
 }
 
-// together reports whether another client sent something just before x was
-// refused: only one of two messages sent at the same moment starts a turn.
+// together reports whether a turn began at the moment when x was sent, for
+// somebody else's message or for a report of background work, so that the
+// person could not know. An answer has its turn to itself.
 func (r *Runner) together(x Refusal) bool {
-	return slices.ContainsFunc(r.Sent, func(s *Submission) bool {
+	return !x.Answer && (slices.ContainsFunc(r.W.began[x.Thread], func(at int64) bool {
+		return at > x.Asked-1e6 && at < x.At+3e6
+	}) || slices.ContainsFunc(r.Sent, func(s *Submission) bool {
 		return s.Taken && s.Client != x.Client && s.At <= x.At && s.At > x.At-3e6
-	})
+	}))
 }
 
 // complaint matches a log line that tells of a failure.
 var complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure|s)?|cannot|can't|could not|corrupt(ed)?|invalid|malformed|unreadable|panic|lost|skipp(ed|ing))\b`)
 
 // expected holds complaints that say nothing about saved work.
-var expected = regexp.MustCompile(`keepalive ping failed|error: context canceled|dangling alias|navigation build event=completed`)
+var expected = regexp.MustCompile(`keepalive ping failed|error: context canceled|dangling alias|navigation build event=completed|sshconn: host \S+ state=reconnecting`)
 
 // checkLogs reports failures that the hub or a daemon noticed by itself while
 // its disk was sound.
 func (r *Runner) checkLogs() {
-	if r.hadBadDisk(0, r.W.Now()) {
+	if r.W.hadBadDisk(0, r.W.Now()) {
 		return
 	}
 	for _, line := range r.W.logged() {

@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -26,6 +27,7 @@ type Submission struct {
 	// Withdrawn is set when the user took the message back or replaced it.
 	Withdrawn string `json:"withdrawn,omitempty"`
 	starting  bool   // the first message of a new session
+	text      string // as planned
 	boot      int    // which start of the client took it
 }
 
@@ -36,6 +38,7 @@ type Chat struct {
 	ID     string // session id, once the daemon has written it
 	File   string
 	Daemon *kernel.Proc
+	Host   string // the machine it runs on; "" is the hub's own
 }
 
 // Runner carries out a plan.
@@ -54,6 +57,8 @@ type Runner struct {
 	answered map[string]time.Duration                // by client and batch: when a question was answered
 	vanished time.Duration                           // when connections last led nowhere
 	tookBy   map[string]*Client                      // by marker: the client that last took it
+	files    ledger
+	spoils   []spoiled
 }
 
 type restore struct {
@@ -103,6 +108,15 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 	r.Chats = map[int]*Chat{}
 	r.links = map[string]*kernel.Link{}
 	r.setupNetwork()
+	var err error
+	r.each(func(f *Feature) {
+		if f.Setup != nil && err == nil {
+			err = f.Setup(r)
+		}
+	})
+	if err != nil {
+		return err
+	}
 	r.watch()
 	r.watchProcesses()
 	if r.Film != nil {
@@ -115,6 +129,11 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 		if f := r.acting[id]; f != nil {
 			delete(r.acting, id)
 			f(taken, why)
+		}
+	}
+	if r.Plan.Settings != "" {
+		if err := w.file("home/.config/evener/launch.toml", r.Plan.Settings, 0o600); err != nil {
+			return err
 		}
 	}
 	if err := w.StartProvider(); err != nil {
@@ -138,6 +157,11 @@ func (r *Runner) Begin(hosts map[string]*Host) error {
 		}
 	}
 	w.Run(2*time.Second, nil)
+	r.each(func(f *Feature) {
+		if f.Ready != nil {
+			f.Ready(r)
+		}
+	})
 	return nil
 }
 
@@ -168,7 +192,9 @@ var transcriptFile = regexp.MustCompile(`/sessions/([0-9A-Za-z]+)\.transcript\.j
 
 // watch learns which session and daemon belong to each conversation.
 func (r *Runner) watch() {
+	r.files = ledger{w: r.W, books: map[string]*book{}}
 	r.W.K.Trace.OnWrite = func(p *kernel.Proc, path string, data []byte) {
+		r.files.wrote(path, data)
 		if r.noise != nil {
 			r.noise.Writes++
 			r.noise.Files[r.W.K.Short(path)]++
@@ -225,13 +251,20 @@ func (r *Runner) Do(s Step) {
 	}
 	switch s.Do {
 	case "start":
-		r.Chats[s.Chat] = &Chat{Slot: s.Chat, First: markerOf(s.Text)}
-		r.submit(c, s, map[string]any{"do": "start", "text": s.Text, "cwd": w.path("work")})
+		r.Chats[s.Chat] = &Chat{Slot: s.Chat, First: markerOf(s.Text), Host: s.Host}
+		form := map[string]any{"do": "start", "text": s.Text, "cwd": w.path("home/work")}
+		if w.Far != nil {
+			form["host"], form["cwd"] = cmp.Or(s.Host, "local"), filepath.Join(w.Root, s.Host, "home/work")
+		}
+		if c != nil && c.Host.Kind == "expo" { // its form asks for a model only by refusing to start
+			form["model"] = "sim/sim-1"
+		}
+		r.submit(c, s, form)
 	case "send":
 		r.submit(c, s, map[string]any{"do": "send", "text": s.Text, "mode": orAuto(s.Mode)})
 	case "open":
 		if chat != nil && chat.ID != "" {
-			r.act(c, map[string]any{"do": "open", "session": "local:" + chat.ID})
+			r.act(c, map[string]any{"do": "open", "session": r.refOf(chat)})
 		}
 	case "leave":
 		r.act(c, map[string]any{"do": s.Do})
@@ -246,11 +279,11 @@ func (r *Runner) Do(s Step) {
 		}
 	case "rename":
 		if chat != nil && chat.ID != "" {
-			r.act(c, map[string]any{"do": "rename", "session": "local:" + chat.ID, "title": s.Text})
+			r.act(c, map[string]any{"do": "rename", "session": r.refOf(chat), "title": s.Text})
 		}
 	case "archive":
 		if chat != nil && chat.ID != "" {
-			r.act(c, map[string]any{"do": "archive", "session": "local:" + chat.ID})
+			r.act(c, map[string]any{"do": "archive", "session": r.refOf(chat)})
 		}
 	case "answer":
 		if s.When != nil && s.When.For > 0 { // the question may still be on its way
@@ -328,7 +361,7 @@ func (r *Runner) Do(s Step) {
 // faultSteps are the steps that disturb the installation.
 var faultSteps = map[string]bool{
 	"kill": true, "term": true, "crash": true, "restart": true, "cut": true, "vanish": true, "stall": true, "reload": true, "hide": true,
-	"full": true, "slowdisk": true,
+	"full": true, "slowdisk": true, "power": true,
 }
 
 func arm(p *kernel.Proc, s Step, at kernel.CrashPoint) {
@@ -346,6 +379,14 @@ func orAuto(mode string) string {
 	return mode
 }
 
+// startHub starts the hub again, if there is a machine to run it.
+func (r *Runner) startHub() {
+	if r.W.Hub.Exited && !r.W.Off {
+		r.Restarts++
+		_ = r.W.StartHub()
+	}
+}
+
 // stopHub ends the hub some way and starts it again later, as its service
 // manager would.
 func (r *Runner) stopHub(s Step, stop func(p *kernel.Proc)) {
@@ -361,12 +402,7 @@ func (r *Runner) stopHub(s Step, stop func(p *kernel.Proc)) {
 		}
 		if x == p {
 			w.K.OnExit = prev
-			r.later("start hub", s.For, func() {
-				if w.Hub.Exited {
-					r.Restarts++
-					_ = w.StartHub()
-				}
-			})
+			r.later("start hub", s.For, r.startHub)
 		}
 	}
 	stop(p)
@@ -397,7 +433,8 @@ func (r *Runner) actThen(c *Client, action map[string]any, done func(taken bool,
 }
 
 func (r *Runner) submit(c *Client, s Step, action map[string]any) {
-	x := &Submission{Marker: markerOf(s.Text), Client: s.On, Chat: s.Chat, Mode: s.Mode, At: r.W.Now().Microseconds()}
+	x := &Submission{Marker: markerOf(s.Text), Client: s.On, Chat: s.Chat, Mode: s.Mode, At: r.W.Now().Microseconds(), text: s.Text}
+	attach(action, s.Text)
 	r.Sent = append(r.Sent, x)
 	if c == nil || !c.Running() {
 		x.Why = "the client is not running"
@@ -414,7 +451,7 @@ func (r *Runner) submit(c *Client, s Step, action map[string]any) {
 		if taken {
 			r.tookBy[x.Marker] = c
 		} else {
-			r.refused(c, "take message "+x.Marker, why)
+			r.refused(c, cmp.Or(map[bool]string{true: "start"}[x.starting], "take message "+x.Marker), why)
 		}
 		r.W.K.Trace.Note(x.Client, "sent", fmt.Sprintf("%s taken=%v %s", x.Marker, taken, why))
 	}
@@ -589,7 +626,8 @@ func (r *Runner) pending(c *Client, s Step) {
 	was := markerOf(row.Text)
 	action, how := map[string]any{"do": "remove-pending", "key": row.Key}, "removed"
 	if s.Do == "edit" {
-		action, how = map[string]any{"do": "edit-pending", "key": row.Key, "text": s.Text}, "edited"
+		action, how = map[string]any{"do": "edit-pending", "key": row.Key}, "edited"
+		attach(action, s.Text)
 	}
 	done := func(taken bool, _ string) {
 		if !taken {
@@ -640,6 +678,9 @@ func (r *Runner) await(s Step) time.Duration {
 		return time.Since(start)
 	}
 	p := w.Hub
+	if s.When.On == farHost && w.Far != nil {
+		p = w.Far.Hub()
+	}
 	if s.When.On == "daemon" {
 		c := r.Chats[s.Chat]
 		if c == nil {
@@ -674,6 +715,7 @@ func (r *Runner) Play() {
 		if w.stopped() {
 			return
 		}
+		r.files.look()
 		r.Do(s)
 	}
 	w.Run(time.Second, nil)
@@ -688,6 +730,6 @@ func (w *World) stopped() bool {
 	return false
 }
 
-func (r *Runner) refOf(c *Chat) string { return "local:" + c.ID }
+func (r *Runner) refOf(c *Chat) string { return cmp.Or(c.Host, "local") + ":" + c.ID }
 
 func base(path string) string { return filepath.Base(path) }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -13,14 +14,24 @@ import (
 // the same run, event for event. A plan is generated from a seed, and a
 // failing one is cut down to the steps that matter.
 type Plan struct {
-	Seed    uint64       `json:"seed"`            // interleaving, delays and random bytes
-	Yield   int          `json:"yield,omitempty"` // how often a goroutine is interrupted, in 1/1000
-	Slow    int          `json:"slow,omitempty"`  // extra network delay, in ms
-	Think   int          `json:"think,omitempty"` // the longest time the model takes to begin an answer, in ms
-	Clients []ClientPlan `json:"clients"`
-	Steps   []Step       `json:"steps"`
-	Uses    []string     `json:"uses,omitempty"` // features, see Feature
-	Wake    bool         `json:"wake,omitempty"` // at the end, the person goes on in every conversation whose daemon died
+	Name     string       `json:"name,omitempty"`  // of the file it came from
+	Seed     uint64       `json:"seed"`            // interleaving, delays and random bytes
+	Yield    int          `json:"yield,omitempty"` // how often a goroutine is interrupted, in 1/1000
+	Slow     int          `json:"slow,omitempty"`  // extra network delay, in ms
+	Think    int          `json:"think,omitempty"` // the longest time the model takes to begin an answer, in ms
+	Clients  []ClientPlan `json:"clients"`
+	Steps    []Step       `json:"steps"`
+	Uses     []string     `json:"uses,omitempty"`     // features, see Feature
+	Settings string       `json:"settings,omitempty"` // how the owner has set up sessions, as a launch.toml
+	Guards   string       `json:"guards,omitempty"`   // the problems that the plan is kept for, as a regular expression; other ones do not make it fail
+	Wake     bool         `json:"wake,omitempty"`     // at the end, the person goes on in every conversation whose daemon died
+}
+
+func (p Plan) title() string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return "seed " + strconv.FormatUint(p.Seed, 10)
 }
 
 // ClientPlan is a device that takes part.
@@ -36,6 +47,7 @@ type Step struct {
 	Do   string `json:"do"`
 	On   string `json:"on,omitempty"`   // client, or process: hub, provider, daemon
 	Chat int    `json:"chat,omitempty"` // which conversation, from 1
+	Host string `json:"host,omitempty"` // the machine a new conversation runs on; "" is the hub's own
 	Text string `json:"text,omitempty"`
 	Mode string `json:"mode,omitempty"`
 	N    int    `json:"n,omitempty"`
@@ -107,7 +119,12 @@ func Generate(seed uint64, kinds Kinds) Plan {
 	var uses []*Feature
 	often := []int{0, 15, 40, 100}[r.weighted([]int{25, 35, 30, 10})]
 	for _, f := range features {
-		if (len(only) == 0 && r.one(often)) || slices.Contains(only, f.Name) {
+		draw := &r
+		if f.Apart {
+			own := rng(mix(seed ^ 0xa9a47))
+			draw = &own
+		}
+		if (len(only) == 0 && draw.one(often)) || slices.Contains(only, f.Name) {
 			uses = append(uses, f)
 			p.Uses = append(p.Uses, f.Name)
 		}
@@ -119,6 +136,12 @@ func Generate(seed uint64, kinds Kinds) Plan {
 		p.Slow = r.in(5, 400)
 	}
 	p.Think = r.pickInt(0, 0, 200, 3000, 20000)
+	g := &generator{r: &r, p: &p, features: uses, down: map[string]int64{}}
+	for _, f := range uses {
+		if f.Settings != nil {
+			p.Settings += f.Settings(g)
+		}
+	}
 	n := []int{1, 2, 2, 3}[r.n(4)]
 	for i := range n {
 		c := ClientPlan{Kind: kinds[r.n(len(kinds))]}
@@ -128,7 +151,7 @@ func Generate(seed uint64, kinds Kinds) Plan {
 		}
 		p.Clients = append(p.Clients, c)
 	}
-	g := &generator{r: &r, p: &p, features: uses, open: make([]int, n), down: map[string]int64{}, races: r.pickInt(0, 0, 10, 50)}
+	g.open, g.races = make([]int, n), r.pickInt(0, 0, 10, 50)
 	g.run()
 	p.Wake = r.one(50)
 	return p
@@ -155,6 +178,31 @@ type generator struct {
 	races    int // how many steps wait for a process to be busy, in percent
 	last     int // the conversation that somebody spoke in last
 	lastBy   int // and the client they used
+}
+
+// provoke does something just before a fault, so that the fault finds it half
+// done.
+func (g *generator) provoke() {
+	if g.r.one(50) {
+		return
+	}
+	g.user()
+	switch g.r.n(3) {
+	case 0:
+		g.at += int64(g.r.in(0, 10))
+	case 1:
+		g.at += int64(g.r.in(10, 150))
+	default:
+		g.at += int64(g.r.in(150, 2500))
+	}
+}
+
+// victim picks the client a fault hits: mostly the one in use.
+func (g *generator) victim() int {
+	if g.r.one(70) {
+		return g.lastBy
+	}
+	return g.r.n(len(g.p.Clients))
 }
 
 // target picks the conversation a fault hits: mostly the one in use.
@@ -185,7 +233,7 @@ func (g *generator) react() {
 		return
 	}
 	id, chat := g.p.Clients[c].ID, g.open[c]
-	switch r.weighted([]int{60, 10, 12, 8, 10}) {
+	switch r.weighted([]int{50, 10, 12, 8, 20}) {
 	case 0:
 		g.send(c, chat, r.pick("", "", "queue"))
 	case 1:
@@ -195,6 +243,9 @@ func (g *generator) react() {
 	case 3:
 		g.add(Step{Do: "stop", On: id, Chat: chat})
 	default:
+		if g.feature(c, func(f *Feature) []Move { return f.User }) {
+			return
+		}
 		g.user()
 	}
 }
@@ -297,6 +348,7 @@ func (g *generator) run() {
 		left := steps - i
 		if faults > 0 && r.n(left) < faults {
 			faults--
+			g.provoke()
 			g.fault()
 			for r.one(45) {
 				g.react()
@@ -309,7 +361,15 @@ func (g *generator) run() {
 
 func (g *generator) start(c int) {
 	g.chats++
-	g.add(Step{Do: "start", On: g.p.Clients[c].ID, Chat: g.chats, Text: g.text()})
+	s := Step{Do: "start", On: g.p.Clients[c].ID, Chat: g.chats, Text: g.text()}
+	wait := int64(0)
+	for _, f := range g.features {
+		if f.Begin != nil {
+			wait += f.Begin(g, &s)
+		}
+	}
+	g.add(s)
+	g.at += wait
 	g.open[c] = g.chats
 	g.last, g.lastBy = g.chats, c
 }
@@ -385,7 +445,7 @@ func (g *generator) hold() int64 {
 
 func (g *generator) fault() {
 	r := g.r
-	i := r.n(len(g.p.Clients))
+	i := g.victim()
 	if g.feature(i, func(f *Feature) []Move { return f.Fault }) {
 		return
 	}

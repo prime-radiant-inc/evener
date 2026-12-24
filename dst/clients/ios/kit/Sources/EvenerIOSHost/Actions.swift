@@ -358,6 +358,19 @@ extension Phone {
     private func start(_ action: JSON) async throws -> JSON {
         let launch = try await openForm()
         guard try await see({ !launch.submitting && launch.isReady }) else { throw Refused("the form is not ready") }
+        if let host = action["host"]?.string, host != launch.source {
+            // The form lists the hub's other machines once the hub has said
+            // which it has, and an offline one cannot be chosen.
+            _ = try await see(within: 5) { launch.hosts != nil }
+            switch HostReach(host: host, rows: launch.hosts) {
+            case .offline, .missing: throw Refused("the host is offline")
+            case .local, .connected, .pending: break
+            }
+            Task { await launch.changeHost(host) }
+            guard try await see({ launch.source == host && !launch.movingHost }) else {
+                throw Refused("the host was not taken")
+            }
+        }
         if let cwd = action["cwd"]?.string, cwd != launch.cwd { try await choose(folder: cwd, in: launch) }
         // The form offers the hub's default model whether or not the hub has
         // one, so a person who names no model looks for one when it has not.
