@@ -17,7 +17,7 @@ import time
 from fakehub import REF, FakeHub, Refusal
 
 HERE = pathlib.Path(__file__).resolve().parent
-TOKEN = "0123456789abcdef0123456789abcdef"
+TOKEN = "0" * 32
 START = 1767603600000
 
 

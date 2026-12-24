@@ -253,6 +253,9 @@ func (r *Runner) Do(s Step) {
 			r.act(c, map[string]any{"do": "archive", "session": "local:" + chat.ID})
 		}
 	case "answer":
+		if s.When != nil && s.When.For > 0 { // the question may still be on its way
+			r.asks(c, ms2(int(s.When.For)))
+		}
 		r.answer(c, s.N)
 	case "remove", "edit":
 		r.pending(c, s)
@@ -610,23 +613,30 @@ func (r *Runner) withdraw(marker, how string) {
 	}
 }
 
+// asks waits until the client shows a question, but no longer than limit.
+func (r *Runner) asks(c *Client, limit time.Duration) {
+	seen := -1
+	r.W.Run(limit, func() bool {
+		if c == nil || c.did == seen {
+			return c == nil
+		}
+		seen = c.did
+		v := c.Look()
+		return v != nil && v.Open != nil && len(v.Open.Questions) > 0
+	})
+}
+
 // await lets the installation run until the condition of a step holds, and
 // returns how long that took.
 func (r *Runner) await(s Step) time.Duration {
 	w, start := r.W, time.Now()
 	if c := r.client(s.When.On); c != nil {
-		from, seen := c.frames, -1
-		w.Run(ms2(int(s.When.Limit)), func() bool {
-			if s.When.Ask {
-				if c.did == seen {
-					return false
-				}
-				seen = c.did
-				v := c.Look()
-				return v != nil && v.Open != nil && len(v.Open.Questions) > 0
-			}
-			return c.frames >= from+s.When.Op
-		})
+		if s.When.Ask {
+			r.asks(c, ms2(int(s.When.Limit)))
+			return time.Since(start)
+		}
+		from := c.frames
+		w.Run(ms2(int(s.When.Limit)), func() bool { return c.frames >= from+s.When.Op })
 		return time.Since(start)
 	}
 	p := w.Hub

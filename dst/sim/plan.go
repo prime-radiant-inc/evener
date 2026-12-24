@@ -348,7 +348,11 @@ func (g *generator) user() {
 		g.marker++
 		g.last, g.lastBy = chat, c
 		g.add(Step{Do: "send", On: id, Chat: chat, Text: fmt.Sprintf("m%d [ask] [say]", g.marker)})
-		g.add(Step{Do: "answer", On: g.p.Clients[r.n(len(g.p.Clients))].ID, Chat: chat, N: r.n(2), When: &When{On: id, Ask: true, Limit: 8000}})
+		w := &When{On: id, Ask: true, Limit: 8000}
+		if r.one(50) { // the question appears while the daemon is still busy with it
+			w = &When{On: "daemon", Op: r.in(1, 25), After: r.one(50), For: int64(r.in(20, 900)), Limit: 8000}
+		}
+		g.add(Step{Do: "answer", On: id, Chat: chat, N: r.n(2), When: w})
 	case 5:
 		if g.chats > 1 {
 			g.open[c] = 1 + r.n(g.chats)

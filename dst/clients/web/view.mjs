@@ -179,6 +179,8 @@ function imageId(image) {
   return /([0-9a-f]{16})[0-9a-f]{48}$/.exec(url)?.[1] ?? url;
 }
 
+// What the page says of a steered message that no running turn will take. The row carries no other sign of it.
+const WAITS = /\bnext turn\b/i;
 const PENDING_STATES = { queued: "queued", waiting: "waiting", blocked: "uncertain", canceled: "canceled", refused: "failed", "refused-stop": "failed", "control-failure": "failed", orphaned: "orphaned" };
 
 function pendingRows(root) {
@@ -188,13 +190,14 @@ function pendingRows(root) {
     const kind = li.getAttribute("data-kind");
     const props = propsAbove(li, (p) => p.item !== undefined && p.provisional !== undefined);
     const item = props?.item;
+    const caption = props?.provisional ?? "";
     return {
       key: item?.id ?? "",
       text: item?.text ?? li.querySelector("[data-message-body]")?.textContent ?? "",
       images: (item?.images ?? []).map(imageId),
-      state: PENDING_STATES[kind] ?? "sending",
+      state: PENDING_STATES[kind] ?? (WAITS.test(caption) ? "held" : "sending"),
       ...(kind === null ? {} : { kind }),
-      caption: props?.provisional ?? "",
+      caption,
       ...(li.getAttribute("data-busy") === "true" ? { busy: true } : {}),
       controls: findAll(li, "button").filter(enabled).map((b) => b.getAttribute("aria-label") ?? b.textContent.trim()),
     };

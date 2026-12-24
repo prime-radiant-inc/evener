@@ -102,7 +102,7 @@ any guard the component applies (a disabled Send must report `taken:false`, not 
  "open":{"ref","title","status","loading":bool,"error":string?,
    "rows":[{"key","kind":"user|assistant|tool|reasoning|steering|system|error|...","text","images":[sha],"status","turn",
             "mutation"?,"tool"?,"call"?,"output"?,"error"?,"summary"?,"group"?,"partial"?,"offScreen"?}],
-   "pending":[{"key","text","images":[sha],"state":"queued|sending|waiting|uncertain|canceled|failed|orphaned",
+   "pending":[{"key","text","images":[sha],"state":"queued|sending|held|waiting|uncertain|canceled|failed|orphaned",
                "kind"?,"caption","controls":[string]}],
    "questions":[{"batch","questions":[{"key","header","question","options"}]}],
    "draft":{"text","images":[sha]},
@@ -113,7 +113,8 @@ any guard the component applies (a disabled Send must report `taken:false`, not 
 `rows` + `pending` is exactly what the transcript renders, in render order, computed with the
 client's own selectors/projections - never recomputed by the harness. `offScreen` marks rows the virtual list
 holds but has not mounted, `partial` those whose body the client leaves out until a reader opens them. A pending row's
-`kind` and `caption` are the client's own; `state` is common to all kinds. An image is named by the first 16 hex digits
+`kind` and `caption` are the client's own; `state` is common to all kinds: `held` is a message the client says will wait
+for the next turn, or until the person sends it again. An image is named by the first 16 hex digits
 of the SHA-256 of its bytes, which is also how the hub's image addresses begin. `sessions` is what the list shows; on
 the phone layout an open session covers the list, so it is empty there. `panes` lists every open session pane when there is more than one.
 

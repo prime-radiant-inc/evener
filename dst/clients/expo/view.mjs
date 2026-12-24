@@ -181,7 +181,9 @@ function step(row, group) {
   });
 }
 
-const STATES = { steering: "sending", queued: "queued", held: "canceled", sending: "sending", unconfirmed: "uncertain", parked: "orphaned", refused: "failed" };
+const STATES = { steering: "sending", queued: "queued", held: "held", sending: "sending", unconfirmed: "uncertain", parked: "orphaned", refused: "failed" };
+// What the phone says of a steered message that no running turn will take.
+const WAITS = /\bnext turn\b/i;
 const LABELS = { steerNow: "Steer now", sendNow: "Send now", edit: "Edit", cancel: "Cancel", check: "Check", discard: "Discard" };
 
 function ghost(ghost, screen) {
@@ -191,7 +193,7 @@ function ghost(ghost, screen) {
     key: ghost.key,
     text: ghost.text,
     images: drawn === null ? [] : stagedImages(drawn),
-    state: ghost.localQueued ? "waiting" : STATES[ghost.state],
+    state: ghost.localQueued ? "waiting" : ghost.state === "steering" && WAITS.test(ghost.caption) ? "held" : STATES[ghost.state],
     kind: ghost.state,
     caption: ghost.caption,
     ...(ghost.origin.clientMutationId ? { mutation: ghost.origin.clientMutationId } : {}),

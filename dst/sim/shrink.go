@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 )
@@ -44,7 +45,8 @@ func (s *supervisor) shrink(r *Result, say func(string, ...any)) (*Result, error
 			return nil, err
 		}
 		if ok {
-			say("  %d steps still give %s", len(best.Plan.Steps), kind)
+			b, _ := json.Marshal(best.Plan)
+			say("  %d steps still give %s: %s", len(best.Plan.Steps), kind, b)
 			size = min(size, max(len(best.Plan.Steps)/2, 1))
 			continue
 		}
@@ -62,12 +64,14 @@ func (s *supervisor) shrink(r *Result, say func(string, ...any)) (*Result, error
 	return best, nil
 }
 
-// signature is what a shrunk plan must keep: the kind of the first problem.
+// signature is what a shrunk plan must keep: how the first problem reads
+// without what differs from run to run.
 func (r *Result) signature() string {
 	if len(r.Problems) == 0 {
 		return ""
 	}
-	return r.Problems[0].Kind
+	what := template(r.Problems[0].Detail)
+	return r.Problems[0].Kind + ": " + what[:min(len(what), 60)]
 }
 
 // simpler lists plans that are one small simplification away.

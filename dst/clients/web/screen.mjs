@@ -25,6 +25,10 @@ const STATE = [
 const AGO = /^(?:now|\d+[a-z]{1,2} ago)$/;
 const RUNNING = /\b(quiet|running|up|held|retires in|next ~|(?:hub|finishes|turn|ends) ·)(\s?)\d+[smhd](?:\d+[sm])?|\b\d+[smhd](?:\d+[sm])? ago\b|\bnow \d+:\d+\b/gi;
 
+// How long ago a message was sent stands beside it while it is pending, only on the device that sent it: the hub does
+// not tell the others.
+const SENT = /\s*·\s*(?:held )?\d+[smhd](?:\d+[sm])?\s*$/;
+
 const elapsed = (found, word, space) => (word !== undefined ? `${word}${space}<elapsed>` : /^now/i.test(found) ? "<now>" : "<ago>");
 
 const squeeze = (text) => text.replace(/\s+/g, " ").trim();
@@ -112,6 +116,7 @@ const same = (a, b) => letters(b).includes(letters(a));
 
 function clocks(el, text) {
   if (AGO.test(text) || el.getAttribute("data-testid") === "rail-row-time") return el.getAttribute("title") === null ? "<ago>" : `<${el.getAttribute("title")}>`;
+  if (SENT.test(text) && el.closest("[data-testid=pending-row-stack]") !== null) return text.replace(SENT, "");
   return text.replace(RUNNING, elapsed);
 }
 
