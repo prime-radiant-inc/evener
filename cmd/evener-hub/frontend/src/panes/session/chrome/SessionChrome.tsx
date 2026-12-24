@@ -16,7 +16,7 @@
 // engaged inline chrome and the phone's collapsed-row menu. The
 // Overview count adds the subagents running at every depth
 // (useSubagentCounts) to the session summary's running jobs. The chrome's own
-// useSessionActivity retains discovery and refresh wiring. Overview opens the
+// activity subscription retains discovery and refresh wiring. Overview opens the
 // shared sidebar at every viewport.
 // Slash-command actions (goal/aside/compact/clear) are deliberately NOT in
 // the menu - the session's own composer owns those now (2026-08-14, "the
@@ -49,8 +49,8 @@ import { selectLocation } from "../../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../../stores/navigation/store";
 import { ownerRetainedRef } from "../../../stores/recoveryFence";
-import { useSessionActivity, useSubagentCounts } from "../../../stores/sessionActivity";
-import { threadsStore, useThreadsStore } from "../../../stores/threads";
+import { useSessionActivitySelector, useSubagentCounts } from "../../../stores/sessionActivity";
+import { threadsStore, useConversationModel, useThreadsStore } from "../../../stores/threads";
 import { Cadence, type CadenceState, useToasts } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { requestFindInSession } from "../find/findRequest";
@@ -129,7 +129,7 @@ export function SessionChrome({
   compactRung = false,
 }: SessionChromeProps) {
   const client = useClient();
-  const model = useThreadsStore((s) => s.threads.get(sessionRef));
+  const model = useConversationModel(sessionRef);
   const paneId = useWorkspaceStore(
     (state) =>
       owningPaneId ?? state.panes.find((pane) => pane.type === "session" && refParam(pane.params) === sessionRef)?.id,
@@ -145,9 +145,10 @@ export function SessionChrome({
   // SESSION (the shared predicate hook). The mobile overlay uses the same
   // scope, so rail and session menus agree at every viewport.
   const sidebarOpenHere = useActivitySidebarOpenFor(sessionRef);
-  const { snapshot: activitySnapshot } = useSessionActivity(sessionRef);
   const subagents = useSubagentCounts(sessionRef);
-  const activitySummary = activitySnapshot?.summary;
+  const { snapshot: overviewLabel } = useSessionActivitySelector(sessionRef, "session", (activity) =>
+    activityActionLabel(activity?.summary, subagents),
+  );
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(sessionRef));
   const locationResource = useNavigationStore(selectLocation(sessionRef));
   const location = isNavigationUnavailable(locationResource?.error)
@@ -188,7 +189,6 @@ export function SessionChrome({
   const recoveryOwnerRef = ownerRetainedRef(model, mutationStateAuthoritative);
 
   const openOverview = () => openSessionOverview(sessionRef, paneId, isMobile);
-  const overviewLabel = activityActionLabel(activitySummary, subagents);
 
   // The menu's action adapters, shared by the composer and menu-only
   // placements so the failure convention (SessionMenu.tsx's header comment:

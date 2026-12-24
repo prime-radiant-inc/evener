@@ -471,7 +471,9 @@ S05's [activity store](../../appwire-client/typescript/sessionActivityStore.ts)
 refreshes jobs through the last displayed identity. It bounds the final request
 by the displayed jobs still missing, so new arrivals don't silently grow the
 historical window. S02's transcript and sidebar share that coverage and keep
-explicit paging available.
+explicit paging available. The browser's [activity subscriptions](../../cmd/evener-hub/frontend/src/stores/sessionActivity.ts)
+share one store per client, session and scope. Count displays and inline
+tools select their own inputs without changing which resources refresh.
 
 S05's [transcript projector](../../appwire-client/typescript/transcriptProjector.ts)
 tracks source order across live updates. It can reuse entries within the last

@@ -35,7 +35,7 @@ export interface ActivityScope {
 /** Subagents are counted at every depth (useSubagentCounts), the other
  * kinds for the session itself. */
 export function scopeCounts(
-  session: ActivityScope["leaf"],
+  session: Pick<ActivityScope["leaf"], "tasks">,
   activity: SessionActivitySnapshot | null,
   subagents: SessionActivitySummary["delegates"] | null,
   linksTotal: number | null = null,

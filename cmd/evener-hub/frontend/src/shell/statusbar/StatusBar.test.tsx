@@ -2,10 +2,12 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { MotionProvider } from "../../motion";
 import { LivenessLine } from "../../panes/session/transcript/flow/LivenessLine";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { settleSessionActivityForTests } from "../../stores/sessionActivity";
 import { activityClient, activityContext, activityJob, activitySummary } from "../../stores/sessionActivityTestUtils";
 import { ActivitySidebar } from "../activitybar/ActivitySidebar";
 import { ActivityBoundaryObserver } from "../activitybar/activityPagingTestUtils";
@@ -296,14 +298,51 @@ test("unknown counts remain unknown and pending ancestry is explicit", async () 
   expect(client.calls.filter((c) => c.method === "evener/thread/jobs/list")).toHaveLength(0);
 });
 
-test("embedded Tasks counts still use the exact selected navigation row", async () => {
+test("activity chips follow tasks and watches without committing equal summary or navigation counts", async () => {
   const ref = "remote:tasks",
     client = activityClient();
-  installFocusedScope(ref, summaryOf({ ref, title: "Tasks owner", tasks: { total: 5, done: 2 } }));
+  let watches = 0;
+  client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+    ...activitySummary(ref, scope),
+    watches: { known: true, active: watches, total: watches, completed: 0, failed: 0 },
+  }));
+  const publishTasks = (done: number) =>
+    installFocusedScope(ref, summaryOf({ ref, title: "Tasks owner", tasks: { total: 5, done } }));
+  publishTasks(2);
   connectionStore.getState().connect(client);
-  render(<StatusBar sessionRef={ref} paneId="selected" leading={null} />);
-  expect(await screen.findByRole("button", { name: /Tasks, 2 of 5 settled/ })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /Tasks, 2 of 5 settled/ }));
+  let commits = 0;
+  const { container } = render(
+    <Profiler
+      id="statusbar"
+      onRender={() => {
+        commits++;
+      }}
+    >
+      <StatusBar sessionRef={ref} paneId="selected" leading={null} />
+    </Profiler>,
+  );
+  const counts = (tab: string) => container.querySelector(`[data-activity-tab="${tab}"]`)?.textContent?.match(/\d+/g);
+  await waitFor(() => expect(counts("watches")).toEqual(["0", "0"]));
+  expect(counts("tasks")).toEqual(["2", "5"]);
+  const refresh = () =>
+    act(async () => {
+      client.emitNotification(activityChangedNotification({ ref, threadId: "owner" }, ["summary"]));
+      await settleSessionActivityForTests(client, ref, "session", "summary");
+      await settleSessionActivityForTests(client, ref, "subtree", "summary");
+    });
+  commits = 0;
+  await refresh();
+  expect(client.calls.filter(({ method }) => method === "evener/thread/activity/read")).toHaveLength(4);
+  expect.soft(commits).toBe(0);
+  commits = 0;
+  act(() => publishTasks(2));
+  expect.soft(commits).toBe(0);
+  act(() => publishTasks(3));
+  expect(counts("tasks")).toEqual(["3", "5"]);
+  watches = 1;
+  await refresh();
+  expect(counts("watches")).toEqual(["1", "1"]);
+  fireEvent.click(screen.getByRole("button", { name: /3\D+5/ }));
   expect(activitySidebarStore.getState().tab).toBe("tasks");
 });
 
