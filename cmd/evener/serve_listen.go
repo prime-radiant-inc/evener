@@ -55,7 +55,7 @@ func listenServe(ctx context.Context, listen func(context.Context, string, strin
 // entry it is named by PID, so a socket already there belongs to a daemon that
 // died without removing it.
 func serveSocketPath(dir string) string {
-	return filepath.Join(dir, strconv.Itoa(os.Getpid())+".sock")
+	return filepath.Join(dir, strconv.Itoa(os.Getpid())+rendezvous.SocketExt)
 }
 
 // socketDirListener is a Unix listener that owns the private directory its

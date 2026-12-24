@@ -10,6 +10,9 @@ import (
 // The hub spawns every daemon with it.
 const UnixListenAddr = "unix"
 
+// SocketExt ends the name of every daemon socket in the run directory.
+const SocketExt = ".sock"
+
 // unixEndpointPrefix starts the Endpoint of a daemon whose AppWire listener
 // is a Unix socket; the rest of the Endpoint is the socket's absolute path.
 const unixEndpointPrefix = "unix:"

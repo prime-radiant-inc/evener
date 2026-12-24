@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -1471,8 +1472,9 @@ func ensureDir(fs afero.Fs, dir string) error {
 	return fs.MkdirAll(dir, 0o700)
 }
 
-// Watch blocks: it scans once, then refreshes on every fsnotify event and
-// at a 5-second tick (cheap belt-and-suspenders against missed events).
+// Watch blocks: it scans once, then refreshes on every fsnotify event
+// except a daemon socket's and at a 5-second tick (cheap belt-and-suspenders
+// against missed events).
 //
 // Cancellation of ctx returns from Watch.
 func (r *Roster) Watch(ctx context.Context) error {
@@ -1500,9 +1502,16 @@ func (r *Roster) Watch(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case _, ok := <-w.Events():
+		case event, ok := <-w.Events():
 			if !ok {
 				return nil
+			}
+			// A daemon's socket says nothing its rendezvous entry does not.
+			// macOS reports every socket again on each change to the
+			// directory, so refreshing for them would probe the whole roster
+			// once per daemon.
+			if filepath.Ext(event.Name) == rendezvous.SocketExt {
+				continue
 			}
 			r.Refresh()
 		case err := <-w.Errors():
