@@ -29,7 +29,7 @@ func newScopedLintRepo(t *testing.T) string {
 	repo := t.TempDir()
 	copyRepositoryFile(t, self, repo, "scripts/gate/golangci-lint-scoped.sh", 0o755)
 	copyRepositoryFile(t, self, repo, "scripts/lib/golangci-lint-serial.sh", 0o755)
-	writeTestFile(t, filepath.Join(repo, "bin/golangci-lint"),
+	writeTestFile(t, filepath.Join(repo, "bin", "golangci-lint"),
 		[]byte("#!/bin/sh\necho \"RUN $*\"\necho \"ENV $TMPDIR $GOTMPDIR\"\n"), 0o755)
 	for name, body := range map[string]string{
 		"go.work":              "go 1.21\n\nuse (\n\t.\n\t./sub\n)\n",
@@ -92,8 +92,8 @@ func TestTaggedLintSelectsPackagesWithTaggedStructTags(t *testing.T) {
 		t.Fatalf("runs = %q, err = %v; want a pass without a run\n%s", runs, err, out)
 	}
 
-	writeTestFile(t, filepath.Join(repo, "wire/tagged.go"), []byte("//go:build eval\n\npackage wire\n\n"+field), 0o644)
-	writeTestFile(t, filepath.Join(repo, "sub/deep/tagged.go"),
+	writeTestFile(t, filepath.Join(repo, "wire", "tagged.go"), []byte("//go:build eval\n\npackage wire\n\n"+field), 0o644)
+	writeTestFile(t, filepath.Join(repo, "sub", "deep", "tagged.go"),
 		[]byte("//go:build (linux || darwin) && eval\n\npackage deep\n\n"+field), 0o644)
 	runs, out, err = runScopedLint(t, repo, args...)
 	want := []string{"--build-tags eval --enable-only tagliatelle ./wire ./sub/deep"}
