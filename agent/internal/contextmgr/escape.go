@@ -34,12 +34,14 @@ func TurnFrameEscape(t schema.Turn) func(string) string {
 			// Parent steers and pre-compaction note handoffs are agent prose
 			// with no harness frame opener, so escape them whole.
 			return sysmsg.EscapeModelAuthoredFrames
-		case t.SteeringKind != "":
-			// A daemon-injected steer carries the harness's own framing.
-			return sysmsg.EscapeAnswersMarker
-		default:
-			// A kindless, source-less steer is the person's own.
+		case isPartnerSteering(t) && t.SteeringKind == "":
+			// The person's own steer.
 			return nil
+		default:
+			// Every other steer is composed by the harness, which escapes the
+			// outside text it carries where it composes it, and may carry the
+			// harness's own framing; only the person answers a question.
+			return sysmsg.EscapeAnswersMarker
 		}
 	}
 	return nil

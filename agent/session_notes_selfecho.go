@@ -354,7 +354,11 @@ func escapeNotesHistoryTurns(history []schema.Turn, origins map[string]steeringO
 			// A turn persisted before the write-path strip can still carry
 			// controls, and the framing escape only knows the framing spellings:
 			// strip the other controls as well before the model copy is built.
-			out[i].Message = llm.User(escapeNotesContextBlock(stripTextControls(text)))
+			// The copy is still the harness's machinery text, as the live
+			// projection's is, so only the text parts are rewritten.
+			out[i].Message, _ = rewriteTextParts(out[i].Message, func(p llm.ContentPart) string {
+				return escapeNotesContextBlock(stripTextControls(p.Text))
+			})
 			// The model copy's bytes no longer match the persisted raw block,
 			// so the seed range (if any) cannot restore this turn.
 			out[i].Stored = nil
@@ -375,28 +379,15 @@ func escapeNotesHistoryTurns(history []schema.Turn, origins map[string]steeringO
 			}
 			// A human-note update rides a steering turn, and this copy is what
 			// resumed requests and inherited prefixes hand to the model, so the
-			// text parts are stripped as well. Only the text parts change, and
-			// the slice is copied before the first change: llm.User(text) would
-			// replace the whole message and drop the image parts a steering turn
-			// can legitimately carry (attachments, or queued image-bearing input
-			// drained as steer), which is data loss on restore or fork. The
-			// stored turn keeps its bytes.
-			var rewritten []llm.ContentPart
-			for j, part := range out[i].Message.Content {
-				if part.Kind != llm.ContentText {
-					continue
-				}
-				stripped := stripTextControls(part.Text)
-				if stripped == part.Text {
-					continue
-				}
-				if rewritten == nil {
-					rewritten = append([]llm.ContentPart(nil), out[i].Message.Content...)
-				}
-				rewritten[j].Text = stripped
-			}
-			if rewritten != nil {
-				out[i].Message.Content = rewritten
+			// text parts are stripped as well. Only the text parts change:
+			// rebuilding the message from its text would drop the image parts a
+			// steering turn can legitimately carry (attachments, or queued
+			// image-bearing input drained as steer), which is data loss on
+			// restore or fork. The stored turn keeps its bytes.
+			if rewritten, changed := rewriteTextParts(out[i].Message, func(p llm.ContentPart) string {
+				return stripTextControls(p.Text)
+			}); changed {
+				out[i].Message = rewritten
 				// The text parts no longer match the persisted turn, so the
 				// seed range (if any) cannot restore this turn.
 				out[i].Stored = nil

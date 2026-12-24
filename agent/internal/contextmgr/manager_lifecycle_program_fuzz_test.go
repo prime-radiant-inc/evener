@@ -299,7 +299,7 @@ func cmgpCheckPureManagerHelpers(t *testing.T, token string, history []schema.Tu
 		t.Fatalf("steering turn rendered as %q", got)
 	}
 
-	if parseExitCode("exit_code=4") != "4" || parseExitCode("nothing") != "?" {
+	if shellExitCode(&llm.ToolResultData{ToolState: json.RawMessage(`{"exit_code":4}`)}) != "4" || shellExitCode(nil) != "?" {
 		t.Fatal("pure helper contracts diverged")
 	}
 }
