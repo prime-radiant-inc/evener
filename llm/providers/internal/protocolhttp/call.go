@@ -280,14 +280,20 @@ func credentialMaterial(res registry.Resolved, httpReq *http.Request) llm.APILog
 	return llm.NewAPILogCredentialMaterial(names, nil, values...)
 }
 
-// redirectHost is the host and port a redirect is compared by, without the
-// scheme's default port and regardless of case.
-func redirectHost(u *url.URL) string {
-	defaultPort := ":80"
+// sameRedirectHost reports whether two URLs name the same host and port,
+// regardless of case. Each scheme's default port counts as no port, so an
+// upgrade from http to https between default ports stays on the same host; so
+// does an upgrade that keeps an explicit port, whichever port that is.
+func sameRedirectHost(a, b *url.URL) bool {
+	return strings.EqualFold(a.Host, b.Host) ||
+		strings.EqualFold(hostWithoutDefaultPort(a), hostWithoutDefaultPort(b))
+}
+
+func hostWithoutDefaultPort(u *url.URL) string {
 	if u.Scheme == "https" {
-		defaultPort = ":443"
+		return strings.TrimSuffix(u.Host, ":443")
 	}
-	return strings.ToLower(strings.TrimSuffix(u.Host, defaultPort))
+	return strings.TrimSuffix(u.Host, ":80")
 }
 
 func (c *Call) httpClient() *http.Client {
@@ -322,7 +328,7 @@ func (c *Call) httpClient() *http.Client {
 		if last := via[len(via)-1].URL; last != nil && last.Scheme == "https" && req.URL.Scheme != "https" {
 			return &llm.ConfigurationError{Message: "refusing a redirect from https to " + req.URL.Scheme}
 		}
-		if redirectHost(via[0].URL) != redirectHost(req.URL) {
+		if !sameRedirectHost(via[0].URL, req.URL) {
 			for _, name := range credentialHeaders {
 				req.Header.Del(name)
 			}
