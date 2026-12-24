@@ -387,14 +387,20 @@ jobs:
       - id: golangci-restore
         uses: actions/cache/restore@v6
         with:
-          path: ${{ steps.golangci-cache.outputs.dir }}
+          path: |
+            ${{ steps.golangci-cache.outputs.dir }}
+            ~/go/bin/golangci-lint
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
           restore-keys: ${{ steps.golangci-cache.outputs.prefix }}
 
+      # A restored entry holds the binary too: its key names .tool-versions and
+      # the Go version, which decide the build.
       - name: Install golangci-lint
+        env:
+          RESTORED: ${{ steps.golangci-restore.outputs.cache-matched-key }}
         run: |
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          make tools-golangci
+          [ -n "$RESTORED" ] || make tools-golangci
 
       - name: Lint (golangci-lint across all go.work modules)
         env:
@@ -414,7 +420,9 @@ jobs:
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && matrix.pass == 'host' && matrix.part == 'rest' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
         with:
-          path: ${{ steps.golangci-cache.outputs.dir }}
+          path: |
+            ${{ steps.golangci-cache.outputs.dir }}
+            ~/go/bin/golangci-lint
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
 
       - uses: ./.github/actions/go-cache-save
@@ -468,14 +476,20 @@ jobs:
       - id: golangci-restore
         uses: actions/cache/restore@v6
         with:
-          path: ${{ steps.golangci-cache.outputs.dir }}
+          path: |
+            ${{ steps.golangci-cache.outputs.dir }}
+            ~/go/bin/golangci-lint
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
           restore-keys: ${{ steps.golangci-cache.outputs.prefix }}
 
+      # A restored entry holds the binary too: its key names .tool-versions and
+      # the Go version, which decide the build.
       - name: Install golangci-lint
+        env:
+          RESTORED: ${{ steps.golangci-restore.outputs.cache-matched-key }}
         run: |
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          make tools-golangci
+          [ -n "$RESTORED" ] || make tools-golangci
 
       - name: Lint tagged compile floor (${{ matrix.part }})
         env:
@@ -498,7 +512,9 @@ jobs:
       - uses: actions/cache/save@v6
         if: ${{ !cancelled() && matrix.part == 'evenerfuzz' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
         with:
-          path: ${{ steps.golangci-cache.outputs.dir }}
+          path: |
+            ${{ steps.golangci-cache.outputs.dir }}
+            ~/go/bin/golangci-lint
           key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
 
       - uses: ./.github/actions/go-cache-save
