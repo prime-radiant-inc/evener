@@ -288,24 +288,26 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 	// The hub's race parts and the web parts each build one binary between them.
 	for kind, want := range map[string]struct {
 		parts int
-		fills string
+		fills []string
 	}{
-		"race-root-rest": {5, "go test -race -exec true"},
-		"race-agent":     {4, "go test -race -exec true ./..."},
-		"tests-root":     {7, "go test -exec true ./..."},
-		"tests-nonroot":  {3, "go test -exec true ./..."},
-		"fuzz":           {2, "make fuzz FUZZ_PART=others"},
-		"static-build":   {3, "make vet && GOOS=windows make vet"},
-		"lint-golangci":  {6, "make lint-golangci"},
-		"lint-tagged":    {3, "make lint-evenerfuzz lint-eval"},
+		"race-root-rest": {5, []string{"go test -race -exec true", "CGO_ENABLED=0 go build"}},
+		"race-agent":     {4, []string{"go test -race -exec true ./..."}},
+		"tests-root":     {7, []string{"go test -exec true ./...", "CGO_ENABLED=0 go build"}},
+		"tests-nonroot":  {3, []string{"cd agent && go test -exec true ./...", "CGO_ENABLED=0 go build"}},
+		"fuzz":           {2, []string{"make fuzz FUZZ_PART=others"}},
+		"static-build":   {3, []string{"make vet && GOOS=windows make vet"}},
+		"lint-golangci":  {6, []string{"make lint-golangci"}},
+		"lint-tagged":    {3, []string{"make lint-evenerfuzz lint-eval"}},
 	} {
 		k := kinds[kind]
 		if k == nil || len(k.parts) != want.parts {
 			t.Errorf("Go cache kind %s: %+v, want %d parts", kind, k, want.parts)
 			continue
 		}
-		if !strings.Contains(k.fills, want.fills) {
-			t.Errorf("Go cache kind %s: %v runs %q for the other parts, want %q", kind, k.savers, k.fills, want.fills)
+		for _, fill := range want.fills {
+			if !strings.Contains(k.fills, fill) {
+				t.Errorf("Go cache kind %s: %v runs %q for the other parts, want %q", kind, k.savers, k.fills, fill)
+			}
 		}
 	}
 	// The retired kind's entry is the only warm cache the agent parts can use
