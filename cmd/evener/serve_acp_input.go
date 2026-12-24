@@ -568,6 +568,7 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 	}
 	var sessionStartStopReason string
 	if w.fullHost != nil {
+		w.fullHost.session.BeginExternalTurn(claim)
 		if acpClaimResolvesAsk(claim) {
 			w.fullHost.session.ClearExternalPendingAsk()
 			if srv := w.srv.Load(); srv != nil {

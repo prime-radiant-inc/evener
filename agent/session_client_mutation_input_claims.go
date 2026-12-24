@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -36,6 +37,8 @@ type HeadlessSteeringInput struct {
 	Source               string
 	SteeringKind         string
 	ConversationInputIDs []string
+	// Provenance is the lineage another session's message arrived with.
+	Provenance *provenance.Causal
 }
 
 // HeadlessInputClaim is the input one ACP prompt turn delivers. The headless
@@ -257,6 +260,7 @@ func headlessSteeringInputs(snapshot *clientMutationSnapshot) []HeadlessSteering
 			Source:               origin.source(),
 			SteeringKind:         origin.steeringKind(),
 			ConversationInputIDs: slices.Clone(snapshot.Journal[id].ConversationInputIDs),
+			Provenance:           peerMessageProvenance(snapshot.Journal[id]),
 		})
 	}
 	for _, entry := range snapshot.DaemonSteering {
