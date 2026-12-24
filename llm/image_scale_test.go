@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"math/rand"
 	"runtime"
+	"runtime/debug"
 	"testing"
 
 	"golang.org/x/image/bmp"
@@ -415,27 +416,31 @@ func TestImageHelpersAcceptRealScreenshotSizes(t *testing.T) {
 	}
 }
 
-// Helpers decode only a GIF's first frame: the rest are checked by structure.
-// Fifty 1000x1000 frames would allocate 50 MB if every frame were decoded.
-// Not parallel: it measures process-wide allocation.
-func TestImageHelpersDecodeOnlyTheFirstGIFFrame(t *testing.T) {
+// Helpers decode a GIF one frame at a time, so memory holds one frame rather
+// than all of them: fifty 1000x1000 frames would hold 50 MB if decoded
+// together. The heap's footprint (HeapSys, which does not shrink) measures the
+// peak, with the collector set to run after every few megabytes of garbage.
+// Not parallel: it measures process-wide memory.
+func TestImageHelpersHoldOneGIFFrameAtATime(t *testing.T) {
 	data := imageScaleCraftZeroGIF(t, 1000, 1000, 50)
-	allocated := func(f func()) uint64 {
+	defer debug.SetGCPercent(debug.SetGCPercent(5))
+	heapGrowth := func(f func()) int64 {
 		var before, after runtime.MemStats
+		runtime.GC()
 		runtime.ReadMemStats(&before)
 		f()
 		runtime.ReadMemStats(&after)
-		return after.TotalAlloc - before.TotalAlloc
+		return int64(after.HeapSys) - int64(before.HeapSys)
 	}
 	const budget = 10 << 20
-	if n := allocated(func() {
+	if n := heapGrowth(func() {
 		if got, err := RasterMediaType(data); err != nil || got != "image/gif" {
 			t.Fatalf("RasterMediaType = %q, %v; want image/gif", got, err)
 		}
 	}); n > budget {
-		t.Errorf("RasterMediaType allocated %d bytes, want <= %d", n, budget)
+		t.Errorf("RasterMediaType grew the heap by %d bytes, want <= %d", n, budget)
 	}
-	if n := allocated(func() {
+	if n := heapGrowth(func() {
 		got, mediaType, err := NormalizeOpenAIImageInput(data, "image/gif")
 		if err != nil || mediaType != "image/png" {
 			t.Fatalf("NormalizeOpenAIImageInput = %q, %v; want the first frame as image/png", mediaType, err)
@@ -444,15 +449,15 @@ func TestImageHelpersDecodeOnlyTheFirstGIFFrame(t *testing.T) {
 			t.Fatalf("flattened frame = %dx%d, %v; want 1000x1000", cfg.Width, cfg.Height, err)
 		}
 	}); n > budget {
-		t.Errorf("NormalizeOpenAIImageInput allocated %d bytes, want <= %d", n, budget)
+		t.Errorf("NormalizeOpenAIImageInput grew the heap by %d bytes, want <= %d", n, budget)
 	}
-	if n := allocated(func() {
+	if n := heapGrowth(func() {
 		got, err := PrepareImageForModel(data)
 		if err != nil || !bytes.Equal(got.Data, data) {
 			t.Fatalf("PrepareImageForModel changed or refused an animated GIF under the cap: %v", err)
 		}
 	}); n > budget {
-		t.Errorf("PrepareImageForModel allocated %d bytes, want <= %d", n, budget)
+		t.Errorf("PrepareImageForModel grew the heap by %d bytes, want <= %d", n, budget)
 	}
 }
 
@@ -538,13 +543,12 @@ func imageScaleCorruptThirdFrameGIF(t *testing.T) []byte {
 	return data
 }
 
-// gifFrameCount counts frames from structure alone: real GIFs (plain and
-// loop-extended, including one whose late frame holds undecodable pixel data)
-// are counted, and anything structurally incomplete is refused.
-func TestGIFFrameCount(t *testing.T) {
+// checkGIFFrames decodes every frame one at a time: real GIFs (plain,
+// loop-extended, and ending at a block boundary without a trailer) are
+// counted, and a frame that is cut short or holds undecodable pixel data is
+// refused.
+func TestCheckGIFFrames(t *testing.T) {
 	t.Parallel()
-	corruptThird := imageScaleCorruptThirdFrameGIF(t)
-
 	bareHeader := append([]byte("GIF89a"), 0x00, 0x08, 0x00, 0x08, 0x00, 0x00, 0x00) // header + screen descriptor, no color table
 	unknownBlock := append(bytes.Clone(bareHeader), 0x55)
 	twoFrames := imageScaleAnimatedGIF(t, 8, 2)
@@ -558,8 +562,8 @@ func TestGIFFrameCount(t *testing.T) {
 		{"single frame", imageScaleAnimatedGIF(t, 8, 1), 1, true},
 		{"two frames", twoFrames, 2, true},
 		{"looped two frames", imageScaleLoopedAnimatedGIF(t, 8, 2), 2, true},
-		{"corrupt third frame", corruptThird, 3, true},
-		{"no trailer", twoFrames[:len(twoFrames)-1], 0, false},
+		{"no trailer", twoFrames[:len(twoFrames)-1], 2, true},
+		{"corrupt third frame", imageScaleCorruptThirdFrameGIF(t), 0, false},
 		{"truncated frame", twoFrames[:len(twoFrames)-5], 0, false},
 		{"no frames", append(bytes.Clone(bareHeader), 0x3B), 0, false},
 		{"header only", bareHeader, 0, false},
@@ -568,26 +572,28 @@ func TestGIFFrameCount(t *testing.T) {
 		{"empty", nil, 0, false},
 	}
 	for _, test := range tests {
-		if frames, ok := gifFrameCount(test.data); frames != test.frames || ok != test.ok {
-			t.Errorf("%s: gifFrameCount = %d, %v; want %d, %v", test.name, frames, ok, test.frames, test.ok)
+		frames, err := checkGIFFrames(test.data)
+		if frames != test.frames || (err == nil) != test.ok {
+			t.Errorf("%s: checkGIFFrames = %d, %v; want %d frames, ok %v", test.name, frames, err, test.frames, test.ok)
 		}
 	}
 }
 
-// An over-cap animated GIF is flattened from its first frame alone, so a
-// corrupt late frame does not stop the read.
-func TestPrepareImageForModelFlattensOverCapGIFWithCorruptLateFrame(t *testing.T) {
+// A GIF with an undecodable late frame never reaches a model, whether it is
+// within the byte cap or over it.
+func TestPrepareImageForModelRejectsGIFWithCorruptLateFrame(t *testing.T) {
 	// Not parallel: lowers the package-level cap on purpose.
 	corruptThird := imageScaleCorruptThirdFrameGIF(t)
+	if _, err := PrepareImageForModel(corruptThird); err == nil {
+		t.Error("PrepareImageForModel accepted an under-cap GIF with a corrupt late frame")
+	}
 
 	old := MaxModelImageBytes
 	MaxModelImageBytes = len(corruptThird) - 1
 	defer func() { MaxModelImageBytes = old }()
-	got, err := PrepareImageForModel(corruptThird)
-	if err != nil {
-		t.Fatalf("over-cap animated GIF with a corrupt late frame: %v; want it flattened", err)
+	if _, err := PrepareImageForModel(corruptThird); err == nil {
+		t.Error("PrepareImageForModel accepted an over-cap GIF with a corrupt late frame")
 	}
-	imageScaleAssertFlattened(t, got, 3, 8, 8)
 }
 
 // An over-cap single-frame GIF takes the ordinary oversized-image path and is

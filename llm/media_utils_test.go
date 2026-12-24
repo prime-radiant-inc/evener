@@ -282,6 +282,40 @@ func TestRasterMediaTypeRejectsAGIFWithATruncatedFrame(t *testing.T) {
 	}
 }
 
+// A GIF whose late frame holds undecodable pixel data inside well-formed
+// blocks is rejected, and so is every path that would pass its bytes on.
+func TestRasterValidationRejectsAGIFWithAnUndecodableLateFrame(t *testing.T) {
+	t.Parallel()
+	corrupted := imageScaleCorruptThirdFrameGIF(t)
+	if got, err := RasterMediaType(corrupted); err == nil {
+		t.Errorf("RasterMediaType accepted the GIF as %q", got)
+	}
+	if _, mediaType, err := NormalizeImageBlock(corrupted); err == nil {
+		t.Errorf("NormalizeImageBlock accepted the GIF as %q", mediaType)
+	}
+	if _, mediaType, err := NormalizeOpenAIImageInput(corrupted, "image/gif"); err == nil {
+		t.Errorf("NormalizeOpenAIImageInput accepted the GIF as %q", mediaType)
+	}
+}
+
+// A GIF that ends after a complete frame without its trailer byte still
+// decodes, so it is accepted and converted like any other GIF.
+func TestNormalizeImageAcceptsAGIFWithoutTrailer(t *testing.T) {
+	t.Parallel()
+	data := imageScaleAnimatedGIF(t, 8, 1)
+	trailerless := data[:len(data)-1]
+	got, mediaType, err := NormalizeImage(trailerless, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("NormalizeImage(trailerless GIF): %v", err)
+	}
+	if mediaType != "image/png" {
+		t.Fatalf("media type = %q, want image/png", mediaType)
+	}
+	if _, err := pngenc.Decode(bytes.NewReader(got)); err != nil {
+		t.Fatalf("converted bytes are not a PNG: %v", err)
+	}
+}
+
 func TestExpandTilde(t *testing.T) {
 	// Not parallel: FuzzRootScenarioReplay calls this test directly with a
 	// shared t, and its subtests call t.Setenv.

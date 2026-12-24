@@ -2,47 +2,55 @@ package llm
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"slices"
 
 	"golang.org/x/image/draw"
 )
 
-// gifFrameCount counts the image descriptors in data from block structure
-// alone, without decoding any pixel data. It reports ok only for a complete
-// file: a header, at least one frame, every block within data, and a trailer.
-func gifFrameCount(data []byte) (int, bool) {
+// errGIFBlockStructure reports a GIF whose blocks run past the data or whose
+// block type is unknown.
+var errGIFBlockStructure = errors.New("gif: incomplete block structure")
+
+// checkGIFFrames decodes every frame of a GIF and returns how many it has.
+// Each frame is decoded on its own, as a single-frame GIF made of the file's
+// header and color table plus the blocks from the end of the previous frame
+// through this one, so memory never holds more than one frame. A file may end
+// after a complete frame without its trailer byte.
+func checkGIFFrames(data []byte) (int, error) {
 	if len(data) < 13 {
-		return 0, false
-	}
-	if string(data[:6]) != "GIF87a" && string(data[:6]) != "GIF89a" {
-		return 0, false
+		return 0, errGIFBlockStructure
 	}
 	// The logical screen descriptor's packed byte sits at offset 10: bit 7
 	// flags a global color table sized 3 << (n+1) for its low three bits.
-	off := 13
+	screenEnd := 13
 	if data[10]&0x80 != 0 {
-		off += 3 << ((data[10] & 0x07) + 1)
+		screenEnd += 3 << ((data[10] & 0x07) + 1)
+	}
+	if screenEnd > len(data) {
+		return 0, errGIFBlockStructure
 	}
 	frames := 0
-	for off < len(data) {
+	frameStart, off := screenEnd, screenEnd
+	for off < len(data) && data[off] != 0x3B { // 0x3B is the trailer
 		switch data[off] {
-		case 0x3B: // trailer
-			return frames, frames > 0
 		case 0x21: // extension: introducer, label, then sub-blocks
 			if off+2 > len(data) {
-				return 0, false
+				return 0, errGIFBlockStructure
 			}
 			next, ok := skipGIFSubBlocks(data, off+2)
 			if !ok {
-				return 0, false
+				return 0, errGIFBlockStructure
 			}
 			off = next
 		case 0x2C: // image descriptor: 9 bytes, optional local color table, LZW size, sub-blocks
 			if len(data)-off < 10 {
-				return 0, false
+				return 0, errGIFBlockStructure
 			}
 			packed := data[off+9]
 			off += 10
@@ -50,20 +58,28 @@ func gifFrameCount(data []byte) (int, bool) {
 				off += 3 << ((packed & 0x07) + 1)
 			}
 			if off >= len(data) {
-				return 0, false
+				return 0, errGIFBlockStructure
 			}
 			off++ // LZW minimum code size
 			next, ok := skipGIFSubBlocks(data, off)
 			if !ok {
-				return 0, false
+				return 0, errGIFBlockStructure
 			}
 			off = next
+			frame := slices.Concat(data[:screenEnd], data[frameStart:off], []byte{0x3B})
+			if _, err := gif.Decode(bytes.NewReader(frame)); err != nil {
+				return 0, fmt.Errorf("frame %d: %w", frames+1, err)
+			}
 			frames++
+			frameStart = off
 		default:
-			return 0, false
+			return 0, errGIFBlockStructure
 		}
 	}
-	return 0, false
+	if frames == 0 {
+		return 0, errors.New("gif: missing image data")
+	}
+	return frames, nil
 }
 
 // skipGIFSubBlocks advances past length-prefixed sub-blocks, reporting whether

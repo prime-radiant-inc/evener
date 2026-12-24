@@ -3,7 +3,6 @@ package llm
 import (
 	"bytes"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -114,8 +113,8 @@ func IsImageFile(path string) bool {
 
 // RasterMediaType decodes supported raster bytes within the decode budget and
 // returns the media type established by those bytes. Header-only or otherwise
-// malformed images are rejected before they can enter model history. A GIF's
-// first frame is decoded and the rest are checked by structure.
+// malformed images are rejected before they can enter model history. Every
+// frame of a GIF is decoded, one at a time.
 func RasterMediaType(data []byte) (string, error) {
 	if _, err := checkDecodeBudget(data); err != nil {
 		return "", err
@@ -169,24 +168,25 @@ func NormalizeImageBlock(data []byte) ([]byte, string, error) {
 
 // maxDecodedImagePixels bounds the canvas every image helper here may decode.
 // Encoded bytes alone do not bound it: a small, highly compressed PNG or GIF
-// can declare billions of pixels. 100 MP decodes to at most ~400 MB of
-// transient RGBA and sits far above real images: 24 MP photos, 6K Retina
-// screenshots and long Retina full-page captures such as 2880x32000 all fit.
+// can declare billions of pixels. 100 MP decodes to ~400 MB of transient
+// RGBA, or ~800 MB for a 16-bit PNG or TIFF, and sits far above real images:
+// 24 MP photos, 6K Retina screenshots and long Retina full-page captures such
+// as 2880x32000 all fit.
 const maxDecodedImagePixels = 100_000_000
 
 // imageHeader is what checkDecodeBudget learns without decoding pixels.
 type imageHeader struct {
 	config image.Config
 	format string
-	// frames is a GIF's frame count from its block structure, and 1 for
-	// every other format.
+	// frames is a GIF's decoded frame count, and 1 for every other format.
 	frames int
 }
 
-// checkDecodeBudget reads data's header, and a GIF's block structure, and
-// refuses a canvas over maxDecodedImagePixels or a structurally incomplete
-// GIF. Every helper here calls it before decoding pixels, and none decodes
-// more than a GIF's first frame, so the budget bounds each decode.
+// checkDecodeBudget reads data's header and refuses a canvas over
+// maxDecodedImagePixels, then decodes a GIF's frames one at a time and refuses
+// a GIF with any frame that does not decode. Every helper here calls it before
+// decoding pixels, and none holds more than one GIF frame, so the budget
+// bounds each decode.
 func checkDecodeBudget(data []byte) (imageHeader, error) {
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -197,9 +197,9 @@ func checkDecodeBudget(data []byte) (imageHeader, error) {
 	}
 	header := imageHeader{config: config, format: format, frames: 1}
 	if format == "gif" {
-		frames, ok := gifFrameCount(data)
-		if !ok {
-			return imageHeader{}, errors.New("gif: incomplete block structure")
+		frames, err := checkGIFFrames(data)
+		if err != nil {
+			return imageHeader{}, err
 		}
 		header.frames = frames
 	}
