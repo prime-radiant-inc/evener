@@ -5,11 +5,11 @@
 # verdicts, log replay and interrupt handling. An argument names one runner's
 # part of the gate (see webchecks.go); none runs it all.
 #
-# It execs the prebuilt ./evener-dev (the make target's build-dev
+# It execs the prebuilt ./evener-dev-gate (the make target's build-dev-gate
 # prerequisite) rather than `go run`: go run neither relays SIGTERM or SIGHUP
 # nor dies with its child, so an interrupt would kill it and orphan the gate
 # with its checks still running.
 set -u
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
-exec ./evener-dev dev web-checks "$@"
+exec ./evener-dev-gate dev web-checks "$@"

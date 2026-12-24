@@ -801,7 +801,7 @@ not by ignore.
 The web gate (`evener-dev dev web-checks`: typecheck, test, lint) writes nothing
 under `cmd/evener-hub/frontend`, so it runs in a checkout whose frontend
 directory denies writes. (`make test-web` as a whole is not read-only: its own
-prerequisites write `./evener-dev` and may `npm ci`.) `vitest_run_args` selects
+prerequisites write `./evener-dev-gate` and may `npm ci`.) `vitest_run_args` selects
 `--configLoader runner` (Vite's default loader writes a bundled config under
 `node_modules/.vite-temp`), the plugin that restores `dist/PLACEHOLDER` applies to
 builds only, and `webCheckSpec` points `EVENER_FRONTEND_VITE_CACHE_DIR` at each

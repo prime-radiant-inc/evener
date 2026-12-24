@@ -37,6 +37,7 @@ const (
 	hubPackage       = "cmd/evener-hub"
 	cliPackage       = "cmd/evener"
 	devBinaryPackage = "cmd/evener-dev/bin"
+	gateBinary       = "cmd/evener-dev/gatebin"
 )
 
 func inModule(moduleDir string) func(string, string) bool {
@@ -73,7 +74,7 @@ func otherRootPackage(dir, moduleDir string) bool {
 // suite, so each runs or skips whole. make fuzz replays the seed corpus in
 // every module.
 var catalog = []lane{
-	{job: "web-unit", typeScript: true, runsPackage: isPackage(devBinaryPackage)},
+	{job: "web-unit", typeScript: true, runsPackage: isPackage(gateBinary)},
 	{job: "web-browser", typeScript: true, runsPackage: isPackage(hubPackage, devBinaryPackage)},
 	{job: "native", typeScript: true},
 	{job: "api-package", typeScript: true},

@@ -18,7 +18,7 @@
 ##   vitest shards, and checks runs everything else.
 ## fails-when: Any of the three streams is nonzero; a missing or unhealthy
 ##   frontend install fails preflight.
-test-web: web-preflight build-dev
+test-web: web-preflight build-dev-gate
 	@scripts/web/test-web.sh $(WEB_PART)
 
 # test-web-browser runs the Playwright E2E smoke suite against a real built

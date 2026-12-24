@@ -571,7 +571,7 @@ func TestModuleRunnerShardsKeepHubIntegrationOnlyWhenTold(t *testing.T) {
 		[]byte("module example.com/fixtureroot\n\ngo 1.21\n"), 0o644)
 	writeTestFile(t, filepath.Join(modules, "fixture_test.go"),
 		[]byte("package fixture\n\nimport \"testing\"\n\nfunc TestOrdinary(t *testing.T) {}\n"), 0o644)
-	writeTestFile(t, filepath.Join(modules, "cmd", "evener-dev", "bin", "main.go"),
+	writeTestFile(t, filepath.Join(modules, "cmd", "evener-dev", "gatebin", "main.go"),
 		[]byte(shardSkipObservingMainSrc), 0o644)
 	skipFile := filepath.Join(root, "hub-shard-skip")
 

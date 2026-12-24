@@ -496,7 +496,7 @@ run_bounded_timeout_diagnostic() {
 # (-modfile=alt.mod, -overlay=overlay.json) resolve against the repository root
 # and disagree with the module directory the enumeration and tests run in.
 run_list_build_flags() {
-	( cd "$repo_root" && GOFLAGS= go run ./cmd/evener-dev/bin dev list-build-flags -- ${gate_args[@]+"${gate_args[@]}"} )
+	( cd "$repo_root" && GOFLAGS= go run ./cmd/evener-dev/gatebin dev list-build-flags -- ${gate_args[@]+"${gate_args[@]}"} )
 }
 
 # run_check_gate_flags runs the shared Go validator from the repository root: it
@@ -506,13 +506,13 @@ run_list_build_flags() {
 # passed as an argument), so the same relative-path concern cannot apply here.
 run_check_gate_flags() {
 	local goflags="$1"
-	( cd "$repo_root" && GOFLAGS= go run ./cmd/evener-dev/bin dev check-gate-flags --goflags "$goflags" -- ${gate_args[@]+"${gate_args[@]}"} )
+	( cd "$repo_root" && GOFLAGS= go run ./cmd/evener-dev/gatebin dev check-gate-flags --goflags "$goflags" -- ${gate_args[@]+"${gate_args[@]}"} )
 }
 
 # run_root_test_flags runs the value-aware short-mode stripper from the
 # repository root, for the root module under ROOT_FULL.
 run_root_test_flags() {
-	( cd "$repo_root" && GOFLAGS= go run ./cmd/evener-dev/bin dev root-test-flags -- ${gate_args[@]+"${gate_args[@]}"} )
+	( cd "$repo_root" && GOFLAGS= go run ./cmd/evener-dev/gatebin dev root-test-flags -- ${gate_args[@]+"${gate_args[@]}"} )
 }
 
 # derive_list_flags sets list_flags to the caller's flags that the `go list`
@@ -608,7 +608,7 @@ run_module() {
 			if [ "$timing_enabled" -eq 1 ]; then
 				shard_env+=("EVENER_SHARD_JSON_DIR=$timing_rows_dir/shards/$label" "EVENER_SHARD_JSON_PACKAGE=$(shard_package "$label")")
 			fi
-			env "${shard_env[@]}" /usr/bin/time -p go run ./cmd/evener-dev/bin dev "$label-shards" ${test_flags[@]+"${test_flags[@]}"} </dev/null &
+			env "${shard_env[@]}" /usr/bin/time -p go run ./cmd/evener-dev/gatebin dev "$label-shards" ${test_flags[@]+"${test_flags[@]}"} </dev/null &
 			shard_pids+=("$!")
 			shard_labels+=("$label")
 		done < <(root_shard_runners)
@@ -655,15 +655,15 @@ run_module() {
 		# modules, so the added contention stretched the shard phase by more
 		# than the overlap saved (see kata fgqh).
 		local shardStatus=0
-		# The shards used to run through `go run ./cmd/evener-dev/bin`, whose
-		# compile of cmd/evener-dev/bin is a tree the go list enumeration never
+		# The shards used to run through `go run ./cmd/evener-dev/gatebin`, whose
+		# compile of cmd/evener-dev is a tree the go list enumeration never
 		# warmed: on a stalled cache that compile was the one discovery-adjacent
 		# step still unbounded. Build the runner first under run_bounded, then run
 		# the built binary unbounded -- a fixed bound on the test suite itself
 		# could manufacture a flake on a loaded runner.
 		local agent_shards_bin="$logdir/agent-shards.bin"
 		if ! timed_phase agent:runner-build run_bounded_build "$LIST_BUILD_FLAGS_TIMEOUT" 'evener-dev agent-shards build' "$m" \
-			"$logdir/agent-shards-build" "$agent_shards_bin" "$repo_root" ./cmd/evener-dev/bin; then
+			"$logdir/agent-shards-build" "$agent_shards_bin" "$repo_root" ./cmd/evener-dev/gatebin; then
 			printf 'run-module-tests.sh: could not build the agent-shards runner\n' >&2
 			return 1
 		fi
@@ -782,7 +782,7 @@ fi
 # helpers share one bounded build rather than a `go run` compile per module.
 if [ "$timing_enabled" -eq 1 ]; then
 	EVENER_DEV_BIN="$logdir/evener-dev"
-	if ! run_bounded_build "$LIST_BUILD_FLAGS_TIMEOUT" 'evener-dev timing-parse build' 'gate' "$logdir/evener-dev-build" "$EVENER_DEV_BIN" "$repo_root" ./cmd/evener-dev/bin; then
+	if ! run_bounded_build "$LIST_BUILD_FLAGS_TIMEOUT" 'evener-dev timing-parse build' 'gate' "$logdir/evener-dev-build" "$EVENER_DEV_BIN" "$repo_root" ./cmd/evener-dev/gatebin; then
 		printf 'run-module-tests.sh: could not build evener-dev for the timing capture\n' >&2
 		exit 1
 	fi
