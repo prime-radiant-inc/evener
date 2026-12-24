@@ -105,15 +105,19 @@ func (s *Store) Append(state State, event Event) (Event, State, error) {
 	return assigned[0], accepted, nil
 }
 
+// AppendBatch validates events against state, writes them as one line, and
+// returns the state they lead to. The accepted state shares every aggregate the
+// events do not reach with the supplied one, so aggregates in both are
+// read-only to callers.
 func (s *Store) AppendBatch(state State, events []Event) ([]Event, State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureUsableLocked(); err != nil {
 		return nil, nil, err
 	}
-	accepted, err := cloneState(state)
+	accepted, err := shareState(state)
 	if err != nil {
-		return nil, nil, fmt.Errorf("delegatestore: clone supplied state: %w", err)
+		return nil, nil, fmt.Errorf("delegatestore: supplied state: %w", err)
 	}
 	if len(events) == 0 {
 		return []Event{}, accepted, nil

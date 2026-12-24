@@ -123,6 +123,15 @@ func ReadEvents(path string) ([]Event, error) {
 	return ScanEvents(context.Background(), path, ScanLimits{})
 }
 
+// ReadEventsWhere is ReadEvents for a caller that answers from a few of the
+// journal's events: it validates every line and returns, in file order, only
+// the events keep accepts, so the rest of a long journal is never held at once.
+// keep must not retain the event it is shown.
+func ReadEventsWhere(path string, keep func(*Event) bool) ([]Event, error) {
+	events, _, _, err := scanEventsFromWithDiagnostics(context.Background(), path, 0, ScanLimits{}, keep)
+	return events, err
+}
+
 // ScanEvents is ReadEvents' context-aware, budget-enforcing counterpart: it
 // is ScanEventsFrom starting at byte 0, discarding the returned offset. See
 // ScanEventsFrom for the full contract.
@@ -134,7 +143,7 @@ func ScanEvents(ctx context.Context, path string, limits ScanLimits) ([]Event, e
 // ScanEventsWithDiagnostics is ScanEvents starting at byte 0 that also returns
 // the read's diagnostics. See scanEventsFromWithDiagnostics for the contract.
 func ScanEventsWithDiagnostics(ctx context.Context, path string, limits ScanLimits) ([]Event, ReadDiagnostics, error) {
-	events, _, diagnostics, err := scanEventsFromWithDiagnostics(ctx, path, 0, limits)
+	events, _, diagnostics, err := scanEventsFromWithDiagnostics(ctx, path, 0, limits, nil)
 	return events, diagnostics, err
 }
 
@@ -191,7 +200,7 @@ func ScanEventsWithDiagnostics(ctx context.Context, path string, limits ScanLimi
 //     decode one. An empty slice is therefore NOT evidence that the journal is
 //     oversized or corrupt; only matching ErrLineTooLong says that.
 func ScanEventsFrom(ctx context.Context, path string, fromOffset int64, limits ScanLimits) ([]Event, int64, error) {
-	events, offset, _, err := scanEventsFromWithDiagnostics(ctx, path, fromOffset, limits)
+	events, offset, _, err := scanEventsFromWithDiagnostics(ctx, path, fromOffset, limits, nil)
 	return events, offset, err
 }
 
@@ -208,7 +217,10 @@ func ScanEventsFrom(ctx context.Context, path string, fromOffset int64, limits S
 // failures establish nothing about the bytes, so reporting damage for them would
 // describe something no scan observed. A torn tail or Corrupt is reported in
 // addition to the events the scan did keep.
-func scanEventsFromWithDiagnostics(ctx context.Context, path string, fromOffset int64, limits ScanLimits) ([]Event, int64, ReadDiagnostics, error) {
+//
+// keep, when set, drops the events it rejects from the result. MaxEvents then
+// bounds the events kept rather than the events decoded.
+func scanEventsFromWithDiagnostics(ctx context.Context, path string, fromOffset int64, limits ScanLimits, keep func(*Event) bool) ([]Event, int64, ReadDiagnostics, error) {
 	f, err := openScanEventsFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -396,7 +408,9 @@ func scanEventsFromWithDiagnostics(ctx context.Context, path string, fromOffset 
 		// newline landed, re-decode and duplicate this same event for a
 		// caller that concatenates its prior fold with the new delta
 		// (extendHistoricalJobFold's exact shape).
-		events = append(events, e)
+		if keep == nil || keep(&e) {
+			events = append(events, e)
+		}
 		offset += consumed
 	}
 	return events, offset, diagnostics, nil

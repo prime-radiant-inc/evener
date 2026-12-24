@@ -390,7 +390,7 @@ func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, s
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	eventsLog, err := store.LoadEvents()
+	eventsLog, err := store.LoadEventsWhere(func(event *jobstore.Event) bool { return event.WatchSend != nil })
 	if err != nil {
 		return err
 	}

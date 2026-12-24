@@ -832,20 +832,40 @@ func (s *Store) LoadWatchSends() (WatchSendRecord, error) {
 	return cloneFoldSends(folds.sends.record), nil
 }
 
-// LoadEvents reads every durable event in append order. It decodes the whole
-// journal on every call, so a caller after current state uses the folds instead.
-func (s *Store) LoadEvents() ([]Event, error) {
+// LoadEventsWhere reads the durable events keep accepts, in append order. It
+// decodes the whole journal and holds only what it returns; a caller after
+// current state uses the folds instead. keep must not retain the event it is
+// shown.
+func (s *Store) LoadEventsWhere(keep func(*Event) bool) ([]Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureOpenLocked(); err != nil {
 		return nil, err
 	}
-	return s.readAllLocked()
+	if err := s.recoverTrailingPartialLineLocked(); err != nil {
+		return nil, err
+	}
+	var events []Event
+	err := s.scanJournalLocked(0, 0, func(line journalLine) {
+		if line.event != nil && keep(line.event) {
+			events = append(events, *line.event)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// LoadEvents reads every durable event in append order. It decodes the whole
+// journal on every call, so a caller after current state uses the folds instead.
+func (s *Store) LoadEvents() ([]Event, error) {
+	return s.LoadEventsWhere(func(*Event) bool { return true })
 }
 
 // CheckRetirementReady validates that the primary journal is readable and every
 // durable event decodes. It rereads the file from its first byte through the same
-// path LoadEvents uses, never a cached fold, under the store's existing
+// decoder LoadEvents uses, never a cached fold, under the store's existing
 // serialization boundary. It neither closes the store nor appends an event.
 func (s *Store) CheckRetirementReady() error {
 	s.mu.Lock()

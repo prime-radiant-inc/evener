@@ -225,7 +225,7 @@ func TestResumeDecodeReportsTheFirstFileOrderError(t *testing.T) {
 	firstEntry := Entry{Kind: "entry", Seq: 0}
 	laterEntry := Entry{Kind: "entry", Seq: 1}
 
-	decode := newResumeDecoder(2)
+	decode := newResumeDecoder(2, nil)
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)

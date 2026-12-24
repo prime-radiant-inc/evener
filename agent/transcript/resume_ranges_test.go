@@ -32,7 +32,7 @@ func TestResumeScan_ReportsEntryRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resumed, entries, stored, err := OpenWriterForSessionWithRanges(path, "ranges")
+	resumed, entries, stored, err := OpenWriterForRestore(path, "ranges", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

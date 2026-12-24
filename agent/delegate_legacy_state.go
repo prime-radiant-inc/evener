@@ -18,7 +18,9 @@ import (
 // unreadable journal itself).
 func legacyDelegateStateWarning(stateDir, rootSessionID string) (events.WarningData, bool) {
 	path := filepath.Join(jobsDir(stateDir, rootSessionID), "jobs.jsonl")
-	jobEvents, err := jobstore.ReadEvents(path)
+	jobEvents, err := jobstore.ReadEventsWhere(path, func(event *jobstore.Event) bool {
+		return event.Watch != nil || event.WatchSend != nil || isLegacyDelegateLifecycle(event)
+	})
 	if err != nil {
 		return events.WarningData{}, false
 	}
@@ -39,6 +41,16 @@ func legacyDelegateStateWarning(stateDir, rootSessionID string) (events.WarningD
 	return events.WarningData{}, false
 }
 
+// isLegacyDelegateLifecycle reports whether event records a retired delegate:
+// its job's start, or one of the lifecycle kinds only retired delegates wrote.
+func isLegacyDelegateLifecycle(event *jobstore.Event) bool {
+	switch string(event.Kind) {
+	case "delegate_created", "delegate_stop_gate_closed", "delegate_disposed":
+		return true
+	}
+	return event.Kind == jobstore.EventJobStarted && string(event.Type) == "delegate"
+}
+
 func legacyDelegateJobIDs(events []jobstore.Event) map[string]struct{} {
 	ids := make(map[string]struct{})
 	for _, event := range events {
@@ -50,16 +62,7 @@ func legacyDelegateJobIDs(events []jobstore.Event) map[string]struct{} {
 }
 
 func containsLegacyDelegateLifecycle(events []jobstore.Event) bool {
-	for _, event := range events {
-		switch string(event.Kind) {
-		case "delegate_created", "delegate_stop_gate_closed", "delegate_disposed":
-			return true
-		}
-		if event.Kind == jobstore.EventJobStarted && string(event.Type) == "delegate" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(events, func(event jobstore.Event) bool { return isLegacyDelegateLifecycle(&event) })
 }
 
 func firstLegacyDelegateWatch(events []jobstore.Event, delegateJobIDs map[string]struct{}) (string, bool) {

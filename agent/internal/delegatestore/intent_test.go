@@ -218,13 +218,13 @@ func TestIntentEventEnvelopeValidation(t *testing.T) {
 	}
 }
 
-// clonedState copies a folded state so a rejected Apply on the copy cannot
+// clonedState branches a folded state so a rejected Apply on the copy cannot
 // disturb the aggregate the caller still reads.
 func clonedState(t *testing.T, state State) State {
 	t.Helper()
-	clone, err := cloneState(state)
+	clone, err := shareState(state)
 	if err != nil {
-		t.Fatalf("cloneState: %v", err)
+		t.Fatalf("shareState: %v", err)
 	}
 	return clone
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -1253,15 +1254,19 @@ func (aggregate *Aggregate) publicProjection() publicProjection {
 	}
 }
 
-func cloneState(state State) (State, error) {
-	clone := make(State, len(state))
+// shareState returns a state that Apply can advance while state stays as it is:
+// Apply copies an aggregate before writing to it, so the two share the rest.
+func shareState(state State) (State, error) {
 	for id, aggregate := range state {
 		if aggregate == nil {
 			return nil, fmt.Errorf("delegate %q aggregate is nil", id)
 		}
-		clone[id] = cloneAggregate(aggregate)
 	}
-	return clone, nil
+	shared := maps.Clone(state)
+	if shared == nil {
+		shared = make(State)
+	}
+	return shared, nil
 }
 
 func cloneAggregate(aggregate *Aggregate) *Aggregate {

@@ -378,6 +378,10 @@ func missingDelegateRestoreInputReason(
 		}
 		return "", fmt.Errorf("stat child transcript %s: %w", childID, err)
 	}
+	if childTranscriptFolds(path, stateDir, childID) {
+		return "", nil
+	}
+	// Only a transcript that did not fold is scanned again, to say why.
 	if _, err := validateStrictChildTranscript(path, stateDir, childID, 0); err != nil {
 		if delegateRestoreOperationalIOError(err) {
 			return "", fmt.Errorf("validate child transcript %s: %w", childID, err)
@@ -437,4 +441,19 @@ func (s *Session) closeOwnedDelegateRuntimeTree(ctx context.Context) error {
 		return nil
 	}
 	return s.delegateController.closeRuntimeTree(ctx)
+}
+
+// childTranscriptFolds reports whether a child's transcript is inside root and
+// its attention fold accepts it. The fold decodes the header and every complete
+// entry as strictly as validateStrictChildTranscript does and names the same
+// session, so a transcript that folds is a valid one, and the bootstrap's later
+// attention pass reuses the fold instead of decoding the transcript again.
+func childTranscriptFolds(path, root, childID string) bool {
+	f, err := openTranscriptFile(path, root)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	_, err = readExistingDelegateAttentionFold(path, childID)
+	return err == nil
 }

@@ -502,7 +502,7 @@ func (s *Session) nameSessionFromCompactionTurnGated(ctx context.Context, turn s
 }
 
 func isSessionNameCompactionTurn(turn schema.Turn) bool {
-	return turn.Kind == schema.TurnSummary || turn.Kind == schema.TurnCheckpoint
+	return turn.Kind.IsCompaction()
 }
 
 func (s *Session) handleCompactionTurn(t schema.Turn) {

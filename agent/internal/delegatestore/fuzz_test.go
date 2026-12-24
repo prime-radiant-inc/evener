@@ -238,7 +238,7 @@ func buildFoldProgram(program []byte) []Event {
 			candidate = Event{Kind: EventDelegateDeliveryAcknowledged, DelegateID: "dlg_fuzz", DeliveryAcknowledged: &DeliveryAcknowledged{DeliveryID: deliveryID}}
 		}
 		candidate.Seq = uint64(len(events) + 1)
-		next, cloneErr := cloneState(state)
+		next, cloneErr := shareState(state)
 		if cloneErr != nil {
 			panic(cloneErr)
 		}

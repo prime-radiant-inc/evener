@@ -794,7 +794,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		if err := s.flushPendingDelegateDeliveries(); err != nil {
 			return nil, fmt.Errorf("replay delegate deliveries: %w", err)
 		}
-		if err := s.rearmRootDelegateAttentionFromTranscript(nil); err != nil {
+		if err := s.rearmRootDelegateAttentionFromTranscript(nil, 0); err != nil {
 			return nil, fmt.Errorf("rearm root delegate attention: %w", err)
 		}
 	}
@@ -1238,17 +1238,21 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// every other open or parse error fails the resume closed.
 	var resumeTranscript *transcript.Writer
 	var transcriptEntries []transcript.Entry
+	// transcriptEntriesEnd is the transcript's recorded length before
+	// transcriptEntries was read from it.
+	var transcriptEntriesEnd int64
 	var resumeStored []schema.TurnStored
 	var restoredTranscriptHeader transcript.Header
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
-		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForSessionWithRanges(tpath, meta.ID)
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededPayload(cfg.ResultToolName))
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
 			return nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
 		if resumeTranscript != nil {
 			restoredTranscriptHeader = resumeTranscript.Header()
+			transcriptEntriesEnd = resumeTranscript.RecordedLength()
 		}
 	}
 	// A fork's copied prefix names turns this session's store never reserved;
@@ -1815,6 +1819,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// (crash closure, skill reconciliation, delegate attention rearm, and
 	// SessionStart TranscriptEntries) see the full file.
 	refreshFromDisk := func(reason string) error {
+		end := tw.RecordedLength()
 		refreshed, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), s.stateDir)
 		if err != nil {
 			return fmt.Errorf("refresh transcript after %s: %w", reason, err)
@@ -1822,7 +1827,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		if refreshed.Header.SessionID != s.id {
 			return fmt.Errorf("refresh transcript after %s: header session %q does not match %q", reason, refreshed.Header.SessionID, s.id)
 		}
-		transcriptEntries = refreshed.Entries
+		transcriptEntries, transcriptEntriesEnd = refreshed.Entries, end
 		return nil
 	}
 	// An execution the crashed process left open ended when it died: record
@@ -1880,7 +1885,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	// Run the attention rearm after every restore-time transcript append so
 	// the fold sees the same final entry list the file holds.
-	if err := s.rearmRootDelegateAttentionFromTranscript(transcriptEntries); err != nil {
+	if err := s.rearmRootDelegateAttentionFromTranscript(transcriptEntries, transcriptEntriesEnd); err != nil {
 		return nil, fmt.Errorf("rearm root delegate attention: %w", err)
 	}
 
@@ -1932,7 +1937,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		LastInputTokens:   s.contextMgr.LastInputTokens(),
 		ContextWindowSize: profile.ContextWindowSize(),
 		State:             s.WireState(),
-		// TranscriptEntries is the exact count OpenWriterForSession validated
+		// TranscriptEntries is the exact count OpenWriterForRestore validated
 		// above, from the same transcript file and the same entry-by-entry scan
 		// internal/apptranscript's reload path counts by (kata eptj) — not
 		// s.modelResponses, which undercounts whenever a non-model-response

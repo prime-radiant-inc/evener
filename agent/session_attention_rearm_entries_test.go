@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 	"weak"
 
@@ -139,7 +140,7 @@ func TestRootDelegateAttention_RearmFromTranscriptDoesNotOpenTheFile(t *testing.
 	restored.rootAttentionWake = false
 	restored.rootAttentionWakeIDs = nil
 	restored.attentionMu.Unlock()
-	if err := restored.rearmRootDelegateAttentionFromTranscript(foldedEntries); err != nil {
+	if err := restored.rearmRootDelegateAttentionFromTranscript(foldedEntries, 0); err != nil {
 		t.Fatalf("rearmRootDelegateAttentionFromTranscript after file removal: %v", err)
 	}
 	restored.attentionMu.Lock()
@@ -210,4 +211,39 @@ func TestRestoredSessionRetainsNoDecodedTranscript(t *testing.T) {
 		t.Fatal("the restored session still references its decoded transcript entries")
 	}
 	runtime.KeepAlive(restored)
+}
+
+// A resumed session's first attention read continues from the fold restore
+// made. Reading the transcript again from its start would decode the whole
+// session a second time on its first turn.
+func TestRestoredSessionResumesItsAttentionFold(t *testing.T) {
+	restored, pendingID := rearmFixtureSessionWithConfig(t, RestoreSessionConfig{})
+	defer restored.Close()
+	path := transcriptPath(restored.stateDir, restored.id)
+
+	restored.attentionMu.Lock()
+	defer restored.attentionMu.Unlock()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.attentionFoldCursor.resumes(f, info, restored.id) {
+		t.Fatal("restore left the session to fold its transcript from the start")
+	}
+	want, err := readDelegateAttentionFold(path, restored.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := restored.attentionFoldCursor.read(path, restored.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(want.pendingIDs(), []string{pendingID}) || !reflect.DeepEqual(got, want) {
+		t.Fatalf("resumed fold = %+v, want the file's fold %+v", got, want)
+	}
 }
