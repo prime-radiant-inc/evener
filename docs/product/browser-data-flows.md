@@ -28,7 +28,7 @@ flowchart LR
   sets an HttpOnly cookie and redirects. The links from the terminal and from
   Settings are `/auth/code/<code>`: fetching one shows a page with a button, and
   pressing it uses the code, which works once within ten minutes and not after a
-  hub restart. [`/auth/<token>`](../../cmd/evener-hub/internal/hubedge/auth_token.go)
+  hub restart or once the browser that made it is signed out. [`/auth/<token>`](../../cmd/evener-hub/internal/hubedge/auth_token.go)
   links, which phone pairing still shows, sign in directly every time. The cookie holds a random secret of
   that browser's own, never the hub token, and lasts a year from its last
   request. The hub keeps [each signed-in browser](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
@@ -394,6 +394,7 @@ for the background queue.
   `evener/signIn/createLink`. Its [signed-in browsers](../../cmd/evener-hub/frontend/src/panes/settings/sections/signIns.tsx)
   come from `evener/signIn/list` on open and after each change.
   `evener/signIn/revoke` ends that browser's sign-in, requests and sockets. Its
-  open pages then show the sign-in prompt in the connection banner. A browser
+  open pages then show the sign-in prompt in the connection banner, which asks
+  again every ten seconds while they reconnect. A browser
   that signs itself out reloads. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.

@@ -1,6 +1,7 @@
 package hubedge
 
 import (
+	"context"
 	"crypto/rand"
 	"io"
 	"maps"
@@ -20,17 +21,25 @@ const (
 	signInCodeLifetime = 10 * time.Minute
 )
 
+// signInCode is an unused code. It works only while the browser that made it is
+// signed in, so signing that browser out takes its links along.
+type signInCode struct {
+	creator string // the browser session's key; empty for the terminal or a bearer client
+	expires time.Time
+}
+
 // CreateSignInCode returns a link, relative to the hub, that signs in one
 // browser once, and when it stops working. Codes do not outlive the hub
-// process.
-func (b *BrowserSessions) CreateSignInCode() (path string, expires time.Time) {
+// process, nor the sign-in of the browser that ctx's request came from.
+func (b *BrowserSessions) CreateSignInCode(ctx context.Context) (path string, expires time.Time) {
 	code := rand.Text()
+	creator, _ := ctx.Value(browserSessionContextKey{}).(string)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
-	maps.DeleteFunc(b.codes, func(_ string, expiry time.Time) bool { return !now.Before(expiry) })
+	maps.DeleteFunc(b.codes, func(_ string, c signInCode) bool { return !now.Before(c.expires) })
 	expires = now.Add(signInCodeLifetime)
-	b.codes[hashBrowserSecret(code)] = expires
+	b.codes[hashBrowserSecret(code)] = signInCode{creator: creator, expires: expires}
 	return SignInCodePath + code, expires
 }
 
@@ -40,11 +49,15 @@ func (b *BrowserSessions) codeWorks(code string, spend bool) bool {
 	key := hashBrowserSecret(code)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	expires, ok := b.codes[key]
+	c, ok := b.codes[key]
 	if spend {
 		delete(b.codes, key)
 	}
-	return ok && time.Now().Before(expires)
+	if !ok || !time.Now().Before(c.expires) {
+		return false
+	}
+	_, creatorSignedIn := b.sessions[c.creator]
+	return c.creator == "" || creatorSignedIn
 }
 
 // HandleSignInCode serves the links CreateSignInCode makes. Fetching one only

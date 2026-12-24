@@ -69,7 +69,7 @@ type BrowserSessions struct {
 	loaded   bool // the stored sessions are in sessions, so a save cannot lose any
 	sessions map[string]browserSession
 	upgrades map[string]browserUpgrade
-	codes    map[string]time.Time // unused sign-in codes by hash, with their expiry
+	codes    map[string]signInCode // unused, by hash
 	// open holds each browser's requests in progress, its socket among them, so
 	// that revoking the browser ends them.
 	open map[string]map[*http.Request]context.CancelFunc
@@ -90,7 +90,7 @@ func LoadBrowserSessions(hubStateRoot, token string, log *slog.Logger) *BrowserS
 		log:      log,
 		sessions: map[string]browserSession{},
 		upgrades: map[string]browserUpgrade{},
-		codes:    map[string]time.Time{},
+		codes:    map[string]signInCode{},
 		open:     map[string]map[*http.Request]context.CancelFunc{},
 	}
 	if hubStateRoot == "" || token == "" {
@@ -240,6 +240,9 @@ func (b *BrowserSessions) List(ctx context.Context) ([]appwire.SignInEntry, erro
 	for id, s := range b.sessions {
 		if s.expired(now) {
 			continue
+		}
+		if len(b.open[id]) > 0 { // a page's socket stays open for days without a new request
+			s.LastUsedAt = now
 		}
 		entries = append(entries, appwire.SignInEntry{
 			ID:         id,

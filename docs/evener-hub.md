@@ -98,7 +98,7 @@ To dictate prompts, open **Settings → Hub** and pick a provider and transcript
 
 ## Cut off a lost browser
 
-Open **Settings → Clients** in another browser and find the lost one under **Signed-in browsers**. **Sign out** disconnects its open pages and any app installed from it. A device that kept a phone pairing code or its link can still sign in; for that, replace the token.
+Open **Settings → Clients** in another browser and find the lost one under **Signed-in browsers**. **Sign out** disconnects its open pages and any app installed from it, and cancels unused sign-in links it made. A device that kept a phone pairing code or its link can still sign in; for that, replace the token.
 
 <a id="rotate-a-leaked-token-or-revoke-a-lost-device"></a>
 

@@ -1,6 +1,7 @@
 package hubedge
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,7 +23,7 @@ func openCodeLink(sessions *BrowserSessions, method, link string, cookies ...*ht
 }
 
 func newCodeLink(sessions *BrowserSessions) string {
-	path, _ := sessions.CreateSignInCode()
+	path, _ := sessions.CreateSignInCode(context.Background())
 	return path
 }
 
@@ -96,7 +97,7 @@ func TestSignInCode_LastsLongEnoughToMoveToAnotherDevice(t *testing.T) {
 		if resp := openCodeLink(sessions, http.MethodPost, inTime); resp.StatusCode != http.StatusSeeOther {
 			t.Fatalf("after nine minutes: status %d, want 303", resp.StatusCode)
 		}
-		late, expires := sessions.CreateSignInCode()
+		late, expires := sessions.CreateSignInCode(t.Context())
 		time.Sleep(time.Until(expires))
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			if resp := openCodeLink(sessions, method, late); resp.StatusCode != http.StatusUnauthorized || len(resp.Cookies()) != 0 {
@@ -127,6 +128,66 @@ func TestSignInCode_IsNotAHubCredential(t *testing.T) {
 	if resp := openCodeLink(sessions, http.MethodDelete, link); resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("DELETE: status %d, want 405", resp.StatusCode)
 	}
+}
+
+// A browser that is signed out may still show a link it made, and may have a
+// request for another under way.
+func TestSignInCode_StopsWorkingWhenTheBrowserThatMadeItIsSignedOut(t *testing.T) {
+	sessions := newTestBrowserSessions("secret")
+	lost := signInForTest(t, sessions, "secret", "Lost/1")
+	kept := signInForTest(t, sessions, "secret", "Kept/1")
+	linkFrom := func(cookie *http.Cookie, revokeFirst bool) (link string) {
+		req := httptest.NewRequest(http.MethodGet, "/rpc", nil)
+		req.AddCookie(cookie)
+		AuthGuard(sessions)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if revokeFirst {
+				entries, err := sessions.List(r.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := sessions.Revoke(entries[0].ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link, _ = sessions.CreateSignInCode(r.Context())
+		})).ServeHTTP(httptest.NewRecorder(), req)
+		return link
+	}
+	fromKept, fromTerminal := linkFrom(kept, false), newCodeLink(sessions)
+	before, during := linkFrom(lost, false), linkFrom(lost, true)
+
+	for name, tc := range map[string]struct {
+		link string
+		want int
+	}{
+		"made before the sign-out": {before, http.StatusUnauthorized},
+		"made during the sign-out": {during, http.StatusUnauthorized},
+		"made by another browser":  {fromKept, http.StatusSeeOther},
+		"made by the terminal":     {fromTerminal, http.StatusSeeOther},
+	} {
+		if resp := openCodeLink(sessions, http.MethodPost, tc.link, lost); resp.StatusCode != tc.want {
+			t.Errorf("%s: status %d, want %d", name, resp.StatusCode, tc.want)
+		}
+	}
+}
+
+// A page left open keeps one socket for days without another request.
+func TestSignIns_ListCountsAnOpenConnectionAsUse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sessions := newTestBrowserSessions("secret")
+		req := httptest.NewRequest(http.MethodGet, "/rpc", nil)
+		req.AddCookie(signInForTest(t, sessions, "secret", "Browser/1"))
+		AuthGuard(sessions)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			time.Sleep(10 * browserUseInterval)
+			entries, err := sessions.List(r.Context())
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("entries = %+v, %v", entries, err)
+			}
+			if entries[0].LastUsedAt != time.Now().UnixMilli() {
+				t.Errorf("last used %v ago, want now", time.Since(time.UnixMilli(entries[0].LastUsedAt)))
+			}
+		})).ServeHTTP(httptest.NewRecorder(), req)
+	})
 }
 
 func TestSignIns_ListDescribesBrowsersAndMarksTheRequester(t *testing.T) {

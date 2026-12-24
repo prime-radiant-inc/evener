@@ -110,10 +110,11 @@ func publishEndpoint(web *WebServer, endpoint EndpointConfig, configIdentity, hu
 
 // announceHub tells the operator where the hub is listening and how to sign in.
 func announceHub(
+	ctx context.Context,
 	stderr io.Writer,
 	record hubendpoint.Record,
 	runDir, hubStateRoot string,
-	createSignInCode func() (path string, expires time.Time),
+	createSignInCode func(context.Context) (path string, expires time.Time),
 	hostname func() (string, error),
 	dist fs.FS,
 ) {
@@ -123,7 +124,7 @@ func announceHub(
 	if origin, originErr := browserLoginOrigin(record, hostname); originErr == nil {
 		log.Info(fmt.Sprintf("Browser address: %s (local: %s)", origin, record.LocalURL))
 		if isTerminalWriter(stderr) {
-			path, _ := createSignInCode()
+			path, _ := createSignInCode(ctx)
 			log.Info("Private sign-in link (signs in one browser, within ten minutes): " + origin + path)
 		}
 	} else {

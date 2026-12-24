@@ -373,7 +373,7 @@ func runMain(args []string, stderr io.Writer, deps mainDeps) error {
 			log.Info(fmt.Sprintf("retire endpoint: %v", removeErr))
 		}
 	}()
-	announceHub(stderr, record, r.runDir, r.hubStateRoot, web.browserSessions.CreateSignInCode, func() (string, error) {
+	announceHub(ctx, stderr, record, r.runDir, r.hubStateRoot, web.browserSessions.CreateSignInCode, func() (string, error) {
 		return localHostName, localHostNameErr
 	}, distFS())
 	// Warn once per unit and mode when the supervisor's restart would kill

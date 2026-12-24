@@ -16,8 +16,8 @@ func registerSignInHandlers(server *appserver.Server, sessions *hubedge.BrowserS
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSignInRevoke, func(_ context.Context, params appwire.SignInRevokeParams) (appwire.EmptyResponse, error) {
 		return appwire.EmptyResponse{}, sessions.Revoke(params.ID)
 	})
-	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSignInCreateLink, func(context.Context, appwire.EmptyParams) (appwire.SignInCreateLinkResponse, error) {
-		path, expires := sessions.CreateSignInCode()
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSignInCreateLink, func(ctx context.Context, _ appwire.EmptyParams) (appwire.SignInCreateLinkResponse, error) {
+		path, expires := sessions.CreateSignInCode(ctx)
 		return appwire.SignInCreateLinkResponse{Path: path, ExpiresAt: expires.UnixMilli()}, nil
 	})
 }
