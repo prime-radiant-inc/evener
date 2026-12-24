@@ -327,6 +327,9 @@ const itemIdentityOnlyFields = new Set(["id", "turnId", "type", "text", "transcr
 export function itemIsIdentityOnly(item: ItemModel): boolean {
   if ((item as ItemModel & { [ITEM_IDENTITY_ONLY]?: boolean })[ITEM_IDENTITY_ONLY] === true) return true;
   if (itemTextPresence(item) !== "omitted") return false;
+  // Version is spread-merged. Its presence alone settles the check for
+  // recorded tools without listing every field on each output update.
+  if (Object.prototype.propertyIsEnumerable.call(item, "version")) return false;
   return Object.keys(item).every((field) => {
     if (itemIdentityOnlyFields.has(field)) return true;
     const value = (item as unknown as Record<string, unknown>)[field];

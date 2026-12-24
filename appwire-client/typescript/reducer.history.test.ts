@@ -260,6 +260,20 @@ function countEphemeralFlushReads(turns: readonly { items: ItemModel[] }[], onRe
   }
 }
 
+function countRecordedEnumerations(model: ThreadModel, onEnumerate: () => void): void {
+  const recorded = model.history?.turns[0];
+  if (!recorded) throw new Error("Missing recorded turn");
+  recorded.items = recorded.items.map(
+    (item) =>
+      new Proxy(item, {
+        ownKeys(target) {
+          onEnumerate();
+          return Reflect.ownKeys(target);
+        },
+      }),
+  );
+}
+
 function hydrate(turns: Turn[], options: Parameters<typeof read>[1] = {}): ThreadModel {
   return hydrateThread(read(turns, options), REF, NOW);
 }
@@ -1257,18 +1271,8 @@ describe("the live overlay", () => {
       item("t1", i, { type: "commandExecution", callId: `c${i}`, text: undefined, output: "x", status: "completed" }),
     );
     const model = hydrate([turn("t1", tools.length, tools, "inProgress")], { activeTurnId: "t1" });
-    const recorded = model.history?.turns[0];
-    if (!recorded) throw new Error("Missing recorded turn");
     let enumerations = 0;
-    recorded.items = recorded.items.map(
-      (tool) =>
-        new Proxy(tool, {
-          ownKeys(target) {
-            enumerations++;
-            return Reflect.ownKeys(target);
-          },
-        }),
-    );
+    countRecordedEnumerations(model, () => enumerations++);
     const stream = streamOverlay("t1", "r1", 0, "");
     let live = applyNotification(model, upserted(stream), NOW);
     const notice = noticeOverlay(1, 50, "t1");
@@ -1284,6 +1288,27 @@ describe("the live overlay", () => {
     expect(shown(pruneBackgroundHistoryBodies(live))).toEqual([
       ["t1", timings ? [notice.key, stream.key] : [stream.key]],
     ]);
+  });
+
+  test("starting a tool and streaming its output do not re-enumerate earlier commands", () => {
+    const settled = item("t1", 0, {
+      type: "commandExecution",
+      callId: "call_0",
+      text: undefined,
+      output: "done",
+      status: "completed",
+    });
+    const model = hydrate([turn("t1", 1, [settled], "inProgress")], { activeTurnId: "t1" });
+    let enumerations = 0;
+    countRecordedEnumerations(model, () => enumerations++);
+    const tool = item("t1", 1, { type: "commandExecution", callId: "call_1", text: undefined, status: "inProgress" });
+    const overlay = toolOverlay("t1", "r1", tool.id, "first");
+    let live = applyNotification(model, updated([tool]), NOW);
+    live = applyNotification(live, upserted(overlay), NOW);
+    live = applyNotification(live, delta(overlay.key, " second", "output"), NOW);
+    expect(live.turns[0]?.items.map((row) => row.output)).toEqual([settled.output, "first second"]);
+    expect(enumerations).toBe(0);
+    expect(shown(pruneBackgroundHistoryBodies(live))).toEqual([["t1", [tool.id]]]);
   });
 
   test("an overlay delta leaves every other turn's reference untouched", () => {
