@@ -172,6 +172,84 @@ func TestSubdirectoryMarketplaceKeepsLinksIntoItsRepository(t *testing.T) {
 	}
 }
 
+// TestSubdirectoryMarketplaceEntriesMayNameFoldersAboveIt pins that a relative
+// source in a marketplace kept in a repository's subdirectory is bounded by the
+// repository: "../" may name a folder above the catalog, and upgrading follows
+// it, while a path that climbs out of the repository is refused.
+func TestSubdirectoryMarketplaceEntriesMayNameFoldersAboveIt(t *testing.T) {
+	skipWithoutGit(t)
+	repo := filepath.Join(t.TempDir(), "mono")
+	writePlugin(t, repo, "widget", nil)
+	writeTestFile(t, filepath.Join(repo, "notes.md"), "first")
+	writeTestFile(t, filepath.Join(repo, "catalog", ".claude-plugin", "marketplace.json"),
+		`{"name":"acme","owner":{"name":"o"},"plugins":[{"name":"widget","source":"../"},{"name":"outside","source":"../../"}]}`)
+	makeGitRepo(t, repo, "README.md", "mono")
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceGitSubdir, URL: repo, Path: "catalog"})
+
+	installed, err := m.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatalf("a source inside the repository was refused: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(installed.InstallPath, "notes.md")); err != nil || string(got) != "first" {
+		t.Fatalf("installed file = %q, %v", got, err)
+	}
+	if _, err := m.Install(ctx, "outside", "acme"); err == nil {
+		t.Fatal("a source outside the repository was installed")
+	}
+
+	writeTestFile(t, filepath.Join(repo, "notes.md"), "second")
+	gittest.Run(t, repo, "commit", "-qam", "second")
+	if err := m.RefreshMarketplace(ctx, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := m.Upgrade(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatalf("upgrading a source inside the repository was refused: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(upgraded.InstallPath, "notes.md")); err != nil || string(got) != "second" {
+		t.Fatalf("upgraded file = %q, %v", got, err)
+	}
+}
+
+// TestSubdirectoryFetchDropsLinksToFilesItDidNotFetch pins the limit of a
+// repository-subdirectory fetch: it checks out only the selected folder and the
+// files directly inside the folders above it. A link to any other file in the
+// repository is dropped with a warning, and the rest of the plugin installs.
+func TestSubdirectoryFetchDropsLinksToFilesItDidNotFetch(t *testing.T) {
+	skipWithoutGit(t)
+	repo := filepath.Join(t.TempDir(), "mono")
+	pluginDir := filepath.Join(repo, "catalog", "plugins", "widget")
+	writePlugin(t, pluginDir, "widget", map[string]string{"docs/own.md": "own"})
+	writeTestFile(t, filepath.Join(repo, "shared", "common.md"), "shared guidance")
+	mustSymlink(t, "../../../../shared/common.md", filepath.Join(pluginDir, "docs", "common.md"))
+	writeTestFile(t, filepath.Join(repo, "catalog", ".claude-plugin", "marketplace.json"),
+		`{"name":"acme","owner":{"name":"o"},"plugins":[{"name":"widget","source":"./plugins/widget"}]}`)
+	makeGitRepo(t, repo, "README.md", "mono")
+	direct := filepath.Join(t.TempDir(), "market")
+	writeSourceCatalog(t, direct, "widget", `{"source":"git-subdir","url":"`+repo+`","path":"catalog/plugins/widget"}`)
+
+	for name, market := range map[string]Source{
+		"marketplace in a subdirectory": {Kind: SourceGitSubdir, URL: repo, Path: "catalog"},
+		"plugin in a subdirectory":      {Kind: SourceURL, URL: direct},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, ctx := newManagerCtx(t)
+			m.Stderr = &bytes.Buffer{}
+			mustAddMarketplace(ctx, t, m, "", market)
+			entry, err := m.Install(ctx, "widget", "acme")
+			if err != nil {
+				t.Fatalf("a plugin linked to a file that was not fetched failed to install: %v", err)
+			}
+			assertNoEntry(t, filepath.Join(entry.InstallPath, "docs", "common.md"))
+			assertWarned(t, m, "docs/common.md")
+			if got, err := os.ReadFile(filepath.Join(entry.InstallPath, "docs", "own.md")); err != nil || string(got) != "own" {
+				t.Fatalf("the plugin's own file = %q, %v", got, err)
+			}
+		})
+	}
+}
+
 // TestInstallAcceptsRootedSpellingsInsideTheRepository pins the source
 // spellings that name a folder inside the clone without a leading "./": an
 // empty path is the repository root, and a leading slash starts there.

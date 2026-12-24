@@ -91,7 +91,14 @@ func (m *Manager) catalogPlugin(ctx context.Context, marketplace, plugin string)
 // resolved sha and the links the audit dropped, for warnDroppedLinks; the
 // caller must either commitStaged it or remove it, then remove its owned parent.
 func (m *Manager) stagePlugin(ctx context.Context, marketplace, plugin string, ref MarketplaceRef, cp CatalogPlugin) (dir, sha string, dropped []string, staged bool, err error) {
-	inPlace, err := resolveCatalogSource(ref, cp.Source)
+	// A relative path starts at the catalog, which a git-subdir marketplace
+	// keeps below the root of its repository. The repository bounds the path
+	// and the plugin's links alike, so the path is taken from that root first.
+	src := cp.Source
+	if src.Rel && ref.Source.Kind == SourceGitSubdir {
+		src.Path = filepath.Join(ref.Source.Path, src.Path)
+	}
+	inPlace, err := resolveCatalogSource(ref, src)
 	if err != nil || inPlace != "" {
 		return inPlace, "", nil, false, err
 	}
@@ -117,12 +124,6 @@ func (m *Manager) stagePlugin(ctx context.Context, marketplace, plugin string, r
 		return "", "", nil, false, err
 	}
 	staging := filepath.Join(owned, "payload")
-	// A relative path starts at the catalog, which a git-subdir marketplace
-	// keeps below the root of the repository its links may reach.
-	src := cp.Source
-	if src.Rel && ref.Source.Kind == SourceGitSubdir {
-		src.Path = filepath.Join(ref.Source.Path, src.Path)
-	}
 	sha, err = installFetchSource(ctx, src, ref.InstallLocation, staging)
 	if err != nil {
 		_ = installRemoveAll(owned)

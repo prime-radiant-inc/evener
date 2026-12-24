@@ -159,8 +159,8 @@ func fetchPluginSource(ctx context.Context, src Source, repository, destDir stri
 // in place wherever they point. Every other relative path, and every
 // git-subdir path, is copied out of a clone and must stay inside it and out of
 // its Git metadata; a fetched catalog cannot select local directories. The path
-// is checked as it is joined to the clone, so "" is the clone's root and a
-// leading slash starts there.
+// is relative to the clone's root and is checked as it is joined to it, so "" is
+// that root and a leading slash starts there.
 func resolveCatalogSource(ref MarketplaceRef, src Source) (string, error) {
 	local := ref.Source.Kind == SourceDirectory
 	if (src.Kind == SourceGitSubdir || (src.Rel && !local)) && (!filepath.IsLocal(filepath.Join(".", src.Path)) || hasGitComponent(src.Path)) {
