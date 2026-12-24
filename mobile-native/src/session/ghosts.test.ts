@@ -491,6 +491,24 @@ describe("the phone's own outbox (phase 6)", () => {
 		]);
 	});
 
+	it("says a message behind an unconfirmed one isn't on its way", () => {
+		const lost = pending({ id: "lost", text: "lost", state: "blockedUnknown", createdAt: 1 });
+		const next = pending({ id: "next", text: "next", createdAt: 2 });
+		const caption = (entries: PendingTurnEntry[], id: string) =>
+			ghosts(session("idle"), entries, null, [], true).find((ghost) => ghost.key === `pending:${id}`)?.caption;
+		const onItsWay = caption([next], "next");
+		expect(caption([lost, next], "next")).not.toBe(onItsWay);
+		expect(caption([lost, next], "next")).not.toBe(caption([lost, next], "lost"));
+		// One that went ahead of it, or that the hub already took, waits for nothing.
+		expect(caption([pending({ id: "first", createdAt: 0 }), lost], "first")).toBe(onItsWay);
+		expect(caption([lost, { ...next, state: "accepted" }], "next")).toBe(onItsWay);
+		// The draft's ghost for a send the outbox still carries says the same.
+		expect(ghosts(session("idle"), [lost, next], unsent("next"), [], true)).toMatchObject([
+			{ key: "pending:lost" },
+			{ key: "draft:unconfirmed", state: "sending", caption: caption([lost, next], "next") },
+		]);
+	});
+
 	it("leaves out another client's rows, and holds a message a Stop kept on the phone", () => {
 		const list = ghosts(
 			session("idle"),

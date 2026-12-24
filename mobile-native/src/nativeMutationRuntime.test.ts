@@ -2236,7 +2236,7 @@ test("settling leaves an open target alone and refuses a target it can't read fo
 	await runtime.stop();
 });
 
-test("a settling read that fails leaves the target blocked and sends nothing", async () => {
+test("a settling read that fails leaves the target blocked, sends nothing and asks to be tried again", async () => {
 	const runtime = new NativeMutationRuntime(openDatabase(), { createMutationId: () => "mutation-1" });
 	const client = new FakeClient("ready");
 	client.on("turn/start", appliedReceipt);
@@ -2244,7 +2244,7 @@ test("a settling read that fails leaves the target blocked and sends nothing", a
 	await registerAndStart(runtime, client);
 	await runtime.submit(request("send"));
 
-	await expect(runtime.settleTarget("hub-1", "ref-1", client)).resolves.toBe("blocked");
+	await expect(runtime.settleTarget("hub-1", "ref-1", client)).resolves.toBe("retry");
 
 	expect(client.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
 	await runtime.stop();

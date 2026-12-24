@@ -29,14 +29,31 @@ func mutationOutcomeUnknown(message, clientMutationID string, disposition appwir
 	}
 }
 
+// remoteHubUnavailableError is this hub's own finding that it cannot reach a
+// remote hub. The distinct type is what tells it from the same refusal delivered
+// by that hub, which speaks for a session there.
+type remoteHubUnavailableError struct{ appwire.WireError }
+
+func (e remoteHubUnavailableError) Unwrap() error { return e.WireError }
+
 // remoteHubUnavailable is the host-unavailable refusal for the remote hub
 // registered as id. detail says why, and is left out when empty.
-func remoteHubUnavailable(id, detail string) appwire.WireError {
+func remoteHubUnavailable(id, detail string) error {
 	message := "remote hub unavailable: " + id
 	if detail != "" {
 		message += ": " + detail
 	}
-	return appwire.SessionUnavailable(message)
+	return remoteHubUnavailableError{appwire.SessionUnavailable(message)}
+}
+
+// MutationNeverForwarded reports whether err, the failure of a mutation on one
+// session, proves that the mutation was not sent to the session's remote hub.
+// Every loss after it was sent is a mutationOutcomeUnknown, so an unreachable
+// hub that still shows as one was met before that: when the call found no
+// channel, or when a read the mutation needed first lost it.
+func MutationNeverForwarded(err error) bool {
+	_, ok := errors.AsType[remoteHubUnavailableError](err)
+	return ok
 }
 
 // isTransportLoss reports the failure shapes every source's transport shares:

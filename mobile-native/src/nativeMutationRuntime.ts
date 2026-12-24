@@ -659,7 +659,11 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 	 * history (allowsPastFallbackAfterLiveReadFailure, cmd/evener-hub). That
 	 * answer isn't mutation-authoritative and lists no pending mutations, so
 	 * it settles only records its transcript shows landed, and otherwise marks
-	 * unconfirmed records blockedUnknown, never proving one absent. */
+	 * unconfirmed records blockedUnknown, never proving one absent.
+	 *
+	 * "retry" says this settle learned nothing: a read, or the caller's own
+	 * storage, failed. Nothing announces that either works again, so the caller
+	 * has to ask again for whatever still waits. */
 	async settleTarget(
 		hubId: string,
 		targetRef: string,
@@ -682,7 +686,7 @@ export class NativeMutationRuntime implements ConversationMutationSubmitter, Nat
 				itemLimit: READ_ITEM_LIMIT,
 			});
 		} catch {
-			return "blocked";
+			return "retry";
 		}
 		// A fenced target that still holds a waiting message resumes here, so an
 		// offline send is not stranded: the resume's own read is what releases the

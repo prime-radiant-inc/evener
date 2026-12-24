@@ -125,6 +125,10 @@ const QUEUE_CHANGED = "The queue has changed since, so this can't be sent as it 
  * sending while the connection is down. */
 const WAITING_TO_SEND = "Will send when you're back online";
 
+/** The outbox sends in order and stops at a message it can't confirm, so
+ * nothing behind one is sending until you check or discard it. */
+const WAITING_BEHIND_UNCONFIRMED = "Will send once you check or discard the unconfirmed message";
+
 const STEERS = new Set(["steer", "drain", "promote"]);
 
 /** `session` is null until the session first loads: the phone's own
@@ -154,6 +158,12 @@ export function ghosts(
 				(record.instanceId ?? record.threadId) === local.instanceId,
 		);
 	const confirmButtons: GhostAction[] = connected ? ["check", "discard"] : ["discard"];
+	const unconfirmedHead = own.findIndex((entry) => entry.state === "blockedUnknown");
+	const sendingCaption = (entry: PendingTurnEntry): string => {
+		if (!connected) return WAITING_TO_SEND;
+		const behind = unconfirmedHead !== -1 && own.indexOf(entry) > unconfirmedHead;
+		return behind && entry.state === "submitting" ? WAITING_BEHIND_UNCONFIRMED : CAPTIONS.sending;
+	};
 	const steering = (entry: PendingTurnEntry) =>
 		STEERS.has(entry.method) && (entry.state === "accepted" || entry.state === "claimed" || entry.state === "held");
 	const steeringCaption =
@@ -221,10 +231,7 @@ export function ghosts(
 			);
 		} else if (entry.state === "blockedUnknown") out.push(pendingGhost(entry, "unconfirmed", confirmButtons));
 		else if (entry.state === "held") out.push(pendingGhost(entry, "queued", [], RUNS_ON_RESUME));
-		else {
-			const ghost = pendingGhost(entry, "sending", []);
-			out.push(connected ? ghost : { ...ghost, caption: WAITING_TO_SEND });
-		}
+		else out.push(pendingGhost(entry, "sending", [], sendingCaption(entry)));
 		if (removable) {
 			const ghost = out[first];
 			ghost.localQueued = true;
@@ -241,7 +248,7 @@ export function ghosts(
 			key: "draft:unconfirmed",
 			state,
 			text: unconfirmedDraft.text,
-			caption: sending && !connected ? WAITING_TO_SEND : CAPTIONS[state],
+			caption: sending ? sendingCaption(sameSend) : CAPTIONS[state],
 			buttons: sending ? [] : confirmButtons,
 			menu: sending ? [] : ["edit"],
 			// The outbox row this ghost stands in for, when there is one: Discard
