@@ -82,14 +82,15 @@ export function isStorageFailure(error: unknown): boolean {
 export const FRAME_TIMES_WINDOW_MS = 60_000;
 export const FRAME_TIMES_MAX_ENTRIES = 64;
 
-// appendFrameTime is a pure ring-buffer step: append `now`, evict anything
-// older than the trace window (mirroring Cadence's own ticksFor exclusion,
-// `age > WINDOW_MS`, so the two boundaries agree exactly), then cap at
-// FRAME_TIMES_MAX_ENTRIES, keeping the most recent. `times` need not be
-// sorted (Cadence's own frameTimes prop doc says the same) - this never
-// re-sorts, only filters and slices.
+// Fill from the newest arrival so a full burst needs only the result array.
+// Timestamps can be out of order: skip expired samples until the window is full.
 export function appendFrameTime(times: number[], now: number): number[] {
-  const kept = times.filter((t) => now - t <= FRAME_TIMES_WINDOW_MS);
-  const next = [...kept, now];
-  return next.length > FRAME_TIMES_MAX_ENTRIES ? next.slice(next.length - FRAME_TIMES_MAX_ENTRIES) : next;
+  const next = new Array<number>(Math.min(times.length + 1, FRAME_TIMES_MAX_ENTRIES));
+  let start = next.length;
+  next[--start] = now;
+  for (let i = times.length - 1; i >= 0 && start > 0; i--) {
+    const time = times[i];
+    if (time !== undefined && now - time <= FRAME_TIMES_WINDOW_MS) next[--start] = time;
+  }
+  return start === 0 ? next : next.slice(start);
 }

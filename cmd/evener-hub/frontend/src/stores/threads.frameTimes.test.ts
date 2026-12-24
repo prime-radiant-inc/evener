@@ -73,14 +73,28 @@ describe("appendFrameTime", () => {
     expect(appendFrameTime(times, now)).toEqual([now - 60_000, now - 1000, now]);
   });
 
-  test("caps the ring at 64 entries, dropping the oldest to make room", () => {
+  test("a full burst makes room without reading arrivals the cap excludes", () => {
     const now = 100_000;
-    // 64 entries, all well within the window, oldest first.
     const times = Array.from({ length: FRAME_TIMES_MAX_ENTRIES }, (_, i) => now - (FRAME_TIMES_MAX_ENTRIES - i));
-    const result = appendFrameTime(times, now);
-    expect(result).toHaveLength(FRAME_TIMES_MAX_ENTRIES);
-    expect(result[0]).toBe(times[1]); // the single oldest entry was evicted
-    expect(result[result.length - 1]).toBe(now); // the new entry always survives
+    const expected = [...times.slice(1), now];
+    let oldestReads = 0;
+    Object.defineProperty(times, 0, {
+      get() {
+        oldestReads++;
+        return now - FRAME_TIMES_MAX_ENTRIES;
+      },
+    });
+    expect(appendFrameTime(times, now)).toEqual(expected);
+    expect(oldestReads).toBe(0);
+  });
+
+  test("an expired arrival inside a full burst leaves room for the first one", () => {
+    const now = 100_000;
+    const times = Array.from({ length: FRAME_TIMES_MAX_ENTRIES }, (_, i) => now - i);
+    times[2] = now - FRAME_TIMES_WINDOW_MS - 1;
+    const expected = [now, now - 1, ...times.slice(3), now];
+    Object.freeze(times);
+    expect(appendFrameTime(times, now)).toEqual(expected);
   });
 
   test("does not cap below 64 entries", () => {
