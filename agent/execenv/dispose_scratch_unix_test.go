@@ -23,6 +23,20 @@ func resolvedTempBase(t *testing.T) string {
 	return testfs.CanonicalTempDir(t)
 }
 
+// killDetachedAtCleanup kills a detached command when the test ends and waits
+// for it to be reaped.
+func killDetachedAtCleanup(t *testing.T, started DetachedProcess) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = syscall.Kill(started.PID, syscall.SIGKILL)
+		select {
+		case <-started.Done:
+		case <-time.After(5 * time.Second):
+			t.Error("detached command did not exit after SIGKILL")
+		}
+	})
+}
+
 // A session that swaps onto a clone of its environment (a worktree enter, exit
 // or re-entry on resume) before minting any scratch must still mint its own
 // named scratch there, not a disposable one.
@@ -162,14 +176,7 @@ func TestDisposeSessionScratchKeepsADetachedCommandsTmp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = syscall.Kill(started.PID, syscall.SIGKILL)
-		select {
-		case <-started.Done:
-		case <-time.After(5 * time.Second):
-			t.Error("detached command did not exit after SIGKILL")
-		}
-	})
+	killDetachedAtCleanup(t, started)
 	scratch, tmp := env.unsandboxedScratchDir(), env.unsandboxedTmpDir()
 	if scratch == "" || tmp == "" {
 		t.Fatalf("no scratch/tmp minted: %q %q", scratch, tmp)
@@ -203,14 +210,7 @@ func TestDetachedCommandFromAConfinedEnvKeepsItsTMPDIR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = syscall.Kill(started.PID, syscall.SIGKILL)
-		select {
-		case <-started.Done:
-		case <-time.After(5 * time.Second):
-			t.Error("detached command did not exit after SIGKILL")
-		}
-	})
+	killDetachedAtCleanup(t, started)
 	data, ok := waitForTestFile(out, 10*time.Second)
 	if !ok {
 		t.Fatal("the detached command never wrote its TMPDIR")
@@ -247,5 +247,117 @@ func TestDetachedCommandHasNoScratchDirVar(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "TMPDIR=") {
 		t.Error("a detached command's environment lost TMPDIR")
+	}
+}
+
+// A session that swaps onto a clone keeps the TMPDIR its commands already use,
+// so what they cached there stays warm and one directory serves the session. The
+// clone owns it from then on: ending the original leaves it, ending the clone
+// removes it.
+func TestAdoptSessionScratchMovesTheTmpContainer(t *testing.T) {
+	original := NewLocalExecutionEnvironment(t.TempDir())
+	t.Cleanup(func() { _ = original.DisposeSessionScratch() })
+	tmp := original.unsandboxedTmpDir()
+	if tmp == "" {
+		t.Fatal("no TMPDIR container minted")
+	}
+	clone := original.WithWorkingDirectory(t.TempDir())
+	t.Cleanup(func() { _ = clone.DisposeSessionScratch() })
+
+	clone.AdoptSessionScratch(original)
+
+	if got := clone.unsandboxedTmpDir(); got != tmp {
+		t.Errorf("TMPDIR after the swap = %q, want the original's %q", got, tmp)
+	}
+	if err := original.DisposeSessionScratch(); err != nil {
+		t.Fatalf("dispose the original: %v", err)
+	}
+	if _, err := os.Stat(tmp); err != nil {
+		t.Errorf("the original's disposal removed the container it handed over: %v", err)
+	}
+	if err := clone.DisposeSessionScratch(); err != nil {
+		t.Fatalf("dispose the clone: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Dir(tmp)); !os.IsNotExist(err) {
+		t.Errorf("the clone's disposal left the container: %v", err)
+	}
+}
+
+// A child sharing the launch environment mints a container there while the
+// session is away on a clone. Coming back must not change the child's TMPDIR or
+// remove the one the session's own running commands use, repeated trips must not
+// accumulate containers, and the environment's end removes both.
+func TestAdoptSessionScratchKeepsBothTmpContainersInUse(t *testing.T) {
+	launch := NewLocalExecutionEnvironment(t.TempDir())
+	t.Cleanup(func() { _ = launch.DisposeSessionScratch() })
+	sessionTmp := launch.unsandboxedTmpDir()
+	var childTmp string
+	for trip := range 3 {
+		clone := launch.WithWorkingDirectory(t.TempDir())
+		t.Cleanup(func() { _ = clone.DisposeSessionScratch() })
+		clone.AdoptSessionScratch(launch)
+		if got := clone.unsandboxedTmpDir(); got != sessionTmp {
+			t.Fatalf("trip %d: the session's TMPDIR = %q, want %q", trip, got, sessionTmp)
+		}
+		got := launch.unsandboxedTmpDir()
+		if trip == 0 {
+			childTmp = got
+			if childTmp == "" || childTmp == sessionTmp {
+				t.Fatalf("the child's TMPDIR = %q, want one beside the session's %q", childTmp, sessionTmp)
+			}
+		}
+		if got != childTmp {
+			t.Fatalf("trip %d: the child's TMPDIR = %q, want %q", trip, got, childTmp)
+		}
+		launch.AdoptSessionScratch(clone)
+		if got := launch.unsandboxedTmpDir(); got != childTmp {
+			t.Fatalf("trip %d: the return changed the child's TMPDIR to %q, want %q", trip, got, childTmp)
+		}
+		if err := clone.DisposeSessionScratch(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(sessionTmp); err != nil {
+			t.Fatalf("trip %d: the session's TMPDIR went with the clone: %v", trip, err)
+		}
+	}
+	if err := launch.DisposeSessionScratch(); err != nil {
+		t.Fatalf("DisposeSessionScratch: %v", err)
+	}
+	for _, dir := range []string{sessionTmp, childTmp} {
+		if _, err := os.Lstat(filepath.Dir(dir)); !os.IsNotExist(err) {
+			t.Errorf("container of %s survived the session's end: %v", dir, err)
+		}
+	}
+}
+
+// A detached command keeps its TMPDIR however many times the session swaps
+// environments before it ends.
+func TestAdoptedTmpContainerKeepsADetachedCommandsTmp(t *testing.T) {
+	original := NewLocalExecutionEnvironment(t.TempDir())
+	if !original.DetachSupported() {
+		t.Skip("detach unsupported here")
+	}
+	started, err := original.DetachCommand(context.Background(), "sleep 30", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	killDetachedAtCleanup(t, started)
+	tmp := original.unsandboxedTmpDir()
+	if tmp == "" {
+		t.Fatal("no TMPDIR container minted")
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(tmp)) })
+	clone := original.WithWorkingDirectory(t.TempDir())
+	clone.AdoptSessionScratch(original)
+	if got := clone.unsandboxedTmpDir(); got != tmp {
+		t.Errorf("TMPDIR after the swap = %q, want the original's %q", got, tmp)
+	}
+	for _, env := range []*LocalExecutionEnvironment{original, clone} {
+		if err := env.DisposeSessionScratch(); err != nil {
+			t.Fatalf("DisposeSessionScratch: %v", err)
+		}
+	}
+	if _, err := os.Stat(tmp); err != nil {
+		t.Errorf("detached command's TMPDIR %s removed: %v", tmp, err)
 	}
 }

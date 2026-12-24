@@ -328,25 +328,31 @@ func (e *LocalExecutionEnvironment) tmpDirNamesScratch() bool {
 // is a convenience, never a launch or spawn blocker: a failure leaves TMPDIR
 // inherited rather than erroring the command.
 func (e *LocalExecutionEnvironment) unsandboxedTmpDir() string {
+	if tmp := e.unsandboxedTmpContainer(); tmp != nil {
+		return tmp.Dir
+	}
+	return ""
+}
+
+// unsandboxedTmpContainer is unsandboxedTmpDir's container, or nil if
+// provisioning failed.
+func (e *LocalExecutionEnvironment) unsandboxedTmpContainer() *tmpContainer {
 	e.scratchMu.Lock()
-	if tmp := e.unsandboxedTmp; tmp != nil {
-		dir := tmp.Dir
-		e.scratchMu.Unlock()
-		return dir
+	defer e.scratchMu.Unlock()
+	if len(e.unsandboxedTmps) > 0 {
+		return e.unsandboxedTmps[0]
 	}
 	if e.unsandboxedTmpFailed {
-		e.scratchMu.Unlock()
-		return ""
+		return nil
 	}
 	tmp, err := sandbox.NewSessionTmp()
 	if err != nil {
 		e.unsandboxedTmpFailed = true
-		e.scratchMu.Unlock()
-		return ""
+		return nil
 	}
-	e.unsandboxedTmp = tmp
-	e.scratchMu.Unlock()
-	return tmp.Dir
+	container := &tmpContainer{SessionTmp: tmp}
+	e.unsandboxedTmps = []*tmpContainer{container}
+	return container
 }
 
 // unsandboxedScratchDir lazily provisions (once) and returns this env's
@@ -523,7 +529,7 @@ func (e *LocalExecutionEnvironment) settleSessionScratch(settle func(*sandbox.Se
 		e.unsandboxedScratch = nil
 		errs = append(errs, settle(tmp))
 	}
-	errs = append(errs, e.endTmpContainerLocked())
+	errs = append(errs, e.endTmpContainersLocked())
 	return errors.Join(errs...)
 }
 
@@ -553,8 +559,8 @@ func (e *LocalExecutionEnvironment) retainUnsandboxedScratch() {
 	if e.unsandboxedScratch != nil {
 		_ = e.unsandboxedScratch.Retain()
 	}
-	if e.unsandboxedTmp != nil {
-		_ = e.unsandboxedTmp.Retain()
+	for _, tmp := range e.unsandboxedTmps {
+		_ = tmp.Retain()
 	}
 }
 
@@ -711,28 +717,31 @@ func (e *LocalExecutionEnvironment) DisposeUnsandboxedScratch() {
 
 // DisposeSessionScratch removes every per-session scratch directory this env
 // owns: the sandbox scratch EnableSandbox provisioned, the scratch an unsandboxed
-// env mints on its first command, and the world-usable TMPDIR container. An env
-// that started a detached command keeps that container, lease released, because
-// the command still uses it; the crashed-scratch sweep reclaims it later. Call it
+// env mints on its first command, and the world-usable TMPDIR containers. A
+// container a detached command was given is kept, lease released, because the
+// command still uses it; the crashed-scratch sweep reclaims it later. Call it
 // only on an environment the caller owns, never on a parent's shared one whose
 // live children point into its scratch. Idempotent.
 func (e *LocalExecutionEnvironment) DisposeSessionScratch() error {
 	return e.settleSessionScratch((*sandbox.SessionScratch).Cleanup)
 }
 
-// endTmpContainerLocked removes the world-usable TMPDIR container, or, when a
-// detached command still uses it, releases its lease and leaves it for the
+// endTmpContainersLocked removes the world-usable TMPDIR containers. One that a
+// detached command still uses has its lease released and is left for the
 // crashed-scratch sweep. The caller holds scratchMu.
-func (e *LocalExecutionEnvironment) endTmpContainerLocked() error {
-	if e.detachedSpawned {
-		if e.unsandboxedTmp != nil {
-			return e.unsandboxedTmp.Retain()
+func (e *LocalExecutionEnvironment) endTmpContainersLocked() error {
+	var errs []error
+	var kept []*tmpContainer
+	for _, tmp := range e.unsandboxedTmps {
+		if tmp.usedByDetached.Load() {
+			errs = append(errs, tmp.Retain())
+			kept = append(kept, tmp)
+			continue
 		}
-		return nil
+		errs = append(errs, tmp.Remove())
 	}
-	tmp := e.unsandboxedTmp
-	e.unsandboxedTmp = nil
-	return tmp.Remove()
+	e.unsandboxedTmps = kept
+	return errors.Join(errs...)
 }
 
 // AdoptSessionScratch moves every per-session scratch directory from `from` —
@@ -751,6 +760,14 @@ func (e *LocalExecutionEnvironment) endTmpContainerLocked() error {
 // clone — so this env's path stays stable for them and the incoming one is
 // retained instead: its lease released, its directory kept for the handoff,
 // as with any scratch a session hands off. Nothing is ever dropped unreleased.
+//
+// The TMPDIR container moves too, so a session's swaps reuse one temp directory,
+// and whatever build cache its commands put there. If this env already exports a
+// container, it goes on exporting that one, to the session as well, and the
+// incoming one is held behind it, lease and all, and removed when this env ends:
+// a released one would sit on disk until the crashed-scratch sweep. The last container is the one that moves, so an env
+// holding both keeps exporting its own and hands the session's on, and repeated
+// swaps between the same environments never add more.
 func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvironment) {
 	if from == nil || from == e {
 		return
@@ -780,6 +797,11 @@ func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvi
 	from.scratchMu.Lock()
 	owned, unsandboxed := from.ownedSessionTmp, from.unsandboxedScratch
 	from.ownedSessionTmp, from.unsandboxedScratch = nil, nil
+	var container *tmpContainer
+	if last := len(from.unsandboxedTmps) - 1; last >= 0 {
+		container = from.unsandboxedTmps[last]
+		from.unsandboxedTmps = from.unsandboxedTmps[:last]
+	}
 	window := from.scratchMovedOut
 	root, session := from.scratchRoot, from.scratchSession
 	from.scratchMu.Unlock()
@@ -797,6 +819,9 @@ func (e *LocalExecutionEnvironment) AdoptSessionScratch(from *LocalExecutionEnvi
 	}
 	if e.unsandboxedScratch == nil {
 		e.unsandboxedScratch, unsandboxed = unsandboxed, nil
+	}
+	if container != nil {
+		e.unsandboxedTmps = append(e.unsandboxedTmps, container)
 	}
 	e.scratchMu.Unlock()
 	// Safe outside scratchMu: both pointers were taken out of from exclusively

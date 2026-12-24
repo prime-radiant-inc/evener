@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/afero"
@@ -165,8 +166,8 @@ type LocalExecutionEnvironment struct {
 	baseEnvSession   sessionOverlay
 	baseEnvInherited []string
 
-	// scratchMu guards both per-session scratch fields, ownedSessionTmp above
-	// and unsandboxedScratch below: a session's environment swap moves them
+	// scratchMu guards the per-session scratch fields, ownedSessionTmp above and
+	// unsandboxedScratch and unsandboxedTmps below: a session's environment swap moves them
 	// between environment objects (AdoptSessionScratch) while a child sharing
 	// one of those objects may be rendering its scratch path (SessionScratchDir)
 	// or minting one. It is never held across a subprocess or another env's
@@ -190,7 +191,7 @@ type LocalExecutionEnvironment struct {
 	unsandboxedScratch       *sandbox.SessionScratch
 	unsandboxedScratchFailed bool
 
-	// unsandboxedTmp is the world-usable session temp container this UNSANDBOXED
+	// unsandboxedTmps holds the world-usable session temp container this UNSANDBOXED
 	// env provisions on first spawn when its file tools are UNCONFINED, and whose
 	// leaf is exported as TMPDIR (unsandboxedTmpDir). TMPDIR must be a directory a
 	// child that becomes another uid can write, and this env's private 0700
@@ -198,28 +199,35 @@ type LocalExecutionEnvironment struct {
 	// instead, under evener's session-scratch prefix so the crashed-scratch sweep
 	// still reaps it. It is never consulted for a confined or sandboxed spawn,
 	// which keeps TMPDIR on the scratch (tmpDirNamesScratch). Provisioning is
-	// best-effort exactly as the scratch is (unsandboxedTmpFailed is sticky), and
-	// it is NOT copied by either clone path nor moved by AdoptSessionScratch: a
-	// container is disposable host-temp residue rather than session data, so each
-	// env mints its own and no retention binding has to model it.
-	unsandboxedTmp       *sandbox.SessionTmp
+	// best-effort exactly as the scratch is (unsandboxedTmpFailed is sticky). It
+	// is not copied by either clone path; a session's environment swap moves it
+	// (AdoptSessionScratch).
+	//
+	// The first container is the one exported as TMPDIR. Any after it were moved
+	// here while this env already exported its own: commands still use them, so
+	// they are settled with the env rather than at the move. Guarded by scratchMu.
+	unsandboxedTmps      []*tmpContainer
 	unsandboxedTmpFailed bool
 
-	// detachedSpawned records that DetachCommand started a process from this env.
-	// Such a process outlives the session on purpose and keeps the TMPDIR it was
-	// spawned with, so the session's end keeps that container and leaves it to
-	// the crashed-scratch sweep. Guarded by scratchMu.
-	detachedSpawned bool
-
 	// scratchMovedOut, when non-nil, runs on the SOURCE of a scratch move
-	// (AdoptSessionScratch) at the point its two fields have been taken and the
+	// (AdoptSessionScratch) at the point its scratch fields have been taken and the
 	// target has not yet installed them — the interval in which a command
 	// spawned on this env finds it owning nothing and mints a fresh scratch. It
 	// is an instance-local test seam, set through
 	// ObserveScratchMoveWindowForTesting, so a test can drive that interleaving
-	// deterministically instead of racing for it. Guarded by scratchMu like the
-	// two fields above; nil in production, and not copied by either clone path.
+	// deterministically instead of racing for it. Guarded by scratchMu like
+	// those fields; nil in production, and not copied by either clone path.
 	scratchMovedOut func()
+}
+
+// tmpContainer is a session temp container and whether a detached command was
+// given it as TMPDIR. Such a command outlives the session on purpose, so the
+// session's end keeps that container and leaves it to the crashed-scratch sweep.
+// The mark is atomic because the container can move to another env, and so under
+// another env's scratchMu, while the command is starting.
+type tmpContainer struct {
+	*sandbox.SessionTmp
+	usedByDetached atomic.Bool
 }
 
 // gitRootCache memoizes git-root lookups per working dir. A session resolves the

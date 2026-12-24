@@ -111,6 +111,48 @@ func TestWorktreeSwap_ScratchFollowsTheSessionThroughEnterExitEnter(t *testing.T
 	}
 }
 
+// Every worktree switch keeps the TMPDIR the session's commands already use: a
+// long session that switches often would otherwise collect one directory, and
+// whatever build cache its commands put there, per switch until it closes.
+func TestWorktreeSwap_TmpDirFollowsTheSessionAndGoesAtClose(t *testing.T) {
+	sr := newScriptedLaneRepo(t)
+	r := sr.wt()
+	tmpDir := func() string {
+		t.Helper()
+		res, err := currentLocalEnv(t, r.s).ExecCommand(context.Background(), `printf %s "$TMPDIR"`, 5000, "", nil)
+		if err != nil {
+			t.Fatalf("read TMPDIR: %v", err)
+		}
+		return res.Stdout
+	}
+	first := tmpDir()
+	if first == "" {
+		t.Fatal("the session's command got no TMPDIR")
+	}
+	for _, step := range []struct {
+		name string
+		run  func() error
+	}{
+		{"create one", func() error { _, err := r.create(t, map[string]any{"name": "one"}); return err }},
+		{"create two", func() error { _, err := r.create(t, map[string]any{"name": "two"}); return err }},
+		{"switch to one", func() error { _, err := r.switchOp(t, map[string]any{"name": "one"}); return err }},
+		{"exit", func() error { _, err := r.exitOp(t); return err }},
+	} {
+		if err := step.run(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := tmpDir(); got != first {
+			t.Errorf("TMPDIR after %s = %q, want %q", step.name, got, first)
+		}
+	}
+
+	r.s.Close()
+
+	if _, err := os.Lstat(first); !os.IsNotExist(err) {
+		t.Errorf("close left the session's TMPDIR %s: %v", first, err)
+	}
+}
+
 // A child spawned with no working_dir shares the parent's environment object.
 // The parent's enter moves the scratch off that object, so the child's next
 // command mints a new one there, and the exit's move back must not drop it:
