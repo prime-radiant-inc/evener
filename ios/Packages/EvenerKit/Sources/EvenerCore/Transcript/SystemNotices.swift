@@ -243,8 +243,10 @@ public enum SystemEvent: Hashable, Sendable {
             }
         case .contextCompaction:
             if let pass = item.raw?["compaction"], pass.objectMembers != nil {
+                // A count past the wire bound reads as none, so every count
+                // the words format converts to an Int.
                 func count(_ key: String) -> Double {
-                    guard let value = pass[key]?.numberValue, value.isFinite else { return 0 }
+                    guard let value = pass[key]?.numberValue, (0...Double(maxWireCount)).contains(value) else { return 0 }
                     return value
                 }
                 self = .contextCompacted(

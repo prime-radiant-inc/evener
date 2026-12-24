@@ -30,6 +30,18 @@ import Testing
         #expect(SystemEvent(try wire.item("context-compaction-bare")) == .contextCompactedText(nil))
     }
 
+    /// A count past any the hub sends reads as no count, so the notice says
+    /// only that the pass ran instead of naming a number no Int holds.
+    @Test func aCompactionCountPastTheWireBoundReadsAsNone() throws {
+        var item = try wire.item("context-compaction")
+        for huge: JSONValue in [.int(.max), .double(1e300), .int(-1)] {
+            item.raw = ["compaction": ["est_tokens_before": huge, "est_tokens_after": 38_000, "turns_before": huge, "turns_after": 5]]
+            #expect(SystemEvent(item) == .contextCompacted(tokensBefore: 0, tokensAfter: 38_000, turnsBefore: 0, turnsAfter: 5))
+        }
+        item.raw = ["compaction": ["est_tokens_before": .int(Int64(maxWireCount)), "est_tokens_after": 38_000]]
+        #expect(SystemEvent(item) == .contextCompacted(tokensBefore: Double(maxWireCount), tokensAfter: 38_000, turnsBefore: 0, turnsAfter: 0))
+    }
+
     @Test func compactionSummariesOpenToTheirMarkdown() throws {
         for name in ["compaction-summary", "compaction-checkpoint"] {
             let item = try wire.item(name)
