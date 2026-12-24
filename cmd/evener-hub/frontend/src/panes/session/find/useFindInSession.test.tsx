@@ -785,6 +785,24 @@ test("a caller can open Find on its words and on the item it picked", async () =
   expect(screen.queryByTestId("find-bar")).toBeNull();
 });
 
+test("a new message leaves the Find shortcut registered and searchable", async () => {
+  const client = connectReadyFakeClient();
+  const recent = [turn("t1", "first")];
+  scriptHistory(client, recent, []);
+  await mount(client);
+  const handlers = keybindingsRegistry.getState().actions.get(ACTIONS.transcriptFind);
+
+  recent.push(turn("t2", "needle"));
+  await act(async () => {
+    await threadsStore.getState().refreshThread(REF);
+  });
+  const refreshed = keybindingsRegistry.getState().actions.get(ACTIONS.transcriptFind);
+  openFind();
+  type("needle");
+  expect(currentAnchor()).toBe("t2-item");
+  expect(refreshed).toBe(handlers);
+});
+
 test("a match that arrives while Find is open joins the count without moving the reader", async () => {
   const client = connectReadyFakeClient();
   const recent = [turn("t1", "needle one")];

@@ -21,7 +21,16 @@ import {
   type TranscriptDisplayConfigV1,
   wireItemToModel,
 } from "@evener/appwire-client";
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { createKeybindingDispatcher } from "../../../keybindings/dispatcher";
 import { installKeybindings } from "../../../shell/installKeybindings";
@@ -1166,18 +1175,17 @@ export function useFindInSession({
   // The app's find chord. Declining leaves the keydown to the browser, which
   // is how its own find stays available outside a transcript, and inside the
   // bar itself for a reader who wants it.
-  const ownsKeyboardRef = useRef(ownsKeyboard);
-  ownsKeyboardRef.current = ownsKeyboard;
+  const onFind = useEffectEvent((event: KeyboardEvent) => {
+    if (!ownsKeyboard()) return false;
+    const target = event?.target;
+    if (isElement(target) && target.closest("[data-find-bar]") !== null) return false;
+    open();
+    return true;
+  });
   // biome-ignore lint/correctness/useExhaustiveDependencies: transcriptMounted signals that the scroll port mounted after the render
   useEffect(() => {
     installKeybindings();
-    const unregister = keybindingsRegistry.getState().registerAction(ACTIONS.transcriptFind, (event) => {
-      if (!ownsKeyboardRef.current()) return false;
-      const target = event?.target;
-      if (isElement(target) && target.closest("[data-find-bar]") !== null) return false;
-      open();
-      return true;
-    });
+    const unregister = keybindingsRegistry.getState().registerAction(ACTIONS.transcriptFind, onFind);
     // The shell dispatcher lives in the opener window. A Dockview popout's
     // keydowns never reach it; give the popout the same binding registry.
     const view = ownerDocument.defaultView;
@@ -1187,7 +1195,7 @@ export function useFindInSession({
       detach();
       unregister();
     };
-  }, [open, ownerDocument, transcriptMounted, listRef]);
+  }, [ownerDocument, transcriptMounted, listRef]);
 
   const leaveHistory = useCallback(() => {
     settle.current = null;
