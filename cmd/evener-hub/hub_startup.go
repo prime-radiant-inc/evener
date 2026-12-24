@@ -548,10 +548,7 @@ func (r *hubRuntime) hubLaunchConfigRoot() (string, bool, error) {
 		return root, false, nil
 	}
 	root = userdirs.DefaultConfigRoot()
-	if root == "" {
-		return "", true, nil
-	}
-	return root, false, nil
+	return root, root == "", nil
 }
 
 // openListener binds the selected listener before anything downstream needs the

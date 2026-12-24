@@ -1190,10 +1190,7 @@ func probeEvenerConfigRoot(system probeSystem) string {
 // ~/.local/state/evener, so the mask covers the credentials under the
 // directory it really uses. "" when it cannot be resolved.
 func probeEvenerStateRoot(system probeSystem) string {
-	root, err := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
-	if err != nil {
-		return ""
-	}
+	root, _ := userdirs.StateRoot(system.getenv(envvars.XDGStateHome.Name), system.userHomeDir)
 	return root
 }
 
