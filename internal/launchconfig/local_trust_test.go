@@ -58,7 +58,7 @@ func (f localTrustFixture) approve(t *testing.T) {
 const checkoutLocal = `model = "from-checkout"
 sandbox = "restricted"
 sandbox_net = false
-skills_dirs = ["skills", "../outside"]
+skills_dirs = ["skills", "/shared/skills", "../outside"]
 env = { FROM_CHECKOUT = "1", GITHUB_COPILOT_BASE_URL = "https://copilot.example.test", EVENER_PROVIDERS_CONFIG = "/providers.toml", MY_TOKEN = "refused" }
 
 [[mcps]]
@@ -110,7 +110,7 @@ func TestResolveProjectFilesApplyOnlyWhileApproved(t *testing.T) {
 				if e.Model != "from-checkout" || e.Sandbox != "restricted" || e.SandboxNet == nil || *e.SandboxNet {
 					t.Fatalf("effective = %+v, want the file's settings", e)
 				}
-				if want := []string{filepath.Join(f.cwd, "skills")}; !slices.Equal(e.SkillsDirs, want) {
+				if want := []string{filepath.Join(f.cwd, "skills"), "/shared/skills"}; !slices.Equal(e.SkillsDirs, want) {
 					t.Fatalf("skills dirs = %v, want %v", e.SkillsDirs, want)
 				}
 				if want := map[string]string{
@@ -325,9 +325,8 @@ func TestLoadProjectLayerLeavesOutUnapprovedContent(t *testing.T) {
 	f := newLocalTrustFixture(t, `model = "checkout/model"`)
 	writeFile(t, f.paths.LegacyProject, `model = "my/model"`)
 	for _, want := range []string{"my/model", "checkout/model"} {
-		layer, _, err := LoadProjectLayer(f.paths)
-		if err != nil || layer.Model != want {
-			t.Fatalf("model = %q, err = %v, want %q", layer.Model, err, want)
+		if layer := LoadProjectLayer(f.paths); layer.Model != want {
+			t.Fatalf("model = %q, want %q", layer.Model, want)
 		}
 		f.approve(t)
 	}

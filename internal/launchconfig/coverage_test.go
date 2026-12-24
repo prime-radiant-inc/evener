@@ -50,7 +50,7 @@ func checkMergeAdditionalLaunchFields(t *testing.T) {
 	}
 }
 
-func checkResolveProjectLoadError(t *testing.T) {
+func checkResolveSkipsMalformedLegacyProjectFile(t *testing.T) {
 	fs := afero.NewMemMapFs()
 	stateRoot := t.TempDir()
 	cwd := t.TempDir()
@@ -62,9 +62,15 @@ func checkResolveProjectLoadError(t *testing.T) {
 	if err := afero.WriteFile(fs, path, []byte("invalid {{{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = resolveFS(fs, stateRoot, cwd, Layer{})
-	if err == nil || !strings.Contains(err.Error(), "project: launchconfig: parse") {
-		t.Fatalf("Resolve error = %v", err)
+	if err := afero.WriteFile(fs, paths.Global, []byte(`model = "my/model"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveFS(fs, stateRoot, cwd, Layer{})
+	if err != nil || got.Effective.Model != "my/model" {
+		t.Fatalf("model = %q, err = %v, want the rest of the configuration in force", got.Effective.Model, err)
+	}
+	if notes := got.MCPDiagnostics(); len(notes) != 1 || !strings.Contains(notes[0], path) {
+		t.Fatalf("MCP diagnostics = %q, want the skipped file named", notes)
 	}
 }
 
@@ -77,9 +83,9 @@ func checkLoadProjectLayerLegacyStatError(t *testing.T) {
 	}
 	sentinel := errors.New("legacy stat failed")
 	fs := &statFailureFS{Fs: afero.NewMemMapFs(), path: paths.LegacyProject, err: sentinel}
-	_, _, err = loadLegacyProjectLayerFS(fs, paths)
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("loadLegacyProjectLayerFS error = %v, want legacy stat failure", err)
+	layer, diags := loadLegacyProjectLayerFS(fs, paths)
+	if layer.Model != "" || !hasDiagnostic(diags, LayerProject, legacyProjectLaunchFile) {
+		t.Fatalf("layer = %+v, diagnostics = %#v, want the file skipped with a note", layer, diags)
 	}
 }
 

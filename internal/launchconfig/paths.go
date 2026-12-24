@@ -52,14 +52,14 @@ func pathsForProject(stateRoot, cwd string, project identifier.Project) Paths {
 }
 
 // ValidateRepoRelativePath ensures `path` (when resolved against repoRoot)
-// stays inside repoRoot. Absolute paths and `..` escapes are rejected.
+// stays inside repoRoot. It accepts only relative paths and rejects `..` escapes.
 func ValidateRepoRelativePath(repoRoot, path string) error {
 	return validateRepoRelativePath(repoRoot, path, filepath.Rel)
 }
 
 func validateRepoRelativePath(repoRoot, path string, relPath func(string, string) (string, error)) error {
 	if filepath.IsAbs(path) {
-		return fmt.Errorf("absolute path not allowed in repo layer: %q", path)
+		return fmt.Errorf("relative path required: %q", path)
 	}
 	clean := filepath.Clean(filepath.Join(repoRoot, path))
 	rel, err := relPath(repoRoot, clean)

@@ -84,33 +84,23 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	}
 	layers[LayerGlobal] = global
 
+	inProject := func(path string) (string, error) { return projectFilePath(cwd, path) }
+
 	repoStatus, repo, repoDiags := loadRepoFileFS(fs, paths)
 	diags = append(diags, repoDiags...)
 	if repoStatus.Trust == TrustTrusted {
-		repo, repoDiags = resolvePaths(LayerRepo, repo, func(path string) (string, error) {
-			return repoRelativePath(cwd, path)
-		})
+		repo, repoDiags = resolvePaths(LayerRepo, repo, inProject)
 		diags = append(diags, repoDiags...)
 		layers[LayerRepo] = repo
 	}
 
 	localStatus, local, localDiags := loadLocalFileFS(fs, paths)
 	diags = append(diags, localDiags...)
-	// Paths saved from the project's settings are absolute, so this file may
-	// name them as well as the repo-relative ones launch.toml uses.
-	resolveLocalPath := func(path string) (string, error) {
-		if filepath.IsAbs(path) {
-			return path, nil
-		}
-		return repoRelativePath(cwd, path)
-	}
+	resolveLocalPath := inProject
 	if localStatus.Trust != TrustTrusted {
 		// The user's own settings for this project stay in force until they
 		// approve a file that replaces them.
-		local, localDiags, err = loadLegacyProjectLayerFS(fs, paths)
-		if err != nil {
-			return Resolved{}, fmt.Errorf("project: %w", err)
-		}
+		local, localDiags = loadLegacyProjectLayerFS(fs, paths)
 		diags = append(diags, localDiags...)
 		resolveLocalPath = absolutePath
 	}
@@ -133,34 +123,39 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 // from an unapproved file would save its values as the user's own. The old
 // hub-state path remains a read-only fallback so existing project defaults
 // continue to apply until the layer is saved again.
-func LoadProjectLayer(paths Paths) (Layer, []Diagnostic, error) {
+func LoadProjectLayer(paths Paths) Layer {
 	fs := afero.NewOsFs()
 	if status, layer, _ := loadLocalFileFS(fs, paths); status.Trust == TrustTrusted {
-		return layer, nil, nil
+		return layer
 	}
-	return loadLegacyProjectLayerFS(fs, paths)
+	layer, _ := loadLegacyProjectLayerFS(fs, paths)
+	return layer
 }
 
 // loadLegacyProjectLayerFS reads the project settings kept in the user's own
-// state directory. A checkout cannot write there, so they need no approval.
-func loadLegacyProjectLayerFS(fs afero.Fs, paths Paths) (Layer, []Diagnostic, error) {
-	if paths.LegacyProject != "" {
-		if _, err := fs.Stat(paths.LegacyProject); err == nil {
-			layer, err := loadLayerFS(fs, paths.LegacyProject)
-			if err != nil {
-				return Layer{}, nil, err
-			}
-			return layer, []Diagnostic{{
-				Layer:   LayerProject,
-				Field:   "launch.local.toml",
-				Message: fmt.Sprintf("using legacy project launch config at %s; save the project layer to migrate to %s", paths.LegacyProject, paths.ProjectFile),
-			}}, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return Layer{}, nil, err
-		}
+// state directory. A checkout cannot write there, so they need no approval. A
+// file that cannot be used is skipped with a diagnostic, like the ones in the
+// project directory.
+func loadLegacyProjectLayerFS(fs afero.Fs, paths Paths) (Layer, []Diagnostic) {
+	if paths.LegacyProject == "" {
+		return Layer{}, nil
 	}
-
-	return Layer{}, nil, nil
+	_, err := fs.Stat(paths.LegacyProject)
+	if errors.Is(err, os.ErrNotExist) {
+		return Layer{}, nil
+	}
+	var layer Layer
+	if err == nil {
+		layer, err = loadLayerFS(fs, paths.LegacyProject)
+	}
+	if err != nil {
+		return Layer{}, []Diagnostic{{Layer: LayerProject, Field: legacyProjectLaunchFile, Message: "not applied: " + err.Error()}}
+	}
+	return layer, []Diagnostic{{
+		Layer:   LayerProject,
+		Field:   "launch.local.toml",
+		Message: fmt.Sprintf("using legacy project launch config at %s; save the project layer to migrate to %s", paths.LegacyProject, paths.ProjectFile),
+	}}
 }
 
 // loadRepoFileFS reads the project's launch.toml.
@@ -263,13 +258,17 @@ func absolutePath(path string) (string, error) {
 	return path, ValidateAbsolutePath(path)
 }
 
-// repoRelativePath anchors path on repoRoot, refusing one that is absolute or
-// escapes it.
-func repoRelativePath(repoRoot, path string) (string, error) {
-	if err := ValidateRepoRelativePath(repoRoot, path); err != nil {
+// projectFilePath resolves a path named by a launch config file in dir's .evener
+// folder. An absolute path is used unchanged. A relative one is anchored on dir,
+// and refused if it climbs out.
+func projectFilePath(dir, path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	if err := ValidateRepoRelativePath(dir, path); err != nil {
 		return "", err
 	}
-	return filepath.Clean(filepath.Join(repoRoot, path)), nil
+	return filepath.Join(dir, path), nil
 }
 
 // resolvePaths passes every path in the layer through resolve, dropping each

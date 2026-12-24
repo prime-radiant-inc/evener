@@ -320,29 +320,8 @@ func checkLoadProjectLayer_StatError(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, paths.LegacyProject, `model = "my/model"`)
-	layer, _, err := LoadProjectLayer(paths)
-	if err != nil || layer.Model != "my/model" {
-		t.Fatalf("model = %q, err = %v, want the user's own settings", layer.Model, err)
-	}
-}
-
-func checkLoadProjectLayer_LegacyLoadError(t *testing.T) {
-	stateRoot := t.TempDir()
-	cwd := t.TempDir()
-	paths, err := PathsFor(stateRoot, cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Create legacy path with invalid TOML so LoadLayer fails.
-	if err := os.MkdirAll(filepath.Dir(paths.LegacyProject), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(paths.LegacyProject, []byte("invalid {{{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = LoadProjectLayer(paths)
-	if err == nil {
-		t.Fatal("expected error when legacy project layer is malformed")
+	if layer := LoadProjectLayer(paths); layer.Model != "my/model" {
+		t.Fatalf("model = %q, want the user's own settings", layer.Model)
 	}
 }
 
@@ -381,7 +360,7 @@ func checkResolvePaths_InvalidRepoPaths(t *testing.T) {
 		CPUProfile:             "../escape",
 		ExportATIFPath:         "../escape",
 	}
-	got, diags := resolvePaths(LayerRepo, in, func(path string) (string, error) { return repoRelativePath(cwd, path) })
+	got, diags := resolvePaths(LayerRepo, in, func(path string) (string, error) { return projectFilePath(cwd, path) })
 	wantFields := []string{"skills_dirs", "system_prompt_file", "system_prompt_append_file", "trace_file", "cpu_profile", "export_atif_path"}
 	for _, field := range wantFields {
 		var seen bool

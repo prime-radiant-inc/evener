@@ -56,6 +56,10 @@ const RepoLaunchConfigFile = ".evener/launch.toml"
 // the trust UI and the settings probe's exclusion diagnostic.
 const ProjectLaunchConfigFile = ".evener/launch.local.toml"
 
+// legacyProjectLaunchFile names, in diagnostics, the project settings file kept
+// in the user's own state directory.
+const legacyProjectLaunchFile = "launch.toml"
+
 const (
 	LaunchPathNone       LaunchPathKind = ""
 	LaunchPathDir        LaunchPathKind = "dir"
