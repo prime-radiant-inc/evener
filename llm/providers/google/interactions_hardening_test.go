@@ -257,3 +257,31 @@ func TestInteractionLongRealStreamCompletes(t *testing.T) {
 		t.Fatalf("reply holds %d bytes, want %d", got, want)
 	}
 }
+
+// Only events still waiting count as held back: an interaction that keeps
+// finishing steps out of order releases them each time and completes, however
+// many it holds back in total.
+func TestInteractionReleasedEventsDoNotCountAsHeldBack(t *testing.T) {
+	t.Parallel()
+	if raceDetectorEnabled {
+		t.Skip("holds back over a million events, which race instrumentation slows many times over")
+	}
+	const rounds, texts = 11, 100_000
+	content := `{"type":"text","text":"x"}` + strings.Repeat(`,{"type":"text","text":"x"}`, texts-1)
+	var b strings.Builder
+	for i := range rounds {
+		first, second := 2*i, 2*i+1
+		fmt.Fprintf(&b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{\"type\":\"google_search_call\",\"id\":\"s%d\"}}\n\n", first, first)
+		fmt.Fprintf(&b, "data: {\"event_type\":\"step.start\",\"index\":%d,\"step\":{\"type\":\"model_output\",\"content\":[%s]}}\n\n", second, content)
+		fmt.Fprintf(&b, "data: {\"event_type\":\"step.stop\",\"index\":%d}\n\n", second)
+		fmt.Fprintf(&b, "data: {\"event_type\":\"step.stop\",\"index\":%d}\n\n", first)
+	}
+	b.WriteString(`data: {"event_type":"interaction.completed","interaction":{"id":"int_rounds","status":"completed"}}` + "\n\n")
+	resp, _, err := runInteractionsSSETest(t, b.String(), "gemini-prod", "gemini-x", false)
+	if err != nil {
+		t.Fatalf("interaction failed: %v", err)
+	}
+	if got, want := len(resp.Text()), rounds*texts; got != want {
+		t.Fatalf("reply holds %d bytes, want %d", got, want)
+	}
+}
