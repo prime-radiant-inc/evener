@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -176,8 +177,8 @@ func skillInventoryDiagnostics(diagnostics []skill.Diagnostic) []schema.SkillInv
 // handoff receipts — every entry still recorded and not yet removed, whatever
 // phase Task 8's publication or restart reconciliation left it in. Per the
 // operation's own selection it either prepares exact reloads (the recorded
-// ordinary source, never a catalog retarget) or reserves the complete typed
-// metadata reminder. Preparation failures and reminders are recorded as
+// ordinary source, never a catalog retarget) or records the typed metadata
+// reminder, rendered at the most detailed tier that fits. Preparation failures and reminders are recorded as
 // durable typed notification turns here, before any body admission; the
 // returned batch carries the successfully prepared reload bodies in selected
 // order for the caller's budgeted admission, and the returned outcomes carry
@@ -708,17 +709,38 @@ type skillReloadReminderNameEntry struct {
 	Availability string `json:"availability"`
 }
 
-// fittingSkillReloadReminder renders the most detailed tier that fits the
-// remaining window. The count tier is a constant-size notice and is always
-// returned when nothing larger fits, so a large inventory never stops the
-// session from dispatching.
-func (s *Session) fittingSkillReloadReminder(reminder schema.SkillReloadReminder, canUseSkill bool) string {
-	for _, detail := range []skillReminderDetail{skillReminderFull, skillReminderNames} {
-		if content := renderSkillReloadReminder(reminder, canUseSkill, detail); s.skillReloadReminderFits(content) {
-			return content
-		}
+// String names the tier in diagnostics.
+func (d skillReminderDetail) String() string {
+	switch d {
+	case skillReminderFull:
+		return "full"
+	case skillReminderNames:
+		return "names"
+	default:
+		return "count"
 	}
-	return renderSkillReloadReminder(reminder, canUseSkill, skillReminderCount)
+}
+
+// fittingSkillReloadReminder renders the most detailed tier that fits the
+// remaining window and logs a diagnostic when it delivers less than the full
+// tier. The count tier is a constant-size notice returned without a fit check,
+// so an inventory's size never fails preparation; the dispatch seam still
+// admits the finished request, and its own overflow recovery handles a
+// request this estimate under-counted.
+func (s *Session) fittingSkillReloadReminder(reminder schema.SkillReloadReminder, canUseSkill bool) string {
+	detail := skillReminderFull
+	content := renderSkillReloadReminder(reminder, canUseSkill, detail)
+	for detail < skillReminderCount && !s.skillReloadReminderFits(content) {
+		detail++
+		content = renderSkillReloadReminder(reminder, canUseSkill, detail)
+	}
+	if detail != skillReminderFull {
+		slog.Warn("post-compaction skill reminder degraded to fit the context window",
+			"session", s.id,
+			"reminder_detail", detail.String(),
+			"entries", len(reminder.Inventory))
+	}
+	return content
 }
 
 // renderSkillReloadReminder renders the typed inventory at the given detail as
@@ -767,7 +789,8 @@ func renderSkillReloadReminder(reminder schema.SkillReloadReminder, canUseSkill 
 // the remaining context window, measured with the session's own estimator
 // (the context manager's accounting over the retained history and system
 // prompt) plus the same safety reserve the dispatch seam holds back. The
-// basis excludes the tool-definition schema the seam counts.
+// basis excludes the tool-definition schema the seam counts, so a tier that
+// fits here can still sit within one tool list of the seam's limit.
 func (s *Session) skillReloadReminderFits(content string) bool {
 	s.mu.Lock()
 	window := 0

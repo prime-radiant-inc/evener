@@ -10,11 +10,13 @@ package agent
 // the production renderer.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1561,88 +1563,103 @@ func reloadReminderTexts(s *Session) []string {
 	return out
 }
 
+const (
+	tierSkillA = "tierskill_a"
+	tierSkillB = "tierskill_b"
+	tierDescA  = "TIER_DESC_A_7f3e"
+	tierDescB  = "TIER_DESC_B_7f3e"
+)
+
+// prepareTieredReminder plants two skills with long descriptions, narrows the
+// session window to window(used, namesTokens) — the history's usage and the
+// names tier's cost — and runs preparation for one pending reminder receipt,
+// returning the session and the single reminder text it appended.
+func prepareTieredReminder(t *testing.T, window func(used, namesTokens int) int) (*Session, string) {
+	t.Helper()
+	root := t.TempDir()
+	markGitRoot(t, root)
+	// A construction window keeps the context manager's estimator live;
+	// the session profile is narrowed below once the tiers are measured.
+	s, _, _ := newReloadSession(t, root, 1_000_000, func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("unused")}
+	}, reloadSummaryResponder("SUMMARY_tiers", nil))
+	plantPreloadRecord(t, s, tierSkillA, strings.Repeat(tierDescA+" ", 400))
+	plantPreloadRecord(t, s, tierSkillB, strings.Repeat(tierDescB+" ", 400))
+
+	summary, _ := s.skillInventorySummary(context.Background())
+	s.mu.Lock()
+	sys := s.cachedSystemPrompt
+	history := append([]schema.Turn{}, s.history...)
+	s.mu.Unlock()
+	reminder := schema.SkillReloadReminder{PublicationID: "pub-tiers", Selection: schema.SkillReloadSelection{State: "absent"}, Inventory: summary}
+	canUseSkill := s.canInstructTool("use_skill")
+	fullTokens := skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderFull))
+	namesTokens := skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderNames))
+	used := s.contextMgr.EstimateUsage(history, len(sys)).Used
+	w := window(used, namesTokens)
+	if w >= 102400 || fullTokens <= namesTokens+1 {
+		t.Fatalf("test setup: window %d (full=%d names=%d) cannot separate the tiers", w, fullTokens, namesTokens)
+	}
+	s.profile = withContextWindow(s.profile, w)
+	s.mu.Lock()
+	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+		Phase: skillCompactionReceiptDelivered,
+		Operation: schema.SkillCompactionOperation{
+			Generation:    1,
+			Selection:     schema.SkillReloadSelection{State: "absent"},
+			PublicationID: "pub-tiers",
+		},
+	}}
+	s.mu.Unlock()
+
+	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
+		t.Fatalf("an oversized inventory must degrade, not fail preparation: %v", err)
+	}
+	if handoffs := pendingHandoffsSnapshot(s); len(handoffs) != 0 {
+		t.Fatalf("the degraded reminder left its handoff pending: %+v", handoffs)
+	}
+	texts := reloadReminderTexts(s)
+	if len(texts) != 1 {
+		t.Fatalf("reminder turns = %d, want exactly one", len(texts))
+	}
+	return s, texts[0]
+}
+
+// namesTierWindow admits the names tier with one token to spare.
+func namesTierWindow(used, namesTokens int) int { return used + 1024 + namesTokens + 1 }
+
+// countTierWindow leaves one token too few for the names tier.
+func countTierWindow(used, namesTokens int) int { return used + 1024 + namesTokens - 1 }
+
 // TestSkillReloadReminder_DegradesToFitTheWindow pins the reminder's tiers:
 // when the complete inventory does not fit the remaining window the reminder
 // keeps the names and drops the descriptions, and when even the names do not
-// fit it reports only how many skills were loaded. Every tier is admitted and
-// consumes its receipt, so the session keeps dispatching after the compaction
-// and the durable typed record still carries the complete inventory.
+// fit it lists no entries at all. Every tier is admitted and consumes its
+// receipt, and the durable typed record still carries the complete inventory.
 func TestSkillReloadReminder_DegradesToFitTheWindow(t *testing.T) {
 	t.Parallel()
-	const (
-		nameA = "tierskill_a"
-		nameB = "tierskill_b"
-		descA = "TIER_DESC_A_7f3e"
-		descB = "TIER_DESC_B_7f3e"
-	)
 	cases := []struct {
 		name      string
 		window    func(used, namesTokens int) int
 		wantNames bool
 	}{
-		{name: "names only", window: func(used, namesTokens int) int { return used + 1024 + namesTokens + 1 }, wantNames: true},
-		{name: "count only", window: func(used, namesTokens int) int { return used + 1024 + namesTokens - 1 }, wantNames: false},
+		{name: "names only", window: namesTierWindow, wantNames: true},
+		{name: "count only", window: countTierWindow, wantNames: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
-			markGitRoot(t, root)
-			// A construction window keeps the context manager's estimator live;
-			// the session profile is narrowed below once the tiers are measured.
-			s, _, _ := newReloadSession(t, root, 1_000_000, func(llm.Request) llm.Response {
-				return llm.Response{Message: llm.Assistant("unused")}
-			}, reloadSummaryResponder("SUMMARY_tiers", nil))
-			plantPreloadRecord(t, s, nameA, strings.Repeat(descA+" ", 400))
-			plantPreloadRecord(t, s, nameB, strings.Repeat(descB+" ", 400))
-
-			summary, _ := s.skillInventorySummary(context.Background())
-			s.mu.Lock()
-			sys := s.cachedSystemPrompt
-			history := append([]schema.Turn{}, s.history...)
-			s.mu.Unlock()
-			reminder := schema.SkillReloadReminder{PublicationID: "pub-tiers", Selection: schema.SkillReloadSelection{State: "absent"}, Inventory: summary}
-			canUseSkill := s.canInstructTool("use_skill")
-			fullTokens := skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderFull))
-			namesTokens := skillReloadTurnTokens(renderSkillReloadReminder(reminder, canUseSkill, skillReminderNames))
-			used := s.contextMgr.EstimateUsage(history, len(sys)).Used
-			window := tc.window(used, namesTokens)
-			if window >= 102400 || fullTokens <= namesTokens+1 {
-				t.Fatalf("test setup: window %d (full=%d names=%d) cannot separate the tiers", window, fullTokens, namesTokens)
-			}
-			s.profile = withContextWindow(s.profile, window)
-			s.mu.Lock()
-			s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-				Phase: skillCompactionReceiptDelivered,
-				Operation: schema.SkillCompactionOperation{
-					Generation:    1,
-					Selection:     schema.SkillReloadSelection{State: "absent"},
-					PublicationID: "pub-tiers",
-				},
-			}}
-			s.mu.Unlock()
-
-			if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
-				t.Fatalf("an oversized inventory must degrade, not fail preparation: %v", err)
-			}
-			if handoffs := pendingHandoffsSnapshot(s); len(handoffs) != 0 {
-				t.Fatalf("the degraded reminder left its handoff pending: %+v", handoffs)
-			}
-			texts := reloadReminderTexts(s)
-			if len(texts) != 1 {
-				t.Fatalf("reminder turns = %d, want exactly one", len(texts))
-			}
-			text := texts[0]
-			if strings.Contains(text, descA) || strings.Contains(text, descB) {
+			s, text := prepareTieredReminder(t, tc.window)
+			if strings.Contains(text, tierDescA) || strings.Contains(text, tierDescB) {
 				t.Fatal("a reminder that does not fit in full must drop the descriptions")
 			}
-			for _, name := range []string{nameA, nameB} {
+			for _, name := range []string{tierSkillA, tierSkillB} {
 				if got := strings.Contains(text, name); got != tc.wantNames {
 					t.Fatalf("reminder names %q = %v, want %v", name, got, tc.wantNames)
 				}
 			}
-			if !tc.wantNames && !strings.Contains(text, "2") {
-				t.Fatal("the count tier must report how many skills were loaded")
+			if got := strings.Contains(text, skillInventoryOpen); got != tc.wantNames {
+				t.Fatalf("reminder carries the inventory document = %v, want %v", got, tc.wantNames)
 			}
 			var recorded *schema.SkillReloadReminder
 			for _, state := range skillTurnStates(s) {
@@ -1654,6 +1671,83 @@ func TestSkillReloadReminder_DegradesToFitTheWindow(t *testing.T) {
 				t.Fatalf("the durable reminder must keep the complete inventory, got %+v", recorded)
 			}
 		})
+	}
+}
+
+// TestSkillReloadReminder_DegradedTierLogsDiagnostic pins the diagnostic a
+// degraded reminder leaves: a warning naming the tier delivered and how many
+// entries the inventory holds. It swaps the process logger, so it does not
+// run in parallel.
+func TestSkillReloadReminder_DegradedTierLogsDiagnostic(t *testing.T) {
+	cases := []struct {
+		name       string
+		window     func(used, namesTokens int) int
+		wantDetail string
+	}{
+		{name: "names only", window: namesTierWindow, wantDetail: "names"},
+		{name: "count only", window: countTierWindow, wantDetail: "count"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			s, _ := prepareTieredReminder(t, tc.window)
+			var found bool
+			for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+				var record map[string]any
+				if json.Unmarshal([]byte(line), &record) != nil {
+					continue
+				}
+				if record["reminder_detail"] == nil {
+					continue
+				}
+				found = true
+				if record["reminder_detail"] != tc.wantDetail || record["entries"] != float64(2) || record["session"] != s.id {
+					t.Fatalf("degraded reminder diagnostic = %v, want detail %q, 2 entries, session %q", record, tc.wantDetail, s.id)
+				}
+			}
+			if !found {
+				t.Fatalf("a degraded reminder must log a diagnostic; logs:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+// TestRenderSkillReloadReminder_TiersOnBothToolSurfaces pins what each tier
+// carries with and without the use_skill tool: the full tier keeps the
+// descriptions, the names tier keeps names without descriptions, the count
+// tier lists no entries, and every tier's remedy follows the tool surface.
+func TestRenderSkillReloadReminder_TiersOnBothToolSurfaces(t *testing.T) {
+	t.Parallel()
+	reminder := schema.SkillReloadReminder{Inventory: []schema.SkillInventorySummary{
+		{Name: tierSkillA, Description: tierDescA, Availability: skillAvailabilityPermanent},
+		{Name: tierSkillB, Description: tierDescB, Availability: skillAvailabilityPermanent},
+	}}
+	cases := []struct {
+		detail                    skillReminderDetail
+		wantNames, wantDescriptor bool
+	}{
+		{detail: skillReminderFull, wantNames: true, wantDescriptor: true},
+		{detail: skillReminderNames, wantNames: true},
+		{detail: skillReminderCount},
+	}
+	for _, tc := range cases {
+		withTool := renderSkillReloadReminder(reminder, true, tc.detail)
+		withoutTool := renderSkillReloadReminder(reminder, false, tc.detail)
+		if withTool == withoutTool {
+			t.Fatalf("tier %d renders the same remedy with and without use_skill", tc.detail)
+		}
+		for _, text := range []string{withTool, withoutTool} {
+			if got := strings.Contains(text, tierSkillA) && strings.Contains(text, tierSkillB); got != tc.wantNames {
+				t.Fatalf("tier %d names = %v, want %v", tc.detail, got, tc.wantNames)
+			}
+			if got := strings.Contains(text, tierDescA); got != tc.wantDescriptor {
+				t.Fatalf("tier %d descriptions = %v, want %v", tc.detail, got, tc.wantDescriptor)
+			}
+		}
 	}
 }
 
