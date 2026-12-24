@@ -34,8 +34,9 @@ func TestIsSecretEnvName(t *testing.T) {
 // environment survives the scrub whole. A short credential marker matches only
 // a whole name segment, so a name that merely contains one (PATH holds PAT,
 // KEYCHAIN and MONKEY hold KEY, ASKPASS holds PASS) is kept, as are
-// TOKENIZERS_PARALLELISM and the ssh-agent handle and askpass helpers that git
-// needs outside the sandbox.
+// TOKENIZERS_PARALLELISM, git's GIT_CONFIG_COUNT/KEY_n/VALUE_n config triple
+// (git refuses to run when a key is missing), and the ssh-agent handle and
+// askpass helpers that git needs outside the sandbox.
 func TestScrubSecretEnvKeepsWhatRealToolsNeed(t *testing.T) {
 	env := []string{
 		"PATH=/opt/homebrew/bin:/usr/bin:/bin", "MANPATH=/usr/share/man", "INFOPATH=/usr/share/info",
@@ -49,7 +50,9 @@ func TestScrubSecretEnvKeepsWhatRealToolsNeed(t *testing.T) {
 		"JAVA_HOME=/opt/jdk", "HOMEBREW_PREFIX=/opt/homebrew", "SSH_AUTH_SOCK=/tmp/agent.sock", "SSH_AGENT_PID=42",
 		"GPG_TTY=/dev/ttys001", "GIT_ASKPASS=/usr/libexec/git-askpass", "SSH_ASKPASS=/usr/bin/ssh-askpass",
 		"TOKENIZERS_PARALLELISM=false", "KEYCHAIN_PATH=/Users/dev/Library/Keychains", "KEYTIMEOUT=1",
-		"MONKEY=banana", "XKB_DEFAULT_KEYMAP=us", "SECURITYSESSIONID=186a6", "__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0",
+		"MONKEY=banana", "XKB_DEFAULT_KEYMAP=us",
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*",
+		"GIT_CONFIG_KEY_1=core.quotepath", "GIT_CONFIG_VALUE_1=false", "SECURITYSESSIONID=186a6", "__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0",
 	}
 	if got := ScrubSecretEnv(env); !slices.Equal(got, env) {
 		t.Errorf("ScrubSecretEnv dropped %v from an ordinary developer environment", droppedEntries(env, got))

@@ -625,8 +625,10 @@ inherited credential-named variables first: a name that contains `SECRET`,
 `PASSWORD`, `CREDENTIAL`, `TOKEN`, `APIKEY` or `API_KEY` anywhere, or that has a
 `KEY`, `PRIVATE`, `PAT`, `PASS` or `PASSWD` segment, numbered or plural
 (segments split at every character that is not a letter or digit, so `PATH`,
-`KEYCHAIN_PATH` and `SSH_ASKPASS` stay). `TOKENIZER` is not a credential
-marker, so `TOKENIZERS_PARALLELISM` stays too. On top of that scrub, a sandboxed session raises an
+`KEYCHAIN_PATH` and `SSH_ASKPASS` stay). The `TOKENIZ` stem (`TOKENIZER`,
+`TOKENIZE`, `TOKENIZATION`) is not a credential marker, so
+`TOKENIZERS_PARALLELISM` stays too, and git's `GIT_CONFIG_KEY_<n>` names are
+exempt from the segment rule so the `GIT_CONFIG_COUNT` triple stays whole. On top of that scrub, a sandboxed session raises an
 additional floor on every spawned process:
 
 - Drops `SSH_AUTH_SOCK` (a live ssh-agent socket is sign-anything even with `~/.ssh`

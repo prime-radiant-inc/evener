@@ -19,6 +19,11 @@ var secretNameSegments = map[string]bool{
 	"KEY": true, "PRIVATE": true, "PAT": true, "PASS": true, "PASSWD": true,
 }
 
+// gitConfigKeyPrefix names git's GIT_CONFIG_KEY_<n> variables. Each holds a
+// config key name, and git refuses to run when GIT_CONFIG_COUNT promises a key
+// that is missing, so the KEY segment rule never applies to them.
+const gitConfigKeyPrefix = "GIT_CONFIG_KEY_"
+
 // IsSecretEnvName reports whether an environment variable NAME marks it as a
 // credential that must not survive into a spawned process. It is the single deny
 // predicate shared by every spawn surface (execenv shell/exec, plugin command
@@ -27,14 +32,18 @@ var secretNameSegments = map[string]bool{
 // a credential when it contains SECRET, PASSWORD, CREDENTIAL, TOKEN, APIKEY or
 // API_KEY anywhere, or when one of its segments (split at every character that
 // is not a letter or digit), less trailing digits and a plural S, is KEY,
-// PRIVATE, PAT, PASS or PASSWD. TOKENIZER is the one word holding TOKEN that is
-// not a credential (TOKENIZERS_PARALLELISM).
+// PRIVATE, PAT, PASS or PASSWD. The TOKENIZ stem (TOKENIZER, TOKENIZE,
+// TOKENIZATION) does not count as TOKEN, so TOKENIZERS_PARALLELISM is kept, and
+// git's GIT_CONFIG_KEY_<n> names are exempt from the segment rule.
 func IsSecretEnvName(name string) bool {
 	u := strings.ReplaceAll(strings.ToUpper(name), "TOKENIZ", "")
 	for _, marker := range secretNameMarkers {
 		if strings.Contains(u, marker) {
 			return true
 		}
+	}
+	if strings.HasPrefix(u, gitConfigKeyPrefix) {
+		return false
 	}
 	segments := strings.FieldsFunc(u, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
