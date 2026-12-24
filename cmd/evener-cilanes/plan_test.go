@@ -373,6 +373,65 @@ func TestEmbeddedFileRunsTheEmbeddingPackagesLanes(t *testing.T) {
 	}, agentTestLanes, agentRaceLanes, hubPartLanes, cliPartLanes, internalPartLanes, typeScriptLanes)...)
 }
 
+// An embedded directory takes in its Go files too, tests and all: they are a
+// package of their own that nothing imports, and part of the build of the
+// package that embeds them. A pattern that does not match them does not.
+func TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes(t *testing.T) {
+	bundle := map[string]string{
+		"internal/bundled/bundled.go":               "package bundled\n\nimport \"embed\"\n\n//go:embed agents/*.md all:skills\nvar Files embed.FS\n",
+		"internal/bundled/agents/helper/run.go":     "package helper\n",
+		"internal/bundled/skills/jobs/poll.go":      "package main\n",
+		"internal/bundled/skills/jobs/poll_test.go": "package main\n",
+		"agent/tool/tool.go":                        "package tool\n\nimport _ \"fixture.test/repo/internal/bundled\"\n\nfunc Use() {}\n",
+	}
+	embedder := planFixtureWith(t, bundle, "internal/bundled/bundled.go")
+	if !embedder.runs("race-module-shards/agent-1") {
+		t.Fatalf("the embedding package runs %v", embedder.why)
+	}
+	for _, file := range []string{"internal/bundled/skills/jobs/poll.go", "internal/bundled/skills/jobs/poll_test.go"} {
+		got := planFixtureWith(t, bundle, file)
+		for _, id := range allLaneIDs() {
+			if embedder.runs(id) && !got.runs(id) {
+				t.Errorf("%s skips %s, which runs for the package that embeds it", file, id)
+			}
+		}
+	}
+	if got := planFixtureWith(t, bundle, "internal/bundled/agents/helper/run.go"); got.runs("race-module-shards/agent-1") {
+		t.Errorf("a Go file no pattern matches runs the lanes of the package beside it: %v", got.why)
+	}
+}
+
+// Go accepts an embed pattern bare, in double quotes or in back quotes, with
+// all: inside the quotes, and a quoted pattern may hold spaces.
+func TestQuotedEmbedPatternRunsTheEmbeddingPackagesLanes(t *testing.T) {
+	const file = "cmd/evener-hub/frontend/icon set/logo.svg"
+	for _, pattern := range []string{
+		`"frontend/icon set"`,
+		"`frontend/icon set`",
+		`"all:frontend/icon set"`,
+		"`all:frontend/icon set/*.svg`",
+		`embed.go "frontend/icon set/logo.svg"`,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			got := planFixtureWith(t, map[string]string{
+				"cmd/evener-hub/embed.go": "package hub\n\nimport \"embed\"\n\n//go:embed " + pattern + "\nvar icons embed.FS\n",
+				file:                      "<svg/>\n",
+			}, file)
+			for _, id := range hubPartLanes {
+				if !got.runs(id) {
+					t.Errorf("an embedded file skips %s, which tests the package embedding it: %v", id, got.why)
+				}
+			}
+		})
+	}
+	unembedded := planFixtureWith(t, map[string]string{file: "<svg/>\n"}, file)
+	for _, id := range hubPartLanes {
+		if unembedded.runs(id) {
+			t.Errorf("%s runs without an embed: %v", id, unembedded.why)
+		}
+	}
+}
+
 // llm's test reads ../mobile-native/app.json, resolved from its own directory.
 func TestPackageRelativeReadRunsTheReadersLanes(t *testing.T) {
 	requireRuns(t, planFixture(t, "mobile-native/app.json"), append([]string{
