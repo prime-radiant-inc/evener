@@ -1,14 +1,85 @@
-.actions {
+.page {
+  composes: stack3 from "../../../styles/surface.module.css";
+}
+
+.help {
+  composes: helpUi from "../../../styles/help.module.css";
+}
+
+.status {
+  composes: settingsSectionStatus from "../../../styles/surface.module.css";
+}
+
+.caption {
+  composes: helpCaption from "../../../styles/help.module.css";
+  margin: 0;
+}
+
+.list {
+  composes: stack2 from "../../../styles/surface.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
+  composes: listReset from "../../../styles/surface.module.css";
+}
+
+.sheetBody {
+  composes: stack3 from "../../../styles/surface.module.css";
+}
+
+.sheetSection {
+  composes: stack2 from "../../../styles/surface.module.css";
+}
+
+.sheetActions {
+  composes: stack2 from "../../../styles/surface.module.css";
+}
+
+.statusRow {
   display: flex;
   flex-wrap: wrap;
-  max-inline-size: min-content;
+  align-items: center;
   gap: var(--space-1);
 }
 
-.modeControl {
-  margin-block-start: var(--space-2);
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
-.modeWarning {
-  margin-block-start: var(--space-1);
+.link {
+  color: var(--accent-ink);
+}
+
+.link:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sheetDivider {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--edge);
+}
+
+.shadowedList {
+  composes: stack1 from "../../../styles/surface.module.css";
+}
+
+.loginBody {
+  composes: stack2 from "../../../styles/surface.module.css";
+}
+
+.confirmBody {
+  composes: stack2 from "../../../styles/surface.module.css";
+}
+
+.confirmMeta {
+  composes: helpCaption from "../../../styles/help.module.css";
+  margin: 0;
+}
+
+.inlineCode {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }

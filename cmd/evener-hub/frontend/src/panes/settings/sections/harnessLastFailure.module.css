@@ -1,0 +1,30 @@
+.root {
+  composes: stack2 from "../../../styles/surface.module.css";
+}
+
+.summary {
+  composes: stack1 from "../../../styles/surface.module.css";
+}
+
+.meta {
+  composes: helpCaption from "../../../styles/help.module.css";
+  margin: 0;
+}
+
+.headline {
+  margin: 0;
+  font-weight: var(--font-weight-semibold);
+}
+
+.nextStep {
+  margin: 0;
+}
+
+.doctorCommand {
+  composes: stack1 from "../../../styles/surface.module.css";
+}
+
+.inlineCode {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
