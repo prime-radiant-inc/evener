@@ -8,6 +8,7 @@ import {
   type SessionActivitySummary,
 } from "@evener/appwire-client";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useConnectionStore } from "./connection";
 
 interface Owner {
@@ -99,12 +100,27 @@ export function settleSessionActivityForTests(
   return ownedStore(client, ref, scope)?.settleForTests(resource) ?? Promise.resolve();
 }
 
+function fullActivity(snapshot: SessionActivitySnapshot | null) {
+  return snapshot;
+}
+
 export function useSessionActivity(
   ref: string | null,
   scope: SessionActivityScope = "session",
   collection?: SessionActivityCollection | readonly SessionActivityCollection[],
+) {
+  return useSessionActivitySelector(ref, scope, fullActivity, collection);
+}
+
+/** Selection changes what wakes the view, never its lease or collection demand.
+ * Selectors that build an object must keep equal results stable (useShallow). */
+export function useSessionActivitySelector<T>(
+  ref: string | null,
+  scope: SessionActivityScope,
+  select: (snapshot: SessionActivitySnapshot | null) => T,
+  collection?: SessionActivityCollection | readonly SessionActivityCollection[],
 ): {
-  snapshot: SessionActivitySnapshot | null;
+  snapshot: T;
   loadMore(resource: SessionActivityCollection): Promise<void>;
   sampleJobs(ids: ReadonlySet<string>): void;
 } {
@@ -122,10 +138,10 @@ export function useSessionActivity(
     [client, ref, scope],
   );
   const getSnapshot = useCallback(
-    () => (client && ref ? sessionActivitySnapshot(client, ref, scope) : null),
-    [client, ref, scope],
+    () => select(client && ref ? sessionActivitySnapshot(client, ref, scope) : null),
+    [client, ref, scope, select],
   );
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, () => null);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, () => select(null));
   useEffect(() => {
     if (!client || !ref || !collection) return;
     const store = ownedStore(client, ref, scope);
@@ -160,6 +176,12 @@ export function useSessionActivity(
  * action counts and the liveness line all read it, as the hub's Live tally and
  * the phone count them. */
 export function useSubagentCounts(ref: string | null): SessionActivitySummary["delegates"] | null {
-  const delegates = useSessionActivity(ref, "subtree").snapshot?.summary?.delegates;
-  return delegates?.known ? delegates : null;
+  return useSessionActivitySelector(
+    ref,
+    "subtree",
+    useShallow((snapshot) => {
+      const delegates = snapshot?.summary?.delegates;
+      return delegates?.known ? delegates : null;
+    }),
+  ).snapshot;
 }

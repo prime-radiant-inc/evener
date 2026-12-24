@@ -7087,6 +7087,7 @@ function handleNotification(n: AnyNotification): void {
   // it is folded into that entry as it is published rather than into a second
   // whole-map pass.
   const liveHistory = n.method === "history/updated";
+  const deltaKey = n.method === "overlay/delta" ? n.params.key : undefined;
   const liveOverlay =
     n.method === "overlay/upserted" ||
     n.method === "overlay/delta" ||
@@ -7097,7 +7098,7 @@ function handleNotification(n: AnyNotification): void {
   // its copy.
   const nextThreads = applyThreadUpdates(threads, threadUpdates, (ref, model) => {
     const captured = liveHistory ? captureOutlineHistory(ref, model, threads.get(ref), true) : model;
-    if (liveOverlay) captureOutlineOverlay(ref, captured);
+    if (liveOverlay) captureOutlineOverlay(ref, captured, threads.get(ref)?.overlay, deltaKey);
     const displayed =
       n.method !== "overlay/delta" && isEntryTranscriptBackgroundOnly(ref)
         ? normalizeBackgroundHistoryBodies(ref, captured)
@@ -7127,7 +7128,7 @@ function handleNotification(n: AnyNotification): void {
   });
   const nextWatchedThreads = applyThreadUpdates(watchedThreads, watchedUpdates, (ref, model) => {
     const captured = liveHistory ? captureOutlineHistory(ref, model, watchedThreads.get(ref), true) : model;
-    if (liveOverlay) captureOutlineOverlay(ref, captured);
+    if (liveOverlay) captureOutlineOverlay(ref, captured, watchedThreads.get(ref)?.overlay, deltaKey);
     return watchIncludeTurns.get(ref) ? captured : pruneBackgroundHistoryBodies(captured);
   });
   const publishableThreads = nextThreads;

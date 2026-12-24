@@ -1,17 +1,21 @@
-import { useMemo } from "react";
-import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
-import { useSessionActivity, useSubagentCounts } from "../../stores/sessionActivity";
-import { deriveScope } from "./statusScope";
+import { useShallow } from "zustand/react/shallow";
+import { selectSessionSummary } from "../../stores/navigation/selectors";
+import { useNavigationStore } from "../../stores/navigation/store";
+import { useSessionActivitySelector, useSubagentCounts } from "../../stores/sessionActivity";
+import { scopeCounts } from "./statusScope";
 
 export function useActivityScope(sessionRef: string) {
-  // Observe the summary without requesting any collection pages. Only nav
-  // resource changes can invalidate the navigation part of this scope.
-  const resources = useNavigationStore((state) => state.resources);
-  const { snapshot } = useSessionActivity(sessionRef);
-  const subagents = useSubagentCounts(sessionRef);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: resources invalidates the memo's imperative navigation read.
-  return useMemo(
-    () => deriveScope(navigationStore.getState(), sessionRef, snapshot, subagents),
-    [resources, sessionRef, snapshot, subagents],
+  const tasks = useNavigationStore(
+    useShallow((state) => {
+      const progress = selectSessionSummary(sessionRef, state)?.tasks;
+      return progress && { total: progress.total, done: progress.done, cancelled: progress.cancelled };
+    }),
   );
+  const subagents = useSubagentCounts(sessionRef);
+  const { snapshot: counts } = useSessionActivitySelector(
+    sessionRef,
+    "session",
+    useShallow((activity) => scopeCounts({ tasks }, activity, subagents)),
+  );
+  return { counts };
 }

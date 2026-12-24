@@ -10,10 +10,11 @@ import {
   activityChangedNotification,
   navigationInvalidatedNotification,
 } from "@evener/appwire-client/testing/notifications";
+import { subagentResumedFinishedNotification } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { act, cleanup, renderHook, render as renderUI, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactElement } from "react";
-import { lazy } from "react";
+import { lazy, Profiler } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { MotionProvider } from "../../../motion";
 import { ActivitySidebar } from "../../../shell/activitybar/ActivitySidebar";
@@ -36,7 +37,7 @@ import {
   setOutlineArchivedReader,
   setTranscriptCachePortForTests,
 } from "../../../stores/outlineTranscriptSync";
-import { sessionActivitySnapshot } from "../../../stores/sessionActivity";
+import { sessionActivitySnapshot, settleSessionActivityForTests } from "../../../stores/sessionActivity";
 import { activityClient, activitySummary } from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
 import { MemoryTranscriptCachePort } from "../../../stores/transcriptCachePort";
@@ -1513,11 +1514,11 @@ test("the chrome row is exactly [.body, .right], with the status content inside 
   expect(body.contains(screen.getByTestId("session-chrome-cadence"))).toBe(true);
 });
 
-test("triggerless chrome shares summary ownership and refreshes its menu on typed invalidation", async () => {
-  const fake = connectFakeClient(),
-    ref = "ref_activity_bg";
+test("session menu ignores delegate pushes and equal summary reads but follows live counts and status", async () => {
+  const fake = connectFakeClient();
+  const ref = "local:owner";
   let active = 1;
-  fake.on("thread/read", () => readResponse(ref));
+  let jobs = 0;
   // The menu counts subagents at every depth: the subtree read, which the
   // subagent count owns apart from the session's discovery read.
   fake.on("evener/thread/activity/read", ({ scope }) => ({
@@ -1528,7 +1529,7 @@ test("triggerless chrome shares summary ownership and refreshes its menu on type
       scope === "subtree"
         ? { known: true, total: active, active, completed: 0, failed: 0 }
         : { known: true, total: 9, active: 9, completed: 0, failed: 0 },
-    jobs: { known: true, total: 0, active: 0, completed: 0, failed: 0 },
+    jobs: { known: true, total: jobs, active: jobs, completed: 0, failed: 0 },
   }));
   const reads = (subtree: boolean) =>
     fake.calls.filter(
@@ -1539,23 +1540,56 @@ test("triggerless chrome shares summary ownership and refreshes its menu on type
   const sessionReads = () => reads(false);
   const subtreeReads = () => reads(true);
   await threadsStore.getState().ensureThread(ref);
-  render(<SessionChrome ref={ref} />);
+  let commits = 0;
+  render(
+    <Profiler
+      id="menu"
+      onRender={() => {
+        commits++;
+      }}
+    >
+      <SessionChrome ref={ref} placement="menu" />
+    </Profiler>,
+  );
   await settleActivityDiscovery(ref);
   expect(sessionReads()).toHaveLength(1);
   // The menu's subagent count is one shared read.
-  await waitFor(() => expect(subtreeReads()).toHaveLength(1));
+  await waitFor(() => expect(sessionActivitySnapshot(fake, ref, "subtree")?.summary?.delegates.active).toBe(1));
+  expect(subtreeReads()).toHaveLength(1);
+  commits = 0;
+  const update = subagentResumedFinishedNotification();
+  if (update.method !== "evener/delegate/updated") throw new Error("Expected a delegate update");
+  const target = { ref, threadId: "owner" };
+  const { delegate } = update.params;
+  act(() => fake.emitNotification({ ...update, params: { ...target, delegate } }));
+  expect(threadsStore.getState().threads.get(ref)?.delegates?.[0]?.delegateId).toBe(delegate.delegateId);
+  expect.soft(commits).toBe(0);
+  const refresh = () =>
+    act(async () => {
+      fake.emitNotification(activityChangedNotification(target, ["summary"]));
+      await settleSessionActivityForTests(fake, ref, "session", "summary");
+      await settleSessionActivityForTests(fake, ref, "subtree", "summary");
+    });
+  commits = 0;
+  await refresh();
+  expect(sessionReads()).toHaveLength(2);
+  expect(subtreeReads()).toHaveLength(2);
+  expect.soft(commits).toBe(0);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  expect(await screen.findByRole("menuitem", { name: "Overview · 1 active" })).toBeTruthy();
-  await user.keyboard("{Escape}");
+  await user.click(within(screen.getByTestId("session-chrome-menu")).getByRole("button"));
+  const counts = () => screen.getByRole("menu").textContent?.match(/\d+/g);
+  expect(counts()).toEqual(["1"]);
   active = 3;
-  act(() => fake.emitNotification(activityChangedNotification({ ref, threadId: "owner" }, ["summary"])));
-  await waitFor(() => expect(sessionReads()).toHaveLength(2));
-  await waitFor(() => expect(subtreeReads()).toHaveLength(2));
-  await settleActivityDiscovery(ref);
-  await waitFor(() => expect(sessionActivitySnapshot(fake, ref, "subtree")?.summary?.delegates.active).toBe(3));
-  await user.click(screen.getByRole("button", { name: /session actions/i }));
-  expect(await screen.findByRole("menuitem", { name: "Overview · 3 active" })).toBeTruthy();
+  await refresh();
+  expect(counts()).toEqual(["3"]);
+  jobs = 2;
+  await refresh();
+  expect(counts()).toEqual(["5"]);
+  const liveActions = screen.getAllByRole("menuitem").length;
+  act(() =>
+    fake.emitNotification({ method: "thread/status/changed", params: { ...target, status: { type: "closed" } } }),
+  );
+  expect(screen.getAllByRole("menuitem")).toHaveLength(liveActions - 1);
   expect(
     fake.calls.filter((c) => c.method === "evener/thread/jobs/list" || c.method === "evener/thread/delegates/list"),
   ).toHaveLength(0);

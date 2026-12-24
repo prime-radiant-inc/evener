@@ -1588,9 +1588,11 @@ refreshes ask the list to remeasure unchanged rows.
 Provenance revisions stay live. Only a change to retired input IDs refreshes
 the reader and pending messages. With no retired inputs or outstanding queue
 settlement, a revision requires no history scan or recovery database access.
-Count-only refreshes leave the inline entity map intact. Delegate cards and
-inline entity controls observe the map; ordinary tool rows do not. The list
-still observes actual row resizes.
+Count-only refreshes don't wake the transcript provider. It observes the
+job and delegate pages and the context that determines ownership, ancestry
+and availability. A retained session or a failed page still updates inline
+controls. Delegate cards and inline entity controls observe the map; ordinary
+tool rows do not. The list still observes actual row resizes.
 The provider shares reads with other holders of the same binding. If neither
 collection is already observed, mounting the transcript starts up to two bounded
 initial collection reads. Closing it releases that demand. This view lifetime does not
