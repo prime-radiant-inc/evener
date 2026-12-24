@@ -1,5 +1,6 @@
 import type { ItemModel, ThreadModel, TranscriptProjection, TurnModel } from "@evener/appwire-client";
 import { createTranscriptProjector, makeTranscriptDisplayConfig, projectThread } from "@evener/appwire-client";
+import { notificationWireItem } from "@evener/appwire-client/testing/notificationWireFixtures";
 import { describe, expect, test } from "vitest";
 import "./tools";
 import {
@@ -558,6 +559,40 @@ describe("transcriptRowsForProjection action groups", () => {
     if (footer?.kind !== "turnFooter") throw new Error("expected the final turn's footer");
     expect(footer.id).toBe("turn-footer:turn_2");
     expect(footer.showTurnSeparator).toBe(true);
+  });
+
+  test("a growing turn rechecks a notification only when the item changes", () => {
+    let reads = 0;
+    const completed = notificationWireItem("job-shell-completed");
+    const notice = {
+      ...item("notice", "steering", { steeringKind: completed.steeringKind }),
+      get text() {
+        reads++;
+        return completed.text ?? "";
+      },
+    };
+    const failed = item(notice.id, "steering", {
+      steeringKind: completed.steeringKind,
+      text: notificationWireItem("job-shell-failed").text ?? "",
+    });
+    const quiet = item("yield", "systemMessage", { eventKind: "quiet_yield" });
+    const previous = turn("turn_0", [item("earlier", "systemMessage", { eventKind: "quiet_yield" })]);
+    const project = (items: ItemModel[]) =>
+      projectThread(threadWith([previous, { id: "turn_1", status: "inProgress", items }]), preset("tools"));
+    const initial = project([notice]);
+    const reply = item("reply", "agentMessage", { status: "inProgress", pendingText: ["streaming"] });
+    const appended = project([notice, reply]);
+    const grouped = project([notice, quiet]);
+    const changed = project([failed, quiet]);
+    const plan = createTranscriptRowPlanner();
+    const visibleItems = (projection: TranscriptProjection) =>
+      plan(projection).flatMap((row) => (row.kind === "item" ? [row.item] : []));
+    expect(visibleItems(initial)).toContain(notice);
+    reads = 0;
+    expect(visibleItems(appended)).toContain(reply);
+    expect(plan(grouped).map((row) => row.kind)).toEqual(["quietYieldGroup"]);
+    expect(visibleItems(changed)).toContain(failed);
+    expect(reads).toBe(0);
   });
 
   test("a coalesced quiet wake keeps a preceding thought in the action group and out of the quiet group", () => {
