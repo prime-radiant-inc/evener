@@ -2,14 +2,13 @@ package agent
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/schema"
 )
 
 // TestCovTerminalRecordPersistError covers terminalRecordPersistError.Error
@@ -34,7 +33,7 @@ func TestCovJobsDir(t *testing.T) {
 		t.Fatalf("jobsDir with stateDir = %q", got)
 	}
 	got = jobsDir("", "SESS")
-	wantFallback := filepath.Join(os.TempDir(), "evener-jobs", "SESS")
+	wantFallback := schema.SessionWorkDir("", "SESS")
 	if got != wantFallback {
 		t.Fatalf("jobsDir without stateDir = %q, want %q", got, wantFallback)
 	}

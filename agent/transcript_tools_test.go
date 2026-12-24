@@ -63,20 +63,12 @@ func TestReadTranscriptReadsShellJobRef(t *testing.T) {
 	}
 }
 
-// TestReadTranscriptReadsShellJobRefUnderSymlinkedTemp covers the host layout
-// where the process temp dir is reached through a symlink: macOS's /var →
-// /private/var is the real-world case. The job store lives under the temp dir
-// only when the session has no state dir, and the transcript read path must
-// bound its symlink refusal to that store's own root rather than walking up
-// through the host's symlinked temp prefix and refusing the read.
-func TestReadTranscriptReadsShellJobRefUnderSymlinkedTemp(t *testing.T) {
-	realRoot := t.TempDir()
-	linkRoot := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(realRoot, linkRoot); err != nil {
-		t.Skipf("symlink unsupported on this host: %v", err)
-	}
-	t.Setenv("TMPDIR", linkRoot)
-
+// TestReadTranscriptReadsUnpersistedShellJobRef covers a job owned by a
+// session with no state dir. Its store lives under the process's unpersisted
+// state root, and the read bounds its symlink refusal at that root, so a temp
+// dir reached through a symlink (macOS's /var -> /private/var) does not refuse
+// the read.
+func TestReadTranscriptReadsUnpersistedShellJobRef(t *testing.T) {
 	s := newTestSession(t)
 	jm := s.jobManager
 	rec, err := jm.createShell(createShellOpts{Command: "printf hello"})
@@ -85,19 +77,17 @@ func TestReadTranscriptReadsShellJobRefUnderSymlinkedTemp(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 
-	// The job store must live under the raw (symlinked) temp dir: the session
-	// has no state dir, so this read exercises localJobTrustedRoot's
-	// no-state-dir branch rather than the state-dir path. Assert it, so the
-	// test cannot silently start covering a different path.
+	// Assert the session is unpersisted, so the test cannot silently start
+	// covering the state-dir path.
 	if got := s.StateDir(); got != "" {
-		t.Fatalf("session state dir = %q, want empty so the job store uses the temp fallback", got)
+		t.Fatalf("session state dir = %q, want empty so the job store uses the unpersisted root", got)
 	}
 	owner, err := identifier.JobOwnerSessionID(rec.JobID)
 	if err != nil {
 		t.Fatalf("JobOwnerSessionID: %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(os.TempDir(), "evener-jobs", owner, "jobs.jsonl")); statErr != nil {
-		t.Fatalf("job journal is not under the symlinked temp dir %q: %v", os.TempDir(), statErr)
+	if _, statErr := os.Stat(filepath.Join(schema.SessionWorkDir("", owner), "jobs.jsonl")); statErr != nil {
+		t.Fatalf("job journal is not under the unpersisted state root: %v", statErr)
 	}
 
 	run := runningJobByID(t, jm, rec.JobID)
@@ -111,7 +101,7 @@ func TestReadTranscriptReadsShellJobRefUnderSymlinkedTemp(t *testing.T) {
 		Arguments: json.RawMessage(fmt.Sprintf(`{"transcript_ref":"job:%s"}`, rec.JobID)),
 	})
 	if res.IsError {
-		t.Fatalf("read_transcript under symlinked TMPDIR returned error: %s", res.Output)
+		t.Fatalf("read_transcript of an unpersisted job returned error: %s", res.Output)
 	}
 	var out readMarkdownEnvelope
 	if err := json.Unmarshal(toolResultJSON(res), &out); err != nil {

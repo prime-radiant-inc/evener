@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -546,6 +547,11 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 		s.endOwnedCurrentScratch()
 	}
 	_ = s.closeAttachedTranscript()
+	// An unpersisted session's work dir holds nothing anyone can resume, so it
+	// leaves with the session rather than accumulating under the temp dir.
+	if s.stateDir == "" {
+		_ = os.RemoveAll(schema.SessionWorkDir("", s.id))
+	}
 
 	// Export ATIF trajectory, after the transcript flush.
 	if s.exportsATIF() {
