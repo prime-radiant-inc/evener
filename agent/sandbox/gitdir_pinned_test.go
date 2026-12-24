@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
@@ -143,4 +144,18 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 			})
 		}
 	}
+	// With the workspace's own grant alone, the shared git dir's existing files
+	// are still git's to replace.
+	t.Run("works/lane/workspace writable/pack refs", func(t *testing.T) {
+		rp, cwd := setup(t, "lane", false)
+		gittest.Run(t, cwd, "pack-refs", "--all")
+		gittest.Run(t, cwd, "branch", "later")
+		if out, ok := run(t, rp, cwd, "GIT_CONFIG_GLOBAL=/dev/null git pack-refs --all"); !ok {
+			t.Errorf("git pack-refs failed:\n%s", out)
+		}
+		packed, err := os.ReadFile(filepath.Join(rp.Git.CommonDir, "packed-refs"))
+		if err != nil || !strings.Contains(string(packed), "refs/heads/later") {
+			t.Errorf("packed-refs was not replaced: %v\n%s", err, packed)
+		}
+	})
 }

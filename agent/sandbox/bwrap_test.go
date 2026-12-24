@@ -214,10 +214,18 @@ func TestBuildBwrapArgvBindsOnlyUncoveredWriteRoots(t *testing.T) {
 }
 
 // A linked worktree's git dir lies beneath the shared common dir, so the
-// directory between them is a mountpoint covered by the common dir's bind.
+// directory between them is a mountpoint covered by the common dir's bind. The
+// files git replaces in the common dir are not mountpoints.
 func TestBuildBwrapArgvPinsLinkedWorktreeGitDir(t *testing.T) {
 	requireGit(t)
 	rp, cwd := gitSurfaceFixture(t, LinkedWorktree, ModeWorkspaceWrite)
+	packedRefs := filepath.Join(rp.Git.CommonDir, "packed-refs")
+	if err := os.WriteFile(packedRefs, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(rp.Spawned.WriteRoots, packedRefs) {
+		t.Fatalf("fixture: %q must be a write root: %v", packedRefs, rp.Spawned.WriteRoots)
+	}
 	args := buildBwrapArgv(rp, "", cwd)
 
 	for _, p := range []string{rp.Git.GitDir, filepath.Dir(rp.Git.GitDir)} {
@@ -228,6 +236,9 @@ func TestBuildBwrapArgvPinsLinkedWorktreeGitDir(t *testing.T) {
 		if !hasSeq(args[pin:], "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
 			t.Errorf("common dir %q must be bound writable over %q: %v", rp.Git.CommonDir, p, args)
 		}
+	}
+	if hasSeq(args, "--bind", packedRefs, packedRefs) {
+		t.Errorf("%q is covered by the common dir bind and must not be a mountpoint: %v", packedRefs, args)
 	}
 }
 

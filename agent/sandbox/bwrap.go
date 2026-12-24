@@ -166,7 +166,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// parent too: git replaces index and packed-refs by rename, which the kernel
 	// refuses on a mountpoint.
 	for _, w := range sp.WriteRoots {
-		if pathExists(w) && !coveredByWriteRoot(w, sp.WriteRoots) {
+		if pathExists(w) && !coveredByWriteRoot(w, bwrapWriteRoots(rp)) {
 			bindWritable(w)
 		}
 	}
