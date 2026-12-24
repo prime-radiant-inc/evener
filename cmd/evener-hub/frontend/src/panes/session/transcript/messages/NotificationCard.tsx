@@ -33,6 +33,7 @@ import {
   type NotificationTone,
   type ParsedNotification,
   parseAnsiLines,
+  qualifySessionRef,
 } from "@evener/appwire-client";
 import { Fragment, type ReactNode } from "react";
 import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
@@ -409,10 +410,11 @@ export function NotificationCard({
       delegateView === undefined,
   );
   const resolvedRef = delegateView?.kind === "delegate" ? entityOpenTarget(delegateView)?.ref : undefined;
-  const transcriptRef =
+  const notifiedRef =
     notification.type === "delegate" || notification.type === "session"
       ? [notification.transcriptRef, resolvedRef].find(isValidTranscriptRef)
       : undefined;
+  const transcriptRef = notifiedRef && sessionRef ? qualifySessionRef(notifiedRef, sessionRef) : notifiedRef;
   // The delegate head's identity (mockups 24-delegate-complete §A): the name
   // is the shared entity-card trigger, with the ending a failed or stopped run
   // appends riding after it - the same composition the parser's `secondary`

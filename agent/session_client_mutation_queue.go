@@ -1506,6 +1506,15 @@ func snapshotHasPendingUserSteering(snapshot *clientMutationSnapshot) bool {
 	return false
 }
 
+// pendingSteeringActor names who wrote a pending steer. Another session's
+// message has no actor: its source and frame name the sender.
+func pendingSteeringActor(pending appwire.PendingMutation) schema.SessionActor {
+	if pending.Method == clientMutationMethodSessionMessage {
+		return schema.SessionActor{}
+	}
+	return schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef}
+}
+
 func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessage {
 	client := make([]steeringMessage, 0, len(snapshot.SteeringOrder))
 	for _, id := range snapshot.SteeringOrder {
@@ -1517,7 +1526,7 @@ func clientSteeringFromSnapshot(snapshot clientMutationSnapshot) []steeringMessa
 		origin := steeringOriginFromJournal(snapshot.Journal, id)
 		client = append(client, steeringMessage{
 			VoicePresentation: appwire.CloneVoicePresentation(queued.VoicePresentation),
-			Actor:             schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
+			Actor:             pendingSteeringActor(pending),
 			// A journal written before the write-path strip can carry controls in
 			// a note-origin pending text: the rebuilt entry reaches the model and
 			// the transcript, so that text is stripped like every other load path,

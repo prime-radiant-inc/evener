@@ -243,11 +243,15 @@ func (s *HeadlessClientMutationStore) AcceptTurnStart(params appwire.TurnStartPa
 
 // headlessSteeringInputs collects pending user steering entries in
 // SteeringOrder, the same order native drains them, then daemon steering.
-func headlessSteeringInputs(snapshot *clientMutationSnapshot) []HeadlessSteeringInput {
+// holdPeers leaves other sessions' messages pending.
+func headlessSteeringInputs(snapshot *clientMutationSnapshot, holdPeers bool) []HeadlessSteeringInput {
 	var out []HeadlessSteeringInput
 	for _, id := range snapshot.SteeringOrder {
 		pending, ok := snapshot.PendingExecutions[id]
 		if !ok || pending.ExecutionState != "accepted" {
+			continue
+		}
+		if holdPeers && pending.Method == clientMutationMethodSessionMessage {
 			continue
 		}
 		queued := queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
@@ -256,7 +260,7 @@ func headlessSteeringInputs(snapshot *clientMutationSnapshot) []HeadlessSteering
 			ClientMutationID:     id,
 			StableTurnID:         pending.TurnID,
 			Text:                 rebuiltSteeringText(origin, queued.Text),
-			Actor:                schema.SessionActor{Kind: pending.Actor.Kind, ManagerRef: pending.Actor.ManagerRef},
+			Actor:                pendingSteeringActor(pending),
 			Source:               origin.source(),
 			SteeringKind:         origin.steeringKind(),
 			ConversationInputIDs: slices.Clone(snapshot.Journal[id].ConversationInputIDs),
@@ -293,7 +297,11 @@ func joinHeadlessSteering(steering []HeadlessSteeringInput) string {
 // owns the active slot. Pending user steering rides in the same claim as the
 // start or queue head, and a claim's steering entries stay pending until
 // IncorporateClaim records their transcript append.
-func (s *HeadlessClientMutationStore) ClaimNextTurn() (HeadlessInputClaim, bool, error) {
+//
+// askPending is the worker's knowledge that a question to the user is waiting.
+// A start or queue head answers it, so other sessions' messages ride along; a
+// steering carrier leaves them pending.
+func (s *HeadlessClientMutationStore) ClaimNextTurn(askPending bool) (HeadlessInputClaim, bool, error) {
 	var claim HeadlessInputClaim
 	found := false
 	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
@@ -357,7 +365,7 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn() (HeadlessInputClaim, bool,
 				QueuedEntryIDs:   slices.Clone(pending.QueueEntryIDs),
 			}
 			if !snapshot.SteeringHeld {
-				claim.Steering = headlessSteeringInputs(snapshot)
+				claim.Steering = headlessSteeringInputs(snapshot, false)
 			}
 			found = true
 			return nil
@@ -381,15 +389,15 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn() (HeadlessInputClaim, bool,
 				QueuedEntryIDs:   []string{entry.ID},
 			}
 			if !snapshot.SteeringHeld {
-				claim.Steering = headlessSteeringInputs(snapshot)
+				claim.Steering = headlessSteeringInputs(snapshot, false)
 			}
 			found = true
 			return nil
 		}
 		// 3. Pending user steering carrier.
 		if steeringCarrierRailOpen(snapshot) {
-			if id, turnID := claimableSteeringCarrier(snapshot, nil, false); id != "" && turnID != "" {
-				steering := headlessSteeringInputs(snapshot)
+			if id, turnID := claimableSteeringCarrier(snapshot, nil, askPending); id != "" && turnID != "" {
+				steering := headlessSteeringInputs(snapshot, askPending)
 				if len(steering) > 0 {
 					snapshot.ActiveTurnID = turnID
 					claim = HeadlessInputClaim{

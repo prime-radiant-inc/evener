@@ -1,6 +1,9 @@
 package agent
 
-import "primeradiant.com/evener/agent/provenance"
+import (
+	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/provenance"
+)
 
 // activeCausalProvenance returns a clone of the provenance carried by the input
 // currently being processed, or nil when the active set is empty. Emitted events
@@ -114,10 +117,17 @@ func (s *Session) drainSteeringForCommunicate() []steeringMessage {
 // identical for every message in the batch — the watch-loop-suppression timing
 // the causal-provenance machinery depends on (see the injectDrainedSteering
 // crash-window note).
-func (s *Session) peekSteeringForTurn() []steeringMessage {
+//
+// holdPeers leaves other sessions' messages, and their provenance, out.
+func (s *Session) peekSteeringForTurn(holdPeers bool) []steeringMessage {
 	s.mu.Lock()
 	s.noteSteeringDrainLocked()
-	msgs := append([]steeringMessage{}, s.steeringQueue...)
+	msgs := make([]steeringMessage, 0, len(s.steeringQueue))
+	for _, msg := range s.steeringQueue {
+		if !holdPeers || msg.Source != events.SteeringSourcePeer {
+			msgs = append(msgs, msg)
+		}
+	}
 	s.mu.Unlock()
 	for _, msg := range msgs {
 		s.unionActiveProvenance(msg.Provenance)

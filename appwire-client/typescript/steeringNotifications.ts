@@ -110,6 +110,16 @@ export function isValidTranscriptRef(value: string | undefined): value is string
   return REF_PART_PATTERN.test(source) && REF_PART_PATTERN.test(thread) && !thread.includes("..");
 }
 
+/** A `local:` session ref names a session on the host that wrote it. Read
+ * through a controller, that is the viewed session's host (viewedRef's source),
+ * never the controller itself. */
+export function qualifySessionRef(ref: string, viewedRef: string): string {
+  if (!ref.startsWith("local:")) return ref;
+  const colon = viewedRef.indexOf(":");
+  if (colon <= 0) return ref;
+  return `${viewedRef.slice(0, colon)}:${ref.slice("local:".length)}`;
+}
+
 /** A steer's text without the <SYSTEM-REMINDER> wrapper the daemon may put around it. */
 export function stripSystemReminder(text: string): string {
   return text

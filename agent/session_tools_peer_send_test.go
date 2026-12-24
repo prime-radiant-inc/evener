@@ -93,12 +93,17 @@ func TestDelegateSendKeepsDelegateAndPeerFormsApart(t *testing.T) {
 // can drop a duplicate. A refusal is the hub's decision.
 func TestDelegateSendRetriesOnlyALostAnswer(t *testing.T) {
 	lost := appwire.Unavailable("runtime binding disconnected")
+	// The hub's answer crosses the wire, so its data arrives as decoded JSON.
+	unknown := appwire.WireError{Code: appwire.CodeInternalError, Message: "daemon answer lost", Data: map[string]any{
+		"mutationOutcome": string(appwire.MutationOutcomeUnknown),
+	}}
 	for name, tc := range map[string]struct {
 		errs    []error
 		sends   int
 		isError bool
 	}{
 		"recovered":  {[]error{lost}, 2, false},
+		"unknown":    {[]error{unknown}, 2, false},
 		"still lost": {[]error{lost, lost}, 2, true},
 		"refused":    {[]error{appwire.InvalidRequest("archived").NotAccepted("m")}, 1, true},
 	} {

@@ -724,9 +724,12 @@ test("two byte-identical job-notification blocks in one steer render two distinc
   }
 });
 
-test("a message from another session shows its sender and text, and opens the sender", async () => {
+test.each([
+  ["local:me", "local:sender"],
+  ["remote:me", "remote:sender"],
+])("a message to %s from another session shows its sender and text, and opens %s", async (sessionRef, sender) => {
   workspaceStore.setState({
-    panes: [{ id: "main", type: "session", params: { ref: "local:me" }, slot: "main" }],
+    panes: [{ id: "main", type: "session", params: { ref: sessionRef }, slot: "main" }],
     focusedPaneId: "main",
   });
   const text =
@@ -735,7 +738,7 @@ test("a message from another session shows its sender and text, and opens the se
     <SteeringItem
       item={item({ text, source: "peer", steeringKind: "session-message" })}
       turn={turn}
-      sessionRef="local:me"
+      sessionRef={sessionRef}
       live={false}
     />,
   );
@@ -744,5 +747,5 @@ test("a message from another session shows its sender and text, and opens the se
   expect(card.textContent).toContain("Reader rows");
   expect(screen.getByTestId("notification-message").textContent).toContain("Touching it?");
   await userEvent.setup().click(card.querySelector<HTMLElement>(":scope > span button") as HTMLElement);
-  expect(workspaceStore.getState().panes.map((pane) => pane.params)).toContainEqual({ ref: "local:sender" });
+  expect(workspaceStore.getState().panes.map((pane) => pane.params)).toContainEqual({ ref: sender });
 });

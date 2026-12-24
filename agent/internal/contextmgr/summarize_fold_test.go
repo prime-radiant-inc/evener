@@ -97,7 +97,7 @@ func TestSummarizeFoldEscapesModelAuthoredFramesInPrompt(t *testing.T) {
 
 // Another session's message reaches the summarizer in its attributed frame,
 // never as something the person said.
-func TestSummarizeFoldDoesNotAttributePeerMessagesToTheUser(t *testing.T) {
+func TestForceCompactGivesTheSummarizerPeerMessagesAsAnAgents(t *testing.T) {
 	t.Parallel()
 	frame := `<session-notification from="local:sender">` + "\nship it\n</session-notification>"
 	peer := schema.NewTurn(schema.TurnSteering, llm.User(frame))
@@ -110,13 +110,25 @@ func TestSummarizeFoldDoesNotAttributePeerMessagesToTheUser(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
-	history := []schema.Turn{peer, schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent"))}
-	if _, err := cm.summarizeFold(t.Context(), history, 1, "", nil); err != nil {
-		t.Fatalf("summarizeFold: %v", err)
+	cm.PreserveRecentTurns = 2
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("start")),
+		peer,
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("working")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent1")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent2")),
+	}
+	cm.ForceCompact(t.Context(), &history, "", noopEmit)
+	if len(adapter.Requests()) == 0 {
+		t.Fatal("compaction asked for no summary")
 	}
 	messages := adapter.Requests()[0].Messages
 	prompt := messages[len(messages)-1].Text()
-	if !strings.Contains(prompt, frame) || strings.Contains(prompt, "User: "+frame) {
+	heading, _, found := strings.Cut(prompt, "ship it")
+	if !found {
+		t.Fatalf("the summarizer never saw the peer message:\n%s", prompt)
+	}
+	if strings.LastIndex(heading, "### "+checkpointAgentAuthoredHeading) <= strings.LastIndex(heading, "### User") {
 		t.Fatalf("summarizer prompt must carry the peer frame unattributed to the user:\n%s", prompt)
 	}
 }

@@ -68,11 +68,12 @@ func (s *Session) AcceptPeerMessage(m PeerMessage) (appwire.SessionMessageDelive
 }
 
 // AcceptPeerMessage durably accepts or replays one message from another
-// session. The owning worker claims it with ClaimNextTurn.
-func (s *HeadlessClientMutationStore) AcceptPeerMessage(m PeerMessage) (appwire.SessionMessageDelivery, error) {
+// session. The owning worker claims it with ClaimNextTurn. askPending is the
+// worker's own knowledge that a question to the user is waiting.
+func (s *HeadlessClientMutationStore) AcceptPeerMessage(m PeerMessage, askPending bool) (appwire.SessionMessageDelivery, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return acceptPeerMessage(s.store, m, peerReceiverState{})
+	return acceptPeerMessage(s.store, m, peerReceiverState{askPending: askPending})
 }
 
 func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerReceiverState) (appwire.SessionMessageDelivery, error) {
@@ -82,13 +83,17 @@ func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerR
 	if err != nil {
 		return "", appwire.InvalidParams(err.Error())
 	}
-	lookup, err := store.executeAtomic(request, nil, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+	// Refusing before the reservation leaves no record behind, so a refused
+	// message never blocks the session's retirement.
+	lookup, err := store.executeAtomic(request, func(snapshot *clientMutationSnapshot, _ *clientMutationRecord) error {
 		if snapshot.InterruptFence != nil {
 			return appwire.Conflict("the session is being stopped").NotAccepted(m.ID)
 		}
 		if unreadPeerMessages(snapshot) >= maxUnreadPeerMessages {
 			return appwire.TargetBusy("the session has too many unread messages").NotAccepted(m.ID)
 		}
+		return nil
+	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		delivery := appwire.SessionMessageWoken
 		switch {
 		case snapshot.QueueHeld || snapshot.SteeringHeld:

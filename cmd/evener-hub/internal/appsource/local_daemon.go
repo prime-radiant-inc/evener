@@ -1,6 +1,7 @@
 package appsource
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -1309,7 +1310,8 @@ func (s *LocalDaemonSource) ResolveSandboxEscalation(ctx context.Context, params
 }
 
 // DeliverSessionMessage hands one session's message to the daemon of another. The
-// receiver's instance and binding come from the daemon the call reaches.
+// receiver's binding comes from the daemon the call reaches, and so does its
+// instance unless the caller names the one it means.
 func (s *LocalDaemonSource) DeliverSessionMessage(ctx context.Context, params appwire.SessionMessageDeliverParams) (appwire.SessionMessageResponse, error) {
 	var out appwire.SessionMessageResponse
 	entry, err := s.entryForRef(params.Ref, "")
@@ -1321,7 +1323,7 @@ func (s *LocalDaemonSource) DeliverSessionMessage(ctx context.Context, params ap
 		if err != nil {
 			return err
 		}
-		params.Proof, params.ExpectedInstanceID = proof, entry.SessionID
+		params.Proof, params.ExpectedInstanceID = proof, cmp.Or(params.ExpectedInstanceID, entry.SessionID)
 		return client.Request(ctx, appwire.MethodEvenerSessionMessage, params, &out)
 	})
 	return out, err

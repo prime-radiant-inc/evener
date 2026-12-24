@@ -14,9 +14,11 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
@@ -313,5 +315,85 @@ func TestSessionMessageResumesAnExitedSession(t *testing.T) {
 	}
 	if resumed != sessionID {
 		t.Fatalf("resumed %q, want the exited session", resumed)
+	}
+}
+
+// A running session can be archived by age or with its project, neither of
+// which its roster entry records.
+func TestSessionMessageRefusesALiveSessionArchivedOutsideTheRoster(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const project = "project-past-0000000000"
+	filed := buildRPCParentSessionWithWorkingDir(t, filepath.Join(root, "projects", project), t.TempDir())
+	byProject := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+	projectArchived := hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db"))
+	if err := projectArchived.Set("", "project", project, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	idle, recent := identifier.MustNewSessionID(), identifier.MustNewSessionID()
+	byAge := hubcore.NewPastIndex("")
+	byAge.SeedForTest([]schema.SessionMeta{{ID: idle, UpdatedAt: time.Now().AddDate(-1, 0, 0)}, {ID: recent, UpdatedAt: time.Now()}})
+
+	for name, tc := range map[string]struct {
+		sessionID string
+		past      *hubcore.PastIndex
+		archive   *hubcore.ArchiveStore
+		refused   bool
+	}{
+		"by project":           {filed, byProject, projectArchived, true},
+		"project not archived": {filed, byProject, nil, false},
+		"by age":               {idle, byAge, nil, true},
+		"recently active":      {recent, byAge, nil, false},
+	} {
+		h := newMessageHub(t, peerEntry(2, tc.sessionID))
+		h.owner.cfg.Past, h.owner.cfg.Archive = tc.past, tc.archive
+		_, err := h.owner.admitSessionMessage(t.Context(), appwire.ManagerView{Ref: "local:caller"}, appwire.SessionMessageRequest{Ref: "local:" + tc.sessionID, ClientMutationID: "m1", Text: "hello"})
+		if refused := err != nil; refused != tc.refused {
+			t.Errorf("%s: refused = %t (%v), want %t", name, refused, err, tc.refused)
+		}
+	}
+}
+
+// A Clear gives a ref a new session, so the ref's own ID no longer names what
+// is running, and a retry must not reach a session the first send did not.
+func TestSessionMessageFollowsAClearedSession(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	workspace := func(sessionID string) hubcore.LiveEntry {
+		entry := peerEntry(2, sessionID)
+		entry.WorkspaceRef = "local:original"
+		return entry
+	}
+	h.owner.resolve = func(context.Context, string) (pinSession, error) { return pinSession{}, nil }
+	admit := func(id string) (string, error) {
+		return h.owner.admitSessionMessage(t.Context(), appwire.ManagerView{Ref: "local:caller"}, appwire.SessionMessageRequest{Ref: "local:original", ClientMutationID: id, Text: "hello"})
+	}
+	h.owner.cfg.Roster = hubcore.NewRosterWithEntries(workspace("first"))
+	if got, err := admit("m1"); err != nil || got != "first" {
+		t.Fatalf("receiver = %q, %v, want the running session", got, err)
+	}
+	h.owner.cfg.Roster = hubcore.NewRosterWithEntries(workspace("second"))
+	if got, err := admit("m1"); err != nil || got != "first" {
+		t.Fatalf("retry receiver = %q, %v, want the session first sent to", got, err)
+	}
+	if got, err := admit("m2"); err != nil || got != "second" {
+		t.Fatalf("new message receiver = %q, %v, want the replacement", got, err)
+	}
+	archive := hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db"))
+	if err := archive.Set("", "session", "second", true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.owner.cfg.Archive = archive
+	if _, err := admit("m3"); err == nil {
+		t.Fatal("an archived replacement session was messaged")
+	}
+}
+
+func TestSessionMessageRetryNeverReachesAReplacement(t *testing.T) {
+	t.Parallel()
+	h := newMessageHub(t)
+	h.owner.messageRates.admit("local:caller", "m1", "replaced")
+	if _, err := h.send(t, appwire.SessionMessageRequest{Ref: h.receiver, ClientMutationID: "m1", Text: "hello"}); err == nil || len(h.delivered) != 0 {
+		t.Fatalf("err = %v, delivered = %+v, want the retry refused", err, h.delivered)
 	}
 }

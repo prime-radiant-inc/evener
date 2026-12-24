@@ -357,3 +357,21 @@ func TestSelfInfluenceDepth(t *testing.T) {
 		})
 	}
 }
+
+// The diagnostic chain keeps its ends and drops its middle, which must not hide
+// messages from the limit that ends an exchange.
+func TestSessionMessagesCountPastTheChainBound(t *testing.T) {
+	t.Parallel()
+	var lineage *Causal
+	for i := range maxDiagnosticChain / 2 {
+		lineage = WithWatch(lineage, fmt.Sprintf("w%d", i), "g", fmt.Sprintf("fire-%d", i), "s", "j")
+	}
+	const sent = maxSessionMessageIDs - 1
+	for i := range sent {
+		lineage = Clone(WithSessionMessage(lineage, "local:sender", fmt.Sprintf("m%d", i)))
+	}
+	lineage = WithSessionMessage(lineage, "local:sender", "m0")
+	if got := SessionMessages(lineage); got != sent {
+		t.Fatalf("SessionMessages = %d, want %d distinct", got, sent)
+	}
+}

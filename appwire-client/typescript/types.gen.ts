@@ -478,6 +478,12 @@ export interface Causal {
   chain?: Entry[];
   fire_keys?: FireKey[];
   chain_truncated?: boolean;
+  /**
+   * SessionMessageIDs names the lineage's distinct messages between
+   * independent sessions, newest last. Like FireKeys it is retained apart from
+   * Chain, whose bound could keep the exchange limit from ever being reached.
+   */
+  session_message_ids?: string[];
 }
 
 export interface ClientInfo {

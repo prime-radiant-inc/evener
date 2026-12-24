@@ -81,7 +81,7 @@ func definiteRefusal(err error) bool {
 	if !ok {
 		return false
 	}
-	data, _ := wire.Data.(appwire.ErrorData)
+	data, _ := appwire.DecodedErrorData(wire.Data)
 	return data.MutationOutcome == appwire.MutationOutcomeNotAccepted ||
 		(wire.Code != appwire.CodeUnavailable && data.MutationOutcome != appwire.MutationOutcomeUnknown)
 }

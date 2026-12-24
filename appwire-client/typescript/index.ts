@@ -780,6 +780,7 @@ export {
   type NotificationTone,
   type ParsedNotification,
   parseSteeringNotifications,
+  qualifySessionRef,
   type SteeringFragment,
   steeringNotificationFragments,
   stripSystemReminder,

@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,11 +38,15 @@ type sessionMessageRates struct {
 type sentSessionMessage struct {
 	id string
 	at time.Time
+	// receiver is the session instance the message was first sent to. A Clear
+	// gives the same ref a new instance, which never saw the message ID.
+	receiver string
 }
 
-// admit records message id for sender, or reports that the sender has used up
-// its window. A retry of a recorded message is always admitted.
-func (r *sessionMessageRates) admit(sender, id string) bool {
+// admit records message id from sender to the instance receiver, or reports
+// that the sender has used up its window. A retry of a recorded message is
+// always admitted, and returns the instance the message first went to.
+func (r *sessionMessageRates) admit(sender, id, receiver string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
@@ -49,16 +54,19 @@ func (r *sessionMessageRates) admit(sender, id string) bool {
 		now = r.now()
 	}
 	recent := slices.DeleteFunc(r.sent[sender], func(m sentSessionMessage) bool { return now.Sub(m.at) > sessionMessageWindow })
-	known := slices.ContainsFunc(recent, func(m sentSessionMessage) bool { return m.id == id })
-	admitted := known || len(recent) < maxSessionMessagesPerWindow
-	if admitted && !known {
-		recent = append(recent, sentSessionMessage{id: id, at: now})
+	known := slices.IndexFunc(recent, func(m sentSessionMessage) bool { return m.id == id })
+	admitted := known >= 0 || len(recent) < maxSessionMessagesPerWindow
+	switch {
+	case known >= 0:
+		receiver = cmp.Or(recent[known].receiver, receiver)
+	case admitted:
+		recent = append(recent, sentSessionMessage{id: id, at: now, receiver: receiver})
 	}
 	if r.sent == nil {
 		r.sent = map[string][]sentSessionMessage{}
 	}
 	r.sent[sender] = recent
-	return admitted
+	return receiver, admitted
 }
 
 // message delivers one session's text to another, resuming a receiver whose
@@ -74,19 +82,18 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	if m.ClientMutationID == "" {
 		return none, appwire.InvalidParams("a session message needs a clientMutationId")
 	}
-	if err := o.sessionMessageRefusal(ctx, caller, m); err != nil {
+	receiver, err := o.admitSessionMessage(ctx, caller, m)
+	if err != nil {
 		return none, err
 	}
 	params := appwire.SessionMessageDeliverParams{
 		Ref: m.Ref, ClientMutationID: m.ClientMutationID, Proof: proof, FromName: caller.Ref, Text: m.Text,
-		Provenance: provenance.WithSessionMessage(m.Provenance, caller.Ref, m.ClientMutationID),
+		ExpectedInstanceID: receiver,
+		Provenance:         provenance.WithSessionMessage(m.Provenance, caller.Ref, m.ClientMutationID),
 	}
-	for _, entry := range o.cfg.Roster.Listing() {
-		if peerRef(entry) == caller.Ref {
-			sender := o.peerFromEntry(entry)
-			params.FromName, params.FromProject = sender.Name, sender.Project
-			break
-		}
+	if entry, ok := o.liveEntry(caller.Ref); ok {
+		sender := o.peerFromEntry(entry)
+		params.FromName, params.FromProject = sender.Name, sender.Project
 	}
 	response, err := withSessionResume(ctx, o.cfg, o.sources, m.Ref, m.ClientMutationID, nil, func() (appwire.SessionMessageResponse, error) {
 		source, err := sourceForThread(o.sources, m.Ref, "")
@@ -105,11 +112,23 @@ func (o *sessionOperations) message(ctx context.Context, caller appwire.ManagerV
 	return response, err
 }
 
-// sessionMessageRefusal explains why m cannot be sent, or returns nil. The rate
-// limit is last, so a refused message does not use it up.
-func (o *sessionOperations) sessionMessageRefusal(ctx context.Context, caller appwire.ManagerView, m appwire.SessionMessageRequest) error {
-	refuse := func(format string, args ...any) error {
-		return appwire.InvalidRequest(fmt.Sprintf(format, args...)).NotAccepted(m.ClientMutationID)
+// liveEntry finds the running session a ref names. A Clear keeps a session's ref
+// and changes its ID, so the ref alone does not name the running session.
+func (o *sessionOperations) liveEntry(ref string) (hubcore.LiveEntry, bool) {
+	for _, entry := range o.cfg.Roster.Listing() {
+		if peerRef(entry) == ref {
+			return entry, true
+		}
+	}
+	return hubcore.LiveEntry{}, false
+}
+
+// admitSessionMessage explains why m cannot be sent, or names the instance that
+// must receive it: empty when the receiver is not running. The rate limit is
+// last, so a refused message does not use it up.
+func (o *sessionOperations) admitSessionMessage(ctx context.Context, caller appwire.ManagerView, m appwire.SessionMessageRequest) (string, error) {
+	refuse := func(format string, args ...any) (string, error) {
+		return "", appwire.InvalidRequest(fmt.Sprintf(format, args...)).NotAccepted(m.ClientMutationID)
 	}
 	if !o.cfg.PeerMessaging {
 		return refuse("peer messaging is off on this hub (peer_messaging in hub.toml)")
@@ -135,24 +154,27 @@ func (o *sessionOperations) sessionMessageRefusal(ctx context.Context, caller ap
 	}
 	decisions, err := searchDecisions(o.cfg)
 	if err != nil {
-		return err
+		return "", err
 	}
 	now := time.Now()
-	if live, ok := o.cfg.Roster.Find(ref.ThreadID); ok {
+	receiver := ""
+	if live, ok := o.liveEntry(m.Ref); ok {
 		if live.Crashed {
 			return refuse("that session crashed and its user has to resume it")
 		}
-		if hubcore.LiveSessionArchived(decisions, live, now, now) {
+		if liveEntryArchived(o.cfg, live, decisions, now) {
 			return refuse("that session is archived")
 		}
+		receiver = live.SessionID
 	} else if past, ok := o.cfg.Past.FindForRead(ref.ThreadID); ok && pastArchived(past, decisions, now) {
 		return refuse("that session is archived")
 	}
 	if provenance.SessionMessages(m.Provenance) >= maxLineageSessionMessages {
 		return refuse("this exchange has reached %d messages without its users; continue without a reply or ask your user", maxLineageSessionMessages)
 	}
-	if !o.messageRates.admit(caller.Ref, m.ClientMutationID) {
+	receiver, admitted := o.messageRates.admit(caller.Ref, m.ClientMutationID, receiver)
+	if !admitted {
 		return refuse("this session has sent %d messages in %s; wait before sending more", maxSessionMessagesPerWindow, sessionMessageWindow)
 	}
-	return nil
+	return receiver, nil
 }
