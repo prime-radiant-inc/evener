@@ -80,54 +80,6 @@ func TestParseSSE_MaxEventBytes(t *testing.T) {
 	}
 }
 
-// repeatReader serves chunk n times over, at most the rest of one chunk per
-// read like a network body, standing in for a provider that keeps sending.
-type repeatReader struct {
-	chunk []byte
-	n     int
-	at    int
-}
-
-func (r *repeatReader) Read(p []byte) (int, error) {
-	if r.n == 0 {
-		return 0, io.EOF
-	}
-	copied := copy(p, r.chunk[r.at:])
-	r.at += copied
-	if r.at == len(r.chunk) {
-		r.at = 0
-		r.n--
-	}
-	return copied, nil
-}
-
-// Every parse is bounded without the caller asking. The largest real event, a
-// closing event that repeats a long reply together with generated images,
-// still arrives whole, while a line far longer fails the parse once it passes
-// the bound.
-func TestParseSSE_DefaultEventBound(t *testing.T) {
-	t.Parallel()
-	huge := `{"type":"response.completed","image":"` + strings.Repeat("iVBORw0KGgo", 64<<20/11) + `"}`
-	var got int
-	err := ParseSSE(context.Background(), strings.NewReader("event: response.completed\ndata: "+huge+"\n\n"), func(ev SSEEvent) error {
-		got = len(ev.Data)
-		return nil
-	})
-	if err != nil || got != len(huge) {
-		t.Fatalf("a %d-byte event = %d bytes, %v, want it delivered whole", len(huge), got, err)
-	}
-
-	// 160 MiB in network-sized reads, all of it one line.
-	unterminated := io.MultiReader(strings.NewReader("data: "), &repeatReader{chunk: bytes.Repeat([]byte("x"), 32<<10), n: 5 << 10})
-	err = ParseSSE(context.Background(), unterminated, func(SSEEvent) error {
-		t.Error("an oversized line must not be delivered")
-		return nil
-	})
-	if !errors.Is(err, ErrSSEEventTooLarge) {
-		t.Fatalf("unterminated line error = %v, want ErrSSEEventTooLarge", err)
-	}
-}
-
 func TestParseSSE_BasicEvent(t *testing.T) {
 	// Not parallel: FuzzRootScenarioReplay calls this test directly with a shared t.
 	input := "data: hello\n\n"

@@ -47,8 +47,6 @@ type StreamRunner struct {
 	Cancel context.CancelFunc
 	// Stream receives decoded events, including the terminal error event.
 	Stream *llm.ChanStream
-	// SSEOpts are passed through to ParseSSE (e.g. the stream-read timeout).
-	SSEOpts []llm.SSEOption
 	// OnEvent decodes one SSE event.
 	OnEvent func(ev llm.SSEEvent) error
 	// Finished points at the adapter's completion flag. When it remains false
@@ -110,7 +108,7 @@ func (r *StreamRunner) Run(ctx context.Context) {
 	body := BoundResponseBody(r.Resp.Body, maxStreamResponseBytes)
 	parseErr := llm.ParseSSE(ctx, body, func(ev llm.SSEEvent) error {
 		return r.OnEvent(ev)
-	}, r.SSEOpts...)
+	})
 
 	terminalEvent := r.final
 	ctxErr := ctx.Err()

@@ -97,6 +97,12 @@ func Do(parentCtx context.Context, c *Call, finish func(r *Result) (*llm.Respons
 	defer func() { _ = resp.Body.Close() }()
 	rawBytes, readErr := readResponseBody(resp)
 	responseBody = rawBytes
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && errors.Is(readErr, transport.ErrResponseTooLarge) {
+		// The same request would outgrow the bound again, so the retry chain
+		// must not repeat it.
+		decodeErr = readErr
+		return llm.NewPermanentStreamError(c.Res.Instance, readErr.Error(), readErr)
+	}
 	var raw map[string]any
 	jsonErr := json.Unmarshal(rawBytes, &raw)
 	if readErr != nil {
@@ -110,7 +116,7 @@ func Do(parentCtx context.Context, c *Call, finish func(r *Result) (*llm.Respons
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return c.classify(resp.StatusCode, resp.Header, rawBytes)
 	}
-	if readErr != nil && (c.Operation == "models.list" || errors.Is(readErr, transport.ErrResponseTooLarge)) {
+	if readErr != nil && c.Operation == "models.list" {
 		return llm.WrapContextError(c.Res.Instance, readErr)
 	}
 	if finish == nil {
