@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -205,7 +206,7 @@ type clientMutationStoreRecord struct {
 	Rejection            *clientMutationStoreRejection           `json:"rejection"`
 	Failure              json.RawMessage                         `json:"failure"`
 	AttemptGeneration    uint64                                  `json:"attempt_generation"`
-	AcceptedRevision     uint64                                  `json:"accepted_revision"`
+	SettledAt            time.Time                               `json:"settled_at"`
 	SteeringKind         string                                  `json:"steering_kind"`
 	CommandPreparations  []clientMutationStoreCommandPreparation `json:"command_preparations"`
 	Files                []schema.AttachedFile                   `json:"files"`

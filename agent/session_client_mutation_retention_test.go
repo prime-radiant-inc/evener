@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/afero"
 
@@ -21,62 +24,166 @@ func newMemHeadlessStoreForTest(t *testing.T) (*HeadlessClientMutationStore, afe
 	return &HeadlessClientMutationStore{store: store}, fs, stateDir
 }
 
-// A long-lived session keeps sending: the journal keeps the newest settled
-// records and every record live work still names, so a recent retry is still
-// answered from the journal while the file stays bounded however many
-// mutations the session has seen.
-func TestClientMutationJournalKeepsNewestSettledRecordsAndLiveWork(t *testing.T) {
+// seedSettledForTest settles one real save, then copies its saved record under
+// count more ids in a single write, all settled at settledAt.
+func seedSettledForTest(t *testing.T, store *HeadlessClientMutationStore, count int, settledAt time.Time) []string {
+	t.Helper()
+	if _, err := store.SetHumanNote("seed", "the note"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+	ids := make([]string, count)
+	if err := store.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		record := snapshot.Journal["seed"]
+		delete(snapshot.Journal, "seed")
+		record.SettledAt = settledAt
+		for i := range ids {
+			ids[i] = fmt.Sprintf("save-%05d", i)
+			record.ClientMutationID = ids[i]
+			snapshot.Journal[ids[i]] = record
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed journal: %v", err)
+	}
+	return ids
+}
+
+// rewriteJournalForTest edits the saved records and reopens the store, the way
+// a daemon restarted later finds them.
+func rewriteJournalForTest(t *testing.T, fs afero.Fs, stateDir string, edit func(*clientMutationRecord)) *HeadlessClientMutationStore {
+	t.Helper()
+	snapshot, err := loadClientMutationSnapshotFS(fs, stateDir, headlessSessionID)
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	for id, record := range snapshot.Journal {
+		edit(&record)
+		snapshot.Journal[id] = record
+	}
+	if _, err := saveClientMutationSnapshotFS(fs, stateDir, headlessSessionID, snapshot, clientMutationWriteEffect, clientMutationFaults{}); err != nil {
+		t.Fatalf("save snapshot: %v", err)
+	}
+	store, err := newClientMutationStoreFS(fs, stateDir, headlessSessionID, clientMutationFaults{})
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	return &HeadlessClientMutationStore{store: store}
+}
+
+func countRetained(store *HeadlessClientMutationStore, ids []string) int {
+	return len(store.MutationStatus(ids))
+}
+
+// A record is dropped only when it is both past the retention age and outside
+// the newest retained count. Work still pending is kept at any age.
+func TestClientMutationJournalDropsOnlyOldSettledRecordsBeyondTheNewest(t *testing.T) {
 	t.Parallel()
 	store, fs, stateDir := newMemHeadlessStoreForTest(t)
 
-	// The first save changes the note, so its steering stays pending: live
-	// work that retention must keep however old it gets.
+	// The first save changes the note, so its steering stays pending.
 	if _, err := store.SetHumanNote("live", "the note"); err != nil {
 		t.Fatalf("first SetHumanNote: %v", err)
 	}
-	// Every later save repeats the note, so each settles at once.
 	const extra = 25
-	total := clientMutationJournalRetention + extra
-	ids := make([]string, 0, total)
-	for i := range total {
-		id := fmt.Sprintf("save-%04d", i)
-		ids = append(ids, id)
-		if _, err := store.SetHumanNote(id, "the note"); err != nil {
-			t.Fatalf("SetHumanNote %s: %v", id, err)
+	old := seedSettledForTest(t, store, clientMutationJournalKeepNewest+extra, time.Now())
+	if got := countRetained(store, old); got != len(old) {
+		t.Fatalf("%d of %d recently settled records retained, want all", got, len(old))
+	}
+
+	// All but the first of the old records pass the retention age.
+	recentlySettled := old[0]
+	store = rewriteJournalForTest(t, fs, stateDir, func(record *clientMutationRecord) {
+		if record.ClientMutationID == recentlySettled || record.SettledAt.IsZero() {
+			return
 		}
+		record.SettledAt = record.SettledAt.Add(-clientMutationJournalKeepFor - time.Hour)
+	})
+	if _, err := store.SetHumanNote("fresh", "the note"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
 	}
 
 	snapshot, err := loadClientMutationSnapshotFS(fs, stateDir, headlessSessionID)
 	if err != nil {
 		t.Fatalf("load snapshot: %v", err)
 	}
-	if got, want := len(snapshot.Journal), clientMutationJournalRetention+1; got != want {
-		t.Fatalf("journal holds %d records after %d mutations, want %d", got, total+1, want)
+	if got, want := len(snapshot.Journal), clientMutationJournalKeepNewest+1; got != want {
+		t.Fatalf("journal holds %d records, want the newest settled ones and the live one (%d)", got, want)
 	}
-	if _, ok := snapshot.Journal["live"]; !ok {
-		t.Fatal("retention dropped the record pending steering still names")
-	}
-	for _, id := range ids[:extra] {
-		if _, ok := snapshot.Journal[id]; ok {
-			t.Fatalf("oldest settled record %s survived retention", id)
-		}
-	}
-	for _, id := range ids[extra:] {
+	for _, id := range []string{"live", recentlySettled, "fresh", old[len(old)-1]} {
 		if _, ok := snapshot.Journal[id]; !ok {
-			t.Fatalf("recent settled record %s was dropped", id)
+			t.Errorf("record %s was dropped", id)
 		}
+	}
+	if _, ok := snapshot.Journal[old[1]]; ok {
+		t.Error("an old settled record beyond the newest survived")
 	}
 
-	newest := ids[len(ids)-1]
-	replay, err := store.SetHumanNote(newest, "the note")
+	replay, err := store.SetHumanNote(recentlySettled, "the note")
+	if err != nil || replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
+		t.Fatalf("retry of a retained mutation = %+v, %v, want its receipt replayed", replay.Receipt, err)
+	}
+}
+
+// Records journaled without a settlement time count as settled when first
+// seen, so none is dropped for its unknown age.
+func TestClientMutationJournalStampsUnstampedSettledRecordsWhenFirstSeen(t *testing.T) {
+	t.Parallel()
+	store, fs, stateDir := newMemHeadlessStoreForTest(t)
+	if _, err := store.SetHumanNote("live", "the note"); err != nil {
+		t.Fatalf("first SetHumanNote: %v", err)
+	}
+	ids := seedSettledForTest(t, store, clientMutationJournalKeepNewest+5, time.Now())
+	store = rewriteJournalForTest(t, fs, stateDir, func(record *clientMutationRecord) { record.SettledAt = time.Time{} })
+	before := time.Now().Add(-time.Second)
+	if _, err := store.SetHumanNote("next", "the note"); err != nil {
+		t.Fatalf("SetHumanNote: %v", err)
+	}
+
+	if got := countRetained(store, ids); got != len(ids) {
+		t.Fatalf("%d of %d unstamped records retained, want all", got, len(ids))
+	}
+	snapshot, err := loadClientMutationSnapshotFS(fs, stateDir, headlessSessionID)
 	if err != nil {
-		t.Fatalf("retry of newest mutation: %v", err)
+		t.Fatalf("load snapshot: %v", err)
 	}
-	if replay.Receipt.Disposition != appwire.MutationDispositionReplayed || replay.Receipt.ClientMutationID != newest {
-		t.Fatalf("retry of newest mutation = %+v, want its journaled receipt replayed", replay.Receipt)
+	if got := snapshot.Journal[ids[0]].SettledAt; got.Before(before) {
+		t.Fatalf("unstamped record settled at %v, want when it was first seen", got)
 	}
-	if receipts := store.MutationStatus([]string{ids[0], newest}); len(receipts) != 1 || receipts[0].ClientMutationID != newest {
-		t.Fatalf("status = %+v, want only the retained record answered", receipts)
+	if got := snapshot.Journal["live"].SettledAt; !got.IsZero() {
+		t.Fatalf("live record settled at %v, want no settlement time", got)
+	}
+}
+
+// A mutation refused while it is being prepared settles in its first write, so
+// that write applies retention too.
+func TestClientMutationJournalRetainsOnMutationsRefusedWhilePreparing(t *testing.T) {
+	t.Parallel()
+	store, _, _ := newMemHeadlessStoreForTest(t)
+	reject := func(_ *clientMutationSnapshot, record *clientMutationRecord) error {
+		record.CommandPreparations = []selectedCommandPreparation{{Name: "review", State: "completed", Body: "prepared"}}
+		record.OperationState = clientMutationOperationRejected
+		record.Rejection = &clientMutationRejection{Code: 1, Message: "refused"}
+		return nil
+	}
+	for name, run := range map[string]func(clientMutationRequest) error{
+		"atomic": func(request clientMutationRequest) error {
+			_, err := store.store.executeAtomic(request, reject, nil)
+			return err
+		},
+		"reserve": func(request clientMutationRequest) error {
+			_, err := store.store.reservePrepared(request, reject)
+			return err
+		},
+	} {
+		payload := []byte(`{"text":"hello"}`)
+		sum := sha256.Sum256(payload)
+		if err := run(clientMutationRequest{ClientMutationID: name, Method: clientMutationMethodStart, Payload: payload, PayloadHash: hex.EncodeToString(sum[:])}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		record, ok := store.store.record(name)
+		if !ok || record.SettledAt.IsZero() || len(record.Payload) != 0 || len(record.CommandPreparations) != 0 {
+			t.Errorf("%s: refused record = %+v, want it settled without its payload or prepared commands", name, record)
+		}
 	}
 }
 

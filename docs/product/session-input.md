@@ -52,12 +52,20 @@ with no `threadId` reads the journal the ref names. Unknown status ids are
 omitted, so a client resends only what the target does not already know.
 
 The journal keeps every record that live work still names (a pending
-execution, a queue entry, pending steering, the Stop fence) and the newest
-1,000 settled records, so a retry or status query for any recent mutation
-gets its journaled answer. A settled record keeps its answer and payload hash
-but not the request payload. Older settled records are dropped, which keeps a
-long session's journal file and its per-mutation rewrite bounded. Mutation ids
-are 1 to 128 bytes everywhere the daemon journals them.
+execution, a queue entry, pending steering, the Stop fence). It also keeps the
+newest 1,000 settled records and every record settled within the last 30 days,
+so a client that was away for weeks can retry an unconfirmed send without
+running it twice. A record is dropped only when it is past both limits, and a
+retry of a dropped id runs as a new mutation. A settled record keeps its
+answer, payload hash and `settled_at` time but not the request payload or
+prepared command output; 10,000 settled `turn/start` records take about 8 MB. A
+settled record with no `settled_at` counts as settled when the daemon next
+writes the journal. Mutation ids are 1 to 128 bytes everywhere the daemon
+journals them.
+
+The journal decodes strictly. An Evener version that does not know a field in
+it, such as `settled_at`, refuses to open that session and leaves the file
+unchanged; a version that knows the field opens it normally.
 
 ## Queue, steering and Stop holds
 
