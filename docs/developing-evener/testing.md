@@ -1188,10 +1188,7 @@ What is cached, and where it is saved:
   compile different things the part that saves also builds the others' on a main
   push (`go test -exec true` builds every test binary and runs none); what no job
   saves would be compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
-  both. A job whose kind replaced another restores the retired
-  prefix as a fallback (`go-cache-fallback-kind`) until the first save of the
-  new kind lands, so the reshape adds no cold run: the agent race parts
-  restore `race-agent-2`.
+  both.
 - **Go module cache, one entry for every kind**, `gomod-…`, saved by
   `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
   module the entry lacks downloads it on each run.

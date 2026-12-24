@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -179,15 +178,6 @@ func restoredKind(step cacheWorkflowStep) string {
 	return ""
 }
 
-// fallbackKind is the retired kind a setup-toolchain step also restores when
-// its own kind has no entry, or "" when it restores no fallback.
-func fallbackKind(step cacheWorkflowStep) string {
-	if step.Uses == "./.github/actions/setup-toolchain" {
-		return step.With["go-cache-fallback-kind"]
-	}
-	return ""
-}
-
 // Every Go cache kind a job restores must be saved on main by some job that
 // restores it, and the shared module cache by exactly one job. A kind nobody
 // saves restores nothing, so its lanes build cold on every run while looking
@@ -250,7 +240,6 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 		fills string
 	}
 	kinds := map[string]*sharedKind{}
-	fallbacks := map[string]string{}
 	for name, job := range readCacheWorkflow(t, ".github/workflows/ci.yml") {
 		if len(job.Strategy.Matrix) == 0 {
 			continue
@@ -268,7 +257,6 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 						kinds[kind] = &sharedKind{}
 					}
 					kinds[kind].parts = append(kinds[kind].parts, part)
-					fallbacks[part] = fallbackKind(step)
 				}
 				if step.Run != "" && strings.Contains(step.If, "github.event_name == 'push'") {
 					fills = step.Run
@@ -309,83 +297,6 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 				t.Errorf("Go cache kind %s: %v runs %q for the other parts, want %q", kind, k.savers, k.fills, fill)
 			}
 		}
-	}
-	// The retired kind's entry is the only warm cache the agent parts can use
-	// until the shared kind is saved on main.
-	for part, fallback := range fallbacks {
-		want := ""
-		if strings.HasPrefix(part, "race-module-shards/agent-") {
-			want = "race-agent-2"
-		}
-		if fallback != want {
-			t.Errorf("%s restores fallback %q, want %q", part, fallback, want)
-		}
-	}
-}
-
-// The shared race-agent kind has no main entry until its saver writes one, so
-// go-cache-restore must also try the retired kind's prefix. The test runs the
-// action's own key-resolution script with the input the shards pass, so a
-// restore-keys expression that ignores the fallback fails it.
-func TestGoCacheRestoreTriesTheFallbackKind(t *testing.T) {
-	if _, err := exec.LookPath("bash"); err != nil {
-		t.Skipf("bash not installed: %v", err)
-	}
-	steps := readActionSteps(t, ".github/actions/go-cache-restore/action.yml")
-	var resolve, restore cacheWorkflowStep
-	for _, step := range steps {
-		switch step.Name {
-		case "Resolve Go cache keys":
-			resolve = step
-		case "Restore Go build cache":
-			restore = step
-		}
-	}
-	if resolve.Run == "" || restore.Uses == "" {
-		t.Fatal("go-cache-restore has no key-resolution or restore step")
-	}
-	if got := resolve.Env["FALLBACK_KIND"]; got != "${{ inputs.fallback-kind }}" {
-		t.Errorf("key resolution reads FALLBACK_KIND %q, want the fallback-kind input", got)
-	}
-	if got := restore.With["restore-keys"]; got != "${{ steps.keys.outputs.restore-keys }}" {
-		t.Errorf("Restore Go build cache restore-keys %q, want the resolved keys", got)
-	}
-	goEnv := func(name string) string {
-		t.Helper()
-		out, err := exec.Command("go", "env", name).Output()
-		if err != nil {
-			t.Fatalf("go env %s: %v", name, err)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	suffix := "ubuntu24-" + goEnv("GOARCH") + "-" + goEnv("GOVERSION") + "-"
-	resolved := func(fallback string) string {
-		t.Helper()
-		dir := t.TempDir()
-		outputPath := filepath.Join(dir, "output")
-		cmd := exec.Command("bash", "-c", resolve.Run)
-		cmd.Env = append(os.Environ(),
-			"KIND=race-agent",
-			"FALLBACK_KIND="+fallback,
-			"ImageOS=ubuntu24",
-			"GITHUB_OUTPUT="+outputPath,
-			"GITHUB_ENV="+filepath.Join(dir, "env"),
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("key resolution with fallback %q: %v\n%s", fallback, err, out)
-		}
-		data, err := os.ReadFile(outputPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
-	}
-	shared, fallback := "go-race-agent-"+suffix, "go-race-agent-2-"+suffix
-	if got, want := resolved("race-agent-2"), "restore-keys<<EOF\n"+shared+"\n"+fallback+"\nEOF\n"; !strings.Contains(got, want) {
-		t.Errorf("keys with a fallback:\n%s\nwant a restore-keys block\n%s", got, want)
-	}
-	if got, want := resolved(""), "restore-keys="+shared+"\n"; !strings.Contains(got, want) {
-		t.Errorf("keys without a fallback:\n%s\nwant %q", got, want)
 	}
 }
 

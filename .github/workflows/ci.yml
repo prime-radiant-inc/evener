@@ -893,9 +893,6 @@ jobs:
         if: ${{ matrix.scope != 'nonagent' }}
         with:
           go-cache-kind: race-agent
-          # The entries saved under the retired race-agent-2 kind stand in
-          # until a race-agent save exists.
-          go-cache-fallback-kind: race-agent-2
 
       - uses: ./.github/actions/setup-toolchain
         if: ${{ matrix.scope == 'nonagent' }}
