@@ -129,7 +129,7 @@ func NewStreamError(provider, message string, cause error) error {
 }
 
 // NewPermanentStreamError reports a streaming failure that retrying cannot fix,
-// such as a response discarded by a client-side bound. Retrying the same
+// such as a reply discarded for holding too many tool calls. Retrying the same
 // request reproduces the same failure, so the retry chain must stop.
 func NewPermanentStreamError(provider, message string, cause error) error {
 	return newStreamError(provider, message, cause, false)
