@@ -517,8 +517,6 @@ func TestCompositeActionDescriptionsHoldNoExpressions(t *testing.T) {
 		".github/actions/go-cache-save/action.yml",
 		".github/actions/setup-toolchain/action.yml",
 		".github/actions/enforcing-sandbox/action.yml",
-		".github/actions/ios-build-tree/restore/action.yml",
-		".github/actions/ios-build-tree/save/action.yml",
 	}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
@@ -616,7 +614,6 @@ func TestCachePruneCoversTheDerivedDataKind(t *testing.T) {
 		"gomod-ubuntu24-amd64-go1.27.4-" + sha,
 		"golangci-lint-tagged-ubuntu24-go1.27.4-" + configHash + "-" + sha,
 		"ios-deriveddata-macos26-xcode-26.6-" + podHash + "-" + packageHash + "-" + sha,
-		"ios-deriveddata-simulator-20261216.0451.1-xcode-27C5188-" + sha,
 	} {
 		if !filter.MatchString(key) {
 			t.Errorf("cache-prune filter %q does not match saved key %q", match[1], key)
@@ -783,7 +780,7 @@ func TestActionsWriteStaysOnSavingJobs(t *testing.T) {
 			granted++
 			saves := false
 			for _, step := range job.Steps {
-				if step.Uses == "./.github/actions/go-cache-save" || step.Uses == iosTreeSave || step.Uses == "actions/cache/save@v6" {
+				if step.Uses == "./.github/actions/go-cache-save" || step.Uses == "actions/cache/save@v6" {
 					saves = true
 				}
 				if !strings.HasPrefix(step.Uses, "actions/checkout@") {

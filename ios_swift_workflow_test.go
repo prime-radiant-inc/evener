@@ -2,7 +2,6 @@ package evener_test
 
 import (
 	"encoding/json"
-	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -10,14 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
-const (
-	iosSwiftWorkflowPath = ".github/workflows/ios-swift.yml"
-	iosTreeRestore       = "./.github/actions/ios-build-tree/restore"
-	iosTreeSave          = "./.github/actions/ios-build-tree/save"
-)
+const iosSwiftWorkflowPath = ".github/workflows/ios-swift.yml"
 
 type iosLaneLists struct {
 	EveryLane  []string            `json:"every_lane"`
@@ -284,163 +278,5 @@ func TestIOSKitHalvesAreComplements(t *testing.T) {
 	}
 	if patterns["--filter"] == "" || patterns["--filter"] != patterns["--skip"] {
 		t.Errorf("the halves select by %q and skip by %q, want one pattern", patterns["--filter"], patterns["--skip"])
-	}
-}
-
-// Only a build from scratch may be saved, or an error in one tree would ride
-// into every later one; a push to main always is one. A kind has one saver,
-// whose delete covers that kind and no other.
-func TestIOSBuildTreesAreSavedFromScratch(t *testing.T) {
-	workflow := readWorkflow(t, iosSwiftWorkflowPath)
-	if got, want := workflow.Env["FROM_SCRATCH"], "${{ github.event_name == 'push' || inputs.from-scratch == true }}"; got != want {
-		t.Errorf("FROM_SCRATCH = %q, want %q", got, want)
-	}
-	restored := map[string]int{}
-	saved := map[string]int{}
-	for name, job := range readCacheWorkflow(t, iosSwiftWorkflowPath) {
-		kind := ""
-		for _, step := range job.Steps {
-			switch step.Uses {
-			case iosTreeRestore:
-				kind = step.With["kind"]
-				restored[kind]++
-				if got := step.With["from-scratch"]; got != "${{ env.FROM_SCRATCH }}" {
-					t.Errorf("%s: from-scratch = %q", name, got)
-				}
-			case iosTreeSave:
-				saved[kind]++
-				if !strings.HasPrefix(step.If, "env.FROM_SCRATCH == 'true'") {
-					t.Errorf("%s: save if = %q, want it held to a build from scratch", name, step.If)
-				}
-				if job.Permissions["actions"] != "write" {
-					t.Errorf("%s: deletes a superseded tree without actions: write", name)
-				}
-			}
-		}
-	}
-	for kind := range restored {
-		if saved[kind] != 1 {
-			t.Errorf("%d jobs save %q, want 1", saved[kind], kind)
-		}
-		for other := range restored {
-			if other != kind && strings.HasPrefix(other, kind+"-") {
-				t.Errorf("deleting %q would delete %q", kind, other)
-			}
-		}
-	}
-
-	var deletes string
-	for _, step := range readActionSteps(t, ".github/actions/ios-build-tree/save/action.yml") {
-		switch {
-		case strings.Contains(step.Run, "gh cache delete"):
-			deletes = step.Run
-		case strings.HasPrefix(step.Uses, "actions/cache/save@") && deletes == "":
-			t.Error("the save comes before the delete, so two generations sit in the budget")
-		}
-	}
-	sha, older := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	entries := strings.Join([]string{
-		"1 ios-deriveddata-kit-1-xcode-27C1-" + older,
-		"2 ios-deriveddata-kit-2-xcode-27C1-" + sha,
-		"3 ios-deriveddata-archive-1-xcode-27C1-" + older,
-		"4 go-tests-root-ubuntu24-amd64-go1.27.4-" + older,
-	}, "\n")
-	vars := map[string]string{
-		"GITHUB_REF":                   "refs/heads/main",
-		"IOS_BUILD_TREE_DELETE_PREFIX": "ios-deriveddata-kit-",
-		"IOS_BUILD_TREE_KEY":           "ios-deriveddata-kit-2-xcode-27C1-" + sha,
-		"GH_STUB_ENTRIES":              entries,
-	}
-	if _, calls := runCacheDeleteScript(t, deletes, vars); !slices.Equal(deletedIDs(calls), []string{"1"}) {
-		t.Errorf("deleted %v, want the older kit tree alone", deletedIDs(calls))
-	}
-	vars["GH_STUB_LIST_FAILS"] = "true"
-	if _, calls := runCacheDeleteScript(t, deletes, vars); len(deletedIDs(calls)) != 0 {
-		t.Errorf("deleted %v without a listing", deletedIDs(calls))
-	}
-}
-
-// What a build tool sees after restore: the recorded time on everything that
-// is as it was, and the checkout's own later time on everything else.
-func TestIOSBuildTreeRestoresTimesOfUnchangedSources(t *testing.T) {
-	record := filepath.Join(t.TempDir(), "sources.json")
-	command := func(mode, root string) {
-		t.Helper()
-		if out, err := exec.Command("ios/scripts/build-tree.py", mode, record, root).CombinedOutput(); err != nil {
-			t.Fatalf("build-tree.py %s: %v\n%s", mode, err, out)
-		}
-	}
-	// checkout writes the files and dates the whole tree.
-	checkout := func(files map[string]string, at time.Time) string {
-		t.Helper()
-		root := t.TempDir()
-		for name, content := range files {
-			path := filepath.Join(root, name)
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.Symlink("same.swift", filepath.Join(root, "link")); err != nil {
-			t.Fatal(err)
-		}
-		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.Type()&fs.ModeSymlink != 0 {
-				return err
-			}
-			return os.Chtimes(path, at, at)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return root
-	}
-
-	// A fraction of a second must survive: the tools compare it.
-	built := time.Unix(1_700_000_000, 123_456_000)
-	later := built.Add(48 * time.Hour)
-	command("record", checkout(map[string]string{
-		"same.swift":         "1",
-		"changed.swift":      "1",
-		"kept/same.swift":    "1",
-		"grown/same.swift":   "1",
-		"shrunk/same.swift":  "1",
-		"shrunk/gone.swift":  "1",
-		"build/output.o":     "1",
-		"kept/.build/output": "1",
-	}, built))
-	root := checkout(map[string]string{
-		"same.swift":         "1",
-		"changed.swift":      "2",
-		"kept/same.swift":    "1",
-		"grown/same.swift":   "1",
-		"grown/new.swift":    "1",
-		"shrunk/same.swift":  "1",
-		"build/output.o":     "1",
-		"kept/.build/output": "1",
-	}, later)
-	command("restore", root)
-	for path, want := range map[string]time.Time{
-		"same.swift":         built,
-		"kept":               built,
-		"kept/same.swift":    built,
-		"grown/same.swift":   built,
-		"shrunk/same.swift":  built,
-		"changed.swift":      later,
-		"grown":              later,
-		"grown/new.swift":    later,
-		"shrunk":             later,
-		"build/output.o":     later,
-		"kept/.build/output": later,
-	} {
-		info, err := os.Stat(filepath.Join(root, path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !info.ModTime().Equal(want) {
-			t.Errorf("%s is dated %v, want %v", path, info.ModTime(), want)
-		}
 	}
 }

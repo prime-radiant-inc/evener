@@ -4,38 +4,17 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ios/scripts/test-ci-simulator.sh --boot
-       ios/scripts/test-ci-simulator.sh RESULT_NAME -only-testing:TARGET[/CLASS[/TEST]] ...
+Usage: ios/scripts/test-ci-simulator.sh RESULT_NAME -only-testing:TARGET[/CLASS[/TEST]] ...
 
-The second form builds the scheme's test targets and runs the selection on a
-new iPhone Duo. The first makes that Duo ahead of time and starts it booting,
-so a build that has little to compile overlaps the boot. Leave it out for a
-build from scratch: a booting simulator takes the cores the compiler needs.
-
-Run from the repository root after generating the Swift project. The build
-tree is ios/build/DerivedData; results and full logs go to ios/build/logs/.
-Made for hosted runners: the simulator is left to be thrown away with them.
+Builds the scheme's test targets, starts a new iPhone Duo and runs the
+selection on it. Prints how long each of the three took, then the result of
+each test. Run from the repository root after generating the Swift project.
+Results and full logs go to ios/build/logs/.
 EOF
 }
 
-mkdir -p ios/build/logs
-device_file=ios/build/ci-simulator
-derived=ios/build/DerivedData
-
-create_device() {
-  xcrun simctl create "Evener CI $GITHUB_RUN_ID" \
-    com.apple.CoreSimulator.SimDeviceType.iPhone-Duo com.apple.CoreSimulator.SimRuntime.iOS-27-1 >"$device_file"
-}
-
-step() { echo "$(date -u +%H:%M:%S) $*"; }
-
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  --boot)
-    create_device
-    xcrun simctl boot "$(cat "$device_file")"
-    exit 0
-    ;;
 esac
 if [[ $# -lt 2 || "$2" != -only-testing:* ]]; then
   usage >&2
@@ -43,14 +22,21 @@ if [[ $# -lt 2 || "$2" != -only-testing:* ]]; then
 fi
 result="$1"
 shift
+mkdir -p ios/build/logs
 build_log="ios/build/logs/$result-build.log"
 test_log="ios/build/logs/$result-test.log"
+derived=ios/build/DerivedData
 
-[[ -f "$device_file" ]] || create_device
-device="$(cat "$device_file")"
+began=$SECONDS
+took() {
+  echo "$1 took $((SECONDS - began)) s"
+  began=$SECONDS
+}
 
-step "building the test targets"
-# A restored tree brings the run file of the build that made it.
+device="$(xcrun simctl create "Evener $result $GITHUB_RUN_ID" com.apple.CoreSimulator.SimDeviceType.iPhone-Duo com.apple.CoreSimulator.SimRuntime.iOS-27-1)"
+trap 'xcrun simctl delete "$device"' EXIT
+
+# A second build in one checkout would find the first one's run file.
 rm -f "$derived"/Build/Products/*.xctestrun
 # Without an index or debug information, which nobody opens on a CI runner.
 xcodebuild -project ios/Evener.xcodeproj -scheme Evener -configuration Debug \
@@ -62,17 +48,19 @@ xcodebuild -project ios/Evener.xcodeproj -scheme Evener -configuration Debug \
   exit 1
 }
 sed -n '/^Build Timing Summary/,$p' "$build_log"
+took "Building the test targets"
 
-step "waiting for the simulator"
+# Only now: a starting simulator takes the cores the compiler needs, and the
+# two together take longer than one after the other.
 xcrun simctl bootstatus "$device" -b >"ios/build/logs/$result-boot.log"
+took "Starting the simulator"
 
-step "testing"
 status=0
 xcodebuild -xctestrun "$(ls "$derived"/Build/Products/*.xctestrun)" \
   -destination "platform=iOS Simulator,id=$device" \
   -resultBundlePath "ios/build/logs/$result.xcresult" \
   -parallel-testing-enabled NO "$@" test-without-building >"$test_log" 2>&1 || status=$?
-step "done"
+took "Running the tests"
 
 results="$(grep -E "^Test Case .* (passed|failed) |(✔|✘) Test .* (passed|failed) after |✘ Test .* recorded an issue |error:" "$test_log" || true)"
 echo "$results"

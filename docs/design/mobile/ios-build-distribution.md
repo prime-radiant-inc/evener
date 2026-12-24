@@ -44,13 +44,9 @@ The `pairing` lane builds the hub from all of the repository's Go source, but
 only `go.mod`, `go.sum` and `go.work` among it start the lane. A change to
 hub code alone that breaks pairing shows on the next change that runs it.
 
-A push to main builds every lane from scratch and saves the build trees that
-pull requests and the merge queue build on
-([CI Caches](../../developing-evener/testing.md#ci-caches)). Builds are slow
-until the next such push after GitHub updates the runner image. To save new
-trees sooner, dispatch the workflow on main with `from-scratch` set. The same
-dispatch on a branch, followed by one without it, measures a build from
-scratch and one on a saved tree.
+Every lane builds from scratch. Each prints how long its compile took apart
+from how long its tests took. The simulator starts only after the build: the
+two at once take longer on a runner with three cores than one after the other.
 
 The [nightly Board workflow](../../../.github/workflows/ios-board-nightly.yml)
 runs the full `BoardTests` class on a fresh iPhone Duo at 10:23 UTC. Pushes,

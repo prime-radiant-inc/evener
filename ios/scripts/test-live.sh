@@ -51,10 +51,10 @@ hub_log="$run_dir/hub.log"
 mkdir -p "$run_dir"
 
 echo "$SCRIPT_NAME: building the hub and the tests" >&2
-(cd "$repo_root" && exec go build -o "$run_dir/evener" ./cmd/evener) &
+(cd "$repo_root" && go build -o "$run_dir/evener" ./cmd/evener && echo "$SCRIPT_NAME: building the hub took $SECONDS s" >&2) &
 go_build=$!
 "$ios_dir/scripts/test-kit.sh" --build-only || {
-  kill "$go_build" 2>/dev/null || true
+  pkill -P "$go_build" || true
   exit 1
 }
 wait "$go_build" || {

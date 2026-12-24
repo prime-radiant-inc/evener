@@ -1,10 +1,8 @@
 {
   "every_lane": [
-    ".github/actions/ios-build-tree/",
     ".github/actions/ios-swift-project/",
     ".github/workflows/ios-swift.yml",
     "ios/ci-lanes.json",
-    "ios/scripts/build-tree.py",
     "ios/scripts/ci-lanes.py"
   ],
   "no_lane": [

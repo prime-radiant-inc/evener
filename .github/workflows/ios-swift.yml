@@ -7,7 +7,6 @@ on:
     branches: [main]
     paths: &swift_paths
       - "ios/**"
-      - ".github/actions/ios-build-tree/**"
       - ".github/actions/ios-swift-project/**"
       - ".github/workflows/ios-swift.yml"
       - ".github/workflows/ios-testflight.yml"
@@ -36,11 +35,6 @@ on:
   merge_group:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      from-scratch:
-        description: "Build without the saved build trees, then save new ones for this ref"
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -50,9 +44,6 @@ permissions:
   contents: read
 
 env:
-  # A push to main builds from scratch, so every commit there is proven
-  # without a saved tree, and what it built is what later runs start from.
-  FROM_SCRATCH: ${{ github.event_name == 'push' || inputs.from-scratch == true }}
   # The verdict, as ci.yml's aggregates read it: each lane succeeded, or was
   # skipped because the changes job named it.
   REQUIRE_LANES: >-
@@ -134,9 +125,6 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'kit') }}
     runs-on: xcode-27
     timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -152,18 +140,8 @@ jobs:
           sparse-checkout: ${{ needs.changes.outputs.kit-reads }}
           sparse-checkout-cone-mode: false
       - *toolchain
-      - &kit_tree
-        uses: ./.github/actions/ios-build-tree/restore
-        with:
-          kind: kit
-          path: ios/Packages/EvenerKit/.build
-          sources: ios/Packages/EvenerKit
-          from-scratch: ${{ env.FROM_SCRATCH }}
       - name: Check client behavior
         run: ios/scripts/test-kit.sh --${{ matrix.part }} '^EvenerCoreTests\.[A-P]'
-      - name: Save the kit's build tree
-        if: env.FROM_SCRATCH == 'true' && matrix.part == 'filter'
-        uses: ./.github/actions/ios-build-tree/save
       - name: Save failed iPhone kit diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -190,7 +168,6 @@ jobs:
         with:
           go-version-file: go.work
           cache: false
-      - *kit_tree
       - name: Pair the Swift client and read the Board from the Go hub
         run: ios/scripts/test-live.sh --filter 'AppModelLiveTests/(onlyTheApprovedReceiverCanCollectTheHubCredentialAfterThePairingScreenCloses|theAppModelConnectsAndLoadsTheHubsEmptyBoard)'
       - name: Save failed iPhone pairing diagnostics
@@ -207,24 +184,12 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'archive') }}
     runs-on: xcode-27
     timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: write
     steps:
       - *checkout_ios
       - *toolchain
       - uses: ./.github/actions/ios-swift-project
-      - uses: ./.github/actions/ios-build-tree/restore
-        with:
-          kind: archive
-          path: ios/build/DerivedData
-          sources: ios
-          from-scratch: ${{ env.FROM_SCRATCH }}
       - name: Archive the iPhone application and share extension
         run: ios/scripts/archive-release.sh
-      - name: Save the archive's build tree
-        if: env.FROM_SCRATCH == 'true'
-        uses: ./.github/actions/ios-build-tree/save
       - name: Save failed iPhone archive diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -239,9 +204,6 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'simulator') }}
     runs-on: xcode-27
     timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -254,21 +216,8 @@ jobs:
       - *checkout_ios
       - *toolchain
       - uses: ./.github/actions/ios-swift-project
-      - id: tree
-        uses: ./.github/actions/ios-build-tree/restore
-        with:
-          kind: simulator
-          path: ios/build/DerivedData
-          sources: ios
-          from-scratch: ${{ env.FROM_SCRATCH }}
-      - name: Start the simulator beside a build that has little to compile
-        if: steps.tree.outputs.restored == 'true'
-        run: ios/scripts/test-ci-simulator.sh --boot
       - name: Verify incoming files, the views' logic, and sending from a session in the simulator
         run: ios/scripts/test-ci-simulator.sh ${{ matrix.part }} ${{ matrix.tests }}
-      - name: Save the simulator's build tree
-        if: env.FROM_SCRATCH == 'true' && matrix.part == 'share-and-views'
-        uses: ./.github/actions/ios-build-tree/save
       - name: Save failed iPhone simulator diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

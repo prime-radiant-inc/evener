@@ -7,9 +7,9 @@ usage() {
 Usage: ios/scripts/test-kit.sh [--filter PATTERN] [--skip PATTERN] [--build-only]
 
 Runs `swift test` for ios/Packages/EvenerKit on this Mac, one test at a
-time. Prints compiler errors, failing tests, the slowest suites, each test
-target's run summary, and a one-line verdict. The full log is written to
-ios/build/logs/.
+time. Prints compiler errors, failing tests, the slowest suites, how long the
+compile and each test target's run took, and a one-line verdict. The full log
+is written to ios/build/logs/.
 
 Options:
   --filter PATTERN  Run only tests whose identifier matches, for example
@@ -57,7 +57,7 @@ fi
 
 grep -E '(error:|✘|failed|recorded an issue)' "$log" | sed -E -e $'s/\x1b\\[[0-9;]*m//g' -e "s#$ios_dir/##" | sort -u | head -60 || true
 sed -nE 's/^.*✔ Suite (.*) passed after ([0-9.]+) seconds.*$/\2 s  \1/p' "$log" | sort -rn | head -10 || true
-grep -E '(Test run with|Executed [1-9][0-9]* tests)' "$log" || true
+grep -E '(Build complete!|Test run with|Executed [1-9][0-9]* tests)' "$log" || true
 
 if [ "$status" -ne 0 ]; then
   echo "TESTS FAILED. Full log: $ios_dir/$log"
