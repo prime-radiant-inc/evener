@@ -60,7 +60,7 @@ LINT_EVENERFUZZ_PASS ?= all
 ##   fails, or host or GOOS=linux tagliatelle reports a casing violation.
 lint-evenerfuzz:
 	$(if $(filter all unix windows,$(LINT_EVENERFUZZ_PASS)),,$(error LINT_EVENERFUZZ_PASS must be all, unix, or windows (got $(LINT_EVENERFUZZ_PASS))))
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; $(if $(filter all windows,$(LINT_EVENERFUZZ_PASS)),if [ "$$host_goos" != windows ]; then GOOS=windows go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; )$(if $(filter all unix,$(LINT_EVENERFUZZ_PASS)),go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi))
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)" GOFLAGS="$(LINT_GOFLAGS)"; host_goos="$$(go env GOOS)"; $(if $(filter all windows,$(LINT_EVENERFUZZ_PASS)),if [ "$$host_goos" != windows ]; then GOOS=windows go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; )$(if $(filter all unix,$(LINT_EVENERFUZZ_PASS)),go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi))
 
 # lint-eval is the same compile floor for the //go:build eval sources: the
 # live-provider eval suites (context-compaction quality, forced notes). This tag
@@ -86,7 +86,7 @@ lint-evenerfuzz:
 ## fails-when: host or GOOS=linux go vet -tags eval fails, or host or
 ##   GOOS=linux tagliatelle reports a casing violation.
 lint-eval:
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; go vet -tags eval $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags eval $(WORKSPACE_LINT_PATTERNS); fi; scripts/gate/golangci-lint-scoped.sh tagged eval $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged eval $(WORKSPACE_LINT_PATTERNS); fi)
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)" GOFLAGS="$(LINT_GOFLAGS)"; host_goos="$$(go env GOOS)"; go vet -tags eval $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags eval $(WORKSPACE_LINT_PATTERNS); fi; scripts/gate/golangci-lint-scoped.sh tagged eval $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux scripts/gate/golangci-lint-scoped.sh tagged eval $(WORKSPACE_LINT_PATTERNS); fi)
 
 # lint-internal fails if any exported symbol in execsupport, the agent (and its
 # diagnostic/execenv/mcpconfig/plugin/provider/schema/skill/task/transcript
@@ -159,7 +159,7 @@ LINT_GOLANGCI_PART ?= all
 lint-golangci:
 	$(if $(filter all host darwin,$(LINT_GOLANGCI_PASS)),,$(error LINT_GOLANGCI_PASS must be all, host, or darwin (got $(LINT_GOLANGCI_PASS))))
 	$(if $(filter all agent hub rest,$(LINT_GOLANGCI_PART)),,$(error LINT_GOLANGCI_PART must be all, agent, hub, or rest (got $(LINT_GOLANGCI_PART))))
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; $(if $(filter all,$(LINT_GOLANGCI_PART)),$(if $(filter all host,$(LINT_GOLANGCI_PASS)),scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml $(APPWIRE_LINT_PATTERNS); )$(if $(filter all darwin,$(LINT_GOLANGCI_PASS)),if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); fi),$(if $(filter all host,$(LINT_GOLANGCI_PASS)),scripts/gate/golangci-lint-scoped.sh part $(LINT_GOLANGCI_PART) "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)"; )$(if $(filter all darwin,$(LINT_GOLANGCI_PASS)),if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/gate/golangci-lint-scoped.sh part $(LINT_GOLANGCI_PART) "$(WORKSPACE_LINT_PATTERNS)" ""; fi)))
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)" GOFLAGS="$(LINT_GOFLAGS)"; host_goos="$$(go env GOOS)"; $(if $(filter all,$(LINT_GOLANGCI_PART)),$(if $(filter all host,$(LINT_GOLANGCI_PASS)),scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); scripts/lib/golangci-lint-serial.sh --config .golangci-appwire.yml $(APPWIRE_LINT_PATTERNS); )$(if $(filter all darwin,$(LINT_GOLANGCI_PASS)),if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/lib/golangci-lint-serial.sh $(WORKSPACE_LINT_PATTERNS); fi),$(if $(filter all host,$(LINT_GOLANGCI_PASS)),scripts/gate/golangci-lint-scoped.sh part $(LINT_GOLANGCI_PART) "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)"; )$(if $(filter all darwin,$(LINT_GOLANGCI_PASS)),if [ "$$host_goos" != darwin ]; then GOOS=darwin scripts/gate/golangci-lint-scoped.sh part $(LINT_GOLANGCI_PART) "$(WORKSPACE_LINT_PATTERNS)" ""; fi)))
 
 ## Remove the current worktree's golangci-lint cache without touching sibling
 ## worktrees or the user's global golangci-lint cache.
@@ -433,4 +433,4 @@ lint: $(LINT_TARGETS)
 ##   packages changed.
 # lint-changed runs part of what LINT_TARGETS runs, for local use; keep it out of LINT_TARGETS, which already covers every package.
 lint-changed: lint-gofmt lint-naming lint-internal lint-package-imports lint-js-toolchain-pins lint-repo-audit
-	$(call run_quiet_lint,set -e; scripts/ops/gitleaks-scan.sh changed; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; scripts/gate/golangci-lint-scoped.sh changed "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)",preserve-gitleaks-warning)
+	$(call run_quiet_lint,set -e; scripts/ops/gitleaks-scan.sh changed; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)" GOFLAGS="$(LINT_GOFLAGS)"; scripts/gate/golangci-lint-scoped.sh changed "$(WORKSPACE_LINT_PATTERNS)" "$(APPWIRE_LINT_PATTERNS)",preserve-gitleaks-warning)

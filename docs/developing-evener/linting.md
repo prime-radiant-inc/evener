@@ -276,7 +276,9 @@ reused like the ambient cache. When the sibling is not writable or creatable
 read-only), the helper falls back to `${TMPDIR:-/tmp}/lint-gocache`, which is
 the session scratch in the sandbox and is pruned with the other session
 caches. `LINT_GOCACHE=/path make lint-evenerfuzz` overrides either choice for
-a caller that needs a particular cache.
+a caller that needs a particular cache. The lanes also compile the workspace's
+packages without optimisation (`LINT_GOFLAGS`): a linter reads only the types in
+export data, and after an agent change compiling it is half of a lint run.
 
 Never run `go clean -cache` while sibling lanes are building or testing: tests
 and fuzz runs still use the ambient cache, and the clean evicts entries they
