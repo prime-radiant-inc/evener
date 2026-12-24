@@ -152,9 +152,10 @@ public struct PendingRows: Hashable, Sendable {
         let promoted = Set(inputs.compactMap(\.promotedEntryId))
         let depth = min(max(queue?.depth ?? 0, 0), maxWireCount)
         let held = (statusType == "idle" || statusType == "systemError") && depth > 0
-        // An entry past the queue's id, mutation and text lists has nothing
-        // of its own to match or show, so past the first few of them, which
-        // can still be shown, the depth is only counted.
+        // An entry past the queue's id, mutation and text lists has nothing of
+        // its own to match or show. Rows are built for at most
+        // `shownQueuedLimit` such entries, and the rest of the depth is only
+        // counted.
         let listed = queue.map { queue in
             [queue.ids, queue.clientMutationIds, queue.texts, queue.preview].map(\.count).max() ?? 0
         } ?? 0
