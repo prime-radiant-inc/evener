@@ -86,10 +86,11 @@ type Resolved struct {
 	// Local is the trust outcome of <cwd>/.evener/launch.local.toml. Nil when the
 	// resolution loads no project directory.
 	Local *RepoStatus
-	// MCP is the trust outcome of the project's MCP config, as MCPStatus reports it.
-	// Resolve leaves it nil: sessions check those files themselves, and only a
-	// reviewer needs it here.
-	MCP *RepoStatus
+	// MCP is the trust outcome of the project's .evener/mcp.json, and NamedMCP of
+	// the ProjectMCPConfigs that exist. Resolve leaves them nil: sessions check
+	// those files themselves, and only a reviewer needs them here.
+	MCP      *RepoStatus
+	NamedMCP []*RepoStatus
 	// ProjectMCPConfigs are the Effective.MCPConfigs that the project's launch
 	// files name inside the project. A session uses one only once it is approved.
 	ProjectMCPConfigs []string

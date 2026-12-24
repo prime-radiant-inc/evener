@@ -192,7 +192,7 @@ These apply to this run only. For saved settings, see [Configuration](configurat
 | `--skills-dir` | unset | extra skill directory (repeatable) |
 | `--mcp` | unset | MCP server, `name:command args...` (repeatable) |
 | `--mcp-config` | unset | `.mcp.json` file (repeatable) |
-| `--trust-project-mcp` | off | start the servers in this project's `.evener/mcp.json` for this run without approving the file |
+| `--trust-project-mcp` | off | start the servers in this project's `.evener/mcp.json`, and in the MCP config files its launch settings name, for this run without approving them |
 | `--plugin-dir` | unset | plugin directory (repeatable) |
 | `--enabled-plugins` | unset | comma-separated plugins to enable; empty selects none |
 | `--no-default-marketplaces` | off | don't add the default plugin marketplaces on first run |

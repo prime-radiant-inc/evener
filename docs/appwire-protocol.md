@@ -3181,6 +3181,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `repo` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `local` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `mcp` | \*[appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
+| `namedMcp` | [][appwire.RepoLaunchConfigStatus](#repolaunchconfigstatus) | yes |  |
 | `diagnostics` | [][appwire.LaunchConfigDiagnostic](#launchconfigdiagnostic) | yes |  |
 
 

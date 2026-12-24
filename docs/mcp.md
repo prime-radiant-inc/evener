@@ -42,7 +42,7 @@ You can also add servers under **Settings → Extensions → MCP servers**, with
 
 Servers in `.evener/mcp.json` run on your machine, so read the file before you approve it. Open **Project settings**, find `mcp.json` and select **Trust this file**. From a terminal, run `evener mcp trust` in the project and follow what it prints.
 
-The same goes for an MCP config file inside the project that the project's [launch settings](configuration.md#trust-a-repositorys-settings) name in `mcp_configs`. If several files are waiting, you review them one after another in the same place. A session leaves out the ones you haven't approved and says so.
+The same goes for an MCP config file inside the project that the project's [launch settings](configuration.md#trust-a-repositorys-settings) name in `mcp_configs`. Each file is listed under its own path, and you can approve any of them on its own. A session leaves out the ones you haven't approved and says so.
 
 A session saved by an older version of Evener has no record of who named its MCP config files. When it resumes, any of them inside the project needs approval. For one you chose yourself, name it again in your own settings or with `--mcp-config` when you resume, and it loads without asking.
 

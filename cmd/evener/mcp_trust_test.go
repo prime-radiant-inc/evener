@@ -25,7 +25,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// approveProjectMCP approves dir's .evener/mcp.json in the launch config root the
+// approveProjectMCP approves dir's MCP config files in the launch config root the
 // test runs with, choosing a temporary root when the test has none.
 func approveProjectMCP(t *testing.T, dir string) {
 	t.Helper()
@@ -34,12 +34,14 @@ func approveProjectMCP(t *testing.T, dir string) {
 		root = t.TempDir()
 		t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", root)
 	}
-	status, err := launchconfig.MCPStatus(root, dir)
-	if err != nil {
-		t.Fatal(err)
+	statuses, err := launchconfig.MCPStatuses(root, dir)
+	if err != nil || len(statuses) == 0 {
+		t.Fatalf("%d files to approve, %v", len(statuses), err)
 	}
-	if err := launchconfig.ApproveMCP(root, dir, status.Hash, time.Now()); err != nil {
-		t.Fatal(err)
+	for _, status := range statuses {
+		if err := launchconfig.ApproveMCP(root, dir, status.Hash, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

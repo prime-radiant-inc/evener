@@ -248,19 +248,20 @@ func TestStateDirectorySettingsNameTheUsersOwnMCPConfigs(t *testing.T) {
 	}
 }
 
-// Every file a project's launch settings name is offered for review in turn, in a
-// Git checkout and in a plain directory.
-func TestMCPStatusOffersEachUnapprovedFile(t *testing.T) {
+// Every MCP config file of a project can be reviewed on its own, in any order, in a
+// Git checkout and in a plain directory. One that cannot be read hides no other.
+func TestEachProjectMCPFileIsApprovedOnItsOwn(t *testing.T) {
 	for _, git := range []bool{true, false} {
 		stateRoot, dir := t.TempDir(), t.TempDir()
-		want := []string{filepath.Join(dir, "a.json"), filepath.Join(dir, "tools", "b.json")}
+		var want []string
 		if git {
 			dir = gitProject(t)
-			want = []string{mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(dir)), filepath.Join(dir, "a.json"), filepath.Join(dir, "tools", "b.json")}
+			want = append(want, mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(dir)))
 		}
+		want = append(want, filepath.Join(dir, "a.json"), filepath.Join(dir, "tools", "b.json"))
 		writeFile(t, filepath.Join(dir, "a.json"), `{"mcpServers":{"a":{"command":"/bin/true"}}}`)
 		writeFile(t, filepath.Join(dir, "tools", "b.json"), `{"mcpServers":{"b":{"command":"/bin/true"}}}`)
-		writeApprovedLaunchFile(t, stateRoot, dir, LayerRepo, Layer{MCPConfigs: []string{"a.json", "missing.json", "tools/b.json"}})
+		writeApprovedLaunchFile(t, stateRoot, dir, LayerRepo, Layer{MCPConfigs: []string{"a.json", "missing.json", "tools", "tools/b.json"}})
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 		started := func() int {
@@ -275,18 +276,28 @@ func TestMCPStatusOffersEachUnapprovedFile(t *testing.T) {
 			}
 			return len(configs)
 		}
-		for i, path := range want {
-			if got := started(); got != i {
+		for i := range want {
+			// Last first, so nothing depends on approving an earlier file.
+			next := len(want) - 1 - i
+			if got := started(); got != i || !MCPAwaitsApproval(stateRoot, dir) {
 				t.Fatalf("git=%v: %d servers after %d approvals", git, got, i)
 			}
-			status, err := MCPStatus(stateRoot, dir)
-			if err != nil {
-				t.Fatal(err)
+			statuses, err := MCPStatuses(stateRoot, dir)
+			if err == nil {
+				t.Fatalf("git=%v: a directory named as a file went unreported", git)
 			}
-			if status.Path != path || status.Trust != TrustUntrusted || status.Preview == "" {
-				t.Fatalf("git=%v: status = %+v, want %s to review for the first time", git, status, path)
+			if len(statuses) != len(want) {
+				t.Fatalf("git=%v: %d files, want %q", git, len(statuses), want)
 			}
-			if err := ApproveMCP(stateRoot, dir, status.Hash, time.Now()); err != nil {
+			for j, status := range statuses {
+				if status.Path != want[j] || (status.Trust == TrustTrusted) != (j > next) {
+					t.Fatalf("git=%v: after %d approvals, file %d is %+v", git, i, j, status)
+				}
+			}
+			if statuses[next].Preview == "" {
+				t.Fatalf("git=%v: %s has no text to review", git, want[next])
+			}
+			if err := ApproveMCP(stateRoot, dir, statuses[next].Hash, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 		}

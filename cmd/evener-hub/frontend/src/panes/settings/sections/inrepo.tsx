@@ -30,13 +30,14 @@ interface OtherFile {
 
 /** The project's other configuration files, leaving out any it doesn't have. */
 function otherFiles(resolved: LaunchConfigResolved): OtherFile[] {
+  const servers = "MCP servers. Each one is a command or web address that sessions here connect to.";
   const files = [
     { file: "launch.local.toml" as const, purpose: "Settings for this copy of the project.", status: resolved.local },
-    {
+    ...[resolved.mcp, ...(resolved.namedMcp ?? [])].map((status) => ({
       file: "mcp.json" as const,
-      purpose: "MCP servers. Each one is a command or web address that sessions here connect to.",
-      status: resolved.mcp,
-    },
+      purpose: servers,
+      status,
+    })),
   ];
   return files.flatMap(({ status, ...rest }) => (status && status.trust !== "absent" ? [{ ...rest, status }] : []));
 }
@@ -142,7 +143,7 @@ function RepositoryConfigContent({ host, cwd }: { host: string; cwd: string }) {
         {status.phase === "resolved" && <ResolvedStatus repo={status.repo} trusting={trusting} onTrust={handleTrust} />}
         {status.phase === "resolved" &&
           status.others.map(({ file, purpose, status: other }) => (
-            <section key={file} className={CLASS.status} data-file={file} data-state={other.trust}>
+            <section key={other.path} className={CLASS.status} data-file={file} data-state={other.trust}>
               <p className={CLASS.help}>
                 <code>{pathInProject(other.path, cwd)}</code>: {purpose}
               </p>

@@ -276,19 +276,30 @@ describe("the project's other files", () => {
     expect(section("launch.local.toml")).toBeNull();
   });
 
-  test("names the MCP file that awaits approval by its own path", async () => {
+  test("reviews each named MCP file by its own path, without approving mcp.json", async () => {
     const fake = connectFakeClient();
-    let next = { ...file("mcp.json", "untrusted"), path: "/repo/tools/first.json" };
-    fake.on("evener/launch/resolve", () => ({ ...resolvedWithRepo(undefined), mcp: next }));
-    fake.on("evener/launch/trustRepo", () => {
-      next = { ...next, path: "/elsewhere/second.json" };
-      return { ...resolvedWithRepo(undefined), mcp: next };
+    const named = ["/repo/tools/first.json", "/elsewhere/second.json"].map((path) => ({
+      ...file("mcp.json", "untrusted"),
+      path,
+      hash: `hash of ${path}`,
+    }));
+    fake.on("evener/launch/resolve", () => ({
+      ...resolvedWithRepo(undefined),
+      mcp: file("mcp.json", "untrusted"),
+      namedMcp: named,
+    }));
+    const approved: unknown[] = [];
+    fake.on("evener/launch/trustRepo", (params) => {
+      approved.push(params);
+      return resolvedWithRepo(undefined);
     });
     render(<RepositoryConfigSection host="local" cwd="/repo" />);
-    expect(await screen.findByText("tools/first.json")).toBeTruthy();
-    await userEvent.setup().click(screen.getByRole("button", { name: /trust this file/i }));
-    expect(await screen.findByText("/elsewhere/second.json")).toBeTruthy();
-    expect(screen.queryByText("tools/first.json")).toBeNull();
+    expect(await screen.findByText(".evener/mcp.json")).toBeTruthy();
+    expect(screen.getByText("tools/first.json")).toBeTruthy();
+    const second = screen.getByText("/elsewhere/second.json").closest("section");
+    if (!second) throw new Error("the second named file has no section");
+    await userEvent.setup().click(within(second).getByRole("button", { name: /trust this file/i }));
+    expect(approved).toEqual([{ cwd: "/repo", hash: "hash of /elsewhere/second.json", file: "mcp.json" }]);
   });
 
   test("shows every line of a long file, so nothing is approved unseen", async () => {

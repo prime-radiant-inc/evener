@@ -1,10 +1,10 @@
 package launchconfig
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,42 +44,57 @@ func ApprovedProjectMCP(stateRoot string) mcpconfig.ProjectApproval {
 	}
 }
 
-// MCPStatus reports the project's MCP config file a session in cwd would read and
-// whether the user approved it. Beside .evener/mcp.json, a project has the files in
-// it that its approved launch files name. The first one that awaits approval is
-// reported, so approving each in turn reaches them all.
+// MCPStatus reports the .evener/mcp.json a session in cwd would read and whether
+// the user approved it.
 func MCPStatus(stateRoot, cwd string) (*RepoStatus, error) {
-	var files []string
-	own := mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(cwd))
-	if own != "" {
-		files = append(files, own)
+	path := mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(cwd))
+	if path == "" {
+		return &RepoStatus{Trust: TrustAbsent}, nil
 	}
-	// Launch settings that cannot be resolved name no file a session would use.
-	if resolved, err := ResolveForMCPListing(stateRoot, cwd); err == nil {
-		files = append(files, resolved.ProjectMCPConfigs...)
-	}
-	reported := &RepoStatus{Trust: TrustAbsent}
-	var unreadable error
-	for _, path := range files {
+	return mcpFileStatus(stateRoot, cwd, path)
+}
+
+// NamedMCPStatuses reports the MCP config files that launch files name in cwd's
+// project, given as Resolved.ProjectMCPConfigs, leaving out missing ones. The
+// error joins the files that could not be read, and the rest are still reported.
+func NamedMCPStatuses(stateRoot, cwd string, paths []string) ([]*RepoStatus, error) {
+	var statuses []*RepoStatus
+	var unreadable []error
+	for _, path := range paths {
 		status, err := mcpFileStatus(stateRoot, cwd, path)
-		if err == nil && path != own && status.Trust == TrustChanged {
+		if err != nil {
+			unreadable = append(unreadable, err)
+			continue
+		}
+		if status.Trust == TrustAbsent {
+			continue
+		}
+		if status.Trust == TrustChanged {
 			// The project's files share one record, which cannot tell a named
 			// file's edit from its first review.
 			status.Trust = TrustUntrusted
 		}
-		switch {
-		case err != nil:
-			unreadable = cmp.Or(unreadable, err)
-		case status.Trust != TrustAbsent && status.Trust != TrustTrusted:
-			return status, nil
-		case reported.Trust == TrustAbsent:
-			reported = status
-		}
+		statuses = append(statuses, status)
 	}
-	if unreadable != nil {
-		return nil, unreadable
+	return statuses, errors.Join(unreadable...)
+}
+
+// MCPStatuses reports every MCP config file of cwd's project: .evener/mcp.json,
+// then those its approved launch files name. Missing files are left out. An error
+// covers only the files that could not be read.
+func MCPStatuses(stateRoot, cwd string) ([]*RepoStatus, error) {
+	var statuses []*RepoStatus
+	own, ownErr := MCPStatus(stateRoot, cwd)
+	if ownErr == nil && own.Trust != TrustAbsent {
+		statuses = append(statuses, own)
 	}
-	return reported, nil
+	// Launch settings that cannot be resolved name no file a session would use.
+	resolved, err := ResolveForMCPListing(stateRoot, cwd)
+	if err != nil {
+		return statuses, ownErr
+	}
+	named, namedErr := NamedMCPStatuses(stateRoot, cwd, resolved.ProjectMCPConfigs)
+	return append(statuses, named...), errors.Join(ownErr, namedErr)
 }
 
 func mcpFileStatus(stateRoot, cwd, path string) (*RepoStatus, error) {
@@ -127,21 +142,21 @@ func (r Resolved) MCPDiagnostics() []string {
 // MCPAwaitsApproval reports whether cwd's project has an MCP config file that is
 // not in use because the user has not approved it.
 func MCPAwaitsApproval(stateRoot, cwd string) bool {
-	status, err := MCPStatus(stateRoot, cwd)
-	return err == nil && status.Trust != TrustAbsent && status.Trust != TrustTrusted
+	statuses, _ := MCPStatuses(stateRoot, cwd)
+	return slices.ContainsFunc(statuses, func(s *RepoStatus) bool { return s.Trust != TrustTrusted })
 }
 
-// ApproveMCP records the file MCPStatus reports as approved, provided its content is
-// still what hash names.
+// ApproveMCP records as approved the project's MCP config file whose content is
+// what hash names.
 func ApproveMCP(stateRoot, cwd, hash string, now time.Time) error {
-	status, err := MCPStatus(stateRoot, cwd)
-	if err != nil {
-		return err
-	}
-	if status.Trust == TrustAbsent {
-		return errors.New("no MCP config file in this project")
-	}
-	if status.Hash != hash {
+	statuses, err := MCPStatuses(stateRoot, cwd)
+	if !slices.ContainsFunc(statuses, func(s *RepoStatus) bool { return s.Hash == hash }) {
+		switch {
+		case err != nil:
+			return err
+		case len(statuses) == 0:
+			return errors.New("no MCP config file in this project")
+		}
 		return ErrChangedSinceReview
 	}
 	paths, err := PathsFor(stateRoot, cwd)
