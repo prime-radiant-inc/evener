@@ -269,7 +269,8 @@ crash-sim-build:
 ## trigger: CI crash-simulator workflow; local work on recovery paths.
 ## requires: Linux, root or CAP_SYS_ADMIN, Node 22+ and the npm packages of
 ##   cmd/evener-hub/frontend and mobile-native; no network or provider.
-## fails-when: Any plan ends with a problem.
+## fails-when: What a plan guards against comes back, or a plan cannot be
+##   carried out.
 crash-sim-plans: crash-sim-build
 	@DST_REBUILD=1 $(CRASH_SIM) -clients $(CRASH_SIM_CLIENTS) -plan dst/plans -j $(CRASH_SIM_JOBS)
 
