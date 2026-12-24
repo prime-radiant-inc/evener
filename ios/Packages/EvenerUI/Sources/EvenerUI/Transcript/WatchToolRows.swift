@@ -71,14 +71,14 @@ struct WatchToolRows: View {
     }
 
     @ViewBuilder private func conditions(_ row: WatchToolResult.Row, showsNote: Bool) -> some View {
-        if let delay = row.delay {
-            Text("After \(MachineryWords.duration(delay))")
+        if let delay = row.delay.flatMap(MachineryWords.duration) {
+            Text("After \(delay)")
         }
-        if let interval = row.repeatInterval {
-            Text("Repeats every \(MachineryWords.duration(interval))")
+        if let interval = row.repeatInterval.flatMap(MachineryWords.duration) {
+            Text("Repeats every \(interval)")
         }
-        if let interval = row.progressInterval {
-            Text("Progress every \(MachineryWords.duration(interval))")
+        if let interval = row.progressInterval.flatMap(MachineryWords.duration) {
+            Text("Progress every \(interval)")
         }
         if let match = row.outputMatch {
             Text("Output rule").textStyle(.caption).foregroundStyle(Theme.inkSecondary)
@@ -93,7 +93,7 @@ struct WatchToolRows: View {
         if let tool = row.filterTool { Text("Tool: \(toolNameWords(tool))") }
         if let status = row.filterStatus { Text("Status: \(toolNameWords(status))") }
         if let condition = row.condition {
-            ForEach(Array(conditionClauses(condition, note: row.note).enumerated()), id: \.offset) { _, clause in
+            ForEach(Array(Self.conditionClauses(condition, note: row.note).enumerated()), id: \.offset) { _, clause in
                 Text(verbatim: clause)
             }
         }
@@ -107,16 +107,16 @@ struct WatchToolRows: View {
     }
 
     private func compactCondition(_ row: WatchToolResult.Row) -> String? {
-        if let delay = row.delay { return String(localized: "After \(MachineryWords.duration(delay))") }
-        if let interval = row.repeatInterval { return String(localized: "Repeats every \(MachineryWords.duration(interval))") }
+        if let delay = row.delay.flatMap(MachineryWords.duration) { return String(localized: "After \(delay)") }
+        if let interval = row.repeatInterval.flatMap(MachineryWords.duration) { return String(localized: "Repeats every \(interval)") }
         if let match = row.outputMatch { return String(localized: "Output matches \(match)") }
         if !row.events.isEmpty {
             let qualifiers = [row.filterTool, row.filterStatus].compactMap { $0 }.map(toolNameWords)
             let events = row.events.map(toolNameWords).joined(separator: ", ")
             return ([events] + qualifiers).joined(separator: " · ")
         }
-        if let interval = row.progressInterval { return String(localized: "Progress every \(MachineryWords.duration(interval))") }
-        return row.condition.flatMap { conditionClauses($0, note: row.note).first }
+        if let interval = row.progressInterval.flatMap(MachineryWords.duration) { return String(localized: "Progress every \(interval)") }
+        return row.condition.flatMap { Self.conditionClauses($0, note: row.note).first }
     }
 
     private func status(_ row: WatchToolResult.Row) -> Text {
@@ -138,7 +138,7 @@ struct WatchToolRows: View {
         }
     }
 
-    private func conditionClauses(_ condition: String, note: String?) -> [String] {
+    static func conditionClauses(_ condition: String, note: String?) -> [String] {
         var condition = condition
         if let note {
             let clause = "note: \(note)"
@@ -154,11 +154,14 @@ struct WatchToolRows: View {
             let parts = clause.split(separator: ":", maxSplits: 1)
             guard parts.count == 2 else { return String(clause) }
             let value = parts[1].trimmingCharacters(in: .whitespaces)
-            if let seconds = Double(value), seconds.isFinite, seconds > 0, seconds < Double(Int.max) {
+            if let seconds = Double(value), seconds > 0 {
                 switch parts[0] {
-                case "after_seconds": return String(localized: "After \(MachineryWords.duration(seconds))")
-                case "repeat_seconds": return String(localized: "Repeats every \(MachineryWords.duration(seconds))")
-                case "progress_interval_ms": return String(localized: "Progress every \(MachineryWords.duration(seconds / 1000))")
+                case "after_seconds":
+                    if let words = MachineryWords.duration(seconds) { return String(localized: "After \(words)") }
+                case "repeat_seconds":
+                    if let words = MachineryWords.duration(seconds) { return String(localized: "Repeats every \(words)") }
+                case "progress_interval_ms":
+                    if let words = MachineryWords.duration(seconds / 1000) { return String(localized: "Progress every \(words)") }
                 default: break
                 }
             }
@@ -200,17 +203,17 @@ enum WatchToolWords {
             if let row, row.terminalCatchup {
                 return row.fired ? String(localized: "Watch fired on terminal output") : String(localized: "Watch ended before firing")
             }
-            if let delay = row?.delay {
-                return String(localized: "Set reminder for \(MachineryWords.duration(delay)) from now")
+            if let delay = row?.delay.flatMap(MachineryWords.duration) {
+                return String(localized: "Set reminder for \(delay) from now")
             }
-            if let interval = row?.repeatInterval {
-                return String(localized: "Set reminder every \(MachineryWords.duration(interval))")
+            if let interval = row?.repeatInterval.flatMap(MachineryWords.duration) {
+                return String(localized: "Set reminder every \(interval)")
             }
             if row?.outputMatch != nil {
                 return String(localized: "Set an output watch")
             }
-            if let interval = row?.progressInterval {
-                return String(localized: "Watching for progress every \(MachineryWords.duration(interval))")
+            if let interval = row?.progressInterval.flatMap(MachineryWords.duration) {
+                return String(localized: "Watching for progress every \(interval)")
             }
             return row?.state == .watching ? String(localized: "Started watching") : String(localized: "Create watch")
         default:

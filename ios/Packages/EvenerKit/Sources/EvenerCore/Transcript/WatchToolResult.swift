@@ -54,7 +54,7 @@ public struct WatchToolResult: Hashable, Sendable {
         }
 
         private static func interval(_ value: JSONValue?) -> Double? {
-            guard let seconds = value?.numberValue, seconds > 0, seconds < Double(Int.max) else { return nil }
+            guard let seconds = value?.numberValue, seconds > 0 else { return nil }
             return seconds
         }
     }
