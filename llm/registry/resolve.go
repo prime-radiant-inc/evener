@@ -403,7 +403,7 @@ func (r *Registry) lookupRowMode(rec *record, model string, includeLive bool) lo
 }
 
 func lookupRowWithLive(rec *record, model string, live map[string]Model) lookupHit {
-	rows := rec.head.Models
+	rows := rec.rows
 	if m, ok := rows[model]; ok && !isGlob(model) {
 		wire := m.WireID
 		if wire == "" {
@@ -429,7 +429,7 @@ func lookupRowWithLive(rec *record, model string, live map[string]Model) lookupH
 
 func exactRowIDs(rec *record) []string {
 	var ids []string
-	for id := range rec.head.Models {
+	for id := range rec.rows {
 		if !isGlob(id) {
 			ids = append(ids, id)
 		}
@@ -749,7 +749,7 @@ func (r *Registry) recordGlobPinsAuth(rec *record) bool {
 			}
 		}
 	}
-	for pattern, m := range rec.head.Models {
+	for pattern, m := range rec.rows {
 		if isGlob(pattern) && m.Transport != nil && m.Transport.Auth != "" {
 			switch m.Transport.Auth {
 			case AuthNone, AuthOAuthOpenAICodex, AuthGCPADC, AuthOAuthGitHubCopilot:
@@ -766,19 +766,12 @@ func (r *Registry) recordGlobPinsAuth(rec *record) bool {
 // transport of an id the scan has never seen, so the provider head's transport
 // is not that row's fallback and cannot make the api_key travel with it.
 func (r *Registry) globCoversEveryID(rec *record) bool {
-	covers := func(rows map[string]Model) bool {
-		for pattern, m := range rows {
-			if pattern == "*" && m.Transport != nil && m.Transport.Auth != "" {
-				return true
-			}
-		}
-		return false
-	}
-	if covers(rec.head.Models) {
+	pinsAuth := func(t *Transport) bool { return t != nil && t.Auth != "" }
+	if pinsAuth(rec.rows["*"].Transport) {
 		return true
 	}
 	for _, rows := range r.topGlobs {
-		if covers(rows) {
+		if pinsAuth(rows["*"].Transport) {
 			return true
 		}
 	}
@@ -1023,7 +1016,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 	}
 	row := Model{ID: ref.Model, WireID: hit.wireID}
 	if hit.rowID != "" {
-		row = cloneModel(rec.head.Models[hit.rowID])
+		row = cloneRow(rec.rows[hit.rowID]).model()
 		row.WireID = hit.wireID
 	}
 	// Surface, Family, and Headers are rebuilt by the replay so glob rows
@@ -1036,7 +1029,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 	// firstPartyEndpoint) compares transport against. It starts as the
 	// resolved row's own id, but a same-provider alias that imports its
 	// target's transport below is judged against the target's row instead
-	// (base.head.Models has no entry under the alias's own id - a
+	// (base.rows has no entry under the alias's own id - a
 	// user-chosen name, not a curated one - so looking it up there would
 	// find nothing and fall back to a row-less, and wrong, baseline).
 	canonicalRowID := hit.rowID
@@ -1061,7 +1054,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 			// The alias's effective protocol is its own override, else the
 			// target's when the replay below will inherit it (same provider,
 			// no transport override), else the provider default.
-			aliasRow := rec.head.Models[hit.rowID]
+			aliasRow := rec.rows[hit.rowID]
 			aliasProto := aliasRow.Protocol
 			if aliasProto == "" && same && aliasRow.Transport == nil && target.Model.Protocol != "" {
 				aliasProto = target.Model.Protocol
@@ -1085,7 +1078,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 				// connection can disable or re-enable the model alone.
 				aliasDefault = clonePointer(target.Model.Disabled)
 			}
-			if same && rec.head.Models[hit.rowID].Protocol == "" && rec.head.Models[hit.rowID].Transport == nil {
+			if same && rec.rows[hit.rowID].Protocol == "" && rec.rows[hit.rowID].Transport == nil {
 				canonicalRowID = target.Model.ID
 				row.Protocol = target.Model.Protocol
 				if row.Protocol != "" {
@@ -1245,7 +1238,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 // reference. A glob pattern never names a target, on either side of the
 // slash.
 func (r *Registry) aliasTargetRow(rec *record, aliasOf string) (*record, string, bool) {
-	if m, ok := rec.head.Models[aliasOf]; ok && !isGlob(aliasOf) && m.AliasOf == "" {
+	if m, ok := rec.rows[aliasOf]; ok && !isGlob(aliasOf) && m.AliasOf == "" {
 		return rec, aliasOf, true
 	}
 	if i := strings.Index(aliasOf, "/"); i > 0 {
@@ -1254,7 +1247,7 @@ func (r *Registry) aliasTargetRow(rec *record, aliasOf string) (*record, string,
 			return nil, "", false
 		}
 		if target, ok := r.recordFor(aliasOf[:i]); ok {
-			if m, ok := target.head.Models[id]; ok && m.AliasOf == "" {
+			if m, ok := target.rows[id]; ok && m.AliasOf == "" {
 				return target, id, true
 			}
 		}
@@ -1263,7 +1256,7 @@ func (r *Registry) aliasTargetRow(rec *record, aliasOf string) (*record, string,
 		// recordFor already covers implicit curated ids, so this is
 		// only the non-implicit curated remainder.
 		if prov, ok := r.curated[aliasOf[:i]]; ok {
-			if m, ok := prov.head.Models[id]; ok && m.AliasOf == "" {
+			if m, ok := prov.rows[id]; ok && m.AliasOf == "" {
 				return prov, id, true
 			}
 		}
@@ -1890,7 +1883,7 @@ func (r *Registry) modelDisabled(rec *record, ref Ref, hit lookupHit) bool {
 	// names applies here too and the two answers cannot drift.
 	var inherited *bool
 	if hit.rowID != "" {
-		if aliasOf := rec.head.Models[hit.rowID].AliasOf; aliasOf != "" {
+		if aliasOf := rec.rows[hit.rowID].AliasOf; aliasOf != "" {
 			if v, same, targetID, ok := r.aliasTargetVerdict(rec, aliasOf); ok {
 				if same {
 					return v
@@ -1952,7 +1945,7 @@ func (r *Registry) AliasTarget(instance, model string) (Ref, error) {
 	if isGlob(model) {
 		return Ref{}, fmt.Errorf("model %q is a glob: the sheet toggles exact rows only", model)
 	}
-	if m, ok := rec.head.Models[model]; ok && m.AliasOf != "" {
+	if m, ok := rec.rows[model]; ok && m.AliasOf != "" {
 		return r.aliasTargetRef(rec, model, m)
 	}
 	hit := r.lookupRow(rec, model)
@@ -1968,7 +1961,7 @@ func (r *Registry) AliasTarget(instance, model string) (Ref, error) {
 	// row here. Live-only ids carry no rowID; they fall through to the
 	// verbatim reference the steps above already validated.
 	if hit.rowID != "" {
-		if m, ok := rec.head.Models[hit.rowID]; ok && m.AliasOf != "" {
+		if m, ok := rec.rows[hit.rowID]; ok && m.AliasOf != "" {
 			return r.aliasTargetRef(rec, hit.rowID, m)
 		}
 		return Ref{Instance: rec.name, Model: hit.rowID}, nil
@@ -1984,7 +1977,7 @@ func (r *Registry) AliasTarget(instance, model string) (Ref, error) {
 // target — so each connection carries its own choice. rowID names the alias
 // row itself, which a region-prefixed or dated-suffix spelling reaches
 // without matching it.
-func (r *Registry) aliasTargetRef(rec *record, rowID string, alias Model) (Ref, error) {
+func (r *Registry) aliasTargetRef(rec *record, rowID string, alias mergedRow) (Ref, error) {
 	target, id, ok := r.aliasTargetRow(rec, alias.AliasOf)
 	if !ok {
 		return Ref{}, fmt.Errorf("alias_of %q does not name an existing non-alias row", alias.AliasOf)
@@ -2025,7 +2018,7 @@ func (r *Registry) recordMayDisableSeen(rec *record, seen map[*record]bool) bool
 			}
 		}
 	}
-	for _, m := range rec.head.Models {
+	for _, m := range rec.rows {
 		if m.AliasOf == "" {
 			continue
 		}
@@ -2038,7 +2031,7 @@ func (r *Registry) recordMayDisableSeen(rec *record, seen map[*record]bool) bool
 			if !ok || target == rec || seen[target] {
 				continue
 			}
-			row, ok := target.head.Models[id]
+			row, ok := target.rows[id]
 			if !ok || row.AliasOf != "" {
 				continue
 			}
@@ -2087,7 +2080,7 @@ func (r *Registry) InstanceModels(instance string) ([]InstanceModel, error) {
 	for _, id := range ids {
 		hit := lookupRowWithLive(rec, id, live)
 		if hit.rowID != "" {
-			if aliasOf := rec.head.Models[hit.rowID].AliasOf; aliasOf != "" {
+			if aliasOf := rec.rows[hit.rowID].AliasOf; aliasOf != "" {
 				if _, _, ok := r.aliasTargetRow(rec, aliasOf); !ok {
 					// A dangling alias — load hides the row, with a warning —
 					// names nothing a toggle could write: AliasTarget refuses
@@ -2186,7 +2179,7 @@ func (r *Registry) modelSummary(rec *record, ref Ref, hit lookupHit, live map[st
 		compactionThreshold *int
 	)
 	if hit.rowID != "" {
-		if aliasOf := rec.head.Models[hit.rowID].AliasOf; aliasOf != "" {
+		if aliasOf := rec.rows[hit.rowID].AliasOf; aliasOf != "" {
 			if targetRec, targetID, ok := r.aliasTargetRow(rec, aliasOf); ok {
 				targetLive := live
 				if targetRec != rec {

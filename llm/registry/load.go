@@ -179,7 +179,8 @@ type record struct {
 	providerID string
 	curated    bool
 	injected   bool
-	head       Provider
+	head       Provider             // its Models stay nil: rows holds them
+	rows       map[string]mergedRow // exact and glob rows folded across layers
 	userVars   map[string]string
 	layers     []capLayer
 	notes      []string
@@ -188,6 +189,34 @@ type record struct {
 
 	ownBaseURL   string   // a literal base_url set by the config layer (endpoint stop, spec §10)
 	ownAPIKeyEnv []string // api_key_env set by the config layer (survives the endpoint stop)
+}
+
+// mergedRow is a model row folded across a record's layers. It is Model without
+// Caps: a row's capabilities stay in the layers, which Resolve replays. A
+// registry holds thousands of these for as long as the process lives, and an
+// empty Caps would be most of each one.
+type mergedRow struct {
+	ID        string
+	WireID    string
+	AliasOf   string
+	Family    string
+	Protocol  string
+	Transport *Transport
+	Headers   map[string]string
+	Surface   string
+	Status    string
+	Hidden    bool
+	Disabled  *bool
+}
+
+// model returns the row as a Model that shares its transport and headers. A
+// caller that edits those takes it from cloneRow's copy.
+func (row mergedRow) model() Model {
+	return Model{
+		ID: row.ID, WireID: row.WireID, AliasOf: row.AliasOf, Family: row.Family,
+		Protocol: row.Protocol, Transport: row.Transport, Headers: row.Headers,
+		Surface: row.Surface, Status: row.Status, Hidden: row.Hidden, Disabled: row.Disabled,
+	}
 }
 
 // capLayer is one layer's contribution to a record. own is true for the
@@ -487,7 +516,7 @@ func (r *Registry) curatedRecord(id string, upstream map[string]Provider, ov *La
 	if !hasUp && !hasOv {
 		return nil, fmt.Errorf("unknown provider %q", id)
 	}
-	rec := &record{name: id, providerID: id, curated: true, head: Provider{ID: id, Models: map[string]Model{}}}
+	rec := &record{name: id, providerID: id, curated: true, head: Provider{ID: id}, rows: map[string]mergedRow{}}
 	if hasOv && ovp.Base != "" {
 		base, err := r.curatedRecord(ovp.Base, upstream, ov, visiting)
 		if err != nil {
@@ -513,7 +542,7 @@ func (r *Registry) curatedRecord(id string, upstream map[string]Provider, ov *La
 // instanceRecord builds a user-layer instance: an explicit base wins over a
 // name match; base names resolve against the curated registry only (spec §4.2).
 func (r *Registry) instanceRecord(p Provider) (*record, error) {
-	rec := &record{name: p.ID, head: Provider{ID: p.ID, Models: map[string]Model{}}}
+	rec := &record{name: p.ID, head: Provider{ID: p.ID}, rows: map[string]mergedRow{}}
 	baseID := p.Base
 	if baseID == "" {
 		if _, ok := r.curated[p.ID]; ok {
@@ -550,9 +579,9 @@ func (rec *record) inherit(base *record) {
 	h.Implicit = nil
 	h.Disabled = nil
 	h.Hidden = false
-	h.Models = make(map[string]Model, len(base.head.Models))
-	for id, m := range base.head.Models {
-		h.Models[id] = cloneModel(m)
+	rec.rows = make(map[string]mergedRow, len(base.rows))
+	for id, row := range base.rows {
+		rec.rows[id] = cloneRow(row)
 	}
 	h.Transport = cloneTransport(base.head.Transport)
 	h.Headers = mergeStringMap(nil, base.head.Headers)
@@ -577,13 +606,13 @@ func (rec *record) keepInheritedRows(patterns []string) {
 	if len(patterns) == 0 {
 		return
 	}
-	for id := range rec.head.Models {
+	for id := range rec.rows {
 		if !matchesAnyGlob(patterns, id) {
-			delete(rec.head.Models, id)
+			delete(rec.rows, id)
 		}
 	}
 	for i := range rec.layers {
-		rec.layers[i].rows = keepMatchingRows(rec.layers[i].rows, patterns, rec.head.Models)
+		rec.layers[i].rows = keepMatchingRows(rec.layers[i].rows, patterns, rec.rows)
 	}
 }
 
@@ -598,11 +627,11 @@ func cloneTransport(t Transport) Transport {
 	return out
 }
 
-func cloneModel(m Model) Model {
-	out := m
-	out.Headers = mergeStringMap(nil, m.Headers)
-	if m.Transport != nil {
-		t := cloneTransport(*m.Transport)
+func cloneRow(row mergedRow) mergedRow {
+	out := row
+	out.Headers = mergeStringMap(nil, row.Headers)
+	if row.Transport != nil {
+		t := cloneTransport(*row.Transport)
 		out.Transport = &t
 	}
 	return out
@@ -844,7 +873,7 @@ func (rec *record) fold(src Provider, tag string, presets map[string]Transport) 
 		layer.resetFields = true
 	}
 	if src.InheritModels != nil && !*src.InheritModels {
-		h.Models = map[string]Model{}
+		rec.rows = map[string]mergedRow{}
 		for i := range rec.layers {
 			rec.layers[i].rows = nil
 		}
@@ -897,11 +926,11 @@ func (rec *record) fold(src Provider, tag string, presets map[string]Transport) 
 	rec.notes = append(rec.notes, src.notes...)
 	for _, id := range sortedKeys(src.Models) {
 		m := src.Models[id]
-		merged, err := foldModel(h.Models[id], m, presets, fmt.Sprintf("%s.models.%q", where, id))
+		merged, err := foldRow(rec.rows[id], m, presets, fmt.Sprintf("%s.models.%q", where, id))
 		if err != nil {
 			return err
 		}
-		h.Models[id] = merged
+		rec.rows[id] = merged
 	}
 	rec.layers = append(rec.layers, layer)
 	return nil
@@ -912,7 +941,7 @@ func (rec *record) fold(src Provider, tag string, presets map[string]Transport) 
 // shape a kept row (a kept id matches the glob), so a narrowed instance keeps
 // the shaping its rows resolve with. The caller's map may be shared with a
 // base record, so this never mutates rows in place.
-func keepMatchingRows(rows map[string]Model, patterns []string, kept map[string]Model) map[string]Model {
+func keepMatchingRows(rows map[string]Model, patterns []string, kept map[string]mergedRow) map[string]Model {
 	if rows == nil {
 		return nil
 	}
@@ -925,7 +954,7 @@ func keepMatchingRows(rows map[string]Model, patterns []string, kept map[string]
 	return out
 }
 
-func globShapesAnyKept(glob string, kept map[string]Model) bool {
+func globShapesAnyKept(glob string, kept map[string]mergedRow) bool {
 	for id := range kept {
 		if matchGlob(glob, id) {
 			return true
@@ -934,12 +963,12 @@ func globShapesAnyKept(glob string, kept map[string]Model) bool {
 	return false
 }
 
-// foldModel overlays one layer's row onto the merged row head. Hidden comes
+// foldRow overlays one layer's row onto the merged row head. Hidden comes
 // from the layer that introduces the row and clears when any layer supplies
 // a protocol or transport (spec §6.1).
-func foldModel(prev, src Model, presets map[string]Transport, where string) (Model, error) {
+func foldRow(prev mergedRow, src Model, presets map[string]Transport, where string) (mergedRow, error) {
 	if prev.ID == "" {
-		prev = Model{ID: src.ID, Hidden: src.Hidden}
+		prev = mergedRow{ID: src.ID, Hidden: src.Hidden}
 	}
 	setIfNonEmpty(&prev.WireID, src.WireID)
 	setIfNonEmpty(&prev.AliasOf, src.AliasOf)
@@ -951,7 +980,7 @@ func foldModel(prev, src Model, presets map[string]Transport, where string) (Mod
 	if src.Transport != nil {
 		t, err := expandPreset(*src.Transport, presets, where)
 		if err != nil {
-			return Model{}, err
+			return mergedRow{}, err
 		}
 		if prev.Transport == nil {
 			prev.Transport = &Transport{}
@@ -994,7 +1023,7 @@ func (r *Registry) validateRecord(rec *record) error {
 			if isGlob(id) {
 				continue
 			}
-			proto := rec.head.Models[id].Protocol
+			proto := rec.rows[id].Protocol
 			if proto == "" {
 				proto = rec.head.Protocol
 			}
@@ -1006,8 +1035,8 @@ func (r *Registry) validateRecord(rec *record) error {
 			}
 		}
 	}
-	for _, id := range sortedKeys(rec.head.Models) {
-		row := rec.head.Models[id]
+	for _, id := range sortedKeys(rec.rows) {
+		row := rec.rows[id]
 		if row.AliasOf == "" || isGlob(id) {
 			continue
 		}
@@ -1022,7 +1051,7 @@ func (r *Registry) validateRecord(rec *record) error {
 			// the target) degrades to a hidden row, on the curated record and
 			// on every instance that inherits it (spec §4.2).
 			row.Hidden = true
-			rec.head.Models[id] = row
+			rec.rows[id] = row
 			r.warnings = append(r.warnings, fmt.Sprintf("%s.models.%q: dangling alias %q (row hidden)", where, id, row.AliasOf))
 		}
 	}
@@ -1045,19 +1074,19 @@ func (rec *record) aliasFromConfig(id string) bool {
 // aliasTarget resolves an alias_of reference: an exact row of the same
 // record first, else "provider-id/id" against the curated registry. A glob
 // pattern never names a target, on either side of the slash.
-func (r *Registry) aliasTarget(rec *record, ref string) (Model, error) {
-	if m, ok := rec.head.Models[ref]; ok && !isGlob(ref) {
+func (r *Registry) aliasTarget(rec *record, ref string) (mergedRow, error) {
+	if m, ok := rec.rows[ref]; ok && !isGlob(ref) {
 		return m, nil
 	}
 	if i := strings.Index(ref, "/"); i > 0 {
 		if prov, ok := r.curated[ref[:i]]; ok {
-			if m, ok := prov.head.Models[ref[i+1:]]; ok && !isGlob(ref[i+1:]) {
+			if m, ok := prov.rows[ref[i+1:]]; ok && !isGlob(ref[i+1:]) {
 				return m, nil
 			}
-			return Model{}, fmt.Errorf("alias_of %q: no row %q on %s", ref, ref[i+1:], ref[:i])
+			return mergedRow{}, fmt.Errorf("alias_of %q: no row %q on %s", ref, ref[i+1:], ref[:i])
 		}
 	}
-	return Model{}, fmt.Errorf("alias_of %q does not name an existing row", ref)
+	return mergedRow{}, fmt.Errorf("alias_of %q does not name an existing row", ref)
 }
 
 var placeholderRe = regexp.MustCompile(`\{([A-Z][A-Z0-9_]*)\}`)
@@ -1216,7 +1245,7 @@ func (r *Registry) defaultVarLookup(rec *record, t Transport) func(string) (stri
 
 // computeHidden applies spec §4's rule after the merge, against the
 // environment: no registered protocol or no resolvable base URL hides a
-// provider; rows keep the flag foldModel computed.
+// provider; rows keep the flag foldRow computed.
 func (r *Registry) computeHidden(rec *record) {
 	hidden := rec.head.Protocol == "" || !protocols[rec.head.Protocol]
 	if !hidden {
@@ -1300,7 +1329,7 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 		mapped = mergeStringMap(mapped, t.VarsEnv)
 	}
 	matchesRow := func(glob string) bool {
-		for rowID := range rec.head.Models {
+		for rowID := range rec.rows {
 			if matchGlob(glob, rowID) {
 				return true
 			}
@@ -1314,7 +1343,7 @@ func (r *Registry) TemplateVarsEnv(id string) map[string]string {
 			}
 		}
 	}
-	for _, row := range rec.head.Models {
+	for _, row := range rec.rows {
 		if row.Transport != nil {
 			note(*row.Transport)
 		}
@@ -1365,7 +1394,7 @@ func (r *Registry) EndpointEnvNames() []string {
 				}
 			}
 		}
-		for _, row := range rec.head.Models {
+		for _, row := range rec.rows {
 			if row.Transport != nil {
 				note(*row.Transport)
 			}
@@ -1429,7 +1458,12 @@ func (r *Registry) Provider(id string) (Provider, bool) {
 	if !ok {
 		return Provider{}, false
 	}
-	return cloneProviderView(rec.head), true
+	provider := cloneProviderView(rec.head)
+	provider.Models = make(map[string]Model, len(rec.rows))
+	for id, row := range rec.rows {
+		provider.Models[id] = cloneModelView(row.model())
+	}
+	return provider, true
 }
 
 // ProviderIsImplicit reports whether a curated id is an implicit provider,

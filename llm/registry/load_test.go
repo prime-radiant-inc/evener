@@ -195,17 +195,17 @@ func TestProvider_ClonesNestedReferenceValues(t *testing.T) {
 				"options": map[string]any{"mode": "fast"},
 			},
 		},
-		Models: map[string]Model{
-			"model": {
-				Headers: map[string]string{"model": "header"},
-				Caps:    Caps{Tools: new(true)},
-				Transport: &Transport{
-					Body: map[string]any{"model": map[string]any{"enabled": true}},
-				},
+	}
+	rows := map[string]mergedRow{
+		"model": {
+			Headers: map[string]string{"model": "header"},
+			Transport: &Transport{
+				Body: map[string]any{"model": map[string]any{"enabled": true}},
 			},
 		},
 	}
-	registry := &Registry{curated: map[string]*record{"example": {head: provider}}}
+	registry := &Registry{curated: map[string]*record{"example": {head: provider, rows: rows}}}
+	provider.Models = map[string]Model{"model": rows["model"].model()}
 	want, err := json.Marshal(provider)
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +230,6 @@ func TestProvider_ClonesNestedReferenceValues(t *testing.T) {
 	got.Caps.ChatTemplateKwargs["options"].(map[string]any)["mode"] = "slow"
 	model := got.Models["model"]
 	model.Headers["model"] = "changed"
-	*model.Caps.Tools = false
 	model.Transport.Body["model"].(map[string]any)["enabled"] = false
 	got.Models["model"] = model
 
@@ -416,11 +415,11 @@ func TestLoad_CuratedBaseChainAndInheritModelsFalse(t *testing.T) {
 	if h.Transport.CountTokensEndpoint != EndpointUnsupported {
 		t.Fatalf("codex must override the inherited count-tokens endpoint, got %q", h.Transport.CountTokensEndpoint)
 	}
-	if _, ok := h.Models["gpt-5.5"]; ok {
+	if _, ok := codex.rows["gpt-5.5"]; ok {
 		t.Fatal("inherit_models = false must drop the base's rows")
 	}
-	if _, ok := h.Models["gpt-5.6"]; !ok || h.Models["gpt-5.6"].WireID != "gpt-5.6-sol" {
-		t.Fatalf("codex rows: %v", h.Models["gpt-5.6"])
+	if _, ok := codex.rows["gpt-5.6"]; !ok || codex.rows["gpt-5.6"].WireID != "gpt-5.6-sol" {
+		t.Fatalf("codex rows: %v", codex.rows["gpt-5.6"])
 	}
 	for _, l := range codex.layers[:2] {
 		if l.rows != nil {
@@ -495,7 +494,7 @@ inherit_models_matching = ["alpha-*"]
 	if up == nil {
 		t.Fatal("matchup missing")
 	}
-	if got, want := sortedKeys(up.head.Models), []string{"alpha-1", "beta-9"}; !reflect.DeepEqual(got, want) {
+	if got, want := sortedKeys(up.rows), []string{"alpha-1", "beta-9"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("matchup model ids = %v, want %v (own upstream row kept, base's beta-1 dropped)", got, want)
 	}
 	if res, err := r.Resolve("matchup/beta-9"); err != nil || res.Synthesized {
@@ -561,11 +560,11 @@ inherit_models_matching = ["alpha-*"]
 	if derived == nil {
 		t.Fatal("matchderived missing")
 	}
-	if got, want := sortedKeys(derived.head.Models), []string{"alpha-1", "alpha-2", "gamma-9"}; !reflect.DeepEqual(got, want) {
+	if got, want := sortedKeys(derived.rows), []string{"alpha-1", "alpha-2", "gamma-9"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("derived model ids = %v, want %v", got, want)
 	}
 	base := r.curated["matchbase"]
-	if _, ok := base.head.Models["beta-1"]; !ok {
+	if _, ok := base.rows["beta-1"]; !ok {
 		t.Fatal("inherit_models_matching must not remove beta-1 from the base's own record")
 	}
 	if res, err := r.Resolve("matchbase/beta-1"); err != nil || res.Synthesized {
@@ -672,11 +671,11 @@ func TestLoad_PresetExpansion(t *testing.T) {
 	if va.Preset != PresetVertexAnthropic || va.Auth != AuthGCPADC || va.Endpoint != "/publishers/anthropic/models/{model}:rawPredict" || va.Body["anthropic_version"] != "vertex-2023-10-16" || va.HostRule != HostRuleVertexLocation {
 		t.Fatalf("vertex-anthropic transport: %+v", va)
 	}
-	row := r.curated["google-vertex"].head.Models["claude-opus-5"]
+	row := r.curated["google-vertex"].rows["claude-opus-5"]
 	if row.Transport == nil || row.Transport.Endpoint != "/publishers/anthropic/models/{model}:rawPredict" || row.Protocol != ProtocolAnthropic {
 		t.Fatalf("vertex claude row must expand the converter's preset: %+v", row)
 	}
-	mantle := r.curated["amazon-bedrock"].head.Models["openai.gpt-oss-120b"]
+	mantle := r.curated["amazon-bedrock"].rows["openai.gpt-oss-120b"]
 	if mantle.Transport == nil || mantle.Transport.Auth != AuthBearer || mantle.Transport.BaseURL != "https://bedrock-mantle.{AWS_REGION}.api.aws/v1" || mantle.Transport.ModelsEndpoint != "/models" {
 		t.Fatalf("mantle row: %+v", mantle.Transport)
 	}
@@ -827,7 +826,7 @@ func TestLoad_OverlayBaseCycleAndCuratedDanglingAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := r.curated["anthropic"].head.Models["gone"]
+	row := r.curated["anthropic"].rows["gone"]
 	if !row.Hidden {
 		t.Fatal("a curated dangling alias must degrade to a hidden row")
 	}
@@ -844,7 +843,7 @@ func TestLoad_OverlayBaseCycleAndCuratedDanglingAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("an inherited curated dangling alias must not fail the load: %v", err)
 	}
-	if !r.explicit["myclaude"].head.Models["gone"].Hidden {
+	if !r.explicit["myclaude"].rows["gone"].Hidden {
 		t.Fatal("the inherited dangling row must be hidden on the instance too")
 	}
 }
@@ -938,11 +937,10 @@ func TestTemplateVarsEnv(t *testing.T) {
 			BaseURL: "https://example.test/v1",
 			VarsEnv: map[string]string{"UNREAD": "EXAMPLE_UNREAD"},
 		},
-		Models: map[string]Model{"m": {Transport: &Transport{
-			BaseURL: "https://{REGION}.example.test/v1",
-			VarsEnv: map[string]string{"REGION": "EXAMPLE_REGION"},
-		}}},
-	}}
+	}, rows: map[string]mergedRow{"m": {Transport: &Transport{
+		BaseURL: "https://{REGION}.example.test/v1",
+		VarsEnv: map[string]string{"REGION": "EXAMPLE_REGION"},
+	}}}}
 	r.curated["rule-only"] = &record{head: Provider{Transport: Transport{
 		BaseURL:  "{GOOGLE_VERTEX_HOST}/v1",
 		HostRule: HostRuleVertexLocation,
@@ -955,22 +953,20 @@ func TestTemplateVarsEnv(t *testing.T) {
 	// (the schema allows a row host_rule; transportShape merges it).
 	r.curated["row-rule-only"] = &record{head: Provider{
 		Transport: Transport{BaseURL: "https://example.test/v1", VarsEnv: map[string]string{"UNREAD": "EXAMPLE_UNREAD"}},
-		Models: map[string]Model{"m": {Transport: &Transport{
-			BaseURL:  "{GOOGLE_VERTEX_HOST}/v1",
-			HostRule: HostRuleVertexLocation,
-			VarsEnv:  map[string]string{"GOOGLE_VERTEX_LOCATION": "GOOGLE_VERTEX_LOCATION"},
-		}}},
-	}}
+	}, rows: map[string]mergedRow{"m": {Transport: &Transport{
+		BaseURL:  "{GOOGLE_VERTEX_HOST}/v1",
+		HostRule: HostRuleVertexLocation,
+		VarsEnv:  map[string]string{"GOOGLE_VERTEX_LOCATION": "GOOGLE_VERTEX_LOCATION"},
+	}}}}
 	// No curated base URL, but a row with its own template: the provider's
 	// whole map stays offered (the user types the URL) and the row's mapping
 	// is offered too.
 	r.curated["typed-url"] = &record{head: Provider{
 		Transport: Transport{VarsEnv: map[string]string{"ACCOUNT": "EXAMPLE_ACCOUNT"}},
-		Models: map[string]Model{"m": {Transport: &Transport{
-			BaseURL: "https://{REGION}.example.test/v1",
-			VarsEnv: map[string]string{"REGION": "EXAMPLE_REGION"},
-		}}},
-	}}
+	}, rows: map[string]mergedRow{"m": {Transport: &Transport{
+		BaseURL: "https://{REGION}.example.test/v1",
+		VarsEnv: map[string]string{"REGION": "EXAMPLE_REGION"},
+	}}}}
 	for _, tt := range []struct {
 		id   string
 		want map[string]string
@@ -1074,7 +1070,7 @@ func TestLoad_OllamaHostRule(t *testing.T) {
 func TestLoad_RowHidden(t *testing.T) {
 	t.Parallel()
 	r := fixtureLoad(t, nil, "")
-	rows := r.curated["amazon-bedrock"].head.Models
+	rows := r.curated["amazon-bedrock"].rows
 	if !rows["global.openai.gpt-5.6-sol"].Hidden || rows["openai.gpt-oss-120b"].Hidden || rows["anthropic.claude-opus-5"].Hidden {
 		t.Fatal("bedrock row hiding wrong")
 	}
@@ -1084,7 +1080,7 @@ func TestLoad_RowHidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r2.curated["amazon-bedrock"].head.Models["global.openai.gpt-5.6-sol"].Hidden {
+	if r2.curated["amazon-bedrock"].rows["global.openai.gpt-5.6-sol"].Hidden {
 		t.Fatal("a layer that supplies a transport must un-hide the row")
 	}
 }
@@ -1156,7 +1152,7 @@ func TestLoad_CuratedDefaultsAreNotHidden(t *testing.T) {
 			if pick.model == "" {
 				continue
 			}
-			row, ok := rec.head.Models[pick.model]
+			row, ok := rec.rows[pick.model]
 			if !ok {
 				continue
 			}
