@@ -1118,10 +1118,10 @@ func TestApplyLeavesUntouchedAggregatesShared(t *testing.T) {
 			wantShared: []string{"dlg_other"},
 		},
 		{
-			name:       "subtree stop completion rewrites every aggregate's deliveries",
+			name:       "subtree stop completion touches the stopped subtree",
 			prior:      stopped,
 			event:      Event{Kind: EventDelegateSubtreeStopCompleted, DelegateID: "dlg_parent", SubtreeStopCompleted: &SubtreeStopCompleted{RequestSeq: 7}},
-			wantShared: nil,
+			wantShared: []string{"dlg_other"},
 		},
 	}
 	for _, tc := range tests {
