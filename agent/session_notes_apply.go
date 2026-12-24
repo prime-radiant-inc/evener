@@ -2,6 +2,9 @@ package agent
 
 import (
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/schema"
@@ -28,7 +31,8 @@ func ApplyAgentNote(target *string, note string) (stored string, changed bool) {
 // cwd and the session's additional served roots (its retained artifacts and
 // scratch directories), and appends the entry to urls with a fresh id, addedBy
 // "agent" and addedAt. A re-add of an existing canonical URL updates that
-// entry's label and returns it with its id, addedBy and addedAt unchanged.
+// entry's label and returns it with its id, addedBy and addedAt unchanged. A
+// file link, new or re-added, must name a readable regular file.
 //
 // The list is replaced rather than edited in place: a caller that holds a
 // shallow copy of the list (acpbridge.Store.UpdateMeta compares the loaded
@@ -37,6 +41,9 @@ func ApplyAgentNote(target *string, note string) (stored string, changed bool) {
 func ApplySessionURLAdd(urls *[]schema.SessionURL, rawURL, label, cwd string, extraRoots []string, addedAt int64) (schema.SessionURL, error) {
 	canonical, err := canonicalSessionURL(rawURL, cwd, extraRoots...)
 	if err != nil {
+		return schema.SessionURL{}, err
+	}
+	if err := checkFileLinkTarget(canonical); err != nil {
 		return schema.SessionURL{}, err
 	}
 	clampedLabel := normalizeLabel(label)
@@ -68,6 +75,32 @@ func ApplySessionURLAdd(urls *[]schema.SessionURL, rawURL, label, cwd string, ex
 	entries = append(entries, entry)
 	*urls = entries
 	return entry, nil
+}
+
+// checkFileLinkTarget rejects a canonical file:/// link the document pane could
+// not open: one naming a missing path, a directory or other non-regular file,
+// or a file this process cannot read. Other schemes pass unchecked.
+func checkFileLinkTarget(canonical string) error {
+	parsed, err := url.Parse(canonical)
+	if err != nil {
+		return fmt.Errorf("urls/add: invalid URL %q: %w", canonical, err)
+	}
+	if parsed.Scheme != "file" {
+		return nil
+	}
+	target, err := filepath.EvalSymlinks(parsed.Path)
+	if err != nil {
+		return fmt.Errorf("urls/add: cannot link to file: %w", err)
+	}
+	if info, err := os.Stat(target); err == nil && info.IsDir() {
+		return fmt.Errorf("urls/add: %q is a directory; link to a file inside it", parsed.Path)
+	}
+	// Never blocks, even if a FIFO takes the file's place after the checks above.
+	file, err := identifier.OpenRegularNoFollow(target)
+	if err != nil {
+		return fmt.Errorf("urls/add: cannot link to file: %w", err)
+	}
+	return file.Close()
 }
 
 // ApplySessionURLRemove deletes the entry with id from urls, reporting whether
