@@ -1811,11 +1811,20 @@ func delegateDisplayIntent(live, folded string) string {
 
 // captureDelegateSnapshot projects one aggregate. The store replaces an
 // aggregate an event reaches and never edits one in place, so the snapshot
-// shares its outcome and terminal packet, which are read-only to every holder.
+// shares its terminal packet, which is read-only to every holder.
 func captureDelegateSnapshot(aggregate *delegatestore.Aggregate) delegateSnapshot {
 	lifecycle := delegateLifecycleRunning
 	if aggregate.Phase == delegatestore.PhaseIdle || aggregate.Phase == delegatestore.PhaseClosed {
 		lifecycle = delegateLifecycleIdle
+	}
+	var outcome *delegatestore.Outcome
+	if aggregate.LatestOutcome != nil {
+		value := *aggregate.LatestOutcome
+		if aggregate.LatestOutcome.Resumable != nil {
+			resumable := *aggregate.LatestOutcome.Resumable
+			value.Resumable = &resumable
+		}
+		outcome = &value
 	}
 	return delegateSnapshot{
 		id:                         aggregate.DelegateID,
@@ -1835,7 +1844,7 @@ func captureDelegateSnapshot(aggregate *delegatestore.Aggregate) delegateSnapsho
 		latestProductiveActivityAt: aggregate.LatestActivityAt,
 		pendingStopSeq:             aggregate.PendingStopSeq,
 		pendingStopAt:              aggregate.PendingStopAt,
-		lastOutcome:                aggregate.LatestOutcome,
+		lastOutcome:                outcome,
 		latestPacket:               aggregate.LatestPacket,
 		latestIntent:               aggregate.LatestIntent,
 	}
