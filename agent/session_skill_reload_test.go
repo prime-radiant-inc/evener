@@ -2604,9 +2604,12 @@ func TestCompactNudge_OversizedInventoryDispatches(t *testing.T) {
 			for i := range tc.entries {
 				plantPreloadRecord(t, s, fmt.Sprintf("bulk%04d%s", i, strings.Repeat("n", 500)), "bulk fixture description")
 			}
-			for turn := range 3 {
+			// The first three inputs grow the context past the early disclosure
+			// threshold; the last one's request carries the nudge.
+			filler := strings.Repeat("filler ", 6000)
+			for turn, input := range []string{filler, filler, filler, "continue"} {
 				before := len(main.Requests())
-				if _, err := s.ProcessInput(context.Background(), strings.Repeat("filler ", 6000), nil); err != nil {
+				if _, err := s.ProcessInput(context.Background(), input, nil); err != nil {
 					t.Fatalf("turn %d: %v", turn, err)
 				}
 				if len(main.Requests()) == before {
