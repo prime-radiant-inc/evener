@@ -100,22 +100,22 @@ func wppWorkspace(t *testing.T, token string) {
 		}
 	}
 
-	targets := parseMakefileTargets(filepath.Join(root, "Makefile"))
+	targets := makefileTargetsAt(t, filepath.Join(root, "Makefile"))
 	if got, want := strings.Join(targets, ","), "all,clean"; got != want {
 		t.Fatalf("make targets = %q, want %q", got, want)
 	}
-	if got := parseMakefileTargets(filepath.Join(root, "missing")); got != nil {
+	if got := makefileTargetsAt(t, filepath.Join(root, "missing")); got != nil {
 		t.Fatalf("missing makefile targets = %#v, want nil", got)
 	}
-	scripts := parsePackageJsonScripts(filepath.Join(root, "package.json"))
+	scripts := packageJSONScriptsAt(t, filepath.Join(root, "package.json"))
 	if !slices.IsSorted(scripts) || strings.Join(scripts, ",") != "build,lint,z" {
 		t.Fatalf("package scripts = %#v", scripts)
 	}
 	wppWrite(t, root, "bad-package.json", "not json")
-	if got := parsePackageJsonScripts(filepath.Join(root, "bad-package.json")); got != nil {
+	if got := packageJSONScriptsAt(t, filepath.Join(root, "bad-package.json")); got != nil {
 		t.Fatalf("invalid package scripts = %#v, want nil", got)
 	}
-	if got := parsePackageJsonScripts(filepath.Join(root, "missing-package.json")); got != nil {
+	if got := packageJSONScriptsAt(t, filepath.Join(root, "missing-package.json")); got != nil {
 		t.Fatalf("missing package scripts = %#v, want nil", got)
 	}
 

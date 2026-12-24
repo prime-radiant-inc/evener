@@ -55,7 +55,7 @@ func FuzzArParseMakefileTargets(f *testing.F) {
 			t.Fatalf("write Makefile: %v", err)
 		}
 
-		targets := parseMakefileTargets(path)
+		targets := makefileTargetsAt(t, path)
 
 		seen := map[string]bool{}
 		for _, tg := range targets {
@@ -75,7 +75,7 @@ func FuzzArParseMakefileTargets(f *testing.F) {
 		}
 
 		// DETERMINISM (re-parse the same file).
-		again := parseMakefileTargets(path)
+		again := makefileTargetsAt(t, path)
 		if len(again) != len(targets) {
 			t.Fatalf("parseMakefileTargets non-deterministic length: %d vs %d", len(again), len(targets))
 		}
@@ -115,7 +115,7 @@ func FuzzArParsePackageJsonScripts(f *testing.F) {
 			t.Fatalf("write package.json: %v", err)
 		}
 
-		scripts := parsePackageJsonScripts(path)
+		scripts := packageJSONScriptsAt(t, path)
 
 		if !slices.IsSorted(scripts) {
 			t.Fatalf("parsePackageJsonScripts returned unsorted output: %#v", scripts)
@@ -127,7 +127,7 @@ func FuzzArParsePackageJsonScripts(f *testing.F) {
 		}
 
 		// DETERMINISM — the sort must make map iteration order irrelevant.
-		again := parsePackageJsonScripts(path)
+		again := packageJSONScriptsAt(t, path)
 		if strings.Join(again, "\x00") != strings.Join(scripts, "\x00") {
 			t.Fatalf("parsePackageJsonScripts non-deterministic:\n a=%#v\n b=%#v", scripts, again)
 		}
