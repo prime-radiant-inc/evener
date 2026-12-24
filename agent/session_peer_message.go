@@ -121,6 +121,20 @@ func acceptPeerMessage(store *clientMutationStore, m PeerMessage, receiver peerR
 	return delivery, nil
 }
 
+// RefuseClearWithUnreadPeerMessage reports a conflict while another session's
+// accepted message is unread. The client-visible queue leaves those messages
+// out, so nothing else stops a Clear from dropping one.
+func (s *Session) RefuseClearWithUnreadPeerMessage() error {
+	if err := s.ensureClientMutationStore(); err != nil {
+		return err
+	}
+	snapshot := s.clientMutations.snapshot()
+	if unreadPeerMessages(&snapshot) > 0 {
+		return appwire.Conflict("a message from another session is waiting to be read; continue the session first")
+	}
+	return nil
+}
+
 func unreadPeerMessages(snapshot *clientMutationSnapshot) int {
 	unread := 0
 	for _, pending := range snapshot.PendingExecutions {

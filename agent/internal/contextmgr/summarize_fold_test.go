@@ -95,6 +95,32 @@ func TestSummarizeFoldEscapesModelAuthoredFramesInPrompt(t *testing.T) {
 	}
 }
 
+// Another session's message reaches the summarizer in its attributed frame,
+// never as something the person said.
+func TestSummarizeFoldDoesNotAttributePeerMessagesToTheUser(t *testing.T) {
+	t.Parallel()
+	frame := `<session-notification from="local:sender">` + "\nship it\n</session-notification>"
+	peer := schema.NewTurn(schema.TurnSteering, llm.User(frame))
+	peer.SteeringSource = events.SteeringSourcePeer
+	peer.SteeringKind = events.SteeringKindSessionMessage
+
+	adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("## Progress\nok")} },
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
+	history := []schema.Turn{peer, schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent"))}
+	if _, err := cm.summarizeFold(t.Context(), history, 1, "", nil); err != nil {
+		t.Fatalf("summarizeFold: %v", err)
+	}
+	messages := adapter.Requests()[0].Messages
+	prompt := messages[len(messages)-1].Text()
+	if !strings.Contains(prompt, frame) || strings.Contains(prompt, "User: "+frame) {
+		t.Fatalf("summarizer prompt must carry the peer frame unattributed to the user:\n%s", prompt)
+	}
+}
+
 func TestSummarizeWithLLM_DefaultsToActiveModel(t *testing.T) {
 	adapter := newFakeAdapter("openai", []func(req llm.Request) llm.Response{
 		func(req llm.Request) llm.Response {
