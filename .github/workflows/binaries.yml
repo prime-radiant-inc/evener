@@ -46,14 +46,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Signing runs only for main and version tags: the apple-release
+  # Environment holding the Apple credentials admits no other ref. A branch
+  # dispatch still builds the unsigned artifacts above.
   sign-macos:
     name: Sign and notarize macOS artifacts
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: xcode-27
+    environment: apple-release
     env:
-      # These are repository-level Apple credentials. The certificate is a
-      # Developer ID Application certificate exported as base64 PKCS#12; the
-      # App Store Connect API key is the same one used by ios-testflight.yml.
+      # The certificate is a Developer ID Application certificate exported as
+      # base64 PKCS#12; the App Store Connect API key is the same one used by
+      # ios-testflight.yml.
       MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_P12_BASE64 }}
       MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD }}
       MACOS_DEVELOPER_ID_APPLICATION: ${{ vars.MACOS_DEVELOPER_ID_APPLICATION }}
@@ -62,6 +67,11 @@ jobs:
       APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
       APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Verify this commit is on main
+        run: scripts/ops/verify-commit-on-main.sh "$GITHUB_SHA"
+
       - name: Validate Apple distribution credentials
         shell: bash
         run: |

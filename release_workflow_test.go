@@ -84,6 +84,9 @@ func TestBinariesWorkflowSignsDarwinBeforePublishing(t *testing.T) {
 	if !ok {
 		t.Fatal("binaries workflow is missing the sign-macos job")
 	}
+	if job.If != "github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')" {
+		t.Errorf("sign-macos condition = %q, want the exact main-or-version-tag guard", job.If)
+	}
 	if job.RunsOn != "xcode-27" {
 		t.Errorf("sign-macos runner = %q, want xcode-27", job.RunsOn)
 	}
@@ -136,6 +139,7 @@ type githubActionsPushTrigger struct {
 
 type githubActionsJob struct {
 	If          string             `yaml:"if"`
+	Environment any                `yaml:"environment"`
 	Needs       any                `yaml:"needs"`
 	RunsOn      string             `yaml:"runs-on"`
 	Permissions map[string]string  `yaml:"permissions"`
