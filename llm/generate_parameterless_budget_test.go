@@ -13,17 +13,7 @@ import (
 
 func budgetTestRegistry(t *testing.T, instance string, provider registry.Provider) *registry.Registry {
 	t.Helper()
-	r, err := registry.Load(
-		registry.WithOffline(true),
-		registry.WithoutCache(),
-		registry.WithNoUserLayer(),
-		registry.WithStateRoot(t.TempDir()),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{instance: provider}),
-	)
-	if err != nil {
-		t.Fatalf("registry: %v", err)
-	}
+	r := LoadFixtureRegistry(t, map[string]registry.Provider{instance: provider})
 	return r
 }
 

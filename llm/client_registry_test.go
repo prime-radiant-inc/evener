@@ -26,15 +26,7 @@ func fixtureRegistry(t *testing.T, srvURL string, extra map[string]registry.Prov
 		"work":   {Base: "openai", Protocol: registry.ProtocolOpenAIChat, Surface: registry.SurfaceGeneric, APIKey: "work-key", Transport: registry.Transport{BaseURL: srvURL}},
 	}
 	maps.Copy(instances, extra)
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(t.TempDir()),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(instances),
-	)
-	if err != nil {
-		t.Fatalf("registry: %v", err)
-	}
+	r := llm.LoadFixtureRegistry(t, instances)
 	return r
 }
 

@@ -14,19 +14,9 @@ import (
 // the site that estimates once per dispatched attempt (#6437).
 func toolStampRegistry(t *testing.T, instance string) *registry.Registry {
 	t.Helper()
-	r, err := registry.Load(
-		registry.WithOffline(true),
-		registry.WithoutCache(),
-		registry.WithNoUserLayer(),
-		registry.WithStateRoot(t.TempDir()),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{
-			instance: {Base: "openai", APIKey: "unused", Transport: registry.Transport{BaseURL: "http://127.0.0.1:9"}},
-		}),
-	)
-	if err != nil {
-		t.Fatalf("registry: %v", err)
-	}
+	r := LoadFixtureRegistry(t, map[string]registry.Provider{
+		instance: {Base: "openai", APIKey: "unused", Transport: registry.Transport{BaseURL: "http://127.0.0.1:9"}},
+	})
 	return r
 }
 

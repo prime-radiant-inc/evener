@@ -66,15 +66,7 @@ func loadGooglePreflightRegistry(t *testing.T, srvURL string, mod func(*registry
 	if mod != nil {
 		mod(&prov)
 	}
-	r, err := registry.Load(
-		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
-		registry.WithStateRoot(t.TempDir()),
-		registry.WithEnv(func(string) (string, bool) { return "", false }),
-		registry.WithInstances(map[string]registry.Provider{"google": prov}),
-	)
-	if err != nil {
-		t.Fatalf("registry.Load: %v", err)
-	}
+	r := llm.LoadFixtureRegistry(t, map[string]registry.Provider{"google": prov})
 	return r
 }
 
