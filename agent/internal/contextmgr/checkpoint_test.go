@@ -227,7 +227,7 @@ func TestCheckpoint_CommunicateOnlyRecordsAcceptedReplies(t *testing.T) {
 	if _, err := cm.summarizeFold(t.Context(), history, 1, "", nil); err != nil {
 		t.Fatalf("summarizeFold: %v", err)
 	}
-	for _, want := range []string{helperEntry("Agent Message", "legacy reply"), helperEntry("Agent Message", "default end_turn reply"), helperEntry("Agent Status", "progress status"), helperEntry("Agent Message", "OK")} {
+	for _, want := range []string{helperEntry("Agent Reply", "legacy reply"), helperEntry("Agent Reply", "default end_turn reply"), helperEntry("Agent Status", "progress status"), helperEntry("Agent Reply", "OK")} {
 		if !strings.Contains(seenPrompt, want) {
 			t.Errorf("summarizeFold prompt missing %q:\n%s", want, seenPrompt)
 		}

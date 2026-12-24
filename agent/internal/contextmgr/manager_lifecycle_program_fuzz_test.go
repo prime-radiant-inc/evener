@@ -328,7 +328,7 @@ func cmgpCheckSummarizerBehavior(t *testing.T, ctx context.Context, token string
 		t.Fatalf("scripted summary result = %#v, err=%v", cmgpKinds(result), err)
 	}
 	prompt := cheap.requests[len(cheap.requests)-1].Messages[0].Text()
-	for _, want := range []string{"CALLER INSTRUCTIONS", "### User\n", "### Assistant\n\n```text\nassistant evidence", "### Agent Status\n\n```text\nstatus", "### Agent Message\n\n```text\nmessage", "### Tool(shell)\n", "### System\n\n```text\nnormal steering", "### Previous compaction\n", "[... truncated ...]"} {
+	for _, want := range []string{"CALLER INSTRUCTIONS", "### User\n", "### Assistant\n\n```text\nassistant evidence", "### Agent Status\n\n```text\nstatus", "### Agent Reply\n\n```text\nmessage", "### Tool(shell)\n", "### System\n\n```text\nnormal steering", "### Previous compaction\n", "[... truncated ...]"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("summary prompt missing %q", want)
 		}

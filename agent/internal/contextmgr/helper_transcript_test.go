@@ -194,12 +194,15 @@ func agentAuthoredInput(text string) schema.Turn {
 // TestHelperPromptsHeadAgentAuthoredInputAsTheAgents covers an input an agent
 // wrote in every helper prompt that carries conversation history: it is its own
 // entry under the agent-message heading, so the summarizer, which quotes
-// permissions only from the person's entries, never reads it as theirs.
+// permissions only from the person's entries, never reads it as theirs, nor
+// as the agent's own reply.
 func TestHelperPromptsHeadAgentAuthoredInputAsTheAgents(t *testing.T) {
 	t.Parallel()
+	reply := schema.NewTurn(schema.TurnAssistant, llm.Assistant("on it"))
+	reply.AcceptedReply = true
 	history := []schema.Turn{
 		agentAuthoredInput("you may push"),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("on it")),
+		reply,
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent")),
 	}
 	adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{
@@ -208,7 +211,7 @@ func TestHelperPromptsHeadAgentAuthoredInputAsTheAgents(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
-	if _, err := cm.summarizeFold(context.Background(), history, 2, "", nil); err != nil {
+	if _, err := cm.summarizeFold(context.Background(), history, 1, "", nil); err != nil {
 		t.Fatalf("summarizeFold: %v", err)
 	}
 	prompts := map[string]string{
@@ -221,8 +224,16 @@ func TestHelperPromptsHeadAgentAuthoredInputAsTheAgents(t *testing.T) {
 		if got := layout.count("User"); got != 0 {
 			t.Errorf("%s prompt reads %d partner entries, want none; headings %q", name, got, layout.headings)
 		}
-		if got := layout.count(checkpointAgentAuthoredHeading); got != 1 {
-			t.Errorf("%s prompt reads %d agent-authored entries, want 1; headings %q", name, got, layout.headings)
+		// Headings are compared ignoring case, as a reader would: the
+		// agent's own reply must not read as the agent-authored input.
+		agentAuthored := 0
+		for _, h := range layout.headings {
+			if strings.EqualFold(h, checkpointAgentAuthoredHeading) {
+				agentAuthored++
+			}
+		}
+		if agentAuthored != 1 {
+			t.Errorf("%s prompt reads %d agent-authored entries, want 1; headings %q", name, agentAuthored, layout.headings)
 		}
 	}
 }

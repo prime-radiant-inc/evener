@@ -157,7 +157,7 @@ historyLoop:
 			if text != "" {
 				label := "Assistant"
 				if t.AcceptedReply {
-					label = "Agent Message"
+					label = "Agent Reply"
 				}
 				b.WriteString(helperEntry(label, truncate(escapeHelperText(t, text), 500)))
 			}
@@ -171,7 +171,7 @@ historyLoop:
 						}
 						label := "Agent Status"
 						if endTurn {
-							label = "Agent Message"
+							label = "Agent Reply"
 						}
 						entry := helperEntry(label, escapeHelperText(t, msg))
 						if b.Len()+len(entry) > maxHistoryChars {
