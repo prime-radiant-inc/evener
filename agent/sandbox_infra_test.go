@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -457,5 +458,18 @@ func TestSessionInfraRootsGrantLegitimateRootsUnderHome(t *testing.T) {
 		if !slices.Contains(got, want) {
 			t.Errorf("a legitimate root UNDER $HOME must still be granted: %q missing from %v", want, got)
 		}
+	}
+}
+
+// With HOME unset the guard anchors on the account database's home, the one
+// the config root resolves under, so that home is never granted as a root.
+func TestInfraGuardAnchorsOnTheAccountHomeWhenHOMEIsUnset(t *testing.T) {
+	account, err := user.Current()
+	if err != nil || !filepath.IsAbs(account.HomeDir) || sandbox.PathDepth(account.HomeDir) < 2 {
+		t.Skipf("no account-database home below the depth floor: %v", err)
+	}
+	t.Setenv("HOME", "")
+	if got := newInfraGuard(nil).Permit(account.HomeDir); got != "" {
+		t.Fatalf("infra guard granted the account home %s as a root: %q", account.HomeDir, got)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/envvars/userdirs"
 )
 
 // SessionInfraRoots returns the session's hook and MCP-server paths: the read/
@@ -104,7 +105,7 @@ type infraGuard struct {
 // locations: the user's home, the session's own worktree, and the temp roots.
 func newInfraGuard(env execenv.ExecutionEnvironment) infraGuard {
 	anchors := []string{os.TempDir(), "/tmp"}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home, err := userdirs.HomeDir(); err == nil {
 		anchors = append(anchors, home)
 	}
 	if env != nil {

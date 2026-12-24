@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -761,4 +762,18 @@ func projectEntryMap(entries []ProjectFileEntry) map[string]bool {
 		out[e.Path] = e.IsDir
 	}
 	return out
+}
+
+// With HOME unset the masked roots come from the same home the config root
+// does (the account database's), so the credentials file stays hidden.
+func TestProjectFilesMaskedRootsUseTheAccountHomeWhenHOMEIsUnset(t *testing.T) {
+	account, err := user.Current()
+	if err != nil || !filepath.IsAbs(account.HomeDir) {
+		t.Skipf("no account-database home: %v", err)
+	}
+	t.Setenv("HOME", "")
+	want := sandbox.StripDataVolumeAlias(filepath.Join(account.HomeDir, ".config", "evener"))
+	if got := buildProjectFilesMaskedRoots(""); !slices.Contains(got, want) {
+		t.Fatalf("masked roots %v omit the account home's config dir %s", got, want)
+	}
 }

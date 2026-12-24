@@ -6,13 +6,13 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -319,7 +319,7 @@ func classifyWalkCtxErr(out []ProjectFileEntry, err error) (ProjectFilesResult, 
 func buildProjectFilesMaskedRoots(home string) []string {
 	home = strings.TrimSpace(home)
 	if home == "" {
-		if h, err := os.UserHomeDir(); err == nil && filepath.IsAbs(h) {
+		if h, err := userdirs.HomeDir(); err == nil {
 			home = h
 		}
 	}
