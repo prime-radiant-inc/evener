@@ -604,7 +604,8 @@ required aggregate job passes only when every part does:
 | `web` | `web-unit` (`make test-web WEB_PART=`) | `checks` (typecheck, lint and the script tests) and `k/5`, vitest's own shards |
 | | `web-browser` (`make test-web-browser`) | |
 | `tests` | `tests-parts` (`ROOT_FULL=1 WEB=0 make test TEST_SCOPE=root TEST_ROOT_PART=`) | `hub-1/2`, `hub-2/2`, `cli`, `repo`, `index`, `internal`, `rest` |
-| | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=`) | `agent-1`, `agent-2`, `nonroot-rest` (the agent module's subpackages and every other module) |
+| | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
+| | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
 | `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/4` to `hub-4/4`, `cli`, `repo`, `index`, `internal`, `rest` |
 | `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/3` to `3/3`, `subpackages` |
