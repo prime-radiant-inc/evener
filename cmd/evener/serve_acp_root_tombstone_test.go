@@ -28,7 +28,7 @@ func TestServeACPRootResumeRefusesTombstonedSession(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err := serveACP(ctx, cancel, defaultServeDeps(), "fixture", id, cwd, stateDir, runDir, "127.0.0.1:0", 0, nil, "")
+	err := serveACP(ctx, cancel, defaultServeDeps(), "fixture", id, cwd, stateDir, runDir, "127.0.0.1:0", 0, nil, "", acpFullLaunchConfig{})
 	if !errors.Is(err, schema.ErrSessionDeleted) {
 		t.Fatalf("serveACP resume of tombstoned session = %v, want ErrSessionDeleted", err)
 	}

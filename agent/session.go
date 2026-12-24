@@ -1255,6 +1255,12 @@ type Session struct {
 	pendingSessionStartResult   *hooks.RunResult
 	pendingSessionStartInFlight bool
 	pendingSessionStartCond     *sync.Cond
+	// externalStartupContext holds SessionStart hook ModelContext snippets for a
+	// ToolsOnly session until the external ACP harness sends its first user turn,
+	// preventing startup hooks from waking an empty session prematurely. Guarded by mu.
+	externalSessionStartMu sync.Mutex
+	externalStartupContext []string
+	externalStartupStop    string
 	// pendingSessionStartWaitEntered is test-only instrumentation for deterministic
 	// rendezvous when a user turn blocks behind in-flight restore hook execution.
 	// Nil in production.

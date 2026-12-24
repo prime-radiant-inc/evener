@@ -6,6 +6,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/appserver"
 )
 
 // threadEnvelope is the daemon's materialized view of the live session state a
@@ -398,6 +399,17 @@ func (s *Server) SetClientConversationProvenanceFunc(fn func() *appwire.Conversa
 	s.mu.Unlock()
 }
 
+// SetPendingAskSnapshotFunc installs a pending-ask sampler for an owner with
+// no full ThreadEnvelopeSource, such as a full-mode ACP root hosting ask_user.
+func (s *Server) SetPendingAskSnapshotFunc(fn func() (*appwire.PendingQuestion, *appwire.PendingAskState)) {
+	s.mu.Lock()
+	s.pendingAskSnapshot = fn
+	s.appEnvelopeSourceGeneration++
+	s.appEnvelope.PendingQuestion = nil
+	s.appEnvelope.PendingAsk = nil
+	s.mu.Unlock()
+}
+
 // resetQueueSampleFence clears the queue/pending sample watermark so a newly
 // installed source or sampler is accepted from any mutation-store revision.
 func (e *threadEnvelope) resetQueueSampleFence() {
@@ -409,6 +421,41 @@ func (e *threadEnvelope) resetQueueSampleFence() {
 // self-contained seed inside the first projection commit.
 func (s *Server) RefreshThreadEnvelope() {
 	s.refreshFacets(facetAll)
+}
+
+// RefreshPendingAsk samples the pending-ask facet immediately so a subsequent
+// status transition (such as SetProcessingTurn) stamps the updated ask state.
+func (s *Server) RefreshPendingAsk() {
+	s.refreshFacets(facetAsk)
+}
+
+// RefreshPendingAskAndNotify refreshes the pending-ask facet and emits a
+// thread/status/changed notification when AskPending transitions while idle,
+// so live subscribers drop a cleared pending question immediately on Stop.
+func (s *Server) RefreshPendingAskAndNotify() {
+	before := s.envelopeAskPending()
+	s.refreshFacets(facetAsk)
+	after := s.envelopeAskPending()
+	if before == after {
+		return
+	}
+	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
+		s.mu.Lock()
+		threadID, ref := s.appRootIdentityLocked()
+		processing := s.processing
+		statusType := appStatus(s.status.State, processing)
+		s.mu.Unlock()
+		if threadID == "" || processing {
+			return nil
+		}
+		return []appserver.SequencedNotification{
+			s.appNotifier.Record(ref, appwire.NotifyThreadStatusChanged, appwire.ThreadStatusChangedParams{
+				ThreadID: threadID,
+				Ref:      ref,
+				Status:   appwire.ThreadStatus{Type: statusType},
+			}),
+		}
+	})
 }
 
 // refreshThreadEnvelopeForEvent samples the checkpoint/legacy facets ev can
@@ -460,14 +507,20 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 	ref := s.appRef
 	projectionFn := s.clientMutationProjection
 	provenanceFn := s.clientConversationProvenance
+	pendingAskFn := s.pendingAskSnapshot
 	s.mu.RUnlock()
 	if src == nil {
-		if projectionFn == nil || facets&facetQueue == 0 {
+		var allowed envelopeFacet
+		if projectionFn != nil {
+			allowed |= facetQueue
+		}
+		if pendingAskFn != nil {
+			allowed |= facetAsk
+		}
+		facets &= allowed
+		if facets == 0 {
 			return
 		}
-		// A projection-only owner has no other sampled facets; narrowing to
-		// the queue facet keeps the event-carried fields untouched.
-		facets = facetQueue
 	}
 	stampSourceID := sourceID
 	if stampSourceID == "" {
@@ -518,10 +571,14 @@ func (s *Server) refreshFacets(facets envelopeFacet) {
 		}
 	}
 	if facets&facetAsk != 0 {
-		next.PendingQuestion, next.PendingAsk = src.PendingAskSnapshot()
+		if src != nil {
+			next.PendingQuestion, next.PendingAsk = src.PendingAskSnapshot()
+			next.AwaitingAnswer, next.AwaitingAnswerTurnID = src.AwaitingAnswerState()
+		} else if pendingAskFn != nil {
+			next.PendingQuestion, next.PendingAsk = pendingAskFn()
+		}
 		next.PendingQuestion = appwire.ClonePendingQuestion(next.PendingQuestion)
 		next.PendingAsk = appwire.ClonePendingAsk(next.PendingAsk)
-		next.AwaitingAnswer, next.AwaitingAnswerTurnID = src.AwaitingAnswerState()
 	}
 	if facets&facetTurnFailure != 0 {
 		next.Failure = src.RestingFailure()

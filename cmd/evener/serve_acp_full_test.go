@@ -55,7 +55,7 @@ func TestAntigravityFullAdapterPrepareLaunchStagesIsolatedAgent(t *testing.T) {
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"a": map[string]any{"type": "integer"}}},
 		},
 	}
-	if _, err := adapter.prepareLaunch(cmd, acpprofile.Profile{ID: "antigravity", Agent: "agy"}, sessionDir, sessionID, "SENTINEL_EVENER_PROMPT_BODY", tools); err != nil {
+	if _, err := adapter.prepareLaunch(t.Context(), cmd, acpprofile.Profile{ID: "antigravity", Agent: "agy"}, sessionDir, sessionID, "SENTINEL_EVENER_PROMPT_BODY", tools); err != nil {
 		t.Fatalf("prepareLaunch: %v", err)
 	}
 

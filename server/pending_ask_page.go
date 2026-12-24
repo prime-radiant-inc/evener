@@ -25,16 +25,23 @@ func (s *Server) appPendingAskPage(params appwire.ThreadReadParams) (appwire.Thr
 	rootID := s.appThreadID
 	target, _ := s.appReadTargetLocked(appwire.ThreadReadParams{Ref: params.Ref})
 	source := s.appEnvelopeSource
+	pendingAskFn := s.pendingAskSnapshot
 	generation := s.appEnvelopeSourceGeneration
 	s.mu.RUnlock()
 	if target == "" || target != rootID || strings.TrimSpace(params.ThreadID) != "" && strings.TrimSpace(params.ThreadID) != rootID {
 		return appwire.ThreadReadResponse{}, appwire.InvalidParams("pending ask pages require the current root ref")
 	}
 	mismatch := appwire.WireError{Code: appwire.CodeConflict, Message: "pending question set changed", Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorAskFenceMismatch}}
-	if source == nil {
+	var question *appwire.PendingQuestion
+	var state *appwire.PendingAskState
+	switch {
+	case source != nil:
+		question, state = source.PendingAskSnapshot()
+	case pendingAskFn != nil:
+		question, state = pendingAskFn()
+	default:
 		return appwire.ThreadReadResponse{}, mismatch
 	}
-	question, state := source.PendingAskSnapshot()
 	if state == nil || state.InstanceID != rootID || state.BootGeneration != params.ExpectedAskBootGeneration || state.Revision != *params.ExpectedAskRevision || len(state.Calls) == 0 && state.CalllessCount == 0 {
 		return appwire.ThreadReadResponse{}, mismatch
 	}

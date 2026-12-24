@@ -300,3 +300,64 @@ func TestRenderHarnessesNamesRecordsRootWhenNoFailureIsRecorded(t *testing.T) {
 		t.Errorf("root named %d times with a record, want 1", got)
 	}
 }
+
+func TestHarnessesPiFullModeVersionFloor(t *testing.T) {
+	root := t.TempDir()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+
+	writeExec := func(name, body string) {
+		t.Helper()
+		p := filepath.Join(bin, name)
+		if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExec("pi-acp", "#!/bin/sh\nexit 0\n")
+	writeExec("node", "#!/bin/sh\nexit 0\n")
+	writeExec("pi", "#!/bin/sh\necho 'pi 0.9.4'\n")
+	writeFile(t, filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='pi'\n\n[mcp.pi]\nmode='full'\n")
+
+	report, err := Harnesses(root, "pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := harnessByID(t, report, "pi")
+	if p.MCPMode != acpprofile.MCPModeFull {
+		t.Fatalf("MCPMode = %q, want %q", p.MCPMode, acpprofile.MCPModeFull)
+	}
+	if p.Launchable || report.AllLaunchable() {
+		t.Fatalf("expected pi 0.9.4 in full mode to be unlaunchable: %+v", p)
+	}
+	if p.FullModeError == "" {
+		t.Fatalf("expected non-empty FullModeError for pi 0.9.4 in full mode")
+	}
+
+	writeExec("pi", "#!/bin/sh\necho 'pi 1.10.0'\n")
+	report, err = Harnesses(root, "pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = harnessByID(t, report, "pi")
+	if !p.Launchable || !report.AllLaunchable() || p.FullModeError != "" {
+		t.Fatalf("expected pi 1.10.0 in full mode to be launchable with no error, got %+v", p)
+	}
+
+	// Manual explicit-command pi profile with PI_ACP_PI_BIN honors PI_ACP_PI_BIN
+	// just like piFullAdapter.prepareLaunch (even when PATH has a newer pi).
+	oldOverride := filepath.Join(t.TempDir(), "pi-override")
+	if err := os.WriteFile(oldOverride, []byte("#!/bin/sh\necho 'pi 0.9.2'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PI_ACP_PI_BIN", oldOverride)
+	writeFile(t, filepath.Join(root, "acp-harnesses.toml"),
+		"[[harness]]\nid='pi'\ncommand='"+filepath.Join(bin, "pi-acp")+"'\nenv=['PI_ACP_PI_BIN']\n\n[mcp.pi]\nmode='full'\n")
+	report, err = Harnesses(root, "pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = harnessByID(t, report, "pi")
+	if p.Launchable || report.AllLaunchable() || p.FullModeError == "" {
+		t.Fatalf("expected manual pi with PI_ACP_PI_BIN=0.9.2 to be unlaunchable, got %+v", p)
+	}
+}

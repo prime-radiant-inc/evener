@@ -388,6 +388,9 @@ type acpMCPService struct {
 	store atomic.Pointer[acpbridge.Store]
 	// fullHost is the headless ToolsOnly Evener session backing ACP mode="full".
 	fullHost atomic.Pointer[agent.Session]
+	// toolStates buffers structured Evener ToolState from InvokeExternalTool
+	// until the matching terminal ACP tool_call_update consumes it.
+	toolStates atomic.Pointer[acpToolStateCache]
 	// cwd is the session working directory bare URL paths resolve against.
 	cwd string
 	// stateDir and sessionID name the worker's session, so the memory audit
@@ -470,6 +473,12 @@ func (s *acpMCPService) bindDelegates(controller *acpdelegate.Controller) {
 func (s *acpMCPService) bindFullHost(host *agent.Session) {
 	if s != nil {
 		s.fullHost.Store(host)
+	}
+}
+
+func (s *acpMCPService) bindToolStates(cache *acpToolStateCache) {
+	if s != nil {
+		s.toolStates.Store(cache)
 	}
 }
 
@@ -620,6 +629,10 @@ func (s *acpMCPService) answerFullTool(ctx context.Context, w http.ResponseWrite
 		}
 	}
 	callID, _ := call.Meta["claudecode/toolUseId"].(string)
+	execCtx := ctx
+	if s.activeTurn != nil {
+		execCtx = agent.WithExternalTurnID(execCtx, s.activeTurn())
+	}
 	type execOutcome struct {
 		res agent.ExternalToolResult
 		err error
@@ -628,13 +641,22 @@ func (s *acpMCPService) answerFullTool(ctx context.Context, w http.ResponseWrite
 	handedOff = true
 	go func() {
 		defer s.inflight.Done()
-		res, err := host.InvokeExternalTool(ctx, callID, call.Tool, call.Arguments)
+		res, err := host.InvokeExternalTool(execCtx, callID, call.Tool, call.Arguments)
 		if auditJournal != "" {
 			outcome := "ok"
 			if err != nil || res.IsError {
 				outcome = "failed"
 			}
 			s.mcpMemoryAuditResult(auditJournal, auditOp, auditPage, outcome)
+		}
+		if err == nil && len(res.ToolState) > 0 {
+			if cache := s.toolStates.Load(); cache != nil {
+				toolName := res.ToolName
+				if toolName == "" {
+					toolName = call.Tool
+				}
+				cache.Record(callID, res.CallID, toolName, res.ToolState)
+			}
 		}
 		doneCh <- execOutcome{res: res, err: err}
 	}()

@@ -66,9 +66,10 @@ type acpDelegateDriver struct {
 	// and private MCP server so subagents run through Evener tools as well.
 	// fullRevoked keeps children isolated while refusing tool execution when
 	// the parent's full mode was revoked on resume.
-	fullMode    bool
-	fullRevoked bool
-	listen      func(context.Context, string, string) (net.Listener, error)
+	fullMode      bool
+	fullRevoked   bool
+	fullLaunchCfg acpFullLaunchConfig
+	listen        func(context.Context, string, string) (net.Listener, error)
 
 	mu       sync.Mutex
 	children map[string]*acpDelegateChild
@@ -99,6 +100,7 @@ type acpDelegateChild struct {
 	observer   *acpDelegateObserver
 	fullHost   *acpFullHost
 	surfaces   *acpMCPService
+	toolStates *acpToolStateCache
 	unwrapTool func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
 	promptLive *atomic.Bool
 	// promptMu orders a run's start against a stop: a run that has not sent
@@ -526,13 +528,14 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	cmd := profile.NewCommand(context.Background(), child.WorkingDir)
 	mcpServers := []acp.McpServer{}
 	var (
-		childFullHost *acpFullHost
-		childSurfaces *acpMCPService
-		childTasks    *taskpkg.TaskStore
-		unwrapTool    func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
-		autoApprove   func(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
-		launchSpec    acpFullLaunchSpec
-		promptLive    = &atomic.Bool{}
+		childFullHost   *acpFullHost
+		childSurfaces   *acpMCPService
+		childToolStates *acpToolStateCache
+		childTasks      *taskpkg.TaskStore
+		unwrapTool      func(name string, rawInput json.RawMessage) (string, json.RawMessage, bool)
+		autoApprove     func(acp.RequestPermissionRequest) (acp.PermissionOptionId, bool)
+		launchSpec      acpFullLaunchSpec
+		promptLive      = &atomic.Bool{}
 	)
 	cleanupFull := func() {
 		childSurfaces.Close()
@@ -573,6 +576,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 				isChild:         true,
 				resumed:         resume,
 				treeRootID:      child.JobTreeRootSessionID,
+				launch:          d.fullLaunchCfg.forChild(),
 				emit:            d.childEmitter(child.ChildSessionID),
 				diagOut:         d.diagnosticOut,
 			})
@@ -586,7 +590,9 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 					childFullHost.session.SyncExternalSkills(childMeta.Skills)
 				}
 			}
+			childToolStates = newACPToolStateCache()
 			childSurfaces.bindFullHost(childFullHost.session)
+			childSurfaces.bindToolStates(childToolStates)
 			unwrapTool = childFullHost.adapter.unwrapToolCall
 			if !d.fullRevoked {
 				autoApprove = childFullHost.adapter.autoApprovePermission
@@ -597,7 +603,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 				return fail(dirErr)
 			}
 			var prepErr error
-			launchSpec, prepErr = childFullHost.adapter.prepareLaunch(cmd, profile, childDir, child.ChildSessionID, childFullHost.session.SystemPrompt(), fullHostMCPTools(childFullHost.session))
+			launchSpec, prepErr = childFullHost.adapter.prepareLaunch(startup, cmd, profile, childDir, child.ChildSessionID, childFullHost.session.SystemPrompt(), fullHostMCPTools(childFullHost.session))
 			if prepErr != nil {
 				cleanupFull()
 				return fail(prepErr)
@@ -668,7 +674,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 		}
 		d.worker.publishChild(child.ChildSessionID, events.New(startData))
 	}
-	live := &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer, fullHost: childFullHost, surfaces: childSurfaces, unwrapTool: unwrapTool, promptLive: promptLive, runArmed: !resume}
+	live := &acpDelegateChild{sessionID: child.ChildSessionID, session: session, store: store, observer: observer, fullHost: childFullHost, surfaces: childSurfaces, toolStates: childToolStates, unwrapTool: unwrapTool, promptLive: promptLive, runArmed: !resume}
 	d.mu.Lock()
 	if startup.Err() != nil {
 		d.mu.Unlock()
@@ -726,6 +732,13 @@ func (d *acpDelegateDriver) run(ctx context.Context, child acpdelegate.Child, li
 	if live.unwrapTool != nil {
 		updates.setToolUnwrapper(live.unwrapTool)
 	}
+	if live.toolStates != nil {
+		live.toolStates.Reset()
+		updates.setToolStateLookup(func(callID, toolName string) json.RawMessage {
+			state, _ := live.toolStates.Take(callID, toolName)
+			return state
+		})
+	}
 	if live.promptLive != nil {
 		live.promptLive.Store(true)
 		defer live.promptLive.Store(false)
@@ -756,24 +769,38 @@ func (d *acpDelegateDriver) run(ctx context.Context, child acpdelegate.Child, li
 	}()
 	breach := make(chan acpBreach, 1)
 	live.observer.begin(capture, updates, breach)
+	var childStartupContexts []string
+	if live.fullHost != nil && !d.fullRevoked {
+		live.fullHost.session.PrepareExternalSessionStart(ctx)
+		var stopReason string
+		childStartupContexts, stopReason = live.fullHost.session.TakeExternalStartupContext()
+		if stopReason != "" {
+			return acpdelegate.Ending{
+				Status: acpdelegate.OutcomeFailed,
+				Reason: "session_start_hook_stopped",
+				Error:  stopReason,
+			}, nil
+		}
+	}
 	var (
 		results  <-chan acpclient.PromptResult
 		startErr error
 		canceled bool
 	)
 	startPrompt := func(notices []agent.ExternalNotification) error {
-		promptText := child.Brief
-		if len(notices) > 0 {
-			parts := make([]string, 0, len(notices)+1)
-			for _, note := range notices {
-				if text := strings.TrimSpace(note.Text); text != "" {
-					parts = append(parts, text)
-				}
-			}
-			if len(parts) > 0 {
-				promptText = strings.Join(append(parts, child.Brief), "\n\n")
+		parts := make([]string, 0, len(childStartupContexts)+len(notices)+1)
+		for _, text := range childStartupContexts {
+			if trimmed := strings.TrimSpace(text); trimmed != "" {
+				parts = append(parts, trimmed)
 			}
 		}
+		for _, note := range notices {
+			if text := strings.TrimSpace(note.Text); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		parts = append(parts, child.Brief)
+		promptText := strings.Join(parts, "\n\n")
 		live.promptMu.Lock()
 		if live.cancelPending {
 			live.cancelPending = false

@@ -102,12 +102,22 @@ func (s *Server) appNotificationTarget(threadID string) string {
 var insideAppProjectionCommitHook func()
 
 func (s *Server) RecordAppEvent(event events.SessionEvent) {
-	if (event.Kind == events.EventNotesUpdated || event.Kind == events.EventQueueChanged) && s.acceptsSessionEvent(event.SessionID) {
-		// Notes updates can commit a pending human-note steering mutation into
-		// the queue projection, and a queue transition announces its own new
-		// snapshot. Refresh that facet before the commit installs the new
-		// fields so the cached thread does not keep reporting stale queue state.
-		s.refreshFacets(facetQueue)
+	if s.acceptsSessionEvent(event.SessionID) {
+		switch event.Kind {
+		case events.EventNotesUpdated, events.EventQueueChanged:
+			// Notes updates can commit a pending human-note steering mutation into
+			// the queue projection, and a queue transition announces its own new
+			// snapshot. Refresh that facet before the commit installs the new
+			// fields so the cached thread does not keep reporting stale queue state.
+			s.refreshFacets(facetQueue)
+		case events.EventToolCallEnd, events.EventExecutionStarted, events.EventExecutionEnded:
+			s.mu.RLock()
+			sampleExternalAsk := s.appEnvelopeSource == nil && s.pendingAskSnapshot != nil
+			s.mu.RUnlock()
+			if sampleExternalAsk {
+				s.refreshFacets(facetAsk)
+			}
+		}
 	}
 	s.mu.RLock()
 	beforeCommit := s.beforeAppProjectionCommit

@@ -2843,6 +2843,23 @@ func (s *Session) runSessionStartHooks(sessionStartKind plugin.SessionStartKind)
 }
 
 func (s *Session) deliverSessionStartHookResult(result hooks.RunResult) {
+	if s.cfg.ToolsOnly {
+		s.mu.Lock()
+		for _, m := range result.ModelContext {
+			if wrapped := wrapHookContext(m); strings.TrimSpace(wrapped) != "" {
+				s.externalStartupContext = append(s.externalStartupContext, wrapped)
+			}
+		}
+		if result.Stopped {
+			s.externalStartupStop = s.hookStopText(result.StopReason, "SessionStart hook stopped this session")
+		}
+		s.mu.Unlock()
+		for _, m := range result.UserMessages {
+			s.deliverHookUserMessage(m)
+		}
+		s.recordSessionStartStop(result)
+		return
+	}
 	for _, m := range result.ModelContext {
 		if err := s.deliverHookContext(m); err != nil {
 			s.emitDiagnosticWarning(events.WarningData{Message: fmt.Sprintf("steering admission failed: %v", err)})

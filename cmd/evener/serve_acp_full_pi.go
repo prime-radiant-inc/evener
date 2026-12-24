@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +25,7 @@ import (
 // to mcp__evener__* and injecting Evener's frozen system prompt.
 type piFullAdapter struct{}
 
-func (piFullAdapter) prepareLaunch(cmd *exec.Cmd, profile acpprofile.Profile, sessionDir, sessionID, systemPrompt string, _ []reviewmcp.Tool) (acpFullLaunchSpec, error) {
+func (piFullAdapter) prepareLaunch(ctx context.Context, cmd *exec.Cmd, profile acpprofile.Profile, sessionDir, sessionID, systemPrompt string, _ []reviewmcp.Tool) (acpFullLaunchSpec, error) {
 	if cmd == nil {
 		return acpFullLaunchSpec{}, errors.New("pi full-mode launch requires a command")
 	}
@@ -44,8 +45,11 @@ func (piFullAdapter) prepareLaunch(cmd *exec.Cmd, profile acpprofile.Profile, se
 	stageDir := filepath.Join(absSessionDir, "pi-stage")
 	promptPath := filepath.Join(stageDir, "system-prompt.txt")
 	shimPath := filepath.Join(stageDir, "pi-shim.sh")
-	piBin, err := resolvePiFullExecutable(cmd.Env, profile, shimPath)
+	piBin, err := acpprofile.ResolvePiExecutable(cmd.Env, profile, shimPath)
 	if err != nil {
+		return acpFullLaunchSpec{}, err
+	}
+	if err := acpprofile.CheckPiFullModeVersion(ctx, piBin, cmd.Env); err != nil {
 		return acpFullLaunchSpec{}, err
 	}
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
@@ -70,46 +74,6 @@ func (piFullAdapter) prepareLaunch(cmd *exec.Cmd, profile acpprofile.Profile, se
 	setEnvValue(&cmd.Env, "PI_ACP_PI_BIN", shimPath)
 	setEnvValue(&cmd.Env, "PI_ACP_SUBAGENTS", "0")
 	return acpFullLaunchSpec{EnableCompaction: true}, nil
-}
-
-func resolvePiFullExecutable(env []string, profile acpprofile.Profile, shimPath string) (string, error) {
-	cleanShim := filepath.Clean(shimPath)
-	validate := func(candidate, label string) (string, error) {
-		candidate = strings.TrimSpace(candidate)
-		if !filepath.IsAbs(candidate) {
-			return "", fmt.Errorf("pi full-mode launch requires an absolute %s path, got %q", label, candidate)
-		}
-		if filepath.Clean(candidate) == cleanShim {
-			return "", fmt.Errorf("pi full-mode launch refuses recursive %s pointing at its own shim", label)
-		}
-		resolved, err := exec.LookPath(candidate)
-		if err != nil {
-			return "", fmt.Errorf("pi full-mode launch %s is not executable: %w", label, err)
-		}
-		return resolved, nil
-	}
-	if raw, ok := lookupEnvValue(env, "PI_ACP_PI_BIN"); ok && strings.TrimSpace(raw) != "" {
-		return validate(raw, "PI_ACP_PI_BIN")
-	}
-	if agentPath := strings.TrimSpace(profile.AgentPath()); agentPath != "" {
-		return validate(agentPath, "pi executable")
-	}
-	if pathEnv, hasPath := lookupEnvValue(env, "PATH"); hasPath {
-		for _, dir := range filepath.SplitList(pathEnv) {
-			if !filepath.IsAbs(dir) {
-				continue
-			}
-			candidate := filepath.Join(dir, "pi")
-			if resolved, err := validate(candidate, "pi executable"); err == nil {
-				return resolved, nil
-			}
-		}
-		return "", errors.New("pi full-mode launch could not resolve the pi executable on command PATH")
-	}
-	if resolved, err := exec.LookPath("pi"); err == nil {
-		return validate(resolved, "pi executable")
-	}
-	return "", errors.New("pi full-mode launch could not resolve the pi executable")
 }
 
 func (piFullAdapter) unwrapToolCall(name string, rawInput json.RawMessage) (string, json.RawMessage, bool) {

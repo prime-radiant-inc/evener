@@ -1,6 +1,7 @@
 package acpprofile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -158,5 +159,53 @@ func TestVersionProbesAnExplicitNativeRecipeOverride(t *testing.T) {
 func TestVersionSkipsAnEmptyPath(t *testing.T) {
 	if got := (Profile{ID: "pi"}).Version(t.Context()); got != "" {
 		t.Fatalf("empty profile version = %q", got)
+	}
+}
+
+func TestPiVersionSupportsFullMode(t *testing.T) {
+	cases := []struct {
+		raw       string
+		supported bool
+		parsed    bool
+	}{
+		{raw: "1.10.0", supported: true, parsed: true},
+		{raw: "1.10.4", supported: true, parsed: true},
+		{raw: "2.0.0", supported: true, parsed: true},
+		{raw: "pi v1.10.0", supported: true, parsed: true},
+		{raw: "@mariozechner/pi-coding-agent 1.12.3", supported: true, parsed: true},
+		{raw: "1.9.9", supported: false, parsed: true},
+		{raw: "0.85.1", supported: false, parsed: true},
+		{raw: "pi v0.9.5-beta.1", supported: false, parsed: true},
+		{raw: "", supported: true, parsed: false},
+		{raw: "dev-local-build", supported: true, parsed: false},
+	}
+	for _, tc := range cases {
+		supported, parsed := PiVersionSupportsFullMode(tc.raw)
+		if supported != tc.supported || parsed != tc.parsed {
+			t.Errorf("PiVersionSupportsFullMode(%q) = (%v, %v), want (%v, %v)",
+				tc.raw, supported, parsed, tc.supported, tc.parsed)
+		}
+	}
+}
+
+func TestCheckPiFullModeVersion(t *testing.T) {
+	oldPi := versionProbe(t, "#!/bin/sh\necho 'pi 0.9.5'\n")
+	err := CheckPiFullModeVersion(t.Context(), oldPi, os.Environ())
+	unsupported, ok := errors.AsType[*PiVersionUnsupportedError](err)
+	if !ok {
+		t.Fatalf("CheckPiFullModeVersion(0.9.5) = %v, want *PiVersionUnsupportedError", err)
+	}
+	if unsupported.Detected != "pi 0.9.5" || unsupported.Minimum != PiFullModeMinVersion {
+		t.Fatalf("unexpected PiVersionUnsupportedError: %+v", unsupported)
+	}
+
+	newPi := versionProbe(t, "#!/bin/sh\necho 'pi 1.10.0'\n")
+	if err := CheckPiFullModeVersion(t.Context(), newPi, os.Environ()); err != nil {
+		t.Fatalf("CheckPiFullModeVersion(1.10.0) = %v, want nil", err)
+	}
+
+	devPi := versionProbe(t, "#!/bin/sh\necho 'dev-build'\n")
+	if err := CheckPiFullModeVersion(t.Context(), devPi, os.Environ()); err != nil {
+		t.Fatalf("CheckPiFullModeVersion(dev-build) = %v, want nil", err)
 	}
 }

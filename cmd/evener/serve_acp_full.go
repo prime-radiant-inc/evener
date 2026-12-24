@@ -19,12 +19,15 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/internal/acpprofile"
+	"primeradiant.com/evener/internal/commitprovenance"
 	"primeradiant.com/evener/internal/reviewmcp"
 )
 
@@ -52,7 +55,7 @@ type acpFullAdapter interface {
 	// prepareLaunch stages any harness-specific prompt/agent assets under
 	// sessionDir, adjusts cmd args/env, and returns any ACP session options
 	// needed to replace the vendor's built-in prompt and tools with Evener's.
-	prepareLaunch(cmd *exec.Cmd, profile acpprofile.Profile, sessionDir, sessionID, systemPrompt string, tools []reviewmcp.Tool) (acpFullLaunchSpec, error)
+	prepareLaunch(ctx context.Context, cmd *exec.Cmd, profile acpprofile.Profile, sessionDir, sessionID, systemPrompt string, tools []reviewmcp.Tool) (acpFullLaunchSpec, error)
 	// unwrapToolCall translates a vendor MCP wrapper or prefixed tool call
 	// into the canonical Evener tool name and argument JSON for transcript and
 	// UI display.
@@ -147,7 +150,7 @@ func setEnvValue(env *[]string, key, val string) {
 // plus a deterministic catalog of Evener's MCP tools.
 type antigravityFullAdapter struct{}
 
-func (antigravityFullAdapter) prepareLaunch(cmd *exec.Cmd, _ acpprofile.Profile, sessionDir, sessionID, systemPrompt string, tools []reviewmcp.Tool) (acpFullLaunchSpec, error) {
+func (antigravityFullAdapter) prepareLaunch(_ context.Context, cmd *exec.Cmd, _ acpprofile.Profile, sessionDir, sessionID, systemPrompt string, tools []reviewmcp.Tool) (acpFullLaunchSpec, error) {
 	if cmd == nil {
 		return acpFullLaunchSpec{}, errors.New("antigravity full-mode launch requires a command")
 	}
@@ -274,6 +277,47 @@ type acpFullHost struct {
 	eventsDone    chan struct{}
 }
 
+// acpFullLaunchConfig carries native Evener launch flags that apply to the
+// headless ToolsOnly host backing an ACP mode="full" session.
+type acpFullLaunchConfig struct {
+	pluginDirs         []string
+	skillsDirs         []string
+	mcpConfigs         []string
+	mcpInline          []string
+	systemPromptFile   string
+	systemPromptAppend []string
+	agentsDocPath      string
+	agentName          string
+	disableMemory      bool
+	nonInteractive     bool
+	manager            bool
+	preloadTools       []string
+	codeMode           bool
+	toolMode           string
+	commitProvenance   string
+	sandbox            string
+	sandboxNet         string
+	stateDirExplicit   bool
+	provisionSandbox   func(*execenv.LocalExecutionEnvironment, *agent.SessionConfig, string) error
+}
+
+// forChild derives the subset of launch configuration inherited by a full-mode
+// delegated child session.
+func (c acpFullLaunchConfig) forChild() acpFullLaunchConfig {
+	return acpFullLaunchConfig{
+		pluginDirs:       slices.Clone(c.pluginDirs),
+		skillsDirs:       slices.Clone(c.skillsDirs),
+		agentsDocPath:    c.agentsDocPath,
+		disableMemory:    c.disableMemory,
+		nonInteractive:   true,
+		commitProvenance: c.commitProvenance,
+		sandbox:          c.sandbox,
+		sandboxNet:       c.sandboxNet,
+		stateDirExplicit: c.stateDirExplicit,
+		provisionSandbox: c.provisionSandbox,
+	}
+}
+
 type acpFullHostOptions struct {
 	ctx                  context.Context
 	profile              acpprofile.Profile
@@ -286,6 +330,7 @@ type acpFullHostOptions struct {
 	isChild              bool
 	resumed              bool
 	treeRootID           string
+	launch               acpFullLaunchConfig
 	externalChildSession func(sessionID string) *agent.Session
 	externalCompaction   func(ctx context.Context, req agent.ExternalCompactionRequest) (string, error)
 	emit                 func(events.SessionEvent)
@@ -302,13 +347,26 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 	}
 	env := execenv.NewLocalExecutionEnvironment(opts.cwd)
 	env.LoginPATH, env.LoginPATHProbeError = execenv.LoginShellPATHProbe()
-	memoryStateRoot, err := userdirs.DefaultStateRoot()
-	if err != nil {
-		memoryStateRoot = ""
+	memoryStateRoot := ""
+	projectID := ""
+	if !opts.launch.disableMemory {
+		if root, rootErr := userdirs.DefaultStateRoot(); rootErr == nil {
+			memoryStateRoot = root
+		}
+		projectID = strings.TrimSpace(opts.memoryProjectID)
+		if projectID == "" && !opts.isChild {
+			projectID = resolveMemoryProjectID(env, opts.diagOut)
+		}
 	}
-	projectID := strings.TrimSpace(opts.memoryProjectID)
-	if projectID == "" && !opts.isChild {
-		projectID = resolveMemoryProjectID(env, opts.diagOut)
+	commitProv, err := commitprovenance.Normalize(opts.launch.commitProvenance)
+	if err != nil {
+		env.Cleanup()
+		return nil, fmt.Errorf("open full-tools host for %q: %w", opts.profile.ID, err)
+	}
+	mcpOAuthStoreRoot, storeRootErr := resolveSessionMCPOAuthStoreRoot(opts.stateDir, opts.launch.stateDirExplicit)
+	if storeRootErr != nil {
+		env.Cleanup()
+		return nil, fmt.Errorf("resolve MCP OAuth store root: %w", storeRootErr)
 	}
 	prof := provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{
 		HarnessID:        opts.profile.ID,
@@ -318,7 +376,11 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 	if !opts.isChild && adapter.supportsCompaction() {
 		externalCompaction = opts.externalCompaction
 	}
-	sess, err := agent.NewSession(nil, prof, env, agent.SessionConfig{
+	startKind := plugin.SessionStartKindStartup
+	if opts.resumed {
+		startKind = plugin.SessionStartKindResume
+	}
+	sessionCfg := agent.SessionConfig{
 		SessionID:            opts.sessionID,
 		LifetimeContext:      opts.ctx,
 		ToolsOnly:            true,
@@ -327,15 +389,64 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		ToolsOnlyTreeRootID:  opts.treeRootID,
 		ExternalChildSession: opts.externalChildSession,
 		StateDir:             opts.stateDir,
+		MCPOAuthStoreRoot:    mcpOAuthStoreRoot,
 		MemoryStateRoot:      memoryStateRoot,
 		MemoryProjectID:      projectID,
+		DisableMemory:        opts.launch.disableMemory,
 		DisableSubagents:     true,
-		NonInteractive:       opts.isChild,
+		NonInteractive:       opts.isChild || opts.launch.nonInteractive,
+		Manager:              !opts.isChild && opts.launch.manager,
+		SystemPromptFile:     opts.launch.systemPromptFile,
+		SystemPromptAppend:   slices.Clone(opts.launch.systemPromptAppend),
+		AgentsDocPath:        opts.launch.agentsDocPath,
+		AgentName:            opts.launch.agentName,
+		SkillsDirs:           slices.Clone(opts.launch.skillsDirs),
+		MCPConfigFiles:       slices.Clone(opts.launch.mcpConfigs),
+		MCPInline:            slices.Clone(opts.launch.mcpInline),
+		PluginDirs:           slices.Clone(opts.launch.pluginDirs),
+		PreloadTools:         slices.Clone(opts.launch.preloadTools),
+		CommitProvenance:     commitProv,
+		SessionStartKind:     startKind,
 		ExternalUpdateMeta:   opts.updateMeta,
 		ExternalTaskStore:    opts.tasks,
 		ExternalCompaction:   externalCompaction,
-	})
+	}
+	if err := applyCodeModeLaunchFlags(&sessionCfg, opts.launch.codeMode, opts.launch.toolMode, ""); err != nil {
+		env.Cleanup()
+		return nil, fmt.Errorf("open full-tools host for %q: %w", opts.profile.ID, err)
+	}
+	sandboxMode := opts.launch.sandbox
+	if strings.TrimSpace(sandboxMode) == "" {
+		sandboxMode = "off"
+	}
+	sandboxNet := opts.launch.sandboxNet
+	if strings.TrimSpace(sandboxNet) == "" {
+		sandboxNet = "on"
+	}
+	if err := cmdutil.ConfigureSandbox(&sessionCfg, sandboxMode, sandboxNet); err != nil {
+		env.Cleanup()
+		return nil, fmt.Errorf("open full-tools host for %q: %w", opts.profile.ID, err)
+	}
+	if opts.isChild && opts.treeRootID != "" {
+		env.SetScratchIdentity(opts.treeRootID, opts.sessionID)
+	} else if opts.resumed {
+		env.SetScratchIdentity(opts.sessionID, opts.sessionID)
+	}
+	provisionFn := opts.launch.provisionSandbox
+	if provisionFn == nil {
+		provisionFn = provisionSandbox
+	}
+	if err := provisionFn(env, &sessionCfg, env.WorkingDirectory()); err != nil {
+		env.Cleanup()
+		return nil, fmt.Errorf("provision sandbox for %q: %w", opts.profile.ID, err)
+	}
+	sess, err := agent.NewSession(nil, prof, env, sessionCfg)
 	if err != nil {
+		if opts.resumed {
+			_ = env.EndSessionScratch()
+		} else {
+			_ = env.DisposeSessionScratch()
+		}
 		env.Cleanup()
 		return nil, fmt.Errorf("open full-tools host for %q: %w", opts.profile.ID, err)
 	}
@@ -468,12 +579,144 @@ func shouldBridgeFullHostEvent(kind events.EventKind) bool {
 		events.EventSandboxEscalationResolved,
 		events.EventHookStart,
 		events.EventHookEnd,
+		events.EventPluginLoaded,
 		events.EventSkillActivated,
 		events.EventCodeCallActivity,
 		events.EventWarning:
 		return true
 	default:
 		return false
+	}
+}
+
+const maxCachedACPToolStates = 256
+
+type acpCachedToolState struct {
+	callID         string
+	internalCallID string
+	toolName       string
+	state          json.RawMessage
+	consumed       bool
+}
+
+// acpToolStateCache correlates structured Evener ToolState produced by
+// InvokeExternalTool during an MCP call with the corresponding terminal ACP
+// tool_call_update so Web and mobile clients render rich native tool cards
+// (diffs, shell exit codes, background job links, structured ask_user cards).
+// Entries carrying an explicit callID (claudecode/toolUseId) match strictly by
+// exact callID and never enter the anonymous per-tool FIFO queue, preventing a
+// failed call without ToolState from stealing a concurrent sibling's state.
+type acpToolStateCache struct {
+	mu     sync.Mutex
+	order  []*acpCachedToolState
+	byID   map[string]*acpCachedToolState
+	byTool map[string][]*acpCachedToolState
+}
+
+func newACPToolStateCache() *acpToolStateCache {
+	return &acpToolStateCache{
+		byID:   make(map[string]*acpCachedToolState),
+		byTool: make(map[string][]*acpCachedToolState),
+	}
+}
+
+func (c *acpToolStateCache) Record(callID, internalCallID, toolName string, state json.RawMessage) {
+	if c == nil || len(state) == 0 || len(state) > acpItemBytes {
+		return
+	}
+	trimmed := strings.TrimSpace(string(state))
+	if !strings.HasPrefix(trimmed, "{") {
+		return
+	}
+	entry := &acpCachedToolState{
+		callID:         strings.TrimSpace(callID),
+		internalCallID: strings.TrimSpace(internalCallID),
+		toolName:       strings.TrimSpace(toolName),
+		state:          append(json.RawMessage(nil), state...),
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.order) >= maxCachedACPToolStates {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		oldest.consumed = true
+		if oldest.callID != "" {
+			if c.byID[oldest.callID] == oldest {
+				delete(c.byID, oldest.callID)
+			}
+		} else {
+			c.compactToolLocked(oldest.toolName)
+		}
+	}
+	c.order = append(c.order, entry)
+	if entry.callID != "" {
+		c.byID[entry.callID] = entry
+	} else if entry.toolName != "" {
+		c.byTool[entry.toolName] = append(c.byTool[entry.toolName], entry)
+	}
+}
+
+func (c *acpToolStateCache) Take(callID, toolName string) (json.RawMessage, string) {
+	if c == nil {
+		return nil, ""
+	}
+	callID = strings.TrimSpace(callID)
+	toolName = strings.TrimSpace(toolName)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if callID != "" {
+		if entry, ok := c.byID[callID]; ok {
+			delete(c.byID, callID)
+			if !entry.consumed {
+				entry.consumed = true
+				return append(json.RawMessage(nil), entry.state...), entry.internalCallID
+			}
+		}
+	}
+	if toolName != "" {
+		queue := c.byTool[toolName]
+		for len(queue) > 0 {
+			entry := queue[0]
+			queue = queue[1:]
+			if entry.consumed {
+				continue
+			}
+			entry.consumed = true
+			if len(queue) == 0 {
+				delete(c.byTool, toolName)
+			} else {
+				c.byTool[toolName] = queue
+			}
+			return append(json.RawMessage(nil), entry.state...), entry.internalCallID
+		}
+		delete(c.byTool, toolName)
+	}
+	return nil, ""
+}
+
+func (c *acpToolStateCache) Reset() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.byID)
+	clear(c.byTool)
+	c.order = c.order[:0]
+}
+
+func (c *acpToolStateCache) compactToolLocked(toolName string) {
+	if toolName == "" {
+		return
+	}
+	queue := c.byTool[toolName]
+	for len(queue) > 0 && queue[0].consumed {
+		queue = queue[1:]
+	}
+	if len(queue) == 0 {
+		delete(c.byTool, toolName)
+	} else {
+		c.byTool[toolName] = queue
 	}
 }
 

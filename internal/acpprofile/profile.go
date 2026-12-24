@@ -45,6 +45,33 @@ func (p Profile) MCPToolsEnabled() bool { return p.mcpTools || p.mcpMode == MCPM
 // built-in prompt, tools, and subagents with Evener's native tools-only host.
 func (p Profile) FullToolsMode() bool { return p.mcpMode == MCPModeFull }
 
+// MCPMode returns the effective MCP mode for this profile ("traditional" or
+// "full").
+func (p Profile) MCPMode() string {
+	if p.mcpMode == MCPModeFull {
+		return MCPModeFull
+	}
+	return MCPModeTraditional
+}
+
+// FullModeSupported reports whether an ACP harness with the given profile id
+// or underlying agent name has a full-tools adapter.
+func FullModeSupported(id, agent string) bool {
+	switch {
+	case id == "antigravity" || agent == "agy":
+		return true
+	case id == "claude" || agent == "claude":
+		return true
+	case id == "pi" || agent == "pi":
+		return true
+	default:
+		return false
+	}
+}
+
+// SupportsFullMode reports whether this profile has a full-tools adapter.
+func (p Profile) SupportsFullMode() bool { return FullModeSupported(p.ID, p.Agent) }
+
 // MCPChildren returns the harness ids this profile's [mcp.<id>] block names as
 // child surfaces. It is the configured allowlist, not a check of what is
 // installed; discovery never strips an id.

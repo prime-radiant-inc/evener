@@ -27,8 +27,10 @@ import (
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/commitprovenance"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/plugins"
@@ -543,13 +545,66 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		*acpHarness = profile
 	}
 	if *acpHarness != "" {
-		if err := validateACPLaunch(fs); err != nil {
+		acpFullMode := false
+		if resuming {
+			acpFullMode = resumedMeta.MCPMode == acpprofile.MCPModeFull
+		} else if root, rootErr := userdirs.DefaultStateRoot(); rootErr == nil {
+			if p, lookupErr := acpprofile.Lookup(root, *acpHarness); lookupErr == nil {
+				acpFullMode = p.FullToolsMode()
+			}
+		}
+		if err := validateACPLaunch(fs, acpFullMode); err != nil {
 			return err
 		}
 		if resuming {
 			wd = resumedMeta.EnvInfo.WorkingDir
 		}
-		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions, envvars.EVENERACPDiagnosticFile.Getenv())
+		var fullCfg acpFullLaunchConfig
+		if acpFullMode {
+			var selectedPluginDirs []string
+			if !resuming {
+				resolvePlugins := deps.resolvePlugins
+				if resolvePlugins == nil {
+					resolvePlugins = func(ctx context.Context, explicit []string, enabled *[]string) (plugins.LaunchPluginResolution, error) {
+						return pluginManager.ResolveForLaunch(ctx, explicit, enabled)
+					}
+				}
+				resolvedPlugins, resolveErr := resolvePlugins(ctx, []string(lf.pluginDirs), lf.enabledPlugins.Value())
+				if fatal := fatalLaunchPluginError(resolveErr, lf.enabledPlugins.Value()); fatal != nil {
+					return fatal
+				}
+				if resolveErr != nil {
+					_, _ = fmt.Fprintf(logOut, "warning: listing installed plugins: %v\n", resolveErr)
+				}
+				renderLaunchPluginDiagnostics(logOut, resolvedPlugins.Diagnostics)
+				if err := resolvedPlugins.ValidateSelection(); err != nil {
+					return err
+				}
+				selectedPluginDirs = resolvedPlugins.SelectedDirs
+			}
+			fullCfg = acpFullLaunchConfig{
+				pluginDirs:         selectedPluginDirs,
+				skillsDirs:         []string(lf.skillsDirs),
+				mcpConfigs:         []string(lf.mcpConfigs),
+				mcpInline:          []string(lf.mcpServers),
+				systemPromptFile:   *lf.systemPrompt,
+				systemPromptAppend: []string(lf.systemPromptAppend),
+				agentsDocPath:      *agentsDoc,
+				agentName:          *lf.agentName,
+				disableMemory:      *lf.disableMemory,
+				nonInteractive:     *nonInteractive,
+				manager:            *managerMode,
+				preloadTools:       []string(lf.preloadTools),
+				codeMode:           *lf.codeMode,
+				toolMode:           *lf.toolMode,
+				commitProvenance:   *lf.commitProvenance,
+				sandbox:            *lf.sandbox,
+				sandboxNet:         *lf.sandboxNet,
+				stateDirExplicit:   *lf.stateDir != "",
+				provisionSandbox:   deps.provisionSandbox,
+			}
+		}
+		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions, envvars.EVENERACPDiagnosticFile.Getenv(), fullCfg)
 	}
 	configuredHubToken := envvars.EVENERHubToken.Getenv()
 	bindAddr, err := checkServeTokenAddress(*addr, configuredHubToken, deps.resolveTCPAddr)
