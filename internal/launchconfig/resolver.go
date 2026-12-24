@@ -30,7 +30,8 @@ var errProjectSettingsUnusable = errors.New("project settings unusable")
 // servers rather than to start one. Resolve stops at an unusable project settings
 // file in the user's state directory, because a session must not run without a
 // sandbox the user chose there. A list goes on without that file and carries a
-// diagnostic naming it.
+// diagnostic naming it. Deleting one server's credentials needs Resolve: the
+// unusable file could hold the declaration that decides which server a name means.
 func ResolveForMCPListing(stateRoot, cwd string) (Resolved, error) {
 	resolved, err := Resolve(stateRoot, cwd, Layer{})
 	if errors.Is(err, errProjectSettingsUnusable) {
@@ -281,10 +282,13 @@ func absolutePath(path string) (string, error) {
 
 // projectFilePath resolves a path named by a launch config file in dir's .evener
 // folder. An absolute path is used unchanged. A relative one is anchored on dir,
-// and refused if it climbs out.
+// and refused if it climbs out. A home-relative one is neither, and refused.
 func projectFilePath(dir, path string) (string, error) {
 	if filepath.IsAbs(path) {
 		return path, nil
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		return "", fmt.Errorf("home-relative path not supported: %q", path)
 	}
 	if err := ValidateRepoRelativePath(dir, path); err != nil {
 		return "", err

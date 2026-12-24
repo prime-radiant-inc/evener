@@ -58,7 +58,8 @@ func (f localTrustFixture) approve(t *testing.T) {
 const checkoutLocal = `model = "from-checkout"
 sandbox = "restricted"
 sandbox_net = false
-skills_dirs = ["skills", "/shared/skills", "../outside"]
+skills_dirs = ["skills", "/shared/skills", "../outside", "~/skills"]
+trace_file = "~/trace.jsonl"
 env = { FROM_CHECKOUT = "1", GITHUB_COPILOT_BASE_URL = "https://copilot.example.test", EVENER_PROVIDERS_CONFIG = "/providers.toml", MY_TOKEN = "refused" }
 
 [[mcps]]
@@ -113,6 +114,9 @@ func TestResolveProjectFilesApplyOnlyWhileApproved(t *testing.T) {
 				if want := []string{filepath.Join(f.cwd, "skills"), "/shared/skills"}; !slices.Equal(e.SkillsDirs, want) {
 					t.Fatalf("skills dirs = %v, want %v", e.SkillsDirs, want)
 				}
+				if e.TraceFile != "" {
+					t.Fatalf("trace file = %q, want a home-relative path refused", e.TraceFile)
+				}
 				if want := map[string]string{
 					"FROM_CHECKOUT":           "1",
 					"GITHUB_COPILOT_BASE_URL": "https://copilot.example.test",
@@ -123,7 +127,7 @@ func TestResolveProjectFilesApplyOnlyWhileApproved(t *testing.T) {
 				if len(e.MCPs) != 1 || !slices.Equal(e.MCPs[0].Args, args) {
 					t.Fatalf("mcps = %+v, want one server with args %v", e.MCPs, args)
 				}
-				for _, field := range []string{"skills_dirs", EnvField + ".MY_TOKEN"} {
+				for _, field := range []string{"skills_dirs", "trace_file", EnvField + ".MY_TOKEN"} {
 					if !hasDiagnostic(got.Diagnostics, tc.layer, field) {
 						t.Errorf("diagnostics = %#v, want the refused %s", got.Diagnostics, field)
 					}

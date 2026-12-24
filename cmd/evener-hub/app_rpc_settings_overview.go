@@ -130,7 +130,7 @@ func settingsMCPOverview(ctx context.Context, mcpAuth *hubMCPAuthController) *ap
 // returned alongside the partial inputs so callers that delete credentials can
 // refuse while the overview can still show its partial rows and diagnostic.
 func mcpOverviewResolveInputs(cfg hubcore.WebConfig, dir string, tolerantOAuth bool, targetServer string) (mcpresolve.Inputs, []string, error) {
-	configFiles, inlineSpecs, launchEnv, pluginDirs, diagnostics, launchErr := mcpOverviewLaunchSources(cfg, dir)
+	configFiles, inlineSpecs, launchEnv, pluginDirs, diagnostics, launchErr := mcpOverviewLaunchSources(cfg, dir, targetServer)
 	if cfg.MCPConfigPath != "" {
 		if _, err := os.Stat(cfg.MCPConfigPath); err == nil {
 			configFiles = append(configFiles, cfg.MCPConfigPath)
@@ -177,13 +177,13 @@ func mcpOverviewDiscoveryEnv(dir string) execenv.ExecutionEnvironment {
 // returns the diagnostic for the overview's partial rows; named logout must
 // propagate the error so a malformed launch layer cannot hide an overriding
 // server.
-func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir string) (configFiles, inlineSpecs []string, launchEnv map[string]string, pluginDirs []string, diagnostics []string, err error) {
+func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir, targetServer string) (configFiles, inlineSpecs []string, launchEnv map[string]string, pluginDirs []string, diagnostics []string, err error) {
 	root := hubLaunchConfigRoot(cfg)
 	if root == "" {
 		return nil, nil, nil, nil, nil, nil
 	}
 
-	resolved, err := mcpOverviewResolveLaunch(root, dir)
+	resolved, err := mcpOverviewResolveLaunch(root, dir, targetServer)
 	if err != nil {
 		return nil, nil, nil, nil, []string{fmt.Sprintf("launch config: %v", err)}, err
 	}
@@ -198,8 +198,10 @@ func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir string) (configFiles, i
 // mcpOverviewResolveLaunch resolves the launch layers a session started in dir
 // would use. A non-empty directory that does not exist or is not a directory is
 // refused so a stale path cannot silently narrow the launch layers to the
-// user-global ones; only a genuinely empty directory uses ResolveUserOnly.
-func mcpOverviewResolveLaunch(root, dir string) (launchconfig.Resolved, error) {
+// user-global ones; only a genuinely empty directory uses ResolveUserOnly. For a
+// targetServer, whose credentials a logout will delete, every layer that could
+// declare it must be readable.
+func mcpOverviewResolveLaunch(root, dir, targetServer string) (launchconfig.Resolved, error) {
 	if dir == "" {
 		return launchconfig.ResolveUserOnly(root, launchconfig.Layer{})
 	}
@@ -209,6 +211,9 @@ func mcpOverviewResolveLaunch(root, dir string) (launchconfig.Resolved, error) {
 	}
 	if !info.IsDir() {
 		return launchconfig.Resolved{}, errors.New("MCP working directory is not a directory")
+	}
+	if targetServer != "" {
+		return launchconfig.Resolve(root, dir, launchconfig.Layer{})
 	}
 	return launchconfig.ResolveForMCPListing(root, dir)
 }

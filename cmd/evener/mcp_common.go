@@ -129,6 +129,9 @@ func (o *mcpCommonOptions) resolveConfigsInMode(ctx context.Context, dir string,
 	return o.resolveConfigsInModeForServer(ctx, dir, tolerantOAuth, "")
 }
 
+// resolveConfigsInModeForServer resolves the server set. A targetServer is the
+// one server whose credentials a logout will delete, so every launch layer that
+// could declare it must be readable.
 func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, dir string, tolerantOAuth bool, targetServer string) (mcpresolve.Result, error) {
 	if dir == "" {
 		workingDir, err := o.workingDir()
@@ -154,10 +157,14 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 			resolved launchconfig.Resolved
 			err      error
 		)
-		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
-			resolved, err = launchconfig.ResolveForMCPListing(launchRoot, dir)
-		} else {
+		info, statErr := os.Stat(dir)
+		switch {
+		case statErr != nil || !info.IsDir():
 			resolved, err = launchconfig.ResolveUserOnly(launchRoot, launchconfig.Layer{})
+		case targetServer != "":
+			resolved, err = launchconfig.Resolve(launchRoot, dir, launchconfig.Layer{})
+		default:
+			resolved, err = launchconfig.ResolveForMCPListing(launchRoot, dir)
 		}
 		if err != nil {
 			return mcpresolve.Result{}, fmt.Errorf("launch config: %w", err)

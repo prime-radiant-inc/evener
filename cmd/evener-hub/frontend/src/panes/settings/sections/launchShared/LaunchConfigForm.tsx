@@ -247,8 +247,9 @@ export function LaunchConfigForm({
   // validateScalarPathFields mirrors assets/launchconfig.js's validate()
   // item (1): every path-kind scalar input not currently inactive due to
   // prompt-mode. A stored project path may be relative to the project, which
-  // evener/path/validate cannot judge, so one the user has not changed is left
-  // out rather than blocking the save of another field. pathList/mcpServerList entries are validated once, at
+  // evener/path/validate cannot judge (it knows only absolute and home-relative
+  // paths), so one the user has not changed is left out rather than blocking
+  // the save of another field. pathList/mcpServerList entries are validated once, at
   // add-time, in their own field components instead of re-validated here -
   // a deliberate scope simplification from the legacy's own defensive
   // re-validation pass (see this task's own report).
@@ -264,7 +265,7 @@ export function LaunchConfigForm({
       const raw = (state.scalars[opt.wireField] ?? "").trim();
       if (!raw) continue;
       const unchanged = raw === seed.baseline.scalars[opt.wireField]?.trim();
-      if (layer === "project" && unchanged && !raw.startsWith("/")) continue;
+      if (layer === "project" && unchanged && !/^(\/|~(\/|$))/.test(raw)) continue;
       const result = await validatePath(raw, schemaPathKind(opt.pathKind));
       if (!result.valid) errors[opt.wireField] = result.error || "invalid path";
     }

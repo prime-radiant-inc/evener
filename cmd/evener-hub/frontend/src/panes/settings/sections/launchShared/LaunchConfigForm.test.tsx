@@ -324,6 +324,26 @@ describe("validation blocks save", () => {
     );
   });
 
+  test("a stored home-relative project path is still validated", async () => {
+    const user = userEvent.setup();
+    connectReadyFakeClient();
+    const validatePath = vi.fn().mockResolvedValue({ path: "", valid: false, error: "validator-refusal" });
+    const onSave = vi.fn().mockResolvedValue(RESOLVED);
+    render(
+      <LaunchConfigForm
+        options={OPTIONS}
+        layer="project"
+        current={{ traceFile: "~/trace.jsonl" }}
+        successToast="Project launch settings saved"
+        validatePath={validatePath}
+        onSave={onSave}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await waitFor(() => expect(validatePath).toHaveBeenCalledWith("~/trace.jsonl", "output-file"));
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   test("a picked path-kind value reaches onSave once it validates", async () => {
     const user = userEvent.setup();
     const fake = connectReadyFakeClient();
