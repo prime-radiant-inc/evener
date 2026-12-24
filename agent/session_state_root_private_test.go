@@ -35,13 +35,7 @@ func TestNewSessionTightensItsStateRootToOwnerOnly(t *testing.T) {
 			cfg.StateDir = tc.stateDir
 			s := newSession(t, withConfig(cfg))
 			defer s.Close()
-			info, err := os.Stat(tc.root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := info.Mode().Perm(); got != 0o700 {
-				t.Fatalf("state root %s mode = %#o, want 0700", tc.root, got)
-			}
+			assertOwnerOnlyDir(t, tc.root)
 		})
 	}
 }
@@ -57,13 +51,7 @@ func TestRestoredSessionTightensItsStateRootToOwnerOnly(t *testing.T) {
 	}
 	restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{})
 	defer restored.Close()
-	info, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o700 {
-		t.Fatalf("state root mode after restore = %#o, want 0700", got)
-	}
+	assertOwnerOnlyDir(t, dir)
 }
 
 // Native memory lives under the default state root whatever state dir the
