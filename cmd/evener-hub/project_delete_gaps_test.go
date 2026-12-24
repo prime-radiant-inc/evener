@@ -252,3 +252,34 @@ func TestRemoveFlatProjectSessionArtifactsPreservesDirs(t *testing.T) {
 		t.Fatal("directory should be preserved")
 	}
 }
+
+// An attention checkpoint written while its session is being deleted goes with
+// the session: it repeats messages from the transcript.
+func TestRemoveFlatProjectSessionArtifactsRemovesACheckpointWrittenMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	sessionID, err := identifier.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(dir, sessionID+schema.SessionTranscriptSuffix)
+	checkpoint := transcript + schema.SessionAttentionCheckpointSuffix
+	if err := os.WriteFile(transcript, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remove := removeProjectSessionFile
+	t.Cleanup(func() { removeProjectSessionFile = remove })
+	removeProjectSessionFile = func(path string) error {
+		if path == transcript {
+			if err := os.WriteFile(checkpoint, []byte("data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return remove(path)
+	}
+	if err := removeFlatProjectSessionArtifacts(dir, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(checkpoint); !os.IsNotExist(err) {
+		t.Errorf("checkpoint after the delete: %v, want it gone", err)
+	}
+}

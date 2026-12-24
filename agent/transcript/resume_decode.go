@@ -15,8 +15,9 @@ import (
 // error itself, so none of the sequential scan's guarantees move.
 
 // resumeDecodeMaxWorkers caps the decode pool. The decode is memory-bandwidth
-// bound well before a wide host's core count, and each worker holds one raw
-// entry line, so this cap bounds what the pool costs the rest of the process.
+// bound well before a wide host's core count, and each worker holds one batch
+// of raw entry lines, so this cap bounds what the pool costs the rest of the
+// process.
 const resumeDecodeMaxWorkers = 16
 
 // resumeDecodeInFlightBytes bounds the raw entry lines the scan holds for
@@ -158,14 +159,18 @@ func newResumeDecoder(workers int, supersede func(*Entry)) *resumeDecoder {
 }
 
 // submit adds line, the next entry line in file order, to the batch being
-// gathered and hands a full batch to a worker. The caller must not touch line
-// afterwards.
+// gathered and hands a full batch to a worker. Only a handed-over batch is
+// charged to the budget, so the one being gathered never reaches the size of a
+// batch. The caller must not touch line afterwards.
 func (d *resumeDecoder) submit(line []byte) {
-	if d.batch.size > 0 && d.batch.size+int64(len(line)) > resumeDecodeBatchBytes {
+	if d.batch.size+int64(len(line)) > resumeDecodeBatchBytes {
 		d.flush()
 	}
 	d.batch.lines = append(d.batch.lines, line)
 	d.batch.size += int64(len(line))
+	if d.batch.size >= resumeDecodeBatchBytes {
+		d.flush()
+	}
 }
 
 func (d *resumeDecoder) flush() {

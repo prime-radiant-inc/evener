@@ -1598,12 +1598,13 @@ func (c *delegateTreeController) sessionSubtreeStatuses(now time.Time, sessionID
 	statuses := make([]DelegateStatusInfo, 0, len(ids))
 	for _, id := range ids {
 		aggregate := c.durable[id]
-		if kept, ok := c.settledStatuses[id]; ok && kept.aggregate == aggregate && c.live[id] == nil {
+		settled := c.live[id] == nil && !aggregate.CurrentRunOpen
+		if kept, ok := c.settledStatuses[id]; settled && ok && kept.aggregate == aggregate {
 			statuses = append(statuses, kept.status)
 			continue
 		}
 		status := delegateStatusInfoFromSnapshot(now, c.rootSessionID, c.captureDelegateSnapshotLocked(id))
-		if c.live[id] == nil && !aggregate.CurrentRunOpen {
+		if settled {
 			c.settledStatuses[id] = settledDelegateStatus{aggregate: aggregate, status: status}
 		} else {
 			delete(c.settledStatuses, id)
@@ -1810,20 +1811,11 @@ func delegateDisplayIntent(live, folded string) string {
 
 // captureDelegateSnapshot projects one aggregate. The store replaces an
 // aggregate an event reaches and never edits one in place, so the snapshot
-// shares its terminal packet, which is read-only to every holder.
+// shares its outcome and terminal packet, which are read-only to every holder.
 func captureDelegateSnapshot(aggregate *delegatestore.Aggregate) delegateSnapshot {
 	lifecycle := delegateLifecycleRunning
 	if aggregate.Phase == delegatestore.PhaseIdle || aggregate.Phase == delegatestore.PhaseClosed {
 		lifecycle = delegateLifecycleIdle
-	}
-	var outcome *delegatestore.Outcome
-	if aggregate.LatestOutcome != nil {
-		value := *aggregate.LatestOutcome
-		if aggregate.LatestOutcome.Resumable != nil {
-			resumable := *aggregate.LatestOutcome.Resumable
-			value.Resumable = &resumable
-		}
-		outcome = &value
 	}
 	return delegateSnapshot{
 		id:                         aggregate.DelegateID,
@@ -1843,7 +1835,7 @@ func captureDelegateSnapshot(aggregate *delegatestore.Aggregate) delegateSnapsho
 		latestProductiveActivityAt: aggregate.LatestActivityAt,
 		pendingStopSeq:             aggregate.PendingStopSeq,
 		pendingStopAt:              aggregate.PendingStopAt,
-		lastOutcome:                outcome,
+		lastOutcome:                aggregate.LatestOutcome,
 		latestPacket:               aggregate.LatestPacket,
 		latestIntent:               aggregate.LatestIntent,
 	}

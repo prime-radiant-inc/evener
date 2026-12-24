@@ -95,8 +95,8 @@ Do not read a file or journal to answer a small question:
 
 ### Return the heap when the work ends
 
-The collector runs on allocation, so a process that finishes a burst and then
-waits keeps the burst's heap. Hubs and session daemons collect once after a quiet
+Allocation drives the collector, so a process that finishes a burst and then
+waits is slow to give the burst's heap back. Hubs and session daemons collect once after a quiet
 interval and return what they no longer use
 ([cmd/evener/quiet_memory.go](../../cmd/evener/quiet_memory.go)). That returns
 free memory only. A cache nobody reads still needs its own exit, and long-lived

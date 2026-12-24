@@ -40,7 +40,6 @@ type attentionCheckpoint struct {
 // follow it.
 type attentionCheckpointHeader struct {
 	Version   int       `json:"version"`
-	SessionID string    `json:"session_id"`
 	Offset    int64     `json:"offset"`
 	Size      int64     `json:"size"`
 	ModTime   time.Time `json:"mod_time"`
@@ -84,7 +83,7 @@ func readCheckpointedAttentionFold(path, sessionID string) (delegateAttentionFol
 	}
 	if consumed-from >= attentionCheckpointMinBytes {
 		// Losing a checkpoint costs the next read its time and nothing else.
-		_ = saveAttentionCheckpoint(path, f, info, sessionID, consumed, lines)
+		_ = saveAttentionCheckpoint(path, f, info, consumed, lines)
 	}
 	return fold, consumed, nil
 }
@@ -107,7 +106,7 @@ func loadAttentionCheckpoint(path string, f *os.File, info os.FileInfo, sessionI
 		return empty
 	}
 	hash := sha256.Sum256(lines)
-	if header.Version != attentionCheckpointVersion || header.SessionID != sessionID || !bytes.Equal(header.LinesHash, hash[:]) {
+	if header.Version != attentionCheckpointVersion || !bytes.Equal(header.LinesHash, hash[:]) {
 		return empty
 	}
 	if !header.describes(f, info) {
@@ -135,14 +134,14 @@ func (h attentionCheckpointHeader) describes(f *os.File, info os.FileInfo) bool 
 	return err == nil && bytes.Equal(tail, h.Tail)
 }
 
-func saveAttentionCheckpoint(path string, f *os.File, info os.FileInfo, sessionID string, offset int64, lines []byte) error {
+func saveAttentionCheckpoint(path string, f *os.File, info os.FileInfo, offset int64, lines []byte) error {
 	tail, err := delegateAttentionFoldTail(f, offset)
 	if err != nil {
 		return err
 	}
 	hash := sha256.Sum256(lines)
 	header, err := json.Marshal(attentionCheckpointHeader{
-		Version: attentionCheckpointVersion, SessionID: sessionID, Offset: offset,
+		Version: attentionCheckpointVersion, Offset: offset,
 		Size: info.Size(), ModTime: info.ModTime(), Tail: tail, LinesHash: hash[:],
 	})
 	if err != nil {

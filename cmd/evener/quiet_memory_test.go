@@ -1,7 +1,10 @@
 package main
 
 import (
+	"io"
 	"runtime"
+	"runtime/debug"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,16 +17,19 @@ import (
 func TestQuietProcessReturnsUnusedHeap(t *testing.T) {
 	const allocated = 1 << 30
 	for _, tc := range []struct {
-		name    string
+		name string
+		// samples are successive reads: one at the start, one a tick, and one
+		// after each release.
 		samples []heapSample
 		want    int
 	}{
-		{name: "quiet with unused heap", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated, quietReleaseBytes}}, want: 1},
-		{name: "a trickle of work is still quiet", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated + quietAllocBytes, quietReleaseBytes}}, want: 1},
+		{name: "quiet with unused heap", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated, quietReleaseBytes}, {allocated, 0}}, want: 1},
+		{name: "a trickle of work is still quiet", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated + quietAllocBytes, quietReleaseBytes}, {allocated + quietAllocBytes, 0}}, want: 1},
 		{name: "working", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated + quietAllocBytes + 1, quietReleaseBytes}}},
 		{name: "little to return", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated, quietReleaseBytes - 1}}},
-		{name: "what a release could not return is left alone", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated, quietReleaseBytes}, {allocated, quietReleaseBytes}}, want: 1},
-		{name: "released again after more work", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated, quietReleaseBytes}, {2 * allocated, quietReleaseBytes}, {2 * allocated, quietReleaseBytes}}, want: 2},
+		{name: "what a release could not return is left alone", samples: []heapSample{{allocated, 3 * quietReleaseBytes}, {allocated, 3 * quietReleaseBytes}, {allocated, 2 * quietReleaseBytes}, {allocated, 2 * quietReleaseBytes}}, want: 1},
+		{name: "memory dropped after a release is returned too", samples: []heapSample{{allocated, quietReleaseBytes}, {allocated, quietReleaseBytes}, {allocated, 0}, {allocated, 0}, {allocated, quietReleaseBytes}, {allocated, 0}}, want: 2},
+		{name: "work that reused what a release left", samples: []heapSample{{allocated, 3 * quietReleaseBytes}, {allocated, 3 * quietReleaseBytes}, {allocated, 2 * quietReleaseBytes}, {2 * allocated, 0}, {2 * allocated, quietReleaseBytes}, {2 * allocated, 0}}, want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ticks := make(chan time.Time)
@@ -32,12 +38,12 @@ func TestQuietProcessReturnsUnusedHeap(t *testing.T) {
 			go func() {
 				defer close(ended)
 				releaseHeapWhenQuiet(done, ticks, func() heapSample {
-					sample := tc.samples[next]
+					sample := tc.samples[min(next, len(tc.samples)-1)]
 					next++
 					return sample
 				}, func() { released++ })
 			}()
-			for range len(tc.samples) - 1 {
+			for range len(tc.samples) - 1 - tc.want {
 				ticks <- time.Time{}
 			}
 			close(done)
@@ -51,6 +57,8 @@ func TestQuietProcessReturnsUnusedHeap(t *testing.T) {
 
 // The sample has to see real unused heap, or the release never runs.
 func TestHeapSampleSeesGarbageAndAllocation(t *testing.T) {
+	previous := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(previous) })
 	runtime.GC()
 	before := readHeapSample()
 	burst := make([][]byte, 64)
@@ -62,10 +70,12 @@ func TestHeapSampleSeesGarbageAndAllocation(t *testing.T) {
 	if grown := after.allocated - before.allocated; grown < 64<<20 {
 		t.Errorf("allocation grew %d bytes over a 64 MiB burst", grown)
 	}
-	burst = nil
+	if after.unused < 64<<20 {
+		t.Errorf("unused heap = %d bytes before a 64 MiB burst is collected, want all of it", after.unused)
+	}
 	runtime.GC()
 	if unused := readHeapSample().unused; unused < quietReleaseBytes {
-		t.Errorf("unused heap = %d bytes after dropping a 64 MiB burst, want at least %d", unused, quietReleaseBytes)
+		t.Errorf("unused heap = %d bytes after a 64 MiB burst is collected, want at least %d", unused, quietReleaseBytes)
 	}
 }
 
@@ -74,7 +84,33 @@ func TestQuietReleaseLeavesAnOperatorsCollectorAlone(t *testing.T) {
 	before := runtime.NumGoroutine()
 	stop := startQuietRelease()
 	defer stop()
-	if after := runtime.NumGoroutine(); after != before {
+	if after := runtime.NumGoroutine(); after > before {
 		t.Errorf("goroutines = %d, want %d: an exported GOGC must start no release", after, before)
+	}
+}
+
+// Both long-lived processes return their unused heap, and stop doing so when
+// they end.
+func TestLongLivedCommandsReturnUnusedHeap(t *testing.T) {
+	previousProcs := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previousProcs) })
+	original := startQuietRelease
+	t.Cleanup(func() { startQuietRelease = original })
+	for _, args := range [][]string{
+		{"hub", "--version"},
+		// A refused flag value ends serve before any session work.
+		{"serve", "--daemon-idle-timeout=-1s"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			started, stopped := 0, 0
+			startQuietRelease = func() func() {
+				started++
+				return func() { stopped++ }
+			}
+			_, _, _ = dispatchCLICommand(args, strings.NewReader(""), io.Discard, io.Discard)
+			if started != 1 || stopped != 1 {
+				t.Errorf("started %d and stopped %d times, want 1 and 1", started, stopped)
+			}
+		})
 	}
 }

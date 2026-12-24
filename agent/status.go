@@ -560,6 +560,8 @@ func delegateFrameStatusInfo(now time.Time, rootID string, row delegateSnapshot)
 	return out
 }
 
+// delegateStatusInfo shares the terminal packet's report with row, so both are
+// read-only.
 func delegateStatusInfo(now time.Time, rootID string, row delegateSnapshot, boundedMetadata bool) DelegateStatusInfo {
 	descriptor := row.descriptor
 	timing := projectDelegateStatus(now, row)
@@ -613,11 +615,11 @@ func delegateStatusInfo(now time.Time, rootID string, row delegateSnapshot, boun
 	}
 	if packet := row.latestPacket; packet != nil {
 		out.PacketKind = string(packet.Kind)
-		out.Message = append(json.RawMessage(nil), packet.Message...)
-		out.StructuredResult = append(json.RawMessage(nil), packet.StructuredResult...)
+		out.Message = packet.Message
+		out.StructuredResult = packet.StructuredResult
 		out.StructuredValid = appwire.ClonePointer(packet.StructuredResultValid)
 		out.StructuredReason = packet.StructuredResultReason
-		out.Warnings = append([]string(nil), packet.Warnings...)
+		out.Warnings = packet.Warnings
 		// The activity read bounds the payload with the same helper, so a pushed
 		// frame omits the same usage and worktree -- and, like the read, never
 		// parses an oversized document at all. Detailed status asks for a

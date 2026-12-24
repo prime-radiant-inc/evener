@@ -179,10 +179,10 @@ type delegateAttentionFoldMemo struct {
 var delegateAttentionFoldCache = foldcache.New[delegateAttentionFoldMemo](delegateAttentionFoldCacheEntries)
 
 // extendDelegateAttentionFold is the Extend delegateAttentionFoldCache reads a
-// transcript through. Every call refolds from byte zero and fromOffset/prior go
-// unused, although the fold itself could resume (extendDelegateAttention is a
-// left fold); the cache pays for itself by skipping the read entirely while a
-// transcript is unchanged, the hot case in the per-click status sweeps. The
+// transcript through. fromOffset and prior go unused: a changed transcript is
+// read from its checkpoint, when it has one, and the cache pays for itself by
+// skipping the read entirely while a transcript is unchanged, the hot case in
+// the per-click status sweeps. The
 // ctx an Extend call runs with is detached from every caller by
 // foldcache.Get, so there is no cancellation to check mid-read.
 func extendDelegateAttentionFold(expectedSessionID string) foldcache.Extend[delegateAttentionFoldMemo] {

@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -551,4 +552,19 @@ func TestResumeDecodeBudgetProceedsUnderTheLimit(t *testing.T) {
 			t.Fatalf("budget used = %d, want 100", used)
 		}
 	})
+}
+
+// A line as large as a batch is charged to the budget before the scan reads
+// another, so the gathered batch never adds a maximum-size record to what the
+// budget bounds.
+func TestResumeDecodeHandsAnOversizedLineStraightOver(t *testing.T) {
+	d := newResumeDecoder(1, nil)
+	d.submit(bytes.Repeat([]byte("x"), resumeDecodeBatchBytes+1))
+	held := len(d.batch.lines)
+	if _, err := d.finish(); err == nil {
+		t.Error("a line that is no entry decoded")
+	}
+	if held != 0 {
+		t.Errorf("%d oversized lines wait uncharged in the batch, want none", held)
+	}
 }

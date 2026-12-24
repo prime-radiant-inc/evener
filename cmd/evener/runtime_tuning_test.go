@@ -437,7 +437,7 @@ func TestServeEntryPointLimitsProcessors(t *testing.T) {
 	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
 
 	// A refused flag value ends serve before any session work.
-	if err := runServeDaemon([]string{"--daemon-idle-timeout=-1s"}); err == nil {
+	if _, _, err := dispatchCLICommand([]string{"serve", "--daemon-idle-timeout=-1s"}, strings.NewReader(""), io.Discard, io.Discard); err == nil {
 		t.Fatal("serve accepted a negative idle timeout")
 	}
 	if got := runtime.GOMAXPROCS(0); got != serveMaxProcs {

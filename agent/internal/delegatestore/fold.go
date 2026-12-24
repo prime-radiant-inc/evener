@@ -621,6 +621,8 @@ func applySubtreeStopCompleted(state State, event Event) error {
 	}
 
 	for _, aggregate := range state {
+		// Any other aggregate is shared with the accepted state, and the filter
+		// below works in place.
 		if !holdsDeliveryOwnedByStop(state, aggregate, payload.RequestSeq) {
 			continue
 		}

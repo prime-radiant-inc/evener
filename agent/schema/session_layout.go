@@ -33,7 +33,8 @@ const sessionDelegateJournalName = "delegates.jsonl"
 
 // SessionArtifactSuffixes lists every flat file a session owns that goes away
 // with it. The tombstone (SessionMetaTombstoneSuffix) is excluded: it must
-// outlive the removal.
+// outlive the removal. A transcript goes before the checkpoint derived from it,
+// so a reader that writes a checkpoint in between finds the transcript gone.
 var SessionArtifactSuffixes = []string{
 	SessionMetaSuffix,
 	SessionMetaLockSuffix,

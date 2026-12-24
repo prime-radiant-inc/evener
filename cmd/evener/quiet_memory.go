@@ -9,9 +9,9 @@ import (
 )
 
 // A hub or session daemon works in bursts and then waits, often for hours. The
-// collector sizes the heap for the burst and returns little of it afterwards,
-// because it runs on allocation and a waiting process allocates nothing. So a
-// process that has gone quiet collects once and returns what it is not using.
+// collector sizes the heap for the burst, and once allocation stops it runs
+// only every two minutes and keeps free memory in hand for a next burst. So a
+// process that has gone quiet collects at once and returns what it is not using.
 const (
 	quietInterval = 15 * time.Second
 	// quietAllocBytes is the most a process allocates in an interval and still
@@ -43,11 +43,11 @@ func readHeapSample() heapSample {
 
 // releaseHeapWhenQuiet samples the heap on each tick and calls release after an
 // interval that allocated little and left enough to return, until done closes.
-// A release cannot return everything the sample counts, and only allocation
-// makes more to return, so the next one waits for that.
+// A release cannot return everything the sample counts, so what the last one
+// left behind is no reason for another.
 func releaseHeapWhenQuiet(done <-chan struct{}, ticks <-chan time.Time, read func() heapSample, release func()) {
 	previous := read()
-	var released uint64
+	var left uint64
 	for {
 		select {
 		case <-done:
@@ -56,9 +56,10 @@ func releaseHeapWhenQuiet(done <-chan struct{}, ticks <-chan time.Time, read fun
 		}
 		current := read()
 		quiet := current.allocated-previous.allocated <= quietAllocBytes
-		if quiet && current.unused >= quietReleaseBytes && current.allocated-released >= quietReleaseBytes {
+		left = min(left, current.unused)
+		if quiet && current.unused-left >= quietReleaseBytes {
 			release()
-			released = current.allocated
+			left = read().unused
 		}
 		previous = current
 	}
@@ -66,8 +67,9 @@ func releaseHeapWhenQuiet(done <-chan struct{}, ticks <-chan time.Time, read fun
 
 // startQuietRelease runs releaseHeapWhenQuiet for a long-lived process and
 // returns the function that ends it. An operator's GOGC governs every
-// collection, as in tuneGCTarget, so an exported one starts nothing.
-func startQuietRelease() (stop func()) {
+// collection, as in tuneGCTarget, so an exported one starts nothing. It is a
+// variable so a test can see which commands start it.
+var startQuietRelease = func() (stop func()) {
 	if envvars.GoGC.Getenv() != "" {
 		return func() {}
 	}
