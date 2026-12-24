@@ -242,8 +242,9 @@ func TestCIModuleLanesRunEveryModuleOnce(t *testing.T) {
 			for _, run := range moduleRuns(t, lane.job, lane.target) {
 				switch {
 				case run.env["MODULES"] == ".":
-				case run.env["MODULES"] == "agent" && run.env["AGENT_SHARDS"] == "elsewhere":
+				case run.env["AGENT_SHARDS"] == "elsewhere":
 					subpackages++
+					modules = append(modules, slices.DeleteFunc(strings.Fields(run.env["MODULES"]), func(m string) bool { return m == "agent" })...)
 				case run.env["MODULES"] == "agent" && run.env["AGENT_REST"] == "0":
 					if run.env["AGENT_SHARD_NO_SURVEY"] != "1" {
 						t.Errorf("%s packs its shards from its own survey, so its part need not fit the others'", run.cell)

@@ -924,7 +924,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [root-hub-1, root-hub-2, root-cli, root-repo, root-index, root-internal, root-rest, nonroot]
+        scope: [root-hub-1, root-hub-2, root-cli, root-repo, root-index, root-internal, root-rest, agent-1, agent-2, nonroot-rest]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_tests_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -938,22 +938,22 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-toolchain
-        if: ${{ matrix.scope != 'nonroot' }}
+        if: ${{ startsWith(matrix.scope, 'root-') }}
         with:
           go-cache-kind: tests-root
 
       - uses: ./.github/actions/setup-toolchain
-        if: ${{ matrix.scope == 'nonroot' }}
+        if: ${{ !startsWith(matrix.scope, 'root-') }}
         with:
           go-cache-kind: tests-nonroot
 
       - name: Prepare enforcing sandbox for root tests
-        if: matrix.scope != 'nonroot'
+        if: startsWith(matrix.scope, 'root-')
         uses: ./.github/actions/enforcing-sandbox
 
       # The probe-adoption regression needs a real bwrap and unprivileged user
-      # namespaces, which only the root parts provision; the nonroot lane runs
-      # the agent module but has no bwrap, so the test skips there. The root
+      # namespaces, which only the root parts provision; nonroot-rest runs the
+      # agent module's packages but has no bwrap, so the test skips there. The root
       # parts cover the root module alone, so the agent package is named
       # directly, in the part with the least work of its own.
       - name: Sandbox probe leaves no adopted child
@@ -976,7 +976,7 @@ jobs:
             /tmp/probe-adoption.json > /dev/null
 
       - name: Retirement timing environment
-        if: ${{ matrix.scope != 'nonroot' }}
+        if: ${{ startsWith(matrix.scope, 'root-') }}
         run: |
           uname -r
           nproc
@@ -993,13 +993,15 @@ jobs:
           SCOPE: ${{ matrix.scope }}
           LOAD_AWARE_LOAD1: "0"
           HUB_SHARD_COUNT: 16
+          AGENT_SHARD_COUNT: 16
           EVENER_GATE_TIMING_TSV: /tmp/gate-timing-${{ matrix.scope }}.tsv
         run: |
           export ROOT_FULL=1 WEB=0
           case "$SCOPE" in
           root-hub-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}/2" ;;
           root-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}" ;;
-          *) make test TEST_SCOPE="$SCOPE" ;;
+          agent-*) make test TEST_SCOPE=agent TEST_AGENT_PART="${SCOPE#agent-}/2" ;;
+          nonroot-rest) make test TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages ;;
           esac
 
       # The timing ratchet's rows come from the test run above (issue #144), so
@@ -1021,8 +1023,13 @@ jobs:
         if: ${{ github.event_name == 'push' && matrix.scope == 'root-repo' }}
         run: go test -exec true ./...
 
+      - name: Build what the other tests-nonroot parts build
+        if: ${{ github.event_name == 'push' && matrix.scope == 'nonroot-rest' }}
+        working-directory: agent
+        run: go test -exec true ./...
+
       - uses: ./.github/actions/go-cache-save
-        if: ${{ !cancelled() && contains(fromJSON('["root-repo", "nonroot"]'), matrix.scope) }}
+        if: ${{ !cancelled() && contains(fromJSON('["root-repo", "nonroot-rest"]'), matrix.scope) }}
         with:
           job-status: ${{ job.status }}
 

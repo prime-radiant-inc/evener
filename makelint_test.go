@@ -100,7 +100,7 @@ var lintGateCommands = map[string]string{
 // and a child make would take them for its own.
 func fromParentMake(name string) bool {
 	switch name {
-	case "MFLAGS", "GNUMAKEFLAGS", "WEB_PART", "NATIVE_SHARD", "LINT_GOLANGCI_PASS", "TEST_SCOPE", "TEST_ROOT_PART", "RACE_SCOPE", "RACE_ROOT_PART", "RACE_AGENT_PART":
+	case "MFLAGS", "GNUMAKEFLAGS", "WEB_PART", "NATIVE_SHARD", "LINT_GOLANGCI_PASS", "TEST_SCOPE", "TEST_ROOT_PART", "TEST_AGENT_PART", "RACE_SCOPE", "RACE_ROOT_PART", "RACE_AGENT_PART":
 		return true
 	}
 	return strings.HasPrefix(name, "MAKE")

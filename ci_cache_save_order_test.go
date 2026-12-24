@@ -293,6 +293,7 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 		"race-root-rest": {5, "go test -race -exec true"},
 		"race-agent":     {4, "go test -race -exec true ./..."},
 		"tests-root":     {7, "go test -exec true ./..."},
+		"tests-nonroot":  {3, "go test -exec true ./..."},
 		"lint-golangci":  {2, "make lint-golangci LINT_GOLANGCI_PASS=darwin"},
 		"lint-tagged":    {2, "make lint-eval"},
 	} {
