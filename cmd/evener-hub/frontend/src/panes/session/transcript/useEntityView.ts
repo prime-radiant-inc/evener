@@ -3,9 +3,31 @@ import { jobOwnerSessionId, watchFoldKey } from "@evener/appwire-client";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { usePaneDocument } from "../../../shell/paneDocument";
 import { useVisibleInterval } from "../../../shell/useVisibleInterval";
-import { useSessionActivity } from "../../../stores/sessionActivity";
+import { useSessionActivitySelector } from "../../../stores/sessionActivity";
 import { useThreadsStore } from "../../../stores/threads";
 import { type ObserveJobStatus, sessionEntityViews } from "../../../transcriptDisplay/entityViews";
+
+// Summary replies carry a fresh context. Only the owner, tree and recovery
+// fields below affect inline tools. Keep page changes for continuation demand.
+function entityActivitySelector() {
+  let previous: SessionActivitySnapshot | null = null;
+  return (snapshot: SessionActivitySnapshot | null) => {
+    const before = previous?.context;
+    const after = snapshot?.context;
+    if (
+      previous?.jobs !== snapshot?.jobs ||
+      previous?.delegates !== snapshot?.delegates ||
+      before?.ref !== after?.ref ||
+      before?.sessionId !== after?.sessionId ||
+      before?.delegateId !== after?.delegateId ||
+      before?.ancestryKnown !== after?.ancestryKnown ||
+      before?.availability !== after?.availability
+    ) {
+      previous = snapshot;
+    }
+    return previous;
+  };
+}
 
 function combineActivitySnapshots(
   jobsSnapshot: SessionActivitySnapshot | null,
@@ -34,7 +56,7 @@ function combineActivitySnapshots(
 function useNextPage(
   snapshot: SessionActivitySnapshot | null,
   resource: "delegates" | "jobs",
-  loadMore: ReturnType<typeof useSessionActivity>["loadMore"],
+  loadMore: ReturnType<typeof useSessionActivitySelector>["loadMore"],
 ) {
   const page = snapshot?.[resource];
   const rows = page?.hasMore && !page.loading && !page.error && !page.permanent ? page.rows : undefined;
@@ -47,8 +69,13 @@ function useNextPage(
 }
 
 export function useEntityView(sessionRef: string, model: ThreadModel, live = false) {
-  const jobsActivity = useSessionActivity(sessionRef, "session", "jobs");
-  const delegatesActivity = useSessionActivity(sessionRef, "subtree", "delegates");
+  const jobsActivity = useSessionActivitySelector(sessionRef, "session", useMemo(entityActivitySelector, []), "jobs");
+  const delegatesActivity = useSessionActivitySelector(
+    sessionRef,
+    "subtree",
+    useMemo(entityActivitySelector, []),
+    "delegates",
+  );
   const watchKey = useMemo(() => watchFoldKey(model.turns), [model.turns]);
   const modelSessionId = (model.imageSessionId || model.threadId || "").trim();
   // A held page owns its turns. Only the same live session can supply newer delegates.
@@ -74,25 +101,11 @@ export function useEntityView(sessionRef: string, model: ThreadModel, live = fal
     () => sessionEntityViews({ sessionRef: ownerRef, snapshot: null, turns: model.turns }),
     [ownerRef, watchKey],
   );
-  // Summary reads replace the context even when the loaded activity tree is unchanged.
-  const context = snapshot?.context;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only the two collections and these context fields feed sessionEntityViews
   const entities = useMemo(() => {
     const current = sessionEntityViews({ sessionRef: ownerRef, snapshot, delegates });
     for (const [id, watch] of watches) current.set(id, watch);
     return current;
-  }, [
-    ownerRef,
-    snapshot?.jobs,
-    snapshot?.delegates,
-    context?.ref,
-    context?.sessionId,
-    context?.delegateId,
-    context?.ancestryKnown,
-    context?.availability,
-    delegates,
-    watches,
-  ]);
+  }, [ownerRef, snapshot, delegates, watches]);
 
   const requestMoreDelegates = useNextPage(snapshot, "delegates", delegatesActivity.loadMore);
   const requestMoreJobs = useNextPage(snapshot, "jobs", jobsActivity.loadMore);

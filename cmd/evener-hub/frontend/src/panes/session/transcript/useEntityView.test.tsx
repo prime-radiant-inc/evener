@@ -94,6 +94,38 @@ test("live delegates update without rereading a held page's watch evidence", asy
   expect(reads).toBe(0);
 });
 
+test("summary counts refresh without waking inline tools, but a retained session updates them", async () => {
+  const client = activityClient();
+  connectionStore.getState().connect(client);
+  const model = thread([], { threadId: "owner" });
+  let renders = 0;
+  const { result } = renderHook(() => {
+    renders++;
+    return useEntityView(SESSION_REF, model);
+  });
+  const delegate = () =>
+    findEntityView(result.current.entities, "delegate", activityDelegate().delegateId, SESSION_REF);
+  await waitFor(() => expect(delegate()).toMatchObject({ ended: false }));
+  const target = { ref: SESSION_REF, threadId: "owner" };
+  const refresh = () => act(async () => client.emitNotification(activityChangedNotification(target, ["summary"])));
+  let retained = false;
+  client.on("evener/thread/activity/read", ({ ref, scope }) => {
+    const summary = activitySummary(ref, scope);
+    summary.jobs.active = 1;
+    if (retained) summary.context.availability = "retained";
+    return summary;
+  });
+  renders = 0;
+  await refresh();
+  for (const scope of ["session", "subtree"] as const) {
+    expect(sessionActivitySnapshot(client, SESSION_REF, scope)?.summary?.jobs.active).toBe(1);
+  }
+  expect.soft(renders).toBe(0);
+  retained = true;
+  await refresh();
+  expect(delegate()).toMatchObject({ ended: true });
+});
+
 test("prose-only turn replacement preserves the derived map identity", () => {
   const watch = watchItem();
   const firstModel = thread([turn([prose("first"), watch])]);
