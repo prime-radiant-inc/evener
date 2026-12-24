@@ -36,9 +36,6 @@ func (s *Session) listPeers(ctx context.Context, args map[string]any) (any, erro
 	if err := json.Unmarshal(raw, &request); err != nil {
 		return nil, appwire.InvalidParams(err.Error())
 	}
-	maxChars := jobToolResultMaxChars(s.reg, "job_list")
-	// The rest of the budget is the note and its JSON key.
-	request.MaxBytes = maxChars - len(peersNote) - 32
 	client := s.waitForHubClient(ctx, hubClientBindingWait)
 	if client == nil {
 		return nil, appwire.Unavailable("the hub is not connected to this session")
@@ -56,7 +53,7 @@ func (s *Session) listPeers(ctx context.Context, args map[string]any) (any, erro
 	}{
 		Note:                 peersNote,
 		SessionPeersResponse: *response.Peers,
-	}, maxChars)
+	}, jobToolResultMaxChars(s.reg, "job_list"))
 }
 
 // rejectUnavailablePeersArg refuses a peers listing before schema repair can

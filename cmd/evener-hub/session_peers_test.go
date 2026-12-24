@@ -175,36 +175,20 @@ func TestPeersNameTheMainCheckoutsProject(t *testing.T) {
 	}
 }
 
-// One session's unbounded text cannot push its row past the page limit, and a
-// caller with a smaller result limit gets smaller pages.
-func TestPeersPagesFitTheCallersLimit(t *testing.T) {
+// One session's unbounded text cannot push its row past the page limit.
+func TestPeersHugeRowFitsAPage(t *testing.T) {
 	t.Parallel()
 	huge := strings.Repeat("<", 40_000)
-	var entries []hubcore.LiveEntry
-	for n := range 4 {
-		entry := peerEntry(n, fmt.Sprintf("s%d", n))
-		entry.AgentNote = strings.Repeat("n", 900)
-		entries = append(entries, entry)
+	entry := peerEntry(1, "huge")
+	entry.AgentNote = huge
+	entry.Tasks = &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{Description: huge}}
+	page := listPeers(t, peerOperations(t, entry), appwire.SessionPeersRequest{})
+	raw, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
 	}
-	entries[3].AgentNote = huge
-	entries[3].Tasks = &appwire.TaskAggregate{Total: 1, Current: &appwire.TaskSummary{Description: huge}}
-	for name, tc := range map[string]struct {
-		entries  []hubcore.LiveEntry
-		maxBytes int
-		limit    int
-	}{
-		"huge row":       {entries: entries, limit: peersPageMaxJSONBytes},
-		"smaller caller": {entries: entries[:3], maxBytes: 2000, limit: 2000},
-		"smallest limit": {entries: entries, maxBytes: 640, limit: 640},
-	} {
-		page := listPeers(t, peerOperations(t, tc.entries...), appwire.SessionPeersRequest{MaxBytes: tc.maxBytes})
-		raw, err := json.Marshal(page)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(page.Peers) == 0 || len(raw) > tc.limit {
-			t.Errorf("%s: %d rows in %d bytes, limit %d", name, len(page.Peers), len(raw), tc.limit)
-		}
+	if len(page.Peers) != 1 || len(raw) > peersPageMaxJSONBytes {
+		t.Fatalf("%d rows in %d bytes, limit %d", len(page.Peers), len(raw), peersPageMaxJSONBytes)
 	}
 }
 

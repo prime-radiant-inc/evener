@@ -1,12 +1,10 @@
 package appwire
 
 // SessionPeersRequest lists the other running top-level sessions on the
-// caller's hub. Search matches any text a row shows. MaxBytes asks for pages
-// smaller than the hub's own limit.
+// caller's hub. Search matches any text a row shows.
 type SessionPeersRequest struct {
-	Search   string `json:"search,omitempty"`
-	Cursor   string `json:"cursor,omitempty"`
-	MaxBytes int    `json:"maxBytes,omitempty"`
+	Search string `json:"search,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
 }
 
 // SessionPeer is what one session may know about another: who it is, where it

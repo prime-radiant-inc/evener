@@ -3,11 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"testing/synctest"
 
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -128,30 +128,18 @@ func TestJobListPeersWaitsForHubBinding(t *testing.T) {
 	})
 }
 
-// The hub sizes pages, so it has to know a configured job_list limit.
-// A page within that limit then reaches the model whole.
-func TestJobListPeersSendsItsResultLimit(t *testing.T) {
+// The largest page the hub sends reaches the model whole.
+func TestJobListPeersPageIsNotCut(t *testing.T) {
 	t.Parallel()
-	s := peerMessagingSession(t, func(cfg *SessionConfig) {
-		cfg.ToolOutputLimits = map[string]schema.ToolOutputLimit{"job_list": {MaxChars: 3000, MaxLines: 5}}
-	})
+	s := peerMessagingSession(t, nil)
 	hub := &peersHubClient{}
-	for size := 0; size < 2600; {
-		peer := appwire.SessionPeer{Ref: "local:other", Name: "Other", Status: "idle"}
-		raw, err := json.Marshal(peer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		size += len(raw) + 1
-		hub.peers = append(hub.peers, peer)
+	for range 25 {
+		hub.peers = append(hub.peers, appwire.SessionPeer{Ref: "local:other", Name: "Other", Status: "idle", Whiteboard: strings.Repeat("w", 570)})
 	}
 	s.SetHubClient(hub)
 	call := callJobList(s, `{"peers":{}}`)
 	if call.IsError {
 		t.Fatalf("job_list peers: %s", call.Output)
-	}
-	if got := hub.requests[0].MaxBytes; got <= 0 || got >= 3000 {
-		t.Fatalf("page limit = %d, want room for the note inside 3000", got)
 	}
 	var got appwire.SessionPeersResponse
 	if err := json.Unmarshal([]byte(call.Output), &got); err != nil {

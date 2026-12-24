@@ -18,13 +18,10 @@ const (
 	// peersPageMaxJSONBytes keeps a page below job_list's result cap, which
 	// cuts text without regard for JSON. A page sheds whole rows instead.
 	peersPageMaxJSONBytes = 16 << 10
-	// These bound one row's free text, so a single row fits a full-size page.
+	// These bound one row's free text, so a single row always fits a page.
 	peerNameMaxRunes       = 200
 	peerTaskMaxRunes       = 300
 	peerWhiteboardMaxRunes = 1000
-	// peerShortWhiteboardMaxRunes is what is left of a row's whiteboard when the
-	// caller's own limit is smaller than the row.
-	peerShortWhiteboardMaxRunes = 40
 )
 
 // peers answers from the roster alone: only a running session has a row. Rows
@@ -53,10 +50,6 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 		}
 		rows = discoveryRowsAfter(rows, key)
 	}
-	maxBytes := peersPageMaxJSONBytes
-	if p.MaxBytes > 0 {
-		maxBytes = min(maxBytes, p.MaxBytes)
-	}
 	search := strings.ToLower(strings.TrimSpace(p.Search))
 	branches := map[string]string{}
 	// resume continues after the last row on the page.
@@ -77,23 +70,13 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 			break
 		}
 		cursor := encodeDiscoveryCursor(row)
-		fits, err := peersPageFits(response.Peers, peer, cursor, maxBytes)
+		fits, err := peersPageFits(response.Peers, peer, cursor)
 		if err != nil {
 			return response, err
 		}
 		if !fits && len(response.Peers) > 0 {
 			response.NextCursor = resume
 			break
-		}
-		if !fits {
-			peer.Whiteboard = truncateNavigationRunes(peer.Whiteboard, peerShortWhiteboardMaxRunes)
-			peer.Tasks = nil
-			if fits, err = peersPageFits(nil, peer, cursor, maxBytes); err != nil {
-				return response, err
-			}
-			if !fits {
-				return response, appwire.InvalidParams("this session's job_list output limit is too small to describe a peer")
-			}
 		}
 		response.Peers = append(response.Peers, peer)
 		resume = cursor
@@ -102,10 +85,10 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 }
 
 // peersPageFits reports whether a page of rows, then peer, then a cursor stays
-// within maxBytes of JSON.
-func peersPageFits(rows []appwire.SessionPeer, peer appwire.SessionPeer, cursor string, maxBytes int) (bool, error) {
+// within the page limit.
+func peersPageFits(rows []appwire.SessionPeer, peer appwire.SessionPeer, cursor string) (bool, error) {
 	raw, err := json.Marshal(appwire.SessionPeersResponse{Peers: append(slices.Clone(rows), peer), NextCursor: cursor})
-	return len(raw) <= maxBytes, err
+	return len(raw) <= peersPageMaxJSONBytes, err
 }
 
 func peerRef(entry hubcore.LiveEntry) string {

@@ -4311,22 +4311,18 @@ public struct SessionPeerTasks: Codable, Hashable, Sendable {
 public struct SessionPeersRequest: Codable, Hashable, Sendable {
     public var search: String
     public var cursor: String
-    public var maxBytes: Int
 
     public init(
         search: String = "",
-        cursor: String = "",
-        maxBytes: Int = 0
+        cursor: String = ""
     ) {
         self.search = search
         self.cursor = cursor
-        self.maxBytes = maxBytes
     }
 
     private enum CodingKeys: String, CodingKey {
         case search
         case cursor
-        case maxBytes
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4337,7 +4333,6 @@ public struct SessionPeersRequest: Codable, Hashable, Sendable {
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
         self.search = try container.decodeIfPresent(String.self, forKey: .search) ?? ""
         self.cursor = try container.decodeIfPresent(String.self, forKey: .cursor) ?? ""
-        self.maxBytes = try container.decodeIfPresent(Int.self, forKey: .maxBytes) ?? 0
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -4347,9 +4342,6 @@ public struct SessionPeersRequest: Codable, Hashable, Sendable {
         }
         if !self.cursor.isEmpty {
             try container.encode(self.cursor, forKey: .cursor)
-        }
-        if self.maxBytes != 0 {
-            try container.encode(self.maxBytes, forKey: .maxBytes)
         }
     }
 }

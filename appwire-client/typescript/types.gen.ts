@@ -5250,7 +5250,6 @@ export interface SessionPeerTasks {
 export interface SessionPeersRequest {
   search?: string;
   cursor?: string;
-  maxBytes?: number;
 }
 
 export interface SessionPeersResponse {
