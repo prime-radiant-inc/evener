@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
 	"slices"
@@ -399,5 +400,47 @@ func TestRestorePacingRunsAtGosTargetAndThenReleasesMemory(t *testing.T) {
 				t.Errorf("after the restore: target = %d, released %d times; want %d and %d", current, released, gcTargetPercent, tc.released)
 			}
 		})
+	}
+}
+
+func TestSessionDaemonLimitsItsProcessors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		exported   string
+		have, want int
+	}{
+		{name: "a wide host is limited", have: 36, want: serveMaxProcs},
+		{name: "a narrow host keeps what it has", have: 2, want: 2},
+		{name: "an operator's limit governs", exported: "12", have: 12, want: 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envvars.GoMaxProcs.Name, tc.exported)
+			procs := tc.have
+			limitServeProcs(func(n int) int {
+				previous := procs
+				if n > 0 {
+					procs = n
+				}
+				return previous
+			})
+			if procs != tc.want {
+				t.Errorf("processors = %d, want %d", procs, tc.want)
+			}
+		})
+	}
+}
+
+// Not parallel: it changes the process-wide processor limit.
+func TestServeEntryPointLimitsProcessors(t *testing.T) {
+	t.Setenv(envvars.GoMaxProcs.Name, "")
+	previous := runtime.GOMAXPROCS(serveMaxProcs + 2)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
+
+	// A refused flag value ends serve before any session work.
+	if err := runServeDaemon([]string{"--daemon-idle-timeout=-1s"}); err == nil {
+		t.Fatal("serve accepted a negative idle timeout")
+	}
+	if got := runtime.GOMAXPROCS(0); got != serveMaxProcs {
+		t.Errorf("processors = %d while serving, want %d", got, serveMaxProcs)
 	}
 }
