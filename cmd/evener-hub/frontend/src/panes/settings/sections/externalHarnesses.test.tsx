@@ -37,16 +37,36 @@ function start(phone: boolean) {
 function mount() {
   return render(<Settings params={{ section }} paneId="settings-test" focused />);
 }
-function action(name: string, entry = id) {
-  return document.querySelector<HTMLButtonElement>(`[data-harness="${entry}"] [data-action="${name}"]`);
-}
 function row(entry = id) {
   return document.querySelector<HTMLElement>(`[data-harness="${entry}"]`)!;
+}
+function openDetail(entry = id) {
+  const existing = document.querySelector<HTMLElement>(`[data-harness-detail="${entry}"]`);
+  if (existing) return existing;
+  // Close any open sheet for a different harness first.
+  const openSheet = document.querySelector<HTMLElement>("[data-harness-detail]");
+  if (openSheet) {
+    const dialog = openSheet.closest('[role="dialog"]')!;
+    fireEvent.click(within(dialog as HTMLElement).getByRole("button", { name: "Close" }));
+  }
+  fireEvent.click(within(row(entry)).getByRole("button"));
+  return document.querySelector<HTMLElement>(`[data-harness-detail="${entry}"]`)!;
+}
+function detail(entry = id) {
+  return document.querySelector<HTMLElement>(`[data-harness-detail="${entry}"]`);
+}
+function action(name: string, entry = id) {
+  const scope = detail(entry) ?? openDetail(entry);
+  return scope.querySelector<HTMLElement>(`[data-action="${name}"]`);
+}
+function topmostDialog() {
+  const dialogs = screen.getAllByRole("dialog");
+  return dialogs[dialogs.length - 1]!;
 }
 // The overlay's dismiss control renders in its own seat after the footer, so
 // the footer's confirm verb is the button before it.
 function confirmButton() {
-  const buttons = within(screen.getByRole("dialog")).getAllByRole("button");
+  const buttons = within(topmostDialog()).getAllByRole("button");
   return buttons[buttons.length - 2]!;
 }
 afterEach(() => {
@@ -58,6 +78,81 @@ afterEach(() => {
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
   vi.unstubAllGlobals();
   window.history.pushState({}, "", "/");
+});
+
+test("list rows are single tappable targets with no inline action button cluster", async () => {
+  serve([
+    {
+      ...pi,
+      id: "claude",
+      label: "Claude fixture",
+      installed: true,
+      registered: true,
+      mcpMode: "full",
+      fullModeSupported: true,
+      agent: "claude",
+      agentVersion: "2.1.358",
+      connector: "/state/harnesses/claude/bin/claude-agent-acp",
+      connectorVersion: "0.113.0",
+    },
+    { ...pi, id: "codex", label: "Codex fixture", installed: false, registered: false },
+  ]);
+  mount();
+  await screen.findByText("Claude fixture");
+
+  for (const harnessId of ["claude", "codex"]) {
+    const item = row(harnessId);
+    expect(within(item).getAllByRole("button")).toHaveLength(1);
+    expect(item.querySelector("[data-action]")).toBeNull();
+    expect(item.querySelector("[data-mode-control]")).toBeNull();
+  }
+  expect(row("claude").querySelector('[data-kind="mode"]')).toBeTruthy();
+  expect(row("claude").textContent).toContain("claude 2.1.358");
+  expect(row("claude").textContent).toContain("claude-agent-acp 0.113.0");
+  expect(detail("claude")).toBeNull();
+
+  openDetail("claude");
+  expect(detail("claude")).toBeTruthy();
+});
+
+test("closing the sheet returns to the list, and a vanished harness closes its open sheet", async () => {
+  const fake = start(false);
+  let includeSecond = true;
+  fake.on(
+    "evener/host/request",
+    () =>
+      ({
+        host: "beta",
+        account,
+        entries: [pi, ...(includeSecond ? [{ ...pi, id: "second", label: "Second fixture" }] : [])],
+      }) as never,
+  );
+  mount();
+  await screen.findByText("Second fixture");
+
+  const opener = within(row("second")).getByRole("button");
+  opener.focus();
+  fireEvent.click(opener);
+  expect(detail("second")).toBeTruthy();
+
+  const sheetDialog = detail("second")!.closest('[role="dialog"]') as HTMLElement;
+  fireEvent.click(within(sheetDialog).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(detail("second")).toBeNull());
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // Reopen and dismiss with Escape.
+  openDetail("second");
+  expect(detail("second")).toBeTruthy();
+  fireEvent.keyDown(detail("second")!.closest('[role="dialog"]')!, { key: "Escape" });
+  await waitFor(() => expect(detail("second")).toBeNull());
+
+  // Reopen, then remove the harness from inventory: the open sheet closes cleanly.
+  openDetail("second");
+  expect(detail("second")).toBeTruthy();
+  includeSecond = false;
+  revisit();
+  await waitFor(() => expect(detail("second")).toBeNull());
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test.each([false, true])(
@@ -90,14 +185,15 @@ test.each([false, true])(
     await screen.findByText(pi.label);
     const install = action("install")!;
     fireEvent.click(install);
-    const dialog = screen.getByRole("dialog");
+    const dialog = topmostDialog();
     for (const value of [account, "beta", ...pi.recipe.packages, ...pi.recipe.versions, ...pi.recipe.sources])
       expect(dialog.textContent).toContain(value);
     expect(mutations).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: install.textContent! }));
     await waitFor(() => expect(document.querySelector('[data-action="refresh"]')).toBeTruthy());
     fireEvent.click(document.querySelector('[data-action="refresh"]')!);
-    await waitFor(() => expect(action("enable")).toBeTruthy());
+    await screen.findByText(pi.label);
+    expect(action("enable")).toBeTruthy();
     expect(action("check")).toBeNull();
     expect(action("install")).toBeNull();
     expect(mutations).toEqual([{ id, action: "install" }]);
@@ -170,28 +266,40 @@ test("shows independent connection, turn refusal, manual override and operation 
   );
   mount();
   await screen.findByText(pi.label);
-  expect(action("check")).toBeTruthy();
-  expect(action("disable")).toBeTruthy();
+
+  const piSheet = openDetail(id);
+  expect(action("check", id)).toBeTruthy();
+  expect(action("disable", id)).toBeTruthy();
+  const instructions = action("instructions", id)!;
+  expect(instructions).toBeTruthy();
+  fireEvent.click(instructions.querySelector("summary")!);
+  expect(piSheet.querySelector("pre")?.textContent).toBe(loginCommand);
+  expect(piSheet.querySelector('[data-connection="opened"]')).toBeTruthy();
+
   expect(action("instructions", "refused")).toBeTruthy();
+
+  const manualSheet = openDetail("manual");
   expect(action("instructions", "manual")).toBeNull();
-  expect(action("instructions")).toBeTruthy();
+  expect(action("remove", "manual")).toBeNull();
+  expect(within(manualSheet).getByText("/srv/acp-harnesses.toml")).toBeTruthy();
+
   // A damaged managed publication is removable: Remove is the way out when
   // repair cannot succeed.
   expect(action("remove", "repair")).toBeTruthy();
-  fireEvent.click(action("instructions")!);
-  expect(document.querySelector(`[data-harness="${id}"] p code`)?.textContent).toBe(loginCommand);
-  expect(document.querySelector('[data-connection="opened"]')).toBeTruthy();
-  expect(screen.getByText("/srv/acp-harnesses.toml")).toBeTruthy();
+
   // A hub running the previous release never sends the connector field, so an
   // installed row from that host must not offer Install: the button would only
   // produce the generic host-did-not-confirm notice.
   for (const name of ["manual", "busy", "repair", "unsupported", "legacy"]) expect(action("install", name)).toBeNull();
+
   // An older hub's install also enables the selection, so the offered action
   // must not carry the connector-only wording a current hub earns.
-  expect(action("install", "current")!.textContent).not.toBe(action("install", "older")!.textContent);
-  expect(action("remove", "manual")).toBeNull();
-  expect(screen.getByText(unsupportedReason)).toBeTruthy();
-  expect(row("unsupported").querySelector("[data-installer-note]")?.textContent).toContain(unsupportedReason);
+  const currentInstallText = action("install", "current")!.textContent;
+  const olderInstallText = action("install", "older")!.textContent;
+  expect(currentInstallText).not.toBe(olderInstallText);
+
+  const unsupportedSheet = openDetail("unsupported");
+  expect(unsupportedSheet.querySelector("[data-installer-note]")?.textContent).toContain(unsupportedReason);
   expect(document.body.textContent).not.toContain(secret);
 });
 
@@ -204,8 +312,8 @@ test("an uninstalled native harness reports no installer decision at all", async
     registered: false,
     installed: false,
   };
-  // A native recipe's command is the agent, so its row composes the same facts
-  // whether or not a connector catalog exists: there is no installer to report.
+  // A native recipe's command is the agent, so its detail composes the same
+  // facts whether or not a connector catalog exists: there is no installer to report.
   const comparable = {
     ...native,
     id: "native-comparable",
@@ -216,8 +324,22 @@ test("an uninstalled native harness reports no installer decision at all", async
   fake.on("evener/host/request", () => ({ host: "beta", account, entries: [native, comparable] }) as never);
   mount();
   await screen.findByText(native.label);
-  expect(row(native.id).querySelector("[data-installer-note]")).toBeNull();
-  expect(row(native.id).querySelectorAll("div").length).toBe(row(comparable.id).querySelectorAll("div").length);
+
+  const nativeSheet = openDetail(native.id);
+  expect(nativeSheet.querySelector("[data-installer-note]")).toBeNull();
+  const nativeSummary = {
+    facts: nativeSheet.querySelectorAll("dt").length,
+    chips: nativeSheet.querySelectorAll("[data-kind]").length,
+    notices: nativeSheet.querySelectorAll("[role='status'], [role='alert'], [data-installer-note]").length,
+  };
+
+  const comparableSheet = openDetail(comparable.id);
+  expect(comparableSheet.querySelector("[data-installer-note]")).toBeNull();
+  expect({
+    facts: comparableSheet.querySelectorAll("dt").length,
+    chips: comparableSheet.querySelectorAll("[data-kind]").length,
+    notices: comparableSheet.querySelectorAll("[role='status'], [role='alert'], [data-installer-note]").length,
+  }).toEqual(nativeSummary);
 });
 
 test("only a blocked selection loses its availability indicator during repair", async () => {
@@ -226,9 +348,10 @@ test("only a blocked selection loses its availability indicator during repair", 
   const entries = [external, { ...external, id: "blocked", label: "Blocked fixture", launchBlocked: true }];
   fake.on("evener/host/request", () => ({ host: "beta", account, entries }) as never);
   mount();
-  await waitFor(() => expect(action("check", "blocked")).toBeTruthy());
-  expect(document.querySelector(`[data-harness="${id}"] [data-launch-available]`)).toBeTruthy();
-  expect(document.querySelector('[data-harness="blocked"] [data-launch-available]')).toBeNull();
+  await screen.findByText(pi.label);
+  expect(row(id).querySelector("[data-launch-available]")).toBeTruthy();
+  expect(row("blocked").querySelector("[data-launch-available]")).toBeNull();
+  expect(action("check", "blocked")).toBeTruthy();
 });
 
 test("failed installs offer distinct bounded recovery instructions", async () => {
@@ -256,10 +379,7 @@ test("failed installs offer distinct bounded recovery instructions", async () =>
   );
   mount();
   await screen.findByText("entry0");
-  const statuses = reasons.map(
-    (_, i) =>
-      within(document.querySelector<HTMLElement>(`[data-harness="entry${i}"]`)!).getByRole("status").textContent,
-  );
+  const statuses = reasons.map((_, i) => within(openDetail(`entry${i}`)).getByRole("status").textContent);
   expect(new Set(statuses.slice(0, 4)).size).toBe(4);
   expect(statuses[4]).toBe(statuses[3]);
   expect(statuses[5]).not.toBe(statuses[6]);
@@ -299,6 +419,7 @@ test("inspection blocks reinstall, coalesces slow progress reads and permits exp
   fake.on("evener/host/request", () => (++reads === 1 ? (reply(true) as never) : slow));
   mount();
   await screen.findByText(pi.label);
+  openDetail(id);
   expect(action("install")).toBeNull();
   for (const state of ["hidden", "visible", "hidden", "visible"]) {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -320,12 +441,13 @@ test("a failure recorded while a confirmation is open leaves it open", async () 
   mount();
   await screen.findByText(pi.label);
   fireEvent.click(action("install")!);
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
   for (const state of ["hidden", "visible"]) {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
     fireEvent(document, new Event("visibilitychange"));
   }
-  await waitFor(() => expect(row().querySelector("[data-last-failure]")).toBeTruthy());
-  expect(screen.queryByRole("dialog")).toBeTruthy();
+  await waitFor(() => expect(detail(id)?.querySelector("[data-last-failure]")).toBeTruthy());
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
 });
 
 test("finishing another operation does not dismiss an unchanged recipe confirmation", async () => {
@@ -343,12 +465,13 @@ test("finishing another operation does not dismiss an unchanged recipe confirmat
   mount();
   await screen.findByText(pi.label);
   fireEvent.click(action("install")!);
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
   for (const state of ["hidden", "visible"]) {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
     fireEvent(document, new Event("visibilitychange"));
   }
-  await waitFor(() => expect(action("install", "second")).toBeTruthy());
-  expect(screen.queryByRole("dialog")).toBeTruthy();
+  await waitFor(() => expect(row("second").querySelector('[data-kind="operation"]')).toBeNull());
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
 });
 
 test("replacing a ready client fences a pending confirmation while new inventory is loading", async () => {
@@ -357,6 +480,7 @@ test("replacing a ready client fences a pending confirmation while new inventory
   mount();
   await screen.findByText(pi.label);
   fireEvent.click(action("install")!);
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
   await act(async () => {
     connectReadyFakeClient((next) => {
       next.on("evener/host/list", () => ({ hosts: [hostRow({ name: "beta", attached: true })] }));
@@ -364,7 +488,7 @@ test("replacing a ready client fences a pending confirmation while new inventory
     });
   });
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(action("install")).toBeNull();
+  expect(detail(id)).toBeNull();
 });
 
 test("returning to an idle Settings view reads registration changes and ordinary-turn login refusals", async () => {
@@ -393,13 +517,14 @@ test("returning to an idle Settings view reads registration changes and ordinary
   mount();
   await screen.findByText(pi.label);
   expect(action("disable")).toBeTruthy();
-  expect(action("instructions", "other")).toBeNull();
+  expect(row("other").querySelector('[data-kind="login"]')).toBeNull();
   changed = true;
   for (const state of ["hidden", "visible"]) {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
     fireEvent(document, new Event("visibilitychange"));
   }
-  await waitFor(() => expect(action("enable")).toBeTruthy());
+  await waitFor(() => expect(detail(id)?.querySelector('[data-action="enable"]')).toBeTruthy());
+  expect(row("other").querySelector('[data-kind="login"]')).toBeTruthy();
   expect(action("instructions", "other")).toBeTruthy();
 });
 
@@ -430,7 +555,7 @@ test("a row reports the resolved connector and agent facts from the wire", async
   );
   mount();
   await screen.findByText(pi.label);
-  const facts = row();
+  const facts = openDetail();
   expect(facts.querySelector("[data-connector] code")?.textContent).toBe("pi-acp-binary");
   expect(facts.querySelector("[data-connector-version]")?.textContent).toBe("0.0.35");
   expect(facts.querySelector("[data-agent]")?.textContent).toContain("pi-agent-fixture");
@@ -479,13 +604,13 @@ test("a manual row shows its configured command and reports an agent only when i
   );
   mount();
   await screen.findByText("Codex manual fixture");
-  const codex = row("codex");
+  const codex = openDetail("codex");
   expect(codex.querySelector("[data-configured-command] code")?.textContent).toBe("/opt/bin/codex-acp");
   expect(codex.querySelector("[data-agent]")?.textContent).toContain("codex");
   expect(codex.querySelector("[data-agent-version]")?.textContent).toBe("1.2.3");
   expect(codex.querySelector("[data-agent-path]")?.textContent).toBe("/usr/local/bin/codex");
   expect(codex.querySelector("[data-agent-source]")?.textContent).toContain("manual");
-  const office = row("office");
+  const office = openDetail("office");
   expect(office.querySelector("[data-configured-command] code")?.textContent).toBe("/opt/agents/bin/claude-agent-acp");
   expect(office.querySelector("[data-agent]")).toBeNull();
   expect(office.querySelector("[data-agent-path]")).toBeNull();
@@ -517,8 +642,7 @@ test("a remove operation names its own stage, including the failed stage", async
   );
   mount();
   await screen.findByText("removing");
-  const status = (id: string) =>
-    within(document.querySelector<HTMLElement>(`[data-harness="${id}"]`)!).getByRole("status").textContent;
+  const status = (entryId: string) => within(openDetail(entryId)).getByRole("status").textContent;
   expect(status("removing")).not.toBe(status("unknown-stage"));
   expect(status("failed-removing")).not.toBe(status("failed-unknown"));
 });
@@ -536,11 +660,12 @@ test("an absent connector still names its expected package and offers Install", 
   );
   mount();
   await screen.findByText(pi.label);
+  const sheet = openDetail();
   expect(action("install")).toBeTruthy();
-  expect(row().querySelector("[data-connector] code")?.textContent).toBe(pi.recipe.packages[0]);
-  expect(row().querySelector("[data-missing]")).toBeNull();
+  expect(sheet.querySelector("[data-connector] code")?.textContent).toBe(pi.recipe.packages[0]);
+  expect(sheet.querySelector("[data-missing]")).toBeNull();
   // An agent that was never probed carries no version and no warning.
-  expect(row().querySelector("[data-agent-version]")).toBeNull();
+  expect(sheet.querySelector("[data-agent-version]")).toBeNull();
   expect(action("remove")).toBeNull();
 });
 
@@ -567,8 +692,9 @@ test("a present connector with a missing agent shows the program and its install
   );
   mount();
   await screen.findByText(pi.label);
+  const sheet = openDetail();
   expect(action("install")).toBeNull();
-  const missing = row().querySelector("[data-missing]")!;
+  const missing = sheet.querySelector("[data-missing]")!;
   expect(missing.textContent).toContain(program);
   expect(missing.textContent).toContain(install);
   expect(missing.querySelector("a")?.getAttribute("href")).toBe(install);
@@ -591,7 +717,7 @@ test("a missing fact's non-web install pointer renders as text, never a link", a
   );
   mount();
   await screen.findByText(pi.label);
-  const missing = row().querySelector("[data-missing]")!;
+  const missing = openDetail().querySelector("[data-missing]")!;
   expect(missing.querySelector("a")).toBeNull();
   expect(missing.querySelector("[data-missing-install]")?.textContent).toBe(install);
 });
@@ -628,10 +754,11 @@ test("a leftover row notes the managed files and offers Remove behind the confir
   });
   mount();
   await screen.findByText(leftover.label);
+  const sheet = openDetail(leftover.id);
   expect(action("install", leftover.id)).toBeNull();
-  expect(row(leftover.id).querySelector("[data-leftover]")).toBeTruthy();
+  expect(sheet.querySelector("[data-leftover]")).toBeTruthy();
   fireEvent.click(action("remove", leftover.id)!);
-  expect(screen.getByRole("dialog").textContent).toContain(leftover.label);
+  expect(topmostDialog().textContent).toContain(leftover.label);
   expect(mutations).toHaveLength(0);
 });
 
@@ -675,8 +802,8 @@ test("a shadowed copy and a non-executable copy read differently", async () => {
   ]);
   mount();
   await screen.findByText(pi.label);
-  const shadowed = row().querySelector("[data-shadowed]")?.textContent;
-  const notExecutable = row("plain").querySelector("[data-shadowed]")?.textContent;
+  const shadowed = openDetail().querySelector("[data-shadowed]")?.textContent;
+  const notExecutable = openDetail("plain").querySelector("[data-shadowed]")?.textContent;
   expect(shadowed).toBeTruthy();
   expect(shadowed).not.toEqual(notExecutable);
 });
@@ -694,29 +821,31 @@ test("a row lists the shadowed copies of its agent and Node from the wire", asyn
   ]);
   mount();
   await screen.findByText(pi.label);
-  const copies = [...row().querySelectorAll("[data-shadowed]")];
+  const copies = [...openDetail().querySelectorAll("[data-shadowed]")];
   expect(copies.map((c) => c.querySelector("code")?.textContent)).toEqual([
     "/shadow-fixture/pi",
     "/shadow-fixture/node",
   ]);
   expect(copies.map((c) => c.getAttribute("data-shadowed"))).toEqual(["shadowed", "not_executable"]);
-  expect(row("plain").querySelector("[data-shadowed]")).toBeNull();
-  expect(row("plain").querySelector("[data-last-failure]")).toBeNull();
+  const plainSheet = openDetail("plain");
+  expect(plainSheet.querySelector("[data-shadowed]")).toBeNull();
+  expect(plainSheet.querySelector("[data-last-failure]")).toBeNull();
 });
 
 test("a row shows the latest failure and the doctor command without changing the connection result", async () => {
   serve([{ ...pi, installed: true, registered: true, connection: "opened", lastFailure: failure }]);
   mount();
   await screen.findByText(pi.label);
-  const block = row().querySelector("[data-last-failure]")!;
+  const sheet = openDetail();
+  const block = sheet.querySelector("[data-last-failure]")!;
   expect(block.getAttribute("data-last-failure")).toBe("harness_error");
   expect(block.querySelector("[data-last-failure-headline]")?.textContent).toBe("HEADLINE-SENTINEL");
   expect(block.querySelector("[data-last-failure-next-step]")?.textContent).toBe("NEXT-STEP-SENTINEL");
   expect(block.textContent).toContain("/work/fixture-dir");
   expect(block.querySelector("[data-last-failure-time]")).toBeTruthy();
-  expect(row().querySelector("[data-doctor-command] pre")?.textContent).toBe(`evener doctor harnesses --harness ${id}`);
-  expect(row().querySelector("[data-connection]")?.getAttribute("data-connection")).toBe("opened");
-  expect([...row().querySelectorAll("[data-action]")].map((a) => a.getAttribute("data-action"))).toEqual([
+  expect(sheet.querySelector("[data-doctor-command] pre")?.textContent).toBe(`evener doctor harnesses --harness ${id}`);
+  expect(sheet.querySelector("[data-connection]")?.getAttribute("data-connection")).toBe("opened");
+  expect([...sheet.querySelectorAll("[data-action]")].map((a) => a.getAttribute("data-action"))).toEqual([
     "disable",
     "check",
   ]);
@@ -726,8 +855,9 @@ test("a failure without a time renders no time", async () => {
   serve([{ ...pi, lastFailure: { ...failure, time: undefined } }]);
   mount();
   await screen.findByText(pi.label);
-  expect(row().querySelector("[data-last-failure]")).toBeTruthy();
-  expect(row().querySelector("[data-last-failure-time]")).toBeNull();
+  const sheet = openDetail();
+  expect(sheet.querySelector("[data-last-failure]")).toBeTruthy();
+  expect(sheet.querySelector("[data-last-failure-time]")).toBeNull();
 });
 
 type DiagnosticCall = { host: string; params: unknown };
@@ -770,8 +900,9 @@ test("expanding the harness output reads the selected host's diagnostic once and
   const calls = serveDiagnostic(() => ({ diagnostic: failure, text: diagnosticText }));
   mount();
   await screen.findByText(pi.label);
+  openDetail();
   revisit();
-  await waitFor(() => expect(row().querySelector("[data-last-failure]")).toBeTruthy());
+  await waitFor(() => expect(detail()?.querySelector("[data-last-failure]")).toBeTruthy());
   expect(calls).toEqual([]);
   toggleOutput();
   await waitFor(() => expect(diagnosticState("ready")).toBeTruthy());
@@ -796,10 +927,11 @@ test("a failed diagnostic read reports in place and retries on the next expand",
   });
   mount();
   await screen.findByText(pi.label);
+  openDetail();
   toggleOutput();
   await waitFor(() => expect(diagnosticState("unavailable")).toBeTruthy());
   expect(diagnosticState("unavailable")!.querySelector("button")).toBeNull();
-  expect(row().querySelector("[data-last-failure]")).toBeTruthy();
+  expect(detail()?.querySelector("[data-last-failure]")).toBeTruthy();
   expect(document.body.textContent).not.toContain(secret);
   toggleOutput();
   toggleOutput();
@@ -812,6 +944,7 @@ test("a cleared record reads as cleared, with nothing to copy", async () => {
   serveDiagnostic(() => ({}));
   mount();
   await screen.findByText(pi.label);
+  openDetail();
   toggleOutput();
   await waitFor(() => expect(diagnosticState("cleared")).toBeTruthy());
   expect(diagnosticState("cleared")!.querySelector("button")).toBeNull();
@@ -827,6 +960,7 @@ test("a new failure replaces the expanded output with its own", async () => {
   );
   mount();
   await screen.findByText(pi.label);
+  openDetail();
   toggleOutput();
   await waitFor(() => expect(diagnosticState("ready")?.textContent).toContain("TEXT-A-SENTINEL"));
   later = true;
@@ -852,6 +986,7 @@ test("a reply for an earlier failure that lands after a newer failure never show
   );
   mount();
   await screen.findByText(pi.label);
+  openDetail();
   toggleOutput();
   await waitFor(() => expect(calls).toHaveLength(1));
   later = true;
@@ -922,20 +1057,21 @@ test("supported rows toggle MCP tool mode via evener/harness/setMode and unsuppo
   mount();
   await screen.findByText("Claude fixture");
 
-  expect(row("codex").querySelector("[data-mode-control]")).toBeNull();
+  expect(openDetail("codex").querySelector("[data-mode-control]")).toBeNull();
 
-  // Each supported row exposes a distinct accessible radiogroup name.
-  const claudeGroup = within(row("claude")).getByRole("radiogroup");
-  const piGroup = within(row("pi")).getByRole("radiogroup");
+  // Each supported harness exposes a distinct accessible radiogroup name in its detail sheet.
   const accessibleName = (el: HTMLElement) => {
     const labelledBy = el.getAttribute("aria-labelledby");
     return labelledBy ? document.getElementById(labelledBy)?.textContent : el.getAttribute("aria-label");
   };
-  expect(accessibleName(claudeGroup)).toBeTruthy();
-  expect(accessibleName(piGroup)).toBeTruthy();
-  expect(accessibleName(claudeGroup)).not.toBe(accessibleName(piGroup));
+  const piGroupName = accessibleName(within(openDetail("pi")).getByRole("radiogroup"));
+  const claudeSheet = openDetail("claude");
+  const claudeGroupName = accessibleName(within(claudeSheet).getByRole("radiogroup"));
+  expect(claudeGroupName).toBeTruthy();
+  expect(piGroupName).toBeTruthy();
+  expect(claudeGroupName).not.toBe(piGroupName);
 
-  const claudeControl = row("claude").querySelector<HTMLElement>("[data-mode-control]")!;
+  const claudeControl = claudeSheet.querySelector<HTMLElement>("[data-mode-control]")!;
   expect(claudeControl).toBeTruthy();
   expect(claudeControl.getAttribute("data-mcp-mode")).toBe("traditional");
 
@@ -952,11 +1088,13 @@ test("supported rows toggle MCP tool mode via evener/harness/setMode and unsuppo
 
   await waitFor(() => expect(claudeControl.getAttribute("data-mcp-mode")).toBe("full"));
   expect(radios[1]!.getAttribute("aria-checked")).toBe("true");
+  expect(row("claude").querySelector('[data-kind="mode"]')).toBeTruthy();
   expect(mutations).toEqual([{ id: "claude", mode: "full" }]);
 
   // Switching back sends traditional.
   fireEvent.click(radios[0]!);
   await waitFor(() => expect(claudeControl.getAttribute("data-mcp-mode")).toBe("traditional"));
+  expect(row("claude").querySelector('[data-kind="mode"]')).toBeNull();
   expect(mutations).toEqual([
     { id: "claude", mode: "full" },
     { id: "claude", mode: "traditional" },
@@ -999,15 +1137,19 @@ test("a row with fullModeError links an alert notice via aria-describedby and di
   ]);
   mount();
   await screen.findByText("Pi fixture");
+  expect(row("pi").querySelector('[data-kind="full-mode-error"]')).toBeTruthy();
 
-  const warning = row("pi").querySelector<HTMLElement>("[data-full-mode-error]")!;
+  const piSheet = openDetail("pi");
+  const warning = piSheet.querySelector<HTMLElement>("[data-full-mode-error]")!;
   const alert = within(warning).getByRole("alert");
   expect(alert.textContent).toContain(fullModeError);
   expect(alert.id).toBeTruthy();
-  expect(within(row("pi")).getByRole("radiogroup").getAttribute("aria-describedby")).toBe(alert.id);
+  expect(within(piSheet).getByRole("radiogroup").getAttribute("aria-describedby")).toBe(alert.id);
 
   for (const disabledId of ["busy-pi", "inspecting-pi"]) {
-    const radios = within(row(disabledId).querySelector<HTMLElement>("[data-mode-control]")!).getAllByRole("radio");
+    const radios = within(openDetail(disabledId).querySelector<HTMLElement>("[data-mode-control]")!).getAllByRole(
+      "radio",
+    );
     expect(radios.every((radio) => (radio as HTMLButtonElement).disabled)).toBe(true);
   }
 });
@@ -1043,7 +1185,7 @@ test("a lost setMode reply shows uncertain refusal and reconciles from refresh w
   mount();
   await screen.findByText("Claude fixture");
 
-  const claudeControl = row("claude").querySelector<HTMLElement>("[data-mode-control]")!;
+  const claudeControl = openDetail("claude").querySelector<HTMLElement>("[data-mode-control]")!;
   const radios = within(claudeControl).getAllByRole("radio");
   fireEvent.click(radios[1]!);
 
@@ -1078,7 +1220,7 @@ test("switching host while setMode is in flight fences the stale rejection", asy
   mount();
   await screen.findByText("Beta Claude");
 
-  const radios = within(row("claude").querySelector<HTMLElement>("[data-mode-control]")!).getAllByRole("radio");
+  const radios = within(openDetail("claude").querySelector<HTMLElement>("[data-mode-control]")!).getAllByRole("radio");
   fireEvent.click(radios[1]!);
   await waitFor(() => expect(failBeta).toBeTypeOf("function"));
 
@@ -1089,4 +1231,133 @@ test("switching host while setMode is in flight fences the stale rejection", asy
   expect(document.querySelector('[data-reason="uncertain"]')).toBeNull();
   expect(screen.getByText("Alpha Claude")).toBeTruthy();
   expect(document.body.textContent).not.toContain(secret);
+});
+
+test("canceling or pressing Escape on a stacked confirmation closes only the dialog and keeps the sheet open", async () => {
+  serve([{ ...pi, installed: true, registered: true, connector: "/state/harnesses/pi/bin/pi-acp" }]);
+  mount();
+  await screen.findByText(pi.label);
+
+  fireEvent.click(action("remove")!);
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
+
+  fireEvent.keyDown(topmostDialog(), { key: "Escape" });
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  expect(detail(id)).toBeTruthy();
+
+  fireEvent.click(action("remove")!);
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  fireEvent.click(within(topmostDialog()).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+  expect(detail(id)).toBeTruthy();
+});
+
+test("focus stays inside the sheet dialog when an action disables and unmounts its controls", async () => {
+  const fake = start(false);
+  let resolveAction!: () => void;
+  let checking = false;
+  fake.on("evener/host/request", (p) => {
+    if (p.method === "evener/harness/action") {
+      checking = true;
+      return new Promise((resolve) => {
+        resolveAction = () => resolve({ ok: true } as never);
+      });
+    }
+    return {
+      host: "beta",
+      account,
+      entries: [
+        {
+          id: "codex",
+          label: "Codex fixture",
+          builtIn: true,
+          manual: false,
+          installed: true,
+          registered: false,
+          agentSource: "path",
+          operation: checking ? { action: "enable", stage: "enabling" } : undefined,
+        },
+      ],
+    } as never;
+  });
+  mount();
+  await screen.findByText("Codex fixture");
+
+  const sheetBody = openDetail("codex");
+  const sheetDialog = sheetBody.closest('[role="dialog"]') as HTMLElement;
+  const enableBtn = action("enable", "codex")!;
+  enableBtn.focus();
+  expect(document.activeElement).toBe(enableBtn);
+
+  fireEvent.click(enableBtn);
+  await waitFor(() => expect(enableBtn.hasAttribute("disabled")).toBe(true));
+  expect(sheetDialog.contains(document.activeElement)).toBe(true);
+
+  await act(async () => resolveAction());
+  await waitFor(() => expect(sheetBody.querySelector('[data-action="enable"]')).toBeNull());
+  expect(sheetDialog.contains(document.activeElement)).toBe(true);
+});
+
+test("an in-flight refusal from one harness does not appear inside another harness's detail sheet", async () => {
+  const fake = start(false);
+  let rejectAction!: (err: Error) => void;
+  fake.on("evener/host/request", (p) => {
+    if (p.method === "evener/harness/action") {
+      return new Promise<never>((_, reject) => {
+        rejectAction = reject;
+      });
+    }
+    return {
+      host: "beta",
+      account,
+      entries: [
+        { ...pi, id: "claude", label: "Claude fixture", installed: true, registered: true, connector: "/c" },
+        { ...pi, id: "codex", label: "Codex fixture", installed: true, registered: true, connector: "/x" },
+      ],
+    } as never;
+  });
+  mount();
+  await screen.findByText("Claude fixture");
+
+  fireEvent.click(action("remove", "claude")!);
+  fireEvent.click(confirmButton());
+  await waitFor(() => expect(rejectAction).toBeTypeOf("function"));
+
+  // Switch to Codex's sheet while Claude's remove is still in flight.
+  const codexSheet = openDetail("codex");
+  await act(async () => rejectAction(new WireError("sentinel conflict", -32013, { evenerErrorInfo: "conflict" })));
+  await waitFor(() => expect(action("remove", "codex")?.hasAttribute("disabled")).toBe(false));
+  expect(codexSheet.querySelector('[data-reason="conflict"]')).toBeNull();
+
+  // Reopening Claude's sheet surfaces Claude's refusal.
+  const claudeSheet = openDetail("claude");
+  expect(claudeSheet.querySelector('[data-reason="conflict"]')).toBeTruthy();
+});
+
+test("a transient unavailable refresh clears an open confirmation instead of resurrecting it on recovery", async () => {
+  const fake = start(false);
+  let failList = false;
+  fake.on("evener/host/request", () => {
+    if (failList) throw new Error("host unreachable");
+    return {
+      host: "beta",
+      account,
+      entries: [{ ...pi, installed: true, registered: true, connector: "/state/harnesses/pi/bin/pi-acp" }],
+    } as never;
+  });
+  mount();
+  await screen.findByText(pi.label);
+
+  fireEvent.click(action("remove")!);
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
+
+  failList = true;
+  revisit();
+  const retryBtn = await screen.findByRole("button", { name: /refresh inventory/i });
+  expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+
+  failList = false;
+  fireEvent.click(retryBtn);
+  await screen.findByText(pi.label);
+  expect(screen.queryAllByRole("dialog")).toHaveLength(0);
 });

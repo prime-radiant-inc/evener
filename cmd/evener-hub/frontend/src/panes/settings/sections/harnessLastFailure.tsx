@@ -1,6 +1,7 @@
 import { type AppwireClientLike, type HarnessDiagnostic, hostRequest } from "@evener/appwire-client";
 import { useEffect, useRef, useState } from "react";
 import { CodeBlock, Disclosure, formatAbsoluteTime, InlineNotice, Loader, ShellCommandBlock } from "../../../widgets";
+import styles from "./harnessLastFailure.module.css";
 
 type OutputRead = { state: "loading" | "unavailable" | "cleared" } | { state: "ready"; text: string };
 
@@ -50,29 +51,34 @@ export function HarnessLastFailure({
     if (next && output?.state !== "ready") void readOutput();
   };
   return (
-    <div data-last-failure={failure.class}>
-      <div>
-        Latest failed launch
-        {failure.time ? (
-          <>
-            {" "}
-            at <span data-last-failure-time>{formatAbsoluteTime(failure.time)}</span>
-          </>
-        ) : null}
-      </div>
-      <div>
-        Launched by {failure.launcher}
-        {failure.workingDir && (
-          <>
-            {" "}
-            in <code>{failure.workingDir}</code>
-          </>
-        )}
-      </div>
-      <div data-last-failure-headline>{failure.headline}</div>
-      <div data-last-failure-next-step>{failure.nextStep}</div>
-      <div data-doctor-command>
-        To see the full report, run this on {hostName}:
+    <div className={styles.root} data-last-failure={failure.class}>
+      <InlineNotice tone="danger" live="off" title="Latest failed launch">
+        <div className={styles.summary}>
+          <p className={styles.headline} data-last-failure-headline>
+            {failure.headline}
+          </p>
+          <p className={styles.nextStep} data-last-failure-next-step>
+            {failure.nextStep}
+          </p>
+          <p className={styles.meta}>
+            Launched by {failure.launcher}
+            {failure.workingDir ? (
+              <>
+                {" "}
+                in <code className={styles.inlineCode}>{failure.workingDir}</code>
+              </>
+            ) : null}
+            {failure.time ? (
+              <>
+                {" "}
+                · <span data-last-failure-time>{formatAbsoluteTime(failure.time)}</span>
+              </>
+            ) : null}
+          </p>
+        </div>
+      </InlineNotice>
+      <div className={styles.doctorCommand} data-doctor-command>
+        <p className={styles.meta}>To see the full report, run this on {hostName}:</p>
         <ShellCommandBlock command={`evener doctor harnesses --harness ${id}`} />
       </div>
       <Disclosure summary="Harness output" open={open} onOpenChange={changeOpen} data-testid={`harness-output-${id}`}>

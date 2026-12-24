@@ -10,7 +10,7 @@ Do this on the machine that holds your project.
 
 1. Install the agent with its vendor's installer (see below). It must be on the hub service's `PATH`, which can differ from your terminal's.
 2. In the browser, open **Settings → Agent setup → External harnesses** and choose the host.
-3. If the row offers **Install connector**, select it. Evener downloads and verifies the adapter.
+3. Select the harness to open its details. If it offers **Install connector**, select it. Evener downloads and verifies the adapter.
 4. Select **Enable**. The harness now appears in **New session**.
 5. Sign in to the vendor on that host, as the account that runs the hub. Evener doesn't collect vendor credentials.
 6. Select **Check connection**. It opens a throwaway session without sending a prompt. **A pass doesn't prove you're signed in** or have model access.
@@ -19,7 +19,7 @@ Do this on the machine that holds your project.
 | --- | --- | --- |
 | Claude Code | [Anthropic setup](https://docs.claude.com/en/docs/claude-code/setup) | `claude auth login` |
 | Codex | [Codex](https://github.com/openai/codex), plus [Node](https://nodejs.org/en/download) | `codex login` |
-| Pi | [Pi](https://github.com/earendil-works/pi), Node 22.19 or newer | run `pi` and choose a provider; see **Sign-in instructions** on its row |
+| Pi | [Pi](https://github.com/earendil-works/pi), Node 22.19 or newer | run `pi` and choose a provider; see **Sign-in instructions** in its details |
 | OpenCode | [OpenCode](https://github.com/anomalyco/opencode) | `opencode auth login` |
 | Antigravity | [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) | `agy acp --login` |
 
