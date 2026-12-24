@@ -16,3 +16,14 @@ func helperEntry(label, body string) string {
 	writeMarkdownFence(&b, body)
 	return b.String()
 }
+
+// inputEntryLabel is the heading of an input entry in a helper prompt: the
+// person's own message reads as "User", which the summary prompts quote
+// permissions from, and an input an agent wrote reads under the agent-message
+// heading the checkpoint uses for it.
+func inputEntryLabel(agentAuthored bool) string {
+	if agentAuthored {
+		return checkpointAgentAuthoredHeading
+	}
+	return "User"
+}

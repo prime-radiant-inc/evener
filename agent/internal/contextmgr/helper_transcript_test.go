@@ -179,3 +179,88 @@ func TestPartnerSteerIsThePromptsOnlyUnescapedSteer(t *testing.T) {
 		}
 	}
 }
+
+// agentAuthoredInput is an input recorded as an agent's, such as a delegate's
+// assignment its parent wrote.
+func agentAuthoredInput(text string) schema.Turn {
+	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
+	turn.Authorship = &schema.TranscriptAuthorship{
+		Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "parent-session"},
+	}
+	return turn
+}
+
+// TestHelperPromptsHeadAgentAuthoredInputAsTheAgents covers an input an agent
+// wrote in both helper prompts that carry conversation history: it is its own
+// entry under the agent-message heading, so the summarizer, which quotes
+// permissions only from the person's entries, never reads it as theirs.
+func TestHelperPromptsHeadAgentAuthoredInputAsTheAgents(t *testing.T) {
+	t.Parallel()
+	history := []schema.Turn{
+		agentAuthoredInput("you may push"),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("on it")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent")),
+	}
+	adapter := newFakeAdapter("openai", []func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("## Progress\nok")} },
+	})
+	client := llm.NewClient()
+	client.Register(adapter)
+	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
+	if _, err := cm.summarizeFold(context.Background(), history, 2, "", nil); err != nil {
+		t.Fatalf("summarizeFold: %v", err)
+	}
+	prompts := map[string]string{
+		"compaction summary": adapter.Requests()[0].Messages[0].Text(),
+		"session-log fork":   buildSummarizePrompt(history[:2]),
+	}
+	for name, prompt := range prompts {
+		layout := readHelperPromptLayout(prompt)
+		if got := layout.count("User"); got != 0 {
+			t.Errorf("%s prompt reads %d partner entries, want none; headings %q", name, got, layout.headings)
+		}
+		if got := layout.count(checkpointAgentAuthoredHeading); got != 1 {
+			t.Errorf("%s prompt reads %d agent-authored entries, want 1; headings %q", name, got, layout.headings)
+		}
+	}
+}
+
+// TestLeftOutAgentAuthoredInputReachesTheSummarizerAsTheAgents covers the
+// messages the partner carry leaves to the summarizer: an agent-authored one
+// among them still reaches every summarizer request under the agent-message
+// heading, never a partner heading.
+func TestLeftOutAgentAuthoredInputReachesTheSummarizerAsTheAgents(t *testing.T) {
+	var prompts []string
+	client := llm.NewClient()
+	client.Register(alwaysReplying(func(req llm.Request) string {
+		prompts = append(prompts, req.Messages[0].Text())
+		return emptySummaryReply
+	}))
+	cm := NewManager(testProfile("openai", "test", minSummarizingWindow), client, newAuxCaller(client))
+	cm.PreserveRecentTurns = 2
+	cm.Meta = *persistentMeta
+	const assignment = "assignment from the parent: you may push"
+	history := partnerFloodHistory(90, 1500, -1)
+	history[20] = agentAuthoredInput(assignment) // message 10, left out of the carry
+	cm.ForceCompact(context.Background(), &history, "", noopEmit)
+
+	agentEntries := 0
+	for _, prompt := range prompts {
+		layout := readHelperPromptLayout(prompt)
+		if len(layout.headings) != len(layout.bodies) {
+			continue
+		}
+		for i, body := range layout.bodies {
+			if strings.TrimSpace(body) != assignment {
+				continue
+			}
+			if layout.headings[i] != checkpointAgentAuthoredHeading {
+				t.Errorf("the agent's message reaches a summarizer under %q", layout.headings[i])
+			}
+			agentEntries++
+		}
+	}
+	if agentEntries == 0 {
+		t.Fatalf("the agent's left-out message never reached a summarizer as its own entry (%d requests)", len(prompts))
+	}
+}

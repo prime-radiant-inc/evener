@@ -805,9 +805,9 @@ quoted content and keep their markers; only prose line starts are escaped.
 
 A steer counts as the person's own only when it records them as its source.
 Every other steer is the harness speaking, so its answers markers are escaped.
-The harness escapes the outside text a steer carries where it builds the steer
-(a vision description and its path, for example), which keeps its own frames
-around that text as written. The session-orientation steer renders the
+The image-description steer escapes the description and path it carries where
+it builds the steer, which keeps the harness's own frames around that text as
+written. The session-orientation steer renders the
 model-written session log one line per entry. A resumed or forked session's
 notes copy keeps the machinery mark the live projection gave it.
 
@@ -833,8 +833,10 @@ same way, genuine replies and stored turns keep every byte, and the escapes do
 not change the prompt size caps. The compaction summarizer, its partner-message
 condenser and the session-log fork summarizer render each entry as a heading
 over a fenced body, so a tool result, a model reply or a tool name cannot start
-an entry of its own and read as the person's message. Tool results reach them
-with harness frames escaped as model prose is.
+an entry of its own and read as the person's message. An input an agent wrote,
+such as a delegate's assignment or a parent's steer, reads under the
+agent-message heading the checkpoint uses, never as the person's entry. Tool
+results reach them with harness frames escaped as model prose is.
 
 ## Summary failure diagnostics
 

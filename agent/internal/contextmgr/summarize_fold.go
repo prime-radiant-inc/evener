@@ -107,11 +107,15 @@ func (cm *Manager) summarizeFold(ctx context.Context, history []schema.Turn, pre
 		// two share a batch.
 		var lines []string
 		for _, entry := range summarized {
-			parts := splitMessage(entry.Text, maxHistoryChars/6, 400)
+			text := entry.Text
+			if entry.AgentAuthored {
+				text = sysmsg.EscapeModelAuthoredFrames(text)
+			}
+			parts := splitMessage(text, maxHistoryChars/6, 400)
 			for i, part := range parts {
-				label := "User"
+				label := inputEntryLabel(entry.AgentAuthored)
 				if len(parts) > 1 {
-					label = fmt.Sprintf("User (part %d of %d of one message)", i+1, len(parts))
+					label = fmt.Sprintf("%s (part %d of %d of one message)", label, i+1, len(parts))
 				}
 				lines = append(lines, helperEntry(label, part))
 			}
@@ -134,7 +138,7 @@ historyLoop:
 			// MaybeCompact and ForceCompact paths the checkpoint layer has
 			// already folded these turns, so their user messages arrive inside
 			// the checkpoint (a previous compaction) instead of here.
-			b.WriteString(helperEntry("User", truncate(escapeHelperText(t, t.Message.Text()), 5000)))
+			b.WriteString(helperEntry(inputEntryLabel(isAgentAuthoredByRecord(t)), truncate(escapeHelperText(t, t.Message.Text()), 5000)))
 		case schema.TurnCheckpoint, schema.TurnSummary:
 			// A previous compaction is the only record of the conversation it
 			// folded. It gets up to a checkpoint's size, so a deterministic
