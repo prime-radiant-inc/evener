@@ -100,7 +100,6 @@ func (cm *Manager) SetProfile(profile *provider.Profile) {
 	defer cm.mu.Unlock()
 	if !sameProfileTarget(cm.profile, profile) {
 		cm.clearMeasurementLocked()
-		cm.cycleInputTokens = 0
 		// The unknown-window disclosure names the model it assumed for, so
 		// it belongs to the outgoing target: a different model — still
 		// unknown — discloses its own assumption on its first fold.

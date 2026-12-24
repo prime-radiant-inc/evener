@@ -133,6 +133,24 @@ func TestEarlyCompactDisclosure_ThresholdAndLatch(t *testing.T) {
 	}
 }
 
+func TestEarlyCompactDisclosure_RepeatedFallback(t *testing.T) {
+	t.Parallel()
+	const window = 1_000_000
+	s := newEarlyCompactTestSession(t, "primary", window)
+	seedFoldableTurns(t, s, 10)
+	fallback := withContextWindow(newOpenAICompatProfile("gw", "fallback", 0), window)
+	s.contextMgr.SetProfile(fallback)
+	recordUsedTokens(t, s, 20_000)
+
+	// Each round starts on the primary even when the fallback keeps answering.
+	s.contextMgr.SetProfile(s.profile)
+	s.contextMgr.SetProfile(fallback)
+	recordUsedTokens(t, s, 510_000)
+	if !s.maybeSteerCompact(0, compactSteerOptions{allowEarly: true}) {
+		t.Fatal("missed the 510k mid-task threshold after a second fallback")
+	}
+}
+
 func TestEarlyCompactDisclosure_WindowScalingAndWarnDeferral(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
