@@ -188,7 +188,7 @@ test("activity and provenance stay current without scanning unchanged rows", asy
   const port = screen.getByTestId("transcript-virtual-list").firstElementChild;
   const sizer = port?.firstElementChild;
   if (!sizer) throw new Error("Expected a mounted transcript");
-  const scans = vi.spyOn(sizer, "querySelectorAll");
+  const scans = vi.spyOn(sizer, "getBoundingClientRect");
   onTestFinished(() => scans.mockRestore());
   const cadence = within(screen.getByTestId("pane-cadence-slot"));
   const ticks = () => cadence.getByTestId("cadence-trace").querySelectorAll("rect").length;
@@ -307,7 +307,7 @@ test("stream text reaches the reader without a layout scan until its row grows",
   const port = screen.getByTestId("transcript-virtual-list").firstElementChild;
   const sizer = port?.firstElementChild;
   if (!port || !sizer) throw new Error("Expected a mounted transcript");
-  const scans = vi.spyOn(sizer, "querySelectorAll");
+  const scans = vi.spyOn(sizer, "getBoundingClientRect");
   onTestFinished(() => scans.mockRestore());
   await act(async () => upsert("TOKEN_2"));
   expect(reply.textContent).toContain("TOKEN_2");

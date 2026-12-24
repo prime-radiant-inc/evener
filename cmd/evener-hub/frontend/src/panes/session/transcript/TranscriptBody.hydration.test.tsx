@@ -93,7 +93,7 @@ test("a resident body update refreshes the message without scanning the list", a
   const sizer = listRef.current?.getScrollElement()?.firstElementChild;
   if (!sizer) throw new Error("Expected a mounted transcript");
   expect(sizer.textContent).toContain(body.text);
-  const scans = vi.spyOn(sizer, "querySelectorAll");
+  const scans = vi.spyOn(sizer, "getBoundingClientRect");
   onTestFinished(() => scans.mockRestore());
   act(() => hydrator.remember([{ ...body, id: "other", transcriptKey: "tk_other" }]));
   expect.soft(scans.mock.calls.length, "outside the reader").toBe(0);
