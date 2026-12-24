@@ -683,8 +683,9 @@ a green run deletes its module logs and CI keeps only this output. Each line is
 - `<label>:build`, `list`, `plan`, `shards`: a shard runner's (`agent`, `hub`,
   `cli`) test-binary compile, test listing, survey and packing, and shard
   phase. The `shards` line also lists each shard's own wall time as
-  `<shard>:<seconds>s`. The hub runner adds `hub:live-stack`, its prebuild of
-  `./cmd/evener`.
+  `<shard>:<seconds>s`. The hub runner adds `hub:live-stack` and the agent
+  runner `agent:static-bin`, their prebuilds of `./cmd/evener`: one build for
+  every shard process whose tests run that binary.
 - `agent:runner-build`, `agent:runner`: building the agent shard runner and its
   whole run, so runner overhead outside the phases above shows as the
   difference.
@@ -1118,15 +1119,17 @@ belongs in `make lint-repo-audit` rather than in a test that walks the tree
 
 The root package's tests count as whole-tree reads (`TestInstallTarget`
 copies every tracked file), and so do the hub's tutorial tests, which name
-the root to build binaries and walk session state. The root module's lanes
-therefore run for every change; a change in the
-TypeScript trees reaches the hub anyway, which embeds the frontend. The agent
-and other modules' lanes run only for a change that reaches their packages,
-so a TypeScript-only change skips `race-module-shards` and the `tests` parts outside the root module.
+the root to build binaries and walk session state. The `repo` and hub parts of
+`race-root` and `tests` therefore run for every change; a change in the
+TypeScript trees reaches the hub anyway, which embeds the frontend. Every other
+part runs only for a change that reaches a package it tests, so a
+TypeScript-only change skips `race-module-shards`, the `cli` and `index` parts
+of `race-root`, and in `tests` the `root-cli` and `root-index` parts and every
+part outside the root module.
 `native` and `api-package` skip on a Go-only change that no TypeScript names,
-`web-unit` too when that change also misses the dev binary the web gate runs
-on, and the Go lint lanes (`lint-golangci`, `lint-tagged`, `fuzz-checks`)
-skip on a TypeScript-only change.
+`web-unit` too when that change also misses `cmd/evener-dev/gatebin`, the
+binary the web gate runs on, and the Go lint lanes (`lint-golangci`,
+`lint-tagged`, `fuzz-checks`) skip on a TypeScript-only change.
 
 Preview what a branch will skip, with the path that runs each lane:
 
@@ -1135,9 +1138,9 @@ go run ./cmd/evener-cilanes/bin --base origin/main
 ~~~
 
 **Required checks still report.** A job skipped by its `if:` reports as
-passing, which is why `fuzz`, a required check with no aggregate, may be
-skipped. The aggregates `web`, `static`, `race-root`, `race-modules` and
-`tests` accept a skipped lane only when the `changes` job named it, so a
+passing, so every required check is an aggregate that always runs: `web`,
+`static`, `race-root`, `race-modules`, `tests` and `fuzz` accept a skipped lane
+only when the `changes` job named it, and a
 cancelled run or a skip in a merge group still fails them. Matrix cells are
 dropped through `matrix.exclude`, and a job is named in `skip` only when all
 its cells are.
