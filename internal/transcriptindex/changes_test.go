@@ -18,6 +18,7 @@ import (
 // created or updated in place, each once: items in position order, turns in
 // the stable order their first entry created them.
 func TestChangedSinceReturnsCreatedAndUpdatedRecords(t *testing.T) {
+	t.Parallel()
 	fx := everything()
 	header, lines := fx.encode(t)
 	for cut := range len(lines) + 1 {
