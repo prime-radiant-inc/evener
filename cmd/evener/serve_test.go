@@ -35,6 +35,7 @@ import (
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/shellquote"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
@@ -59,11 +60,11 @@ func serveTestAuthHeader(token string) http.Header {
 }
 
 func dialServeURL(ctx context.Context, url, token string) (*appwire.WSTransport, error) {
-	return appwire.DialWebSocketWithHeaders(ctx, url, http.DefaultClient, serveTestAuthHeader(token))
+	return daemonprocess.DialAppWire(ctx, url, http.DefaultClient, serveTestAuthHeader(token))
 }
 
 func dialServeEntry(ctx context.Context, entry rendezvous.Entry) (*appwire.WSTransport, error) {
-	return dialServeURL(ctx, "ws://"+entry.Address+"/rpc", entry.HubToken)
+	return dialServeURL(ctx, entry.Endpoint, entry.HubToken)
 }
 
 func shutdownServeTestDaemon(ctx context.Context, entry rendezvous.Entry) error {

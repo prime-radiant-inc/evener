@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -136,7 +137,7 @@ func (p *StatusProber) dialDaemon(entry rendezvous.Entry, deadline time.Time) (*
 	defer cancel()
 	header := http.Header{}
 	SetDaemonAuthorization(header, entry.HubToken)
-	transport, err := appwire.DialWebSocketWithHeaders(ctx, entry.Endpoint, client, header)
+	transport, err := daemonprocess.DialAppWire(ctx, entry.Endpoint, client, header)
 	if err != nil {
 		return nil, nil, nil, ProbeResult{}
 	}

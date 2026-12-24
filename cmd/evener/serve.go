@@ -424,7 +424,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	acpHarness := fs.String("acp-harness", "", "start an installed ACP harness by host profile ID")
 	var acpConfigOptions cmdutil.StringSliceFlag
 	fs.Var(&acpConfigOptions, "acp-config-option", "initial ACP harness config option, as <option id>=<value> (repeatable)")
-	addr := fs.String("addr", "127.0.0.1:9131", "listen address")
+	addr := fs.String("addr", "127.0.0.1:9131", `listen address, or "`+rendezvous.UnixListenAddr+`" for an owner-only socket in the run directory`)
 	runDirFlag := fs.String("run-dir", "", "override rendezvous run directory")
 	appReplaySize := fs.Int("app-replay-size", 0, "AppWire notification replay ring size (default 1000)")
 	nonInteractive := fs.Bool("non-interactive", false, "mark this daemon session as headless/non-interactive")
@@ -916,7 +916,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// thread/clear replacement serves above it (see the clear func).
 	var servedBootGeneration atomic.Uint64
 	servedBootGeneration.Store(startGeneration)
-	listener, err := deps.listen(ctx, "tcp", bindAddr)
+	listener, err := listenServe(ctx, deps.listen, bindAddr, runDir)
 	if err != nil {
 		sess.Close()
 		return fmt.Errorf("listen %s: %w", *addr, err)
@@ -937,7 +937,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	srv := deps.newServer(server.ServerConfig{
 		AppReplaySize: *appReplaySize,
 		HubToken:      hubToken,
-		AllowedHost:   listener.Addr().String(),
+		AllowedHost:   serveAllowedHost(listener),
 		StateDir:      sd,
 	})
 	// The daemon's thread histories stop with it, after every deferred

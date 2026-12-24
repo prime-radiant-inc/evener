@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/internal/e2ecap"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/rendezvous"
 	"primeradiant.com/evener/test/e2e/fakellm"
@@ -271,7 +272,7 @@ func TestE2E_DaemonExitTellsSubscriberToReread(t *testing.T) {
 	}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+entry.HubToken)
-	transport, err := appwire.DialWebSocketWithHeaders(ctx, "ws://"+entry.Address+"/rpc", nil, header)
+	transport, err := daemonprocess.DialAppWire(ctx, entry.Endpoint, nil, header)
 	if err != nil {
 		t.Fatalf("dial daemon: %v", err)
 	}

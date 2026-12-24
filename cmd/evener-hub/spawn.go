@@ -554,10 +554,10 @@ func applyHubAPILogDefault(resolved *launchconfig.Resolved, apiLog bool) {
 
 // buildSpawnArgs assembles the arg slice for `evener serve` from a hubcore.SpawnRequest.
 //
-// Always passes --addr 127.0.0.1:0 so the daemon binds an ephemeral port,
+// Always passes --addr unix so the daemon serves on an owner-only Unix socket,
 // which it reports via its rendezvous file.
 func buildSpawnArgs(req hubcore.SpawnRequest) []string {
-	args := []string{"--addr", "127.0.0.1:0"}
+	args := []string{"--addr", rendezvous.UnixListenAddr}
 	if req.WorkingDir != "" {
 		args = append(args, "--dir", req.WorkingDir)
 	}
@@ -588,7 +588,7 @@ func buildSpawnArgs(req hubcore.SpawnRequest) []string {
 }
 
 func buildResumeArgs(req hubcore.ResumeRequest) []string {
-	args := []string{"serve", "--addr", "127.0.0.1:0", "--resume", req.SessionID}
+	args := []string{"serve", "--addr", rendezvous.UnixListenAddr, "--resume", req.SessionID}
 	if req.WorkingDir != "" {
 		args = append(args, "--dir", req.WorkingDir)
 	}
