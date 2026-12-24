@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, tests-1, tests-2, tests-3, tests-4]
+        part: [checks, tests-1, tests-2, tests-3, tests-4, tests-5]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -133,7 +133,7 @@ jobs:
           EVENER_WEB_VITEST_JSON: /tmp/gate-web-vitest-${{ matrix.part }}.json
         run: |
           case "$PART" in
-          tests-*) make test-web WEB_PART="${PART#tests-}/4" ;;
+          tests-*) make test-web WEB_PART="${PART#tests-}/5" ;;
           *) make test-web WEB_PART="$PART" ;;
           esac
 
