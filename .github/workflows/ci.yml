@@ -995,9 +995,9 @@ jobs:
       # which only the root parts provision; nonroot-rest runs the agent
       # module's packages but has no bwrap, so they skip there. The root parts
       # cover the root module alone, so the agent package is named directly, in
-      # the part with the least work of its own.
+      # a part that runs for every change.
       - name: Sandbox regressions that need a real bwrap
-        if: matrix.scope == 'root-cli'
+        if: matrix.scope == 'root-repo'
         working-directory: agent
         env:
           EVENER_TEST_BWRAP_PROBE_REQUIRED: "1"
