@@ -100,6 +100,17 @@ client-mutation turn under the same ID with a recorded reopen marker; the
 [execution owner](../../agent/session_execution.go) retains that protocol rather
 than applying the declared graph as a blanket journal-write guard.
 
+A daemon that dies during a tool call leaves the turn and the call `inProgress`
+in history until a restore closes them. Until then the browser and the shared
+native client show the call as `interrupted`, the status its closure records.
+[`callsAreCutOff`](../../appwire-client/typescript/transcriptHistory.ts) applies
+this only while the session is shut down and the read's
+[serving facts](history-content.md#serving-facts-and-status-comparison) name no
+fallback: a fallback read stands in for a daemon that did not answer, so its
+open call stays open. This is a display rule. Neither the transcript nor the
+client's held history changes, because versions, not statuses, decide which
+copy of a row wins.
+
 ### Job
 
 States: `running`, `completed`, `command_exited_nonzero`, `command_killed`,
