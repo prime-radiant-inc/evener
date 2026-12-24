@@ -52,8 +52,8 @@ func shellToolCall(id string) llm.ToolCallData {
 }
 
 // steppingClock moves one step on every read, so an interval measured with two
-// reads is never empty however little work it holds, and one missing either
-// read is. Its waits are the real clock's.
+// reads is never empty however little work it holds. Its waits are the real
+// clock's.
 type steppingClock struct {
 	clock.Clock
 	mu      sync.Mutex
@@ -134,35 +134,41 @@ func TestRoundTimings_Emitted(t *testing.T) {
 			t.Errorf("timing[%d].TotalRound = %v, expected > 0", i, rt.TotalRound)
 		}
 		rounds += rt.TotalRound
-		if rt.SystemPrompt < 0 {
-			t.Errorf("timing[%d].SystemPrompt = %v, expected >= 0", i, rt.SystemPrompt)
-		}
-		// The session advertises tools, so every round hands a non-empty
-		// cached definition list into its request and must report that work.
-		if rt.ToolDefs <= 0 {
-			t.Errorf("timing[%d].ToolDefs = %v, expected > 0", i, rt.ToolDefs)
-		}
-		// Assembling the request from the expanded history is a phase of its
-		// own; a round that reached the model built one.
-		if rt.RequestBuild <= 0 {
-			t.Errorf("timing[%d].RequestBuild = %v, expected > 0", i, rt.RequestBuild)
+		// Both rounds reached the model and ran a tool, so each measured every
+		// phase, those that only hand over cached work included.
+		var named time.Duration
+		for _, phase := range []struct {
+			name string
+			took time.Duration
+		}{
+			{"SystemPrompt", rt.SystemPrompt},
+			{"ContextMgmt", rt.ContextMgmt},
+			{"HistoryExpand", rt.HistoryExpand},
+			{"ToolDefs", rt.ToolDefs},
+			{"RequestBuild", rt.RequestBuild},
+			{"LLMCall", rt.LLMCall},
+			{"ToolExec", rt.ToolExec},
+			{"Persistence", rt.Persistence},
+			{"AfterAction", rt.AfterAction},
+		} {
+			// A phase that ends on another clock than it started on does not
+			// fit in its round.
+			if phase.took <= 0 || phase.took > rt.TotalRound {
+				t.Errorf("timing[%d].%s = %v, expected > 0 and at most TotalRound %v", i, phase.name, phase.took, rt.TotalRound)
+			}
+			named += phase.took
 		}
 		// LoopOverhead is the residual after every named phase, so the named
 		// phases plus it must reconstruct the round exactly. A phase that is
 		// measured but not subtracted leaves the sum apart by its own
 		// duration, which is what keeps request assembly out of the overhead.
-		named := rt.SystemPrompt + rt.ContextMgmt + rt.HistoryExpand + rt.ToolDefs + rt.RequestBuild +
-			rt.LLMCall + rt.ToolExec + rt.Persistence + rt.AfterAction
 		if got := named + rt.LoopOverhead; got != rt.TotalRound {
 			t.Errorf("timing[%d]: named phases %v + LoopOverhead %v = %v, want TotalRound %v (unaccounted %v)",
 				i, named, rt.LoopOverhead, got, rt.TotalRound, got-rt.TotalRound)
 		}
-		if rt.LLMCall <= 0 {
-			t.Errorf("timing[%d].LLMCall = %v, expected > 0", i, rt.LLMCall)
-		}
-		// ToolExec should be > 0 because we executed exec_command or communicate.
-		if rt.ToolExec <= 0 {
-			t.Errorf("timing[%d].ToolExec = %v, expected > 0", i, rt.ToolExec)
+		// Phases do not overlap, so together they fit in their round.
+		if rt.LoopOverhead < 0 {
+			t.Errorf("timing[%d].LoopOverhead = %v, expected >= 0", i, rt.LoopOverhead)
 		}
 	}
 	// Both ends of a phase come from the session's clock, so the rounds cannot
