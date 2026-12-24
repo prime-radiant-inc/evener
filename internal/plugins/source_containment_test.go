@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -118,7 +119,7 @@ func TestInstallKeepsLinksInsideTheRepository(t *testing.T) {
 		t.Fatalf("reading through the published directory link: %v", err)
 	}
 	direct, err := os.ReadFile(filepath.Join(entry.InstallPath, "skills", "gmail", "SKILL.md"))
-	if err != nil || string(linked) != string(direct) {
+	if err != nil || !bytes.Equal(linked, direct) {
 		t.Fatalf("the directory link does not name the published skill: %q vs %q, %v", linked, direct, err)
 	}
 	shared, err := os.ReadFile(filepath.Join(entry.InstallPath, "docs", "common.md"))

@@ -111,11 +111,11 @@ func coverageCopyTreeErrors(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyTree(file, t.TempDir()); err == nil {
+	if err := copyTree(root, file, t.TempDir()); err == nil {
 		t.Fatal("file source accepted")
 	}
 	// A destination root that is a regular file cannot receive the tree.
-	if err := copyTree(root, file); err == nil {
+	if err := copyTree(root, root, file); err == nil {
 		t.Fatal("destination file accepted as a directory")
 	}
 	// A directory already sitting where a file belongs cannot be overwritten.
@@ -123,16 +123,24 @@ func coverageCopyTreeErrors(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dst, "file"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyTree(root, dst); err == nil {
+	if err := copyTree(root, root, dst); err == nil {
 		t.Fatal("directory over a file accepted")
 	}
-	// A link that resolves nowhere cannot be dereferenced into a file.
+	// A source outside the repository root is not copied at all.
+	if err := copyTree(t.TempDir(), root, t.TempDir()); err == nil {
+		t.Fatal("source outside its repository accepted")
+	}
+	// A link that resolves nowhere is copied as a link, and the audit drops it.
 	dangling := t.TempDir()
 	if err := os.Symlink(filepath.Join(dangling, "missing"), filepath.Join(dangling, "link")); err != nil {
 		t.Skip("symlinks unavailable")
 	}
-	if err := copyTree(dangling, t.TempDir()); err == nil {
-		t.Fatal("dangling link accepted")
+	copied := filepath.Join(t.TempDir(), "copied")
+	if err := copyTree(dangling, dangling, copied); err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := auditPluginContent(copied); err != nil || len(dropped) != 1 {
+		t.Fatalf("dangling link audit dropped %v, %v", dropped, err)
 	}
 }
 

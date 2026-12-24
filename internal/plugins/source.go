@@ -277,7 +277,7 @@ func isHexPair(name string) bool {
 func copyTree(root, src, dst string) error {
 	src, contained := resolveInside(root, src)
 	if !contained {
-		return fmt.Errorf("plugin source leaves its repository")
+		return fmt.Errorf("plugin source %q leaves its repository", src)
 	}
 	info, err := sourceStat(src)
 	if err != nil {
