@@ -3420,6 +3420,61 @@ describe("coalesced group disclosure migration on prepend", () => {
 });
 
 describe("stream settlement", () => {
+  test("a live sibling can change and add a disclosure without rereading a settled thought", async () => {
+    let reads = 0;
+    const summary = [["settled"]];
+    const thought: ItemModel = {
+      id: "thought",
+      turnId: "turn_1",
+      type: "reasoning",
+      text: "",
+      status: "completed",
+      get reasoningSummaries() {
+        reads++;
+        return summary;
+      },
+    };
+    const message: ItemModel = {
+      id: "reply",
+      turnId: "turn_1",
+      type: "agentMessage",
+      text: "",
+      status: "inProgress",
+      pendingText: ["a"],
+    };
+    const body = (siblings: ItemModel[], level: "tools" | "full" = "tools") => (
+      <TranscriptBody
+        model={{ ...fixture, turns: [{ id: "turn_1", status: "inProgress", items: [thought, ...siblings] }] }}
+        config={preset(level)}
+        surface="live"
+        disclosureScope="sibling:thought"
+      />
+    );
+    const { rerender } = await act(async () => render(body([message])));
+    const details = screen.getByTestId("think-block").querySelector("details");
+    expect(details?.open).toBe(false);
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    const next = { ...message, pendingText: ["a", "b"] };
+    await act(async () => rerender(body([next])));
+    expect(screen.getByTestId("agent-message-stream").textContent?.trim()).toBe(next.pendingText.join(""));
+    expect.soft(reads).toBe(0);
+    reads = 0;
+    const command: ItemModel = {
+      id: "command",
+      turnId: "turn_1",
+      type: "commandExecution",
+      text: "",
+      toolName: "read_file",
+      status: "inProgress",
+    };
+    await act(async () => rerender(body([next, command])));
+    expect.soft(reads).toBe(0);
+    await act(async () => rerender(body([next, command], "full")));
+    expect(screen.getByTestId("think-block").querySelector("details")?.open).toBe(true);
+    expect(reads).toBeGreaterThan(0);
+  });
+
   test("a settled streamed thought keeps its DOM node and the reader's expansion", async () => {
     const streamId = "stream:r1/0:reasoning";
     const summary = [["thinking about the needle"]];

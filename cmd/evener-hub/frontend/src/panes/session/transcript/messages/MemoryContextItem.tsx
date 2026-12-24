@@ -24,10 +24,9 @@ import {
   parseMemoryContext,
 } from "@evener/appwire-client";
 import { useEffect } from "react";
-import { layerHydratedItem } from "../../../../stores/bodyHydrator";
 import { Chip, EmptyState, isDisclosureOpen, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { useBodyHydration, useBodyHydratorRevision } from "../bodyHydration";
+import { useBodyHydration, useHydratedItem } from "../bodyHydration";
 import { itemScopeKey } from "../tools/subagentModuleStore";
 import styles from "./memorycontextitem.module.css";
 import { SteeringDivider } from "./SteeringDivider";
@@ -117,8 +116,7 @@ export function MemoryContextDisclosure({ item, sessionRef }: { item: ItemModel;
   // the row is shown, the same demand the scaffold and thought rows make.
   const open = isDisclosureOpen(disclosureKey, false, { ignoreBaseline: true });
   const hydrator = useBodyHydration();
-  useBodyHydratorRevision(hydrator);
-  const hydratedItem = layerHydratedItem(item, hydrator);
+  const hydratedItem = useHydratedItem(item, hydrator);
   const omittedBody = item.bodyOmitted === true;
   const transcriptKey = item.transcriptKey;
   useEffect(() => {

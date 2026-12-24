@@ -167,9 +167,8 @@ export function ProjectedIntentGroup({
   renderContext,
   thread,
 }: ProjectedIntentGroupProps) {
-  const context = useTranscriptRenderContext();
+  const context = useTranscriptRenderContext(renderContext);
   const { config } = context;
-  const itemRenderContext = renderContext ?? context;
   const scope = disclosureScopeForSession(context, undefined);
   const { firstAction, actionCount } = actionGroupFacts(entries);
   const firstEntry = firstAction ?? entries[0];
@@ -210,7 +209,7 @@ export function ProjectedIntentGroup({
                         live={isItemLive(entry.item)}
                         displayKey={memberKey}
                         sessionRef={sessionRef}
-                        renderContext={itemRenderContext}
+                        renderContext={context}
                         thread={thread}
                       />
                     </div>
@@ -305,8 +304,7 @@ export function ProjectedQuietYieldGroup({
   renderContext,
   thread,
 }: ProjectedQuietYieldGroupProps) {
-  const context = useTranscriptRenderContext();
-  const itemRenderContext = renderContext ?? context;
+  const context = useTranscriptRenderContext(renderContext);
   const scope = disclosureScopeForSession(context, sessionRef);
   const disclosureKey = scopedDisclosureId(scope, rowId);
   const open = isDisclosureOpen(disclosureKey, false, { ignoreBaseline: true });
@@ -355,7 +353,7 @@ export function ProjectedQuietYieldGroup({
                         live={false}
                         sessionRef={sessionRef}
                         displayKey={memberKey}
-                        renderContext={itemRenderContext}
+                        renderContext={context}
                         thread={thread}
                       />
                       {isTurnEnd && <TurnSeparator turn={turn} />}
@@ -402,8 +400,7 @@ export function TranscriptItemRowView({
   agentLabel,
   thread,
 }: TranscriptRowViewProps & { row: TranscriptItemRow }) {
-  const providerContext = useTranscriptRenderContext();
-  const itemRenderContext = renderContext ?? providerContext;
+  const itemRenderContext = useTranscriptRenderContext(renderContext);
   const item = row.item;
   const opensExchange = exchangeOpeners?.has(item.id);
   const closesExchange = exchangeClosers?.has(item.id);
@@ -444,8 +441,6 @@ export function TranscriptToolRunRowView({
   renderContext,
   thread,
 }: TranscriptRowViewProps & { row: TranscriptToolRunRow }) {
-  const providerContext = useTranscriptRenderContext();
-  const itemRenderContext = renderContext ?? providerContext;
   return (
     <div
       className={row.toolCardPosition ? TOOL_RUN_SEGMENT : CLASS.runContent}
@@ -460,7 +455,7 @@ export function TranscriptToolRunRowView({
         run={row.run}
         turn={row.turn}
         sessionRef={sessionRef}
-        renderContext={itemRenderContext}
+        renderContext={renderContext}
         thread={thread}
         memberAnchorFor={(entry) => projectedEntryAnchor(entry, index)}
       />
@@ -518,7 +513,6 @@ export function TranscriptIntentGroupRowView({
   renderContext,
   thread,
 }: TranscriptRowViewProps & { row: TranscriptIntentGroupRow }) {
-  const providerContext = useTranscriptRenderContext();
   return (
     <ProjectedIntentGroup
       entries={row.entries}
@@ -528,7 +522,7 @@ export function TranscriptIntentGroupRowView({
       viewAnchorIndex={index}
       settlement={settlement}
       sessionRef={sessionRef}
-      renderContext={renderContext ?? providerContext}
+      renderContext={renderContext}
       thread={thread}
     />
   );
@@ -541,7 +535,6 @@ export function TranscriptQuietYieldGroupRowView({
   renderContext,
   thread,
 }: TranscriptRowViewProps & { row: TranscriptQuietYieldGroupRow }) {
-  const providerContext = useTranscriptRenderContext();
   return (
     <ProjectedQuietYieldGroup
       entries={row.entries}
@@ -552,7 +545,7 @@ export function TranscriptQuietYieldGroupRowView({
       separatorTurn={row.separatorTurn}
       viewAnchorIndex={index}
       sessionRef={sessionRef}
-      renderContext={renderContext ?? providerContext}
+      renderContext={renderContext}
       thread={thread}
     />
   );

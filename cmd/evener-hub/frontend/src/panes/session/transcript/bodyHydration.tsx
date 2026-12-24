@@ -3,9 +3,9 @@
 // renderers read it to request a body when a disclosure opens or a live row
 // needs one. A renderer outside a provider simply sees no hydrator, which is
 // the pre-hydration behavior.
-import type { ThreadModel } from "@evener/appwire-client";
+import type { ItemModel, ThreadModel } from "@evener/appwire-client";
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useSyncExternalStore } from "react";
-import { type BodyHydrator, layerHydratedTurns } from "../../../stores/bodyHydrator";
+import { type BodyHydrator, layerHydratedItem, layerHydratedTurns } from "../../../stores/bodyHydrator";
 
 const BodyHydrationContext = createContext<BodyHydrator | undefined>(undefined);
 
@@ -25,14 +25,26 @@ export function useBodyHydration(): BodyHydrator | undefined {
 
 const NO_SUBSCRIBE = () => () => {};
 
-/** Re-renders the caller when a resident body arrives or leaves. */
-export function useBodyHydratorRevision(hydrator: BodyHydrator | undefined): number {
-  const subscribe = useCallback(
+function useBodySubscription(hydrator: BodyHydrator | undefined) {
+  return useCallback(
     (listener: () => void) => (hydrator === undefined ? NO_SUBSCRIBE() : hydrator.subscribe(listener)),
     [hydrator],
   );
+}
+
+/** Re-renders the caller when a resident body arrives or leaves. */
+export function useBodyHydratorRevision(hydrator: BodyHydrator | undefined): number {
+  const subscribe = useBodySubscription(hydrator);
   const snapshot = useCallback(() => hydrator?.revision ?? 0, [hydrator]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** Only a render counts as an LRU access. React checks the snapshot on every body's arrival or eviction. */
+export function useHydratedItem(item: ItemModel, hydrator: BodyHydrator | undefined): ItemModel {
+  const subscribe = useBodySubscription(hydrator);
+  const snapshot = useCallback(() => hydrator?.layerItem(item, false) ?? item, [hydrator, item]);
+  useSyncExternalStore(subscribe, snapshot, snapshot);
+  return layerHydratedItem(item, hydrator);
 }
 
 /**

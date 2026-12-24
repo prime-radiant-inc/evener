@@ -61,7 +61,6 @@
 import type { ItemModel } from "@evener/appwire-client";
 import { formatDurationMs, formatTokenCount, isLiveCurrentReasoning } from "@evener/appwire-client";
 import { memo, type ReactNode, useEffect } from "react";
-import { layerHydratedItem } from "../../../../stores/bodyHydrator";
 import {
   disclosureScopeForSession,
   thinkingOpenByDefault,
@@ -69,7 +68,7 @@ import {
 } from "../../../../transcriptDisplay/renderContext";
 import { Disclosure, Loader, Markdown, Skeleton, ToolIcon } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { useBodyHydration, useBodyHydratorRevision } from "../bodyHydration";
+import { useBodyHydration, useHydratedItem } from "../bodyHydration";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "../types";
 import {
   joinedReasoningParagraphs,
@@ -443,7 +442,7 @@ function thinkBlockPropsEqual(prev: ItemRenderProps, next: ItemRenderProps): boo
 export const ThinkBlock = memo(function ThinkBlock(props: ItemRenderProps) {
   const { item, sessionRef, displayKey, contentFree, redacted, projectedSummary } = props;
   const isLive = thoughtLive(props);
-  const context = useTranscriptRenderContext();
+  const context = useTranscriptRenderContext(props.renderContext);
   const disclosure = useTranscriptDisclosure({
     scope: disclosureScopeForSession(context, sessionRef),
     id: displayKey ?? item.id,
@@ -453,8 +452,7 @@ export const ThinkBlock = memo(function ThinkBlock(props: ItemRenderProps) {
   // demand for the body. Opening it pins and requests the full reasoning,
   // the same open-time read the tool and scaffold disclosures make.
   const hydrator = useBodyHydration();
-  useBodyHydratorRevision(hydrator);
-  const hydratedItem = layerHydratedItem(item, hydrator);
+  const hydratedItem = useHydratedItem(item, hydrator);
   const omittedBody = item.bodyOmitted === true;
   const transcriptKey = item.transcriptKey;
   useEffect(() => {

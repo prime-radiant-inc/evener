@@ -41,6 +41,7 @@ import { actionGroupFacts, foldTurnEntries, intentGroupId, type ToolRun, toolRun
 import { asTurnError } from "./turnFailure";
 import "./tools";
 import { toolRendererFor } from "./toolRenderers";
+import { weakMemo } from "./tools/toolFields";
 
 type QuietWakeEntry = Extract<ProjectedEntry, { kind: "item" | "critical" | "thinking" }>;
 interface QuietBlock {
@@ -302,12 +303,21 @@ function planQuietCoalescing(
 
 // ---- what renders at all ---------------------------------------------------
 
+// The same immutable item participates in grouping, adjacency and row creation.
+// Only the content test survives a change to its turn; live and outlined
+// thoughts can still need a row even when their content is empty.
+const isSuppressedItem = weakMemo((item: ItemModel) =>
+  item.type === "reasoning"
+    ? joinedReasoningParagraphs(item.reasoningSummaries).length === 0
+    : toolRendererFor(item.toolName ?? "").suppress?.(item) === true,
+);
+
 /** A tool call (as a plain item or an intent entry) whose descriptor renders
  * nothing (task_list `view`, a malformed non-mutation) neither joins a tool
  * card nor splits one. */
 function isSuppressedEntry(entry: ProjectedEntry): boolean {
   if (entry.kind !== "intent" && (entry.kind !== "item" || entry.item.type !== "commandExecution")) return false;
-  return toolRendererFor(entry.item.toolName ?? "").suppress?.(entry.item) === true;
+  return isSuppressedItem(entry.item);
 }
 
 /** An empty settled reply/thought renders nothing (AgentMessageItem's empty
@@ -319,7 +329,7 @@ function isZeroRenderEntry(entry: ProjectedEntry, turnItems: readonly ItemModel[
   // survive the empty check.
   if (entry.item.bodyOmitted === true) return false;
   if (entry.kind === "thinking") {
-    return !entry.live && joinedReasoningParagraphs(entry.item.reasoningSummaries).length === 0;
+    return !entry.live && isSuppressedItem(entry.item);
   }
   if (entry.kind !== "item") return false;
   const item = entry.item;
@@ -329,7 +339,7 @@ function isZeroRenderEntry(entry: ProjectedEntry, turnItems: readonly ItemModel[
   }
   if (item.type === "reasoning") {
     if (item.status === "inProgress" && isCurrentThought(item, turnItems)) return false;
-    return joinedReasoningParagraphs(item.reasoningSummaries).length === 0;
+    return isSuppressedItem(item);
   }
   return false;
 }

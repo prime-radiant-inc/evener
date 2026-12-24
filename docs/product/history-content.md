@@ -657,7 +657,10 @@ An anchored notice can shift a message's display slot without changing that
 position. Unchanged messages keep their resident bodies as a reply grows.
 Building the view doesn't promote every body in the eviction order. A new live
 fragment or a replacement body, even at the same version, takes effect on the
-next render.
+next render. Tool, thought, scaffold and memory disclosures observe their own
+[layered item](../../cmd/evener-hub/frontend/src/panes/session/transcript/bodyHydration.tsx).
+Checking for a change when another body arrives doesn't promote the row's
+body in the eviction order. Rendering the row does.
 
 When only the final active turn changes and its items occupy the last document
 positions in order, the [projector](../../appwire-client/typescript/transcriptProjector.ts)

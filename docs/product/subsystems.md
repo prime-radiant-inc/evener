@@ -479,7 +479,8 @@ S05's [transcript projector](../../appwire-client/typescript/transcriptProjector
 tracks source order across live updates. It can reuse entries within the last
 active turn when that turn owns the ordered end of the document. S02 layers
 [resident bodies](history-content.md) over display rows and owns per-pane
-grouping, disclosure, measurement and editor state. Its time readouts and draft
+grouping, disclosure, measurement and editor state. Individual disclosures
+observe their own bodies in that shared cache. Time readouts and draft
 controls update independently of the [transcript](session-activity.md#client-lifetimes).
 
 ## Hub, hosts and sessions

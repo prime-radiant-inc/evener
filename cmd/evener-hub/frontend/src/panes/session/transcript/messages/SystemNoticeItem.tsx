@@ -38,7 +38,6 @@ import {
   systemEventWords,
 } from "@evener/appwire-client";
 import { type ReactNode, useEffect } from "react";
-import { layerHydratedItem } from "../../../../stores/bodyHydrator";
 import {
   disclosureScopeForSession,
   expandDetailsByDefault,
@@ -46,7 +45,7 @@ import {
 } from "../../../../transcriptDisplay/renderContext";
 import { Disclosure, disclosureDefault, FailureGlyph, isDisclosureOpen, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { useBodyHydration, useBodyHydratorRevision } from "../bodyHydration";
+import { useBodyHydration, useHydratedItem } from "../bodyHydration";
 import { stableItemKey } from "../stableEntryKey";
 import type { MemberAnchorAttributes } from "../ToolRunGroup";
 import { SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
@@ -145,8 +144,7 @@ function ScaffoldDisclosure({ item, sessionRef }: { item: ItemModel; sessionRef?
   // Opening an outlined scaffold is a demand for its body: pin it and ask
   // as a high-priority disclosure read, matching the tool and user rows.
   const hydrator = useBodyHydration();
-  useBodyHydratorRevision(hydrator);
-  const hydratedItem = layerHydratedItem(item, hydrator);
+  const hydratedItem = useHydratedItem(item, hydrator);
   const omittedBody = item.bodyOmitted === true;
   const transcriptKey = item.transcriptKey;
   useEffect(() => {
