@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
@@ -40,11 +41,19 @@ func assertNoEntry(t *testing.T, path string) {
 	}
 }
 
+// assertWarned checks that m warned about the plugin file at rel.
+func assertWarned(t *testing.T, m *Manager, rel string) {
+	t.Helper()
+	if warned := m.Stderr.(*bytes.Buffer).String(); !strings.Contains(warned, rel) {
+		t.Fatalf("no warning names the dropped link %q: %q", rel, warned)
+	}
+}
+
 // TestInstallDropsLinksLeavingTheRepository runs the real marketplace clone,
 // copy and publication path over a relative source whose plugin carries links
 // that leave the marketplace repository, by absolute path, by relative path,
 // to a file and to a directory, and into the clone's Git metadata. Each such
-// link is dropped with an install note, and the rest of the plugin installs.
+// link is dropped with a warning, and the rest of the plugin installs.
 func TestInstallDropsLinksLeavingTheRepository(t *testing.T) {
 	skipWithoutGit(t)
 	outsideFile, outsideDir := writeOutsideSentinel(t)
@@ -69,6 +78,7 @@ func TestInstallDropsLinksLeavingTheRepository(t *testing.T) {
 	mustSymlink(t, "../../.git/config", filepath.Join(pluginDir, escaping[3]))
 	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
 	m, ctx := newManagerCtx(t)
+	m.Stderr = &bytes.Buffer{}
 	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
 	gitConfig := filepath.Join(m.marketplacesDir(), "acme", ".git", "config")
 	if err := os.WriteFile(gitConfig, []byte("# "+containmentSentinel+"\n"), 0o644); err != nil {
@@ -85,8 +95,8 @@ func TestInstallDropsLinksLeavingTheRepository(t *testing.T) {
 	if cacheContains(t, m.cacheDir(), containmentSentinel) {
 		t.Fatal("content from outside the repository reached the store")
 	}
-	if entry.Note == "" {
-		t.Fatal("dropped links were not reported in the install note")
+	for _, rel := range escaping {
+		assertWarned(t, m, rel)
 	}
 	if _, err := os.Stat(filepath.Join(entry.InstallPath, "skills", "kept", "SKILL.md")); err != nil {
 		t.Fatalf("the rest of the plugin was not installed: %v", err)
@@ -96,7 +106,7 @@ func TestInstallDropsLinksLeavingTheRepository(t *testing.T) {
 // TestInstallKeepsLinksInsideTheRepository pins the layouts real marketplaces
 // use: a tool-specific view of a skill as a directory link inside the plugin,
 // and a plugin file linked to a shared file elsewhere in the marketplace
-// repository. Both install as they did, with no install note.
+// repository. Both install as they did, with no warning.
 func TestInstallKeepsLinksInsideTheRepository(t *testing.T) {
 	skipWithoutGit(t)
 	marketRepo := filepath.Join(t.TempDir(), "market")
@@ -109,14 +119,15 @@ func TestInstallKeepsLinksInsideTheRepository(t *testing.T) {
 	mustSymlink(t, "../../../shared/common.md", filepath.Join(pluginDir, "docs", "common.md"))
 	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
 	m, ctx := newManagerCtx(t)
+	m.Stderr = &bytes.Buffer{}
 	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
 
 	entry, err := m.Install(ctx, "widget", "acme")
 	if err != nil {
 		t.Fatalf("a plugin with contained links failed to install: %v", err)
 	}
-	if entry.Note != "" {
-		t.Fatalf("contained links produced an install note: %q", entry.Note)
+	if warned := m.Stderr.(*bytes.Buffer).String(); warned != "" {
+		t.Fatalf("contained links produced a warning: %q", warned)
 	}
 	linked, err := os.ReadFile(filepath.Join(entry.InstallPath, ".agents", "skills", "gmail", "SKILL.md"))
 	if err != nil {
@@ -132,9 +143,75 @@ func TestInstallKeepsLinksInsideTheRepository(t *testing.T) {
 	}
 }
 
+// TestSubdirectoryMarketplaceKeepsLinksIntoItsRepository pins that a
+// marketplace kept in a repository's subdirectory is contained to the
+// repository, not to the subdirectory: a plugin file linked to the
+// repository's own top-level file installs as that file's bytes.
+func TestSubdirectoryMarketplaceKeepsLinksIntoItsRepository(t *testing.T) {
+	skipWithoutGit(t)
+	repo := filepath.Join(t.TempDir(), "mono")
+	pluginDir := filepath.Join(repo, "catalog", "plugins", "widget")
+	writePlugin(t, pluginDir, "widget", nil)
+	writeTestFile(t, filepath.Join(repo, "LICENSE"), "license text")
+	mustSymlink(t, "../../../LICENSE", filepath.Join(pluginDir, "LICENSE"))
+	writeTestFile(t, filepath.Join(repo, "catalog", ".claude-plugin", "marketplace.json"),
+		`{"name":"acme","owner":{"name":"o"},"plugins":[{"name":"widget","source":"./plugins/widget"}]}`)
+	makeGitRepo(t, repo, "README.md", "mono")
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceGitSubdir, URL: repo, Path: "catalog"})
+
+	entry, err := m.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(entry.InstallPath, "LICENSE")); err != nil || string(got) != "license text" {
+		t.Fatalf("file linked to the repository's top level = %q, %v", got, err)
+	}
+	if want := gittest.Run(t, repo, "rev-parse", "HEAD:catalog/plugins/widget"); entry.GitCommitSha != want {
+		t.Fatalf("recorded revision = %q, want the plugin folder's tree %q", entry.GitCommitSha, want)
+	}
+}
+
+// TestInstallAcceptsRootedSpellingsInsideTheRepository pins the source
+// spellings that name a folder inside the clone without a leading "./": an
+// empty path is the repository root, and a leading slash starts there.
+func TestInstallAcceptsRootedSpellingsInsideTheRepository(t *testing.T) {
+	skipWithoutGit(t)
+	for _, path := range []string{"", ".", "./", "/plugins/widget"} {
+		t.Run(path, func(t *testing.T) {
+			marketRepo := filepath.Join(t.TempDir(), "market")
+			writePlugin(t, filepath.Join(marketRepo, path), "widget", nil)
+			writeSourceCatalog(t, marketRepo, "widget", `"`+path+`"`)
+			m, ctx := newManagerCtx(t)
+			mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+			if _, err := m.Install(ctx, "widget", "acme"); err != nil {
+				t.Fatalf("source %q was refused: %v", path, err)
+			}
+		})
+	}
+}
+
+// TestInstallRefusesLinkedPluginFolder pins that a relative source must name a
+// real folder. The revision recorded for a link is the link's own id, which
+// does not move when the folder behind it changes, so such a plugin would
+// never update.
+func TestInstallRefusesLinkedPluginFolder(t *testing.T) {
+	skipWithoutGit(t)
+	marketRepo := filepath.Join(t.TempDir(), "market")
+	writePlugin(t, filepath.Join(marketRepo, "src", "widget"), "widget", nil)
+	mustSymlink(t, "../src/widget", filepath.Join(marketRepo, "plugins", "widget"))
+	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+
+	if entry, err := m.Install(ctx, "widget", "acme"); err == nil {
+		t.Fatalf("a linked plugin folder installed at revision %q, which cannot track its contents", entry.GitCommitSha)
+	}
+}
+
 // TestInstallDropsClonedLinksLeavingThePlugin covers a plugin fetched as its
-// own repository: a committed link that leaves the clone is dropped with an
-// install note, and a link inside it is kept.
+// own repository: a committed link that leaves the clone is dropped with a
+// warning, and a link inside it is kept.
 func TestInstallDropsClonedLinksLeavingThePlugin(t *testing.T) {
 	skipWithoutGit(t)
 	outsideFile, _ := writeOutsideSentinel(t)
@@ -148,6 +225,7 @@ func TestInstallDropsClonedLinksLeavingThePlugin(t *testing.T) {
 	writeURLCatalog(t, marketRepo, "widget", pluginRepo, "")
 	makeGitRepo(t, marketRepo, "README.md", "market")
 	m, ctx := newManagerCtx(t)
+	m.Stderr = &bytes.Buffer{}
 	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
 
 	entry, err := m.Install(ctx, "widget", "acme")
@@ -155,9 +233,7 @@ func TestInstallDropsClonedLinksLeavingThePlugin(t *testing.T) {
 		t.Fatalf("a cloned plugin carrying an escaping link failed to install: %v", err)
 	}
 	assertNoEntry(t, filepath.Join(entry.InstallPath, "skills", "leak", "SKILL.md"))
-	if entry.Note == "" {
-		t.Fatal("the dropped link was not reported in the install note")
-	}
+	assertWarned(t, m, "skills/leak/SKILL.md")
 	if got, err := os.ReadFile(filepath.Join(entry.InstallPath, "guide-link")); err != nil || string(got) != "guide" {
 		t.Fatalf("contained link in the clone = %q, %v", got, err)
 	}
@@ -176,11 +252,13 @@ func TestLinkRuleAppliesFromTheNextUpgrade(t *testing.T) {
 	mustSymlink(t, outsideFile, filepath.Join(pluginDir, "companion.txt"))
 	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
 	m, ctx := newManagerCtx(t)
+	m.Stderr = &bytes.Buffer{}
 	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
 	installed, err := m.Install(ctx, "widget", "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.Stderr = &bytes.Buffer{}
 	existingLink := filepath.Join(installed.InstallPath, "companion.txt")
 	mustSymlink(t, outsideFile, existingLink)
 
@@ -209,9 +287,7 @@ func TestLinkRuleAppliesFromTheNextUpgrade(t *testing.T) {
 		t.Fatalf("the update was not published: %v", err)
 	}
 	assertNoEntry(t, filepath.Join(upgraded.InstallPath, "companion.txt"))
-	if upgraded.Note == "" {
-		t.Fatal("the dropped link was not reported in the install note")
-	}
+	assertWarned(t, m, "companion.txt")
 	if target, err := os.Readlink(existingLink); err != nil || target != outsideFile {
 		t.Fatalf("earlier revision's link = %q, %v; want it left alone", target, err)
 	}

@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	sourceStat        = os.Stat
+	sourceLstat       = os.Lstat
 	sourceRemoveAll   = os.RemoveAll
 	sourceGitClone    = gitClone
 	sourceGitHeadSHA  = gitHeadSHA
@@ -110,15 +110,16 @@ func gitRemoteURL(src Source) string {
 // resolved commit sha: for a relative source, the id of the tree the
 // marketplace clone holds at the plugin's folder (gitPathTree), so an Upgrade
 // after a refresh copies the folder again exactly when its contents changed.
+// repository is the root of that clone, and a relative path is resolved there.
 // The caller has already checked the source with resolveCatalogSource.
-func fetchPluginSource(ctx context.Context, src Source, marketplaceRoot, destDir string) (string, error) {
+func fetchPluginSource(ctx context.Context, src Source, repository, destDir string) (string, error) {
 	switch {
 	case src.Rel:
-		sha, err := sourcePathTree(ctx, marketplaceRoot, src.Path)
+		sha, err := sourcePathTree(ctx, repository, src.Path)
 		if err != nil {
 			return "", err
 		}
-		if err := copyTree(marketplaceRoot, filepath.Join(marketplaceRoot, src.Path), destDir); err != nil {
+		if err := copyTree(repository, filepath.Join(repository, src.Path), destDir); err != nil {
 			return "", err
 		}
 		return sha, nil
@@ -157,10 +158,12 @@ func fetchPluginSource(ctx context.Context, src Source, marketplaceRoot, destDir
 // on this machine, so its relative and absolute directory entries are served
 // in place wherever they point. Every other relative path, and every
 // git-subdir path, is copied out of a clone and must stay inside it and out of
-// its Git metadata; a fetched catalog cannot select local directories.
+// its Git metadata; a fetched catalog cannot select local directories. The path
+// is checked as it is joined to the clone, so "" is the clone's root and a
+// leading slash starts there.
 func resolveCatalogSource(ref MarketplaceRef, src Source) (string, error) {
 	local := ref.Source.Kind == SourceDirectory
-	if (src.Kind == SourceGitSubdir || (src.Rel && !local)) && (!filepath.IsLocal(src.Path) || hasGitComponent(src.Path)) {
+	if (src.Kind == SourceGitSubdir || (src.Rel && !local)) && (!filepath.IsLocal(filepath.Join(".", src.Path)) || hasGitComponent(src.Path)) {
 		return "", fmt.Errorf("plugin source path %q leaves its repository", src.Path)
 	}
 	if local {
@@ -267,7 +270,7 @@ func isHexPair(name string) bool {
 	return true
 }
 
-// copyTree recursively copies src, a directory inside the repository root,
+// copyTree recursively copies src, a real directory inside the repository root,
 // to dst, creating directories as needed and overwriting existing files. A
 // symlink that resolves to a regular file inside root, outside its Git
 // metadata, is copied as that file's bytes; every other symlink is recreated
@@ -277,15 +280,13 @@ func isHexPair(name string) bool {
 // skipped. A named pipe or other non-regular entry fails the copy rather than
 // blocking on its open.
 func copyTree(root, src, dst string) error {
-	info, err := sourceStat(src)
+	info, err := sourceLstat(src)
 	if err != nil {
 		return err
 	}
-	resolved, contained := resolveInside(root, src)
-	if !contained {
+	if _, contained := resolveInside(root, src); !contained {
 		return fmt.Errorf("plugin source %q leaves its repository", src)
 	}
-	src = resolved
 	if !info.IsDir() {
 		return fmt.Errorf("source %q is not a directory", src)
 	}

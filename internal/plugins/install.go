@@ -88,53 +88,54 @@ func (m *Manager) catalogPlugin(ctx context.Context, marketplace, plugin string)
 // stagePlugin resolves a plugin's source. For a directory-marketplace it returns
 // the in-place dir (staged=false, empty sha, no copy). Otherwise it fetches into
 // a staging dir (staged=true), audits its links, and returns that dir, the
-// resolved sha and the install note naming any link the audit dropped; the
+// resolved sha and the links the audit dropped, for warnDroppedLinks; the
 // caller must either commitStaged it or remove it, then remove its owned parent.
-func (m *Manager) stagePlugin(ctx context.Context, marketplace, plugin string, ref MarketplaceRef, cp CatalogPlugin) (dir, sha, note string, staged bool, err error) {
+func (m *Manager) stagePlugin(ctx context.Context, marketplace, plugin string, ref MarketplaceRef, cp CatalogPlugin) (dir, sha string, dropped []string, staged bool, err error) {
 	inPlace, err := resolveCatalogSource(ref, cp.Source)
 	if err != nil || inPlace != "" {
-		return inPlace, "", "", false, err
+		return inPlace, "", nil, false, err
 	}
 	// Preparation happens under the store's private publishing area, never in
 	// the content root: a fetch's Git directory must not exist where a session
 	// can be granted it, even for the moment before publication.
 	parent := m.publishingDir(marketplace, plugin)
 	if err := installMkdirAll(parent, 0o700); err != nil {
-		return "", "", "", false, err
+		return "", "", nil, false, err
 	}
 	// A legacy marketplace may have published beneath any fixed scratch
 	// name. Reserve a fresh container, including fetchPluginSource's sibling
 	// clone scratch, and remove only this invocation's container.
 	owned, err := os.MkdirTemp(parent, ".staging-")
 	if err != nil {
-		return "", "", "", false, err
+		return "", "", nil, false, err
 	}
 	// The marker proves this container is ours before anything is fetched into
 	// it, so a later sweep can tell an abandoned fetch from someone else's
 	// directory wearing the same prefix.
 	if err := os.WriteFile(filepath.Join(owned, stagingMarker), nil, 0o600); err != nil {
 		_ = installRemoveAll(owned)
-		return "", "", "", false, err
+		return "", "", nil, false, err
 	}
 	staging := filepath.Join(owned, "payload")
-	sha, err = installFetchSource(ctx, cp.Source, m.catalogRoot(ref), staging)
+	// A relative path starts at the catalog, which a git-subdir marketplace
+	// keeps below the root of the repository its links may reach.
+	src := cp.Source
+	if src.Rel && ref.Source.Kind == SourceGitSubdir {
+		src.Path = filepath.Join(ref.Source.Path, src.Path)
+	}
+	sha, err = installFetchSource(ctx, src, ref.InstallLocation, staging)
 	if err != nil {
 		_ = installRemoveAll(owned)
-		return "", "", "", false, err
+		return "", "", nil, false, err
 	}
 	// The audit runs before anything reads the staged tree, so manifest
 	// synthesis and validation see only the links that will be published.
-	dropped, err := auditPluginContent(staging)
+	dropped, err = auditPluginContent(staging)
 	if err != nil {
 		_ = installRemoveAll(owned)
-		return "", "", "", false, err
+		return "", "", nil, false, err
 	}
-	return staging, sha, droppedLinksNote(dropped), true, nil
-}
-
-// joinNotes joins the non-empty install notes into one.
-func joinNotes(notes ...string) string {
-	return strings.Join(slices.DeleteFunc(notes, func(note string) bool { return note == "" }), "; ")
+	return staging, sha, dropped, true, nil
 }
 
 // commitStaged publishes a staging dir stagePlugin prepared and audited. It
@@ -205,7 +206,7 @@ func (m *Manager) Install(ctx context.Context, plugin, marketplace string) (Inst
 	if err != nil {
 		return InstallEntry{}, err
 	}
-	dir, sha, linkNote, staged, err := m.stagePlugin(ctx, marketplace, plugin, ref, cp)
+	dir, sha, dropped, staged, err := m.stagePlugin(ctx, marketplace, plugin, ref, cp)
 	if err != nil {
 		return InstallEntry{}, err
 	}
@@ -213,11 +214,10 @@ func (m *Manager) Install(ctx context.Context, plugin, marketplace string) (Inst
 		staging := dir
 		defer func() { _ = installRemoveAll(filepath.Dir(staging)) }()
 	}
-	fallbackNote, err := installManifestFallback(dir, staged, cp)
+	note, err := installManifestFallback(dir, staged, cp)
 	if err != nil {
 		return InstallEntry{}, err
 	}
-	note := joinNotes(linkNote, fallbackNote)
 	if err := installValidateDir(dir); err != nil {
 		return InstallEntry{}, fmt.Errorf("installed plugin failed validation: %w", err)
 	}
@@ -249,6 +249,7 @@ func (m *Manager) Install(ctx context.Context, plugin, marketplace string) (Inst
 	if err := m.saveRegistry(reg); err != nil {
 		return InstallEntry{}, err
 	}
+	m.warnDroppedLinks(registryKey(plugin, marketplace), dropped)
 	return entry, nil
 }
 
@@ -316,7 +317,7 @@ func (m *Manager) upgradeLocked(ctx context.Context, plugin, marketplace string,
 	if err != nil {
 		return InstallEntry{}, false, false, err
 	}
-	staging, sha, linkNote, staged, err := m.stagePlugin(ctx, marketplace, plugin, ref, cp)
+	staging, sha, dropped, staged, err := m.stagePlugin(ctx, marketplace, plugin, ref, cp)
 	if err != nil {
 		return InstallEntry{}, false, false, err
 	}
@@ -327,11 +328,10 @@ func (m *Manager) upgradeLocked(ctx context.Context, plugin, marketplace string,
 		return prev, false, false, nil
 	}
 
-	fallbackNote, err := installManifestFallback(staging, true, cp)
+	note, err := installManifestFallback(staging, true, cp)
 	if err != nil {
 		return InstallEntry{}, false, false, err
 	}
-	note := joinNotes(linkNote, fallbackNote)
 	if err := installValidateDir(staging); err != nil {
 		return InstallEntry{}, false, false, fmt.Errorf("upgraded plugin failed validation: %w", err)
 	}
@@ -350,6 +350,7 @@ func (m *Manager) upgradeLocked(ctx context.Context, plugin, marketplace string,
 	if err := m.saveRegistry(reg); err != nil {
 		return InstallEntry{}, false, false, err
 	}
+	m.warnDroppedLinks(key, dropped)
 	return prev, true, false, nil
 }
 

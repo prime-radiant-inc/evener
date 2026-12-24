@@ -70,17 +70,18 @@ func auditPluginContent(dir string) (dropped []string, err error) {
 	return dropped, err
 }
 
-// droppedLinksNote is the install note naming the links auditPluginContent
-// removed, or "" when it removed none.
-func droppedLinksNote(dropped []string) string {
+// warnDroppedLinks names the links auditPluginContent removed from a plugin
+// revision that has just been installed. Every install and update path reports
+// through it: on the terminal for the CLI, in the hub's log for the hub.
+func (m *Manager) warnDroppedLinks(key string, dropped []string) {
 	if len(dropped) == 0 {
-		return ""
+		return
 	}
 	quoted := make([]string, len(dropped))
 	for i, rel := range dropped {
 		quoted[i] = strconv.Quote(filepath.ToSlash(rel))
 	}
-	return "skipped links that do not resolve inside the plugin: " + strings.Join(quoted, ", ")
+	_, _ = fmt.Fprintf(m.stderr(), "warning: %s: skipped links that do not resolve inside the plugin: %s\n", key, strings.Join(quoted, ", "))
 }
 
 // resolveInside resolves path through every link and reports the result when
