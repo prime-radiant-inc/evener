@@ -1162,9 +1162,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext
 	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
-	if err := ensureSessionStateRoot(cfg.StateDir); err != nil {
-		return nil, err
-	}
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
 	cfg.Project = restoreCfg.Project
@@ -1288,6 +1285,11 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			_ = resumeTranscript.Close()
 		}
 	}()
+	// After the transcript is accepted, so a resume refused for a damaged
+	// transcript leaves the state dir exactly as it found it.
+	if err := ensureSessionStateRoot(cfg.StateDir); err != nil {
+		return nil, err
+	}
 
 	// Engage enforcement for the RESUMED session from its PERSISTED mode. The flag
 	// layer governs only a fresh session; on resume the persisted request is
