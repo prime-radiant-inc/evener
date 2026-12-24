@@ -3,8 +3,11 @@
 package agent
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -93,6 +96,46 @@ func TestRestoredSessionTightensItsMemoryStateRootToOwnerOnly(t *testing.T) {
 	assertOwnerOnlyDir(t, memoryRoot)
 }
 
+// A memory root that cannot be made owner-only leaves memory unavailable and
+// logs a warning for the session; the session itself still starts and resumes.
+// Not parallel: it swaps the default slog handler.
+func TestSessionStartsWithMemoryUnavailableWhenItsMemoryRootIsForeign(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	if os.Geteuid() == 0 {
+		t.Skip("root owns the probe directory")
+	}
+	// The filesystem root is owned by uid 0 on every supported host.
+	const foreignRoot = "/"
+	dir := t.TempDir()
+	cfg := minimalTestSessionConfig(t)
+	cfg.StateDir = dir
+	cfg.MemoryStateRoot = foreignRoot
+	s := newSession(t, withDir(dir), withConfig(cfg))
+	id := s.ID()
+	if !memoryNamespaceUnavailable(s.cfg) {
+		t.Fatal("new session kept memory on a foreign-owned memory root")
+	}
+	s.Close()
+
+	restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{MemoryStateRoot: foreignRoot})
+	defer restored.Close()
+	if !memoryNamespaceUnavailable(restored.cfg) {
+		t.Fatal("restored session kept memory on a foreign-owned memory root")
+	}
+	warnings := 0
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "session="+id) {
+			warnings++
+		}
+	}
+	if got := warnings; got != 2 {
+		t.Fatalf("session warnings = %d, want one each for start and resume; log:\n%s", got, logged.String())
+	}
+}
+
 func assertOwnerOnlyDir(t *testing.T, dir string) {
 	t.Helper()
 	info, err := os.Stat(dir)
@@ -116,4 +159,3 @@ func TestUnpersistedSessionRemovesItsWorkDirOnClose(t *testing.T) {
 		t.Fatalf("work dir after close: stat error = %v, want not exist", err)
 	}
 }
-
