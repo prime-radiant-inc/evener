@@ -550,7 +550,7 @@ func TestOutputsNameSkippedJobsAndExcludedCells(t *testing.T) {
 	got := parseOutputs(t, out.String())
 	want := map[string]string{
 		"skip":                       `["web-unit","web-browser","native","api-package","race-root-parts","hub-integration"]`,
-		"exclude_tests_parts":        `[{"scope":"root-hub-1"},{"scope":"root-hub-2"},{"scope":"root-cli"},{"scope":"root-repo"},{"scope":"root-internal"},{"scope":"root-rest"}]`,
+		"exclude_tests_parts":        `[{"scope":"root-hub-1"},{"scope":"root-hub-2"},{"scope":"root-cli"},{"scope":"root-repo"},{"scope":"root-index"},{"scope":"root-internal"},{"scope":"root-rest"}]`,
 		"exclude_race_root_parts":    `[]`,
 		"exclude_race_module_shards": `[{"scope":"nonagent"}]`,
 	}

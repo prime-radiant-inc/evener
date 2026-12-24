@@ -158,6 +158,7 @@ func TestCIRootLanesRunEveryRootPackageOnce(t *testing.T) {
 	packages := []string{
 		"primeradiant.com/evener", "primeradiant.com/evener/cmd/evener", "primeradiant.com/evener/cmd/evener-hub",
 		"primeradiant.com/evener/cmd/evener-hub/internal/hubcore", "primeradiant.com/evener/internal/plugins",
+		"primeradiant.com/evener/internal/transcriptindex",
 	}
 	for _, lane := range []struct{ job, target, flags string }{
 		{"race-root-parts", "test-race", "-race -short -count=1"},

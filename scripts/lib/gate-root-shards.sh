@@ -19,12 +19,15 @@
 #   repo         only ROOT_REPO_PACKAGE, the repository's own test package,
 #                whose tests run the gate's scripts, the installer and the
 #                toolchain
-#   internal     those under internal/
-#   others       all but those two
+#   index        only ROOT_INDEX_PACKAGE, which under -race costs as much CPU
+#                as all the other internal packages together
+#   internal     the rest of the packages under internal/
+#   others       every package none of those three names
 # Any other value is refused: a mistyped toggle must not quietly drop a
 # package or run it twice.
 ROOT_SHARDED=("hub HUB cmd/evener-hub" "cli CLI cmd/evener")
 ROOT_REPO_PACKAGE=primeradiant.com/evener
+ROOT_INDEX_PACKAGE=primeradiant.com/evener/internal/transcriptindex
 
 # root_shard_mode PREFIX — print shard, inline or elsewhere for that package.
 root_shard_mode() {
@@ -65,10 +68,10 @@ root_shard_runners() {
 # root_rest_enabled — whether this run runs a root go test at all.
 root_rest_enabled() {
 	case "${ROOT_REST:-1}" in
-	1 | repo | internal | others) return 0 ;;
+	1 | repo | index | internal | others) return 0 ;;
 	0) return 1 ;;
 	*)
-		printf 'run-module-tests.sh: ROOT_REST must be 1, 0, repo, internal or others (got %s)\n' "$ROOT_REST" >&2
+		printf 'run-module-tests.sh: ROOT_REST must be 1, 0, repo, index, internal or others (got %s)\n' "$ROOT_REST" >&2
 		return 2
 		;;
 	esac
@@ -83,7 +86,8 @@ root_rest_packages() {
 		case "${ROOT_REST:-1}" in
 		0) continue ;;
 		repo) [ "$pkg" = "$ROOT_REPO_PACKAGE" ] || continue ;;
-		internal) [[ $pkg == "$ROOT_REPO_PACKAGE"/internal/* ]] || continue ;;
+		index) [ "$pkg" = "$ROOT_INDEX_PACKAGE" ] || continue ;;
+		internal) [[ $pkg == "$ROOT_REPO_PACKAGE"/internal/* && $pkg != "$ROOT_INDEX_PACKAGE" ]] || continue ;;
 		others) [[ $pkg != "$ROOT_REPO_PACKAGE" && $pkg != "$ROOT_REPO_PACKAGE"/internal/* ]] || continue ;;
 		esac
 		[[ $'\n'"$excluded"$'\n' == *$'\n'"$pkg"$'\n'* ]] || printf '%s\n' "$pkg"

@@ -207,17 +207,17 @@ TEST_ROOT_PART ?= all
 # running one part of the root module (scripts/lib/gate-root-shards.sh). CI
 # gives each part its own runner: hub-k/m is part k of m of cmd/evener-hub's
 # shards, cli is cmd/evener's shards, repo the repository's own test package,
-# internal the packages under internal/, and rest every other package. all
-# leaves the caller's toggles alone.
+# index internal/transcriptindex, internal the other packages under internal/,
+# and rest every other package. all leaves the caller's toggles alone.
 define root_part_toggles
 case "$(2)" in \
 		all) ;; \
 		hub-*/*) export CLI_SHARDS=elsewhere ROOT_REST=0 HUB_SHARD_NO_SURVEY=1 HUB_SHARD_PART="$(patsubst hub-%,%,$(2))";; \
 		cli) export HUB_SHARDS=elsewhere ROOT_REST=0;; \
 		repo) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=repo;; \
-		internal) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=internal;; \
+		index|internal) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=$(2);; \
 		rest) export HUB_SHARDS=elsewhere CLI_SHARDS=elsewhere ROOT_REST=others;; \
-		*) echo "make $@: the root module's part must be all, hub-k/m, cli, repo, internal, or rest (got $(2))" >&2; exit 2;; esac; \
+		*) echo "make $@: the root module's part must be all, hub-k/m, cli, repo, index, internal, or rest (got $(2))" >&2; exit 2;; esac; \
 		test "$(2)" = all || test "$(1)" = root || { echo "make $@: a root module part ($(2)) needs the root scope (got $(1))" >&2; exit 2; }
 endef
 
@@ -244,8 +244,9 @@ endef
 ##   alone) or nonroot (every other module). TEST_ROOT_PART (root scope only)
 ##   splits the root module: all (default), hub-k/m (part k of m of
 ##   cmd/evener-hub's shards), cli (cmd/evener), repo (the repository's own
-##   test package), internal (the packages under internal/), or rest (every
-##   other root package). CI runs each on its own runner.
+##   test package), index (internal/transcriptindex), internal (the other
+##   packages under internal/), or rest (every other root package). CI runs
+##   each on its own runner.
 ## fails-when: Any module, frontend stream, or setup failure is nonzero.
 test:
 	@case "$(TEST_SCOPE)" in all|root|nonroot) ;; *) echo "make test: TEST_SCOPE must be all, root, or nonroot (got $(TEST_SCOPE))" >&2; exit 2;; esac; \

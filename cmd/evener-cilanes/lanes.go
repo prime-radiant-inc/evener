@@ -33,6 +33,7 @@ func (l lane) id() string {
 
 const (
 	repoPackage      = "."
+	indexPackage     = "internal/transcriptindex"
 	hubPackage       = "cmd/evener-hub"
 	cliPackage       = "cmd/evener"
 	devBinaryPackage = "cmd/evener-dev/bin"
@@ -52,14 +53,14 @@ func isPackage(dirs ...string) func(string, string) bool {
 
 // internalRootPackage is the root module's internal part.
 func internalRootPackage(dir, moduleDir string) bool {
-	return moduleDir == "." && strings.HasPrefix(dir, "internal/")
+	return moduleDir == "." && strings.HasPrefix(dir, "internal/") && dir != indexPackage
 }
 
 // otherRootPackage is the root module's rest part: every package no other part
 // runs.
 func otherRootPackage(dir, moduleDir string) bool {
 	return moduleDir == "." && !internalRootPackage(dir, moduleDir) &&
-		!slices.Contains([]string{repoPackage, hubPackage, cliPackage}, dir)
+		!slices.Contains([]string{repoPackage, indexPackage, hubPackage, cliPackage}, dir)
 }
 
 // catalog lists the skippable lanes in ci.yml's job order, with what each
@@ -86,6 +87,7 @@ var catalog = []lane{
 	{job: "race-root-parts", cell: "hub-4", runsPackage: isPackage(hubPackage)},
 	{job: "race-root-parts", cell: "cli", runsPackage: isPackage(cliPackage)},
 	{job: "race-root-parts", cell: "repo", runsPackage: isPackage(repoPackage)},
+	{job: "race-root-parts", cell: "index", runsPackage: isPackage(indexPackage)},
 	{job: "race-root-parts", cell: "internal", runsPackage: internalRootPackage},
 	{job: "race-root-parts", cell: "rest", runsPackage: otherRootPackage},
 	{job: "race-module-shards", cell: "agent-1", runsPackage: inModule("agent")},
@@ -97,6 +99,7 @@ var catalog = []lane{
 	{job: "tests-parts", cell: "root-hub-2", runsPackage: isPackage(hubPackage)},
 	{job: "tests-parts", cell: "root-cli", runsPackage: isPackage(cliPackage)},
 	{job: "tests-parts", cell: "root-repo", runsPackage: isPackage(repoPackage)},
+	{job: "tests-parts", cell: "root-index", runsPackage: isPackage(indexPackage)},
 	{job: "tests-parts", cell: "root-internal", runsPackage: internalRootPackage},
 	{job: "tests-parts", cell: "root-rest", runsPackage: otherRootPackage},
 	{job: "tests-parts", cell: "nonroot", runsPackage: outsideModules(".")},

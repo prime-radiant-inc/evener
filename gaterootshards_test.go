@@ -82,7 +82,7 @@ func TestRootRestFollowsItsToggle(t *testing.T) {
 	for _, tc := range []struct {
 		value string
 		runs  bool
-	}{{"", true}, {"1", true}, {"0", false}, {"repo", true}, {"internal", true}, {"others", true}} {
+	}{{"", true}, {"1", true}, {"0", false}, {"repo", true}, {"index", true}, {"internal", true}, {"others", true}} {
 		env := []string{}
 		if tc.value != "" {
 			env = append(env, "ROOT_REST="+tc.value)
@@ -97,16 +97,17 @@ func TestRootRestFollowsItsToggle(t *testing.T) {
 	}
 }
 
-// The root go test's package list for each ROOT_REST value: repo, internal and
-// others split what 1 runs, whatever packages the module gains, and no value
+// The root go test's package list for each ROOT_REST value: repo, index,
+// internal and others split what 1 runs, whatever packages the module gains, and no value
 // runs a package that is sharded here or in another job.
 func TestRootRestPackagesSplitWhatTheWholeRunRuns(t *testing.T) {
 	const listing = "primeradiant.com/evener\nprimeradiant.com/evener/cmd/evener\nprimeradiant.com/evener/cmd/evener-hub\n" +
-		"primeradiant.com/evener/cmd/evener-hub/internal/hubcore\nprimeradiant.com/evener/internal/plugins\n"
-	const internal, others = "primeradiant.com/evener/internal/plugins", "primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+		"primeradiant.com/evener/cmd/evener-hub/internal/hubcore\nprimeradiant.com/evener/internal/plugins\nprimeradiant.com/evener/internal/transcriptindex\n"
+	const index, internal, others = "primeradiant.com/evener/internal/transcriptindex", "primeradiant.com/evener/internal/plugins", "primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	for _, tc := range []struct{ rest, want string }{
-		{"1", "primeradiant.com/evener\n" + others + "\n" + internal},
+		{"1", "primeradiant.com/evener\n" + others + "\n" + internal + "\n" + index},
 		{"repo", "primeradiant.com/evener"},
+		{"index", index},
 		{"internal", internal},
 		{"others", others},
 		{"0", ""},

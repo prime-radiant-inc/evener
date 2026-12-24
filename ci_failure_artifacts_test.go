@@ -68,7 +68,7 @@ func TestCIFailureArtifactsWorkflowPolicy(t *testing.T) {
 		job, guard, matrixKey string
 		matrixValues          []string
 	}{
-		{"tests-parts", "failure() || cancelled()", "scope", []string{"root-hub-1", "root-hub-2", "root-cli", "root-repo", "root-internal", "root-rest", "nonroot"}},
+		{"tests-parts", "failure() || cancelled()", "scope", []string{"root-hub-1", "root-hub-2", "root-cli", "root-repo", "root-index", "root-internal", "root-rest", "nonroot"}},
 		{"race-root-parts", "(failure() || cancelled()) && startsWith(matrix.part, 'hub-')", "part", []string{"hub-1", "hub-2", "hub-3", "hub-4"}},
 		{"race-module-shards", "(failure() || cancelled()) && startsWith(matrix.scope, 'agent-')", "scope", []string{"agent-1", "agent-2", "agent-3", "agent-subpackages"}},
 	} {
