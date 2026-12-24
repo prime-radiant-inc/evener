@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/launchconfig"
 )
 
@@ -40,15 +41,16 @@ func prepareChildProviderConfig(path string, noUserLayer bool, reg *hubcore.Prov
 	if err != nil {
 		return nil, fmt.Errorf("locate retained provider configuration: %w", err)
 	}
-	// Keep the snapshot under the original config parent so its existing
-	// directory masks also cover any credential-bearing bytes in the copy.
-	dir, err := spawnMkdirTemp(filepath.Dir(source), "retained-providers-")
+	// The copy can hold credentials. userdirs.ProviderCredentialPaths, which
+	// the child's sandbox masks, finds it and its original by this directory's
+	// prefix and place beside the original, and by the shared file name.
+	dir, err := spawnMkdirTemp(filepath.Dir(source), userdirs.RetainedProvidersDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("create retained provider configuration: %w", err)
 	}
 	config.sourcePath = source
 	config.dir = dir
-	config.path = filepath.Join(dir, "providers.toml")
+	config.path = filepath.Join(dir, filepath.Base(source))
 	if err := spawnWriteFile(config.path, raw, 0o600); err != nil {
 		config.cleanup()
 		return nil, fmt.Errorf("write retained provider configuration: %w", err)

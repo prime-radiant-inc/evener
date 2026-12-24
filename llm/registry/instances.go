@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/auth/githubcopilot"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/valueexpr"
 )
 
@@ -73,7 +74,7 @@ func InstanceKeyEnvVar(name string) string {
 // oauthRecordPath is where the Codex transport keeps an instance's OAuth
 // record (spec §9.5): auth/<instance>.json under the state root.
 func oauthRecordPath(stateRoot, instance string) string {
-	return filepath.Join(stateRoot, "auth", instance+".json")
+	return filepath.Join(stateRoot, userdirs.OAuthRecordsDirName, instance+".json")
 }
 
 // copilotRecordState classifies the record the Copilot auth scheme reads.
@@ -1510,7 +1511,7 @@ func (r *Registry) CopilotAuthSignature() map[string]string {
 	if r.stateRoot == "" {
 		return nil
 	}
-	dir := filepath.Join(r.stateRoot, "auth", "github-copilot")
+	dir := filepath.Join(r.stateRoot, userdirs.OAuthRecordsDirName, "github-copilot")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -1555,8 +1556,8 @@ func (r *Registry) StrayOAuthRecords() []string {
 			out = append(out, fmt.Sprintf("%s %s: %q is not an instance on the %s transport; remove it with `evener %s logout --instance %s`", title, filepath.Join(dir, e.Name()), name, transport, logout, name))
 		}
 	}
-	collect(filepath.Join(r.stateRoot, "auth"), AuthOAuthOpenAICodex, "stray OAuth record", "Codex", "openai")
-	collect(filepath.Join(r.stateRoot, "auth", "github-copilot"), AuthOAuthGitHubCopilot, "stray Copilot OAuth record", "Copilot", "github-copilot")
+	collect(filepath.Join(r.stateRoot, userdirs.OAuthRecordsDirName), AuthOAuthOpenAICodex, "stray OAuth record", "Codex", "openai")
+	collect(filepath.Join(r.stateRoot, userdirs.OAuthRecordsDirName, "github-copilot"), AuthOAuthGitHubCopilot, "stray Copilot OAuth record", "Copilot", "github-copilot")
 	slices.Sort(out)
 	return out
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/testfs"
@@ -66,6 +68,41 @@ func retainedProviderFixture(t *testing.T, config string) *instancesFixture {
 		t.Fatal("invalid edit loaded")
 	}
 	return f
+}
+
+// The child knows only the path of its private copy, yet the credential paths
+// its sandbox masks include the operator's original, whatever its name.
+func TestRetainedProviderCopyPublishesItsOriginal(t *testing.T) {
+	original := filepath.Join(t.TempDir(), "house.toml")
+	if err := os.WriteFile(original, []byte(retainedProviderConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := hubcore.NewProviderRegistry(func(opts ...registry.Option) (*registry.Registry, *credentials.Store, error) {
+		r, err := registry.Load(append([]registry.Option{registry.WithConfigPath(original), registry.WithStateRoot(t.TempDir()), registry.WithOffline(true), registry.WithoutCache()}, opts...)...)
+		return r, nil, err
+	})
+	if err := reg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(original, []byte("[providers.invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Reload(); err == nil {
+		t.Fatal("invalid edit loaded")
+	}
+	child, err := prepareChildProviderConfig(original, false, reg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.cleanup)
+	env := envToMap(child.environment(launchconfig.EnvInputs{ProvidersConfigPath: child.path}))
+	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+	secrets := userdirs.ProviderCredentialPaths(lookup, "")
+	for _, want := range []string{original, child.path, filepath.Join(filepath.Dir(original), "credentials.toml")} {
+		if !slices.ContainsFunc(secrets, func(s userdirs.CredentialPath) bool { return s.Path == want }) {
+			t.Errorf("published secrets %v omit %q", secrets, want)
+		}
+	}
 }
 
 func loadChildRegistry(t *testing.T, env []string) *registry.Registry {

@@ -28,6 +28,7 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -725,7 +726,7 @@ func rowEndpointFingerprint(key []byte, inst registry.Instance, resolved registr
 
 // endpointFingerprintKeyFile is the key's name under the auth state root, the
 // same root the OAuth records live in.
-const endpointFingerprintKeyFile = "endpoint-fingerprint.key"
+const endpointFingerprintKeyFile = userdirs.EndpointFingerprintKeyName
 
 var (
 	endpointFingerprintKeyMu sync.Mutex

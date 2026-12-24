@@ -696,7 +696,7 @@ func provisionRestoredSandbox(cfg SessionConfig, env execenv.ExecutionEnvironmen
 		prober = cfg.testOnly.sandboxProber
 	}
 	host := prober.Probe()
-	host.AddMCPOAuthStoreRoot(cfg.MCPOAuthStoreRoot)
+	host.AddSessionCredentialDirs(cfg.MCPOAuthStoreRoot, cfg.RendezvousDir)
 	rp, err := sandbox.ResolveNamed(cfg.Sandbox, cfg.SandboxNet, host, env.WorkingDirectory(), SessionInfraRoots(cfg, env))
 	if err != nil {
 		return fmt.Errorf("restore session sandbox: %w", err)
