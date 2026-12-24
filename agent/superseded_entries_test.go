@@ -92,6 +92,7 @@ func TestReleasedEntriesAnswerRestoreLikeFullOnes(t *testing.T) {
 // A long session is mostly superseded entries, and a restore holds them all
 // until it finishes.
 func TestRestoreScanKeepsSupersededEntriesSmall(t *testing.T) {
+	// Serial: process-global heap statistics.
 	const rounds = 2000
 	path := filepath.Join(t.TempDir(), "restore.jsonl")
 	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "restore", CreatedAt: time.Unix(0, 0).UTC()})
@@ -101,7 +102,7 @@ func TestRestoreScanKeepsSupersededEntriesSmall(t *testing.T) {
 	writer.SyncInterval = time.Hour
 	record := func(turn schema.Turn) {
 		t.Helper()
-		turn.TurnID, turn.Model = "turn_1", "model"
+		turn.TurnID, turn.Model, turn.ResultToolName = "turn_1", "model", "finish"
 		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
 			t.Fatal(err)
 		}
@@ -124,16 +125,9 @@ func TestRestoreScanKeepsSupersededEntriesSmall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	live := func() uint64 {
-		runtime.GC()
-		runtime.GC()
-		var stats runtime.MemStats
-		runtime.ReadMemStats(&stats)
-		return stats.HeapAlloc
-	}
-	before := live()
+	before := settledHeapAlloc(t)
 	failures := transcript.NewFailureCounter(0)
-	resumed, entries, _, err := transcript.OpenWriterForRestore(path, "restore", releaseSupersededEntry("communicate", failures))
+	resumed, entries, _, err := transcript.OpenWriterForRestore(path, "restore", releaseSupersededEntry("finish", failures))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +136,8 @@ func TestRestoreScanKeepsSupersededEntriesSmall(t *testing.T) {
 		t.Fatalf("restored %d entries and %d failures, want %d and %d", entries.Len(), failures.Count(), 2*rounds+1, rounds/2)
 	}
 	// Everything the scan keeps counts, its ranges and failure counter included.
-	perEntry := (live() - before) / uint64(entries.Len())
+	// The difference is signed: garbage from earlier tests can go meanwhile.
+	perEntry := (int64(settledHeapAlloc(t)) - int64(before)) / int64(entries.Len())
 	runtime.KeepAlive(entries)
 	runtime.KeepAlive(failures)
 	if perEntry > 700 {

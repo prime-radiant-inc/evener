@@ -48,7 +48,7 @@ func releaseSupersededEntry(resultToolName string, failures *transcript.FailureC
 		turn.Timestamp = time.Time{}
 		turn.Usage = llm.Usage{}
 		turn.Authorship = nil
-		turn.Model, turn.RoundID, turn.AttemptGroupID = "", "", ""
+		turn.Model, turn.ResultToolName, turn.RoundID, turn.AttemptGroupID = "", "", "", ""
 		turn.ResponseContextBoundary, turn.ResponseContextMarker = "", ""
 		turn.ResponseEndpoint, turn.ResponseEndpointFamily = "", ""
 		turn.ResponseID, turn.ResponseIDHash = "", ""

@@ -2265,8 +2265,8 @@ func (s *Session) resetDelegateAttentionRetryDelay() {
 // disk when delegate delivery replay appended to the transcript): folding it
 // instead of re-opening the file is what keeps resume from strict-decoding
 // the whole transcript a second time. A nil list means the caller has no
-// decoded list to fold (a fresh session, or a refresh that produced none);
-// the fold then re-reads the file.
+// decoded list to fold (a fresh session); the fold then re-reads the
+// file.
 //
 // If the transcript has not grown since entries was read, the fold of entries is
 // the fold of the file through their end, and the session's later attention
