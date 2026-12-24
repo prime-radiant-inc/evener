@@ -113,13 +113,14 @@ cov_event=() cov_status=() cov_id=() cov_url=()  # per-workflow covering run, se
 # resolve_pr prints the PR's state, head branch, base branch and head SHA in
 # one query, so every decision is about the head GitHub has right now. It
 # stops the script when the lookup fails (a failure inside "$(...)" alone
-# would not).
+# would not). gh's stderr is left alone here and in fetch_runs: gh also writes
+# notices there when it succeeds, and stdout alone is the answer.
 resolve_pr() {
   local out
   if ! out=$(gh pr view "$pr" --repo "$repo" \
     --json state,headRefName,baseRefName,headRefOid \
-    --jq '[.state, .headRefName, .baseRefName, .headRefOid] | @tsv' 2>&1); then
-    echo "CIWATCH resolve failed: gh pr view $pr --repo $repo said: $out" >&2
+    --jq '[.state, .headRefName, .baseRefName, .headRefOid] | @tsv'); then
+    echo "CIWATCH resolve failed: gh pr view $pr --repo $repo (gh's error is above)" >&2
     exit 2
   fi
   printf '%s\n' "$out"
@@ -139,8 +140,8 @@ check_oid="${sha:-$head_oid}"
 fetch_runs() {
   local out
   if ! out=$(gh api "repos/$repo/actions/runs?head_sha=$check_oid&per_page=100" \
-    --jq '.workflow_runs | sort_by(.created_at) | .[] | [.path, .event, (.conclusion // .status), (.id|tostring), .html_url] | @tsv' 2>&1); then
-    echo "CIWATCH lookup failed: gh api actions/runs?head_sha=$check_oid said: $out" >&2
+    --jq '.workflow_runs | sort_by(.created_at) | .[] | [.path, .event, (.conclusion // .status), (.id|tostring), .html_url] | @tsv'); then
+    echo "CIWATCH lookup failed: gh api actions/runs?head_sha=$check_oid (gh's error is above)" >&2
     exit 2
   fi
   [ -n "$out" ] || return 0
