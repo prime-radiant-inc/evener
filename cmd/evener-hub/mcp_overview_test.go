@@ -540,6 +540,7 @@ func TestHubMCPOAuth_LogoutTolerantDiscovery(t *testing.T) {
 			}
 			return projectDir
 		}
+		launchRoot := t.TempDir()
 		for _, tc := range []struct {
 			name    string
 			prepare func(t *testing.T) string
@@ -573,6 +574,7 @@ func TestHubMCPOAuth_LogoutTolerantDiscovery(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dir, ".evener", "mcp.json"), body, 0o600); err != nil {
 					t.Fatalf("writing unresolved project config: %v", err)
 				}
+				approveProjectMCP(t, launchRoot, dir)
 				return dir
 			}},
 			{name: "inconclusive project root", prepare: func(t *testing.T) string {
@@ -601,7 +603,7 @@ func TestHubMCPOAuth_LogoutTolerantDiscovery(t *testing.T) {
 					MCPOAuthStoreRoot:  storeRoot,
 					MCPOAuthHTTPClient: httpClient,
 					MCPDiscoveryDir:    t.TempDir(),
-					LaunchConfigRoot:   t.TempDir(),
+					LaunchConfigRoot:   launchRoot,
 				})
 				var resp appwire.MCPServerOAuthLogoutResponse
 				assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{Name: "alpha", CWD: projectDir}, &resp, appwire.CodeInvalidParams)
@@ -1293,10 +1295,12 @@ func TestHubMCPOAuth_OverviewRelativeCWDResolvesProjectServers(t *testing.T) {
 	}
 	t.Chdir(subdir)
 
+	launchRoot := t.TempDir()
+	approveProjectMCP(t, launchRoot, projectDir)
 	client := startHubOAuthRPC(t, hubcore.WebConfig{
 		MCPOAuthStoreRoot: startHubOAuthStoreRoot(t),
 		MCPDiscoveryDir:   t.TempDir(),
-		LaunchConfigRoot:  t.TempDir(),
+		LaunchConfigRoot:  launchRoot,
 	})
 	var relative, absolute appwire.SettingsMCPOverview
 	if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{CWD: "."}, &relative); err != nil {

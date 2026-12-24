@@ -41,6 +41,9 @@ type Inputs struct {
 	// layers and selected plugin candidates resolve that named target in
 	// precedence order.
 	TargetServer string
+	// ApproveProject reports whether the user approved the project's
+	// .evener/mcp.json. Nil leaves that layer out.
+	ApproveProject mcpconfig.ProjectApproval
 }
 
 // Result is the resolved server set and every non-fatal warning raised by its
@@ -71,7 +74,7 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 	if in.TolerantOAuth && in.TargetServer != "" {
 		return resolveLogoutTarget(ctx, env, in, mode)
 	}
-	baseConfigs, baseWarnings, err := mcpconfig.DiscoverWithLaunchEnvMode(env, in.MCPConfigFiles, in.MCPInline, in.LaunchEnv, mode)
+	baseConfigs, baseWarnings, err := mcpconfig.DiscoverWithLaunchEnvMode(env, in.MCPConfigFiles, in.MCPInline, in.LaunchEnv, mode, in.ApproveProject)
 	if err != nil {
 		return Result{}, err
 	}
@@ -129,12 +132,12 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 // declaration wins, and plugin MCP layers are decoded only for the selected
 // candidate whose namespace can own the target.
 func resolveLogoutTarget(ctx context.Context, env execenv.ExecutionEnvironment, in Inputs, mode mcpconfig.DiscoveryMode) (Result, error) {
-	cfg, found, err := mcpconfig.FindLogoutServer(env, in.MCPConfigFiles, in.MCPInline, in.OverrideConfigFiles, in.OverrideInline, in.LaunchEnv, in.TargetServer)
+	cfg, found, inUse, err := mcpconfig.FindLogoutServer(env, in.MCPConfigFiles, in.MCPInline, in.OverrideConfigFiles, in.OverrideInline, in.LaunchEnv, in.TargetServer, in.ApproveProject)
 	if err != nil {
 		return Result{}, err
 	}
 	result := Result{LaunchEnv: in.LaunchEnv}
-	if found {
+	if found && inUse {
 		result.Configs = []mcpconfig.ServerConfig{cfg}
 		resolveLogoutTargetURL(in, mode, result.Configs)
 		// An explicitly selected plugin list still has to be valid, matching
@@ -160,15 +163,19 @@ func resolveLogoutTarget(ctx context.Context, env execenv.ExecutionEnvironment, 
 			continue
 		}
 		localName := strings.TrimPrefix(in.TargetServer, prefix)
-		cfg, ok, err := plugin.ResolveLogoutServer(instance, in.LaunchEnv, localName)
+		pluginCfg, ok, err := plugin.ResolveLogoutServer(instance, in.LaunchEnv, localName)
 		if err != nil {
 			return Result{}, fmt.Errorf("resolving plugins: %w", err)
 		}
 		if ok {
-			result.Configs = []mcpconfig.ServerConfig{cfg}
+			result.Configs = []mcpconfig.ServerConfig{pluginCfg}
 			resolveLogoutTargetURL(in, mode, result.Configs)
 			return result, nil
 		}
+	}
+	if found {
+		result.Configs = []mcpconfig.ServerConfig{cfg}
+		resolveLogoutTargetURL(in, mode, result.Configs)
 	}
 	return result, nil
 }

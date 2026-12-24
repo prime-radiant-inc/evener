@@ -247,6 +247,7 @@ func TestMCPCLITrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOverlayO
 	if err := os.WriteFile(filepath.Join(evenerDir, "mcp.json"), []byte(projectMCP), 0o600); err != nil {
 		t.Fatalf("WriteFile project mcp.json: %v", err)
 	}
+	approveProjectMCP(t, projectDir)
 
 	pluginDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
@@ -315,6 +316,7 @@ func TestMCPCLITrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOverlayO
 	if err := os.WriteFile(filepath.Join(ambientProjectDir, ".evener", "mcp.json"), []byte(ambientProjectMCP), 0o600); err != nil {
 		t.Fatalf("WriteFile ambient project mcp.json: %v", err)
 	}
+	approveProjectMCP(t, ambientProjectDir)
 	var ambStdout, ambStderr bytes.Buffer
 	if err := runMCP([]string{
 		"status", "--dir", ambientProjectDir, "--state-dir", stateDir, "--plugin-root", pluginRoot,
@@ -359,6 +361,7 @@ func TestMCPCLITrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOverlayO
 	if err := os.WriteFile(filepath.Join(cmdProjectDir, ".evener", "mcp.json"), []byte(cmdMCP), 0o600); err != nil {
 		t.Fatalf("WriteFile cmd project mcp.json: %v", err)
 	}
+	approveProjectMCP(t, cmdProjectDir)
 	var cmdStdout, cmdStderr bytes.Buffer
 	if err := runMCP([]string{
 		"status", "--dir", cmdProjectDir, "--state-dir", stateDir, "--plugin-root", pluginRoot,

@@ -161,7 +161,7 @@ func setSavedACPLaunchLayers(t *testing.T, cfg *hubcore.WebConfig, cwd string, h
 	if err := launchconfig.SaveLayer(paths.Global, host); err != nil {
 		t.Fatal(err)
 	}
-	if err := launchconfig.SaveLayer(paths.ProjectFile, project); err != nil {
+	if err := launchconfig.SaveLocalLayer(paths, cwd, project, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -58,48 +58,38 @@ model_fallbacks = []
 
 func checkComputeTrustState(t *testing.T) {
 	// File absent.
-	if got := ComputeTrustState("", Meta{}); got != TrustAbsent {
+	if got := ComputeTrustState("", MetaTrust{}); got != TrustAbsent {
 		t.Errorf("absent: got %q, want %q", got, TrustAbsent)
 	}
 	// File present, no recorded decision → untrusted.
-	if got := ComputeTrustState("hash-1", Meta{}); got != TrustUntrusted {
+	if got := ComputeTrustState("hash-1", MetaTrust{}); got != TrustUntrusted {
 		t.Errorf("untrusted: got %q, want %q", got, TrustUntrusted)
 	}
 	// File present, hash matches trusted record.
 	meta := Meta{Trust: MetaTrust{Hashes: []string{"hash-1"}, Decision: "trusted"}}
-	if got := ComputeTrustState("hash-1", meta); got != TrustTrusted {
+	if got := ComputeTrustState("hash-1", meta.Trust); got != TrustTrusted {
 		t.Errorf("trusted: got %q, want %q", got, TrustTrusted)
 	}
 	// File present, hash differs from recorded hash → changed.
-	if got := ComputeTrustState("hash-2", meta); got != TrustChanged {
+	if got := ComputeTrustState("hash-2", meta.Trust); got != TrustChanged {
 		t.Errorf("changed: got %q, want %q", got, TrustChanged)
 	}
 	// File present, explicitly rejected.
 	rejected := Meta{Trust: MetaTrust{Hashes: []string{"hash-1"}, Decision: "rejected"}}
-	if got := ComputeTrustState("hash-1", rejected); got != TrustRejected {
+	if got := ComputeTrustState("hash-1", rejected.Trust); got != TrustRejected {
 		t.Errorf("rejected: got %q, want %q", got, TrustRejected)
 	}
 
 	// Multi-hash set: hash-1 and hash-2 both trusted.
 	multiTrusted := Meta{Trust: MetaTrust{Hashes: []string{"hash-1", "hash-2"}, Decision: "trusted"}}
-	if got := ComputeTrustState("hash-1", multiTrusted); got != TrustTrusted {
+	if got := ComputeTrustState("hash-1", multiTrusted.Trust); got != TrustTrusted {
 		t.Errorf("multi trusted hash-1: got %q, want %q", got, TrustTrusted)
 	}
-	if got := ComputeTrustState("hash-2", multiTrusted); got != TrustTrusted {
+	if got := ComputeTrustState("hash-2", multiTrusted.Trust); got != TrustTrusted {
 		t.Errorf("multi trusted hash-2: got %q, want %q", got, TrustTrusted)
 	}
 	// Hash not in the set → changed (prompt again).
-	if got := ComputeTrustState("hash-3", multiTrusted); got != TrustChanged {
+	if got := ComputeTrustState("hash-3", multiTrusted.Trust); got != TrustChanged {
 		t.Errorf("multi changed hash-3: got %q, want %q", got, TrustChanged)
-	}
-
-	// TrustHashSet and HashInSet helpers.
-	trust := MetaTrust{Hashes: []string{"h-1", "h-2"}, Decision: "trusted"}
-	set := TrustHashSet(trust)
-	if !HashInSet("h-1", set) {
-		t.Error("HashInSet: h-1 should be in set")
-	}
-	if HashInSet("h-unknown", set) {
-		t.Error("HashInSet: h-unknown should not be in set")
 	}
 }

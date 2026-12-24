@@ -39,11 +39,12 @@ func TestDelegateToolCeilingOmitsToolsTheChildCannotRegister(t *testing.T) {
 	bin := intg_buildMCPServer(t)
 
 	root := newSession(t, withConfig(SessionConfig{
-		Manager:          true,
-		StateDir:         t.TempDir(),
-		MCPInline:        []string{"ceilingmcp:" + bin},
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+		ApproveProjectMCP: approveAll,
+		Manager:           true,
+		StateDir:          t.TempDir(),
+		MCPInline:         []string{"ceilingmcp:" + bin},
+		MaxSubagentDepth:  1,
+		testOnly:          testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	defer root.Close()
 
@@ -135,11 +136,12 @@ func TestDelegateToolCeilingKeepsCollisionWinnerWhenCLIEntryRollsBack(t *testing
 
 	const collided = "ceiling_col__echo"
 	root := newSession(t, withDir(projectRoot), withConfig(SessionConfig{
-		Manager:          true,
-		StateDir:         t.TempDir(),
-		MCPInline:        []string{"ceiling_col:" + bin},
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+		ApproveProjectMCP: approveAll,
+		Manager:           true,
+		StateDir:          t.TempDir(),
+		MCPInline:         []string{"ceiling_col:" + bin},
+		MaxSubagentDepth:  1,
+		testOnly:          testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	defer root.Close()
 
@@ -212,11 +214,12 @@ func TestShadowedCLIMCPEntryIsNeverContacted(t *testing.T) {
 		`{"mcpServers":{"svc":{"command":"`+script+`"}}}`, 0o644)
 
 	root := newSession(t, withDir(projectRoot), withConfig(SessionConfig{
-		Manager:          true,
-		StateDir:         t.TempDir(),
-		MCPInline:        []string{"svc:" + bin},
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+		ApproveProjectMCP: approveAll,
+		Manager:           true,
+		StateDir:          t.TempDir(),
+		MCPInline:         []string{"svc:" + bin},
+		MaxSubagentDepth:  1,
+		testOnly:          testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	defer root.Close()
 	if _, err := os.Stat(marker); err == nil {
@@ -286,12 +289,13 @@ func TestDelegateToolCeilingKeepsPluginToolACLIEntryShadows(t *testing.T) {
 	const shadowed = "plugin_ceilingplug_svc"
 	const shadowedTool = shadowed + "__echo"
 	root := newSession(t, withConfig(SessionConfig{
-		Manager:          true,
-		StateDir:         t.TempDir(),
-		PluginDirs:       []string{pluginDir},
-		MCPInline:        []string{shadowed + ":" + bin},
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+		ApproveProjectMCP: approveAll,
+		Manager:           true,
+		StateDir:          t.TempDir(),
+		PluginDirs:        []string{pluginDir},
+		MCPInline:         []string{shadowed + ":" + bin},
+		MaxSubagentDepth:  1,
+		testOnly:          testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	defer root.Close()
 
@@ -344,11 +348,12 @@ func TestColdRestoreRecoversAReachabilityExcludedCLITool(t *testing.T) {
 
 	stateDir := t.TempDir()
 	root := newSession(t, withConfig(SessionConfig{
-		Manager:          true,
-		StateDir:         stateDir,
-		MCPInline:        []string{"ceilingmcp:" + bin},
-		MaxSubagentDepth: 1,
-		testOnly:         testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
+		ApproveProjectMCP: approveAll,
+		Manager:           true,
+		StateDir:          stateDir,
+		MCPInline:         []string{"ceilingmcp:" + bin},
+		MaxSubagentDepth:  1,
+		testOnly:          testConfig{minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 
 	const cliTool = "ceilingmcp__echo"

@@ -198,6 +198,15 @@ type SessionConfig struct {
 	// — see mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv.
 	StartupMCPProjectEvidence *mcpconfig.LayerEvidence `json:"-"`
 
+	// ApproveProjectMCP reports whether the user approved the project's
+	// .evener/mcp.json. Nil approves nothing, so its servers are not started.
+	// Children and restored sessions use the live process's answer.
+	ApproveProjectMCP mcpconfig.ProjectApproval `json:"-"`
+
+	// StartupWarnings are shown when a new session starts. They report what the
+	// launching process found; children and resumed sessions do not repeat them.
+	StartupWarnings []events.WarningData `json:"-"`
+
 	// PluginDirs are directories to scan for plugins (each contains a plugin.yaml manifest).
 	PluginDirs []string `json:"plugin_dirs,omitempty"`
 

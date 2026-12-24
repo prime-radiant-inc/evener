@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // requestSettingsOverview dials hub, initializes the connection, and issues
@@ -35,6 +36,18 @@ func requestSettingsOverview(t *testing.T, hubCfg hubcore.WebConfig) appwire.Set
 }
 
 // writeMCPConfigLayer writes one MCP config file, creating its directory.
+// approveProjectMCP approves dir's .evener/mcp.json under the launch config root.
+func approveProjectMCP(t *testing.T, launchRoot, dir string) {
+	t.Helper()
+	status, err := launchconfig.MCPStatus(launchRoot, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := launchconfig.ApproveMCP(launchRoot, dir, status.Hash, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func writeMCPConfigLayer(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -303,6 +316,7 @@ name = "launch-inline-only"
 command = "true"
 `)
 
+	approveProjectMCP(t, launchRoot, repo)
 	resp := requestSettingsOverview(t, hubcore.WebConfig{
 		Past:             hubcore.NewPastIndex(""),
 		LaunchConfigRoot: launchRoot,
@@ -728,6 +742,7 @@ func TestHubRPCSettingsOverview_MCPDiscoveredProjectLayerCannotReadHubEnv(t *tes
 
 	t.Setenv(secretName, "hub-process-secret") // only the hub's process env holds it
 
+	approveProjectMCP(t, launchRoot, repo)
 	resp := requestSettingsOverview(t, hubcore.WebConfig{
 		Past:             hubcore.NewPastIndex(""),
 		LaunchConfigRoot: launchRoot,
@@ -775,6 +790,7 @@ func TestHubRPCSettingsOverview_MCPDiscoveredProjectLayerReadsLaunchEnv(t *testi
 	writeMCPConfigLayer(t, filepath.Join(launchRoot, "launch.toml"), `env = { `+headerName+` = "overlay-supplied" }
 `)
 
+	approveProjectMCP(t, launchRoot, repo)
 	resp := requestSettingsOverview(t, hubcore.WebConfig{
 		Past:             hubcore.NewPastIndex(""),
 		LaunchConfigRoot: launchRoot,

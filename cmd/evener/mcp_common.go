@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -189,6 +190,7 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 		EnabledPlugins:      enabledPlugins,
 		TolerantOAuth:       tolerantOAuth,
 		TargetServer:        targetServer,
+		ApproveProject:      launchconfig.ApprovedProjectMCP(launchRoot),
 	})
 }
 
@@ -202,7 +204,9 @@ func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) 
 	if err != nil {
 		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
 	}
-	return mcpresolve.ResolveServer(result.Configs, name, true)
+	return mcpresolve.ResolveSignInServer(result.Configs, name, func() bool {
+		return launchconfig.MCPAwaitsApproval(delegateLaunchConfigRoot(), cmp.Or(dir, "."))
+	})
 }
 
 // resolveServerForLogout resolves a server for local credential deletion.

@@ -4,7 +4,7 @@ Connect an MCP (Model Context Protocol) server to give Evener tools it doesn't h
 
 A local server is a program that runs on your machine. A remote server receives what the agent sends it, and your sandbox doesn't limit what it does with that. Add only servers you trust.
 
-**In a repository you didn't write, check `.evener/mcp.json` before you start a session.** The servers listed there run on your machine.
+A repository can list servers in its own `.evener/mcp.json`. They don't start until you [approve the file](#approve-a-projects-servers).
 
 <a id="connect-a-local-server"></a>
 
@@ -32,9 +32,17 @@ You'll get an entry in one of these files:
 
 Check the command or address, and keep tokens out of the file. Refer to them as `${MY_MCP_TOKEN}` and set that variable on the machine that runs the session (for the web app, where the hub starts). A `$(...)` in your own config runs as a command.
 
-Start a new session.
+Start a new session. For a project file, approve it first.
 
 You can also add servers under **Settings → Extensions → MCP servers**, with `--mcp-config FILE`, or through a [plugin](plugins.md).
+
+<a id="approve-a-projects-servers"></a>
+
+## Approve a project's servers
+
+Servers in `.evener/mcp.json` run on your machine, so read the file before you approve it. Open **Project settings**, find `mcp.json` and select **Trust this file**. From a terminal, run `evener mcp trust` in the project and follow what it prints.
+
+Any change to the file needs a new approval. A change to a program it runs doesn't. In a script or CI job, where nobody can approve it, add `--trust-project-mcp` to accept the file for that run.
 
 ## Sign in
 

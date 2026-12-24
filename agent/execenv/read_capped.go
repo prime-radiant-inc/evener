@@ -40,7 +40,12 @@ func (e *ReadLimitError) Error() string {
 // is the whole-file read seam for callers outside the environment's own file
 // tools (skill loading).
 func ReadFileCapped(path string) ([]byte, error) {
-	return readFileCapped(afero.NewOsFs(), path)
+	return ReadFileCappedFS(afero.NewOsFs(), path)
+}
+
+// ReadFileCappedFS is ReadFileCapped over fsys.
+func ReadFileCappedFS(fsys afero.Fs, path string) ([]byte, error) {
+	return readFileCapped(fsys, path)
 }
 
 // readFileCapped is readFileCappedCtx with context.Background(), for callers

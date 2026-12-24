@@ -118,7 +118,7 @@ On a Linux host without working bubblewrap, that read-only delegate still can't 
 
 Hooks and local MCP servers run inside the sandbox. Your configured hook and server programs stay readable so they can start.
 
-MCP servers you launched with **keep network access when the network is off**. That includes the servers in the project's `.evener/mcp.json` as it stood at launch. Review them before you start.
+MCP servers you launched with **keep network access when the network is off**. That includes the servers in the project's `.evener/mcp.json` that you approved.
 
 <a id="network"></a>
 <a id="known-residuals"></a>

@@ -286,6 +286,7 @@ type acpFullLaunchConfig struct {
 	skillsDirs         []string
 	mcpConfigs         []string
 	mcpInline          []string
+	trustProjectMCP    bool
 	systemPromptFile   string
 	systemPromptAppend []string
 	agentsDocPath      string
@@ -309,6 +310,7 @@ func (c acpFullLaunchConfig) forChild() acpFullLaunchConfig {
 	return acpFullLaunchConfig{
 		pluginDirs:       slices.Clone(c.pluginDirs),
 		skillsDirs:       slices.Clone(c.skillsDirs),
+		trustProjectMCP:  c.trustProjectMCP,
 		agentsDocPath:    c.agentsDocPath,
 		disableMemory:    c.disableMemory,
 		nonInteractive:   true,
@@ -378,6 +380,10 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 	if !opts.isChild && adapter.supportsCompaction() {
 		externalCompaction = opts.externalCompaction
 	}
+	var startupWarnings []events.WarningData
+	if !opts.isChild && !opts.resumed {
+		startupWarnings = skippedLaunchConfigWarnings(opts.cwd)
+	}
 	startKind := plugin.SessionStartKindStartup
 	if opts.resumed {
 		startKind = plugin.SessionStartKindResume
@@ -412,6 +418,8 @@ func openACPFullHost(opts acpFullHostOptions) (*acpFullHost, error) {
 		ExternalUpdateMeta:   opts.updateMeta,
 		ExternalTaskStore:    opts.tasks,
 		ExternalCompaction:   externalCompaction,
+		ApproveProjectMCP:    projectMCPApproval(opts.launch.trustProjectMCP),
+		StartupWarnings:      startupWarnings,
 	}
 	if err := applyCodeModeLaunchFlags(&sessionCfg, opts.launch.codeMode, opts.launch.toolMode, ""); err != nil {
 		env.Cleanup()

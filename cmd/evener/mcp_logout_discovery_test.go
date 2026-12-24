@@ -185,6 +185,7 @@ func TestMCPLogoutProjectServerWrongJSONTypeShadowingGlobal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(projectDir, ".evener", "mcp.json"), projectBody, 0o600); err != nil {
 		t.Fatalf("writing project mcp.json: %v", err)
 	}
+	approveProjectMCP(t, projectDir)
 
 	stateDir := filepath.Join(t.TempDir(), "state")
 	storeRoot := filepath.Join(stateDir, "mcp-oauth")

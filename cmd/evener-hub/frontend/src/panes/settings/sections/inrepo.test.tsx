@@ -1,6 +1,6 @@
 import type { LaunchConfigResolved } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
@@ -251,5 +251,74 @@ describe("resolve failure", () => {
     await waitFor(() => expect(inRepoState()).toBe("error"));
     // Assert the raw string no longer appears
     expect(screen.queryByText(/boom/)).toBeNull();
+  });
+});
+
+describe("the project's other files", () => {
+  const file = (name: string, trust: string) => ({
+    path: `/repo/.evener/${name}`,
+    trust,
+    hash: `hash of ${name}`,
+    preview: `text of ${name}`,
+  });
+  const section = (name: string) => document.querySelector<HTMLElement>(`[data-file="${name}"]`);
+
+  test("shows only the files the project has", async () => {
+    const fake = connectFakeClient();
+    fake.on("evener/launch/resolve", () => ({
+      ...resolvedWithRepo({ path: ".evener/launch.toml", trust: "absent" }),
+      local: { path: "/repo/.evener/launch.local.toml", trust: "absent" },
+      mcp: file("mcp.json", "untrusted"),
+    }));
+    render(<RepositoryConfigSection host="local" cwd="/repo" />);
+    await screen.findByText("text of mcp.json");
+    expect(section("mcp.json")?.dataset.state).toBe("untrusted");
+    expect(section("launch.local.toml")).toBeNull();
+  });
+
+  test("shows every line of a long file, so nothing is approved unseen", async () => {
+    const fake = connectFakeClient();
+    const preview = ["first line", ...Array.from({ length: 300 }, (_, i) => `# filler ${i}`)].join("\n");
+    fake.on("evener/launch/resolve", () => ({
+      ...resolvedWithRepo({ path: ".evener/launch.toml", trust: "untrusted", hash: "abc123", preview }),
+      mcp: { ...file("mcp.json", "untrusted"), preview: preview.replace("first line", "first server") },
+    }));
+    render(<RepositoryConfigSection host="local" cwd="/repo" />);
+    expect(await screen.findByText(/first line/)).toBeTruthy();
+    expect(screen.getByText(/first server/)).toBeTruthy();
+  });
+
+  test("offers no approval for a file that can't be read as settings", async () => {
+    const fake = connectFakeClient();
+    fake.on("evener/launch/resolve", () => ({
+      ...resolvedWithRepo({ path: ".evener/launch.toml", trust: "absent" }),
+      local: { path: "/repo/.evener/launch.local.toml", trust: "untrusted", preview: "sandbox = [" },
+    }));
+    render(<RepositoryConfigSection host="local" cwd="/repo" />);
+    await screen.findByText("sandbox = [");
+    expect(screen.queryByRole("button", { name: /trust this file/i })).toBeNull();
+  });
+
+  test.each(["launch.local.toml", "mcp.json"])("approving %s names that file and its hash", async (name) => {
+    const fake = connectFakeClient();
+    const trusted = new Set<string>();
+    const answer = () => ({
+      ...resolvedWithRepo({ path: ".evener/launch.toml", trust: "absent" }),
+      local: file("launch.local.toml", trusted.has("launch.local.toml") ? "trusted" : "untrusted"),
+      mcp: file("mcp.json", trusted.has("mcp.json") ? "trusted" : "untrusted"),
+    });
+    fake.on("evener/launch/resolve", answer);
+    fake.on("evener/launch/trustRepo", (params) => {
+      expect(params).toEqual({ cwd: "/repo", hash: `hash of ${name}`, file: name });
+      trusted.add(name);
+      return answer();
+    });
+    render(<RepositoryConfigSection host="local" cwd="/repo" />);
+    await screen.findByText(`text of ${name}`);
+    const target = section(name);
+    if (!target) throw new Error(`no section for ${name}`);
+    await userEvent.setup().click(within(target).getByRole("button", { name: /trust this file/i }));
+    await waitFor(() => expect(section(name)?.dataset.state).toBe("trusted"));
+    expect([...document.querySelectorAll<HTMLElement>("[data-file][data-state=untrusted]")]).toHaveLength(1);
   });
 });

@@ -96,16 +96,16 @@ func FuzzLaunchModelsPluginsBoundaries(f *testing.F) {
 			t.Fatal(err)
 		}
 		_, _ = trustCtl.TrustRepo(ctx, appwire.LaunchConfigTrustRepoParams{CWD: trustCWD, Hash: resolved.Repo.Hash})
-		oldResolve, oldSaveMeta := hubLaunchResolve, hubLaunchSaveMeta
-		t.Cleanup(func() { hubLaunchResolve, hubLaunchSaveMeta = oldResolve, oldSaveMeta })
+		oldResolve, oldUpdateMeta := hubLaunchResolve, hubLaunchUpdateMeta
+		t.Cleanup(func() { hubLaunchResolve, hubLaunchUpdateMeta = oldResolve, oldUpdateMeta })
 		hubLaunchResolve = func(string, string, launchconfig.Layer) (launchconfig.Resolved, error) {
 			return launchconfig.Resolved{}, errors.New("resolve")
 		}
 		_, _ = trustCtl.TrustRepo(ctx, appwire.LaunchConfigTrustRepoParams{CWD: trustCWD})
 		hubLaunchResolve = oldResolve
-		hubLaunchSaveMeta = func(string, launchconfig.Meta) error { return errors.New("save meta") }
+		hubLaunchUpdateMeta = func(string, string, time.Time, func(*launchconfig.Meta)) error { return errors.New("save meta") }
 		_, _ = trustCtl.TrustRepo(ctx, appwire.LaunchConfigTrustRepoParams{CWD: trustCWD, Hash: resolved.Repo.Hash})
-		hubLaunchSaveMeta = oldSaveMeta
+		hubLaunchUpdateMeta = oldUpdateMeta
 		if err := os.RemoveAll(paths.Meta); err != nil {
 			t.Fatal(err)
 		}

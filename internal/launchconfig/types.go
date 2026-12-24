@@ -78,11 +78,17 @@ const (
 type Resolved struct {
 	// Project is the identity resolved for the active launch cwd. It is kept
 	// separate from the active cwd used to execute the daemon.
-	Project     identifier.Project
-	Effective   Layer
-	Layers      map[LayerName]Layer
-	Provenance  map[string]LayerName
-	Repo        *RepoStatus
+	Project    identifier.Project
+	Effective  Layer
+	Layers     map[LayerName]Layer
+	Provenance map[string]LayerName
+	Repo       *RepoStatus
+	// Local is the trust outcome of <cwd>/.evener/launch.local.toml. Nil when the
+	// resolution loads no project directory.
+	Local *RepoStatus
+	// MCP is the trust outcome of the project's .evener/mcp.json. Resolve leaves
+	// it nil: sessions check that file themselves, and only a reviewer needs it here.
+	MCP         *RepoStatus
 	Diagnostics []Diagnostic
 	// DaemonIdleTimeout is a runtime-only launch parameter (the Hub's
 	// configured idle-retirement deadline), not a config layer: it is never
@@ -103,7 +109,8 @@ type Resolved struct {
 	DaemonNice int
 }
 
-// TrustState describes the in-repo .evener/launch.toml trust outcome.
+// TrustState describes the trust outcome of a configuration file kept in a
+// project directory.
 type TrustState string
 
 const (
@@ -114,7 +121,8 @@ const (
 	TrustRejected  TrustState = "rejected"
 )
 
-// RepoStatus describes the in-repo launch.toml that resolver found, if any.
+// RepoStatus describes one configuration file found in a project directory, and
+// whether the user approved its current content.
 type RepoStatus struct {
 	Path    string
 	Hash    string
@@ -134,10 +142,15 @@ type Meta struct {
 	Schema    int       `toml:"schema"`
 	CWD       string    `toml:"cwd"`
 	CreatedAt time.Time `toml:"created_at"`
-	Trust     MetaTrust `toml:"trust,omitempty"`
+	Trust     MetaTrust `toml:"trust,omitempty"` // .evener/launch.toml
+	// LocalTrust covers .evener/launch.local.toml. A clone can ship that file, so
+	// it needs the same approval as launch.toml unless the hub itself wrote it.
+	LocalTrust MetaTrust `toml:"local_trust,omitempty"`
+	// MCPTrust covers .evener/mcp.json at the Git root.
+	MCPTrust MetaTrust `toml:"mcp_trust,omitempty"`
 }
 
-// MetaTrust records the TOFU decision for the in-repo file.
+// MetaTrust records the TOFU decision for one file kept in a project directory.
 type MetaTrust struct {
 	// Hashes is the set of content hashes that have been explicitly trusted or
 	// rejected. New trust decisions append to this set so that branch-switching

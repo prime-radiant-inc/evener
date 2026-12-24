@@ -90,8 +90,9 @@ func TestSandboxedDelegateDoesNotExpandNewlyDiscoveredProjectMCPConfig(t *testin
 	// outside Git looks like.
 	workspace := realTempDirForTest(t)
 	s := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(workspace)), withDir(workspace), withConfig(SessionConfig{
-		StateDir:         packageFixtureTempDir(t, "sbx-mcp-delegate-*"),
-		MaxSubagentDepth: 1,
+		ApproveProjectMCP: approveAll,
+		StateDir:          packageFixtureTempDir(t, "sbx-mcp-delegate-*"),
+		MaxSubagentDepth:  1,
 		testOnly: testConfig{
 			skipGitSnapshot:     true,
 			minimalSystemPrompt: true,
@@ -211,8 +212,9 @@ func TestSandboxedDelegateKeepsProjectLayerReadAtStartup(t *testing.T) {
 		`{"mcpServers":{"startup_project":{"type":"http","url":"`+projectSrv.URL+`","headers":{"Authorization":"Bearer ${`+secretName+`}"}}}}`, 0o644)
 
 	s := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(workspace)), withDir(workspace), withConfig(SessionConfig{
-		StateDir:         packageFixtureTempDir(t, "sbx-mcp-startup-*"),
-		MaxSubagentDepth: 1,
+		ApproveProjectMCP: approveAll,
+		StateDir:          packageFixtureTempDir(t, "sbx-mcp-startup-*"),
+		MaxSubagentDepth:  1,
 		testOnly: testConfig{
 			skipGitSnapshot:     true,
 			minimalSystemPrompt: true,
@@ -339,8 +341,9 @@ func newWorktreeProjectMCPFixture(t *testing.T) *worktreeProjectMCPFixture {
 		withEnv(execenv.NewLocalExecutionEnvironment(f.workspace)),
 		withDir(f.workspace),
 		withConfig(SessionConfig{
-			StateDir:         packageFixtureTempDir(t, "sbx-mcp-worktree-*"),
-			MaxSubagentDepth: 1,
+			ApproveProjectMCP: approveAll,
+			StateDir:          packageFixtureTempDir(t, "sbx-mcp-worktree-*"),
+			MaxSubagentDepth:  1,
 			testOnly: testConfig{
 				skipGitSnapshot:     true,
 				minimalSystemPrompt: true,
@@ -556,8 +559,9 @@ func TestNestedSandboxedDelegateDoesNotEscalateFallbackProjectLayer(t *testing.T
 	// The workspace starts as no repository at all.
 	workspace := realTempDirForTest(t)
 	root := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(workspace)), withDir(workspace), withConfig(SessionConfig{
-		StateDir:         packageFixtureTempDir(t, "sbx-mcp-nested-*"),
-		MaxSubagentDepth: 2,
+		ApproveProjectMCP: approveAll,
+		StateDir:          packageFixtureTempDir(t, "sbx-mcp-nested-*"),
+		MaxSubagentDepth:  2,
 		testOnly: testConfig{
 			skipGitSnapshot:            true,
 			minimalSystemPrompt:        true,
@@ -734,3 +738,6 @@ func waitForDials(t *testing.T, r *mcpHeaderRecorder, n int) {
 		return false, fmt.Sprintf("%d header(s): %q", len(auths), auths)
 	})
 }
+
+// approveAll is a user who approved every project config.
+func approveAll(string, []byte) bool { return true }

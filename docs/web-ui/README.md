@@ -124,9 +124,11 @@ AppShell replaces retired or unknown URLs before placing their settings pane,
 so mobile URL synchronization cannot restore retired params or discard Forward history.
 Project settings remain reachable through the Project settings action in each sidebar project menu.
 They combine repository-file review and explicit trust with local overrides for the
-selected host and working directory. Shared `.evener/launch.toml` settings apply
-only after approval of the reviewed hash; `.evener/launch.local.toml` overrides
-remain separate. Discovery checks that directory, not its ancestors. Repository
+selected host and working directory. `.evener/launch.toml`, `.evener/launch.local.toml`
+and `.evener/mcp.json` each apply only after approval of the reviewed hash. Saving local
+overrides approves the saved file; the hub refuses to save over one that was never
+reviewed. Launch files are read from that directory, not its ancestors; `mcp.json` is
+read from the Git root. Repository
 inspection failures do not prevent editing local overrides.
 
 Conversation display edits one device layout at a time, initially the current

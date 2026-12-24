@@ -77,6 +77,7 @@ func fuzzMCPConfigDiscoverLayers(t *testing.T, token string) {
 		&agenttest.FakeEnv{WorkDir: projectRoot, GitRoot: projectRoot},
 		[]string{cliPath},
 		[]string{"shared:inline-" + token + " --inline", "inline-only:inline-only --flag"},
+		approveAll,
 	)
 	if err != nil {
 		t.Fatalf("Discover(layers): %v", err)
@@ -110,7 +111,7 @@ func fuzzMCPConfigDiscoverOptionalFailures(t *testing.T, token string) {
 	fuzzMCPConfigWriteRaw(t, globalPath, []byte(`{"mcpServers":`))
 	fuzzMCPConfigWriteRaw(t, projectPath, []byte(`{"mcpServers":{"broken":{"command":"`+token+`"}`))
 
-	configs, warnings, err := Discover(&agenttest.FakeEnv{WorkDir: projectRoot, GitRoot: projectRoot}, nil, nil)
+	configs, warnings, err := Discover(&agenttest.FakeEnv{WorkDir: projectRoot, GitRoot: projectRoot}, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("Discover(optional malformed layers): %v", err)
 	}
@@ -138,7 +139,7 @@ func fuzzMCPConfigDiscoverMissingLayers(t *testing.T) {
 	configs, warnings, err := Discover(&agenttest.FakeEnv{
 		WorkDir: filepath.Join(projectRoot, "nested"),
 		GitRoot: projectRoot,
-	}, nil, nil)
+	}, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("Discover(missing optional layers): %v", err)
 	}
@@ -146,7 +147,7 @@ func fuzzMCPConfigDiscoverMissingLayers(t *testing.T) {
 		t.Fatalf("Discover(missing optional layers) = configs:%#v warnings:%#v, want none", configs, warnings)
 	}
 
-	configs, warnings, err = Discover(nil, nil, nil)
+	configs, warnings, err = Discover(nil, nil, nil, approveAll)
 	if err != nil || len(configs) != 0 || len(warnings) != 0 {
 		t.Fatalf("Discover(nil) = configs:%#v warnings:%#v err:%v, want empty success", configs, warnings, err)
 	}
@@ -161,7 +162,7 @@ func fuzzMCPConfigDiscoverNoProjectRoot(t *testing.T, token string) {
 		"global-only": {"command": "global-" + token},
 	})
 
-	configs, warnings, err := Discover(&agenttest.FakeEnv{WorkDir: t.TempDir()}, nil, nil)
+	configs, warnings, err := Discover(&agenttest.FakeEnv{WorkDir: t.TempDir()}, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("Discover(no project root): %v", err)
 	}
@@ -176,12 +177,12 @@ func fuzzMCPConfigDiscoverFatalInputs(t *testing.T) {
 
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	missingPath := filepath.Join(t.TempDir(), "missing-mcp.json")
-	configs, warnings, err := Discover(nil, []string{missingPath}, nil)
+	configs, warnings, err := Discover(nil, []string{missingPath}, nil, approveAll)
 	if err == nil || !strings.Contains(err.Error(), "--mcp-config") || configs != nil || warnings != nil {
 		t.Fatalf("Discover(missing CLI file) = configs:%#v warnings:%#v err:%v, want fatal --mcp-config error", configs, warnings, err)
 	}
 
-	configs, warnings, err = Discover(nil, nil, []string{"missing-colon"})
+	configs, warnings, err = Discover(nil, nil, []string{"missing-colon"}, approveAll)
 	if err == nil || !strings.Contains(err.Error(), "--mcp") || configs != nil || warnings != nil {
 		t.Fatalf("Discover(malformed inline spec) = configs:%#v warnings:%#v err:%v, want fatal --mcp error", configs, warnings, err)
 	}
@@ -197,7 +198,7 @@ func fuzzMCPConfigDiscoverHomeFallback(t *testing.T, token string) {
 		"home-only": {"command": "home-" + token},
 	})
 
-	configs, warnings, err := Discover(nil, nil, nil)
+	configs, warnings, err := Discover(nil, nil, nil, approveAll)
 	if err != nil {
 		t.Fatalf("Discover(HOME fallback): %v", err)
 	}

@@ -13,9 +13,16 @@ Later entries replace a whole server entry of the same name; fields are not merg
 3. `--mcp-config` files, in order (repeatable).
 4. `--mcp 'name:command args...'` (repeatable). It splits on spaces and ignores shell quoting, so use a file for paths with spaces.
 
-The servers in a repository's `.evener/mcp.json` run on the user's machine, so the file is worth reviewing before a session starts there.
+The project file is used only after the user approves its exact content, because its servers run on their machine. Until then a session starts without them and shows a warning. The user approves it in **Project settings** with **Trust this file**, or in a terminal:
 
-A missing global or project file is fine. A malformed one is skipped with a warning. A bad `--mcp-config` file or `--mcp` value stops the run. `EVENER_NO_USER_SKILLS=1` also turns off the global file. Plugins add servers from `.mcp.json` and the manifest's `mcpServers` (the manifest wins), named `plugin_<plugin>_<server>`.
+```sh
+evener mcp trust                  # show the file and its hash
+evener mcp trust --approve HASH   # approve that content
+```
+
+After you add or change a project server, tell the user the file is waiting for their review; approving it is their decision. For unattended runs, `evener --trust-project-mcp "task"` or `evener serve --trust-project-mcp` accepts the file for that run and records nothing.
+
+A missing global or project file is fine, and `logout` reads the project file without approval. A malformed one is skipped with a warning. A bad `--mcp-config` file or `--mcp` value stops the run. `EVENER_NO_USER_SKILLS=1` also turns off the global file. Plugins add servers from `.mcp.json` and the manifest's `mcpServers` (the manifest wins), named `plugin_<plugin>_<server>`.
 
 **Settings → Extensions → MCP servers** also edits two lists for a host: **MCP config files** (absolute paths, `mcp_configs`) and **Inline MCP servers** (`name command args...`, with spaces and no colon).
 

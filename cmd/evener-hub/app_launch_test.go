@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -339,10 +340,10 @@ func TestLaunchController_TrustRepo_DoesNotCarryRejectedHashes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadMeta: %v", err)
 	}
-	if launchconfig.HashInSet(rejectedHash, meta.Trust.Hashes) {
+	if slices.Contains(meta.Trust.Hashes, rejectedHash) {
 		t.Fatalf("rejected hash was carried into trusted set: %#v", meta.Trust.Hashes)
 	}
-	if !launchconfig.HashInSet(hash, meta.Trust.Hashes) {
+	if !slices.Contains(meta.Trust.Hashes, hash) {
 		t.Fatalf("new trusted hash missing from trusted set: %#v", meta.Trust.Hashes)
 	}
 	if meta.Trust.Decision != "trusted" {

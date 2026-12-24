@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -77,8 +78,8 @@ func (c *hubLaunchController) committed(cwd, layer string) {
 }
 
 var (
-	hubLaunchResolve  = launchconfig.Resolve
-	hubLaunchSaveMeta = launchconfig.SaveMeta
+	hubLaunchResolve    = launchconfig.Resolve
+	hubLaunchUpdateMeta = launchconfig.UpdateMeta
 )
 
 func newHubLaunchController(stateRoot string, hubAPILogDefault bool) *hubLaunchController {
@@ -102,6 +103,13 @@ func (c *hubLaunchController) resolveWithHubDefaults(cwd string, overrides launc
 		return launchconfig.Resolved{}, err
 	}
 	applyHubAPILogDefault(&resolved, c.hubAPILogDefault)
+	mcp, err := launchconfig.MCPStatus(c.stateRoot, cwd)
+	if err != nil {
+		resolved.Diagnostics = append(resolved.Diagnostics, launchconfig.Diagnostic{
+			Layer: launchconfig.LayerProject, Field: ".evener/mcp.json", Message: err.Error(),
+		})
+	}
+	resolved.MCP = mcp
 	return resolved, nil
 }
 
@@ -265,7 +273,18 @@ func (c *hubLaunchController) SetLayer(ctx context.Context, params appwire.Launc
 			return appwire.LaunchConfigResolved{}, savedWrite(fmt.Errorf("launchconfig: resolve %s: %w", path, resolveErr))
 		}
 	}
-	if err := launchconfig.SaveLayer(savePath, layer); err != nil {
+	if params.Layer == "project" {
+		if paths.Meta == "" {
+			return appwire.LaunchConfigResolved{}, errNoLaunchConfigRoot
+		}
+		err := launchconfig.SaveLocalLayer(paths, cwd, layer, c.now())
+		if errors.Is(err, launchconfig.ErrUnreviewed) {
+			return appwire.LaunchConfigResolved{}, invalidParamsFor(err)
+		}
+		if err != nil {
+			return appwire.LaunchConfigResolved{}, savedWrite(err)
+		}
+	} else if err := launchconfig.SaveLayer(savePath, layer); err != nil {
 		return appwire.LaunchConfigResolved{}, savedWrite(err)
 	}
 	// The layer is on disk from here on, so every later failure is an applied
@@ -296,12 +315,6 @@ func (c *hubLaunchController) TrustRepo(ctx context.Context, params appwire.Laun
 	if err != nil {
 		return appwire.LaunchConfigResolved{}, err
 	}
-	if resolved.Repo == nil || resolved.Repo.Trust == launchconfig.TrustAbsent {
-		return appwire.LaunchConfigResolved{}, appwire.InvalidParams("no .evener/launch.toml in repo")
-	}
-	if resolved.Repo.Hash != params.Hash {
-		return appwire.LaunchConfigResolved{}, appwire.WireError{Code: -32009, Message: "file changed since review"}
-	}
 	paths, err := launchconfig.PathsFor(c.stateRoot, cwd)
 	if err != nil {
 		return appwire.LaunchConfigResolved{}, err
@@ -309,28 +322,48 @@ func (c *hubLaunchController) TrustRepo(ctx context.Context, params appwire.Laun
 	if paths.Meta == "" {
 		return appwire.LaunchConfigResolved{}, errNoLaunchConfigRoot
 	}
-	meta, _ := launchconfig.LoadMeta(paths.Meta)
-	if meta.Schema == 0 {
-		meta = launchconfig.Meta{Schema: 1, CWD: cwd, CreatedAt: c.now()}
+	file := cmp.Or(params.File, "launch.toml")
+	now := c.now()
+	approveIn := func(decision func(*launchconfig.Meta) *launchconfig.MetaTrust) error {
+		return hubLaunchUpdateMeta(paths.Meta, cwd, now, func(m *launchconfig.Meta) {
+			trust := decision(m)
+			*trust = trust.Approve(params.Hash, now)
+		})
 	}
-	// Append the new hash to the trusted set rather than overwriting, so
-	// branch-switching with different .evener/launch.toml content does not
-	// require re-prompting for previously-approved hashes. Rejected hashes
-	// are not part of the trusted set and must not become trusted by a later
-	// trust decision for a different hash.
-	var existingHashes []string
-	if meta.Trust.Decision == "trusted" {
-		existingHashes = launchconfig.TrustHashSet(meta.Trust)
+	var status *launchconfig.RepoStatus
+	var approve func() error
+	switch file {
+	case "launch.toml":
+		status = resolved.Repo
+		approve = func() error {
+			return approveIn(func(m *launchconfig.Meta) *launchconfig.MetaTrust { return &m.Trust })
+		}
+	case "launch.local.toml":
+		status = resolved.Local
+		approve = func() error {
+			return approveIn(func(m *launchconfig.Meta) *launchconfig.MetaTrust { return &m.LocalTrust })
+		}
+	case "mcp.json":
+		status = resolved.MCP
+		approve = func() error { return launchconfig.ApproveMCP(c.stateRoot, cwd, params.Hash, now) }
+	default:
+		return appwire.LaunchConfigResolved{}, appwire.InvalidParams(fmt.Sprintf("file %q does not need approval", file))
 	}
-	if !launchconfig.HashInSet(params.Hash, existingHashes) {
-		existingHashes = append(existingHashes, params.Hash)
+	if status == nil || status.Trust == launchconfig.TrustAbsent {
+		return appwire.LaunchConfigResolved{}, appwire.InvalidParams(fmt.Sprintf("no .evener/%s in this project", file))
 	}
-	meta.Trust = launchconfig.MetaTrust{
-		Hashes:    existingHashes,
-		Decision:  "trusted",
-		DecidedAt: c.now(),
+	if status.Hash == "" {
+		return appwire.LaunchConfigResolved{}, appwire.InvalidParams(fmt.Sprintf(".evener/%s can't be read as settings; fix or remove it", file))
 	}
-	if err := hubLaunchSaveMeta(paths.Meta, meta); err != nil {
+	changed := appwire.WireError{Code: -32009, Message: "file changed since review"}
+	if status.Hash != params.Hash {
+		return appwire.LaunchConfigResolved{}, changed
+	}
+	err = approve()
+	if errors.Is(err, launchconfig.ErrChangedSinceReview) {
+		return appwire.LaunchConfigResolved{}, changed
+	}
+	if err != nil {
 		return appwire.LaunchConfigResolved{}, savedWrite(err)
 	}
 	// The trust decision is recorded from here on; see SetLayer.

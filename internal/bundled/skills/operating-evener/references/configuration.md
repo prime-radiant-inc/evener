@@ -28,14 +28,14 @@ Launch layers belong to hub launches. A direct `evener` command takes CLI flags 
 | `<config-root>/hub.toml` | hub process configuration |
 | `<config-root>/launch.toml` | user-wide launch defaults |
 | `<cwd>/.evener/launch.toml` | shared repository settings, ignored until trusted |
-| `<cwd>/.evener/launch.local.toml` | private project overrides; keep out of Git |
+| `<cwd>/.evener/launch.local.toml` | private project overrides, ignored until trusted; keep out of Git |
 | `<config-root>/providers.toml` | provider instances and model overrides |
 | `<config-root>/credentials.toml` | literal credentials by instance |
 | `<state-root>/auth/<instance>.json` | OpenAI Codex sign-in |
 | `<state-root>/auth/github-copilot/<instance>.json` | GitHub Copilot sign-in |
 | `<state-root>/mcp-oauth/` | MCP OAuth credentials and client registrations |
 | `<state-root>/acp-harnesses.toml`, `acp-harnesses-managed.toml` | external harness registry and hub-managed metadata |
-| `<config-root>/mcp.json`, `<git-root>/.evener/mcp.json` | MCP servers, separate from launch merging |
+| `<config-root>/mcp.json`, `<git-root>/.evener/mcp.json` | MCP servers, separate from launch merging; the project file is ignored until trusted |
 
 - `EVENER_LAUNCH_CONFIG_ROOT` moves the user launch configuration: unset uses the config root, empty disables the user layer, an absolute path replaces the root, relative paths are refused.
 - `EVENER_STATE_DIR` selects one invocation's project and session state directory. It does not move the state root or sign-in store.
@@ -44,7 +44,9 @@ Launch layers belong to hub launches. A direct `evener` command takes CLI flags 
 
 ## Merge rules
 
-Order, later wins: user `launch.toml`, trusted repository `launch.toml`, `launch.local.toml`, this launch's overrides. An untrusted repository file contributes nothing.
+Order, later wins: user `launch.toml`, trusted repository `launch.toml`, trusted `launch.local.toml`, this launch's overrides. An untrusted file contributes nothing, except that an untrusted `launch.local.toml` can still make the sandbox stricter or turn its network off.
+
+The user approves each project file in **Project settings** with **Trust this file**. Approval covers the exact content, so an edit made outside Settings needs a new approval. Files a settings file points to, such as `mcp_configs` entries, plugin directories and prompt files, are not part of that content. Saving project overrides in Settings approves the saved file. After you edit one of these files, tell the user it is waiting for their review; approving it is their decision.
 
 | Value | Rule |
 | --- | --- |

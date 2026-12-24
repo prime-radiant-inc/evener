@@ -479,6 +479,7 @@ func TestMCPResolve_TrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOve
 		CWD:            projectDir,
 		Env:            execenv.NewLocalExecutionEnvironment(projectDir),
 		LaunchEnv:      map[string]string{overVar: overLnch},
+		ApproveProject: func(string, []byte) bool { return true },
 		MCPConfigFiles: []string{explicitPath},
 		PluginManager:  mgr,
 	})

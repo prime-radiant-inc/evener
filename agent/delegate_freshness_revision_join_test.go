@@ -35,7 +35,7 @@ func TestProbeDoesNotQueueBehindAnotherWorkspacesStall(t *testing.T) {
 	runInfraGit(t, root, "init", "-q")
 	writeInfraFile(t, root+"/.evener/mcp.json", `{"mcpServers":{"svc":{"command":"/bin/a"}}}`, 0o644)
 	local := execenv.NewLocalExecutionEnvironment(root)
-	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(local, nil, nil, nil, false, false)
+	_, _, evidence, _, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(local, nil, nil, nil, false, false, approveAll)
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}

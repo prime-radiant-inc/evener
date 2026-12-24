@@ -1,12 +1,11 @@
 package launchconfig
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/afero"
 
@@ -24,7 +23,12 @@ func writeFile(t *testing.T, path, content string) {
 }
 
 func TestDecodeTrustedRepoLayerRejectsEnabledPlugins(t *testing.T) {
-	layer, diags := decodeTrustedRepoLayer("/repo", []byte("enabled_plugins = [\"alpha\"]\nmodel = \"m\""), tomlDecode)
+	var decoded Layer
+	metadata, err := tomlDecode([]byte("enabled_plugins = [\"alpha\"]\nmodel = \"m\""), &decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layer, diags := trustedRepoLayer("/repo", decoded, metadata)
 	if layer.EnabledPlugins != nil {
 		t.Fatalf("repo EnabledPlugins = %#v, want nil", layer.EnabledPlugins)
 	}
@@ -116,7 +120,13 @@ cwd = "`+cwd+`"
 hashes = ["`+repoHash+`"]
 decision = "trusted"
 `)
-	writeFile(t, filepath.Join(cwd, ".evener", "launch.local.toml"), `skills_dirs = ["/p"]`)
+	paths, err := PathsFor(stateRoot, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLocalLayer(paths, cwd, Layer{SkillsDirs: []string{"/p"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 
 	overrides := Layer{Model: "l", SkillsDirs: []string{"/l"}}
 	got, err := Resolve(stateRoot, cwd, overrides)
@@ -165,7 +175,9 @@ func checkResolve_ProjectLayerPrefersLocalFileOverLegacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, paths.LegacyProject, `model = "legacy-project"`)
-	writeFile(t, paths.ProjectFile, `model = "local-project"`)
+	if err := SaveLocalLayer(paths, cwd, Layer{Model: "local-project"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 
 	got, err := Resolve(stateRoot, cwd, Layer{})
 	if err != nil {
@@ -317,22 +329,15 @@ func checkLoadProjectLayer_StatError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Make the parent component of paths.ProjectFile (<cwd>/.evener) a regular file
-	// so os.Stat on paths.ProjectFile fails with ENOTDIR. This is root-proof:
-	// ENOTDIR is returned regardless of uid, unlike chmod-based permission
-	// bits, which root bypasses (and which would not make Stat itself fail).
+	// Make the parent component of paths.ProjectFile (<cwd>/.evener) a regular file,
+	// so reading the project file fails with ENOTDIR whatever the uid.
 	if err := os.WriteFile(filepath.Dir(paths.ProjectFile), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = LoadProjectLayer(paths)
-	if err == nil {
-		t.Fatal("expected error when Stat on project path fails")
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected a non-ErrNotExist Stat error, got %v", err)
-	}
-	if !errors.Is(err, syscall.ENOTDIR) {
-		t.Fatalf("expected ENOTDIR from the Stat-error branch, got %v", err)
+	writeFile(t, paths.LegacyProject, `model = "my/model"`)
+	layer, _, err := LoadProjectLayer(paths)
+	if err != nil || layer.Model != "my/model" {
+		t.Fatalf("model = %q, err = %v, want the user's own settings", layer.Model, err)
 	}
 }
 
