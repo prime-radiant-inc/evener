@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/gittest"
 )
 
 const containmentSentinel = "nonsecret-outside-the-repository-sentinel"
@@ -158,6 +160,60 @@ func TestInstallDropsClonedLinksLeavingThePlugin(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(entry.InstallPath, "guide-link")); err != nil || string(got) != "guide" {
 		t.Fatalf("contained link in the clone = %q, %v", got, err)
+	}
+}
+
+// TestLinkRuleAppliesFromTheNextUpgrade pins that a plugin already installed
+// with a link leaving it is left alone while its source is unchanged, and that
+// the next update publishes a revision without the link and leaves the earlier
+// revision as it was.
+func TestLinkRuleAppliesFromTheNextUpgrade(t *testing.T) {
+	skipWithoutGit(t)
+	outsideFile, _ := writeOutsideSentinel(t)
+	marketRepo := filepath.Join(t.TempDir(), "market")
+	pluginDir := filepath.Join(marketRepo, "plugins", "widget")
+	writePlugin(t, pluginDir, "widget", nil)
+	mustSymlink(t, outsideFile, filepath.Join(pluginDir, "companion.txt"))
+	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+	installed, err := m.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	existingLink := filepath.Join(installed.InstallPath, "companion.txt")
+	mustSymlink(t, outsideFile, existingLink)
+
+	unchanged, err := m.Upgrade(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.InstallPath != installed.InstallPath {
+		t.Fatalf("an unchanged source republished the plugin at %q", unchanged.InstallPath)
+	}
+	if target, err := os.Readlink(existingLink); err != nil || target != outsideFile {
+		t.Fatalf("installed link = %q, %v; want it left alone", target, err)
+	}
+
+	writeTestFile(t, filepath.Join(pluginDir, "docs", "new.md"), "new")
+	gittest.Run(t, marketRepo, "add", ".")
+	gittest.Run(t, marketRepo, "commit", "-q", "-m", "update")
+	if err := m.RefreshMarketplace(ctx, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := m.Upgrade(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatalf("a plugin carrying an escaping link failed to update: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(upgraded.InstallPath, "docs", "new.md")); err != nil {
+		t.Fatalf("the update was not published: %v", err)
+	}
+	assertNoEntry(t, filepath.Join(upgraded.InstallPath, "companion.txt"))
+	if upgraded.Note == "" {
+		t.Fatal("the dropped link was not reported in the install note")
+	}
+	if target, err := os.Readlink(existingLink); err != nil || target != outsideFile {
+		t.Fatalf("earlier revision's link = %q, %v; want it left alone", target, err)
 	}
 }
 

@@ -80,7 +80,7 @@ func droppedLinksNote(dropped []string) string {
 	for i, rel := range dropped {
 		quoted[i] = strconv.Quote(filepath.ToSlash(rel))
 	}
-	return "skipped links that point outside the plugin: " + strings.Join(quoted, ", ")
+	return "skipped links that do not resolve inside the plugin: " + strings.Join(quoted, ", ")
 }
 
 // resolveInside resolves path through every link and reports the result when
