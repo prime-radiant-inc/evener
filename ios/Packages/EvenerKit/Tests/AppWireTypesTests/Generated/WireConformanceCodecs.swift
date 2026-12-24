@@ -977,6 +977,14 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(SessionOperationResponse.self, from: json)
     case "SessionOwnedDelegateStopParams":
         return try reencode(SessionOwnedDelegateStopParams.self, from: json)
+    case "SessionPeer":
+        return try reencode(SessionPeer.self, from: json)
+    case "SessionPeerTasks":
+        return try reencode(SessionPeerTasks.self, from: json)
+    case "SessionPeersRequest":
+        return try reencode(SessionPeersRequest.self, from: json)
+    case "SessionPeersResponse":
+        return try reencode(SessionPeersResponse.self, from: json)
     case "SessionPinAssignParams":
         return try reencode(SessionPinAssignParams.self, from: json)
     case "SessionPinAssignResponse":
@@ -2719,6 +2727,10 @@ func generatedTypeNamesAreUnambiguous() {
     let _: SessionOperationRequest? = nil
     let _: SessionOperationResponse? = nil
     let _: SessionOwnedDelegateStopParams? = nil
+    let _: SessionPeer? = nil
+    let _: SessionPeerTasks? = nil
+    let _: SessionPeersRequest? = nil
+    let _: SessionPeersResponse? = nil
     let _: SessionPinAssignParams? = nil
     let _: SessionPinAssignResponse? = nil
     let _: SessionPinAssignment? = nil

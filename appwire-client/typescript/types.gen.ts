@@ -5199,6 +5199,7 @@ export interface SessionOperationRequest {
   control?: SessionControlRequest;
   stop?: SessionStopRequest;
   schedule?: ScheduleRequest;
+  peers?: SessionPeersRequest;
 }
 
 export interface SessionOperationResponse {
@@ -5219,6 +5220,7 @@ export interface SessionOperationResponse {
   control?: SessionControlResponse;
   stop?: SessionStopResponse;
   schedule?: ScheduleResponse;
+  peers?: SessionPeersResponse;
   followUps?: SessionStatusFollowUp[];
 }
 
@@ -5226,6 +5228,33 @@ export interface SessionOwnedDelegateStopParams {
   ref: string;
   delegateId: string;
   maxWaitMs?: number;
+}
+
+export interface SessionPeer {
+  ref: string;
+  name: string;
+  project?: string;
+  cwd?: string;
+  branch?: string;
+  status: string;
+  tasks?: SessionPeerTasks;
+  whiteboard?: string;
+}
+
+export interface SessionPeerTasks {
+  done: number;
+  total: number;
+  current?: string;
+}
+
+export interface SessionPeersRequest {
+  search?: string;
+  cursor?: string;
+}
+
+export interface SessionPeersResponse {
+  peers: SessionPeer[];
+  nextCursor?: string;
 }
 
 export interface SessionPinAssignParams {

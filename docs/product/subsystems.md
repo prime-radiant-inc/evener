@@ -611,6 +611,17 @@ screenshot or report a tool named by path opens the same way on every client.
 
 ## Capabilities and configuration
 
+Every top-level session that is not a Manager can list its hub's other running
+sessions with `job_list`'s `peers` argument: ref, name, project, directory,
+branch, status, task progress and whiteboard. S05 authenticates the caller by
+its daemon binding, and S06 answers from its roster without opening a
+transcript. Rows are the other sessions' own descriptions of their work and
+carry no authority. The hub's `peer_messaging` setting turns this on or off for
+every session at once. The hub enforces the current setting on each request, so
+a session launched under the other setting is still refused; the launch flag
+only decides whether the argument is offered. See
+[peer listing](session-activity.md).
+
 S14 [tool disclosure](../developing-evener/system-prompting.md#tool-surface-design-progressive-disclosure-and-kv-cache-invariance)
 follows the model's context: a pending or retained definition suppresses another
 copy. If the last copy is lost, the next matching trigger supplies it again.
