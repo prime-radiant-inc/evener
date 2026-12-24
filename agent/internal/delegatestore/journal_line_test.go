@@ -37,7 +37,6 @@ func TestReadersAcceptEveryBatchTheStoreWrites(t *testing.T) {
 	if len(scanned) != 1 || len(scanned[0].Created.Descriptor.FrozenSkillBodies[0]) != width {
 		t.Fatalf("ScanEvents returned %d events, want the wide batch intact", len(scanned))
 	}
-	scanned = nil
 
 	var cursor PageCursor
 	var paged []Event
