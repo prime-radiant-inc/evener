@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/cookiejar"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,11 +157,7 @@ func TestBrowserHoldingTheHubTokenIsUpgradedInPlace(t *testing.T) {
 
 	report, stop = startPublicationHub(t, path, state, io.Discard)
 	defer stop()
-	target, err := url.JoinPath(report.Running.LocalURL, "/api/debug/subscriptions")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status, _ := browserGet(t, client, target, &http.Cookie{Name: name, Value: upgraded[0].Value}); status != http.StatusOK {
+	if status, _ := browserGet(t, client, report.Running.LocalURL+"/api/debug/subscriptions", upgraded[0]); status != http.StatusOK {
 		t.Fatalf("upgraded browser after a hub restart: status %d, want 200", status)
 	}
 }

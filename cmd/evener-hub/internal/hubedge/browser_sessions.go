@@ -57,9 +57,9 @@ type browserSessionsFile struct {
 
 // BrowserSessions holds the browsers signed in to one hub.
 type BrowserSessions struct {
-	path       string // empty keeps sessions in memory only
-	cookieName string
-	log        *slog.Logger
+	path  string // empty keeps sessions in memory only
+	token string // the hub token; empty disables the guard
+	log   *slog.Logger
 
 	mu       sync.Mutex
 	loaded   bool // the stored sessions are in sessions, so a save cannot lose any
@@ -78,10 +78,10 @@ type browserUpgrade struct {
 // live in memory.
 func LoadBrowserSessions(hubStateRoot, token string, log *slog.Logger) *BrowserSessions {
 	b := &BrowserSessions{
-		cookieName: cookieName(token),
-		log:        log,
-		sessions:   map[string]browserSession{},
-		upgrades:   map[string]browserUpgrade{},
+		token:    token,
+		log:      log,
+		sessions: map[string]browserSession{},
+		upgrades: map[string]browserUpgrade{},
 	}
 	if hubStateRoot == "" || token == "" {
 		b.loaded = true
@@ -115,7 +115,7 @@ func (b *BrowserSessions) load() error {
 		b.log.Warn("signed-in browsers could not be read and must sign in again", "path", b.path, "error", err)
 		return nil
 	}
-	if file.CookieName == b.cookieName {
+	if file.CookieName == cookieName(b.token) {
 		maps.Copy(b.sessions, file.Sessions)
 	}
 	return nil
@@ -124,12 +124,12 @@ func (b *BrowserSessions) load() error {
 // fromCookie reports whether the request's cookie signs it in, and the secret
 // that cookie should hold from now on. The secret is empty when the browser
 // should keep the cookie it has.
-func (b *BrowserSessions) fromCookie(r *http.Request, token string) (secret string, ok bool) {
-	c, err := r.Cookie(cookieName(token))
+func (b *BrowserSessions) fromCookie(r *http.Request) (secret string, ok bool) {
+	c, err := r.Cookie(cookieName(b.token))
 	if err != nil {
 		return "", false
 	}
-	if tokensEqual(c.Value, token) {
+	if tokensEqual(c.Value, b.token) {
 		return b.upgrade(r), true
 	}
 	if b.use(c.Value) {
@@ -142,10 +142,10 @@ func (b *BrowserSessions) fromCookie(r *http.Request, token string) (secret stri
 // what the request already holds: a browser's own secret, so whoever opens the
 // link joins its session, or a bearer client's token. It returns "" when there
 // is neither, or when a browser's cookie still has to hold the hub token.
-func (b *BrowserSessions) SignInPath(r *http.Request, token string) string {
-	credential, signedIn := b.fromCookie(r, token)
-	if !signedIn && tokensEqual(bearerToken(r), token) {
-		credential = token
+func (b *BrowserSessions) SignInPath(r *http.Request) string {
+	credential, signedIn := b.fromCookie(r)
+	if !signedIn && tokensEqual(bearerToken(r), b.token) {
+		credential = b.token
 	}
 	if credential == "" {
 		return ""
@@ -159,11 +159,11 @@ func (b *BrowserSessions) SignInPath(r *http.Request, token string) string {
 // cookies with a signed-in browser works even after its own link expires.
 // Otherwise the hub token starts a session, and another browser's secret joins
 // that browser's session.
-func (b *BrowserSessions) signIn(w http.ResponseWriter, r *http.Request, token, credential string) bool {
-	secret, _ := b.fromCookie(r, token)
+func (b *BrowserSessions) signIn(w http.ResponseWriter, r *http.Request, credential string) bool {
+	secret, _ := b.fromCookie(r)
 	switch {
 	case secret != "":
-	case tokensEqual(credential, token):
+	case tokensEqual(credential, b.token):
 		b.mu.Lock()
 		var err error
 		secret, err = b.create(r, time.Now())
@@ -176,7 +176,7 @@ func (b *BrowserSessions) signIn(w http.ResponseWriter, r *http.Request, token, 
 	default:
 		return false
 	}
-	setAuthCookie(w, token, secret)
+	setAuthCookie(w, b.token, secret)
 	return true
 }
 
@@ -256,7 +256,7 @@ func (b *BrowserSessions) save(now time.Time) error {
 	if err := b.load(); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(browserSessionsFile{CookieName: b.cookieName, Sessions: b.sessions}, "", "  ")
+	data, err := json.MarshalIndent(browserSessionsFile{CookieName: cookieName(b.token), Sessions: b.sessions}, "", "  ")
 	if err != nil {
 		return err
 	}

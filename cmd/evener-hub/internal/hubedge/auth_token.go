@@ -147,12 +147,13 @@ func isAuthExempt(path string) bool {
 }
 
 // AuthGuard returns middleware that requires a signed-in browser's cookie or
-// the token as a bearer header for every route isAuthExempt does not name.
+// the hub token as a bearer header for every route isAuthExempt does not name.
 //
 // An empty token disables the guard entirely. This is a testing-only
 // escape hatch — main.go always calls LoadOrCreateAuthToken before
 // constructing the WebConfig, so a live hub never sees an empty token.
-func AuthGuard(token string, sessions *BrowserSessions) func(http.Handler) http.Handler {
+func AuthGuard(sessions *BrowserSessions) func(http.Handler) http.Handler {
+	token := sessions.token
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if token == "" {
@@ -163,7 +164,7 @@ func AuthGuard(token string, sessions *BrowserSessions) func(http.Handler) http.
 				next.ServeHTTP(w, r)
 				return
 			}
-			secret, signedIn := sessions.fromCookie(r, token)
+			secret, signedIn := sessions.fromCookie(r)
 			if !signedIn && !tokensEqual(bearerToken(r), token) {
 				// Self-heal: accept the capability token in the query string on
 				// any GET other than /auth itself, set the cookie, and redirect
@@ -176,7 +177,7 @@ func AuthGuard(token string, sessions *BrowserSessions) func(http.Handler) http.
 				// backward compatibility — accepting ?token= here for /auth
 				// would resurrect exactly the form that was removed.
 				if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/auth") && tokensEqual(r.URL.Query().Get("token"), token) {
-					sessions.signIn(w, r, token, token)
+					sessions.signIn(w, r, token)
 					q := r.URL.Query()
 					q.Del("token")
 					clean := *r.URL
@@ -237,16 +238,17 @@ func setAuthCookie(w http.ResponseWriter, token, secret string) {
 
 // HandleAuth implements GET /auth/<t>: validates the credential carried in the
 // path (mounted as a subtree, e.g. "/auth/", so the full remainder of the
-// path after the prefix is the token — matching the existing /s/ and
+// path after the prefix is the credential — matching the existing /s/ and
 // /thread/ prefix-route convention), signs the browser in, and redirects
 // to /. The credential is the hub token, or the secret of a signed-in browser
-// whose session an installed app shares (SignInPath). The token lives in the path, not a query parameter, because the
-// iOS system QR-code scanner truncates a scanned URL's query string before
-// handoff to Safari, silently dropping a query-string token.
-func HandleAuth(token string, sessions *BrowserSessions) http.HandlerFunc {
+// whose session an installed app shares (SignInPath). It lives in the path, not
+// a query parameter, because the iOS system QR-code scanner truncates a scanned
+// URL's query string before handoff to Safari, silently dropping a query-string
+// credential.
+func HandleAuth(sessions *BrowserSessions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		presented := strings.TrimPrefix(r.URL.Path, "/auth/")
-		if !sessions.signIn(w, r, token, presented) {
+		if !sessions.signIn(w, r, presented) {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
 		}

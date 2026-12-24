@@ -15,8 +15,13 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 )
 
+// newTestBrowserSessions keeps its sessions in memory only.
 func newTestBrowserSessions(token string) *BrowserSessions {
-	return LoadBrowserSessions("", token, slog.New(slog.DiscardHandler))
+	return loadTestBrowserSessions("", token)
+}
+
+func loadTestBrowserSessions(root, token string) *BrowserSessions {
+	return LoadBrowserSessions(root, token, slog.New(slog.DiscardHandler))
 }
 
 // signInForTest opens the sign-in link and returns the browser's new cookie.
@@ -29,7 +34,7 @@ func signInForTest(t *testing.T, sessions *BrowserSessions, token, userAgent str
 		req.AddCookie(c)
 	}
 	rec := httptest.NewRecorder()
-	HandleAuth(token, sessions)(rec, req)
+	HandleAuth(sessions)(rec, req)
 	set := rec.Result().Cookies()
 	if rec.Code != http.StatusFound || len(set) != 1 {
 		t.Fatalf("sign-in: status %d with %d cookies, want 302 with 1", rec.Code, len(set))
@@ -45,15 +50,11 @@ func requestWithCookie(sessions *BrowserSessions, token, value, addr, userAgent 
 	req.Header.Set("User-Agent", userAgent)
 	req.AddCookie(&http.Cookie{Name: cookieName(token), Value: value})
 	rec := httptest.NewRecorder()
-	AuthGuard(token, sessions)(okHandler()).ServeHTTP(rec, req)
+	AuthGuard(sessions)(okHandler()).ServeHTTP(rec, req)
 	for _, c := range rec.Result().Cookies() {
 		return rec.Code, c
 	}
 	return rec.Code, nil
-}
-
-func loadTestBrowserSessions(root, token string) *BrowserSessions {
-	return LoadBrowserSessions(root, token, slog.New(slog.DiscardHandler))
 }
 
 func TestBrowserSessions_StoreHoldsOnlyAHash(t *testing.T) {
@@ -108,7 +109,7 @@ func TestBrowserSessions_BrowserLink(t *testing.T) {
 				req.AddCookie(c)
 			}
 			rec := httptest.NewRecorder()
-			HandleAuth("secret", sessions)(rec, req)
+			HandleAuth(sessions)(rec, req)
 			for _, c := range rec.Result().Cookies() {
 				return rec.Code, c.Value
 			}
@@ -189,7 +190,7 @@ func TestBrowserSessions_UpgradeIsPerBrowserBehindAProxy(t *testing.T) {
 		req.Header.Set("X-Forwarded-For", forwardedFor)
 		req.AddCookie(&http.Cookie{Name: cookieName("secret"), Value: "secret"})
 		rec := httptest.NewRecorder()
-		AuthGuard("secret", sessions)(okHandler()).ServeHTTP(rec, req)
+		AuthGuard(sessions)(okHandler()).ServeHTTP(rec, req)
 		set := rec.Result().Cookies()
 		if rec.Code != http.StatusOK || len(set) != 1 {
 			t.Fatalf("old cookie from %s: status %d with %d cookies, want 200 with 1", forwardedFor, rec.Code, len(set))
@@ -331,7 +332,7 @@ func TestBrowserSessions_UnwritableStoreKeepsBrowsersSignedIn(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
 	req.AddCookie(&http.Cookie{Name: cookieName("secret"), Value: "secret"})
-	if path := sessions.SignInPath(req, "secret"); strings.Contains(path, "secret") {
+	if path := sessions.SignInPath(req); strings.Contains(path, "secret") {
 		t.Fatal("a browser that kept its old cookie is handed the hub token")
 	}
 	cookie := signInForTest(t, sessions, "secret", "Browser/1")

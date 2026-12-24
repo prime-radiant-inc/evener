@@ -366,9 +366,9 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("/api/health", s.handleAPIHealth)
 	mux.HandleFunc("/api/debug/subscriptions", s.handleAPIDebugSubscriptions)
 
-	mux.HandleFunc("/auth/", hubedge.HandleAuth(s.cfg.AuthToken, s.browserSessions))
+	mux.HandleFunc("/auth/", hubedge.HandleAuth(s.browserSessions))
 
-	auth := hubedge.AuthGuard(s.cfg.AuthToken, s.browserSessions)
+	auth := hubedge.AuthGuard(s.browserSessions)
 	// Optional opt-in (EVENER_RECORD_HTTP) inbound-request recorder for fuzz-corpus
 	// harvesting; identity middleware when unset, so the stack is unchanged.
 	record := newHTTPRequestRecorder(s.cfg.HubStateRoot)
@@ -431,7 +431,7 @@ func (s *WebServer) handleManifest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "manifest malformed", http.StatusInternalServerError)
 		return
 	}
-	if link := s.browserSessions.SignInPath(r, s.cfg.AuthToken); link != "" {
+	if link := s.browserSessions.SignInPath(r); link != "" {
 		manifest["start_url"] = link + "?next=" + url.QueryEscape("/")
 	}
 	out, err := manifestMarshal(manifest)

@@ -29,7 +29,7 @@ import (
 // bearerGuard is the hub's own guard for a fixture that only bearer clients
 // reach, so it has no signed-in browsers.
 func bearerGuard(token string) func(http.Handler) http.Handler {
-	return hubedge.AuthGuard(token, hubedge.LoadBrowserSessions("", token, slog.New(slog.DiscardHandler)))
+	return hubedge.AuthGuard(hubedge.LoadBrowserSessions("", token, slog.New(slog.DiscardHandler)))
 }
 
 func TestAttachRejectsReusedPort(t *testing.T) {

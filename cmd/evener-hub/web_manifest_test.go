@@ -10,9 +10,9 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
 
-// manifestStartURL reads the manifest with the given headers and returns the
-// start_url an installed app would keep.
-func manifestStartURL(t *testing.T, hub http.Handler, headers http.Header) string {
+// fetchManifest reads the manifest with the given headers and returns the id
+// and start_url an installed app would keep.
+func fetchManifest(t *testing.T, hub http.Handler, headers http.Header) (id, startURL string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
 	req.Header = headers
@@ -28,6 +28,7 @@ func manifestStartURL(t *testing.T, hub http.Handler, headers http.Header) strin
 		t.Errorf("manifest Cache-Control = %q, want no-store", cc)
 	}
 	var m struct {
+		ID       string `json:"id"`
 		Name     string `json:"name"`
 		StartURL string `json:"start_url"`
 		Scope    string `json:"scope"`
@@ -39,7 +40,7 @@ func manifestStartURL(t *testing.T, hub http.Handler, headers http.Header) strin
 	if m.Name == "" || m.Scope != "/" || m.Display != "standalone" {
 		t.Errorf("manifest lost its base fields: %+v", m)
 	}
-	return m.StartURL
+	return m.ID, m.StartURL
 }
 
 // openSignInLink opens a sign-in link in a browser holding the given cookies
@@ -76,7 +77,7 @@ func TestWeb_Manifest_StartURLJoinsTheRequestingBrowsersSession(t *testing.T) {
 	holdingToken := &http.Cookie{Name: signedIn.Name, Value: token}
 	for name, cookie := range map[string]*http.Cookie{"own secret": signedIn, "cookie still holding the hub token": holdingToken} {
 		t.Run(name, func(t *testing.T) {
-			startURL := manifestStartURL(t, hub, http.Header{"Cookie": {cookie.String()}})
+			_, startURL := fetchManifest(t, hub, http.Header{"Cookie": {cookie.String()}})
 			if strings.Contains(startURL, token) {
 				t.Fatal("start_url hands a browser the hub token")
 			}
@@ -87,7 +88,7 @@ func TestWeb_Manifest_StartURLJoinsTheRequestingBrowsersSession(t *testing.T) {
 			if again := openSignInLink(t, hub, startURL, app); again.Value != app.Value {
 				t.Error("a relaunch changed the installed app's session")
 			}
-			if got := manifestStartURL(t, hub, http.Header{"Cookie": {app.String()}}); got != startURL {
+			if _, got := fetchManifest(t, hub, http.Header{"Cookie": {app.String()}}); got != startURL {
 				t.Error("the installed app is offered a different link than it was installed with")
 			}
 		})
@@ -115,17 +116,7 @@ func TestWeb_Manifest_AppIdentityIsTheSameForEverySession(t *testing.T) {
 		"guard disabled": {open, http.Header{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
-			req.Header = tc.headers
-			rec := httptest.NewRecorder()
-			tc.hub.ServeHTTP(rec, req)
-			var m struct {
-				ID string `json:"id"`
-			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
-				t.Fatalf("manifest is not valid JSON: %v", err)
-			}
-			if m.ID != "/" {
+			if id, _ := fetchManifest(t, tc.hub, tc.headers); id != "/" {
 				t.Fatal("the installed app's identity is not the hub's root")
 			}
 		})
@@ -137,7 +128,7 @@ func TestWeb_Manifest_AppIdentityIsTheSameForEverySession(t *testing.T) {
 func TestWeb_Manifest_BearerClientGetsAWorkingLink(t *testing.T) {
 	const token = "test-token-abc123"
 	hub := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: token, Past: hubcore.NewPastIndex("")}).Handler()
-	startURL := manifestStartURL(t, hub, http.Header{"Authorization": {"Bearer " + token}})
+	_, startURL := fetchManifest(t, hub, http.Header{"Authorization": {"Bearer " + token}})
 	if startURL != "/auth/"+token+"?next=%2F" {
 		t.Fatal("a bearer client's link does not carry the credential it presented")
 	}
