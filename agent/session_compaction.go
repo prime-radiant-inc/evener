@@ -410,7 +410,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	if commit.actualCompaction {
 		s.prunePendingToolPreviewsLocked()
 		if s.contextMgr != nil {
-			s.contextMgr.ClearInputMeasurement()
+			s.contextMgr.ResetAfterCompaction()
 		}
 	}
 	commit.claimCompactionLocked()
