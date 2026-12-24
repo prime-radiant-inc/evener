@@ -401,7 +401,7 @@ lint: $(LINT_TARGETS)
 ##   lint-internal, lint-package-imports, lint-js-toolchain-pins and
 ##   lint-repo-audit pass.
 ## trigger: Local, before pushing. Fetch origin first if origin/main is old.
-## requires: golangci-lint and origin/main. Leaves to CI: unchanged packages
+## requires: golangci-lint, node and origin/main. Leaves to CI: unchanged packages
 ##   that a change breaks, files for another OS, lint-evenerfuzz, lint-eval,
 ##   lint-generated, lint-fuzz-registry, lint-prompt-eval,
 ##   lint-go-module-consumer and secret-scan.
