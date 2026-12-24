@@ -112,14 +112,6 @@ func TestMCPStdioServerSecretEnvNeverRidesLauncherArgv(t *testing.T) {
 	}
 }
 
-// bwrapUnsetenvNames returns the names the private child-env fd REMOVES inside
-// the sandbox, via bwrap's own --unsetenv records.
-func bwrapUnsetenvNames(t *testing.T, cmd *exec.Cmd) []string {
-	t.Helper()
-	_, unset := childEnvChannel(t, cmd)
-	return unset
-}
-
 // confinedNpmFixture is a writable directory OUTSIDE /tmp, because bwrap gives
 // every spawn a private /tmp: an npm config file reached through one there is
 // hidden from the confined child, which would make a "config names an unserved
