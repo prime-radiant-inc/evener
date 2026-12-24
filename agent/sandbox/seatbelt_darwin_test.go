@@ -71,7 +71,9 @@ func TestConfineSetsSeatbeltDir(t *testing.T) {
 		t.Fatalf("NewWrapper: %v", err)
 	}
 	cmd := exec.Command("/bin/echo", "hi") //nolint:noctx // test-only cmd, never run
-	w.Confine(cmd, "/work/tree")
+	if err := w.Confine(cmd, "/work/tree"); err != nil {
+		t.Fatalf("Confine: %v", err)
+	}
 
 	if cmd.Dir != "/work/tree" {
 		t.Errorf("Confine must set cmd.Dir to the worktree for Seatbelt, got %q", cmd.Dir)
@@ -79,9 +81,10 @@ func TestConfineSetsSeatbeltDir(t *testing.T) {
 	if cmd.Args[0] != "/usr/bin/sandbox-exec" || cmd.Path != "/usr/bin/sandbox-exec" {
 		t.Errorf("Confine must prepend sandbox-exec: args[0]=%q path=%q", cmd.Args[0], cmd.Path)
 	}
-	sep := slices.Index(cmd.Args, "--")
-	if sep < 0 || !slices.Equal(cmd.Args[sep+1:], []string{"/bin/echo", "hi"}) {
-		t.Errorf("original command must survive after --: %v", cmd.Args)
+	// The child-env reader sits between the separator and the original
+	// command, which stays last.
+	if !slices.Contains(cmd.Args, "--") || !slices.Equal(cmd.Args[len(cmd.Args)-2:], []string{"/bin/echo", "hi"}) {
+		t.Errorf("original command must survive at the end, behind --: %v", cmd.Args)
 	}
 }
 
@@ -104,13 +107,17 @@ func TestConfineTrustedInfraKeepsSeatbeltNetworkUnderNetOff(t *testing.T) {
 	}
 
 	ordinary := exec.Command("/bin/echo", "hi") //nolint:noctx // test-only cmd, never run
-	w.Confine(ordinary, "/work/tree")
+	if err := w.Confine(ordinary, "/work/tree"); err != nil {
+		t.Fatalf("Confine: %v", err)
+	}
 	if strings.Contains(ordinary.Args[2], "network-outbound") {
 		t.Errorf("model-authored spawn must have no network allow under net=off: %s", ordinary.Args[2])
 	}
 
 	infra := exec.Command("/bin/echo", "hi") //nolint:noctx // test-only cmd, never run
-	w.ConfineTrustedInfra(infra, "/work/tree")
+	if err := w.ConfineTrustedInfra(infra, "/work/tree"); err != nil {
+		t.Fatalf("ConfineTrustedInfra: %v", err)
+	}
 	if !strings.Contains(infra.Args[2], "network-outbound") {
 		t.Errorf("trusted-infrastructure spawn (MCP) must keep a network allow under net=off: %s", infra.Args[2])
 	}

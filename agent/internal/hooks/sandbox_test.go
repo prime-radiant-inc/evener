@@ -150,11 +150,7 @@ func TestHookCommandFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 				break
 			}
 		}
-		for _, kv := range cmd.Env {
-			if name, val, found := strings.Cut(kv, "="); found && name == "npm_config_cache" {
-				got = val
-			}
-		}
+		got = sandboxtest.ConfinedChildEnv(t, cmd)["npm_config_cache"]
 		return nil
 	}}
 	if _, err := runtime.Run(context.Background(), commandHookInvocation{

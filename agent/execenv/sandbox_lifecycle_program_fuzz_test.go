@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 )
 
 // FuzzSandboxLifecycleProgram drives environment sandbox provisioning, re-root,
@@ -267,13 +268,18 @@ func runSandboxLifecycleProgram(t *testing.T, program []byte) sandboxLifecycleTr
 	// here; FuzzProcessRuntimeProgram proves the preceding secret scrub.
 	cmd.Env = []string{"PATH=/fixture/bin", "SSH_AUTH_SOCK=/fixture/agent.sock", "AWS_ACCESS_KEY_ID=secret"}
 	cmd.ExtraFiles = []*os.File{fd}
-	wrapped.wrapForSandbox(cmd, worktree)
-	if cmd.Path != "/fixture/bwrap" || len(cmd.Args) == 0 || cmd.Args[0] != "/fixture/bwrap" || cmd.ExtraFiles != nil {
+	if err := wrapCommandForSandbox(cmd, wrapped.Wrapper, worktree); err != nil {
+		t.Fatalf("wrapCommandForSandbox: %v", err)
+	}
+	defer closeExtraFiles(cmd)
+	if cmd.Path != "/fixture/bwrap" || len(cmd.Args) == 0 || cmd.Args[0] != "/fixture/bwrap" || len(cmd.ExtraFiles) != 1 || cmd.ExtraFiles[0] == fd {
 		t.Fatalf("wrapped command = path=%q args=%v extra=%v", cmd.Path, cmd.Args, cmd.ExtraFiles)
 	}
-	joinedEnv := strings.Join(cmd.Env, "\n")
-	if strings.Contains(joinedEnv, "SSH_AUTH_SOCK=") || strings.Contains(joinedEnv, "AWS_ACCESS_KEY_ID=") || !strings.Contains(joinedEnv, "TMPDIR="+scratch) {
-		t.Fatalf("wrapped command environment did not enforce sandbox floor: %v", cmd.Env)
+	child := sandboxtest.ConfinedChildEnv(t, cmd)
+	_, agentSock := child["SSH_AUTH_SOCK"]
+	_, awsKey := child["AWS_ACCESS_KEY_ID"]
+	if agentSock || awsKey || child["TMPDIR"] != scratch {
+		t.Fatalf("wrapped command environment did not enforce sandbox floor: %v", child)
 	}
 	trace.WrapperArgv = sandboxLifecycleNormalizedArgv(base, scratch, cmd.Args)
 	escaped := ShellEscapeArgs("plain", "", "semi;"+string(program), "quote'x")

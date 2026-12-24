@@ -11,7 +11,7 @@ import (
 // name once this returns, so only a process holding the fd can read the
 // assignments; the launcher (bwrap, or the Seatbelt reader) reads them at
 // startup and the spawn site closes them afterwards.
-func childEnvFile(backend Backend, childEnv ChildEnvDelta) (*os.File, error) {
+func childEnvFile(backend Backend, childEnv childEnvDelta) (*os.File, error) {
 	return privateFile(childEnvPayload(backend, childEnv))
 }
 

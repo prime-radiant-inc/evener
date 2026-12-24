@@ -208,29 +208,26 @@ func TestMCPStdioServerDeliversTheFlooredConfigDelta(t *testing.T) {
 		t.Fatalf("expected a *CommandTransport with a command, got %T", tr)
 	}
 
-	// The defect: the derived redirect must reach the CONFINED server, because
-	// the launcher's own value points elsewhere and the child inherits it unless
-	// the argv says otherwise.
-	if got, ok := bwrapSetenvValue(t, ct.Command, "npm_config_cache"); !ok || got != filepath.Join(sessionTmp, "npm") {
+	// The derived redirect must reach the CONFINED server.
+	child := sandboxtest.ConfinedChildEnv(t, ct.Command)
+	if got, ok := child["npm_config_cache"]; !ok || got != filepath.Join(sessionTmp, "npm") {
 		t.Errorf("npm_config_cache reached the confined server as %q (present=%v), want the derived session-scratch redirect %q", got, ok, filepath.Join(sessionTmp, "npm"))
 	}
 	// A surviving cfg.Env entry still rides the same channel.
-	if got, ok := bwrapSetenvValue(t, ct.Command, "npm_config_userconfig"); !ok || got != userConfig {
+	if got, ok := child["npm_config_userconfig"]; !ok || got != userConfig {
 		t.Errorf("child-env npm_config_userconfig = %q (present=%v), want the configured path %q", got, ok, userConfig)
 	}
 	// The floor refuses the external KUBECONFIG the config asked for, so the
-	// child must not inherit the launcher's in-worktree one either: the floored
-	// configured environment has none.
-	if got := bwrapUnsetenvNames(t, ct.Command); !slices.Contains(got, "KUBECONFIG") {
-		t.Errorf("child-env unsets = %v, want KUBECONFIG: the floor removed it from the configured environment, so the child must not inherit the launcher's value", got)
+	// child sees no KUBECONFIG at all: neither the configured one nor the
+	// parent's in-worktree one it replaced.
+	if got, ok := child["KUBECONFIG"]; ok {
+		t.Errorf("confined server sees KUBECONFIG=%q, want none: the floor removed it from the configured environment", got)
 	}
-	// The whole point of the child-env channel: cfg.Env never rides cmd.Env. The
-	// launcher keeps the PARENT's KUBECONFIG (the parent environment is its own),
-	// but not the configured one, and not the configured userconfig at all.
+	// The whole point of the child-env channel: cfg.Env never rides cmd.Env.
 	for _, kv := range ct.Command.Env {
-		name, value, _ := strings.Cut(kv, "=")
-		if name == "npm_config_userconfig" || (name == "KUBECONFIG" && value == externalKubeconfig) {
-			t.Errorf("cfg.Env entry %q is in the sandbox LAUNCHER's environment: %v", kv, ct.Command.Env)
+		name, _, _ := strings.Cut(kv, "=")
+		if name == "npm_config_userconfig" || name == "KUBECONFIG" {
+			t.Errorf("entry %q is in the sandbox LAUNCHER's environment: %v", kv, ct.Command.Env)
 		}
 	}
 }
@@ -593,12 +590,7 @@ func TestMCPStdioServerFloorUsesTheConfinedWorktreeDir(t *testing.T) {
 	if workdir != worktree {
 		t.Fatalf("MCP server workdir = %q, want the worktree root %q", workdir, worktree)
 	}
-	got := ""
-	for _, kv := range ct.Command.Env {
-		if name, val, found := strings.Cut(kv, "="); found && name == "npm_config_cache" {
-			got = val
-		}
-	}
+	got := sandboxtest.ConfinedChildEnv(t, ct.Command)["npm_config_cache"]
 	if want := filepath.Join(sessionTmp, "npm"); got != want {
 		t.Fatalf("npm_config_cache = %q, want the session scratch %q", got, want)
 	}

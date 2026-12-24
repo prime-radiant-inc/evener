@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -502,8 +503,14 @@ func mcpProgramConstructionCases(t *testing.T) {
 		t.Fatalf("confined command = %#v", confined)
 	}
 	joinedEnv := strings.Join(confinedCommand.Command.Env, "\n")
-	if confinedCommand.Command.Path != mcpProgramBwrapPath || !strings.Contains(joinedEnv, "MCP_PROGRAM_BASE=fixed") || strings.Contains(joinedEnv, "PROGRAM_VALUE=") || strings.Contains(joinedEnv, "MCP_SERVER_TOKEN=") || strings.Contains(joinedEnv, "EVENER_AMBIENT_API_KEY=") || strings.Contains(joinedEnv, "SSH_AUTH_SOCK=") || len(confinedCommand.Command.ExtraFiles) != 1 {
+	if confinedCommand.Command.Path != mcpProgramBwrapPath || strings.Contains(joinedEnv, "MCP_PROGRAM_BASE=") || strings.Contains(joinedEnv, "PROGRAM_VALUE=") || strings.Contains(joinedEnv, "MCP_SERVER_TOKEN=") || len(confinedCommand.Command.ExtraFiles) != 1 {
 		t.Fatalf("confined command = %#v", confined)
+	}
+	child := sandboxtest.ConfinedChildEnv(t, confinedCommand.Command)
+	_, ambientKey := child["EVENER_AMBIENT_API_KEY"]
+	_, agentSock := child["SSH_AUTH_SOCK"]
+	if child["MCP_PROGRAM_BASE"] != "fixed" || ambientKey || agentSock {
+		t.Fatalf("confined server environment = %v", child)
 	}
 	// The configured env reaches the server, not the launcher: both assignments
 	// ride the private child-env fd, on the far side of the confinement.

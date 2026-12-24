@@ -3,7 +3,6 @@ package execenv
 import (
 	"maps"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -652,13 +651,3 @@ func (e *LocalExecutionEnvironment) WorkingDirectory() string { return e.RootDir
 // environment (the stdio MCP manager, the hook runner) read it to confine their
 // own child processes under the same policy.
 func (e *LocalExecutionEnvironment) KernelWrapper() *sandbox.Wrapper { return e.Wrapper }
-
-// wrapForSandbox applies kernel confinement to cmd when this environment is
-// sandboxed and always empties ExtraFiles so a spawned process inherits no evener
-// fds beyond stdio — not the live LLM-API connection, not a credential fd, not an
-// agent socket. dir is the resolved working directory, used as the sandbox chdir.
-// When Wrapper is nil it does nothing beyond the (already-default) fd hygiene, so
-// a non-sandboxed spawn stays byte-identical to before.
-func (e *LocalExecutionEnvironment) wrapForSandbox(cmd *exec.Cmd, dir string) {
-	wrapCommandForSandbox(cmd, e.Wrapper, dir)
-}

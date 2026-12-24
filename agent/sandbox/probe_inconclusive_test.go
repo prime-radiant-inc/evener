@@ -196,7 +196,7 @@ func TestWrapperRefusesToConfineAnUnconfirmedPolicy(t *testing.T) {
 			t.Fatal("confining under an unconfirmed policy must not produce a command")
 		}
 	}()
-	w.Confine(exec.Command("true"), t.TempDir())
+	_ = w.Confine(exec.Command("true"), t.TempDir())
 }
 
 // blockingRecheck is a recheck whose runs each wait for one value on answers,

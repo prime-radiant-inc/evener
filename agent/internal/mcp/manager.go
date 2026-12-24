@@ -652,43 +652,35 @@ func confirmSandboxForServer(ctx context.Context, wrapper *sandbox.Wrapper) erro
 const serverSandboxRecheckPause = time.Second
 
 // confineCommandUnderSandbox rewrites a stdio MCP server's *exec.Cmd so it runs
-// inside the session sandbox: the bwrap invocation is prepended to the argv, the
-// launcher's environment is rebuilt with secret hygiene + the sandbox floor, the
-// server's configured cfg.Env is delivered to the CONFINED child alone, and
+// inside the session sandbox: the server's environment is the parent
+// environment with secret hygiene, cfg.Env over it, and the sandbox floor on
+// top; the bwrap or sandbox-exec invocation is prepended to the argv; and
 // ExtraFiles is emptied so the server inherits no evener fds beyond stdio.
-//
-// cmd.Env is the environment of the SANDBOX LAUNCHER, not of the server. bwrap
-// and sandbox-exec are dynamically linked and read LD_PRELOAD, LD_LIBRARY_PATH,
-// DYLD_INSERT_LIBRARIES and the rest from their own environment before any
-// namespace, mount, or Seatbelt policy exists — and an MCP server's cfg.Env can
-// come from a config layer a repository writes. It therefore never joins
-// cmd.Env: the Confine*WithChildEnv methods hand it to the confined child over a
-// private fd (bwrap --args, or a reader process after sandbox-exec's --), so
-// neither the launcher's environment nor its argv carries the values.
+// Confine delivers that environment to the CONFINED server alone, never to the
+// launcher, because cfg.Env can come from a config layer a repository writes.
 //
 // The parent environment is scrubbed of credential-named vars (evener's own
 // provider key et al.), so an ambient secret never reaches the confined server,
 // while an explicitly configured cfg.Env var — even a secret-named one, which is
-// deliberate server configuration — still arrives through the child-env channel.
-// The floor (ssh-agent handle, cloud creds, TMPDIR, cache redirect) is applied to
-// the launcher env last, and the same base is what the child env layers over, so
-// the confined server's effective environment is unchanged by where the
-// assignments are applied.
+// deliberate server configuration — still arrives. The floor (ssh-agent handle,
+// cloud creds, TMPDIR, cache redirect) judges the merged environment, so a
+// floor-dropped credential stays dropped and a configured npm_config_userconfig
+// moves the floor's npm_config_cache redirect with it.
 //
 // Which wrapper method applies is cfg.DenyNetworkException's question, and it is
 // the whole trusted-infrastructure decision:
 //
-//   - The default is ConfineTrustedInfraWithChildEnv: the server's config came
-//     from a layer the model cannot write (global, CLI, plugin) or from a project
-//     layer the launch authorized, so it is trusted infrastructure (kata 83pm)
-//     and keeps egress even at net=off.
+//   - The default is ConfineTrustedInfra: the server's config came from a layer
+//     the model cannot write (global, CLI, plugin) or from a project layer the
+//     launch authorized, so it is trusted infrastructure (kata 83pm) and keeps
+//     egress even at net=off.
 //   - A project server a sandboxed delegate admitted WITHOUT launch
 //     authorization (mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv) sets
 //     DenyNetworkException, and gets the ordinary confinement instead, so net=off
 //     severs its network while local tools keep working.
 //
 // Both methods wrap the argv and set cmd.Dir for Seatbelt the same way, so the
-// filesystem confinement, exec floor, fd hygiene, and child-env delivery are
+// filesystem confinement, exec floor, fd hygiene, and environment delivery are
 // identical either way. environ must return the parent environment to scrub.
 // productionDial passes os.Environ; deterministic construction tests pass a
 // fixed slice.
@@ -696,75 +688,18 @@ func confineCommandUnderSandbox(cmd *exec.Cmd, cfg mcpconfig.ServerConfig, w *sa
 	// The floor must judge npm's project config from the directory the server
 	// is confined to, not the session's launch dir.
 	workingDir := w.Policy().Git.WorktreeRoot
-	scrubbed := sandbox.ScrubSecretEnv(environ())
-	// The launcher's environment holds only the scrubbed parent environment and
-	// the floor. cfg.Env never joins it (see the doc comment above).
-	launcherEnv := sandbox.ApplyEnvFloor(scrubbed, w.Policy(), w.SessionTmp(), workingDir)
-	cmd.Env = launcherEnv
-	// The child's environment is cfg.Env as the FLOOR leaves it behind the
-	// confinement, so applying it there changes nothing the server observes: a
-	// floor-dropped credential (the ssh-agent handle) is still dropped from it,
-	// and a floor-redirected cache still carries the floor's value. It is
-	// expressed as the DELTA from the launcher's own environment because the two
-	// are not related by one: the floor derives assignments from the environment
-	// it judges, so a configured npm_config_userconfig can move npm_config_cache
-	// to a different scratch path, and it removes names a config supplied.
-	var childEnv sandbox.ChildEnvDelta
-	if len(cfg.Env) > 0 {
-		childEnv = floorChildEnv(launcherEnv, sandbox.ApplyEnvFloor(
-			mergeEnvInto(scrubbed, cfg.Env), w.Policy(), w.SessionTmp(), workingDir))
-	}
+	cmd.Env = sandbox.ApplyEnvFloor(mergeEnvInto(sandbox.ScrubSecretEnv(environ()), cfg.Env), w.Policy(), w.SessionTmp(), workingDir)
 	// fd hygiene first: a sandboxed MCP server inherits no evener fds beyond
-	// stdio. The only extra fd it gains is the private child-env channel below,
+	// stdio. The only extra fd it gains is Confine's private child-env channel,
 	// which the launcher reads and this spawn site releases once it has started.
 	cmd.ExtraFiles = nil
 	// Confinement wraps the argv and, for Seatbelt, sets cmd.Dir to the worktree
 	// so a macOS MCP server starts in the same directory a Linux (bwrap, via
 	// --chdir) one does — sandbox-exec has no chdir flag.
 	if cfg.DenyNetworkException {
-		return w.ConfineWithChildEnv(cmd, workingDir, childEnv)
+		return w.Confine(cmd, workingDir)
 	}
-	return w.ConfineTrustedInfraWithChildEnv(cmd, workingDir, childEnv)
-}
-
-// floorChildEnv is the delta that turns the launcher's environment into the
-// environment the floor gives a server configured with cfg.Env: every name the
-// floored merge assigns differently from the floored base, plus every name the
-// merge REMOVES and the base still carries.
-//
-// The comparison is by NAME over both environments rather than over cfg.Env's
-// keys, because the floor does not merely pass names through. It derives some
-// from the environment it judges — a configured npm_config_userconfig moves
-// npm's effective cache, so the floor's npm_config_cache redirect lands at a
-// different scratch path — and those derived names are exactly the ones a
-// cfg.Env-keyed overlay dropped. A name whose floored value equals the
-// launcher's is not in the delta: the launcher already carries it, and bwrap
-// starts the child from the launcher's environment.
-func floorChildEnv(launcherEnv, flooredMerged []string) sandbox.ChildEnvDelta {
-	base, merged := envMap(launcherEnv), envMap(flooredMerged)
-	delta := sandbox.ChildEnvDelta{Set: map[string]string{}}
-	for name, value := range merged {
-		if b, present := base[name]; !present || b != value {
-			delta.Set[name] = value
-		}
-	}
-	for name := range base {
-		if _, present := merged[name]; !present {
-			delta.Unset = append(delta.Unset, name)
-		}
-	}
-	return delta
-}
-
-// envMap indexes env by name, last occurrence wins, matching exec.
-func envMap(env []string) map[string]string {
-	out := make(map[string]string, len(env))
-	for _, entry := range env {
-		if name, value, ok := strings.Cut(entry, "="); ok {
-			out[name] = value
-		}
-	}
-	return out
+	return w.ConfineTrustedInfra(cmd, workingDir)
 }
 
 // hasRegisterableToolsLocked reports whether c has discovered tools eligible

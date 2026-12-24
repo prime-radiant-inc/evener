@@ -92,6 +92,7 @@ type systemCommandRuntime struct {
 	oversizedScript  string
 	scriptFile       string
 	scriptErr        error
+	confineErr       error
 	combinedOutput   io.Writer
 	outputReader     *os.File
 	outputDone       chan error
@@ -193,7 +194,7 @@ func (c *systemCommandRuntime) Configure(config commandRuntimeConfig) {
 		c.cmd.Path = config.ExecutablePath
 		c.cmd.Err = nil
 	}
-	wrapCommandForSandbox(c.cmd, config.Wrapper, config.Dir)
+	c.confineErr = wrapCommandForSandbox(c.cmd, config.Wrapper, config.Dir)
 	c.wrapped = config.Wrapper != nil
 	c.terminationGrace = config.TerminationGrace
 	if config.CombinedOutput == nil {
@@ -210,6 +211,10 @@ func (c *systemCommandRuntime) Start() error {
 	if c.scriptErr != nil {
 		return c.scriptErr
 	}
+	if c.confineErr != nil {
+		c.removeScriptFile()
+		return c.confineErr
+	}
 	var err error
 	if c.combinedOutput != nil {
 		err = c.startCombined()
@@ -218,6 +223,9 @@ func (c *systemCommandRuntime) Start() error {
 	} else {
 		err = c.startBuffered()
 	}
+	// The launcher has its own copy of the private child-env fd once started,
+	// and an unstarted command needs none.
+	closeExtraFiles(c.cmd)
 	if err != nil {
 		c.removeScriptFile()
 	}
@@ -623,11 +631,24 @@ func (c *systemCommandRuntime) reapProcessGroup() {
 	procgroup.KillGroupAfterReap(c.PID())
 }
 
-func wrapCommandForSandbox(cmd *exec.Cmd, wrapper *sandbox.Wrapper, dir string) {
+// wrapCommandForSandbox empties ExtraFiles so a spawned process inherits no
+// evener fds beyond stdio, and in a sandboxed session raises the env floor and
+// confines cmd. Confinement attaches its private child-env fd, which Start
+// closes once the launcher has it.
+func wrapCommandForSandbox(cmd *exec.Cmd, wrapper *sandbox.Wrapper, dir string) error {
 	cmd.ExtraFiles = nil
 	if wrapper == nil {
-		return
+		return nil
 	}
 	cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, wrapper.Policy(), wrapper.SessionTmp(), dir)
-	wrapper.Confine(cmd, dir)
+	return wrapper.Confine(cmd, dir)
+}
+
+// closeExtraFiles releases this process's copy of every extra fd a command
+// carries.
+func closeExtraFiles(cmd *exec.Cmd) {
+	for _, f := range cmd.ExtraFiles {
+		_ = f.Close()
+	}
+	cmd.ExtraFiles = nil
 }
