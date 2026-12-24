@@ -25,7 +25,7 @@ lint_packages_of() {
 	# shellcheck disable=SC2086 # patterns is a word list
 	listed=$(go list -find -tags "$tag" -f '{{.Dir}}' $patterns)
 	packages=$(ROOT=$PWD awk '
-		NR == FNR { if (!sub(/\/[^\/]*$/, "")) $0 = "."; if ($0 != "") want[$0]; next }
+		NR == FNR { if (!sub(/\/[^\/]*$/, "")) $0 = "."; want[$0]; next }
 		index($0 "/", ENVIRON["ROOT"] "/") != 1 { print "package outside " ENVIRON["ROOT"] ": " $0 >"/dev/stderr"; exit 1 }
 		{ dir = substr($0, length(ENVIRON["ROOT"]) + 2); if (dir == "") dir = "." }
 		dir in want { print "./" dir }

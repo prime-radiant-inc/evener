@@ -9,15 +9,15 @@ test gate reaches.) `make lint` is `LINT_TARGETS`: `lint-naming`,
 `lint-generated`, `lint-fuzz-registry`, `lint-prompt-eval`,
 `lint-package-imports`, `lint-go-module-consumer`, `lint-js-toolchain-pins`,
 `lint-repo-audit`, and `secret-scan`. `make lint` runs all of them; CI enforces
-every one across its split jobs, and each target's trigger says which.
+every one across its split jobs, and each target's trigger says which. The
+frontend Biome scopes are the one static check that lives in the test gate
+instead: `make test-web` runs them through the frontend's own `lint` script, so
+they run once per gate rather than twice.
 
 Before pushing, run `make lint-changed` and leave the full set to CI. It lints
 only the Go packages that differ from the merge base with `origin/main` and
 adds the quick whole-tree checks. A change can also break a package that
-depends on the changed one; only CI's full sweep sees that. The
-frontend Biome scopes are the one static check that lives in the test gate
-instead: `make test-web` runs them through the frontend's own `lint` script, so
-they run once per gate rather than twice.
+depends on the changed one; only CI's full sweep sees that.
 
 `lint-prompt-eval` is the one lint target that runs a test suite rather than a
 static check. The prompt-eval harness is Python whose tests no Go or npm gate
@@ -237,9 +237,9 @@ for any other to finish. The lock is golangci-lint's own
 process alone at `${XDG_CACHE_HOME:-$HOME/.cache}/evener/golangci-lint-lock`,
 so sessions with different `TMPDIR`s share it. A killed run releases it. Each
 run says on stderr that it may be waiting, or may have to; the wait has no
-deadline. golangci-lint deletes the file just after unlocking it, so in a rare
-handoff two runs can overlap, which costs CPU and nothing else. Each run holds the lock only while it lints and starts no other, so
-`make -j` cannot deadlock. A `golangci-lint` started by hand does not take part.
+deadline. In a rare handoff two runs can overlap, which costs only CPU. Each
+run holds the lock only while it lints and starts no other, so `make -j` cannot
+deadlock. A `golangci-lint` started by hand does not take part.
 
 ## The shared Go build cache and concurrent cleaning
 

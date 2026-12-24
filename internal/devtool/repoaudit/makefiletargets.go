@@ -206,28 +206,21 @@ func makefileLintingRuleNames(a *audit) []string {
 	if err != nil {
 		a.Fatalf("reading make/linting.mk: %v", err)
 	}
+	exemptions := map[string]string{
+		"lint-cache-clean": lintCacheCleanExemptionComment,
+		"lint-cache-sweep": lintCacheSweepExemptionComment,
+		"lint-changed":     lintChangedExemptionComment,
+	}
 	var names []string
 	var previous string
 	for line := range strings.Lines(string(raw)) {
 		line = strings.TrimRight(line, "\n")
 		name, _, ok := ruleLineName(line)
-		if !ok || name == "lint" {
-			previous = line
-			continue
+		comment, local := exemptions[name]
+		exempt := local && strings.TrimSpace(previous) == comment
+		if ok && name != "lint" && !exempt {
+			names = append(names, name)
 		}
-		if name == "lint-cache-clean" && strings.TrimSpace(previous) == lintCacheCleanExemptionComment {
-			previous = line
-			continue
-		}
-		if name == "lint-cache-sweep" && strings.TrimSpace(previous) == lintCacheSweepExemptionComment {
-			previous = line
-			continue
-		}
-		if name == "lint-changed" && strings.TrimSpace(previous) == lintChangedExemptionComment {
-			previous = line
-			continue
-		}
-		names = append(names, name)
 		previous = line
 	}
 	return names

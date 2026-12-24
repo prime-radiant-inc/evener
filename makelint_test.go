@@ -411,8 +411,8 @@ func TestLintSweepsAreMergedPerBuildRegime(t *testing.T) {
 		t.Skipf("make is not on PATH (%v), so nothing can ask make what the lint lanes expand to", err)
 	}
 
-	// The three lanes are .PHONY with no prerequisites at HEAD, so -n
-	// prints every recipe line without executing anything. The one -n
+	// -n prints every recipe line, prerequisites' included, without
+	// executing anything. The one -n
 	// exception is a recipe line containing $(MAKE), which make runs even
 	// under -n — makeTargetsDryRun's comment documents it; none of these
 	// lanes has one.
