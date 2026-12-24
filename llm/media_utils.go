@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/png"
 
 	// Registered for image.Decode side effects so raster validation accepts
@@ -113,17 +114,19 @@ func IsImageFile(path string) bool {
 
 // RasterMediaType decodes supported raster bytes within the decode budget and
 // returns the media type established by those bytes. Header-only or otherwise
-// malformed images are rejected before they can enter model history. Every
-// frame of a GIF is decoded, one at a time.
+// malformed images are rejected before they can enter model history. A GIF's
+// block structure is checked whole and its first frame decoded;
+// PrepareImageForModel has already decoded every frame of an animated GIF
+// that read_file passes on.
 func RasterMediaType(data []byte) (string, error) {
-	if _, err := checkDecodeBudget(data); err != nil {
-		return "", err
-	}
-	_, format, err := image.Decode(bytes.NewReader(data))
+	header, err := checkDecodeBudget(data)
 	if err != nil {
 		return "", err
 	}
-	switch format {
+	if _, err := decodeFirstFrame(data, header); err != nil {
+		return "", err
+	}
+	switch format := header.format; format {
 	case "png", "gif", "webp", "bmp", "tiff":
 		return "image/" + format, nil
 	case "jpeg":
@@ -178,15 +181,18 @@ const maxDecodedImagePixels = 100_000_000
 type imageHeader struct {
 	config image.Config
 	format string
-	// frames is a GIF's decoded frame count, and 1 for every other format.
+	// frames is a GIF's frame count, and 1 for every other format.
 	frames int
+	// gif is a GIF's block structure, and zero for every other format.
+	gif gifFrames
 }
 
 // checkDecodeBudget reads data's header and refuses a canvas over
-// maxDecodedImagePixels, then decodes a GIF's frames one at a time and refuses
-// a GIF with any frame that does not decode. Every helper here calls it before
-// decoding pixels, and none holds more than one GIF frame, so the budget
-// bounds each decode.
+// maxDecodedImagePixels, then walks a GIF's blocks without decoding them and
+// refuses a GIF whose structure is incomplete. Every helper here calls it
+// before decoding pixels. Each decodes one canvas at most, except that
+// PrepareImageForModel decodes every GIF frame, one at a time, only when their
+// summed area fits the same budget, so the budget bounds every decode.
 func checkDecodeBudget(data []byte) (imageHeader, error) {
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -197,13 +203,31 @@ func checkDecodeBudget(data []byte) (imageHeader, error) {
 	}
 	header := imageHeader{config: config, format: format, frames: 1}
 	if format == "gif" {
-		frames, err := checkGIFFrames(data)
+		stats, err := gifFrameStats(data, nil)
 		if err != nil {
 			return imageHeader{}, err
 		}
-		header.frames = frames
+		header.frames = stats.count
+		header.gif = stats
 	}
 	return header, nil
+}
+
+// decodeFirstFrame decodes data's pixels; for a GIF, only its first frame. A
+// GIF frame may cover part of the logical screen, so one that does is drawn
+// at its place on a transparent canvas of the screen's size.
+func decodeFirstFrame(data []byte, header imageHeader) (image.Image, error) {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	canvas := image.Rect(0, 0, header.config.Width, header.config.Height)
+	if header.format != "gif" || img.Bounds() == canvas {
+		return img, nil
+	}
+	screen := image.NewRGBA(canvas)
+	draw.Draw(screen, img.Bounds(), img, img.Bounds().Min, draw.Src)
+	return screen, nil
 }
 
 // NormalizeImage returns image bytes and a canonical media type accepted by
@@ -213,13 +237,15 @@ func checkDecodeBudget(data []byte) (imageHeader, error) {
 // raster, return an error before the full decode. Protocols whose accepted set
 // differs from the Anthropic/OpenAI image block pass their own accept function.
 func NormalizeImage(data []byte, accept func(format string) string) ([]byte, string, error) {
-	if _, err := checkDecodeBudget(data); err != nil {
-		return nil, "", err
-	}
-	img, format, err := image.Decode(bytes.NewReader(data))
+	header, err := checkDecodeBudget(data)
 	if err != nil {
 		return nil, "", err
 	}
+	img, err := decodeFirstFrame(data, header)
+	if err != nil {
+		return nil, "", err
+	}
+	format := header.format
 	if mt := accept(format); mt != "" {
 		return data, mt, nil
 	}
@@ -274,9 +300,7 @@ func NormalizeOpenAIImageInput(data []byte, claimedMediaType string) ([]byte, st
 		return nil, "", fmt.Errorf("invalid OpenAI image input %q: %w", claimedMediaType, err)
 	}
 	if header.frames > 1 {
-		// image.Decode keeps only a GIF's first frame, which is all the
-		// flattened input carries.
-		first, _, err := image.Decode(bytes.NewReader(data))
+		first, err := decodeFirstFrame(data, header)
 		if err != nil {
 			return nil, "", fmt.Errorf("decode OpenAI GIF input %q: %w", claimedMediaType, err)
 		}

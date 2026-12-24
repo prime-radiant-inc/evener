@@ -463,7 +463,8 @@ func TestImageHelpersHoldOneGIFFrameAtATime(t *testing.T) {
 
 // imageScaleCraftZeroGIF hand-builds a valid GIF of the given frame count,
 // every frame covering the whole canvas with color 0, without allocating the
-// decoded canvas. LZW reduces long zero runs to a few KB per megapixel.
+// decoded canvas. LZW reduces long zero runs to a few KB per megapixel, and
+// every frame shares one compressed body.
 func imageScaleCraftZeroGIF(t *testing.T, width, height, frames int) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -471,28 +472,30 @@ func imageScaleCraftZeroGIF(t *testing.T, width, height, frames int) []byte {
 	_ = binary.Write(&out, binary.LittleEndian, [2]uint16{uint16(width), uint16(height)})
 	out.Write([]byte{0x80, 0, 0})                // global color table of 2 entries
 	out.Write([]byte{0, 0, 0, 0xFF, 0xFF, 0xFF}) // black, white
+	var frame bytes.Buffer
+	frame.WriteByte(0x2C)
+	_ = binary.Write(&frame, binary.LittleEndian, [4]uint16{0, 0, uint16(width), uint16(height)})
+	frame.Write([]byte{0x00, 0x02}) // no local color table; LZW minimum code size 2
+	var compressed bytes.Buffer
+	zw := lzw.NewWriter(&compressed, lzw.LSB, 2)
 	zeros := make([]byte, 1<<16)
+	for remaining := width * height; remaining > 0; remaining -= len(zeros) {
+		if _, err := zw.Write(zeros[:min(remaining, len(zeros))]); err != nil {
+			t.Fatalf("lzw write: %v", err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("lzw close: %v", err)
+	}
+	for block := compressed.Bytes(); len(block) > 0; {
+		n := min(len(block), 255)
+		frame.WriteByte(byte(n))
+		frame.Write(block[:n])
+		block = block[n:]
+	}
+	frame.WriteByte(0x00)
 	for range frames {
-		out.WriteByte(0x2C)
-		_ = binary.Write(&out, binary.LittleEndian, [4]uint16{0, 0, uint16(width), uint16(height)})
-		out.Write([]byte{0x00, 0x02}) // no local color table; LZW minimum code size 2
-		var compressed bytes.Buffer
-		zw := lzw.NewWriter(&compressed, lzw.LSB, 2)
-		for remaining := width * height; remaining > 0; remaining -= len(zeros) {
-			if _, err := zw.Write(zeros[:min(remaining, len(zeros))]); err != nil {
-				t.Fatalf("lzw write: %v", err)
-			}
-		}
-		if err := zw.Close(); err != nil {
-			t.Fatalf("lzw close: %v", err)
-		}
-		for block := compressed.Bytes(); len(block) > 0; {
-			n := min(len(block), 255)
-			out.WriteByte(byte(n))
-			out.Write(block[:n])
-			block = block[n:]
-		}
-		out.WriteByte(0x00)
+		out.Write(frame.Bytes())
 	}
 	out.WriteByte(0x3B)
 	return out.Bytes()
@@ -523,31 +526,37 @@ func imageScaleLoopedAnimatedGIF(t *testing.T, size, frames int) []byte {
 	return looped
 }
 
-// imageScaleCorruptThirdFrameGIF appends a structurally intact but
-// undecodable third frame to a valid two-frame GIF: a structural walk sees
-// three frames, while no decoder can decode the file.
-func imageScaleCorruptThirdFrameGIF(t *testing.T) []byte {
+// imageScaleAppendCorruptFrame appends a structurally intact but undecodable
+// frame to a valid GIF: a structural walk counts it, while no decoder can
+// decode the file.
+func imageScaleAppendCorruptFrame(t *testing.T, data []byte) []byte {
 	t.Helper()
-	data := imageScaleAnimatedGIF(t, 8, 2)
 	if data[len(data)-1] != 0x3B {
-		t.Fatal("animated GIF fixture does not end with a trailer byte")
+		t.Fatal("GIF fixture does not end with a trailer byte")
 	}
-	// Replace the trailer with a third image descriptor whose LZW data is
+	// Replace the trailer with an 8x8 image descriptor whose LZW data is
 	// garbage, then a new trailer.
-	data = append(data[:len(data)-1],
+	data = append(bytes.Clone(data[:len(data)-1]),
 		0x2C, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x08, 0x00, 0x00,
 		0x08, 0x04, 'j', 'u', 'n', 'k', 0x00, 0x3B)
 	if _, err := gif.DecodeAll(bytes.NewReader(data)); err == nil {
-		t.Fatal("fixture with a corrupt third frame must not fully decode")
+		t.Fatal("fixture with a corrupt frame must not fully decode")
 	}
 	return data
 }
 
-// checkGIFFrames decodes every frame one at a time: real GIFs (plain,
-// loop-extended, and ending at a block boundary without a trailer) are
-// counted, and a frame that is cut short or holds undecodable pixel data is
-// refused.
-func TestCheckGIFFrames(t *testing.T) {
+// imageScaleCorruptThirdFrameGIF is a valid two-frame 8x8 GIF followed by an
+// undecodable third frame.
+func imageScaleCorruptThirdFrameGIF(t *testing.T) []byte {
+	t.Helper()
+	return imageScaleAppendCorruptFrame(t, imageScaleAnimatedGIF(t, 8, 2))
+}
+
+// gifFrameStats walks a GIF's blocks without decoding pixels: real GIFs
+// (plain, loop-extended, and ending at a block boundary without a trailer)
+// report their frame count and summed frame area, and a file whose blocks are
+// cut short or unknown is refused.
+func TestGIFFrameStats(t *testing.T) {
 	t.Parallel()
 	bareHeader := append([]byte("GIF89a"), 0x00, 0x08, 0x00, 0x08, 0x00, 0x00, 0x00) // header + screen descriptor, no color table
 	unknownBlock := append(bytes.Clone(bareHeader), 0x55)
@@ -557,30 +566,50 @@ func TestCheckGIFFrames(t *testing.T) {
 		name   string
 		data   []byte
 		frames int
+		area   int64
 		ok     bool
 	}{
-		{"single frame", imageScaleAnimatedGIF(t, 8, 1), 1, true},
-		{"two frames", twoFrames, 2, true},
-		{"looped two frames", imageScaleLoopedAnimatedGIF(t, 8, 2), 2, true},
-		{"no trailer", twoFrames[:len(twoFrames)-1], 2, true},
-		{"corrupt third frame", imageScaleCorruptThirdFrameGIF(t), 0, false},
-		{"truncated frame", twoFrames[:len(twoFrames)-5], 0, false},
-		{"no frames", append(bytes.Clone(bareHeader), 0x3B), 0, false},
-		{"header only", bareHeader, 0, false},
-		{"unknown block", unknownBlock, 0, false},
-		{"truncated header", bareHeader[:8], 0, false},
-		{"empty", nil, 0, false},
+		{"single frame", imageScaleAnimatedGIF(t, 8, 1), 1, 64, true},
+		{"two frames", twoFrames, 2, 128, true},
+		{"looped two frames", imageScaleLoopedAnimatedGIF(t, 8, 2), 2, 128, true},
+		{"no trailer", twoFrames[:len(twoFrames)-1], 2, 128, true},
+		{"large frames", imageScaleCraftZeroGIF(t, 3000, 2000, 3), 3, 18_000_000, true},
+		{"truncated frame", twoFrames[:len(twoFrames)-5], 0, 0, false},
+		{"no frames", append(bytes.Clone(bareHeader), 0x3B), 0, 0, false},
+		{"header only", bareHeader, 0, 0, false},
+		{"unknown block", unknownBlock, 0, 0, false},
+		{"truncated header", bareHeader[:8], 0, 0, false},
+		{"empty", nil, 0, 0, false},
 	}
 	for _, test := range tests {
-		frames, err := checkGIFFrames(test.data)
-		if frames != test.frames || (err == nil) != test.ok {
-			t.Errorf("%s: checkGIFFrames = %d, %v; want %d frames, ok %v", test.name, frames, err, test.frames, test.ok)
+		stats, err := gifFrameStats(test.data, nil)
+		if stats.count != test.frames || stats.area != test.area || (err == nil) != test.ok {
+			t.Errorf("%s: gifFrameStats = %d frames, area %d, %v; want %d frames, area %d, ok %v",
+				test.name, stats.count, stats.area, err, test.frames, test.area, test.ok)
 		}
 	}
 }
 
-// A GIF with an undecodable late frame never reaches a model, whether it is
-// within the byte cap or over it.
+// decodeGIFFrames decodes every frame one at a time and refuses a frame that
+// holds undecodable pixel data inside well-formed blocks.
+func TestDecodeGIFFrames(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		data []byte
+		ok   bool
+	}{
+		"two frames":          {imageScaleAnimatedGIF(t, 8, 2), true},
+		"corrupt third frame": {imageScaleCorruptThirdFrameGIF(t), false},
+	} {
+		if err := decodeGIFFrames(test.data); (err == nil) != test.ok {
+			t.Errorf("%s: decodeGIFFrames = %v, want ok %v", name, err, test.ok)
+		}
+	}
+}
+
+// An animated GIF reaches the model untouched only when every frame decodes.
+// Over the byte cap it is flattened to its first frame, so frames after the
+// first are dropped rather than decoded.
 func TestPrepareImageForModelRejectsGIFWithCorruptLateFrame(t *testing.T) {
 	// Not parallel: lowers the package-level cap on purpose.
 	corruptThird := imageScaleCorruptThirdFrameGIF(t)
@@ -591,8 +620,101 @@ func TestPrepareImageForModelRejectsGIFWithCorruptLateFrame(t *testing.T) {
 	old := MaxModelImageBytes
 	MaxModelImageBytes = len(corruptThird) - 1
 	defer func() { MaxModelImageBytes = old }()
-	if _, err := PrepareImageForModel(corruptThird); err == nil {
-		t.Error("PrepareImageForModel accepted an over-cap GIF with a corrupt late frame")
+	got, err := PrepareImageForModel(corruptThird)
+	if err != nil {
+		t.Fatalf("over-cap GIF with a corrupt late frame: %v; want it flattened to its first frame", err)
+	}
+	imageScaleAssertFlattened(t, got, 3, 8, 8)
+}
+
+// An animated GIF whose frames sum past the decode budget is flattened to its
+// first frame even within the byte cap, and its later frames are never
+// decoded: a corrupt frame past the budget does not refuse the read.
+func TestPrepareImageForModelFlattensGIFOverFrameBudget(t *testing.T) {
+	t.Parallel()
+	frames := maxDecodedImagePixels/1_000_000 + 1
+	data := imageScaleAppendCorruptFrame(t, imageScaleCraftZeroGIF(t, 1000, 1000, frames))
+	if len(data) > MaxModelImageBytes {
+		t.Fatalf("fixture is %d bytes, want <= %d so the frame budget is the trigger", len(data), MaxModelImageBytes)
+	}
+	got, err := PrepareImageForModel(data)
+	if err != nil {
+		t.Fatalf("PrepareImageForModel: %v; want the GIF flattened to its first frame", err)
+	}
+	imageScaleAssertFlattened(t, got, frames+1, 1000, 1000)
+}
+
+// Normalizing a GIF for the wire decodes only its first frame, which is all a
+// re-encoded GIF carries: a corrupt later frame neither refuses the image nor
+// costs a decode. read_file validates every frame before an animated GIF
+// enters history.
+func TestImageNormalizersDecodeOnlyTheFirstGIFFrame(t *testing.T) {
+	t.Parallel()
+	data := imageScaleCorruptThirdFrameGIF(t)
+	if got, err := RasterMediaType(data); err != nil || got != "image/gif" {
+		t.Errorf("RasterMediaType = %q, %v; want image/gif", got, err)
+	}
+	if got, mediaType, err := NormalizeImageBlock(data); err != nil || mediaType != "image/gif" || !bytes.Equal(got, data) {
+		t.Errorf("NormalizeImageBlock = %q, %v; want the GIF unchanged", mediaType, err)
+	}
+	for name, normalize := range map[string]func() ([]byte, string, error){
+		"NormalizeOpenAIImageInput": func() ([]byte, string, error) { return NormalizeOpenAIImageInput(data, "image/gif") },
+		"NormalizeImage":            func() ([]byte, string, error) { return NormalizeImage(data, GoogleInlineImageMediaType) },
+	} {
+		got, mediaType, err := normalize()
+		if err != nil || mediaType != "image/png" {
+			t.Errorf("%s = %q, %v; want the first frame as image/png", name, mediaType, err)
+			continue
+		}
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(got)); err != nil || cfg.Width != 8 || cfg.Height != 8 {
+			t.Errorf("%s returned %dx%d, %v; want the 8x8 first frame", name, cfg.Width, cfg.Height, err)
+		}
+	}
+}
+
+// A GIF frame may cover only part of the logical screen. Flattening places the
+// first frame where it sits on the full canvas, so the still image has the
+// GIF's reported size and the frame is not stretched.
+func TestPrepareImageForModelFlattensOffsetFirstFrameOntoCanvas(t *testing.T) {
+	// Not parallel: lowers the package-level cap on purpose.
+	palette := color.Palette{color.RGBA{A: 0xFF}, color.RGBA{R: 0xFF, A: 0xFF}}
+	first := image.NewPaletted(image.Rect(16, 16, 48, 48), palette)
+	for i := range first.Pix {
+		first.Pix[i] = 1
+	}
+	// A noisy second frame makes the GIF larger than its flat first frame
+	// re-encoded, so a cap just under the GIF's size is the trigger.
+	second := image.NewPaletted(image.Rect(0, 0, 64, 64), palette)
+	rnd := rand.New(rand.NewSource(1))
+	for i := range second.Pix {
+		second.Pix[i] = uint8(rnd.Intn(2))
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, &gif.GIF{
+		Image:  []*image.Paletted{first, second},
+		Delay:  []int{0, 0},
+		Config: image.Config{ColorModel: palette, Width: 64, Height: 64},
+	}); err != nil {
+		t.Fatalf("encode offset-frame GIF fixture: %v", err)
+	}
+	data := buf.Bytes()
+	old := MaxModelImageBytes
+	MaxModelImageBytes = len(data) - 1
+	defer func() { MaxModelImageBytes = old }()
+	got, err := PrepareImageForModel(data)
+	if err != nil {
+		t.Fatalf("PrepareImageForModel: %v", err)
+	}
+	imageScaleAssertFlattened(t, got, 2, 64, 64)
+	still, _, err := image.Decode(bytes.NewReader(got.Data))
+	if err != nil {
+		t.Fatalf("decode flattened image: %v", err)
+	}
+	if r, _, _, a := still.At(32, 32).RGBA(); r != 0xFFFF || a != 0xFFFF {
+		t.Errorf("pixel inside the first frame = %v, want opaque red", still.At(32, 32))
+	}
+	if r, _, _, _ := still.At(4, 4).RGBA(); r != 0 {
+		t.Errorf("pixel outside the first frame = %v, want no frame color", still.At(4, 4))
 	}
 }
 

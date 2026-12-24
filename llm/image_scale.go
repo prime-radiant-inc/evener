@@ -17,14 +17,24 @@ import (
 // block type is unknown.
 var errGIFBlockStructure = errors.New("gif: incomplete block structure")
 
-// checkGIFFrames decodes every frame of a GIF and returns how many it has.
-// Each frame is decoded on its own, as a single-frame GIF made of the file's
-// header and color table plus the blocks from the end of the previous frame
-// through this one, so memory never holds more than one frame. A file may end
-// after a complete frame without its trailer byte.
-func checkGIFFrames(data []byte) (int, error) {
+// gifFrames is what a structural walk of a GIF learns without decoding
+// pixels.
+type gifFrames struct {
+	count int
+	// area sums every frame descriptor's width times height: the pixels a
+	// decode of every frame would fill.
+	area int64
+}
+
+// gifFrameStats walks a GIF's blocks and reports its frames and their summed
+// area, refusing a file whose blocks run past the data, whose block type is
+// unknown, or that has no frame. A file may end after a complete frame without
+// its trailer byte. When eachFrame is not nil it is called with every frame as
+// a standalone single-frame GIF: the file's header and color table, the blocks
+// from the end of the previous frame through this one, and a trailer.
+func gifFrameStats(data []byte, eachFrame func(frame []byte) error) (gifFrames, error) {
 	if len(data) < 13 {
-		return 0, errGIFBlockStructure
+		return gifFrames{}, errGIFBlockStructure
 	}
 	// The logical screen descriptor's packed byte sits at offset 10: bit 7
 	// flags a global color table sized 3 << (n+1) for its low three bits.
@@ -33,53 +43,68 @@ func checkGIFFrames(data []byte) (int, error) {
 		screenEnd += 3 << ((data[10] & 0x07) + 1)
 	}
 	if screenEnd > len(data) {
-		return 0, errGIFBlockStructure
+		return gifFrames{}, errGIFBlockStructure
 	}
-	frames := 0
+	var stats gifFrames
 	frameStart, off := screenEnd, screenEnd
 	for off < len(data) && data[off] != 0x3B { // 0x3B is the trailer
 		switch data[off] {
 		case 0x21: // extension: introducer, label, then sub-blocks
 			if off+2 > len(data) {
-				return 0, errGIFBlockStructure
+				return gifFrames{}, errGIFBlockStructure
 			}
 			next, ok := skipGIFSubBlocks(data, off+2)
 			if !ok {
-				return 0, errGIFBlockStructure
+				return gifFrames{}, errGIFBlockStructure
 			}
 			off = next
-		case 0x2C: // image descriptor: 9 bytes, optional local color table, LZW size, sub-blocks
+		case 0x2C: // image descriptor: separator, left, top, width, height, packed; optional local color table, LZW size, sub-blocks
 			if len(data)-off < 10 {
-				return 0, errGIFBlockStructure
+				return gifFrames{}, errGIFBlockStructure
 			}
+			width := int64(data[off+5]) | int64(data[off+6])<<8
+			height := int64(data[off+7]) | int64(data[off+8])<<8
+			stats.area += width * height
 			packed := data[off+9]
 			off += 10
 			if packed&0x80 != 0 {
 				off += 3 << ((packed & 0x07) + 1)
 			}
 			if off >= len(data) {
-				return 0, errGIFBlockStructure
+				return gifFrames{}, errGIFBlockStructure
 			}
 			off++ // LZW minimum code size
 			next, ok := skipGIFSubBlocks(data, off)
 			if !ok {
-				return 0, errGIFBlockStructure
+				return gifFrames{}, errGIFBlockStructure
 			}
 			off = next
-			frame := slices.Concat(data[:screenEnd], data[frameStart:off], []byte{0x3B})
-			if _, err := gif.Decode(bytes.NewReader(frame)); err != nil {
-				return 0, fmt.Errorf("frame %d: %w", frames+1, err)
+			if eachFrame != nil {
+				if err := eachFrame(slices.Concat(data[:screenEnd], data[frameStart:off], []byte{0x3B})); err != nil {
+					return gifFrames{}, fmt.Errorf("frame %d: %w", stats.count+1, err)
+				}
 			}
-			frames++
+			stats.count++
 			frameStart = off
 		default:
-			return 0, errGIFBlockStructure
+			return gifFrames{}, errGIFBlockStructure
 		}
 	}
-	if frames == 0 {
-		return 0, errors.New("gif: missing image data")
+	if stats.count == 0 {
+		return gifFrames{}, errors.New("gif: missing image data")
 	}
-	return frames, nil
+	return stats, nil
+}
+
+// decodeGIFFrames decodes every frame of a GIF, one at a time so memory never
+// holds more than one frame, and refuses one that does not decode. The caller
+// bounds the work by checking the GIF's summed frame area first.
+func decodeGIFFrames(data []byte) error {
+	_, err := gifFrameStats(data, func(frame []byte) error {
+		_, err := gif.Decode(bytes.NewReader(frame))
+		return err
+	})
+	return err
 }
 
 // skipGIFSubBlocks advances past length-prefixed sub-blocks, reporting whether
@@ -141,9 +166,11 @@ type PreparedImage struct {
 // they fit. A canvas over the decode budget and bytes that are not a decodable
 // raster return an error.
 //
-// Animated GIFs within the byte cap are returned untouched, so the model sees
-// every frame. Over the cap, downscaling cannot keep the animation, so the GIF
-// continues as its first frame and FlattenedFrames says so.
+// An animated GIF within the byte cap whose frames together fit the decode
+// budget has every frame decoded, then is returned untouched, so the model
+// sees every frame. Otherwise downscaling cannot keep the animation, or
+// decoding it would cost more than the budget, so the GIF continues as its
+// first frame, its later frames never decoded, and FlattenedFrames says so.
 func PrepareImageForModel(data []byte) (PreparedImage, error) {
 	header, err := checkDecodeBudget(data)
 	if err != nil {
@@ -152,7 +179,10 @@ func PrepareImageForModel(data []byte) (PreparedImage, error) {
 	cfg, format := header.config, header.format
 	flattenedFrames := 0
 	if header.frames > 1 {
-		if len(data) <= MaxModelImageBytes {
+		if len(data) <= MaxModelImageBytes && header.gif.area <= maxDecodedImagePixels {
+			if err := decodeGIFFrames(data); err != nil {
+				return PreparedImage{}, err
+			}
 			return PreparedImage{
 				Data:           data,
 				MediaType:      ImageBlockMediaType("gif"),
@@ -166,7 +196,7 @@ func PrepareImageForModel(data []byte) (PreparedImage, error) {
 	}
 
 	wireType := ImageBlockMediaType(format)
-	if max(cfg.Width, cfg.Height) <= MaxModelImageDimension && len(data) <= MaxModelImageBytes && wireType != "" {
+	if flattenedFrames == 0 && max(cfg.Width, cfg.Height) <= MaxModelImageDimension && len(data) <= MaxModelImageBytes && wireType != "" {
 		return PreparedImage{
 			Data:           data,
 			MediaType:      wireType,
@@ -177,7 +207,7 @@ func PrepareImageForModel(data []byte) (PreparedImage, error) {
 		}, nil
 	}
 
-	decoded, format, err := image.Decode(bytes.NewReader(data))
+	decoded, err := decodeFirstFrame(data, header)
 	if err != nil {
 		return PreparedImage{}, err
 	}
