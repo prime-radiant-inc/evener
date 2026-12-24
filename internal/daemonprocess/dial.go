@@ -2,6 +2,7 @@ package daemonprocess
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -20,8 +21,9 @@ const unixAppWireURL = "ws://localhost/rpc"
 // DialAppWire opens an AppWire WebSocket to a local daemon's rendezvous
 // endpoint. A Unix socket endpoint carries the request, and the Authorization
 // header in it, only after the kernel reports that the process listening on
-// the socket runs as this user. Any other endpoint is the TCP listener of an
-// `evener serve --addr` a user started, dialed as given.
+// the socket runs as this user. A TCP endpoint, which `evener serve` publishes
+// for any other --addr, is dialed as given: TCP offers no peer identity, so the
+// request goes to whatever listens there.
 func DialAppWire(ctx context.Context, endpoint string, client *http.Client, header http.Header) (*appwire.WSTransport, error) {
 	return dialAppWireAs(ctx, endpoint, client, header, os.Getuid())
 }
@@ -31,7 +33,10 @@ func dialAppWireAs(ctx context.Context, endpoint string, client *http.Client, he
 	if !ok {
 		return appwire.DialWebSocketWithHeaders(ctx, endpoint, client, header)
 	}
+	// Each dial has its own transport, so a connection it kept idle after a
+	// refused handshake would never be reused or closed.
 	socketClient := &http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialOwnedSocket(ctx, path, uid)
 		},
@@ -43,14 +48,17 @@ func dialAppWireAs(ctx context.Context, endpoint string, client *http.Client, he
 }
 
 // dialOwnedSocket connects to the Unix socket at path and keeps the
-// connection only when its listener runs as uid. Every refusal wraps
-// ECONNREFUSED: a socket that is gone, or that no daemon of this user serves,
-// is a daemon that is not running, exactly as a refused TCP connection is.
+// connection only when its listener runs as uid. A socket that is gone, or
+// that no daemon of this user serves, wraps ECONNREFUSED: it is a daemon that
+// is not running, exactly as a refused TCP connection is.
 func dialOwnedSocket(ctx context.Context, path string, uid int) (net.Conn, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "unix", path)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("dial daemon socket: %w: %w", syscall.ECONNREFUSED, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("dial daemon socket: %w", err)
 	}
 	peer, err := socketPeerUID(conn.(*net.UnixConn))
 	if err == nil && peer != uid {

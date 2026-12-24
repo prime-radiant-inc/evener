@@ -117,6 +117,50 @@ func TestDialAppWireReportsAMissingSocketAsUnreachable(t *testing.T) {
 	}
 }
 
+func TestDialAppWireDoesNotReportItsOwnFailureAsAStoppedDaemon(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "daemon.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close() //nolint:errcheck // test cleanup
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = dialOwnedSocket(ctx, path, os.Getuid())
+	if err == nil || errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("a dial its caller cancelled reported %v, want an error that leaves the daemon running", err)
+	}
+}
+
+func TestDialAppWireClosesTheSocketOfARefusedHandshake(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "daemon.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{}, 1)
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }),
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			if state == http.StateClosed {
+				closed <- struct{}{}
+			}
+		},
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() { _ = srv.Serve(listener) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	if _, err := DialAppWire(t.Context(), rendezvous.UnixEndpoint(path), nil, bearerHeader("stale-token")); err == nil {
+		t.Fatal("dial succeeded against a daemon that refused the token")
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refused connection stayed open")
+	}
+}
+
 func TestDialAppWireKeepsDialingTCPEndpoints(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

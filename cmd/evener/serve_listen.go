@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"primeradiant.com/evener/rendezvous"
 )
@@ -17,8 +17,9 @@ const maxUnixSocketPath = 103
 
 // listenServe opens the daemon's AppWire listener on addr. rendezvous.UnixListenAddr
 // selects a Unix socket in runDir, which is made owner-only first, so no other
-// account can connect to it. When runDir is too deep for a socket address the
-// socket goes in a fresh owner-only directory under /tmp instead, which
+// account can connect to it. When runDir cannot hold the socket, because its
+// path is too long for a socket address or its filesystem has no Unix sockets,
+// the socket goes in a fresh owner-only directory under /tmp instead, which
 // closing the listener removes. Any other addr is a TCP address.
 func listenServe(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), addr, runDir string) (net.Listener, error) {
 	if addr != rendezvous.UnixListenAddr {
@@ -31,20 +32,30 @@ func listenServe(ctx context.Context, listen func(context.Context, string, strin
 	if err := rendezvous.EnsureDir(runDir); err != nil {
 		return nil, err
 	}
-	name := rand.Text()[:16] + ".sock"
-	if path := filepath.Join(runDir, name); len(path) <= maxUnixSocketPath {
-		return listen(ctx, "unix", path)
+	if path := serveSocketPath(runDir); len(path) <= maxUnixSocketPath {
+		// A socket that cannot be removed fails the bind below.
+		_ = os.Remove(path)
+		if listener, err := listen(ctx, "unix", path); err == nil {
+			return listener, nil
+		}
 	}
 	dir, err := os.MkdirTemp("/tmp", "evr-")
 	if err != nil {
 		return nil, err
 	}
-	listener, err := listen(ctx, "unix", filepath.Join(dir, name))
+	listener, err := listen(ctx, "unix", serveSocketPath(dir))
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	return &socketDirListener{Listener: listener, dir: dir}, nil
+}
+
+// serveSocketPath is this process's AppWire socket in dir. Like the rendezvous
+// entry it is named by PID, so a socket already there belongs to a daemon that
+// died without removing it.
+func serveSocketPath(dir string) string {
+	return filepath.Join(dir, strconv.Itoa(os.Getpid())+".sock")
 }
 
 // socketDirListener is a Unix listener that owns the private directory its

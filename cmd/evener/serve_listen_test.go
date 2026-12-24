@@ -102,6 +102,59 @@ func TestServeUnixListenerFitsASocketAddressUnderADeepHome(t *testing.T) {
 	}
 }
 
+func TestServeUnixListenerReplacesASocketACrashLeftBehind(t *testing.T) {
+	runDir := shortRunDir(t)
+	first, err := listenServe(t.Context(), listenForTest, rendezvous.UnixListenAddr, runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := socketPath(t, first)
+	// A killed daemon never unlinks its socket.
+	first.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("no socket left behind: %v", err)
+	}
+	second, err := listenServe(t.Context(), listenForTest, rendezvous.UnixListenAddr, runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close() //nolint:errcheck // test cleanup
+	if got := socketPath(t, second); got != path {
+		t.Fatalf("socket moved from %s to %s, leaving the dead one behind", path, got)
+	}
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("replacement socket is not reachable: %v", err)
+	}
+	_ = conn.Close()
+}
+
+func TestServeUnixListenerMovesWhenTheRunDirectoryCannotHoldASocket(t *testing.T) {
+	runDir := shortRunDir(t)
+	// A populated directory at the socket's name refuses the bind on every
+	// filesystem, as one without Unix socket support does.
+	if err := os.MkdirAll(filepath.Join(serveSocketPath(runDir), "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := listenServe(t.Context(), listenForTest, rendezvous.UnixListenAddr, runDir)
+	if err != nil {
+		t.Fatalf("listen beside an unusable run directory: %v", err)
+	}
+	defer listener.Close() //nolint:errcheck // test cleanup
+	path := socketPath(t, listener)
+	if filepath.Dir(path) == runDir {
+		t.Fatalf("socket %s is in the unusable run directory", path)
+	}
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("socket is not reachable: %v", err)
+	}
+	_ = conn.Close()
+}
+
 func TestServeTCPListenerKeepsItsAddress(t *testing.T) {
 	listener, err := listenServe(t.Context(), listenForTest, "127.0.0.1:0", shortRunDir(t))
 	if err != nil {
