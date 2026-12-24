@@ -35,6 +35,24 @@ var (
 func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	var a []string
 	add := func(xs ...string) { a = append(a, xs...) }
+	// bindWritable binds root writable and keeps the workspace's git dir in place
+	// inside it: each pinned path below root is made a mountpoint, which the
+	// kernel refuses to rename or remove, as root is already. Binding root again
+	// on top covers those mounts, so the contents stay writable and a rename in
+	// or out of .git crosses no mount boundary. A symlink cannot be a mountpoint.
+	bindWritable := func(root string) {
+		add("--bind", root, root)
+		pinned := false
+		for _, p := range slices.Backward(rp.Git.pinnedPaths()) {
+			if p != root && identifier.PathUnder(p, root) && pathExists(p) && !isSymlink(p) {
+				add("--ro-bind", p, p)
+				pinned = true
+			}
+		}
+		if pinned {
+			add("--bind", root, root)
+		}
+	}
 
 	// Hardening base. --unshare-user is requested explicitly rather than relying
 	// on bwrap's auto-enable (skipped when the caller is uid 0). --unshare-pid +
@@ -78,7 +96,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// directory (cleaned at session end) reachable at its host path.
 	add("--tmpfs", "/tmp")
 	if sessionTmp != "" {
-		add("--bind", sessionTmp, sessionTmp)
+		bindWritable(sessionTmp)
 	}
 
 	// A read-granted root that falls under /tmp was just shadowed by the /tmp
@@ -132,7 +150,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	if sessionTmp != "" {
 		for r := range reboundRO {
 			if identifier.PathUnder(sessionTmp, r) {
-				add("--bind", sessionTmp, sessionTmp)
+				bindWritable(sessionTmp)
 				break
 			}
 		}
@@ -144,10 +162,12 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// (a main checkout's whole worktree, a linked worktree's per-worktree git dir),
 	// a leaf git creates lazily — packed-refs and its packed-refs.lock /
 	// packed-refs.new siblings, index.lock, logs — is still creatable through that
-	// parent, so skipping the leaf costs nothing.
+	// parent, so skipping the leaf costs nothing. An existing leaf is left to that
+	// parent too: git replaces index and packed-refs by rename, which the kernel
+	// refuses on a mountpoint.
 	for _, w := range sp.WriteRoots {
-		if pathExists(w) {
-			add("--bind", w, w)
+		if pathExists(w) && !coveredByWriteRoot(w, bwrapWriteRoots(rp)) {
+			bindWritable(w)
 		}
 	}
 
@@ -163,7 +183,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// uses. Seatbelt reaches the same OUTCOME by matching path strings, so it keeps
 	// its narrower named grant; this is parity of outcome, not of mechanism.
 	if cd := commonDirWriteGrant(rp); cd != "" {
-		add("--bind", cd, cd)
+		bindWritable(cd)
 	}
 
 	// Cache roots served read-real / write-private via overlay: warm reads from
@@ -377,6 +397,15 @@ func commonDirWriteGrant(rp ResolvedPolicy) string {
 		}
 	}
 	return ""
+}
+
+// coveredByWriteRoot reports whether another of roots already makes path
+// writable. A path that leads out of that root through a symlink is not covered.
+func coveredByWriteRoot(path string, roots []string) bool {
+	return slices.ContainsFunc(roots, func(r string) bool {
+		return r != path && identifier.PathUnder(path, r) &&
+			identifier.PathUnder(identifier.ResolveClean(path), identifier.ResolveClean(r))
+	})
 }
 
 // overlayFlags is the read-real / write-private overlay mount bwrap makes over a

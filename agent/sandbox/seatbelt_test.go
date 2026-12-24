@@ -149,7 +149,11 @@ func TestSeatbeltGolden(t *testing.T) {
 	// character class. A drift inside the group body still shows up (the
 	// normalization pattern then matches nothing and the literal text compares).
 	goldenRepeatRun := regexp.MustCompile(`(?:` + regexp.QuoteMeta("(/[^/]+)") + `){2,}`)
+	// The pin rule names every directory above the workspace, so its length
+	// depends on where the temp dir is.
+	goldenPins := regexp.MustCompile(`(?: \(literal \(param "PINNED_\d+(?:_ALIAS)?"\)\))+`)
 	normalizeGolden := func(s string) string {
+		s = goldenPins.ReplaceAllString(s, " {PINNED}")
 		return goldenRepeatRun.ReplaceAllString(s, "(/[^/]+){N}")
 	}
 	cases := []struct {
@@ -351,6 +355,23 @@ func TestSeatbeltGitProtection(t *testing.T) {
 		want := "(deny file-write* (literal (param " + `"` + key + `"` + ")) (subpath (param " + `"` + key + `"` + ")))"
 		if !strings.Contains(text, want) {
 			t.Errorf("protected %q (%s) missing authoritative write-deny %q", protected, key, want)
+		}
+	}
+
+	// The git dir and the worktree keep their place; the rule names only the
+	// paths themselves.
+	_, pins, _ := strings.Cut(text, "(deny file-write-unlink")
+	pins, _, _ = strings.Cut(pins, "\n")
+	if strings.Contains(pins, "subpath") {
+		t.Errorf("pin rule reaches beneath the pinned paths: %s", pins)
+	}
+	for _, pinned := range []string{filepath.Join(cwd, ".git"), cwd} {
+		var denied bool
+		for _, p := range params {
+			denied = denied || p.Path == pinned && strings.Contains(pins, `(literal (param "`+p.Key+`"))`)
+		}
+		if !denied {
+			t.Errorf("%q can be renamed or removed", pinned)
 		}
 	}
 
