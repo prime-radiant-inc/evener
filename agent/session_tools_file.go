@@ -153,6 +153,10 @@ func execFileReadWithMeta(ctx context.Context, args map[string]any, guard readGu
 				img.Text += fmt.Sprintf("\n[Image: original %dx%d, displayed at %dx%d (multiply coordinates by %.2f to map to original)]",
 					prepared.OriginalWidth, prepared.OriginalHeight, prepared.Width, prepared.Height, scale)
 			}
+			if prepared.FlattenedFrames > 0 {
+				img.Text += fmt.Sprintf("\n[Image: animated GIF with %d frames is over the image size cap; showing its first frame only]",
+					prepared.FlattenedFrames)
+			}
 			img.Prompt = visionAsk
 			return *img, nil
 		}

@@ -2,32 +2,23 @@ package llm
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"image"
-	"image/gif"
 	"image/jpeg"
 	"image/png"
 
 	"golang.org/x/image/draw"
 )
 
-// errAnimatedGIFOverCap rejects an animated GIF whose encoded bytes exceed
-// the image cap: downscaled re-encode would drop frames, so the file is
-// refused whole rather than silently truncated.
-var errAnimatedGIFOverCap = errors.New("animated GIF is over the image byte cap")
-
-// gifHasMultipleFrames reports whether data holds at least two image
-// descriptors without decoding any pixel data. It answers false on any
-// structural doubt — truncated data, an unknown block, a bad table size — so
-// callers fall back to the full decoder, which stays the authority for
-// everything this walk cannot vouch for.
-func gifHasMultipleFrames(data []byte) bool {
+// gifFrameCount counts the image descriptors in data from block structure
+// alone, without decoding any pixel data. It reports ok only for a complete
+// file: a header, at least one frame, every block within data, and a trailer.
+func gifFrameCount(data []byte) (int, bool) {
 	if len(data) < 13 {
-		return false
+		return 0, false
 	}
 	if string(data[:6]) != "GIF87a" && string(data[:6]) != "GIF89a" {
-		return false
+		return 0, false
 	}
 	// The logical screen descriptor's packed byte sits at offset 10: bit 7
 	// flags a global color table sized 3 << (n+1) for its low three bits.
@@ -39,19 +30,19 @@ func gifHasMultipleFrames(data []byte) bool {
 	for off < len(data) {
 		switch data[off] {
 		case 0x3B: // trailer
-			return false
+			return frames, frames > 0
 		case 0x21: // extension: introducer, label, then sub-blocks
 			if off+2 > len(data) {
-				return false
+				return 0, false
 			}
 			next, ok := skipGIFSubBlocks(data, off+2)
 			if !ok {
-				return false
+				return 0, false
 			}
 			off = next
 		case 0x2C: // image descriptor: 9 bytes, optional local color table, LZW size, sub-blocks
 			if len(data)-off < 10 {
-				return false
+				return 0, false
 			}
 			packed := data[off+9]
 			off += 10
@@ -59,23 +50,20 @@ func gifHasMultipleFrames(data []byte) bool {
 				off += 3 << ((packed & 0x07) + 1)
 			}
 			if off >= len(data) {
-				return false
+				return 0, false
 			}
 			off++ // LZW minimum code size
 			next, ok := skipGIFSubBlocks(data, off)
 			if !ok {
-				return false
+				return 0, false
 			}
 			off = next
 			frames++
-			if frames >= 2 {
-				return true
-			}
 		default:
-			return false
+			return 0, false
 		}
 	}
-	return false
+	return 0, false
 }
 
 // skipGIFSubBlocks advances past length-prefixed sub-blocks, reporting whether
@@ -98,8 +86,8 @@ func skipGIFSubBlocks(data []byte, off int) (int, bool) {
 }
 
 // Bounds read_file applies to an image before it enters model history. They are
-// package-level vars rather than consts so tests can exercise the byte and
-// pixel ladders without multi-megabyte fixtures.
+// package-level vars rather than consts so tests can exercise the byte ladder
+// without multi-megabyte fixtures.
 var (
 	// MaxModelImageDimension is the largest edge, in pixels, an image may have
 	// when it is handed to a model. Anything larger is downscaled
@@ -109,13 +97,6 @@ var (
 	// MaxModelImageBytes bounds an image's encoded size. Base64 inflates the
 	// payload by a third, so 4.5 MB keeps the wire form under 6 MiB.
 	MaxModelImageBytes = 4_500_000
-
-	// MaxScalableImagePixels bounds the decoded canvas PrepareImageForModel may
-	// allocate. 36 MP decodes to at most ~144 MB of transient RGBA and covers
-	// 24 MP photos and 5K/6K screenshots while rejecting decompression bombs.
-	// It deliberately differs from maxDecodedImagePixels, which bounds the
-	// unscaled re-encoding NormalizeImage does.
-	MaxScalableImagePixels = 36_000_000
 )
 
 // PreparedImage is image bytes that are safe to hand a model, with the
@@ -124,51 +105,38 @@ var (
 // derived from the new bytes need the original dimensions to map back. A
 // re-encode that keeps the same dimensions (BMP converted to PNG, an over-cap
 // JPEG recompressed) reports Scaled false because coordinates are unchanged.
+// FlattenedFrames is the frame count of an animated GIF that was over the byte
+// cap and so was reduced to its first frame; it is zero otherwise.
 type PreparedImage struct {
-	Data           []byte
-	MediaType      string
-	OriginalWidth  int
-	OriginalHeight int
-	Width          int
-	Height         int
-	Scaled         bool
+	Data            []byte
+	MediaType       string
+	OriginalWidth   int
+	OriginalHeight  int
+	Width           int
+	Height          int
+	Scaled          bool
+	FlattenedFrames int
 }
 
 // PrepareImageForModel returns image bytes an Anthropic or OpenAI image block
 // accepts on the wire, within MaxModelImageDimension and MaxModelImageBytes.
 // Images that already fit pass through byte-identical with Scaled false. Larger
 // images are downscaled with CatmullRom and re-encoded as PNG or JPEG until
-// they fit. A declared canvas over MaxScalableImagePixels, bytes that are not a
-// decodable raster, and an animated GIF over the byte cap return an error.
+// they fit. A canvas over the decode budget and bytes that are not a decodable
+// raster return an error.
 //
-// Animated GIFs smaller than the cap are returned untouched: flattening one to
-// its first frame would silently delete content the model can otherwise see.
+// Animated GIFs within the byte cap are returned untouched, so the model sees
+// every frame. Over the cap, downscaling cannot keep the animation, so the GIF
+// continues as its first frame and FlattenedFrames says so.
 func PrepareImageForModel(data []byte) (PreparedImage, error) {
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	header, err := checkDecodeBudget(data)
 	if err != nil {
 		return PreparedImage{}, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > MaxScalableImagePixels/cfg.Height {
-		return PreparedImage{}, fmt.Errorf("decoded image %dx%d exceeds the %d-pixel budget", cfg.Width, cfg.Height, MaxScalableImagePixels)
-	}
-	if format == "gif" {
-		// An over-cap animated GIF is refused from structure alone, before
-		// decoding every frame. The probe falls through to the full decode on
-		// any doubt, so the decoder stays the authority everywhere else.
-		rejectOverCap := func() error {
-			return fmt.Errorf("%w: %d bytes, cap %d; it cannot be downscaled without dropping frames", errAnimatedGIFOverCap, len(data), MaxModelImageBytes)
-		}
-		if len(data) > MaxModelImageBytes && gifHasMultipleFrames(data) {
-			return PreparedImage{}, rejectOverCap()
-		}
-		anim, err := gif.DecodeAll(bytes.NewReader(data))
-		if err != nil {
-			return PreparedImage{}, err
-		}
-		if len(anim.Image) > 1 {
-			if len(data) > MaxModelImageBytes {
-				return PreparedImage{}, rejectOverCap()
-			}
+	cfg, format := header.config, header.format
+	flattenedFrames := 0
+	if header.frames > 1 {
+		if len(data) <= MaxModelImageBytes {
 			return PreparedImage{
 				Data:           data,
 				MediaType:      ImageBlockMediaType("gif"),
@@ -178,6 +146,7 @@ func PrepareImageForModel(data []byte) (PreparedImage, error) {
 				Height:         cfg.Height,
 			}, nil
 		}
+		flattenedFrames = header.frames
 	}
 
 	wireType := ImageBlockMediaType(format)
@@ -211,14 +180,15 @@ func PrepareImageForModel(data []byte) (PreparedImage, error) {
 			Height:         height,
 			// Only a dimension change moves coordinates; a format or byte
 			// re-encode at the original size does not.
-			Scaled: width != cfg.Width || height != cfg.Height,
+			Scaled:          width != cfg.Width || height != cfg.Height,
+			FlattenedFrames: flattenedFrames,
 		}
 	}
 
-	// Screenshots and images with alpha keep their edges and transparency in
-	// PNG, which costs few bytes for flat UI content.
+	// Screenshots, GIF frames and images with alpha keep their edges,
+	// palette and transparency in PNG, which costs few bytes for flat content.
 	switch format {
-	case "png", "webp", "bmp", "tiff":
+	case "png", "gif", "webp", "bmp", "tiff":
 		var encoded bytes.Buffer
 		if err := png.Encode(&encoded, display); err != nil {
 			return PreparedImage{}, fmt.Errorf("re-encode %s image as PNG: %w", format, err)

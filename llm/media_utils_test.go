@@ -141,29 +141,19 @@ func TestNormalizeImageBlock(t *testing.T) {
 	}
 }
 
-func grayPNG(t *testing.T, width, height int) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	if err := pngenc.Encode(&buf, image.NewGray(image.Rect(0, 0, width, height))); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
 // TestNormalizeImageDecodedPixelBudget bounds the pixels image.Decode may
-// allocate while normalizing an image the wire does not accept. Encoded bytes
-// alone do not bound the decoded canvas: a small, highly compressed PNG can
-// name a huge image and exhaust process memory. 16 MP matches
-// llm/internal/imagerepair's existing JPEG budget.
+// allocate while normalizing an image. Encoded bytes alone do not bound the
+// decoded canvas: a small, highly compressed PNG can name a huge image and
+// exhaust process memory.
 func TestNormalizeImageDecodedPixelBudget(t *testing.T) {
 	t.Parallel()
-	atBudget := grayPNG(t, 4000, 4000) // exactly 16,000,000 pixels
+	atBudget := imageScaleCraftGrayPNG(t, 10000, 10000) // exactly 100,000,000 pixels
 	got, mt, err := NormalizeImage(atBudget, ImageBlockMediaType)
 	if err != nil || mt != "image/png" || !bytes.Equal(got, atBudget) {
-		t.Fatalf("NormalizeImage(16 MP png) = (%d bytes, %q, %v), want the png unchanged", len(got), mt, err)
+		t.Fatalf("NormalizeImage(100 MP png) = (%d bytes, %q, %v), want the png unchanged", len(got), mt, err)
 	}
 
-	overBudget := grayPNG(t, 4001, 4001)
+	overBudget := imageScaleCraftGrayPNG(t, 10001, 10000)
 	_, _, err = NormalizeImageForWire(overBudget, "", ImageBlockMediaType, "oversized image refused")
 	if _, ok := errors.AsType[*ConfigurationError](err); !ok {
 		t.Fatalf("oversized image error = %T %v, want *ConfigurationError", err, err)
@@ -370,7 +360,10 @@ func TestDataURI(t *testing.T) {
 	}
 }
 
-func TestToolResultImageEncodable_ResponsesMultiframeGIFAbove16MP(t *testing.T) {
+// Responses flattens an animated GIF to its first frame, and both animated and
+// single-frame GIFs share the one decode budget: a 4096x4096 GIF of either
+// kind is encodable, and one over the budget is not.
+func TestToolResultImageEncodable_ResponsesGIFsShareTheDecodeBudget(t *testing.T) {
 	t.Parallel()
 	pal := color.Palette{color.Black, color.White}
 	frame := image.NewPaletted(image.Rect(0, 0, 4096, 4096), pal)
@@ -382,15 +375,18 @@ func TestToolResultImageEncodable_ResponsesMultiframeGIFAbove16MP(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !ToolResultImageEncodable(registry.ProtocolOpenAIResponses, anim.Bytes(), "image/gif") {
-		t.Fatal("ToolResultImageEncodable rejected valid 4096x4096 animated GIF that Responses flattens to PNG")
-	}
-
 	var single bytes.Buffer
 	if err := gif.Encode(&single, frame, nil); err != nil {
 		t.Fatal(err)
 	}
-	if ToolResultImageEncodable(registry.ProtocolOpenAIResponses, single.Bytes(), "image/gif") {
-		t.Fatal("ToolResultImageEncodable accepted single-frame >16MP GIF that Responses rejects")
+	for name, data := range map[string][]byte{"animated": anim.Bytes(), "single-frame": single.Bytes()} {
+		if !ToolResultImageEncodable(registry.ProtocolOpenAIResponses, data, "image/gif") {
+			t.Errorf("ToolResultImageEncodable rejected a valid 4096x4096 %s GIF", name)
+		}
+	}
+	for frames := 1; frames <= 2; frames++ {
+		if ToolResultImageEncodable(registry.ProtocolOpenAIResponses, imageScaleCraftZeroGIF(t, 10001, 10000, frames), "image/gif") {
+			t.Errorf("ToolResultImageEncodable accepted a %d-frame GIF over the decode budget", frames)
+		}
 	}
 }
