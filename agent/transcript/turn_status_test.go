@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
@@ -30,7 +31,7 @@ func TestExecutionTurnsAndWhichAreOpen(t *testing.T) {
 		statusEntry(schema.TurnReopen, "turn_m3", "", ""),
 		statusEntry(schema.TurnCompletion, "turn_m3", "", schema.TurnCompleted),
 	}
-	executions := ExecutionTurns(entries)
+	executions := ExecutionTurns(slices.All(entries))
 	want := map[string]bool{"turn_m1": false, "t_open": true, "turn_m2": true, "turn_m3": false}
 	if !reflect.DeepEqual(executions, want) {
 		t.Fatalf("execution turns = %v, want %v", executions, want)
@@ -55,7 +56,7 @@ func TestExecutionTurnsIgnoresAFoldsCopyOfACompletedTurn(t *testing.T) {
 		// opening pair after the fold's markers.
 		completedCopy,
 	}
-	executions := ExecutionTurns(entries)
+	executions := ExecutionTurns(slices.All(entries))
 	want := map[string]bool{"turn_m1": false, "turn_m2": true}
 	if !reflect.DeepEqual(executions, want) {
 		t.Fatalf("execution turns = %v, want %v (a fold copy resurrected turn_m1 as open)", executions, want)

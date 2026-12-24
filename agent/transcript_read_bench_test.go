@@ -54,9 +54,9 @@ func benchResumeEntries(reopenMarkers int) []transcript.Entry {
 // reads the same superseded-attention facts, so the transcript folds once
 // for all three, not once per position mapped.
 func benchResumeCoordinates(entries []transcript.Entry) {
-	superseded := supersededDelegateAttentionIDs(entries)
-	history, insertions := resumeHistoryIndexedWithSuperseded(entries, superseded)
-	_ = resumedDivergence(entries, len(entries), insertions, superseded)
+	superseded := supersededDelegateAttentionIDs(transcript.EntriesOf(entries))
+	history, insertions := resumeHistoryIndexedWithSuperseded(transcript.EntriesOf(entries), superseded)
+	_ = resumedDivergence(transcript.EntriesOf(entries), len(entries), insertions, superseded)
 	_ = history
 }
 

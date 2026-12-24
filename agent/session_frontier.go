@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"slices"
 	"sync/atomic"
 
 	"primeradiant.com/evener/agent/events"
@@ -38,13 +37,13 @@ func (s *Session) LatestExecutionFrontier() events.ExecutionFrontier {
 // seedExecutionFrontier consumes the constructor's validated view. A committed
 // stamp always wins, including a queued stamp whose event has not been emitted.
 // Reopens only reinstall the dispatcher and never seed again.
-func (s *Session) seedExecutionFrontier(entries []transcript.Entry) {
+func (s *Session) seedExecutionFrontier(entries *transcript.Entries) {
 	s.executionFrontierMu.Lock()
 	defer s.executionFrontierMu.Unlock()
 	if s.executionFrontier.TurnID != "" || len(s.frontierPending) != 0 {
 		return
 	}
-	for _, entry := range slices.Backward(entries) {
+	for _, entry := range entries.Backward() {
 		turn := entry.Turn
 		if turn.OriginalOrdinal == nil && turn.TurnKind == schema.TurnSpanExecution {
 			s.executionFrontier = events.ExecutionFrontier{TurnID: turn.TurnID, Sequence: s.executionFrontier.Sequence + 1}

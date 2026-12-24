@@ -654,7 +654,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 	// identifies it) instead of the full file.
 	var restoredHistory []schema.Turn
 	var restoredRepairInsertions []int
-	var restoredEntries []transcript.Entry
+	var restoredEntries *transcript.Entries
 	// The superseded attention identities the history build and the
 	// coordinate mappers below share: the transcript folds for them once,
 	// not once per reopen marker and boundary they map.
@@ -666,9 +666,9 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		// transcript must still be read to reconcile the boundary.
 		_, entries, _, err := readTranscript(context.Background(), path, s.stateDir)
 		if err == nil {
-			restoredSuperseded = supersededDelegateAttentionIDs(entries)
-			restoredHistory, restoredRepairInsertions = resumeHistoryIndexedWithSuperseded(entries, restoredSuperseded)
-			restoredEntries = entries
+			restoredEntries = transcript.EntriesOf(entries)
+			restoredSuperseded = supersededDelegateAttentionIDs(restoredEntries)
+			restoredHistory, restoredRepairInsertions = resumeHistoryIndexedWithSuperseded(restoredEntries, restoredSuperseded)
 		}
 	}
 	release := func(transitioned bool, turnMS int64) {

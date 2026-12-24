@@ -82,7 +82,9 @@ type FailureCounter struct {
 	// toolNames resolves a result whose own record omits its name, mirroring
 	// ProjectTurn's map of the same name. It is filled from EVERY turn,
 	// including ones before the divergence cut: a fork child's own result can
-	// answer a call the inherited prefix announced.
+	// answer a call the inherited prefix announced. A result that carries its
+	// own name removes its call, so what stays is the calls still unanswered and
+	// those answered namelessly.
 	toolNames map[string]string
 	count     int
 	ordinal   int
@@ -142,6 +144,9 @@ func (c *FailureCounter) observe(turn schema.Turn, unresolved *bool) {
 // settle counts one tool result when it is inside the session's own span and
 // fails the rule, resolving a nameless result from the calls seen so far.
 func (c *FailureCounter) settle(counting bool, toolCallID, name string, isError bool, unresolved *bool) {
+	if name != "" {
+		delete(c.toolNames, toolCallID)
+	}
 	if !counting {
 		return
 	}

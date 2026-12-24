@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -229,10 +230,11 @@ func escapeInheritedHistory(inherited []transcript.Entry) []schema.Turn {
 }
 
 func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[string]schema.ToolOutputLimit, store artifactStore) []schema.Turn {
-	superseded := supersededDelegateAttentionIDs(inherited)
-	turns, insertions := resumeHistoryIndexedWithSuperseded(inherited, superseded)
+	entries := transcript.EntriesOf(inherited)
+	superseded := supersededDelegateAttentionIDs(entries)
+	turns, insertions := resumeHistoryIndexedWithSuperseded(entries, superseded)
 	turns = escapeNotesHistoryTurns(turns, nil)
-	return foldTranscriptGrepResults(turns, inherited, superseded, insertions, true, limits, store)
+	return foldTranscriptGrepResults(turns, entries, superseded, insertions, true, limits, store)
 }
 
 // initEnvContext constructs the session's environment-context collector and
@@ -798,7 +800,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		if err := s.flushPendingDelegateDeliveries(); err != nil {
 			return nil, fmt.Errorf("replay delegate deliveries: %w", err)
 		}
-		if err := s.rearmRootDelegateAttentionFromTranscript(nil, 0); err != nil {
+		if err := s.rearmRootDelegateAttentionFromTranscript(nil); err != nil {
 			return nil, fmt.Errorf("rearm root delegate attention: %w", err)
 		}
 	}
@@ -1246,27 +1248,26 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// mutate any session artifacts. Missing transcripts are created later;
 	// every other open or parse error fails the resume closed.
 	var resumeTranscript *transcript.Writer
-	var transcriptEntries []transcript.Entry
-	// transcriptEntriesEnd is the transcript's recorded length before
-	// transcriptEntries was read from it.
-	var transcriptEntriesEnd int64
+	var transcriptEntries *transcript.Entries
+	// failures counts the failed tool calls of the entries a compaction replaced,
+	// which the scan drops once it has counted them.
+	failures := transcript.NewFailureCounter(meta.DivergenceTurn)
 	var resumeStored []schema.TurnStored
 	var restoredTranscriptHeader transcript.Header
 	if cfg.StateDir != "" {
 		tpath := schema.SessionTranscriptPath(cfg.StateDir, meta.ID)
 		var openErr error
-		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededPayload(cfg.ResultToolName))
+		resumeTranscript, transcriptEntries, resumeStored, openErr = transcript.OpenWriterForRestore(tpath, meta.ID, releaseSupersededEntry(cfg.ResultToolName, failures))
 		if openErr != nil && !errors.Is(openErr, os.ErrNotExist) {
 			return nil, fmt.Errorf("open transcript for resume: %w", openErr)
 		}
 		if resumeTranscript != nil {
 			restoredTranscriptHeader = resumeTranscript.Header()
-			transcriptEntriesEnd = resumeTranscript.RecordedLength()
 		}
 	}
 	// A fork's copied prefix names turns this session's store never reserved;
 	// its own turns are named above them.
-	clientMutations.raiseTurnSequence(highestClientMutationTurnSequence(transcriptEntries))
+	clientMutations.raiseTurnSequence(highestClientMutationTurnSequence(transcriptEntries.All()))
 	defer func() {
 		if !restoreComplete && resumeTranscript != nil {
 			_ = resumeTranscript.Close()
@@ -1302,7 +1303,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// winning publication and its metadata write). A stale snapshot cannot
 	// repeat a delivered operation or attach a retired selection to another
 	// fold; nothing is inferred from old text or tool calls.
-	reconcileSkillCompactionReceipts(transcriptEntries, meta.Skills, meta.ID)
+	reconcileSkillCompactionReceipts(transcriptEntries.All(), meta.Skills, meta.ID)
 
 	// Recover history from transcript JSONL. No snapshot fallback.
 	var resumeHistory []schema.Turn
@@ -1311,7 +1312,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// coordinate mappers below share: the transcript folds for them once,
 	// not once per reopen marker and boundary they map.
 	var superseded map[string]bool
-	if len(transcriptEntries) > 0 {
+	if transcriptEntries.Len() > 0 {
 		superseded = supersededDelegateAttentionIDs(transcriptEntries)
 		// The scan's ranges are indexed by entry position in the full
 		// transcript. Attach them to the retained suffix so the existing
@@ -1319,14 +1320,14 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		// prefix's ranges stay out of resident history instead of pinning the
 		// scan's whole range table for the session.
 		start := retainedFrom(transcriptEntries)
-		retainedRanges := make([]schema.TurnStored, len(transcriptEntries)-start)
-		if len(resumeStored) == len(transcriptEntries) {
+		retainedRanges := make([]schema.TurnStored, transcriptEntries.Len()-start)
+		if len(resumeStored) == transcriptEntries.Len() {
 			copy(retainedRanges, resumeStored[start:])
 			for i := range retainedRanges {
 				if retainedRanges[i].Length == 0 {
 					continue
 				}
-				transcriptEntries[start+i].Turn.Stored = &retainedRanges[i]
+				transcriptEntries.SetStored(start+i, &retainedRanges[i])
 			}
 		}
 		resumeHistory, repairInsertions = resumeHistoryIndexedWithSuperseded(transcriptEntries, superseded)
@@ -1345,7 +1346,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// transcript, and a compacted transcript resumes partway through it, so the
 	// bound shifts by where the retained history begins.
 	divergenceTurn := meta.DivergenceTurn
-	if len(transcriptEntries) > 0 {
+	if transcriptEntries.Len() > 0 {
 		// The resumed history starts at the retained window, leaves out the
 		// transcript-only entries, and repair insertions before the fork
 		// boundary shift it right by one each (resumedDivergence carries the
@@ -1353,12 +1354,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		divergenceTurn = resumedDivergence(transcriptEntries, divergenceTurn, repairInsertions, superseded)
 	}
 	resumeHistory = escapeHistoryWithSessionProvenance(resumeHistory, divergenceTurn, clientMutations.steeringOrigins())
-	if len(transcriptEntries) > 0 {
+	if transcriptEntries.Len() > 0 {
 		resumeHistory = foldTranscriptGrepResults(resumeHistory, transcriptEntries, superseded, repairInsertions, false, cfg.ToolOutputLimits, store)
 	}
 	restoredClientMutationTurns := make(map[string]string)
 	restoredClientMutationItems := make(map[string]clientMutationTranscriptItems)
-	for _, entry := range transcriptEntries {
+	for _, entry := range transcriptEntries.All() {
 		if entry.Turn.ClientMutationID != "" {
 			restoredClientMutationTurns[entry.Turn.ClientMutationID] = entry.Turn.StableTurnID
 			items := restoredClientMutationItems[entry.Turn.ClientMutationID]
@@ -1455,8 +1456,8 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			s.releaseTranscriptFrontier()
 		}
 	}()
-	s.restoreConversation(transcriptEntries)
-	s.reconcileCodeWorkspaceFromTranscript(transcriptEntries)
+	s.restoreConversation(transcriptEntries.All())
+	s.reconcileCodeWorkspaceFromTranscript(transcriptEntries.All())
 	s.bufferArtifactStoreWarning(artifactStoreErr)
 	s.retirementController.Store(cfg.spawn.retirementController)
 	s.initEnvContext(meta.EnvContext)
@@ -1824,30 +1825,31 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			// inherited prefix carries the parent's failures). Without the seed
 			// the live figure would restart at zero every daemon restart and
 			// report a session-scale "clean" for a run that was not.
-			tw.TrackFailures(transcriptEntries, meta.DivergenceTurn)
+			tw.ContinueFailures(failures, transcriptEntries.Retained())
 		}
 	}
 	s.attachTranscript(tw, transcriptEntries)
-	// refreshFromDisk re-reads the transcript file whenever a restore-time
-	// replay appended turns it did not decode, so later restore steps
-	// (crash closure, skill reconciliation, delegate attention rearm, and
-	// SessionStart TranscriptEntries) see the full file.
-	refreshFromDisk := func(reason string) error {
-		end := tw.RecordedLength()
-		refreshed, err := readTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), s.stateDir)
+	// readAppended reads what a restore-time replay appended to the transcript,
+	// so later restore steps (crash closure, skill reconciliation, delegate
+	// attention rearm, and SessionStart TranscriptEntries) see the full file.
+	readAppended := func(reason string) error {
+		if transcriptEntries == nil {
+			transcriptEntries = transcript.EntriesOf(nil)
+		}
+		appended, err := openTranscriptFileAt(transcriptPath(s.stateDir, s.id), s.stateDir, transcriptEntries.End())
+		if err == nil {
+			err = transcriptEntries.ReadAppended(appended)
+			_ = appended.Close()
+		}
 		if err != nil {
 			return fmt.Errorf("refresh transcript after %s: %w", reason, err)
 		}
-		if refreshed.Header.SessionID != s.id {
-			return fmt.Errorf("refresh transcript after %s: header session %q does not match %q", reason, refreshed.Header.SessionID, s.id)
-		}
-		transcriptEntries, transcriptEntriesEnd = refreshed.Entries, end
 		return nil
 	}
 	// An execution the crashed process left open ended when it died: record
 	// it interrupted, unless recovery is about to run it again.
-	if tw != nil && s.closeCrashedExecutions(transcriptEntries) {
-		if err := refreshFromDisk("closing crashed executions"); err != nil {
+	if tw != nil && s.closeCrashedExecutions(transcriptEntries.All()) {
+		if err := readAppended("closing crashed executions"); err != nil {
 			return nil, err
 		}
 	}
@@ -1858,7 +1860,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		return nil, fmt.Errorf("replay delegate deliveries: %w", err)
 	}
 	if tw != nil && hadPendingDelegateDeliveries {
-		if err := refreshFromDisk("delegate delivery replay"); err != nil {
+		if err := readAppended("delegate delivery replay"); err != nil {
 			return nil, err
 		}
 	}
@@ -1882,7 +1884,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	clientMutationRecoveryAppended := s.clientMutationAppendedTurn || closedAbandoned
 	s.mu.Unlock()
 	if tw != nil && clientMutationRecoveryAppended {
-		if err := refreshFromDisk("client mutation recovery"); err != nil {
+		if err := readAppended("client mutation recovery"); err != nil {
 			return nil, err
 		}
 	}
@@ -1892,14 +1894,14 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// ALL decoded entries — after the catalog is discovered and the
 	// transcript is attached, before the delegate attention rearm folds the
 	// final entry list — and never repeats a covered invocation.
-	if s.reconcilePendingSkillSelections(context.Background(), transcriptEntries) && tw != nil {
-		if err := refreshFromDisk("skill selection reconciliation"); err != nil {
+	if s.reconcilePendingSkillSelections(context.Background(), transcriptEntries.All()) && tw != nil {
+		if err := readAppended("skill selection reconciliation"); err != nil {
 			return nil, err
 		}
 	}
 	// Run the attention rearm after every restore-time transcript append so
 	// the fold sees the same final entry list the file holds.
-	if err := s.rearmRootDelegateAttentionFromTranscript(transcriptEntries, transcriptEntriesEnd); err != nil {
+	if err := s.rearmRootDelegateAttentionFromTranscript(transcriptEntries); err != nil {
 		return nil, fmt.Errorf("rearm root delegate attention: %w", err)
 	}
 
@@ -1956,7 +1958,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		// internal/apptranscript's reload path counts by (kata eptj) — not
 		// s.modelResponses, which undercounts whenever a non-model-response
 		// entry (e.g. a durable steering reminder) was ever appended.
-		TranscriptEntries: len(transcriptEntries),
+		TranscriptEntries: transcriptEntries.Len(),
 	}, promptSources)
 	if !restoreCfg.deferRestoreSideEffects {
 		// Re-lock this session's own undisposed isolation lanes (spec §P3 resume
@@ -2356,7 +2358,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 // reconcileCodeWorkspaceFromTranscript scans ALL raw decoded transcript entries
 // (including pre-compaction entries) to promote code_workspace/head.json to the
 // latest committed Turn.CodeCalls workspace_gen_id on startup.
-func (s *Session) reconcileCodeWorkspaceFromTranscript(entries []transcript.Entry) {
+func (s *Session) reconcileCodeWorkspaceFromTranscript(entries iter.Seq2[int, transcript.Entry]) {
 	lastGenID, lastManifest := latestCommittedWorkspaceFromTranscript(entries)
 	if lastGenID == "" {
 		return

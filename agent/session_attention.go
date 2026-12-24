@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"maps"
 	"os"
@@ -229,7 +230,7 @@ type delegateAttentionFold struct {
 }
 
 func foldDelegateAttention(entries []transcript.Entry) (delegateAttentionFold, error) {
-	return extendDelegateAttention(newDelegateAttentionFold(), entries)
+	return extendDelegateAttention(newDelegateAttentionFold(), slices.All(entries))
 }
 
 // extendDelegateAttention continues the fold prior with entries. The fold is a
@@ -238,10 +239,7 @@ func foldDelegateAttention(entries []transcript.Entry) (delegateAttentionFold, e
 // earlier decision, so folding a transcript's prefix and then extending with
 // the rest decides exactly what one fold over the whole transcript decides.
 // prior is never modified; a caller may still hold it.
-func extendDelegateAttention(prior delegateAttentionFold, entries []transcript.Entry) (delegateAttentionFold, error) {
-	if len(entries) == 0 {
-		return prior, nil
-	}
+func extendDelegateAttention(prior delegateAttentionFold, entries iter.Seq2[int, transcript.Entry]) (delegateAttentionFold, error) {
 	fold := prior.clone()
 	for _, entry := range entries {
 		if err := fold.apply(entry.Turn); err != nil {
@@ -2267,13 +2265,13 @@ func (s *Session) resetDelegateAttentionRetryDelay() {
 // disk when delegate delivery replay appended to the transcript): folding it
 // instead of re-opening the file is what keeps resume from strict-decoding
 // the whole transcript a second time. A nil list means the caller has no
-// decoded list to fold (a fresh session, or a refresh that produced none);
-// the fold then re-reads the file.
+// decoded list to fold (a fresh session); the fold then re-reads the
+// file.
 //
-// entriesEnd is the transcript's recorded length when entries was read. If the
-// transcript has not grown since, the fold of entries is the fold of the file
-// through that offset, and the session's later attention reads resume from it.
-func (s *Session) rearmRootDelegateAttentionFromTranscript(entries []transcript.Entry, entriesEnd int64) error {
+// If the transcript has not grown since entries was read, the fold of entries is
+// the fold of the file through their end, and the session's later attention
+// reads resume from it.
+func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.Entries) error {
 	if !s.isRootDelegateAttentionReceiver() {
 		return nil
 	}
@@ -2301,7 +2299,7 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries []transcript.
 	var err error
 	if entries != nil {
 		fold, err = s.foldDelegateAttentionEntries(entries)
-		if err == nil && entriesEnd > 0 && writer.RecordedLength() == entriesEnd {
+		if entriesEnd := entries.End(); err == nil && entriesEnd > 0 && writer.RecordedLength() == entriesEnd {
 			s.attentionFoldCursor = newDelegateAttentionFoldCursor(transcriptPath(stateDir, sessionID), sessionID, entriesEnd, fold)
 		}
 	} else {
@@ -2346,11 +2344,11 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries []transcript.
 // foldDelegateAttentionEntries is the entries form of
 // readDelegateAttentionFold: same fold over the same entry list, no file
 // read.
-func (s *Session) foldDelegateAttentionEntries(entries []transcript.Entry) (delegateAttentionFold, error) {
+func (s *Session) foldDelegateAttentionEntries(entries *transcript.Entries) (delegateAttentionFold, error) {
 	if foldEntries := s.cfg.testOnly.delegateAttentionFoldEntries; foldEntries != nil {
 		return foldEntries(entries)
 	}
-	return foldDelegateAttention(entries)
+	return extendDelegateAttention(newDelegateAttentionFold(), entries.All())
 }
 
 // retainDelegateAttentionTurn puts the durable turn into the history: a resident

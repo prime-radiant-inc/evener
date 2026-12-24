@@ -32,11 +32,12 @@ func TestResumeScan_ReportsEntryRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resumed, entries, stored, err := OpenWriterForRestore(path, "ranges", nil)
+	resumed, restored, stored, err := OpenWriterForRestore(path, "ranges", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resumed.Close()
+	entries := restored.Retained()
 	if len(entries) != 2 || len(stored) != 2 {
 		t.Fatalf("resumed %d entries and %d ranges, want 2 each", len(entries), len(stored))
 	}

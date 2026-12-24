@@ -91,6 +91,14 @@ func TestFailedToolCallsSnapshotCoversTheWholeSessionAfterResume(t *testing.T) {
 	if _, err := sess.transcript.Record(failedShellResultTurn("call_1"), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
+	// The failure is counted from an entry a compaction replaced, another from
+	// one it kept.
+	if _, err := sess.transcript.Record(schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if _, err := sess.transcript.Record(failedShellResultTurn("call_kept"), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
 	meta := sess.Meta()
 	sess.Close()
 
@@ -106,17 +114,17 @@ func TestFailedToolCallsSnapshotCoversTheWholeSessionAfterResume(t *testing.T) {
 
 	count, ok := resumed.FailedToolCallsSnapshot()
 	if !ok {
-		t.Fatal("FailedToolCallsSnapshot() reported absent after resume, want the pre-restart failure")
+		t.Fatal("FailedToolCallsSnapshot() reported absent after resume, want the pre-restart failures")
 	}
-	if count != 1 {
-		t.Fatalf("FailedToolCallsSnapshot() = %d, want 1 carried across the restart", count)
+	if count != 2 {
+		t.Fatalf("FailedToolCallsSnapshot() = %d, want 2 carried across the restart", count)
 	}
 
 	if _, err := resumed.transcript.Record(erroredResultTurn("call_2"), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
 		t.Fatalf("append after resume: %v", err)
 	}
-	if count, _ := resumed.FailedToolCallsSnapshot(); count != 2 {
-		t.Fatalf("FailedToolCallsSnapshot() = %d, want 2 (before the restart plus after it)", count)
+	if count, _ := resumed.FailedToolCallsSnapshot(); count != 3 {
+		t.Fatalf("FailedToolCallsSnapshot() = %d, want 3 (before the restart plus after it)", count)
 	}
 }
 

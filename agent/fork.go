@@ -435,7 +435,7 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 	// after the parent session is deleted. A generation the parent already
 	// reclaimed turns into an empty workspace with a steering boundary notice:
 	// the copied history must not claim variables the fork cannot resolve.
-	if latestGen, _ := latestCommittedWorkspaceFromTranscript(prefixEntries); latestGen != "" && strings.TrimSpace(stateDir) != "" && isOSFilesystem(fs) {
+	if latestGen, _ := latestCommittedWorkspaceFromTranscript(slices.All(prefixEntries)); latestGen != "" && strings.TrimSpace(stateDir) != "" && isOSFilesystem(fs) {
 		srcSessionDir := schema.SessionWorkDir(stateDir, parentID)
 		dstSessionDir := schema.SessionWorkDir(stateDir, childID)
 		// Record the destination before copying so the rollback defer removes a

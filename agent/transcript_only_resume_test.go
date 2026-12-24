@@ -74,12 +74,12 @@ func TestResumeSkipsTranscriptOnlyEntries(t *testing.T) {
 			}
 			// Plain entry d sits at interleaved index 2d+1, after a sample at
 			// 2d; a boundary before plain entry d is either index there.
-			plainSuperseded := supersededDelegateAttentionIDs(plain)
-			interleavedSuperseded := supersededDelegateAttentionIDs(interleaved)
+			plainSuperseded := supersededDelegateAttentionIDs(transcript.EntriesOf(plain))
+			interleavedSuperseded := supersededDelegateAttentionIDs(transcript.EntriesOf(interleaved))
 			for d := 0; d <= len(plain); d++ {
-				want := resumedDivergence(plain, d, plainInsertions, plainSuperseded)
+				want := resumedDivergence(transcript.EntriesOf(plain), d, plainInsertions, plainSuperseded)
 				for _, boundary := range []int{2 * d, 2*d + 1} {
-					if got := resumedDivergence(interleaved, boundary, insertions, interleavedSuperseded); got != want {
+					if got := resumedDivergence(transcript.EntriesOf(interleaved), boundary, insertions, interleavedSuperseded); got != want {
 						t.Fatalf("boundary %d (plain %d) maps to %d, want %d", boundary, d, got, want)
 					}
 				}
@@ -87,8 +87,8 @@ func TestResumeSkipsTranscriptOnlyEntries(t *testing.T) {
 			// Tip divergence (len+1, the AsideSession / ForkSessionAtUserTurn
 			// boundary where all entries are inherited) must map past every
 			// retained turn in resumed history.
-			wantTip := resumedDivergence(plain, len(plain)+1, plainInsertions, plainSuperseded)
-			gotTip := resumedDivergence(interleaved, len(interleaved)+1, insertions, interleavedSuperseded)
+			wantTip := resumedDivergence(transcript.EntriesOf(plain), len(plain)+1, plainInsertions, plainSuperseded)
+			gotTip := resumedDivergence(transcript.EntriesOf(interleaved), len(interleaved)+1, insertions, interleavedSuperseded)
 			if gotTip != wantTip {
 				t.Fatalf("tip boundary maps to %d in interleaved vs %d in plain", gotTip, wantTip)
 			}

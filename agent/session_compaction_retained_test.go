@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -179,11 +180,11 @@ func TestCompactionRetainedSnapshotPrivateIdentity(t *testing.T) {
 		}
 	}
 	for range 2 {
-		before := retainedFrom(readPersistedTranscriptEntries(t, dir, s.ID()))
+		before := retainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, s.ID())))
 		if err := s.Compact(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if retainedFrom(readPersistedTranscriptEntries(t, dir, s.ID())) <= before {
+		if retainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, s.ID()))) <= before {
 			t.Fatal("fold did not write a new final marker")
 		}
 		check(s)
@@ -196,11 +197,11 @@ func TestCompactionRetainedSnapshotPrivateIdentity(t *testing.T) {
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nopaque-review-restored-summary\n[END SUMMARY]")}
 	}})
 	check(restored)
-	before := retainedFrom(readPersistedTranscriptEntries(t, dir, id))
+	before := retainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, id)))
 	if err := restored.Compact(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if retainedFrom(readPersistedTranscriptEntries(t, dir, id)) <= before {
+	if retainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, id))) <= before {
 		t.Fatal("restored fold did not write a new final marker")
 	}
 	check(restored)
@@ -338,14 +339,14 @@ func TestCompactionRetainedRepeatedConcurrentNote(t *testing.T) {
 				s.contextMgr.PreserveRecentTurns = len(currentHistory(t, s)) - 1
 			}
 			before := calls.Load()
-			markerBefore := retainedFrom(readPersistedTranscriptEntries(t, dir, s.ID()))
+			markerBefore := retainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, s.ID())))
 			if err := s.Compact(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if !restart && calls.Load() <= before {
 				t.Fatal("second real fold did not call summarizer")
 			}
-			if retainedFrom(readPersistedTranscriptEntries(t, dir, s.ID())) <= markerBefore {
+			if retainedFrom(transcript.EntriesOf(readPersistedTranscriptEntries(t, dir, s.ID()))) <= markerBefore {
 				t.Fatal("second real fold wrote no new final marker")
 			}
 			if findNote(currentHistory(t, s)) < 0 {

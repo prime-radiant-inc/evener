@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -79,7 +80,7 @@ func TestConversationProvenance_InvalidRestoreIsUnknown(t *testing.T) {
 		{ID: "f", AddedInputs: []string{"a", "a"}},
 	} {
 		s := &Session{id: "owner"}
-		s.restoreConversation([]transcript.Entry{{Turn: schema.Turn{Kind: schema.TurnAssistant, ConversationFrontier: node, ConversationProvenance: &schema.ConversationOutputProvenance{Version: 1, InstanceID: "owner", RunGeneration: 1, RequestID: "req", FrontierID: "f"}}}})
+		s.restoreConversation(slices.All([]transcript.Entry{{Turn: schema.Turn{Kind: schema.TurnAssistant, ConversationFrontier: node, ConversationProvenance: &schema.ConversationOutputProvenance{Version: 1, InstanceID: "owner", RunGeneration: 1, RequestID: "req", FrontierID: "f"}}}}))
 		if state := s.ConversationProvenance(); state.Authoritative {
 			t.Errorf("corrupt canonical lineage restored as authoritative: %+v", node)
 		}
@@ -90,7 +91,7 @@ func TestConversationProvenance_EffectiveFoldCoverage(t *testing.T) {
 	valid := schema.Turn{Kind: schema.TurnSummary, ConversationCoverageRef: "summary", ConversationFrontier: &schema.ConversationFrontier{ID: "summary", AddedInputs: []string{"input"}}}
 	t.Run("superseded intermediate marker", func(t *testing.T) {
 		s := &Session{id: "owner", history: []schema.Turn{valid}}
-		s.restoreConversation([]transcript.Entry{{Turn: schema.Turn{Kind: schema.TurnCheckpoint}}, {Turn: valid}})
+		s.restoreConversation(slices.All([]transcript.Entry{{Turn: schema.Turn{Kind: schema.TurnCheckpoint}}, {Turn: valid}}))
 		s.stageConversationInputs(s.history)
 		if state := s.ConversationProvenance(); !state.Authoritative || len(s.conversation.preparedInputs) != 1 {
 			t.Fatalf("superseded checkpoint poisoned valid effective summary: %+v", state)
@@ -99,7 +100,7 @@ func TestConversationProvenance_EffectiveFoldCoverage(t *testing.T) {
 	for _, ref := range []string{"", "missing"} {
 		t.Run("effective ref="+ref, func(t *testing.T) {
 			s := &Session{id: "owner", history: []schema.Turn{{Kind: schema.TurnSummary, ConversationCoverageRef: ref}}}
-			s.restoreConversation([]transcript.Entry{{Turn: valid}})
+			s.restoreConversation(slices.All([]transcript.Entry{{Turn: valid}}))
 			s.stageConversationInputs(s.history)
 			if state := s.ConversationProvenance(); state.Authoritative {
 				t.Fatalf("effective summary with missing coverage synthesized known-empty: %+v", state)

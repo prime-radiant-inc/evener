@@ -1220,9 +1220,9 @@ func TestRestoreSession_RestoredTranscriptIncludesClientMutationFailureRecovery(
 			var entries []transcript.Entry
 			restored := restoreQueuePersistTestSessionWith(t, dir, id, RestoreSessionConfig{
 				testOnly: testConfig{
-					delegateAttentionFoldEntries: func(got []transcript.Entry) (delegateAttentionFold, error) {
-						entries = got
-						return foldDelegateAttention(got)
+					delegateAttentionFoldEntries: func(got *transcript.Entries) (delegateAttentionFold, error) {
+						entries = got.Retained()
+						return foldDelegateAttention(entries)
 					},
 				},
 			})

@@ -1525,7 +1525,7 @@ func TestSkillReloadReminder_DurableReminderConsumedAtRestore(t *testing.T) {
 	if got := countSkillReloadReminderTurns(s); got != 0 {
 		t.Fatalf("test setup: the reminder turn already joined history %d time(s)", got)
 	}
-	reconcileSkillCompactionReceipts(entries, &s.skillLifecycle, s.id)
+	reconcileSkillCompactionReceipts(slices.All(entries), &s.skillLifecycle, s.id)
 
 	if handoffs := pendingHandoffsSnapshot(s); len(handoffs) != 0 {
 		t.Fatalf("the durable reminder left its handoff pending: %+v", handoffs)

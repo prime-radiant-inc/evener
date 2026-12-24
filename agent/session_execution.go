@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"time"
 
@@ -319,7 +320,7 @@ func descendantRecordedHook(fn func(sessionID string, rec transcript.Record), se
 // work will run again: recovery reclaims those, and they reopen. It runs once
 // at restore, after the writer is attached, and reports whether it recorded
 // anything.
-func (s *Session) closeCrashedExecutions(entries []transcript.Entry) bool {
+func (s *Session) closeCrashedExecutions(entries iter.Seq2[int, transcript.Entry]) bool {
 	executions := transcript.ExecutionTurns(entries)
 	pending := s.turnsPendingWork()
 	s.mu.Lock()
@@ -551,7 +552,7 @@ func (s *Session) deliverCommunicateWithAcceptance(data events.CommunicateData, 
 // A transcript holding copied turns (a fork's prefix) names sequences its own
 // client-mutation store never reserved, and its next reservation must exceed
 // them.
-func highestClientMutationTurnSequence(entries []transcript.Entry) uint64 {
+func highestClientMutationTurnSequence(entries iter.Seq2[int, transcript.Entry]) uint64 {
 	var highest uint64
 	for _, entry := range entries {
 		turn := entry.Turn

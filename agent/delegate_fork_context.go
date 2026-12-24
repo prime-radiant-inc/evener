@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/schema"
@@ -30,7 +31,7 @@ func (s *Session) snapshotDelegateContextWithWorkspace() (delegateForkSnapshot, 
 		return delegateForkSnapshot{}, fmt.Errorf("fork delegate context: %w", err)
 	}
 	completed := completedDelegateContext(data.Entries)
-	activeGen, _ := latestCommittedWorkspaceFromTranscript(completed)
+	activeGen, _ := latestCommittedWorkspaceFromTranscript(slices.All(completed))
 	return delegateForkSnapshot{
 		entries:            delegateConversationEntries(completed),
 		activeWorkspaceGen: activeGen,
