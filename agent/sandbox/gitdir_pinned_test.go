@@ -14,13 +14,16 @@ import (
 type confinedRun func(t *testing.T, rp ResolvedPolicy, cwd, script string) (string, bool)
 
 // checkWorkspaceGitDirStays drives a real backend over workspaces created under
-// base: the workspace's own .git, and the directories holding it, keep their
-// place, while git and ordinary directory moves work as usual.
+// base: the workspace's own .git, a linked worktree's git dir in the main
+// repository, and the directories holding them keep their place, while git and
+// ordinary directory moves work as usual.
 func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostFacts, run confinedRun) {
 	t.Helper()
 	base = identifier.ResolveClean(base)
-	// Each case gets projects/group/{repo,lane}, with projects writable too.
-	setup := func(t *testing.T, workspace string) (ResolvedPolicy, string) {
+	// Each case gets projects/group/{repo,lane,symlinked}: a main checkout, its
+	// linked worktree, and a checkout whose .git is a symlink. wide makes
+	// projects writable too.
+	setup := func(t *testing.T, workspace string, wide bool) (ResolvedPolicy, string) {
 		t.Helper()
 		projects, err := os.MkdirTemp(base, "projects-")
 		if err != nil {
@@ -33,10 +36,22 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 		gittest.Run(t, repo, "init", "-q", "-b", "main")
 		gittest.Run(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
 		gittest.Run(t, repo, "worktree", "add", "-q", filepath.Join(projects, "group", "lane"))
+		symlinked := filepath.Join(projects, "group", "symlinked")
+		gittest.Run(t, repo, "clone", "-q", repo, symlinked)
+		if err := os.Rename(filepath.Join(symlinked, ".git"), filepath.Join(symlinked, "real")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("real", filepath.Join(symlinked, ".git")); err != nil {
+			t.Fatal(err)
+		}
 		gittest.Run(t, projects, "clone", "-q", repo, "upstream")
 		net := true
 		cwd := filepath.Join(projects, "group", workspace)
-		rp, err := Resolve(SandboxPolicy{Mode: mode, Network: &net, ExtraReadRoots: []string{projects}, ExtraWritableRoots: []string{projects}}, facts, cwd)
+		policy := SandboxPolicy{Mode: mode, Network: &net, ExtraReadRoots: []string{projects}}
+		if wide {
+			policy.ExtraWritableRoots = []string{projects}
+		}
+		rp, err := Resolve(policy, facts, cwd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,20 +66,34 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 		return fi
 	}
 
-	for _, workspace := range []string{"repo", "lane"} {
-		for _, tc := range []struct{ name, script string }{
-			{"git dir", "mv .git aside"},
-			{"parent", "mv ../../group ../../aside"},
-		} {
-			t.Run("keeps/"+workspace+"/"+tc.name, func(t *testing.T) {
-				rp, cwd := setup(t, workspace)
-				entry := filepath.Join(cwd, ".git")
-				before := stat(t, entry)
-				if out, ok := run(t, rp, cwd, tc.script); ok {
-					t.Fatalf("%q succeeded:\n%s", tc.script, out)
+	type place struct{ workspace, path string }
+	keeps := []place{
+		{"repo", ".git"},
+		{"repo", "../../group"},
+		{"lane", ".git"},
+		{"lane", "../../group"},
+		{"lane", "../repo/.git/worktrees/lane"},
+		{"lane", "../repo/.git/worktrees"},
+		{"lane", "../repo/.git"},
+	}
+	if facts.OS == "darwin" {
+		// A symlink cannot be a mountpoint, so bubblewrap cannot hold one.
+		keeps = append(keeps, place{"symlinked", ".git"}, place{"symlinked", "real"})
+	}
+	for _, tc := range keeps {
+		for grant, wide := range map[string]bool{"workspace": false, "parent": true} {
+			t.Run("keeps/"+tc.workspace+"/"+grant+" writable/"+tc.path, func(t *testing.T) {
+				rp, cwd := setup(t, tc.workspace, wide)
+				kept := filepath.Join(cwd, tc.path)
+				before := stat(t, kept)
+				// Beside itself, then into the workspace: which of the two
+				// directories is writable differs between the backends.
+				script := "mv " + tc.path + " " + tc.path + "-aside || mv " + tc.path + " aside"
+				if out, ok := run(t, rp, cwd, script); ok {
+					t.Fatalf("%q succeeded:\n%s", script, out)
 				}
-				if !os.SameFile(before, stat(t, entry)) {
-					t.Errorf("%s changed identity after %q", entry, tc.script)
+				if !os.SameFile(before, stat(t, kept)) {
+					t.Errorf("%s changed identity after %q", kept, script)
 				}
 			})
 		}
@@ -76,9 +105,9 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 		{"nested repository", "git init -q n && mv n/.git n/old && mv n/old n/.git && mv n n2"},
 		{"add and commit", "echo x > f && git add f && git commit -qm f"},
 		{"fetch", "git fetch -q ../../upstream main"},
-		{"checkout", "git checkout -qb topic && git checkout -q main"},
+		{"checkout", "git checkout -qb topic && git checkout -q $branch"},
 		{"stash", "echo x > f && git add f && git stash -q && git stash pop -q"},
-		{"rebase", "git checkout -qb topic && git commit -q --allow-empty -m t && git checkout -q main && git commit -q --allow-empty -m m && git rebase -q topic"},
+		{"rebase", "git checkout -qb topic && git commit -q --allow-empty -m t && git checkout -q $branch && git commit -q --allow-empty -m m && git rebase -q topic"},
 		{"gc", "git gc -q --prune=now"},
 		{"worktree", "git worktree add -q wt && git worktree move wt wt2 && git worktree remove wt2 && git worktree add -q wt3 && mv wt3 gone && git worktree prune"},
 		{"absorb submodule", "git clone -q ../../upstream k && git config -f .gitmodules submodule.k.path k && git config -f .gitmodules submodule.k.url ../../upstream && git add .gitmodules k && git submodule absorbgitdirs k && test -f k/.git"},
@@ -90,12 +119,17 @@ func checkWorkspaceGitDirStays(t *testing.T, base string, mode Mode, facts HostF
 			"existing worktree", "git worktree move ../lane ../lane2 && git worktree remove ../lane2",
 		})
 	}
-	for _, tc := range works {
-		t.Run("works/"+tc.name, func(t *testing.T) {
-			rp, cwd := setup(t, "repo")
-			if out, ok := run(t, rp, cwd, "export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e; "+tc.script); !ok {
-				t.Errorf("%q failed:\n%s", tc.script, out)
+	for _, workspace := range []string{"repo", "lane"} {
+		for _, tc := range works {
+			if workspace == "lane" && tc.name == "existing worktree" {
+				continue // the lane is the workspace itself
 			}
-		})
+			t.Run("works/"+workspace+"/"+tc.name, func(t *testing.T) {
+				rp, cwd := setup(t, workspace, true)
+				if out, ok := run(t, rp, cwd, "export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e; branch=$(git branch --show-current); "+tc.script); !ok {
+					t.Errorf("%q failed:\n%s", tc.script, out)
+				}
+			})
+		}
 	}
 }

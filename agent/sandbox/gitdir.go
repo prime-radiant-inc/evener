@@ -314,21 +314,19 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 	return l
 }
 
-// PinnedPaths returns the workspace's own git directory and every directory it
-// or the workspace is reached through, deepest first within each chain. The
-// backends keep them in place, so the layout this policy was resolved against
-// stays the one on disk. What they contain stays as writable as the rest of the
-// policy makes it. A .git pointer file or symlink is not listed, being a
-// protected surface itself.
+// PinnedPaths returns the workspace's .git entry, the git directory it leads to,
+// and every directory either is reached through, deepest first within each chain.
+// The backends keep them in place, so the layout this policy was resolved
+// against stays the one on disk. What they contain stays as writable as the rest
+// of the policy makes it. A submodule's git directory belongs to its
+// superproject and is not listed.
 func (l GitLayout) PinnedPaths() []string {
-	var starts []string
-	switch l.Kind {
-	case NonGit:
+	if l.Kind == NonGit {
 		return nil
-	case MainCheckout:
-		starts = []string{l.GitDir, l.WorktreeRoot}
-	default:
-		starts = []string{l.WorktreeRoot}
+	}
+	starts := []string{filepath.Join(l.WorktreeRoot, ".git")}
+	if l.Kind != Submodule {
+		starts = append(starts, l.GitDir)
 	}
 	var out []string
 	for _, start := range starts {

@@ -182,6 +182,24 @@ func TestBuildBwrapArgvPinsGitDirBeneathWorktree(t *testing.T) {
 	}
 }
 
+// A linked worktree's git dir lies beneath the shared common dir, so the
+// directory between them is a mountpoint covered by the common dir's bind.
+func TestBuildBwrapArgvPinsLinkedWorktreeGitDir(t *testing.T) {
+	requireGit(t)
+	rp, cwd := gitSurfaceFixture(t, LinkedWorktree, ModeWorkspaceWrite)
+	args := buildBwrapArgv(rp, "", cwd)
+
+	for _, p := range []string{rp.Git.GitDir, filepath.Dir(rp.Git.GitDir)} {
+		pin := seqIndex(args, "--ro-bind", p, p)
+		if pin < 0 {
+			t.Fatalf("%q must be a mountpoint: %v", p, args)
+		}
+		if !hasSeq(args[pin:], "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
+			t.Errorf("common dir %q must be bound writable over %q: %v", rp.Git.CommonDir, p, args)
+		}
+	}
+}
+
 func TestBuildBwrapArgvNetwork(t *testing.T) {
 	off, cwd, _ := resolveFixture(t, ModeWorkspaceWrite, false)
 	if !slices.Contains(buildBwrapArgv(off, "", cwd), "--unshare-net") {

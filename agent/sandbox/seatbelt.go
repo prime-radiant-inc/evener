@@ -296,10 +296,11 @@ func denySection(rp ResolvedPolicy, ps *paramSet) string {
 	}
 	// The workspace's .git and the directories holding it cannot be renamed or
 	// removed. The rule names only the paths themselves, so what is inside them
-	// is unaffected.
+	// is unaffected. They are already canonical, except that .git itself may be a
+	// symlink, and then it is the link that keeps its place.
 	var pinned strings.Builder
 	for i, p := range rp.Git.PinnedPaths() {
-		for _, k := range ps.defineBothSpellings(fmt.Sprintf("PINNED_%d", i), p) {
+		for _, k := range ps.defineCanonicalBothSpellings(fmt.Sprintf("PINNED_%d", i), p) {
 			pinned.WriteString(" (literal (param " + quoteParam(k) + "))")
 		}
 	}

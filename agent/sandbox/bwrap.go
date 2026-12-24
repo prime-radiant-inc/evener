@@ -39,12 +39,12 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// inside it: each pinned path below root is made a mountpoint, which the
 	// kernel refuses to rename or remove, as root is already. Binding root again
 	// on top covers those mounts, so the contents stay writable and a rename in
-	// or out of .git crosses no mount boundary.
+	// or out of .git crosses no mount boundary. A symlink cannot be a mountpoint.
 	bindWritable := func(root string) {
 		add("--bind", root, root)
 		pinned := false
 		for _, p := range slices.Backward(rp.Git.PinnedPaths()) {
-			if p != root && identifier.PathUnder(p, root) && pathExists(p) {
+			if p != root && identifier.PathUnder(p, root) && pathExists(p) && !isSymlink(p) {
 				add("--ro-bind", p, p)
 				pinned = true
 			}
@@ -181,7 +181,7 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// uses. Seatbelt reaches the same OUTCOME by matching path strings, so it keeps
 	// its narrower named grant; this is parity of outcome, not of mechanism.
 	if cd := commonDirWriteGrant(rp); cd != "" {
-		add("--bind", cd, cd)
+		bindWritable(cd)
 	}
 
 	// Cache roots served read-real / write-private via overlay: warm reads from
