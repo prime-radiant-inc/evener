@@ -640,7 +640,7 @@ func (r *Registry) resolveInstanceMode(name string, presence bool) (Resolved, er
 	}
 	return Resolved{
 		Instance: rec.name, ProviderID: providerID, Protocol: proto, Surface: rec.head.Surface,
-		Transport: transport, HostDerivedByRule: hostDerived, Caps: caps, Headers: r.buildHeaders(rec.head.Headers, nil),
+		Transport: transport, HostDerivedByRule: hostDerived, Caps: cloneCaps(caps), Headers: r.buildHeaders(rec.head.Headers, nil),
 		Credential: cred, CredentialHeaders: credHeaders, CredentialHeaderNames: credHeaderNames,
 		Provenance: prov, Warnings: warnings,
 		ShadowedEnvVar: r.shadowedEnvVar(rec, transport, cred),
@@ -1227,7 +1227,7 @@ func (r *Registry) resolveLayersModeLive(rec *record, ref Ref, warnings []string
 	return Resolved{
 		Instance: rec.name, ProviderID: providerID, Protocol: rowProto, Surface: row.Surface, Transport: transport,
 		HostDerivedByRule: hostDerived,
-		ModelID:           ref.Model, WireID: hit.wireID, Model: row, Caps: caps, Headers: headers,
+		ModelID:           ref.Model, WireID: hit.wireID, Model: row, Caps: cloneCaps(caps), Headers: headers,
 		Credential: cred, CredentialHeaders: credHeaders, Provenance: prov, Warnings: warnings,
 		DefaultModel: rec.head.DefaultModel, CheapModel: rec.head.CheapModel, Synthesized: hit.synthesized,
 	}, nil

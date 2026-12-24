@@ -620,16 +620,14 @@ func cloneTransport(t Transport) Transport {
 	out := t
 	out.Vars = mergeStringMap(nil, t.Vars)
 	out.VarsEnv = mergeStringMap(nil, t.VarsEnv)
-	if t.Body != nil {
-		out.Body = make(map[string]any, len(t.Body))
-		maps.Copy(out.Body, t.Body)
-	}
+	out.Body = cloneAnyMap(t.Body)
 	return out
 }
 
 func cloneRow(row mergedRow) mergedRow {
 	out := row
 	out.Headers = mergeStringMap(nil, row.Headers)
+	out.Disabled = clonePointer(row.Disabled)
 	if row.Transport != nil {
 		t := cloneTransport(*row.Transport)
 		out.Transport = &t
@@ -643,7 +641,7 @@ func cloneProviderView(p Provider) Provider {
 	out.InheritModelsMatching = slices.Clone(p.InheritModelsMatching)
 	out.Implicit = clonePointer(p.Implicit)
 	out.Disabled = clonePointer(p.Disabled)
-	out.Transport = cloneTransportView(p.Transport)
+	out.Transport = cloneTransport(p.Transport)
 	out.APIKeyEnv = slices.Clone(p.APIKeyEnv)
 	out.Headers = maps.Clone(p.Headers)
 	out.CredentialHeaders = maps.Clone(p.CredentialHeaders)
@@ -662,7 +660,7 @@ func cloneModelView(m Model) Model {
 	out.Caps = cloneCaps(m.Caps)
 	out.Disabled = clonePointer(m.Disabled)
 	if m.Transport != nil {
-		transport := cloneTransportView(*m.Transport)
+		transport := cloneTransport(*m.Transport)
 		out.Transport = &transport
 	}
 	return out
@@ -681,7 +679,7 @@ func cloneLayerView(l *Layer) *Layer {
 		Providers:    make(map[string]Provider, len(l.Providers)),
 	}
 	for k, t := range l.Transports {
-		out.Transports[k] = cloneTransportView(t)
+		out.Transports[k] = cloneTransport(t)
 	}
 	for k, m := range l.TopGlobs {
 		out.TopGlobs[k] = cloneModelView(m)
@@ -724,14 +722,6 @@ func (r *Registry) AuthoredModel(name, model string) (Model, bool) {
 		return Model{}, false
 	}
 	return cloneModelView(m), true
-}
-
-func cloneTransportView(t Transport) Transport {
-	out := t
-	out.Vars = mergeStringMap(nil, t.Vars)
-	out.VarsEnv = mergeStringMap(nil, t.VarsEnv)
-	out.Body = cloneAnyMap(t.Body)
-	return out
 }
 
 func cloneCaps(c Caps) Caps {
