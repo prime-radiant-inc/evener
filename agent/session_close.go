@@ -547,10 +547,8 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 		s.endOwnedCurrentScratch()
 	}
 	_ = s.closeAttachedTranscript()
-	// An unpersisted session's work dir holds nothing anyone can resume, so it
-	// leaves with the session rather than accumulating under the temp dir.
 	if s.stateDir == "" {
-		_ = os.RemoveAll(schema.SessionWorkDir("", s.id))
+		removeUnpersistedWorkDir(s.id)
 	}
 
 	// Export ATIF trajectory, after the transcript flush.
@@ -941,4 +939,16 @@ func (s *Session) closeEventStream(budgetCtx context.Context, joins eventJoinSig
 	s.eventsClosed = true
 	close(s.events)
 	s.eventsMu.Unlock()
+}
+
+// removeUnpersistedWorkDir removes the work dir of a session without a durable
+// state directory: nothing in it can be resumed. A delegate lane that close
+// kept (dirty, or not provably removable) holds user work, so while any lane
+// remains, or the lane root cannot be read, the whole work dir stays.
+func removeUnpersistedWorkDir(sessionID string) {
+	lanes, err := os.ReadDir(delegateLaneRoot("", sessionID))
+	if len(lanes) > 0 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+		return
+	}
+	_ = os.RemoveAll(schema.SessionWorkDir("", sessionID))
 }

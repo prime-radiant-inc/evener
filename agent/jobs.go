@@ -804,6 +804,12 @@ func jobsDir(stateDir, sessionID string) string {
 	return schema.SessionWorkDir(stateDir, sessionID)
 }
 
+// delegateLaneRoot is the directory a session's worktree-isolated delegate
+// lanes live under, inside its work dir.
+func delegateLaneRoot(stateDir, sessionID string) string {
+	return filepath.Join(jobsDir(stateDir, sessionID), "worktrees")
+}
+
 type jobStoreOpener func(string) (*jobstore.Store, error)
 type outputStoreOpener func(string, int64) (*jobstore.OutputStore, error)
 
