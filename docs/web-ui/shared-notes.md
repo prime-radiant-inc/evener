@@ -47,7 +47,8 @@ its working directory, its retained artifacts directory, and its scratch
 directory. The Links tab, `urls_add` rows and transcript prose open those file
 links in the document pane through the hub's document route, because browsers
 refuse top-level navigation from an `http(s)` page to `file://`; a file link
-outside those roots is refused.
+outside those roots is refused, and so is one whose path cannot be resolved,
+such as a broken symlink. A file that does not exist yet can still be linked.
 
 Editing your note changes a shared draft for that session. Multiple open panels show the same draft. Leaving the editor schedules a save **10 seconds later**; focusing any editor for the same session cancels that delay. Saving also notifies the agent and may wake an idle agent.
 
