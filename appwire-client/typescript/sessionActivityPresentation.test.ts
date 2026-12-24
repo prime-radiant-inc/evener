@@ -127,6 +127,28 @@ test("retained failed stable delegate projection folds without losing its action
   expect(entity.open).toEqual({ ref: failed.childRef, parentRef: failed.ownerRef });
 });
 
+test("root-owned activity only reads each child target to copy it into the result", () => {
+  let childReads = 0;
+  const state = snapshot([
+    {
+      ...delegateFixture("direct"),
+      get childRef() {
+        childReads++;
+        return "remote:child";
+      },
+    },
+  ]);
+  state.jobs.rows = [jobFixture("local")];
+
+  const projected = projectSessionActivity(state);
+  expect(projected.complete).toBe(true);
+  expect(projected.tree?.root.entries).toMatchObject([
+    { kind: "delegate", delegate: { childRef: "remote:child", ownerSessionId: "session" } },
+    { kind: "shell", job: { jobId: "local", ownerRef: activityRef } },
+  ]);
+  expect(childReads).toBe(1);
+});
+
 test("loaded orphan descendants survive until an out-of-order parent page arrives", () => {
   const child = delegate("child", "remote:child", "remote:leaf", "parent");
   const first = projectSessionActivity(snapshot([child]));
