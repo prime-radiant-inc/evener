@@ -190,6 +190,27 @@ func TestSignIns_ListCountsAnOpenConnectionAsUse(t *testing.T) {
 	})
 }
 
+func TestSignIns_ListRemembersWhenAConnectionClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		sessions := loadTestBrowserSessions(root, "secret")
+		req := httptest.NewRequest(http.MethodGet, "/rpc", nil)
+		req.AddCookie(signInForTest(t, sessions, "secret", "Browser/1"))
+		AuthGuard(sessions)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			time.Sleep(10 * browserUseInterval)
+		})).ServeHTTP(httptest.NewRecorder(), req)
+		closed := time.Now().UnixMilli()
+
+		time.Sleep(time.Hour)
+		for name, reader := range map[string]*BrowserSessions{"running hub": sessions, "restarted hub": loadTestBrowserSessions(root, "secret")} {
+			entries := listThroughGuard(t, reader, nil)
+			if len(entries) != 1 || entries[0].LastUsedAt != closed {
+				t.Errorf("%s: entries = %+v, want one last used at %d", name, entries, closed)
+			}
+		}
+	})
+}
+
 func TestSignIns_ListDescribesBrowsersAndMarksTheRequester(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sessions := loadTestBrowserSessions(t.TempDir(), "secret")

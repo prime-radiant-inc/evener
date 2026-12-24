@@ -114,8 +114,8 @@ export function SignInsCard() {
         )}
       </div>
       <p className={CLASS.help}>
-        A device that kept a phone pairing code or its link can still sign in. To stop those too, replace the Hub auth
-        token.
+        A signed-out device can still get back in with a phone pairing code or its link, a sign-in link from an older
+        version of Evener, or an app installed from one. To stop those too, replace the Hub auth token.
       </p>
       <ConfirmDialog
         open={pending !== null}
@@ -129,9 +129,9 @@ export function SignInsCard() {
           if (!busy) setPending(null);
         }}
       >
-        {pending?.current
-          ? "You will need a new sign-in link to use this browser again. An app installed from it signs out too."
-          : `${pendingName} disconnects now and needs a new sign-in link. An app installed from it signs out too.`}
+        {pending?.current ? "You will need to sign in to use this browser again." : `${pendingName} disconnects now.`}{" "}
+        An app that shares its sign-in signs out too. Apps and sign-in links from an older version of Evener still work
+        until you replace the Hub auth token.
       </ConfirmDialog>
     </Card>
   );

@@ -223,6 +223,9 @@ func (b *BrowserSessions) admit(r *http.Request, secret string) (admitted *http.
 		if len(b.open[key]) == 0 {
 			delete(b.open, key)
 		}
+		if session, ok := b.sessions[key]; ok {
+			b.recordUse(key, session, time.Now())
+		}
 	}
 }
 
@@ -332,14 +335,21 @@ func (b *BrowserSessions) use(secret string) bool {
 	if !ok || session.expired(now) {
 		return false
 	}
-	if now.Sub(session.LastUsedAt) >= browserUseInterval {
-		session.LastUsedAt = now
-		b.sessions[key] = session
-		if err := b.save(now); err != nil {
-			b.log.Warn("browser use not recorded", "path", b.path, "error", err)
-		}
-	}
+	b.recordUse(key, session, now)
 	return true
+}
+
+// recordUse updates a session's record when it has gone stale. The caller holds
+// b.mu.
+func (b *BrowserSessions) recordUse(key string, session browserSession, now time.Time) {
+	if now.Sub(session.LastUsedAt) < browserUseInterval {
+		return
+	}
+	session.LastUsedAt = now
+	b.sessions[key] = session
+	if err := b.save(now); err != nil {
+		b.log.Warn("browser use not recorded", "path", b.path, "error", err)
+	}
 }
 
 // create adds a session for the requesting browser. The session works even
