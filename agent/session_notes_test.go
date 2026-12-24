@@ -21,6 +21,17 @@ func newTestNotesSession(t *testing.T, cwd string) *Session {
 	return &Session{env: execenv.NewLocalExecutionEnvironment(cwd)}
 }
 
+// writeLinkTarget creates the file a file link names, with its parent folders.
+func writeLinkTarget(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // sessionURLsForTest returns a copy of the session's URL list.
 func (s *Session) sessionURLsForTest() []schema.SessionURL {
 	s.mu.Lock()
@@ -83,7 +94,9 @@ func TestNormalizeWhiteboardKeepsLineStructure(t *testing.T) {
 
 func TestAddSessionURLDedupsCanonically(t *testing.T) {
 	t.Parallel()
-	s := newTestNotesSession(t, "/tmp/proj")
+	cwd := t.TempDir()
+	writeLinkTarget(t, filepath.Join(cwd, "docs", "x.md"))
+	s := newTestNotesSession(t, cwd)
 	a, err := s.addSessionURL("docs/x.md", "first")
 	if err != nil {
 		t.Fatalf("add: %v", err)
@@ -340,6 +353,51 @@ func TestCanonicalSessionURLFileScope(t *testing.T) {
 	}
 }
 
+// A file link must name an existing regular file when it is added: the document
+// pane has nothing to open behind a missing path or a directory.
+func TestSessionURLAddRequiresAnExistingRegularFile(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	s := newTestNotesSession(t, cwd)
+	if err := os.Mkdir(filepath.Join(cwd, "reports"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(cwd, "gone.md"), filepath.Join(cwd, "dangling.md")); err != nil {
+		t.Fatal(err)
+	}
+	missing := (&url.URL{Scheme: "file", Path: filepath.Join(cwd, "missing.md")}).String()
+	for _, raw := range []string{
+		"reports/missing.md",
+		"no/such/dir/report.md",
+		missing,
+		"reports",
+		"reports/",
+		"dangling.md",
+	} {
+		if got, err := s.addSessionURL(raw, ""); err == nil {
+			t.Errorf("add %q = %q; want refusal", raw, got.URL)
+		}
+	}
+	if n := len(s.sessionURLsForTest()); n != 0 {
+		t.Fatalf("list length = %d after refused adds, want 0", n)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "reports", "present.md"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.addSessionURL("reports/present.md", ""); err != nil {
+		t.Fatalf("add an existing file: %v", err)
+	}
+	if os.Geteuid() == 0 {
+		return // root reads any file, so there is no unreadable case
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "locked.md"), []byte("fixture"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.addSessionURL("locked.md", ""); err == nil {
+		t.Errorf("add an unreadable file = %q; want refusal", got.URL)
+	}
+}
+
 // A live session's URL add accepts file links in the retained artifacts and
 // scratch roots the hub serves beside its working directory, and refuses a
 // symlink that leaves those roots.
@@ -458,8 +516,10 @@ func TestAddSessionURLDedupKeepsIdentity(t *testing.T) {
 // with fragment b.md).
 func TestCanonicalFilePathEscapesDelimiters(t *testing.T) {
 	t.Parallel()
+	cwd := t.TempDir()
 	for _, name := range []string{"docs/a#b.md", "docs/a?b.md", "docs/a%b.md"} {
-		got, err := canonicalSessionURL(name, "/tmp/proj")
+		writeLinkTarget(t, filepath.Join(cwd, name))
+		got, err := canonicalSessionURL(name, cwd)
 		if err != nil {
 			t.Fatalf("canonicalSessionURL(%q): %v", name, err)
 		}
@@ -470,12 +530,12 @@ func TestCanonicalFilePathEscapesDelimiters(t *testing.T) {
 		if parsed.Fragment != "" || parsed.RawQuery != "" {
 			t.Fatalf("canonical %q split into fragment/query: path=%q frag=%q query=%q", got, parsed.Path, parsed.Fragment, parsed.RawQuery)
 		}
-		wantPath := "/tmp/proj/" + name
+		wantPath := filepath.Join(cwd, name)
 		if parsed.Path != wantPath {
 			t.Fatalf("canonical %q decodes to path %q, want %q", got, parsed.Path, wantPath)
 		}
 		// The canonical file:/// URL re-adds to the same entry (dedup).
-		s := newTestNotesSession(t, "/tmp/proj")
+		s := newTestNotesSession(t, cwd)
 		a, err := s.addSessionURL(name, "")
 		if err != nil {
 			t.Fatalf("add %q: %v", name, err)
