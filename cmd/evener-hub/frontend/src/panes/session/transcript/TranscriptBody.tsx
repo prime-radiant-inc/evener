@@ -671,18 +671,18 @@ export function TranscriptBody({
   useLayoutEffect(() => {
     const previous = previousCoalescedGroups.current;
     previousCoalescedGroups.current = { identity: coalescedGroupIdentity, groups: coalescedGroups };
-    if (previous === undefined || previous.identity !== coalescedGroupIdentity) return;
+    if (previous === undefined || previous.identity !== coalescedGroupIdentity || coalescedGroups.length === 0) return;
     const liveGroups = new Set(coalescedGroups.map((group) => `${group.kind}\0${group.disclosureId}`));
+    // A leader that still renders keeps its own choice. Only superseded
+    // leaders can hand their expansion to an overlapping replacement.
+    const superseded = previous.groups.filter((group) => !liveGroups.has(`${group.kind}\0${group.disclosureId}`));
+    if (superseded.length === 0) return;
     for (const group of coalescedGroups) {
       const memberSet = new Set(group.memberKeys);
       let best: CoalescedGroupIdentity | undefined;
       let bestOverlap = 0;
-      for (const candidate of previous.groups) {
-        if (candidate.kind !== group.kind || candidate.disclosureId === group.disclosureId) continue;
-        // A disclosure id that still renders owns its recorded choice; only a
-        // superseded leader (such as an older member prepending ahead of it)
-        // hands its choice to the overlapping replacement.
-        if (liveGroups.has(`${candidate.kind}\0${candidate.disclosureId}`)) continue;
+      for (const candidate of superseded) {
+        if (candidate.kind !== group.kind) continue;
         const overlap = candidate.memberKeys.filter((key) => memberSet.has(key)).length;
         if (overlap > bestOverlap) {
           best = candidate;
