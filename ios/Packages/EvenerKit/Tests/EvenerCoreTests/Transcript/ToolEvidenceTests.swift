@@ -370,6 +370,10 @@ import Testing
         #expect(readLineRange([:], output: "     1\ta\n     2\tb\n     3\tc") == LineRange(first: 1, last: 3))
         #expect(readLineRange([:], output: "a\nb\n") == LineRange(first: 1, last: 2))
         #expect(readLineRange([:], output: "") == nil)
+        #expect(readLineRange(["offset": .int(.max), "limit": .int(.max)], output: "") == nil)
+        #expect(readLineRange(["offset": .int(.max), "limit": 2], output: "") == nil)
+        #expect(readLineRange([:], output: "0\ta\n9223372036854775807\tb") == nil)
+        #expect(readLineRange(["offset": 2_000_000, "limit": 500], output: "") == LineRange(first: 2_000_000, last: 2_000_499))
         #expect(isBinaryPayload("[image: shot.png, base64 data follows]\niVBOR"))
     }
 

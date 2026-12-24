@@ -261,6 +261,10 @@ import Testing
         { (row: inout NavigationSessionSummary) in row.failure = NavigationFailure(title: "t", resumesAt: "tomorrow") },
         { (row: inout NavigationSessionSummary) in row.watchCount = 1; row.armedWatchCount = 2 },
         { (row: inout NavigationSessionSummary) in row.tasks = NavigationTaskProgress(total: 2, done: 2, cancelled: 1) },
+        { (row: inout NavigationSessionSummary) in
+            row.tasks = NavigationTaskProgress(total: .max, done: .max, cancelled: .max)
+        },
+        { (row: inout NavigationSessionSummary) in row.watchCount = 9_007_199_254_740_992 },
         { (row: inout NavigationSessionSummary) in row.turnEndedAt = "2024-02-30T00:00:00Z" },
         { (row: inout NavigationSessionSummary) in row.lastMessage = String(repeating: "m", count: 201) },
         { (row: inout NavigationSessionSummary) in
@@ -300,6 +304,8 @@ import Testing
             row.approvalTarget = String(repeating: "😀", count: 512)
             row.runningJobIntent = String(repeating: "😀", count: SessionActivityRules.maxIntentCodePoints)
             row.question = NavigationQuestion(text: "q", options: ["1", "2", "3", "4", "5"], count: 3)
+            row.tasks = NavigationTaskProgress(total: 9_007_199_254_740_991, done: 9_007_199_254_740_990, cancelled: 1)
+            row.watchCount = 9_007_199_254_740_991
         }
         guard case .snapshot(_, let graph) = try decode(live, NavFixture.response(live, sessions: [row])) else {
             Issue.record("not a snapshot")

@@ -150,22 +150,30 @@ public struct PendingRows: Hashable, Sendable {
         let inputs = pending + projectedPromotions
         let content = QueuedMessageInputs(projected, local: pending)
         let promoted = Set(inputs.compactMap(\.promotedEntryId))
-        let depth = queue?.depth ?? 0
+        let depth = min(max(queue?.depth ?? 0, 0), maxWireCount)
         let held = (statusType == "idle" || statusType == "systemError") && depth > 0
-        for index in 0..<max(depth, 0) {
+        // An entry past the queue's id, mutation and text lists has nothing
+        // of its own to match or show, so past the first few of them, which
+        // can still be shown, the depth is only counted.
+        let listed = queue.map { queue in
+            [queue.ids, queue.clientMutationIds, queue.texts, queue.preview].map(\.count).max() ?? 0
+        } ?? 0
+        let built = min(depth, listed + shownQueuedLimit)
+        for index in 0..<built {
             let entryId = queue?.ids[safe: index] ?? ""
             let mutationId = queue?.clientMutationIds[safe: index]?.nonEmpty
             if let mutationId { queuedInputs.insert(mutationId) }
             if promoted.contains(entryId) { continue }
             let items = content.attachments(entry: entryId, mutation: mutationId)
             let text = queue?.texts[safe: index]?.nonEmpty ?? queue?.preview[safe: index] ?? ""
-            let attachments = (queue?.imageCounts[safe: index] ?? 0) + (queue?.fileCounts[safe: index] ?? 0)
+            let (attachments, overflow) = (queue?.imageCounts[safe: index] ?? 0)
+                .addingReportingOverflow(queue?.fileCounts[safe: index] ?? 0)
             rows.append(
                 PendingRow(
                     id: "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)",
                     state: held ? .held : .queued,
                     text: text,
-                    attachmentCount: max(attachments, items.count), attachmentItems: items,
+                    attachmentCount: max(overflow ? 0 : attachments, items.count), attachmentItems: items,
                     origin: .queue(index: index, entryId: entryId),
                     clientMutationId: mutationId
                 ))
@@ -191,6 +199,7 @@ public struct PendingRows: Hashable, Sendable {
             }
             shown.append(row)
         }
+        queued += depth - built
         self.shown = shown
         self.moreQueued = max(0, queued - shownQueuedLimit)
     }

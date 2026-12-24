@@ -403,6 +403,27 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.moreQueued == 2)
     }
 
+    @Test func aLongQueueShowsThreeAndCountsTheRest() {
+        let ids = (0..<500).map { "q\($0)" }
+        let rows = PendingRows(queue: QueueState(depth: 500, ids: ids), statusType: "active", pending: [])
+        #expect(rows.shown.map(\.id) == ["queue:q0", "queue:q1", "queue:q2"])
+        #expect(rows.moreQueued == 497)
+    }
+
+    @Test func aDepthPastTheListedEntriesIsCountedWithoutARowEach() {
+        let rows = PendingRows(
+            queue: QueueState(depth: .max, ids: ["a"]), statusType: "active",
+            pending: [PendingInput(id: "m", text: "x", attachmentCount: 0, delivery: .queued)])
+        #expect(rows.shown.map(\.id) == ["queue:a", "queue:index-1", "queue:index-2"])
+        #expect(rows.moreQueued > 1_000_000)
+    }
+
+    @Test func attachmentCountsTooLargeToAddAreMissing() {
+        let rows = PendingRows(
+            queue: QueueState(depth: 1, ids: ["a"], imageCounts: [.max], fileCounts: [1]), statusType: "active", pending: [])
+        #expect(rows.shown.map(\.attachmentCount) == [0])
+    }
+
     /// Every message that waits is drawn by the dock or by the transcript,
     /// never both and never neither.
     @Test(arguments: [true, false]) func aWaitingMessageIsInOnePlace(dockShowsWaiting: Bool) {

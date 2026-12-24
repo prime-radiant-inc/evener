@@ -17,7 +17,7 @@ public enum SessionEntityLink: Hashable, Sendable {
             case "session" where isValidTranscriptRef(value): self = .session(value)
             case "task":
                 guard value.first != "0", value.utf8.allSatisfy({ (48...57).contains($0) }),
-                      let number = Int(value), (1...9_007_199_254_740_991).contains(number) else { return nil }
+                      let number = Int(value), (1...maxWireCount).contains(number) else { return nil }
                 self = .task(number)
             case "job":
                 guard case let .job(id, owner) = Self(rawID: value) else { return nil }

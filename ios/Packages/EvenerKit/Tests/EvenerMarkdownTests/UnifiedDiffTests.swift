@@ -87,6 +87,19 @@ import Testing
         #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
     }
 
+    @Test func hunkStartsPastAnyRealFileClassifyWithoutNumbers() {
+        for header in ["@@ -9223372036854775807,0 +1,1 @@", "@@ -9223372036854775807,5 +1,1 @@", "@@ -1,1 +9223372036854775806 @@"] {
+            let diff = UnifiedDiff(parsing: header + "\n-gone\n+here\n same\n")
+            #expect(shape(diff) == [.hunkHeader, .removed, .added, .context])
+            #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
+        }
+    }
+
+    @Test func hunksDeepInALargeFileKeepTheirNumbers() {
+        let diff = UnifiedDiff(parsing: "@@ -1999999,2 +1999999,2 @@\n keep\n-old\n+new\n")
+        #expect(diff.lines.map { [$0.oldNumber, $0.newNumber] } == [[nil, nil], [1_999_999, 1_999_999], [2_000_000, nil], [nil, 2_000_000]])
+    }
+
     @Test func aScopedPatchUsesItsHintAsTextEvenWhenItLooksLikeLineNumbers() {
         let diff = UnifiedDiff(parsing: "*** Begin Patch\n*** Update File: example.diff\n@@ -5,0 +6,2 @@\n+one\n+two\n*** End Patch\n")
         #expect(shape(diff) == [.fileHeader, .fileHeader, .hunkHeader, .added, .added, .fileHeader])

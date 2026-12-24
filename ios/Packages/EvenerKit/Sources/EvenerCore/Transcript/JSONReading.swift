@@ -6,6 +6,10 @@ import Foundation
 // parseJSONObject). Every reader degrades to "absent" rather than throwing,
 // because none of this JSON has a shape the client controls.
 
+/// The largest integer a JavaScript client reads exactly: the hub's bound on
+/// every count it sends.
+let maxWireCount = 9_007_199_254_740_991
+
 extension JSONValue {
     /// The members when this is an object.
     var objectMembers: [String: JSONValue]? {
