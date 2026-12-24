@@ -3,7 +3,6 @@ package agent
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -83,8 +82,11 @@ type delegateTreeController struct {
 	// delegate carries the empty id, so a membership walk never follows a
 	// ""-keyed edge. Guarded by mu.
 	delegateChildren map[string]map[string]struct{}
-	shellEvidence    shellEvidenceMemo
-	activityKeys     []sessionActivityKey
+	// settledStatuses keeps the roster status of each delegate with no live
+	// state and no open run. Guarded by mu; see sessionSubtreeStatuses.
+	settledStatuses map[string]settledDelegateStatus
+	shellEvidence   shellEvidenceMemo
+	activityKeys    []sessionActivityKey
 	// Accepted journal sequences fence activity membership independently of the creation clock.
 	activityAdmissions map[string]uint64
 	activityAdmission  uint64
@@ -1571,18 +1573,51 @@ func (c *delegateTreeController) Snapshot() delegateUpdatePlan {
 	return delegateUpdatePlan{rows: c.captureDelegateSnapshotsLocked(ids)}
 }
 
-// sessionSubtreeSnapshot captures, in id order, the delegates in sessionID's
-// subtree (sessionSubtreeDelegateIDs): a session's own delegate roster.
-func (c *delegateTreeController) sessionSubtreeSnapshot(sessionID string) []delegateSnapshot {
+// settledDelegateStatus is a delegate's status and the aggregate it projects.
+type settledDelegateStatus struct {
+	aggregate *delegatestore.Aggregate
+	status    DelegateStatusInfo
+}
+
+// sessionSubtreeStatuses projects, in id order, the delegates in sessionID's
+// subtree (sessionSubtreeDelegateIDs): a session's own delegate roster. The
+// status of a delegate that is not running is a function of its aggregate
+// alone, and the store replaces an aggregate whenever it changes, so that
+// status is projected once per aggregate. Rows share what they point at with
+// later samples and are read-only.
+func (c *delegateTreeController) sessionSubtreeStatuses(now time.Time, sessionID string) []DelegateStatusInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.captureDelegateSnapshotsLocked(sessionSubtreeDelegateIDs(c.durable, sessionID))
+	ids := sessionSubtreeDelegateIDs(c.durable, sessionID)
+	if len(ids) == 0 {
+		return nil
+	}
+	if c.settledStatuses == nil {
+		c.settledStatuses = make(map[string]settledDelegateStatus)
+	}
+	statuses := make([]DelegateStatusInfo, 0, len(ids))
+	for _, id := range ids {
+		aggregate := c.durable[id]
+		settled := c.live[id] == nil && !aggregate.CurrentRunOpen
+		if kept, ok := c.settledStatuses[id]; settled && ok && kept.aggregate == aggregate {
+			statuses = append(statuses, kept.status)
+			continue
+		}
+		status := delegateStatusInfoFromSnapshot(now, c.rootSessionID, c.captureDelegateSnapshotLocked(id))
+		if settled {
+			c.settledStatuses[id] = settledDelegateStatus{aggregate: aggregate, status: status}
+		} else {
+			delete(c.settledStatuses, id)
+		}
+		statuses = append(statuses, status)
+	}
+	return statuses
 }
 
 // snapshotsForChildSession captures, in id order, only the delegates whose
 // descriptor names childSessionID. The per-child drive gates ask for one
 // child's row every round, so capturing the whole tree here would make a
-// round cost O(children^2) deep copies.
+// round cost O(children^2) copies.
 func (c *delegateTreeController) snapshotsForChildSession(childSessionID string) []delegateSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1774,6 +1809,9 @@ func delegateDisplayIntent(live, folded string) string {
 	return folded
 }
 
+// captureDelegateSnapshot projects one aggregate. The store replaces an
+// aggregate an event reaches and never edits one in place, so the snapshot
+// shares its terminal packet, which is read-only to every holder.
 func captureDelegateSnapshot(aggregate *delegatestore.Aggregate) delegateSnapshot {
 	lifecycle := delegateLifecycleRunning
 	if aggregate.Phase == delegatestore.PhaseIdle || aggregate.Phase == delegatestore.PhaseClosed {
@@ -1807,23 +1845,7 @@ func captureDelegateSnapshot(aggregate *delegatestore.Aggregate) delegateSnapsho
 		pendingStopSeq:             aggregate.PendingStopSeq,
 		pendingStopAt:              aggregate.PendingStopAt,
 		lastOutcome:                outcome,
-		latestPacket:               cloneStableTerminalPacket(aggregate.LatestPacket),
+		latestPacket:               aggregate.LatestPacket,
 		latestIntent:               aggregate.LatestIntent,
 	}
-}
-
-func cloneStableTerminalPacket(packet *delegatestore.TerminalPacket) *delegatestore.TerminalPacket {
-	if packet == nil {
-		return nil
-	}
-	clone := *packet
-	clone.Message = append(json.RawMessage(nil), packet.Message...)
-	clone.StructuredResult = append(json.RawMessage(nil), packet.StructuredResult...)
-	clone.Warnings = append([]string(nil), packet.Warnings...)
-	clone.Metadata = append(json.RawMessage(nil), packet.Metadata...)
-	if packet.StructuredResultValid != nil {
-		valid := *packet.StructuredResultValid
-		clone.StructuredResultValid = &valid
-	}
-	return &clone
 }

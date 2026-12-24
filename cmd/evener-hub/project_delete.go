@@ -1141,6 +1141,12 @@ func removeFlatProjectSessionArtifacts(sessionsDir, sessionID string) error {
 			return err
 		}
 	}
+	// A reader of the transcript may have left a checkpoint after the listing.
+	// The transcript is gone by now, so one written later removes itself.
+	checkpoint := filepath.Join(sessionsDir, sessionID+schema.SessionTranscriptSuffix+schema.SessionAttentionCheckpointSuffix)
+	if err := removeProjectSessionFile(checkpoint); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	return nil
 }
 

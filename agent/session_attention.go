@@ -74,7 +74,7 @@ func readDelegateAttentionFoldConsuming(path, expectedSessionID string) (delegat
 		return delegateAttentionFold{}, 0, fmt.Errorf("open delegate attention transcript: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	return extendDelegateAttentionFoldFrom(f, 0, newDelegateAttentionFold(), expectedSessionID)
+	return extendDelegateAttentionFoldFrom(f, 0, newDelegateAttentionFold(), expectedSessionID, nil)
 }
 
 // extendDelegateAttentionFoldFrom folds the complete lines r yields onto
@@ -82,8 +82,9 @@ func readDelegateAttentionFoldConsuming(path, expectedSessionID string) (delegat
 // byte zero it reads and checks the header first; from anywhere else the
 // header was checked by the read that produced prior. It reports the offset
 // through the last complete line, the contract readDelegateAttentionFoldConsuming
-// documents.
-func extendDelegateAttentionFoldFrom(r io.Reader, from int64, prior delegateAttentionFold, expectedSessionID string) (delegateAttentionFold, int64, error) {
+// documents. keep, when set, is shown the header line and every line the fold
+// acts on.
+func extendDelegateAttentionFoldFrom(r io.Reader, from int64, prior delegateAttentionFold, expectedSessionID string, keep func(line []byte)) (delegateAttentionFold, int64, error) {
 	reader := bufio.NewReaderSize(r, 64*1024)
 	headerRead := from > 0
 	consumed := from
@@ -113,6 +114,9 @@ func extendDelegateAttentionFoldFrom(r io.Reader, from int64, prior delegateAtte
 				return delegateAttentionFold{}, 0, fmt.Errorf("delegate attention transcript session %q, want %q", header.SessionID, expectedSessionID)
 			}
 			headerRead = true
+			if keep != nil {
+				keep(line)
+			}
 			continue
 		}
 		entry, err := transcript.DecodeEntry(line)
@@ -127,6 +131,9 @@ func extendDelegateAttentionFoldFrom(r io.Reader, from int64, prior delegateAtte
 		if err := fold.apply(entry.Turn); err != nil {
 			return delegateAttentionFold{}, 0, err
 		}
+		if keep != nil && bearsAttention(entry.Turn) {
+			keep(line)
+		}
 	}
 	if !headerRead {
 		return delegateAttentionFold{}, 0, errors.New("delegate attention transcript has no header")
@@ -139,7 +146,7 @@ func extendDelegateAttentionFoldFrom(r io.Reader, from int64, prior delegateAtte
 // the bytes it consumed, the foldcache Extend contract's toOffset. A package
 // var, like scanDelegateJournal and scanJobJournal in jobs_activity_past.go, so
 // tests can count fold computations without instrumenting the filesystem.
-var readExistingDelegateAttentionFoldCompute = readDelegateAttentionFoldConsuming
+var readExistingDelegateAttentionFoldCompute = readCheckpointedAttentionFold
 
 // delegateAttentionFoldCacheEntries bounds the read-path fold memo by number of
 // distinct transcripts retained. One memo entry holds one delegateAttentionFold
@@ -172,10 +179,10 @@ type delegateAttentionFoldMemo struct {
 var delegateAttentionFoldCache = foldcache.New[delegateAttentionFoldMemo](delegateAttentionFoldCacheEntries)
 
 // extendDelegateAttentionFold is the Extend delegateAttentionFoldCache reads a
-// transcript through. Every call refolds from byte zero and fromOffset/prior go
-// unused, although the fold itself could resume (extendDelegateAttention is a
-// left fold); the cache pays for itself by skipping the read entirely while a
-// transcript is unchanged, the hot case in the per-click status sweeps. The
+// transcript through. fromOffset and prior go unused: a changed transcript is
+// read from its checkpoint, when it has one, and the cache pays for itself by
+// skipping the read entirely while a transcript is unchanged, the hot case in
+// the per-click status sweeps. The
 // ctx an Extend call runs with is detached from every caller by
 // foldcache.Get, so there is no cancellation to check mid-read.
 func extendDelegateAttentionFold(expectedSessionID string) foldcache.Extend[delegateAttentionFoldMemo] {
@@ -2484,7 +2491,7 @@ func (c *delegateAttentionFoldCursor) read(path, sessionID string) (delegateAtte
 	if !info.Mode().IsRegular() {
 		// Only a regular file has offsets to resume from; anything else is
 		// folded as a stream, from its start, every time.
-		fold, _, err := extendDelegateAttentionFoldFrom(f, 0, newDelegateAttentionFold(), sessionID)
+		fold, _, err := extendDelegateAttentionFoldFrom(f, 0, newDelegateAttentionFold(), sessionID, nil)
 		return fold, err
 	}
 	from, prior := int64(0), newDelegateAttentionFold()
@@ -2494,7 +2501,7 @@ func (c *delegateAttentionFoldCursor) read(path, sessionID string) (delegateAtte
 			return delegateAttentionFold{}, fmt.Errorf("seek delegate attention transcript: %w", err)
 		}
 	}
-	fold, consumed, err := extendDelegateAttentionFoldFrom(f, from, prior, sessionID)
+	fold, consumed, err := extendDelegateAttentionFoldFrom(f, from, prior, sessionID, nil)
 	if err != nil {
 		return delegateAttentionFold{}, err
 	}

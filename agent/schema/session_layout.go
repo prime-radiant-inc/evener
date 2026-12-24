@@ -14,6 +14,9 @@ const SessionsSubdir = "sessions"
 const (
 	// SessionTranscriptSuffix names a session's transcript JSONL.
 	SessionTranscriptSuffix = ".transcript.jsonl"
+	// SessionAttentionCheckpointSuffix follows a transcript's name in the
+	// checkpoint of its delegate attention, which is derived from it.
+	SessionAttentionCheckpointSuffix = ".attention"
 	// SessionMetaSuffix names a session's meta.json snapshot.
 	SessionMetaSuffix = ".meta.json"
 	// SessionMetaLockSuffix names the cross-process lock beside the meta.json.
@@ -30,11 +33,13 @@ const sessionDelegateJournalName = "delegates.jsonl"
 
 // SessionArtifactSuffixes lists every flat file a session owns that goes away
 // with it. The tombstone (SessionMetaTombstoneSuffix) is excluded: it must
-// outlive the removal.
+// outlive the removal. A transcript goes before the checkpoint derived from it,
+// so a reader that writes a checkpoint in between finds the transcript gone.
 var SessionArtifactSuffixes = []string{
 	SessionMetaSuffix,
 	SessionMetaLockSuffix,
 	SessionTranscriptSuffix,
+	SessionTranscriptSuffix + SessionAttentionCheckpointSuffix,
 	SessionAPILogSuffix,
 	SessionLogSuffix,
 	SessionLivelockSuffix,

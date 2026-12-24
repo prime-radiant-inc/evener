@@ -487,9 +487,11 @@ func TestMemHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.MemProfileRate = 4096
-	// main tunes the collector before serve runs, and the harness starts serve
-	// itself, so it applies the same tuning to report a real daemon's heap.
+	// main tunes the collector, limits processors and returns quiet memory around
+	// serve, and the harness starts serve itself, so it applies the same tuning to report a real daemon's heap.
 	tuneGCTarget(debug.SetGCPercent)
+	limitServeProcs(runtime.GOMAXPROCS)
+	defer startQuietRelease()()
 	// The expected protocol comes from the chosen variant, never from the
 	// adapter: otherwise deleting the modern variant's note would also empty
 	// what the verifier expects.

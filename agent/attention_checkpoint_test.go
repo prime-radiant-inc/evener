@@ -1,0 +1,163 @@
+package agent
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/llm"
+)
+
+const checkpointSession = "checkpoint-session"
+
+func appendCheckpointTurns(t *testing.T, path string, turns ...schema.Turn) {
+	t.Helper()
+	open := func() (*transcript.Writer, error) {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return transcript.NewWriter(path, transcript.Header{SessionID: checkpointSession})
+		}
+		writer, _, _, err := transcript.OpenWriterForRestore(path, checkpointSession, nil)
+		return writer, err
+	}
+	writer, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range turns {
+		if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func attentionTurn(id string) schema.Turn {
+	turn := schema.NewTurn(schema.TurnSteering, llm.User("owed "+id))
+	turn.AttentionID = id
+	return turn
+}
+
+func resolutionTurn(id string) schema.Turn {
+	turn := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
+	turn.AttentionResolution = &schema.AttentionResolutionInfo{AttentionID: id, Disposition: string(delegateAttentionConsumed)}
+	return turn
+}
+
+// newCheckpointedTranscript writes a transcript long enough to earn a
+// checkpoint and reads it once, so its checkpoint exists.
+func newCheckpointedTranscript(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "child"+schema.SessionTranscriptSuffix)
+	filler := schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("x", attentionCheckpointMinBytes)))
+	appendCheckpointTurns(t, path, attentionTurn("first"), filler, attentionTurn("second"), resolutionTurn("first"))
+	requireCheckpointedFold(t, path)
+	return path
+}
+
+// requireCheckpointedFold requires a checkpointed read of path to answer what a
+// read of the whole transcript answers, and returns the offset both reached.
+func requireCheckpointedFold(t *testing.T, path string) int64 {
+	t.Helper()
+	want, wantConsumed, wantErr := readDelegateAttentionFoldConsuming(path, checkpointSession)
+	got, consumed, err := readCheckpointedAttentionFold(path, checkpointSession)
+	if (err != nil) != (wantErr != nil) {
+		t.Fatalf("checkpointed read error = %v, whole read error = %v", err, wantErr)
+	}
+	if consumed != wantConsumed || !reflect.DeepEqual(got, want) {
+		t.Fatalf("checkpointed read = %+v at %d, want %+v at %d", got, consumed, want, wantConsumed)
+	}
+	return consumed
+}
+
+// checkpointResumesAt returns the offset a read of path would start from.
+func checkpointResumesAt(t *testing.T, path string) int64 {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loadAttentionCheckpoint(path, f, info, checkpointSession).offset
+}
+
+func TestAttentionCheckpointSparesWhatWasAlreadyRead(t *testing.T) {
+	path := newCheckpointedTranscript(t)
+	end := requireCheckpointedFold(t, path)
+	if got := checkpointResumesAt(t, path); got != end {
+		t.Errorf("an unchanged transcript of %d bytes is read from %d", end, got)
+	}
+	appendCheckpointTurns(t, path, resolutionTurn("second"), attentionTurn("third"))
+	if got := checkpointResumesAt(t, path); got != end {
+		t.Errorf("a transcript grown past %d is read from %d", end, got)
+	}
+	requireCheckpointedFold(t, path)
+}
+
+// A checkpoint is derived data: whatever happens to it or to the transcript it
+// describes, the transcript decides the answer.
+func TestAttentionCheckpointNeverOverridesTheTranscript(t *testing.T) {
+	lastLine := func(b []byte) int { return bytes.LastIndexByte(b[:len(b)-1], '\n') + 1 }
+	reword := func(b []byte) []byte { return bytes.Replace(b, []byte("owed second"), []byte("owed secund"), 1) }
+	checkpoint := attentionCheckpointPath
+	transcriptFile := func(path string) string { return path }
+	for name, damage := range map[string]struct {
+		file   func(path string) string
+		change func([]byte) []byte
+	}{
+		"checkpoint cut short":    {checkpoint, func(b []byte) []byte { return b[:len(b)-20] }},
+		"checkpoint emptied":      {checkpoint, func([]byte) []byte { return nil }},
+		"checkpoint line altered": {checkpoint, reword},
+		"transcript truncated":    {transcriptFile, func(b []byte) []byte { return b[:lastLine(b)] }},
+		"transcript rewritten":    {transcriptFile, reword},
+		"transcript replaced by a longer one": {transcriptFile, func(b []byte) []byte {
+			b = bytes.ReplaceAll(b, []byte(`"first"`), []byte(`"other"`))
+			return append(b, b[lastLine(b):]...)
+		}},
+		"transcript damaged": {transcriptFile, func(b []byte) []byte { return append(b, "{\"kind\":17}\n"...) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := newCheckpointedTranscript(t)
+			file := damage.file(path)
+			before, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := damage.change(bytes.Clone(before))
+			if bytes.Equal(before, after) {
+				t.Fatal("the damage changed nothing")
+			}
+			if err := os.WriteFile(file, after, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			requireCheckpointedFold(t, path)
+			requireCheckpointedFold(t, path)
+		})
+	}
+}
+
+func TestAttentionCheckpointBelongsToItsSession(t *testing.T) {
+	path := newCheckpointedTranscript(t)
+	if _, _, err := readCheckpointedAttentionFold(path, "another-session"); err == nil {
+		t.Fatal("a checkpoint answered for a session its transcript does not name")
+	}
+}
+
+func TestShortTranscriptsGetNoAttentionCheckpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "child"+schema.SessionTranscriptSuffix)
+	appendCheckpointTurns(t, path, attentionTurn("first"))
+	requireCheckpointedFold(t, path)
+	if _, err := os.Stat(attentionCheckpointPath(path)); !os.IsNotExist(err) {
+		t.Fatalf("checkpoint of a short transcript: stat error = %v, want none written", err)
+	}
+}

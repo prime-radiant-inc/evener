@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -146,7 +147,8 @@ func applyWithProjectionRevisions(state State, event Event) error {
 // touchedDelegates lists every aggregate applyEvent may write for event. Most
 // events reach only their own delegate; resumability closure and a subtree
 // stop request reach the target and its descendants; a subtree stop
-// completion rewrites every aggregate's pending deliveries. The kinds that
+// completion reaches the delegates the stop covered and any delegate holding a
+// delivery one of them owns. The kinds that
 // walk the whole state also list its nil entries, so Apply rejects them
 // before an apply function dereferences one.
 func touchedDelegates(state State, event Event) []string {
@@ -160,9 +162,12 @@ func touchedDelegates(state State, event Event) []string {
 		}
 		return ids
 	case EventDelegateSubtreeStopCompleted:
-		ids := make([]string, 0, len(state))
-		for id := range state {
-			ids = append(ids, id)
+		requestSeq := event.SubtreeStopCompleted.RequestSeq
+		var ids []string
+		for id, aggregate := range state {
+			if aggregate == nil || aggregate.PendingStopSeq == requestSeq || holdsDeliveryOwnedByStop(state, aggregate, requestSeq) {
+				ids = append(ids, id)
+			}
 		}
 		return ids
 	case EventDelegateAdmissionRecorded:
@@ -172,6 +177,15 @@ func touchedDelegates(state State, event Event) []string {
 	default:
 		return []string{event.DelegateID}
 	}
+}
+
+// holdsDeliveryOwnedByStop reports whether a delivery pending on aggregate is
+// owned by a delegate the stop request covers.
+func holdsDeliveryOwnedByStop(state State, aggregate *Aggregate, requestSeq uint64) bool {
+	return slices.ContainsFunc(aggregate.PendingDeliveries, func(delivery PendingDelivery) bool {
+		owner := state[delivery.OwnerDelegateID]
+		return owner != nil && owner.PendingStopSeq == requestSeq
+	})
 }
 
 // eventKindSpec is the single per-kind description of a delegate journal
@@ -607,6 +621,11 @@ func applySubtreeStopCompleted(state State, event Event) error {
 	}
 
 	for _, aggregate := range state {
+		// Any other aggregate is shared with the accepted state, and the filter
+		// below works in place.
+		if !holdsDeliveryOwnedByStop(state, aggregate, payload.RequestSeq) {
+			continue
+		}
 		kept := aggregate.PendingDeliveries[:0]
 		for _, delivery := range aggregate.PendingDeliveries {
 			if covered[delivery.OwnerDelegateID] {

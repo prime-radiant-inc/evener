@@ -15,8 +15,9 @@ import (
 // error itself, so none of the sequential scan's guarantees move.
 
 // resumeDecodeMaxWorkers caps the decode pool. The decode is memory-bandwidth
-// bound well before a wide host's core count, and each worker holds one raw
-// entry line, so this cap bounds what the pool costs the rest of the process.
+// bound well before a wide host's core count, and each worker holds one batch
+// of raw entry lines, so this cap bounds what the pool costs the rest of the
+// process.
 const resumeDecodeMaxWorkers = 16
 
 // resumeDecodeInFlightBytes bounds the raw entry lines the scan holds for
@@ -25,6 +26,12 @@ const resumeDecodeMaxWorkers = 16
 // once the budget is otherwise empty (see resumeDecodeBudget.acquire), because
 // DefaultMaxLineBytes allows one 128 MB record.
 const resumeDecodeInFlightBytes = 64 << 20
+
+// resumeDecodeBatchBytes is how many bytes of entry lines the scan gathers
+// before it hands them to a worker. Most entries are a few kilobytes and decode
+// faster than a goroutine wakes, so a handoff per line costs more than the
+// decode it buys.
+const resumeDecodeBatchBytes = 256 << 10
 
 // resumeDecodeSeam, when non-nil, is told each time a worker enters (true) and
 // leaves (false) the decode of one line. Test seam only, nil in production: it
@@ -86,18 +93,20 @@ func (b *resumeDecodeBudget) release(n int64) {
 	b.mu.Unlock()
 }
 
-// resumeDecodeJob is one entry line, at the file-order index the scan read it
-// at, handed to a worker.
-type resumeDecodeJob struct {
+// resumeDecodeBatch is a run of consecutive entry lines handed to a worker.
+// index is the batch's own place in file order, and size its lines' bytes.
+type resumeDecodeBatch struct {
 	index int
-	line  []byte
+	size  int64
+	lines [][]byte
 }
 
-// resumeDecodeResult is one decoded entry and the index it belongs at.
+// resumeDecodeResult is one decoded batch: its entries in file order and the
+// first error among them.
 type resumeDecodeResult struct {
-	index int
-	entry Entry
-	err   error
+	index   int
+	entries []Entry
+	err     error
 }
 
 // resumeDecoder decodes a resume scan's entry lines on a bounded pool of
@@ -105,7 +114,7 @@ type resumeDecodeResult struct {
 // entries in that order with the first file-order error; neither property
 // depends on which worker finished first, and no worker outlives finish.
 type resumeDecoder struct {
-	jobs      chan resumeDecodeJob
+	jobs      chan resumeDecodeBatch
 	results   chan resumeDecodeResult
 	budget    *resumeDecodeBudget
 	workers   sync.WaitGroup
@@ -122,8 +131,8 @@ type resumeDecoder struct {
 	supersede  func(*Entry)
 	superseded int
 
-	// next is the submitting scanner's alone.
-	next int
+	// batch is the run being gathered. It is the submitting scanner's alone.
+	batch resumeDecodeBatch
 }
 
 func newResumeDecoder(workers int, supersede func(*Entry)) *resumeDecoder {
@@ -131,7 +140,7 @@ func newResumeDecoder(workers int, supersede func(*Entry)) *resumeDecoder {
 		workers = 1
 	}
 	d := &resumeDecoder{
-		jobs:    make(chan resumeDecodeJob, workers),
+		jobs:    make(chan resumeDecodeBatch, workers),
 		results: make(chan resumeDecodeResult, workers),
 		budget:  newResumeDecodeBudget(),
 		// entries is non-nil even for a header-only transcript: the
@@ -149,12 +158,28 @@ func newResumeDecoder(workers int, supersede func(*Entry)) *resumeDecoder {
 	return d
 }
 
-// submit hands line, the next entry line in file order, to a worker. The
-// caller must not touch line afterwards.
+// submit adds line, the next entry line in file order, to the batch being
+// gathered and hands a full batch to a worker. Only a handed-over batch is
+// charged to the budget, so the one being gathered never reaches the size of a
+// batch. The caller must not touch line afterwards.
 func (d *resumeDecoder) submit(line []byte) {
-	d.budget.acquire(int64(len(line)))
-	d.jobs <- resumeDecodeJob{index: d.next, line: line}
-	d.next++
+	if d.batch.size+int64(len(line)) > resumeDecodeBatchBytes {
+		d.flush()
+	}
+	d.batch.lines = append(d.batch.lines, line)
+	d.batch.size += int64(len(line))
+	if d.batch.size >= resumeDecodeBatchBytes {
+		d.flush()
+	}
+}
+
+func (d *resumeDecoder) flush() {
+	if len(d.batch.lines) == 0 {
+		return
+	}
+	d.budget.acquire(d.batch.size)
+	d.jobs <- d.batch
+	d.batch = resumeDecodeBatch{index: d.batch.index + 1}
 }
 
 // finish closes the pool, waits for every worker and the collector, and
@@ -162,6 +187,7 @@ func (d *resumeDecoder) submit(line []byte) {
 // It is safe to call only after the last submit.
 func (d *resumeDecoder) finish() ([]Entry, error) {
 	d.closed.Do(func() {
+		d.flush()
 		close(d.jobs)
 		d.workers.Wait()
 		close(d.results)
@@ -174,24 +200,31 @@ func (d *resumeDecoder) work() {
 	startResumeDecoderGoroutine()
 	defer stopResumeDecoderGoroutine()
 	defer d.workers.Done()
-	for job := range d.jobs {
-		if resumeDecodeSeam != nil {
-			resumeDecodeSeam(true)
+	for batch := range d.jobs {
+		result := resumeDecodeResult{index: batch.index, entries: make([]Entry, len(batch.lines))}
+		for i, line := range batch.lines {
+			var err error
+			result.entries[i], err = decodeResumeLine(line)
+			if err != nil && result.err == nil {
+				result.err = err
+			}
+			// The raw line is free once it is decoded, whatever the decode said.
+			batch.lines[i] = nil
 		}
-		// decodeEntryOnePass, not DecodeEntry: one strict parse per record
-		// instead of DecodeEntry's boundary parse plus the whole-entry decode.
-		// The pool is where resume decodes, so this is where the second pass is
-		// saved; every guarantee the pool makes -- file order, the first file-
-		// order error, no worker outliving finish -- is the collector's, and is
-		// untouched by how a worker decodes.
-		entry, err := decodeEntryOnePass(job.line)
-		if resumeDecodeSeam != nil {
-			resumeDecodeSeam(false)
-		}
-		// The raw line is free once it is decoded, whatever the decode said.
-		d.budget.release(int64(len(job.line)))
-		d.results <- resumeDecodeResult{index: job.index, entry: entry, err: err}
+		d.budget.release(batch.size)
+		d.results <- result
 	}
+}
+
+// decodeResumeLine uses decodeEntryOnePass, not DecodeEntry: one strict parse
+// per record instead of DecodeEntry's boundary parse plus the whole-entry
+// decode.
+func decodeResumeLine(line []byte) (Entry, error) {
+	if resumeDecodeSeam != nil {
+		resumeDecodeSeam(true)
+		defer resumeDecodeSeam(false)
+	}
+	return decodeEntryOnePass(line)
 }
 
 // collect applies results in file order. pending holds the results that
@@ -211,13 +244,15 @@ func (d *resumeDecoder) collect() {
 				break
 			}
 			delete(pending, next)
-			if d.supersede != nil && ready.entry.Turn.Kind.IsCompaction() {
-				for ; d.superseded < len(d.entries); d.superseded++ {
-					d.supersede(&d.entries[d.superseded])
+			for _, entry := range ready.entries {
+				if d.supersede != nil && entry.Turn.Kind.IsCompaction() {
+					for ; d.superseded < len(d.entries); d.superseded++ {
+						d.supersede(&d.entries[d.superseded])
+					}
 				}
+				d.entries = append(d.entries, entry)
 			}
-			d.entries = append(d.entries, ready.entry)
-			if ready.err != nil && d.firstErr == nil {
+			if d.firstErr == nil {
 				d.firstErr = ready.err
 			}
 			next++
