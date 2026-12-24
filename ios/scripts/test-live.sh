@@ -41,11 +41,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-command -v timeout >/dev/null || {
-  echo "$SCRIPT_NAME: timeout is not installed. Install it with: brew install coreutils" >&2
-  exit 1
-}
-
 # The repository's own harness for a hub with a HOME of its own: the list of
 # what must be cleared lives there, so it cannot drift from this script.
 # shellcheck source=../../scripts/lib/e2e-lib.sh
@@ -55,8 +50,14 @@ run_dir="$ios_dir/build/hub"
 hub_log="$run_dir/hub.log"
 mkdir -p "$run_dir"
 
-echo "$SCRIPT_NAME: building the hub" >&2
-(cd "$repo_root" && go build -o "$run_dir/evener" ./cmd/evener) || {
+echo "$SCRIPT_NAME: building the hub and the tests" >&2
+(cd "$repo_root" && exec go build -o "$run_dir/evener" ./cmd/evener) &
+go_build=$!
+"$ios_dir/scripts/test-kit.sh" --build-only || {
+  kill "$go_build" 2>/dev/null || true
+  exit 1
+}
+wait "$go_build" || {
   echo "$SCRIPT_NAME: go build ./cmd/evener failed" >&2
   exit 1
 }
@@ -68,9 +69,10 @@ hub_processes() {
 }
 
 hub_pid=""
+limit_pid=""
 stop_hub() {
   [ -n "$hub_pid" ] || return 0
-  kill "$hub_pid" 2>/dev/null || true
+  kill "$limit_pid" "$hub_pid" 2>/dev/null || true
   wait "$hub_pid" 2>/dev/null || true
   hub_pid=""
   # The hub's children end with it; give them a moment before judging.
@@ -84,9 +86,12 @@ trap stop_hub EXIT INT TERM
 : >"$hub_log"
 (
   e2e_isolate_home "$run_dir"
-  exec timeout 1800 "$run_dir/evener" hub -addr 127.0.0.1:0 -evener "$run_dir/evener"
+  exec "$run_dir/evener" hub -addr 127.0.0.1:0 -evener "$run_dir/evener"
 ) >"$hub_log" 2>&1 &
 hub_pid=$!
+# Stops the hub when this script is killed before it can.
+perl -e 'sleep 1800; kill "TERM", $ARGV[0]' "$hub_pid" >/dev/null 2>&1 &
+limit_pid=$!
 e2e_wait_for_port "$hub_log" "$hub_pid" "hub"
 
 token_file="$run_dir/home/.local/state/evener/auth-token"
