@@ -436,7 +436,9 @@ describe("per-message fork affordance", () => {
     const positions: unknown[] = [];
     fake.on("evener/thread/history/items/fetch", (params) => {
       positions.push(...params.positions);
-      return { items: [] };
+      // A position with neither a body nor a missing mark is asked for again,
+      // so mark each one to keep this to a single request.
+      return { items: [], missingPositions: params.positions };
     });
     let called: unknown;
     fake.on("thread/fork", (params) => {
