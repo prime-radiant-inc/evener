@@ -7,10 +7,11 @@ import {
   snapshotResource,
 } from "@evener/appwire-client/state/navigation";
 import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
-import { describe, expect, test } from "vitest";
+import { renderHook } from "@testing-library/react";
+import { describe, expect, test, vi } from "vitest";
 import { navigationStore } from "../../stores/navigation/store";
 import { compareSessionsByOrder } from "../sessionOrder";
-import type { RailProject, RailSession } from "./railNodes";
+import { overrideLookup, type RailProject, type RailSession } from "./railNodes";
 import {
   holdProjectRows,
   projectRootKeyID,
@@ -18,6 +19,7 @@ import {
   projectWireSortKey,
   railResources,
 } from "./railResources";
+import { useProjectRootLoads } from "./useProjectRootLoads";
 
 function row(overrides: Partial<RailSession>): RailSession {
   return {
@@ -64,6 +66,31 @@ function projectCatalog(count: number) {
   }
   return { state: { ...navigationStore.getState(), resources }, load };
 }
+
+test("the root loader consults only expanded, nonempty projects on a catalog refresh", () => {
+  const { state, load } = projectCatalog(1);
+  load(
+    { resource: "catalog", catalog: "projects" },
+    {
+      projects: [
+        { key: "p0", name: "p0", session_count: 1, default_expanded: true },
+        { key: "p1", name: "p1", session_count: 1 },
+        { key: "p2", name: "p2", session_count: 0, default_expanded: true },
+      ],
+    },
+  );
+  const resources = railResources(state);
+  const previous = navigationStore.getState().resources;
+  navigationStore.setState({ resources: state.resources });
+  try {
+    const reads = vi.spyOn(state.resources, "get");
+    const { unmount } = renderHook(() => useProjectRootLoads(resources, "v3", overrideLookup(new Map()), "flat", ""));
+    unmount();
+    expect(reads.mock.calls).toEqual([[projectRootKeyID("p0", "")]]);
+  } finally {
+    navigationStore.setState({ resources: previous });
+  }
+});
 
 test("bounds page and catalog key reads on a warm projection", () => {
   const n = 32;

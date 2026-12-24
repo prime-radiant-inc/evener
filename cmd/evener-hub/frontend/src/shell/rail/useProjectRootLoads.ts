@@ -17,10 +17,9 @@ export function useProjectRootLoads(
 ) {
   const rootLoadsInFlight = useRef(new Set<string>());
   const rootGeneration = useRef("");
-  const loadID = useCallback((key: string) => projectRootKeyID(key, projectSortKey), [projectSortKey]);
   const loadProjectRoot = useCallback(
     (key: string) => {
-      const id = loadID(key);
+      const id = projectRootKeyID(key, projectSortKey);
       if (rootLoadsInFlight.current.has(id)) return;
       rootLoadsInFlight.current.add(id);
       const project = projectSortKey
@@ -30,7 +29,7 @@ export function useProjectRootLoads(
         .catch(() => undefined)
         .finally(() => rootLoadsInFlight.current.delete(id));
     },
-    [loadID, projectSortKey],
+    [projectSortKey],
   );
   const currentLoadProjectRoot = useRef(loadProjectRoot);
   const currentSortKey = useRef(projectSortKey);
@@ -61,25 +60,19 @@ export function useProjectRootLoads(
       rootGeneration.current = generation;
     }
     for (const project of allRailProjects(resources)) {
-      const id = loadID(project.key);
-      const scoped = selectProjectResource(project.key, projectSortKey || undefined)(navigationStore.getState());
+      if ((project.session_count ?? 0) === 0) continue;
       const expanded = projectLoadExpansionKeys(project, groupingMode).some((id) =>
         isExpanded(id, project.default_expanded ?? false),
       );
+      if (!expanded) continue;
       // "Loaded" is judged on the order this read names, not the project the
       // rail renders: while recent activity's root is in flight the rail shows
       // the default order's rows, and treating those as this key's rows would
       // never fetch the order the reader asked for.
-      if (
-        !expanded ||
-        (scoped !== undefined && (scoped.data !== null || scoped.error !== null)) ||
-        (project.session_count ?? 0) === 0 ||
-        scoped?.normalized?.presence === "gone" ||
-        rootLoadsInFlight.current.has(id)
-      )
-        continue;
+      const scoped = selectProjectResource(project.key, projectSortKey || undefined)(navigationStore.getState());
+      if (scoped && (scoped.data !== null || scoped.error !== null || scoped.normalized?.presence === "gone")) continue;
       loadProjectRoot(project.key);
     }
-  }, [navigationMode, resources, isExpanded, loadProjectRoot, groupingMode, loadID, projectSortKey]);
+  }, [navigationMode, resources, isExpanded, loadProjectRoot, groupingMode, projectSortKey]);
   return { rootLoadsInFlight, loadProjectRoot, projectRetryCallback };
 }
