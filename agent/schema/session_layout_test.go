@@ -84,9 +84,9 @@ func TestSessionArtifactsDirResolvesStateDir(t *testing.T) {
 // process's private stand-in root: owner-only, unpredictable, and shared by
 // every unpersisted session in the process.
 func TestUnpersistedSessionWorkDirIsUnderPrivateProcessRoot(t *testing.T) {
-	root, err := UnpersistedStateRoot()
+	root, err := unpersistedStateRoot()
 	if err != nil {
-		t.Fatalf("UnpersistedStateRoot: %v", err)
+		t.Fatalf("unpersistedStateRoot: %v", err)
 	}
 	if got, want := SessionWorkDir("", "sess_a"), filepath.Join(root, SessionsSubdir, "sess_a"); got != want {
 		t.Fatalf("SessionWorkDir(\"\") = %q, want %q", got, want)

@@ -80,35 +80,33 @@ func SessionDelegateJournalPath(stateDir, sessionID string) string {
 // SessionWorkDir returns the session's own directory under sessions/, where its
 // jobs, delegates journal, and worktrees live: <stateDir>/sessions/<sessionID>.
 // An unpersisted session (no durable state directory) keeps that directory under
-// UnpersistedStateRoot instead, so its files never resolve against the process
+// unpersistedStateRoot instead, so its files never resolve against the process
 // working directory or a directory another account can reach.
 func SessionWorkDir(stateDir, sessionID string) string {
 	return filepath.Join(SessionsDir(SessionStateRoot(stateDir)), sessionID)
 }
 
 // SessionStateRoot is the directory a session's work dir lives under: its
-// durable state directory, or UnpersistedStateRoot when it has none. When that
+// durable state directory, or unpersistedStateRoot when it has none. When that
 // root cannot be created the result is a path beneath os.DevNull, under which
 // nothing can be created or found.
 func SessionStateRoot(stateDir string) string {
 	if strings.TrimSpace(stateDir) != "" {
 		return stateDir
 	}
-	root, err := UnpersistedStateRoot()
+	root, err := unpersistedStateRoot()
 	if err != nil {
 		return filepath.Join(os.DevNull, "evener-unpersisted")
 	}
 	return root
 }
 
-// UnpersistedStateRoot is this process's stand-in state root for sessions
+// unpersistedStateRoot is this process's stand-in state root for sessions
 // without a durable state directory. os.MkdirTemp gives it an unpredictable
 // name and mode 0700, so no other account can read those sessions' job
 // journals or pre-create their directories. Every unpersisted session in the
 // process shares it, so a parent still finds its in-process delegates' jobs;
 // each session removes its own work dir when it closes.
-func UnpersistedStateRoot() (string, error) { return unpersistedStateRoot() }
-
 var unpersistedStateRoot = sync.OnceValues(func() (string, error) {
 	return os.MkdirTemp("", "evener-unpersisted-")
 })
