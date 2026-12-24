@@ -1134,6 +1134,77 @@ program written inside a string literal and built by a test, whose imports
 are text. Today the whole-tree tests cover the last case. A miss bounces a
 pull request in the merge queue, which still runs every lane.
 
+## The Shadow Gate
+
+A merge group builds nearly the same trees its pull requests and the group
+ahead of it already built, so most of its checks have already run on exactly
+the files they read. `cmd/evener-gate` works out which. **It decides nothing.**
+Every lane still runs, and two jobs of `ci.yml` beside the lanes write down what
+the gate would have done:
+
+- `gate-shadow-judge` starts with the lanes and says, for each check, whether
+  the gate would have reused an earlier result, waited for a run still going, or
+  run the check.
+- `gate-shadow-record` starts after the lanes, saves what this run proved, and
+  sets each decision beside the lane's real result. A check the gate would have
+  let through and that then failed is **missed**: it is a warning on the run and
+  `missed` in the record.
+
+No job needs either of them, a failure in them fails nothing, and a cancelled
+run does not wait for them. Runs of forks have neither job.
+
+**The words.** A *check* is one lane of the catalog: a job, or one cell of its
+matrix. Its *key* is a digest of everything its result can depend on: the
+engine's own source, the check's name, its job in `ci.yml`, and the path, mode
+and content of every input file. Keys come from a git tree alone; nothing is
+run. A *proof* is one job's outcome for one check and its key, taken from the
+conclusion GitHub gave the job. A check whose job is split over a matrix passed
+only if every part did. A job cancelled before its time limit proves nothing;
+one cancelled at the limit hung, and failed.
+
+**The rule.** A check would be reused only when its key has a proof that it
+passed, from a run of `ci.yml` on this repository's own branches, no more than
+72 hours old, and no proof that it failed. The age limit is there because a key
+does not cover the runner image, the network or the clock. A check that both
+passed and failed on one key is *disputed* and would run, so a retry cannot hide
+a flake. A check that a run still going is proving would wait for that run's
+job, and run after any end of it but a pass. Everything else would run. A pull
+request is not judged by a merge group's passes, because a merge group checks
+less: `go-dependency-review` passes without looking, and `web-unit` and `tests`
+only warn about their time budgets.
+
+**Inputs** are placed by the rules of the previous section, with these
+differences. A path in a tree no lane compiles (`docs`, `docs-site`, `ios`,
+`specs`, `test/scenarios`, and documents at the repository root) is an input of
+the lanes whose Go or TypeScript source names it or a directory holding it, not
+of every lane. `web-unit` and `web-browser` build commands and run none of their
+tests, so those tests are not their inputs. `lint-repository` and
+`go-dependency-review` read everything. A symbolic link, what it leads to, a
+submodule, and `cmd/evener-cilanes` and `cmd/evener-gate` are inputs of every
+lane. `cmd/evener-gate/lanes.go` is this engine's own catalog, and
+`TestCatalogMatchesTheWorkflow` there holds it to `ci.yml`.
+
+**The files** are artifacts, and none of them is a cache:
+
+| Artifact | Holds | Kept |
+| --- | --- | --- |
+| `gate-verdict` | the decision on each check, with the run and job behind it | 4 days |
+| `gate-proofs` | what the run is proving, then what it proved | 4 days |
+| `gate-history` | the proofs of the recent runs, so a job reads one file and the few that are newer; pull requests read it and do not write it | 1 day |
+| `gate-shadow` | each decision beside the result, and what was missed | 30 days |
+
+Collect the records of the latest runs, or run a job's command by hand against
+a finished run from a checkout of the commit it tested:
+
+~~~sh
+gh api 'repos/OWNER/NAME/actions/artifacts?name=gate-shadow&per_page=100'
+GITHUB_REPOSITORY=OWNER/NAME GITHUB_RUN_ID=ID go run ./cmd/evener-gate/bin record --out DIR
+~~~
+
+**What cannot be read stops the command**, which then writes no verdict: an
+answer GitHub does not give, a job list that lacks a job or an attempt, or a
+document of this engine that is damaged. The missing part could be a failure.
+
 ## CI Caches
 
 GitHub gives the repository 10GB of Actions cache. Past that it evicts the

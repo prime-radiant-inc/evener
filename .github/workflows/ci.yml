@@ -1181,3 +1181,113 @@ jobs:
             exit 1
           fi
           test "$posted" -gt 0
+
+  # The shadow gate (docs/developing-evener/testing.md, "The Shadow Gate").
+  # Beside the lanes, judge says which of them the merge gate would have
+  # skipped because earlier runs already proved them, and after the lanes,
+  # record saves what this run proved and sets each decision beside the lane's
+  # real result. It decides nothing: no job needs either one, a failure in
+  # them fails nothing, and a cancelled run does not wait for them. They keep
+  # their files as artifacts and leave the caches alone.
+  gate-shadow-judge:
+    if: ${{ github.event.pull_request.head.repo.fork != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        continue-on-error: true
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        continue-on-error: true
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - name: Judge this tree by the proofs of earlier runs
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./cmd/evener-gate/bin judge --out "$RUNNER_TEMP/gate" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: gate-verdict
+          path: ${{ runner.temp }}/gate/verdict.json
+          retention-days: 4
+          overwrite: true
+
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: gate-proofs
+          path: ${{ runner.temp }}/gate/proofs.json
+          retention-days: 4
+          overwrite: true
+
+  gate-shadow-record:
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.fork != true }}
+    needs: [web-unit, web-browser, native, api-package, static-build, lint-golangci, lint-tagged, lint-repository, fuzz-checks, go-dependency-review, race-root-parts, race-module-shards, tests-parts, hub-integration, fuzz, gate-shadow-judge]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        continue-on-error: true
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        continue-on-error: true
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: gate-verdict
+          path: ${{ runner.temp }}/gate
+
+      - name: Record what this run proved
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./cmd/evener-gate/bin record --out "$RUNNER_TEMP/gate" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: gate-proofs
+          path: ${{ runner.temp }}/gate/proofs.json
+          retention-days: 4
+          overwrite: true
+
+      # Pull requests are the most runs, and their code is not reviewed yet.
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        with:
+          name: gate-history
+          path: ${{ runner.temp }}/gate/history.json
+          retention-days: 1
+          overwrite: true
+
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: gate-shadow
+          path: ${{ runner.temp }}/gate/shadow.json
+          retention-days: 30
+          overwrite: true
