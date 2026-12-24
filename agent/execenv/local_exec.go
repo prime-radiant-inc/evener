@@ -630,14 +630,14 @@ func (e *LocalExecutionEnvironment) DetachCommand(ctx context.Context, command, 
 	// session's end keeps for it — never the scratch, which a confined env's
 	// TMPDIR names.
 	// With no container, keep the inherited TMPDIR unless this env names scratch.
-	container := e.unsandboxedTmpDir()
-	dropTmpDir := container != "" || e.tmpDirNamesScratch()
+	container := e.unsandboxedTmpContainer()
+	dropTmpDir := container != nil || e.tmpDirNamesScratch()
 	env = slices.DeleteFunc(env, func(kv string) bool {
 		return strings.HasPrefix(kv, envvars.EVENERScratchDir.Name+"=") ||
 			(dropTmpDir && strings.HasPrefix(kv, envvars.TmpDir.Name+"="))
 	})
-	if container != "" {
-		env = append(env, envvars.TmpDir.Assignment(container))
+	if container != nil {
+		env = append(env, envvars.TmpDir.Assignment(container.Dir))
 	}
 	config := commandRuntimeConfig{
 		Dir:         dir,
@@ -656,9 +656,9 @@ func (e *LocalExecutionEnvironment) DetachCommand(ctx context.Context, command, 
 	}
 	pid := cmd.PID()
 	_ = nullDevice.Close()
-	e.scratchMu.Lock()
-	e.detachedSpawned = true
-	e.scratchMu.Unlock()
+	if container != nil {
+		container.usedByDetached.Store(true)
+	}
 	done := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()

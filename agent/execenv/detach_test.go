@@ -254,12 +254,12 @@ func TestDetachCommandTmpDirFallback(t *testing.T) {
 			}
 			want := map[string]string{"PATH": venvBin + string(os.PathListSeparator) + "/caller/bin", "KEEP": "unchanged", "OVERRIDE": "caller"}
 			if tc.container {
-				if env.unsandboxedTmp == nil {
+				if len(env.unsandboxedTmps) == 0 {
 					t.Fatal("temp container was not provisioned")
 				}
-				want["TMPDIR"] = env.unsandboxedTmp.Dir
+				want["TMPDIR"] = env.unsandboxedTmps[0].Dir
 			} else {
-				if !env.unsandboxedTmpFailed || env.unsandboxedTmp != nil {
+				if !env.unsandboxedTmpFailed || len(env.unsandboxedTmps) != 0 {
 					t.Fatal("fixture did not force actual temp provisioning failure")
 				}
 				if !tc.confined {
