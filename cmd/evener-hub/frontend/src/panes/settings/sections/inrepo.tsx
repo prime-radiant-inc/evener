@@ -41,6 +41,12 @@ function otherFiles(resolved: LaunchConfigResolved): OtherFile[] {
   return files.flatMap(({ status, ...rest }) => (status && status.trust !== "absent" ? [{ ...rest, status }] : []));
 }
 
+/** A file's path relative to the project directory, or whole when it lies outside. */
+function pathInProject(path: string, cwd: string): string {
+  const prefix = `${cwd.trim().replace(/\/+$/, "")}/`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
 const TRUST_NOTE: Record<string, string> = {
   untrusted: "Untrusted — review and approve below.",
   changed: "Trusted before, but the file has changed. Review and approve again.",
@@ -138,7 +144,7 @@ function RepositoryConfigContent({ host, cwd }: { host: string; cwd: string }) {
           status.others.map(({ file, purpose, status: other }) => (
             <section key={file} className={CLASS.status} data-file={file} data-state={other.trust}>
               <p className={CLASS.help}>
-                <code>.evener/{file}</code>: {purpose}
+                <code>{pathInProject(other.path, cwd)}</code>: {purpose}
               </p>
               <ResolvedStatus repo={other} trusting={trusting} onTrust={(hash) => handleTrust(hash, file)} />
             </section>

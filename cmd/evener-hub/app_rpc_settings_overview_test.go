@@ -854,6 +854,7 @@ mcp_configs = [".evener/more-mcp.json"]
 			for _, approved := range []bool{false, true} {
 				if approved {
 					approveLaunchFile(t, launchRoot, repo, name)
+					approveProjectMCP(t, launchRoot, repo)
 				}
 				resp := requestSettingsOverview(t, hubcore.WebConfig{
 					Past:             hubcore.NewPastIndex(""),

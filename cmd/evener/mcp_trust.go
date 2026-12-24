@@ -44,8 +44,8 @@ func skippedLaunchConfigWarnings(workingDir string) []events.WarningData {
 	return warnings
 }
 
-// runMCPTrust shows the project's .evener/mcp.json with its hash. Given that hash
-// it approves the file, so what is approved is what was shown.
+// runMCPTrust shows the project's MCP config file that awaits approval, with its
+// hash. Given that hash it approves the file, so what is approved is what was shown.
 func runMCPTrust(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("mcp trust", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -54,7 +54,8 @@ func runMCPTrust(args []string, stdout, stderr io.Writer) error {
 	fs.Usage = func() {
 		printMCPFlagUsage(stderr, fs,
 			"evener mcp trust [--dir directory] [--approve hash]",
-			"Show this project's .evener/mcp.json. With --approve, let sessions start its\n"+
+			"Show this project's .evener/mcp.json, or a file in the project that its launch\n"+
+				"settings name, whichever needs approval. With --approve, let sessions start its\n"+
 				"servers. Each server is a command that runs with your access. If the file changes,\n"+
 				"it needs approving again.")
 	}
@@ -78,7 +79,7 @@ func runMCPTrust(args []string, stdout, stderr io.Writer) error {
 	}
 	switch status.Trust {
 	case launchconfig.TrustAbsent:
-		return errors.New("no .evener/mcp.json in this project's Git root")
+		return errors.New("no MCP config file in this project")
 	case launchconfig.TrustTrusted:
 		_, _ = fmt.Fprintf(stdout, "%s is already approved.\n", status.Path)
 		return nil
@@ -95,5 +96,8 @@ func runMCPTrust(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "Approved %s.\n", status.Path)
+	if launchconfig.MCPAwaitsApproval(root, target) {
+		_, _ = fmt.Fprintln(stdout, "Another file needs approval. Run `evener mcp trust` again to review it.")
+	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package launchconfig
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 )
@@ -104,6 +106,8 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	}
 	layers[LayerGlobal] = global
 
+	// namedMCP are the MCP config files the project's launch files name.
+	var namedMCP []string
 	inProject := func(path string) (string, error) { return projectFilePath(cwd, path) }
 
 	repoStatus, repo, repoDiags := loadRepoFileFS(fs, paths)
@@ -112,6 +116,7 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 		repo, repoDiags = resolvePaths(LayerRepo, repo, inProject)
 		diags = append(diags, repoDiags...)
 		layers[LayerRepo] = repo
+		namedMCP = append(namedMCP, repo.MCPConfigs...)
 	}
 
 	localStatus, local, localDiags := loadLocalFileFS(fs, paths)
@@ -128,6 +133,9 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	local, localDiags = resolvePaths(LayerProject, local, resolveLocalPath)
 	diags = append(diags, localDiags...)
 	layers[LayerProject] = local
+	if localStatus.Trust == TrustTrusted {
+		namedMCP = append(namedMCP, local.MCPConfigs...)
+	}
 
 	layers[LayerLaunch] = overrides
 
@@ -135,6 +143,7 @@ func resolveFSWithProject(fs afero.Fs, stateRoot, cwd string, project identifier
 	resolved.Project = paths.Project
 	resolved.Repo = repoStatus
 	resolved.Local = localStatus
+	resolved.ProjectMCPConfigs = pathsInProject(cwd, namedMCP)
 	resolved.Diagnostics = append(resolved.Diagnostics, diags...)
 	return resolved, unusable
 }
@@ -294,6 +303,39 @@ func projectFilePath(dir, path string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, path), nil
+}
+
+// pathsInProject returns the paths that are in the project a session in cwd works
+// on: its Git checkout, or cwd itself outside Git. A path counts whether it lies
+// there by name or by following links.
+func pathsInProject(cwd string, paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	rootPath, _ := execenv.GitRootOrEmptyFreshDefinitive(execenv.NewLocalExecutionEnvironment(cwd), cwd)
+	root, err := os.Stat(cmp.Or(rootPath, cwd))
+	if err != nil {
+		return paths
+	}
+	// Directories are compared by identity, so another spelling of the root still matches.
+	below := func(path string) bool {
+		for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+			if info, err := os.Stat(dir); err == nil && os.SameFile(info, root) {
+				return true
+			}
+			if dir == filepath.Dir(dir) {
+				return false
+			}
+		}
+	}
+	var in []string
+	for _, path := range paths {
+		target, err := filepath.EvalSymlinks(path)
+		if below(path) || err == nil && below(target) {
+			in = append(in, path)
+		}
+	}
+	return in
 }
 
 // resolvePaths passes every path in the layer through resolve, dropping each

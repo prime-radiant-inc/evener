@@ -1022,6 +1022,10 @@ type RestoreSessionConfig struct {
 	// snapshot cannot hold.
 	ApproveProjectMCP mcpconfig.ProjectApproval
 
+	// ProjectMCPConfigFiles adds to the snapshot's own list, so a snapshot that
+	// does not record who named a file gains that from this launch.
+	ProjectMCPConfigFiles []string
+
 	// ForceRealIO carries through to the restored Session's SessionConfig.
 	// See SessionConfig.ForceRealIO's own comment (session_config.go) - the
 	// same exported escape valve for a black-box/live test in another
@@ -1190,6 +1194,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.AgentsDocPath = strings.TrimSpace(restoreCfg.AgentsDocPath)
 	cfg.StartupMCPProjectEvidence = restoreCfg.StartupMCPProjectEvidence
 	cfg.ApproveProjectMCP = restoreCfg.ApproveProjectMCP
+	cfg.ProjectMCPConfigFiles = slices.Concat(cfg.ProjectMCPConfigFiles, restoreCfg.ProjectMCPConfigFiles)
+	slices.Sort(cfg.ProjectMCPConfigFiles)
+	cfg.ProjectMCPConfigFiles = slices.Compact(cfg.ProjectMCPConfigFiles)
 	if strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation) != "" {
 		cfg.OpenAIResponsesContinuation = strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation)
 	}
@@ -3218,7 +3225,7 @@ func (s *Session) initMCP() error {
 	env := s.currentEnv()
 	sandboxed := s.mcpProjectLayerIsSandboxedWithoutLaunchTrust(env)
 	configs, reach, configEvidence, cfgWarnings, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
-		env, s.cfg.MCPConfigFiles, s.cfg.MCPInline,
+		env, s.cfg.mcpConfigFiles(env), s.cfg.MCPInline,
 		s.cfg.StartupMCPProjectEvidence, sandboxed,
 		s.mcpHostNetworkDisabled(env), s.cfg.ApproveProjectMCP)
 	if err != nil {

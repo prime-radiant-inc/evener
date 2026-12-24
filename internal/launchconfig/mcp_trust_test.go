@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,5 +113,138 @@ func TestApprovalsAreKeptPerFile(t *testing.T) {
 	}
 	if got.Effective.Model != "mine" {
 		t.Fatalf("model = %q, want the earlier approval kept", got.Effective.Model)
+	}
+}
+
+// writeApprovedLaunchFile writes one of cwd's launch files and approves it.
+func writeApprovedLaunchFile(t *testing.T, stateRoot, cwd string, name LayerName, layer Layer) {
+	t.Helper()
+	paths, err := PathsFor(stateRoot, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if name == LayerProject {
+		if err := SaveLocalLayer(paths, cwd, layer, now); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := SaveLayer(paths.Repo, layer); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := hashLayer(layer, writeLayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateMeta(paths.Meta, cwd, now, func(m *Meta) { m.Trust = m.Trust.Approve(hash, now) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLaunchFilesNameProjectMCPConfigs(t *testing.T) {
+	stateRoot, outside := t.TempDir(), t.TempDir()
+	dir := gitProject(t)
+	cwd := filepath.Join(dir, "sub")
+	for _, path := range []string{filepath.Join(cwd, "own.json"), filepath.Join(dir, "root.json"), filepath.Join(outside, "mine.json")} {
+		writeFile(t, path, projectMCP)
+	}
+	linkIn, linkOut := filepath.Join(outside, "in.json"), filepath.Join(dir, "out.json")
+	if err := os.Symlink(filepath.Join(dir, "root.json"), linkIn); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "mine.json"), linkOut); err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join(outside, "mine.json")
+	inProject := []string{filepath.Join(dir, "root.json"), linkIn, linkOut}
+	fromCheckout := Layer{MCPConfigs: append([]string{"own.json", "missing.json", mine}, inProject...)}
+
+	if err := SaveLayer(filepath.Join(stateRoot, "launch.toml"), Layer{MCPConfigs: []string{filepath.Join(dir, "global.json")}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []LayerName{LayerRepo, LayerProject} {
+		writeApprovedLaunchFile(t, stateRoot, cwd, name, fromCheckout)
+		got, err := Resolve(stateRoot, cwd, Layer{MCPConfigs: []string{filepath.Join(dir, "chosen.json")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := append([]string{filepath.Join(cwd, "own.json"), filepath.Join(cwd, "missing.json")}, inProject...)
+		if !slices.Equal(got.ProjectMCPConfigs, want) {
+			t.Fatalf("%s: project files = %q, want %q", name, got.ProjectMCPConfigs, want)
+		}
+		if !slices.Contains(got.Effective.MCPConfigs, mine) {
+			t.Fatalf("%s: effective files = %q, want the user's own file kept", name, got.Effective.MCPConfigs)
+		}
+		if err := os.RemoveAll(filepath.Join(cwd, ".evener")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Settings kept in the user's state directory are the user's own.
+func TestStateDirectorySettingsNameTheUsersOwnMCPConfigs(t *testing.T) {
+	stateRoot, dir := t.TempDir(), gitProject(t)
+	paths, err := PathsFor(stateRoot, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLayer(paths.LegacyProject, Layer{MCPConfigs: []string{filepath.Join(dir, "tools.json")}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Resolve(stateRoot, dir, Layer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Effective.MCPConfigs) != 1 || len(got.ProjectMCPConfigs) != 0 {
+		t.Fatalf("effective %q, project %q: want one file and none of it the project's", got.Effective.MCPConfigs, got.ProjectMCPConfigs)
+	}
+}
+
+// Every file a project's launch settings name is offered for review in turn, in a
+// Git checkout and in a plain directory.
+func TestMCPStatusOffersEachUnapprovedFile(t *testing.T) {
+	for _, git := range []bool{true, false} {
+		stateRoot, dir := t.TempDir(), t.TempDir()
+		want := []string{filepath.Join(dir, "a.json"), filepath.Join(dir, "tools", "b.json")}
+		if git {
+			dir = gitProject(t)
+			want = []string{mcpconfig.ProjectConfigPath(execenv.NewLocalExecutionEnvironment(dir)), filepath.Join(dir, "a.json"), filepath.Join(dir, "tools", "b.json")}
+		}
+		writeFile(t, filepath.Join(dir, "a.json"), `{"mcpServers":{"a":{"command":"/bin/true"}}}`)
+		writeFile(t, filepath.Join(dir, "tools", "b.json"), `{"mcpServers":{"b":{"command":"/bin/true"}}}`)
+		writeApprovedLaunchFile(t, stateRoot, dir, LayerRepo, Layer{MCPConfigs: []string{"a.json", "missing.json", "tools/b.json"}})
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+		started := func() int {
+			resolved, err := Resolve(stateRoot, dir, Layer{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			configs, _, err := mcpconfig.Discover(execenv.NewLocalExecutionEnvironment(dir),
+				mcpconfig.ConfigFiles(resolved.Effective.MCPConfigs, resolved.ProjectMCPConfigs, dir), nil, ApprovedProjectMCP(stateRoot))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(configs)
+		}
+		for i, path := range want {
+			if got := started(); got != i {
+				t.Fatalf("git=%v: %d servers after %d approvals", git, got, i)
+			}
+			status, err := MCPStatus(stateRoot, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status.Path != path || status.Trust == TrustTrusted || status.Preview == "" {
+				t.Fatalf("git=%v: status = %+v, want %s to review", git, status, path)
+			}
+			if err := ApproveMCP(stateRoot, dir, status.Hash, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := started(); got != len(want) || MCPAwaitsApproval(stateRoot, dir) {
+			t.Fatalf("git=%v: %d servers, want %d and nothing left to review", git, got, len(want))
+		}
 	}
 }

@@ -23,7 +23,7 @@ struct LaunchDefaultsView: View {
             if let project {
                 Text(verbatim: project).font(.caption.monospaced()).readingCodeSize().textSelection(.enabled)
                 ForEach(projectFiles) { file in
-                    DisclosureGroup(file.name) {
+                    DisclosureGroup(file.title(in: project)) {
                         LabeledContent("Trust", value: file.status.trust)
                         Text(verbatim: file.status.preview).font(.body.monospaced()).readingCodeSize().textSelection(.enabled)
                         if file.status.trust != "trusted" {
@@ -97,11 +97,17 @@ struct LaunchDefaultsView: View {
 
 }
 
-/// A file in the project's .evener directory that needs approval before it is used.
+/// A configuration file in the project that needs approval before it is used.
 private struct ProjectConfigFile: Identifiable {
     let name: String
     let status: RepoLaunchConfigStatus
     var id: String { name }
+
+    /// The file's path in the project, or its whole path when it lies outside.
+    func title(in project: String) -> String {
+        let prefix = project.hasSuffix("/") ? project : project + "/"
+        return status.path.hasPrefix(prefix) ? String(status.path.dropFirst(prefix.count)) : status.path
+    }
 
     static func present(in resolved: LaunchConfigResolved) -> [ProjectConfigFile] {
         [("launch.toml", resolved.repo), ("launch.local.toml", resolved.local), ("mcp.json", resolved.mcp)]

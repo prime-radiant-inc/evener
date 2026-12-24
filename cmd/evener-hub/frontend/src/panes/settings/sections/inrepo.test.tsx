@@ -276,6 +276,21 @@ describe("the project's other files", () => {
     expect(section("launch.local.toml")).toBeNull();
   });
 
+  test("names the MCP file that awaits approval by its own path", async () => {
+    const fake = connectFakeClient();
+    let next = { ...file("mcp.json", "untrusted"), path: "/repo/tools/first.json" };
+    fake.on("evener/launch/resolve", () => ({ ...resolvedWithRepo(undefined), mcp: next }));
+    fake.on("evener/launch/trustRepo", () => {
+      next = { ...next, path: "/elsewhere/second.json" };
+      return { ...resolvedWithRepo(undefined), mcp: next };
+    });
+    render(<RepositoryConfigSection host="local" cwd="/repo" />);
+    expect(await screen.findByText("tools/first.json")).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: /trust this file/i }));
+    expect(await screen.findByText("/elsewhere/second.json")).toBeTruthy();
+    expect(screen.queryByText("tools/first.json")).toBeNull();
+  });
+
   test("shows every line of a long file, so nothing is approved unseen", async () => {
     const fake = connectFakeClient();
     const preview = ["first line", ...Array.from({ length: 300 }, (_, i) => `# filler ${i}`)].join("\n");

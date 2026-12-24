@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -184,6 +185,11 @@ type SessionConfig struct {
 	// MCPConfigFiles are paths to .mcp.json files (--mcp-config flag).
 	MCPConfigFiles []string `json:"mcp_config_files,omitempty"`
 
+	// ProjectMCPConfigFiles are the MCPConfigFiles that the project's launch
+	// settings named inside the project (--project-mcp-config flag). They load
+	// only while ApproveProjectMCP accepts their content.
+	ProjectMCPConfigFiles []string `json:"project_mcp_config_files,omitempty"`
+
 	// MCPInline are inline MCP server specs (--mcp flag, format: name:command args...).
 	MCPInline []string `json:"mcp_inline,omitempty"`
 
@@ -199,7 +205,7 @@ type SessionConfig struct {
 	StartupMCPProjectEvidence *mcpconfig.LayerEvidence `json:"-"`
 
 	// ApproveProjectMCP reports whether the user approved the project's
-	// .evener/mcp.json. Nil approves nothing, so its servers are not started.
+	// .evener/mcp.json, or one of ProjectMCPConfigFiles. Nil approves nothing, so its servers are not started.
 	// Children and restored sessions use the live process's answer.
 	ApproveProjectMCP mcpconfig.ProjectApproval `json:"-"`
 
@@ -706,6 +712,7 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 		ReasoningEffort:             c.ReasoningEffort,
 		SkillsDirs:                  c.SkillsDirs,
 		MCPConfigFiles:              c.MCPConfigFiles,
+		ProjectMCPConfigFiles:       c.ProjectMCPConfigFiles,
 		MCPInline:                   c.MCPInline,
 		PluginDirs:                  c.PluginDirs,
 		SystemPromptFile:            c.SystemPromptFile,
@@ -735,6 +742,15 @@ func (c SessionConfig) toSnapshot() schema.ConfigSnapshot {
 	}
 }
 
+// mcpConfigFiles is MCPConfigFiles for discovery by a session working in env.
+func (c SessionConfig) mcpConfigFiles(env execenv.ExecutionEnvironment) []mcpconfig.ConfigFile {
+	dir := ""
+	if env != nil {
+		dir = env.WorkingDirectory()
+	}
+	return mcpconfig.ConfigFiles(c.MCPConfigFiles, c.ProjectMCPConfigFiles, dir)
+}
+
 // configFromSnapshot rebuilds a SessionConfig from its persisted wire fields.
 // Engine-only fields (StateDir, ResolveProfile, retry policy, spawn linkage,
 // test hooks) are not persisted and are left zero for the caller to repopulate —
@@ -759,6 +775,7 @@ func configFromSnapshot(s schema.ConfigSnapshot) SessionConfig {
 		ReasoningEffort:             s.ReasoningEffort,
 		SkillsDirs:                  s.SkillsDirs,
 		MCPConfigFiles:              s.MCPConfigFiles,
+		ProjectMCPConfigFiles:       s.ProjectMCPConfigFiles,
 		MCPInline:                   s.MCPInline,
 		PluginDirs:                  s.PluginDirs,
 		SystemPromptFile:            s.SystemPromptFile,

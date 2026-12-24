@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
@@ -133,7 +134,7 @@ func mcpOverviewResolveInputs(cfg hubcore.WebConfig, dir string, tolerantOAuth b
 	configFiles, inlineSpecs, launchEnv, pluginDirs, diagnostics, launchErr := mcpOverviewLaunchSources(cfg, dir, targetServer)
 	if cfg.MCPConfigPath != "" {
 		if _, err := os.Stat(cfg.MCPConfigPath); err == nil {
-			configFiles = append(configFiles, cfg.MCPConfigPath)
+			configFiles = append(configFiles, mcpconfig.ConfigFile{Path: cfg.MCPConfigPath})
 		}
 	}
 	return mcpresolve.Inputs{
@@ -177,7 +178,7 @@ func mcpOverviewDiscoveryEnv(dir string) execenv.ExecutionEnvironment {
 // returns the diagnostic for the overview's partial rows; named logout must
 // propagate the error so a malformed launch layer cannot hide an overriding
 // server.
-func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir, targetServer string) (configFiles, inlineSpecs []string, launchEnv map[string]string, pluginDirs []string, diagnostics []string, err error) {
+func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir, targetServer string) (configFiles []mcpconfig.ConfigFile, inlineSpecs []string, launchEnv map[string]string, pluginDirs []string, diagnostics []string, err error) {
 	root := hubLaunchConfigRoot(cfg)
 	if root == "" {
 		return nil, nil, nil, nil, nil, nil
@@ -188,7 +189,7 @@ func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir, targetServer string) (
 		return nil, nil, nil, nil, []string{fmt.Sprintf("launch config: %v", err)}, err
 	}
 
-	configFiles = slices.Clone(resolved.Effective.MCPConfigs)
+	configFiles = mcpconfig.ConfigFiles(resolved.Effective.MCPConfigs, resolved.ProjectMCPConfigs, dir)
 	for _, server := range resolved.Effective.MCPs {
 		inlineSpecs = append(inlineSpecs, launchconfig.MCPSpecArg(server))
 	}

@@ -433,6 +433,8 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	agentsDoc := fs.String("agents-doc", "", "personal AGENTS.md loaded ahead of project docs (default: <user config root>/AGENTS.md)")
 	var modelFallbacks cmdutil.StringSliceFlag
 	fs.Var(&modelFallbacks, "model-fallback", "fallback model (provider/model) tried on permanent provider errors (repeatable)")
+	var projectMCPConfigs stringSliceFlag
+	fs.Var(&projectMCPConfigs, "project-mcp-config", "an --mcp-config `file` that the project's launch settings named; its servers start only once it is approved (repeatable)")
 	daemonIdleTimeout := fs.Duration("daemon-idle-timeout", 0, "retire this daemon after continuous proven inactivity (default: 0 = automatic retirement disabled; the Hub passes its configured value)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(logOut, "Usage: evener serve [flags]\n\n")
@@ -775,6 +777,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		AgentName:                   *lf.agentName,
 		SkillsDirs:                  []string(lf.skillsDirs),
 		MCPConfigFiles:              []string(lf.mcpConfigs),
+		ProjectMCPConfigFiles:       []string(projectMCPConfigs),
 		MCPInline:                   []string(lf.mcpServers),
 		ApproveProjectMCP:           projectMCPApproval(*lf.trustProjectMCP),
 		PluginDirs:                  resolvedPlugins.SelectedDirs,
@@ -843,6 +846,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			StateDir:                    sd,
 			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			ApproveProjectMCP:           sessionCfg.ApproveProjectMCP,
+			ProjectMCPConfigFiles:       sessionCfg.ProjectMCPConfigFiles,
 			RendezvousDir:               runDir,
 			Project:                     project,
 			NonInteractiveLaunch:        *nonInteractive,

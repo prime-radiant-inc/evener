@@ -1535,6 +1535,7 @@ func (s *Session) prepareSubagentRunFromSelection(
 	subCfg.codeWorkerPool = s.codeWorkerPool
 	subCfg.codeWorkerPoolInherited = true
 	subCfg.MCPConfigFiles = nil
+	subCfg.ProjectMCPConfigFiles = nil
 	subCfg.MCPInline = nil
 	subCfg.spawn.sessionID = ""
 	subCfg.spawn.parentJobActivity = nil

@@ -672,7 +672,7 @@ type LaunchConfigResolved struct {
 	Provenance  map[string]string            `json:"provenance"`
 	Repo        *RepoLaunchConfigStatus      `json:"repo,omitempty"`  // .evener/launch.toml
 	Local       *RepoLaunchConfigStatus      `json:"local,omitempty"` // .evener/launch.local.toml
-	MCP         *RepoLaunchConfigStatus      `json:"mcp,omitempty"`   // .evener/mcp.json
+	MCP         *RepoLaunchConfigStatus      `json:"mcp,omitempty"`   // the MCP config file to review next, else .evener/mcp.json
 	Diagnostics []LaunchConfigDiagnostic     `json:"diagnostics,omitempty"`
 }
 
