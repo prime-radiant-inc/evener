@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 )
@@ -246,7 +248,21 @@ func (s *Session) steerCompactNotice(msg string, discloseCompact bool, failPrefi
 	return true
 }
 
-func (s *Session) fireWarnCompactNudge() bool {
+// nudgeSkillNames lists the loaded skills a compaction nudge names, or none
+// when the list would not leave room in a request already holding usedTokens
+// for prof. The reminder that follows a compaction still reports them.
+func (s *Session) nudgeSkillNames(prof *provider.Profile, usedTokens int) []string {
+	names := skillInventoryNames(s.advertisedSkillInventory())
+	if !skillListLeavesRoom(formatLoadedSkillList(names), usedTokens, skillReloadInputCeiling(prof)) {
+		slog.Warn("compaction nudge omits the loaded-skill list to leave room in the request",
+			"session", s.id,
+			"entries", len(names))
+		return nil
+	}
+	return names
+}
+
+func (s *Session) fireWarnCompactNudge(prof *provider.Profile, usedTokens int) bool {
 	s.mu.Lock()
 	if s.nudgedSinceCompact {
 		s.mu.Unlock()
@@ -255,7 +271,7 @@ func (s *Session) fireWarnCompactNudge() bool {
 	s.nudgedSinceCompact = true
 	s.mu.Unlock()
 	canCompact := s.canInstructTool("compact_context")
-	nudge := selfCompactNudge(canCompact, skillInventoryNames(s.advertisedSkillInventory()))
+	nudge := selfCompactNudge(canCompact, s.nudgeSkillNames(prof, usedTokens))
 	if !s.steerCompactNotice(nudge, canCompact, "compact nudge admission failed") {
 		s.mu.Lock()
 		s.nudgedSinceCompact = false
@@ -265,7 +281,7 @@ func (s *Session) fireWarnCompactNudge() bool {
 	return true
 }
 
-func (s *Session) fireEarlyCompactDisclosure(usedTokens int) bool {
+func (s *Session) fireEarlyCompactDisclosure(prof *provider.Profile, usedTokens int) bool {
 	s.mu.Lock()
 	if s.nudgedSinceCompact || s.earlyCompactDisclosedSinceCompact {
 		s.mu.Unlock()
@@ -273,7 +289,7 @@ func (s *Session) fireEarlyCompactDisclosure(usedTokens int) bool {
 	}
 	s.earlyCompactDisclosedSinceCompact = true
 	s.mu.Unlock()
-	msg := earlyCompactDisclosure(usedTokens, skillInventoryNames(s.advertisedSkillInventory()))
+	msg := earlyCompactDisclosure(usedTokens, s.nudgeSkillNames(prof, usedTokens))
 	if !s.steerCompactNotice(msg, true, "early compact disclosure admission failed") {
 		s.mu.Lock()
 		s.earlyCompactDisclosedSinceCompact = false
@@ -356,7 +372,7 @@ func (s *Session) maybeSteerCompact(sysPromptChars int, opts compactSteerOptions
 		if !opts.allowWarn {
 			return false
 		}
-		return s.fireWarnCompactNudge()
+		return s.fireWarnCompactNudge(prof, metrics.Used)
 	}
 	if !earlyEligible || !foldable || !s.canInstructTool("compact_context") {
 		return false
@@ -375,7 +391,7 @@ func (s *Session) maybeSteerCompact(sysPromptChars int, opts compactSteerOptions
 	if threshold <= 0 || metrics.Used < threshold {
 		return false
 	}
-	return s.fireEarlyCompactDisclosure(metrics.Used)
+	return s.fireEarlyCompactDisclosure(prof, metrics.Used)
 }
 
 // maybeNudgeSelfCompact injects a one-time steering nudge when pressure crosses

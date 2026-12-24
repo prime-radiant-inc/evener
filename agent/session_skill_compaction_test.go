@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 // TestSkillCompaction_AcceptanceSurvivesMetadataRoundTrip proves a skill-only
@@ -420,7 +421,7 @@ func TestSkillCompaction_CancellationReceiptsAreRetired(t *testing.T) {
 	if handoffs := pendingHandoffsSnapshot(s); len(handoffs) != 3 {
 		t.Fatalf("test setup: pending cancellation receipts = %d, want 3 recorded before the scan", len(handoffs))
 	}
-	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
+	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background(), s.profile, llm.TokenBudget{})
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
 	}

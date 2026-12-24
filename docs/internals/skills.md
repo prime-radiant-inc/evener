@@ -516,10 +516,9 @@ and new digests and both flag generations in the typed outcome. A name held
 only by a preload needs no disk load: selecting it is a no-op.
 
 An absent or invalid selection authorizes no body. Instead the session
-delivers one complete typed inventory notification listing every loaded
-skill — both provenances when a name holds a frozen preload and an ordinary
-activation — each classified from current source metadata and actual
-retained content:
+records one typed inventory notification listing every loaded skill — both
+provenances when a name holds a frozen preload and an ordinary activation —
+each classified from current source metadata and actual retained content:
 
 | Availability | Meaning |
 |---|---|
@@ -529,10 +528,20 @@ retained content:
 | `unavailable` | Both flags block every ordinary route, or the recorded source can no longer be read (each unreadable source is diagnosed). |
 | `permanent` | A frozen role preload, which keeps its permanent-prompt lifetime. |
 
-The full list is always delivered — never trimmed to fit. In sessions
-without the `use_skill` tool the reminder explains the untracked fallback:
-reading the skill's `SKILL.md` directly restores the text to the conversation
-but is not a tracked activation.
+The durable typed record always keeps the complete inventory. The text the
+model sees degrades to fit the request it joins, measured against that
+request's admitted input (tool definitions included) and the smaller of the
+model's context window and input limit: the full list with descriptions, then
+every name with its availability, then only how many skills were loaded. The
+two listing forms take at most half of the input room left, because the reminder
+stays in history alongside the reply and the turns that follow. The compaction
+nudges apply the same rule to the loaded-skill names they list, and omit the
+list when it would take more. A degraded reminder logs a warning naming the tier
+it delivered, and it always consumes its receipt, so an inventory's size never
+blocks the request that delivers it. The continuation prompt handed to an
+external harness carries the full list. In sessions without the `use_skill` tool
+the reminder explains the untracked fallback: reading the skill's `SKILL.md`
+directly restores the text to the conversation but is not a tracked activation.
 
 Reload bodies are admitted in selection order against the request's real
 remaining budget: a new explicit activation already in the conversation

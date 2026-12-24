@@ -592,7 +592,7 @@ func (s *Session) RenderExternalPostCompactionHandoff(ctx context.Context, noteT
 				Inventory:   summary,
 				Diagnostics: skillInventoryDiagnostics(diagnostics),
 			}
-			if content := strings.TrimSpace(renderSkillReloadReminder(reminder, s.canInstructTool("use_skill"))); content != "" {
+			if content := strings.TrimSpace(renderSkillReloadReminder(reminder, s.canInstructTool("use_skill"), skillReminderFull)); content != "" {
 				parts = append(parts, content)
 			}
 		}
