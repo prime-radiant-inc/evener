@@ -131,3 +131,31 @@ func TestACheckThatCannotStartIsAnInfraFinding(t *testing.T) {
 		t.Fatalf("a check ran although its sandbox could not be provisioned (stat: %v)", err)
 	}
 }
+
+// TestGitChecksIgnoreTheOperatorsGitConfig: a check grades the fixture's own
+// repository, so a restricted probe's git checks pass however the operator's
+// global git config is laid out, including one that includes a file the
+// sandbox does not grant.
+func TestGitChecksIgnoreTheOperatorsGitConfig(t *testing.T) {
+	// /var/tmp, not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp.
+	base, err := os.MkdirTemp("/var/tmp", "fluency-check-git-")
+	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	included := filepath.Join(base, "included.gitconfig")
+	mustWrite(t, included, "[core]\n\tautocrlf = false\n")
+	global := filepath.Join(base, "global.gitconfig")
+	mustWrite(t, global, "[include]\n\tpath = "+included+"\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	requireEnforcingSandboxHost(t)
+
+	work := filepath.Join(base, "work")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{{Name: "git", Run: "git init -q . && git status --porcelain"}}}}
+	if findings := runChecks(runConfig{sandbox: "restricted", sandboxNet: "off"}, probe, work); len(findings) != 0 {
+		t.Fatalf("git check under the probe sandbox: %+v", findings)
+	}
+}

@@ -1859,11 +1859,22 @@ func checkEnvironment(cfg runConfig, probe probeFile, workDir string) (*execenv.
 	return env, dispose, nil
 }
 
+// checkEnvVars are fixtureEnvVars plus an empty global and system git config.
+// A check grades the fixture's own repository, so its result must not depend
+// on the operator's git config, which may also include files the probe's
+// sandbox does not grant.
+func checkEnvVars(workDir string) map[string]string {
+	vars := fixtureEnvVars(workDir)
+	vars["GIT_CONFIG_GLOBAL"] = os.DevNull
+	vars["GIT_CONFIG_NOSYSTEM"] = "1"
+	return vars
+}
+
 // runCheck runs one check in env's root with no stdin. It returns nil when the
 // check passed, an outcome finding when it ran and failed, and an infra finding
 // when it could not start. A timeout stops the check's whole process group.
 func runCheck(env *execenv.LocalExecutionEnvironment, check checkSpec, timeout time.Duration) *finding {
-	res, err := env.ExecCommand(context.Background(), check.Run, int(timeout.Milliseconds()), env.RootDir, fixtureEnvVars(env.RootDir))
+	res, err := env.ExecCommand(context.Background(), check.Run, int(timeout.Milliseconds()), env.RootDir, checkEnvVars(env.RootDir))
 	if err == nil {
 		return nil
 	}
