@@ -18,9 +18,37 @@ root, run `ios/scripts/test-kit.sh` and `ios/scripts/ui-test.sh` for local
 qualification. The [iOS development guide](../../../ios/README.md) covers
 device builds and simulator setup.
 
-The workflow runs as two jobs side by side: `kit-and-archive` (distribution
-controls, design boards, core tests, hub pairing and the archive) and
-`simulator-tests`. The `qualification` job passes only when both succeed.
+The workflow runs these lanes side by side, each on its own macOS runner:
+
+| Lane | What it proves |
+| --- | --- |
+| `distribution` | The signing and TestFlight controls hold against a local Apple API fixture, and the design boards match their sources. |
+| `kit` | Every `EvenerKit` test, one at a time, in two halves. One pattern makes both: the first half selects by it and the second skips by it. |
+| `pairing` | The Swift client pairs with a hub built from the same commit and loads its empty Board. |
+| `archive` | The app and share extension archive in Release and the bundles carry the shipping identity. |
+| `simulator` | In a new iPhone Duo simulator: opening a session and sending a line, and in a second runner the share and view tests. |
+
+[`ios/ci-lanes.json`](../../../ios/ci-lanes.json) lists the paths each lane
+reads. On a pull request and in the merge queue the `changes` job compares
+the change with those lists (`ios/scripts/ci-lanes.py`) and skips the lanes
+that read none of it. A path under `ios/` that no list holds runs every lane.
+When a lane starts reading something new, add it to its list, and to the
+workflow's `paths` if it is outside `ios/`. The kit lane checks out only what
+its list names, so a test that reads anything else fails there. The
+`qualification` job passes only when every lane succeeded or was skipped by
+name.
+
+The `pairing` lane builds the hub from all of the repository's Go source, but
+only `go.mod`, `go.sum` and `go.work` among it start the lane. A change to
+hub code alone that breaks pairing shows on the next change to `EvenerKit`.
+
+A push to main builds every lane from scratch and saves the build trees that
+pull requests and the merge queue build on
+([CI Caches](../../developing-evener/testing.md#ci-caches)). Builds are slow
+until the next such push after GitHub updates the runner image. To save new
+trees sooner, dispatch the workflow on main with `from-scratch` set. The same
+dispatch on a branch, followed by one without it, measures a build from
+scratch and one on a saved tree.
 
 The [nightly Board workflow](../../../.github/workflows/ios-board-nightly.yml)
 runs the full `BoardTests` class on a fresh iPhone Duo at 10:23 UTC. Pushes,

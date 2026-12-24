@@ -1164,6 +1164,21 @@ What is cached, and where it is saved:
   `golangci-lint-tagged-…`, a few megabytes each, saved by the two lint lanes on
   main. With both it and the Go build cache warm, the whole golangci sweep takes
   seconds; with only the build cache, about four minutes.
+- **iPhone build trees, one entry per kind**: `ios-deriveddata-kit-…` (the
+  `EvenerKit` tests), `ios-deriveddata-simulator-…` (the Debug app and its
+  tests) and `ios-deriveddata-archive-…` (the Release archive), from
+  `.github/workflows/ios-swift.yml`. A push to main that starts that workflow
+  restores none of them: it builds from scratch, and only a job that passed
+  saves its tree. Pull requests and the merge queue restore them through
+  `.github/actions/ios-build-tree/restore`. Xcode and SwiftPM compare
+  modification times, and a checkout gives every file a new one, so
+  `ios/scripts/build-tree.py` records each source's digest and time inside the
+  tree, and after a restore gives the sources that still match their recorded
+  times back. Without that step a restored tree saves nothing. The prefix
+  names the runner image and Xcode build, and there is no fallback to another
+  image's tree: compiled modules record the SDK headers they were made from.
+  A dispatch with `from-scratch` saves trees for the ref it runs on, which
+  only that ref (and, from main, everyone) can restore.
 - **Nothing else.** setup-go's and setup-node's built-in caches stay off: they
   save from whichever ref first misses their key, pull requests and merge-queue
   branches included, an entry saved on a pull request's ref serves only that
@@ -1203,22 +1218,25 @@ The rules that keep the budget:
   author's steps after the checkout, and a persisted credential would leave
   the write-capable token in `.git/config` for any of them to read. The
   checkout still authenticates its own fetch and then removes the token.
+  `.github/actions/ios-build-tree/save` follows the same order, and
+  `TestIOSBuildTreesAreSavedFromScratch` pins its delete, its grant and that
+  only a build from scratch saves.
 
   CI's `cache-prune` job remains the backstop: after every lane of a ci.yml
   main push it deletes each `go-*`, `gomod-*`, `golangci-lint-*` and
   `ios-deriveddata-*` entry on main that a newer entry of the same kind
   supersedes. It collects what a lane's own delete skipped: an exact-hit
   re-run, a failed save, the golangci-lint analysis caches (a few MB, left to
-  the prune rather than given their own delete steps), and the iOS entry when
+  the prune rather than given their own delete steps), and an iOS entry when
   its own workflow's delete did not run. A key's Go version and linter-config
   components belong to the generation too: a toolchain or config bump makes
   every older entry dead weight, so the job strips those components as well
-  and the bump leaves one generation instead of two fleets for 7 days. The iOS
-  lock hashes name a different build rather than a newer generation of one
-  key, so they stay part of its prefix. It never deletes a kind's newest
+  and the bump leaves one generation instead of two fleets for 7 days. An iOS
+  entry's runner image and Xcode build stay part of its prefix here; the
+  save's own delete leaves them out. It never deletes a kind's newest
   entry, so a lane that saved nothing keeps its last one. An entry left by a
-  renamed kind or a changed pod or package lock is its kind's newest, so the
-  job keeps it until it expires after 7 days; the former `race-agent-1` and
+  renamed kind is its kind's newest, so the job keeps it until it expires
+  after 7 days; the former `race-agent-1` and
   `race-agent-2` kinds are the exception, folded into `race-agent` so their
   entries are pruned with
   it.
@@ -1227,7 +1245,7 @@ The rules that keep the budget:
   over an hour old whenever it uses it, and go-cache-save deletes every entry
   still older than an hour before the restore. Without the backdating, an entry
   a main run wrote less than an hour earlier reads as used and rides along.
-- **A failed step does not skip a save.** Every save runs under
+- **A failed step does not skip a Go save.** Every Go save runs under
   `if: ${{ !cancelled() }}` and go-cache-save gets `job-status: ${{ job.status }}`.
   A failed job saves everything it restored plus what it built, untrimmed, so a
   run that stopped early never shrinks the entry; a lane that failed only by
@@ -1244,7 +1262,6 @@ that compiles the most. If the job needs its own kind, read the size of a
 comparable kind's newest entry, add it to the current total, and keep the total
 under 6GB. Restore with go-cache-restore (or setup-toolchain's
 `go-cache-kind`), and save with go-cache-save after the job's last Go step.
-Swift qualification builds in the runner’s local DerivedData directory.
 
 To read the budget, list the entries and the total:
 
