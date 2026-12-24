@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1014,19 +1015,39 @@ func TestDaemonNiceSurvivesHubTOMLRewrite(t *testing.T) {
 	}
 }
 
-// TestHarnessLaunchCarriesPeerMessaging pins the harness argv, which omits
-// the ordinary launch layers but still follows the hub switch.
+// TestHarnessLaunchCarriesPeerMessaging pins the arguments a harness session's
+// process receives. Harness launches skip the ordinary launch layers but still
+// follow the hub switch.
 func TestHarnessLaunchCarriesPeerMessaging(t *testing.T) {
-	t.Parallel()
 	for _, on := range []bool{true, false} {
-		resolved := launchconfig.Resolved{PeerMessaging: on}
-		for name, args := range map[string][]string{
-			"spawn":  buildSpawnArgs(hubcore.SpawnRequest{ACPHarness: "claude", Resolved: resolved}),
-			"resume": buildResumeArgs(hubcore.ResumeRequest{SessionID: "s", ACPHarness: "claude", Resolved: resolved}),
-		} {
-			if got := slices.Contains(args, "--peer-messaging"); got != on {
-				t.Errorf("%s with switch %v: --peer-messaging = %v (argv %v)", name, on, got, args)
-			}
+		for _, launch := range []string{"spawn", "resume"} {
+			t.Run(fmt.Sprintf("%s switch=%t", launch, on), func(t *testing.T) {
+				r, _ := envCaptureRuntime(t, singleFixtureHarness(t))
+				r.spawner.Cfg.PeerMessaging = on
+				argsOut := filepath.Join(t.TempDir(), "args.out")
+				writeFakeEvener(t, r.spawner.EvenerBinary, fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$@" > %q
+mkdir -p "$EVENER_RUN_DIR"
+echo '{"pid":'$$',"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}' > "$EVENER_RUN_DIR/$$.json"
+sleep 1
+`, argsOut))
+				var err error
+				if launch == "spawn" {
+					_, err = r.spawner.Spawn(t.Context(), hubcore.SpawnRequest{ACPHarness: "fixture", WorkingDir: t.TempDir(), StateDir: t.TempDir()})
+				} else {
+					_, err = r.spawner.Resume(t.Context(), hubcore.ResumeRequest{SessionID: "s", ACPHarness: "fixture", WorkingDir: t.TempDir(), StateDir: t.TempDir()})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				args, err := os.ReadFile(argsOut)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := slices.Contains(strings.Split(string(args), "\n"), "--peer-messaging"); got != on {
+					t.Fatalf("--peer-messaging = %v, want %v (argv %q)", got, on, args)
+				}
+			})
 		}
 	}
 }
