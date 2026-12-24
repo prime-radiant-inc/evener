@@ -3293,6 +3293,30 @@ describe("coalesced group disclosure migration on prepend", () => {
     turns: [{ id: "turn_intent", status: "completed", items }],
   });
 
+  test("prepending a separate group checks each existing leader at most once", () => {
+    const group = (id: string): ItemModel[] => [
+      intentCall(id, id),
+      { id: `reply_${id}`, turnId: "turn_intent", type: "agentMessage", text: id, status: "completed" },
+    ];
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const items = ids.flatMap(group);
+    const config = preset("chat");
+    const body = (model: ThreadModel) => (
+      <TranscriptBody model={model} config={config} surface="preview" disclosureScope="prepend:separate" />
+    );
+    const { rerender } = render(body(intentModel(items)));
+    expect(screen.getAllByTestId("intent-group")).toHaveLength(ids.length);
+    const has = vi.spyOn(Set.prototype, "has");
+    try {
+      rerender(body(intentModel([...group("older"), ...items])));
+      const lookups = has.mock.calls.filter(([key]) => typeof key === "string" && key.startsWith("intentGroup\0"));
+      expect(lookups.length).toBeLessThanOrEqual(ids.length);
+    } finally {
+      has.mockRestore();
+    }
+    expect(screen.getAllByTestId("intent-group")).toHaveLength(ids.length + 1);
+  });
+
   const quietTurn = (id: string): TurnModel => ({
     id,
     status: "completed",
