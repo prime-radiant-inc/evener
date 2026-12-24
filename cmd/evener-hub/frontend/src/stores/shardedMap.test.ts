@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { fnv1a32, ShardedMap, shardedMap } from "./shardedMap";
 
 describe("fnv1a32", () => {
@@ -9,6 +9,26 @@ describe("fnv1a32", () => {
 });
 
 describe("ShardedMap", () => {
+  test("consecutive selectors share the ref hash but read their own snapshot", () => {
+    const ref = "local:active-session";
+    const before = Object.freeze(ShardedMap.empty<number | undefined>().with(ref, undefined));
+    const after = before.with(ref, 42);
+    const removed = after.without(ref);
+    expect(before.get(ref)).toBeUndefined();
+    expect(after.has(ref)).toBe(true);
+    expect(removed.get(ref)).toBeUndefined();
+
+    const multiply = vi.spyOn(Math, "imul");
+    try {
+      const values = [before.has(ref), after.get(ref), removed.has(ref), before.get(ref)];
+      const hashSteps = multiply.mock.calls.length;
+      expect(values).toEqual([true, 42, false, undefined]);
+      expect(hashSteps).toBe(0);
+    } finally {
+      multiply.mockRestore();
+    }
+  });
+
   test("reads back exactly what was written, across shard boundaries", () => {
     const refs = Array.from({ length: 200 }, (_, index) => `ref_${index}`);
     let map = ShardedMap.empty<number>();
