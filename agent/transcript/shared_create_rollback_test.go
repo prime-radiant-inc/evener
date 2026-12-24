@@ -20,8 +20,8 @@ type afterFirstWriteFs struct {
 	afterFirstWrite func()
 }
 
-func (fs afterFirstWriteFs) Create(name string) (afero.File, error) {
-	f, err := fs.Fs.Create(name)
+func (fs afterFirstWriteFs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	f, err := fs.Fs.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}

@@ -587,11 +587,15 @@ func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, e
 	header.Kind = "header"
 	header.FormatVersion = FormatVersion
 
-	if err := fs.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create transcript dir: %w", err)
 	}
 
-	f, tail, err := createAppendTail(path, func() (afero.File, error) { return fs.Create(path) })
+	// O_EXCL creates an owner-only file and never opens whatever already sits
+	// at path, a symlink included.
+	f, tail, err := createAppendTail(path, func() (afero.File, error) {
+		return fs.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	})
 	if err != nil {
 		return nil, err
 	}
