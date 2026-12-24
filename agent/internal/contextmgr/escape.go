@@ -38,9 +38,9 @@ func TurnFrameEscape(t schema.Turn) func(string) string {
 			// The person's own steer.
 			return nil
 		default:
-			// Every other steer is composed by the harness, which escapes the
-			// outside text it carries where it composes it, and may carry the
-			// harness's own framing; only the person answers a question.
+			// Every other steer is composed by the harness and may carry the
+			// harness's own framing, which stays as written; only the person
+			// answers a question, so its answers marker is escaped.
 			return sysmsg.EscapeAnswersMarker
 		}
 	}

@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -505,16 +506,14 @@ func checkpointMetadataValue(v string) string {
 // result's text is the command's own output, which can print anything, so it
 // is never read for the code.
 func shellExitCode(result *llm.ToolResultData) string {
-	if result == nil || len(result.ToolState) == 0 {
+	if result == nil {
 		return "?"
 	}
-	var state struct {
-		ExitCode *int `json:"exit_code"`
-	}
-	if json.Unmarshal(result.ToolState, &state) != nil || state.ExitCode == nil {
+	code := transcript.ExitCodeFromToolState(result.ToolState)
+	if code == nil {
 		return "?"
 	}
-	return strconv.Itoa(*state.ExitCode)
+	return strconv.FormatInt(*code, 10)
 }
 
 // writeOutcome classifies the write tool call at history[callIndex] by its
