@@ -96,15 +96,15 @@ func firstLegacyDelegateWatch(events []jobstore.Event, delegateJobIDs map[string
 // job journal. Their rows stay in the journal and are never restored as live
 // work.
 func (jm *jobManager) retiredDelegateJobIDs() (map[string]struct{}, error) {
-	records, err := jm.store.Load()
+	records, err := jm.store.LoadJobsWhere(func(record *jobstore.JobRecord) bool {
+		return string(record.Type) == delegateResourceType
+	})
 	if err != nil {
 		return nil, err
 	}
-	ids := make(map[string]struct{})
-	for id, record := range records {
-		if record != nil && string(record.Type) == delegateResourceType {
-			ids[id] = struct{}{}
-		}
+	ids := make(map[string]struct{}, len(records))
+	for id := range records {
+		ids[id] = struct{}{}
 	}
 	return ids, nil
 }

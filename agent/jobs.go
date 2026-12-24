@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -929,16 +928,16 @@ func (jm *jobManager) rehydrateHistoricalWatchesFromLog() error {
 }
 
 func (jm *jobManager) createJobOutput() (string, string, *jobstore.OutputStore, error) {
-	records, err := jm.store.Load()
-	if err != nil {
-		return "", "", nil, err
-	}
 	for range jobIDAllocationAttempts {
 		jobID, err := jm.newJobID(jm.sessionID)
 		if err != nil {
 			return "", "", nil, err
 		}
-		if _, exists := records[jobID]; exists {
+		taken, err := jm.store.LoadJob(jobID)
+		if err != nil {
+			return "", "", nil, err
+		}
+		if taken != nil {
 			continue
 		}
 		outputPath := filepath.Join(jm.dir, "jobs", jobID+".log")
@@ -1184,38 +1183,48 @@ func (jm *jobManager) liveJobRecords() map[string]*jobstore.JobRecord {
 }
 
 func (jm *jobManager) listWithError(filter listFilter) ([]*jobstore.JobRecord, int, error) {
-	recs, err := jm.store.Load()
+	total := 0
+	jobs, err := jm.selectListedJobs(filter, func(jobs []*jobstore.JobRecord) []*jobstore.JobRecord {
+		total = len(jobs)
+		if filter.Offset > 0 {
+			jobs = jobs[min(filter.Offset, len(jobs)):]
+		}
+		if filter.Limit > 0 && len(jobs) > filter.Limit {
+			jobs = jobs[:filter.Limit]
+		}
+		return jobs
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-
-	maps.Copy(recs, jm.liveJobRecords())
-
-	jobs := make([]*jobstore.JobRecord, 0, len(recs))
-	for _, rec := range recs {
-		if !keepListedJobRow(rec, filter, jm.sessionID) {
-			continue
-		}
-		jobs = append(jobs, rec.Clone())
-	}
-	slices.SortFunc(jobs, func(a, b *jobstore.JobRecord) int {
-		if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.JobID, b.JobID)
-	})
-	total := len(jobs)
-	if filter.Offset > 0 {
-		if filter.Offset >= len(jobs) {
-			jobs = nil
-		} else {
-			jobs = jobs[filter.Offset:]
-		}
-	}
-	if filter.Limit > 0 && len(jobs) > filter.Limit {
-		jobs = jobs[:filter.Limit]
-	}
 	return jobs, total, nil
+}
+
+// selectListedJobs returns copies of the rows choose keeps out of every row filter
+// accepts, newest first. choose sees the store's own records, so it only reads
+// them; copying after the choice keeps a short list cheap in a long history.
+func (jm *jobManager) selectListedJobs(filter listFilter, choose func([]*jobstore.JobRecord) []*jobstore.JobRecord) ([]*jobstore.JobRecord, error) {
+	live := jm.liveJobRecords()
+	return jm.store.SelectJobs(func(stored map[string]*jobstore.JobRecord) []*jobstore.JobRecord {
+		var jobs []*jobstore.JobRecord
+		for jobID, rec := range stored {
+			if _, running := live[jobID]; !running && keepListedJobRow(rec, filter, jm.sessionID) {
+				jobs = append(jobs, rec)
+			}
+		}
+		for _, rec := range live {
+			if keepListedJobRow(rec, filter, jm.sessionID) {
+				jobs = append(jobs, rec)
+			}
+		}
+		slices.SortFunc(jobs, func(a, b *jobstore.JobRecord) int {
+			if c := b.StartedAt.Compare(a.StartedAt); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.JobID, b.JobID)
+		})
+		return choose(jobs)
+	})
 }
 
 // keepListedJobRow is the pure per-record filter decision lifted out of
@@ -1754,15 +1763,14 @@ func (jm *jobManager) stopWithReceipt(jobID string) (*jobstore.JobRecord, *jobSt
 	}
 	jm.mu.Unlock()
 
-	recs, err := jm.store.Load()
+	rec, err := jm.store.LoadJob(jobID)
 	if err != nil {
 		return nil, nil, err
 	}
-	rec := recs[jobID]
 	if rec == nil {
 		return nil, nil, errJobNotFound(jobID)
 	}
-	return rec.Clone(), nil, nil
+	return rec, nil, nil
 }
 
 func (jm *jobManager) finalize(jobID string, status jobstore.Status, reason string, exitCode *int) error {
@@ -2216,11 +2224,10 @@ func (jm *jobManager) persistStableShellAttention(jobID string) (string, *Sessio
 	if owner == nil || parentDelegateID == "" {
 		return "", nil, nil
 	}
-	records, err := jm.store.Load()
+	record, err := jm.store.LoadJob(jobID)
 	if err != nil {
 		return "", owner, err
 	}
-	record := records[jobID]
 	if record == nil || record.Type != jobstore.JobShell || record.ParentDelegateID != parentDelegateID || record.TerminalGen == "" || !record.Status.IsTerminal() {
 		return "", owner, errors.New("stable shell attention source is incomplete")
 	}
@@ -2301,22 +2308,22 @@ func rearmTerminalNotificationDecision(rec *jobstore.JobRecord, sessionID string
 }
 
 func (jm *jobManager) armPendingTerminalNotifications() error {
-	recs, err := jm.store.Load()
-	if err != nil {
-		return err
-	}
-
-	jobs := make([]*jobstore.JobRecord, 0, len(recs))
-	for _, rec := range recs {
+	jobs := make([]*jobstore.JobRecord, 0)
+	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
 		// Restore re-arm filters to OWNED records (spec §3 settle). A forwarded
 		// copy of a direct child's own job (OwnerSessionID is the child, not this
 		// session) is a DRIVE SIGNAL, not the parent's render: re-arming it onto
 		// the parent's rail would wake-storm the parent about jobs it does not own
 		// at every restart. The child's own ledger re-arms in the child's own
 		// restore and renders in the child's own turn; the parent drives it.
-		if rearm, _ := rearmTerminalNotificationDecision(rec, jm.sessionID); rearm {
-			jobs = append(jobs, rec)
-		}
+		rearm, _ := rearmTerminalNotificationDecision(rec, jm.sessionID)
+		return rearm
+	})
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		jobs = append(jobs, rec)
 	}
 	slices.SortFunc(jobs, func(a, b *jobstore.JobRecord) int {
 		if c := b.StartedAt.Compare(a.StartedAt); c != 0 {

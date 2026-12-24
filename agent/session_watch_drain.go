@@ -175,7 +175,20 @@ func (s *Session) renderUnreachableChildPendings(live map[string]bool) {
 		return
 	}
 	jm := s.jobManager
-	s.renderUnreachableChildPendingsWithLoaders(live, jm.store.Load, jm.store.LoadWatchSends)
+	loadJobs := func() (map[string]*jobstore.JobRecord, error) {
+		return jm.store.LoadJobsWhere(jm.owesDescendantNotification)
+	}
+	s.renderUnreachableChildPendingsWithLoaders(live, loadJobs, jm.store.LoadWatchSends)
+}
+
+// owesDescendantNotification reports whether rec is a descendant's finished job
+// whose notification this session can see and nobody has delivered.
+func (jm *jobManager) owesDescendantNotification(rec *jobstore.JobRecord) bool {
+	return rec.OwnerSessionID != "" &&
+		rec.OwnerSessionID != jm.sessionID &&
+		rec.VisibleToSession == jm.sessionID &&
+		rec.TerminalGen != "" &&
+		rec.NotifyState == jobstore.NotifyPending
 }
 
 func (s *Session) renderUnreachableChildPendingsWithLoaders(
@@ -189,14 +202,6 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 		return
 	}
 	for _, rec := range recs {
-		if rec == nil ||
-			rec.OwnerSessionID == "" ||
-			rec.OwnerSessionID == jm.sessionID ||
-			rec.VisibleToSession != jm.sessionID ||
-			rec.TerminalGen == "" ||
-			rec.NotifyState != jobstore.NotifyPending {
-			continue
-		}
 		if live[rec.OwnerSessionID] {
 			continue // driven, not rendered
 		}
@@ -349,18 +354,16 @@ func (s *Session) settleDrivenChildForwardedPendings(childSessionID string) {
 		return
 	}
 	jm := s.jobManager
-	recs, err := jm.store.Load()
+	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
+		return rec.OwnerSessionID == childSessionID &&
+			rec.VisibleToSession == jm.sessionID &&
+			rec.TerminalGen != "" &&
+			rec.NotifyState == jobstore.NotifyPending
+	})
 	if err != nil {
 		return
 	}
 	for _, rec := range recs {
-		if rec == nil ||
-			rec.OwnerSessionID != childSessionID ||
-			rec.VisibleToSession != jm.sessionID ||
-			rec.TerminalGen == "" ||
-			rec.NotifyState != jobstore.NotifyPending {
-			continue
-		}
 		if err := jm.appendEvent(jobstore.Event{
 			Kind:        jobstore.EventJobNotificationDelivered,
 			TS:          jm.now(),

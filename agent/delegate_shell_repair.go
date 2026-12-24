@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,17 +81,13 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		return err
 	}
 	defer func() { err = errors.Join(err, store.Close()) }()
-	records, err := store.Load()
+	owed, err := store.LoadJobsWhere(func(record *jobstore.JobRecord) bool {
+		return record.Type == jobstore.JobShell && record.ParentDelegateID == target.delegateID && record.Status.IsTerminal() && record.TerminalGen != "" && record.NotifyState == jobstore.NotifyPending
+	})
 	if err != nil {
 		return err
 	}
-	jobIDs := make([]string, 0, len(records))
-	for jobID, record := range records {
-		if record != nil && record.Type == jobstore.JobShell && record.ParentDelegateID == target.delegateID && record.Status.IsTerminal() && record.TerminalGen != "" && record.NotifyState == jobstore.NotifyPending {
-			jobIDs = append(jobIDs, jobID)
-		}
-	}
-	slices.Sort(jobIDs)
+	jobIDs := slices.Sorted(maps.Keys(owed))
 	path, sessionID, err := delegateTranscriptPathFromRef(stateDir, target.descriptor.TranscriptRef)
 	if err != nil {
 		return err
@@ -99,11 +96,10 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		return fmt.Errorf("stable shell receiver transcript session %q does not match %q", sessionID, target.descriptor.ChildSessionID)
 	}
 	for _, jobID := range jobIDs {
-		records, err = store.Load()
+		record, err := store.LoadJob(jobID)
 		if err != nil {
 			return err
 		}
-		record := records[jobID]
 		if record == nil || record.Type != jobstore.JobShell || record.ParentDelegateID != target.delegateID || !record.Status.IsTerminal() || record.TerminalGen == "" || record.NotifyState != jobstore.NotifyPending {
 			continue
 		}

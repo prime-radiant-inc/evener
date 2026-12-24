@@ -396,7 +396,11 @@ func (s *Session) filterDeliverableJobNotifications(raw []jobNotification) ([]de
 	if s.jobManager == nil {
 		return survivors, durableRaw, nil
 	}
-	recs, err := s.jobManager.store.Load()
+	named := make(map[string]bool, len(durableRaw))
+	for _, n := range durableRaw {
+		named[n.JobID] = true
+	}
+	recs, err := s.jobManager.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return named[rec.JobID] })
 	if err != nil {
 		return survivors, durableRaw, nil
 	}

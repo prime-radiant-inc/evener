@@ -37,15 +37,6 @@ type Store struct {
 	unusable error
 	closed   bool
 
-	// foldGen advances every time the durable journal bytes the store has
-	// accounted for change: on every successful append or batch append, on
-	// every rollback or trailing-line repair that rewrites the file, and on
-	// every load that observes bytes the cursor had not yet accounted for
-	// (including foreign appends). It is the fold cache's invalidation key:
-	// a cached fold is served only when its generation still matches.
-	foldGen uint64
-	folds   foldCache
-
 	// journalSize and journalMod are the file this store last accounted for, and
 	// journalGen counts the times that content was replaced by bytes the store
 	// did not write. The baseline is sampled at Open, so even the first boundary
@@ -120,17 +111,18 @@ type Store struct {
 	// on-disk bytes are identical either way.
 	disableSync bool
 
-	// The tail cursor: decoded events for the file's leading bytes, so a reload
-	// re-reads and re-decodes only what was appended since the last one. The file
-	// on disk stays the sole truth for what is durable; the cursor is a cache of
-	// bytes already read, and it is trusted only while the file is byte-for-byte
-	// the one the store itself last left behind. See cursorTrustedLocked.
+	// The tail cursor: the folds of the file's leading bytes, so a reload re-reads
+	// and re-decodes only what was appended since the last one. The file on disk
+	// stays the sole truth for what is durable; the cursor is a cache of bytes
+	// already read, and it is trusted only while the file is byte-for-byte the one
+	// the store itself last left behind. See cursorTrustedLocked.
 	cursor fileCursor
 }
 
-// fileCursor caches the events decoded from the log's leading bytes.
+// fileCursor caches the folds of the log's leading bytes. It keeps no events: a
+// long session's journal outgrows the records it folds to several times over.
 //
-// COHERENCE. valid means: events are exactly the decode of the file's bytes
+// COHERENCE. valid means: folds are exactly the fold of the file's bytes
 // [0, offset), offset lands just past a newline, and the file was size bytes
 // long with modification time mod when the store last looked. Every load stats
 // the file and keeps the cursor only when size and mod still match, so anything
@@ -167,7 +159,7 @@ type Store struct {
 // truncating the tail) invalidates the cursor; an unterminated tail is never
 // committed to it, since offset only ever advances past a newline.
 type fileCursor struct {
-	events []Event
+	folds  journalFolds
 	offset int64
 	lines  int
 	size   int64
@@ -183,47 +175,6 @@ type fileCursor struct {
 	// decoded them. It is the content half of the cursor's identity while
 	// mtimeUseless is set; nil means the prefix has not been hashed.
 	prefixSum hash.Hash
-}
-
-// foldCache caches the last fold of each kind, keyed on the cursor's identity
-// of the log: a generation that advances every time the journal bytes the
-// store has accounted for change. The next load reuses the cached fold only
-// when the generation still matches — anything the store did not do itself
-// (a foreign rewrite, a truncation, a trailing-line repair) drops the cursor
-// or resets it, and the cached fold goes with it. The store's own appends
-// bump the generation on every path that changes the durable bytes
-// (Append, AppendBatch, rollbackAppendLocked, the trailing-line repairs), so
-// a fold cached before an append is never served after it. The generation
-// moves on every append even when the cursor is disabled or invalid, which
-// is what keeps callers that depend on seeing foreign appends instantly
-// correct: a foreign append is only ever observed through a load, and a
-// load that observes new bytes resets the cursor and bumps the generation
-// before folding, so the fresh bytes are folded, never skipped.
-// The cache is process memory only, like the cursor: a crash loses it, and a
-// fresh process folds from byte zero.
-//
-// A cached job fold may share the reference fields of the cursor's decoded
-// events (see readEventsLocked). That is safe because nothing mutates a
-// decoded event after decode, and every load hands back deep copies (see the
-// cloneFold* helpers), so a caller that mutates a loaded record cannot corrupt
-// what the next load reports. A cached fold must be identical to folding the
-// journal bytes it keys on.
-//
-// A hit additionally requires the file to still be the one the cursor was
-// built from (same length, same modification time — the cursorTrustedLocked
-// check, via one stat). The generation alone cannot prove that: a foreign
-// writer could have appended bytes since the last load without moving the
-// generation, and serving the cached fold would hide them. The stat keeps
-// that path honest — any observed change forces the full read-and-fold —
-// while still avoiding the open, scan, decode and fold on a quiet log.
-type foldCache struct {
-	gen       uint64
-	jobs      map[string]*JobRecord
-	watches   map[string]*WatchRecord
-	sends     WatchSendRecord
-	jobsOK    bool
-	watchesOK bool
-	sendsOK   bool
 }
 
 // Open opens (creating if needed) the jobs.jsonl at path and recovers the next
@@ -272,22 +223,18 @@ func openFs(fs afero.Fs, path string) (*Store, error) {
 	if info.Size() == 0 {
 		return s, nil
 	}
-	existing, err := s.readAllLocked()
+	folds, err := s.foldsLocked()
 	if err != nil {
 		_ = f.Close()
 		return nil, err
 	}
-	// readAllLocked repaired the tail if it needed repairing, so re-sample the
+	s.seq = folds.lastSeq
+	// foldsLocked repaired the tail if it needed repairing, so re-sample the
 	// file the store will actually append to.
 	if repaired, err := f.Stat(); err == nil {
 		s.journalSize, s.journalMod = repaired.Size(), repaired.ModTime()
 		s.observedSize, s.observedMod = repaired.Size(), repaired.ModTime()
 		s.named = repaired
-	}
-	for _, e := range existing {
-		if e.Seq > s.seq {
-			s.seq = e.Seq
-		}
 	}
 	return s, nil
 }
@@ -402,51 +349,93 @@ func (s *Store) AppendBatch(events []Event) error {
 	return nil
 }
 
-// Load returns an independent snapshot of all current job records.
+// Load returns an independent snapshot of all current job records. It copies the
+// whole history, so a caller after a few records uses LoadJob or LoadJobsWhere.
 func (s *Store) Load() (map[string]*JobRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	jobs, err := s.foldedJobsLocked()
-	if err != nil {
-		return nil, err
-	}
-	return cloneFoldJobs(jobs), nil
+	return s.LoadJobsWhere(func(*JobRecord) bool { return true })
 }
 
 // LoadJob returns an independent snapshot of jobID, or nil if absent.
 func (s *Store) LoadJob(jobID string) (*JobRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	jobs, err := s.foldedJobsLocked()
+	folds, err := s.foldsLocked()
 	if err != nil {
 		return nil, err
 	}
-	return jobs[jobID].Clone(), nil
+	return folds.jobs[jobID].Clone(), nil
 }
 
-// foldedJobsLocked borrows the current fold, which may share immutable
-// payloads with the cursor. Clone any records that leave the lock.
-func (s *Store) foldedJobsLocked() (map[string]*JobRecord, error) {
+// LoadJobsWhere returns independent snapshots of the job records match accepts.
+// match runs under the store's lock on the store's own records: it must only
+// read them, and must not keep them or call back into the store.
+func (s *Store) LoadJobsWhere(match func(*JobRecord) bool) (map[string]*JobRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	folds, err := s.foldsLocked()
+	if err != nil {
+		return nil, err
+	}
+	matched := make(map[string]*JobRecord)
+	for id, record := range folds.jobs {
+		if match(record) {
+			matched[id] = record.Clone()
+		}
+	}
+	return matched, nil
+}
+
+// SelectJobs returns independent snapshots of the records choose picks, in the
+// order it picks them. It is LoadJobsWhere for a choice that depends on the other
+// records, such as one page of a sorted list, and binds choose to the same rules.
+func (s *Store) SelectJobs(choose func(jobs map[string]*JobRecord) []*JobRecord) ([]*JobRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	folds, err := s.foldsLocked()
+	if err != nil {
+		return nil, err
+	}
+	chosen := choose(folds.jobs)
+	out := make([]*JobRecord, len(chosen))
+	for i, record := range chosen {
+		out[i] = record.Clone()
+	}
+	return out, nil
+}
+
+// foldsLocked returns the folds of every durable event. The caller borrows them:
+// it reads them under s.mu and clones whatever leaves the lock.
+func (s *Store) foldsLocked() (*journalFolds, error) {
 	if err := s.ensureOpenLocked(); err != nil {
 		return nil, err
 	}
-	if s.folds.jobsOK && s.folds.gen == s.foldGen {
-		current, err := s.foldCurrentLocked()
-		if err != nil {
-			return nil, err
-		}
-		if current {
-			return s.folds.jobs, nil
-		}
-	}
-	events, err := s.readEventsLocked()
+	current, err := s.cursorAtEndLocked()
 	if err != nil {
 		return nil, err
 	}
-	s.folds.gen = s.foldGen
-	s.folds.jobs = Fold(events)
-	s.folds.jobsOK = true
-	return s.folds.jobs, nil
+	var tail []Event
+	if !current {
+		if tail, err = s.refreshCursorLocked(); err != nil {
+			return nil, err
+		}
+	}
+	if len(tail) == 0 && !s.cursor.folds.outOfOrder {
+		return &s.cursor.folds, nil
+	}
+	// Only a foreign writer leaves events out of sequence or a last line with no
+	// newline. Neither can extend a fold, so sort and fold the whole journal.
+	events, consumed, err := s.readJournalLocked()
+	if err != nil {
+		return nil, err
+	}
+	var folds journalFolds
+	for _, e := range orderedBySeq(events) {
+		folds.apply(e)
+	}
+	if len(tail) == 0 && consumed == s.cursor.offset {
+		s.cursor.folds = folds
+	}
+	return &folds, nil
 }
 
 // CommittedJournalState is one snapshot of a store's committed journal.
@@ -821,45 +810,30 @@ func sameJournalFile(handle, named os.FileInfo) bool {
 	return handle.Size() == named.Size() && handle.ModTime().Equal(named.ModTime())
 }
 
-// LoadWatches reads every event and folds durable watch registry state.
+// LoadWatches returns an independent snapshot of the durable watch registry.
 func (s *Store) LoadWatches() (map[string]*WatchRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.ensureOpenLocked(); err != nil {
-		return nil, err
-	}
-	if folded, ok, err := s.foldWatchesHitLocked(); err != nil {
-		return nil, err
-	} else if ok {
-		return folded, nil
-	}
-	events, err := s.readAllLocked()
+	folds, err := s.foldsLocked()
 	if err != nil {
 		return nil, err
 	}
-	return s.noteFoldedWatchesLocked(FoldWatches(events)), nil
+	return cloneFoldWatches(folds.watches), nil
 }
 
-// LoadWatchSends reads every event and folds durable pending watch-send state.
+// LoadWatchSends returns an independent snapshot of the pending watch sends.
 func (s *Store) LoadWatchSends() (WatchSendRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.ensureOpenLocked(); err != nil {
-		return WatchSendRecord{}, err
-	}
-	if folded, ok, err := s.foldSendsHitLocked(); err != nil {
-		return WatchSendRecord{}, err
-	} else if ok {
-		return folded, nil
-	}
-	events, err := s.readAllLocked()
+	folds, err := s.foldsLocked()
 	if err != nil {
 		return WatchSendRecord{}, err
 	}
-	return s.noteFoldedSendsLocked(FoldWatchSends(events)), nil
+	return cloneFoldSends(folds.sends.record), nil
 }
 
-// LoadEvents reads every durable event in append order.
+// LoadEvents reads every durable event in append order. It decodes the whole
+// journal on every call, so a caller after current state uses the folds instead.
 func (s *Store) LoadEvents() ([]Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -870,9 +844,8 @@ func (s *Store) LoadEvents() ([]Event, error) {
 }
 
 // CheckRetirementReady validates that the primary journal is readable and every
-// durable event decodes. It invalidates the tail cursor first so the check reads
-// the original file bytes rather than a cached prefix, then rereads through the
-// same path LoadEvents uses (never a cached fold), under the store's existing
+// durable event decodes. It rereads the file from its first byte through the same
+// path LoadEvents uses, never a cached fold, under the store's existing
 // serialization boundary. It neither closes the store nor appends an event.
 func (s *Store) CheckRetirementReady() error {
 	s.mu.Lock()
@@ -880,96 +853,53 @@ func (s *Store) CheckRetirementReady() error {
 	if err := s.ensureOpenLocked(); err != nil {
 		return err
 	}
-	s.resetCursorLocked()
 	_, err := s.readAllLocked()
 	return err
 }
 
-// readEventsLocked returns every durable event in the log as a view the store
-// owns and the caller must only read, never mutate or retain past the call. It
-// reads and decodes only the bytes appended since the previous call, replaying
-// the rest from the tail cursor; the result is what a full reread of the file
-// would produce.
-//
-// The view may alias the cursor's decoded events and any unterminated tail, so
-// it is usable only while s.mu is held, and neither the slice nor the events in
-// it may be mutated. Fold is the one production consumer. It copies the slice
-// before sorting and so keeps no reference to it, but the records it returns
-// still share the events' reference fields: applyEvent copies ExitCode,
-// EndedAt, StructuredResult and StructuredResultValid out of a job_finished
-// event by reference and clones none of them. A caller of Fold may therefore
-// read those values but not write through them, and Fold's result may not reach
-// a caller until Load or LoadJob deep-copies it. Every reader that hands
-// events out uses readAllLocked instead.
-func (s *Store) readEventsLocked() ([]Event, error) {
-	tail, err := s.refreshCursorLocked()
-	if err != nil {
-		return nil, err
-	}
-	if len(s.cursor.events) == 0 && len(tail) == 0 {
-		return nil, nil
-	}
-	// A tail is a fresh slice from advanceCursorLocked, so it is already the
-	// caller's; only combining it with the prefix needs a new slice.
-	if len(tail) == 0 {
-		return s.cursor.events, nil
-	}
-	if len(s.cursor.events) == 0 {
-		return tail, nil
-	}
-	events := make([]Event, 0, len(s.cursor.events)+len(tail))
-	events = append(events, s.cursor.events...)
-	events = append(events, tail...)
-	return events, nil
-}
-
-// readAllLocked returns every durable event in the log as a private snapshot:
-// every pointer, slice and map reachable from a returned event is its own, so a
-// caller may mutate what it got without changing what a later read reports.
-// This is the wrapper every public event reader uses; Load folds a borrowed
-// view instead (see readEventsLocked).
+// readAllLocked repairs a torn tail and returns every durable event in the log.
 func (s *Store) readAllLocked() ([]Event, error) {
-	view, err := s.readEventsLocked()
-	if err != nil {
+	if err := s.recoverTrailingPartialLineLocked(); err != nil {
 		return nil, err
 	}
-	if view == nil {
-		return nil, nil
-	}
-	events := make([]Event, len(view))
-	for i, e := range view {
-		events[i] = cloneEvent(e)
-	}
-	return events, nil
+	events, _, err := s.readJournalLocked()
+	return events, err
 }
 
-// HasEvent reports whether any durable event satisfies match. It reads the same
-// bytes LoadEvents would but visits the cached events in place instead of
-// cloning the journal, so match must not retain or mutate the event.
-func (s *Store) HasEvent(match func(*Event) bool) (bool, error) {
+// readJournalLocked decodes the whole file, an unterminated last line included,
+// and reports the offset just past the last newline it read.
+func (s *Store) readJournalLocked() (events []Event, consumed int64, err error) {
+	err = s.scanJournalLocked(0, 0, func(line journalLine) {
+		if line.terminated {
+			consumed += int64(len(line.raw))
+		}
+		if line.event != nil {
+			events = append(events, *line.event)
+		}
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return events, consumed, nil
+}
+
+// HasJobEvent reports whether the journal holds an event of kind for jobID: any
+// job_started, or a job_finished or job_notification_pending that carries
+// terminalGen. No other kind is recorded.
+func (s *Store) HasJobEvent(kind EventKind, jobID, terminalGen string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.ensureOpenLocked(); err != nil {
-		return false, err
-	}
-	tail, err := s.refreshCursorLocked()
+	folds, err := s.foldsLocked()
 	if err != nil {
 		return false, err
 	}
-	for _, events := range [][]Event{s.cursor.events, tail} {
-		for i := range events {
-			if match(&events[i]) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return folds.seen[jobID].has(kind, terminalGen), nil
 }
 
 // refreshCursorLocked brings the tail cursor up to the end of the file, reading
 // and decoding only the bytes appended since the previous call. Afterward
-// cursor.events plus the returned unterminated trailing events hold every
-// durable event, exactly what a full reread would produce.
+// the cursor's folds plus the returned unterminated trailing event account for
+// every durable event, exactly as a full reread would.
 func (s *Store) refreshCursorLocked() ([]Event, error) {
 	if err := s.recoverTrailingPartialLineLocked(); err != nil {
 		return nil, err
@@ -1010,12 +940,6 @@ func (s *Store) refreshCursorLocked() ([]Event, error) {
 			s.resetCursorLocked()
 			return nil, err
 		}
-		// The load observed bytes the cursor had not yet accounted for — the
-		// store's own appends between loads, or a foreign append that reset
-		// the cursor above. Fold state cached at the old generation describes
-		// the old bytes and must not be served for the new ones.
-		s.foldGen++
-		s.folds = foldCache{gen: s.foldGen}
 	}
 	s.cursor.size = info.Size()
 	s.cursor.mod = info.ModTime()
@@ -1068,12 +992,6 @@ func (s *Store) cursorPrefixMatchesLocked() (bool, error) {
 func (s *Store) resetCursorLocked() {
 	mtimeUseless := s.cursor.mtimeUseless
 	s.cursor = fileCursor{mtimeUseless: mtimeUseless}
-	// The journal the cursor described is gone (foreign rewrite, truncation,
-	// deleted log, decode error, or a disabled cursor re-reading from zero):
-	// no fold cached against it may be served again. Loads that observe new
-	// bytes bump the generation again below when the cursor re-advances, so
-	// this invalidation is never confused with the fresh state that follows.
-	s.folds = foldCache{}
 }
 
 // invalidateCursorLocked drops the cursor after the store itself changed the
@@ -1081,11 +999,6 @@ func (s *Store) resetCursorLocked() {
 // trailing-line repair), so the next load re-reads the file from byte zero.
 func (s *Store) invalidateCursorLocked() {
 	s.cursor.valid = false
-	// The file changed under every cached fold: bump the generation so a
-	// fold cached before the repair is never served after it. The next load
-	// re-reads from byte zero and caches fresh folds at the new generation.
-	s.foldGen++
-	s.folds = foldCache{gen: s.foldGen}
 }
 
 // verifyCursorBeforeAppendLocked drops the cursor unless the file is still the
@@ -1109,11 +1022,6 @@ func (s *Store) verifyCursorBeforeAppendLocked() {
 	}
 	if err != nil || !s.cursorTrustedLocked(info) {
 		s.cursor.valid = false
-		// The bytes the cached folds describe may not be the file's bytes
-		// (foreign rewrite since the last load). Drop them; the append below
-		// bumps the generation again, and the next load folds fresh bytes.
-		s.foldGen++
-		s.folds = foldCache{gen: s.foldGen}
 	}
 }
 
@@ -1126,12 +1034,6 @@ func (s *Store) verifyCursorBeforeAppendLocked() {
 // as append failures: the bytes are already durable, and a dropped cursor costs
 // a reread, never a wrong answer.
 func (s *Store) noteAppendedLocked(startOffset, endOffset int64) {
-	// Every append changes the durable bytes, so the generation moves on all
-	// paths below — including the early returns that drop the cursor. A fold
-	// cached before this append must never be served after it, whether or not
-	// the cursor survived.
-	s.foldGen++
-	s.folds = foldCache{gen: s.foldGen}
 	if !s.cursor.valid {
 		return
 	}
@@ -1390,67 +1292,84 @@ func (s *Store) noteUnresolvableTimestampLocked(startOffset, endOffset int64, ve
 // do the same.
 var DecodeJournalEvent = json.Unmarshal
 
-// advanceCursorLocked decodes the log from the cursor's offset to the file's real
+// advanceCursorLocked folds the log from the cursor's offset to the file's real
 // EOF, committing every newline-terminated line to the cursor. An unterminated
 // final line is decoded and returned separately: it is not durable bytes the
 // cursor may keep, but it must be reported exactly as a full reread reports it.
-// No length reported by the filesystem bounds this scan.
 func (s *Store) advanceCursorLocked() (tail []Event, err error) {
+	if s.cursor.prefixSum == nil {
+		// A reset dropped the digest along with the folds it vouched for, and a
+		// scan that starts here starts at byte zero.
+		s.cursor.prefixSum = sha256.New()
+	}
+	err = s.scanJournalLocked(s.cursor.offset, s.cursor.lines, func(line journalLine) {
+		if !line.terminated {
+			if line.event != nil {
+				tail = append(tail, *line.event)
+			}
+			return
+		}
+		s.cursor.lines++
+		s.cursor.offset += int64(len(line.raw))
+		_, _ = s.cursor.prefixSum.Write(line.raw)
+		if line.event != nil {
+			s.cursor.folds.apply(*line.event)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return tail, nil
+}
+
+// journalLine is one line of the log. raw keeps its newline and is only valid
+// during the visit; event is nil for a blank line.
+type journalLine struct {
+	raw        []byte
+	terminated bool
+	event      *Event
+}
+
+// scanJournalLocked decodes the log from offset, which follows the first lines
+// lines, to the file's real EOF. No length reported by the filesystem bounds the
+// scan. A missing log holds no lines.
+func (s *Store) scanJournalLocked(offset int64, lines int, visit func(journalLine)) (err error) {
 	f, err := s.fs.Open(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil
 		}
-		return nil, fmt.Errorf("jobstore: read %s: %w", s.path, err)
+		return fmt.Errorf("jobstore: read %s: %w", s.path, err)
 	}
 	defer func() {
 		if closeErr := f.Close(); err == nil && closeErr != nil {
 			err = fmt.Errorf("jobstore: close %s: %w", s.path, closeErr)
 		}
 	}()
-	if s.cursor.offset > 0 {
-		if _, err := f.Seek(s.cursor.offset, io.SeekStart); err != nil {
-			return nil, fmt.Errorf("jobstore: seek %s: %w", s.path, err)
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return fmt.Errorf("jobstore: seek %s: %w", s.path, err)
 		}
 	}
 	sc := bufio.NewScanner(f)
 	sc.Split(scanLinesKeepingTerminator)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	if s.cursor.prefixSum == nil {
-		// A reset dropped the digest along with the events it described, and a
-		// scan that starts here starts at byte zero.
-		s.cursor.prefixSum = sha256.New()
-	}
 	for sc.Scan() {
 		raw := sc.Bytes()
-		terminated := raw[len(raw)-1] == '\n'
-		line := trimLineTerminator(raw)
-		lineNo := s.cursor.lines + 1
-		var e Event
-		decoded := false
-		if len(line) > 0 {
-			if err := DecodeJournalEvent(line, &e); err != nil {
-				return nil, fmt.Errorf("jobstore: parse event line %d: %w", lineNo, err)
+		lines++
+		line := journalLine{raw: raw, terminated: raw[len(raw)-1] == '\n'}
+		if data := trimLineTerminator(raw); len(data) > 0 {
+			line.event = new(Event)
+			if err := DecodeJournalEvent(data, line.event); err != nil {
+				return fmt.Errorf("jobstore: parse event line %d: %w", lines, err)
 			}
-			decoded = true
 		}
-		if !terminated {
-			if decoded {
-				tail = append(tail, e)
-			}
-			break
-		}
-		s.cursor.lines = lineNo
-		s.cursor.offset += int64(len(raw))
-		_, _ = s.cursor.prefixSum.Write(raw)
-		if decoded {
-			s.cursor.events = append(s.cursor.events, e)
-		}
+		visit(line)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("jobstore: scan %s: %w", s.path, err)
+		return fmt.Errorf("jobstore: scan %s: %w", s.path, err)
 	}
-	return tail, nil
+	return nil
 }
 
 // scanLinesKeepingTerminator is bufio.ScanLines with the newline left on the
@@ -1883,34 +1802,20 @@ func (s *Store) Close() error {
 		return fmt.Errorf("jobstore: close %s: %w", s.path, err)
 	}
 	s.closed = true
-	// Release the cached events; a closed store can no longer be loaded.
+	// Release the cached folds; a closed store can no longer be loaded.
 	s.resetCursorLocked()
 	return nil
 }
 
-// foldHitLocked reports whether the cached fold of one kind is still current:
-// the slot is populated and its generation is the store's. Every path that
-// changes the accounted-for journal bytes bumps foldGen and clears the slots
-// (Append, AppendBatch, rollback, trailing-line repairs, loads that observe
-// new bytes — including foreign appends — and cursor resets), so a hit means
-// the journal is byte-for-byte the one that was folded.
-// A hit additionally requires the file on disk to still be the file the
-// cursor was built from: the helper stats the log and applies the same trust
-// check readAllLocked uses. A foreign append between two loads changes the
-// size or mtime, fails the check, and forces the full read-and-fold — so
-// callers that depend on seeing foreign appends instantly still see them.
-// The trust check alone is not the whole story: with stale filesystem
-// metadata an earlier load can leave the cursor's consumed offset ahead of
-// the size it recorded, and a stat that still reports that size would keep
-// passing while foreign appends pile up past it. A hit therefore also
-// requires the cursor to have consumed through the reported size — the same
-// condition readAllLocked uses to skip its rescan — so any such divergence
-// forces the full read-and-fold.
-// A store whose cursor cannot vouch for its prefix with size and mtime alone
-// (see fileCursor.mtimeUseless) never reports a fold hit; loads still verify
-// the prefix by content and decode only the delta.
-func (s *Store) foldCurrentLocked() (bool, error) {
-	if s.cursor.mtimeUseless {
+// cursorAtEndLocked reports, from one stat, whether the cursor already accounts
+// for the whole journal, so its folds answer without opening the file. The
+// consumed offset must equal the reported size as well: stale metadata can leave
+// the offset ahead of the size the cursor recorded, and a stat that kept
+// reporting that size would hide foreign appends piling up past it. A cursor that
+// cannot be vouched for by size and mtime (see fileCursor.mtimeUseless) never
+// qualifies.
+func (s *Store) cursorAtEndLocked() (bool, error) {
+	if !s.cursor.valid || s.cursor.mtimeUseless {
 		return false, nil
 	}
 	info, err := s.fs.Stat(s.path)
@@ -1923,74 +1828,12 @@ func (s *Store) foldCurrentLocked() (bool, error) {
 	return s.cursorTrustedLocked(info) && info.Size() == s.cursor.offset, nil
 }
 
-func (s *Store) foldWatchesHitLocked() (map[string]*WatchRecord, bool, error) {
-	if !s.folds.watchesOK || s.folds.gen != s.foldGen {
-		return nil, false, nil
-	}
-	ok, err := s.foldCurrentLocked()
-	if err != nil || !ok {
-		return nil, false, err
-	}
-	return cloneFoldWatches(s.folds.watches), true, nil
-}
-
-func (s *Store) foldSendsHitLocked() (WatchSendRecord, bool, error) {
-	if !s.folds.sendsOK || s.folds.gen != s.foldGen {
-		return WatchSendRecord{}, false, nil
-	}
-	ok, err := s.foldCurrentLocked()
-	if err != nil || !ok {
-		return WatchSendRecord{}, false, err
-	}
-	return cloneFoldSends(s.folds.sends), true, nil
-}
-
-// The noteFolded*Locked helpers cache a freshly computed fold at the current
-// generation and hand the caller its own deep copy.
-func (s *Store) noteFoldedWatchesLocked(folded map[string]*WatchRecord) map[string]*WatchRecord {
-	s.folds.gen = s.foldGen
-	s.folds.watches = cloneFoldWatches(folded)
-	s.folds.watchesOK = true
-	return cloneFoldWatches(folded)
-}
-
-func (s *Store) noteFoldedSendsLocked(folded WatchSendRecord) WatchSendRecord {
-	s.folds.gen = s.foldGen
-	s.folds.sends = cloneFoldSends(folded)
-	s.folds.sendsOK = true
-	return cloneFoldSends(folded)
-}
-
-// cloneFoldJobs deep-copies folded job records. Every field that can carry a
-// caller-visible reference is copied: the time and int/bool pointers, the
-// provenance chains, and the StructuredResult payload, which is a value
-// decoded by encoding/json (see cloneJSONValue). Background is copied with
-// the struct value. Phase and LastActivity are live-only; LastActivity is
-// cloned defensively in case a caller sets it on a returned record.
-func cloneFoldJobs(in map[string]*JobRecord) map[string]*JobRecord {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string]*JobRecord, len(in))
-	for k, r := range in {
-		out[k] = r.Clone()
-	}
-	return out
-}
-
 // cloneFoldWatches deep-copies folded watch records. WatchRecord is strings,
 // ints and bools — no reference fields — so a struct copy per record is a
 // full deep copy.
 func cloneFoldWatches(in map[string]*WatchRecord) map[string]*WatchRecord {
-	if in == nil {
-		return nil
-	}
 	out := make(map[string]*WatchRecord, len(in))
 	for k, r := range in {
-		if r == nil {
-			out[k] = nil
-			continue
-		}
 		c := *r
 		out[k] = &c
 	}
@@ -1998,11 +1841,7 @@ func cloneFoldWatches(in map[string]*WatchRecord) map[string]*WatchRecord {
 }
 
 func cloneFoldSends(in WatchSendRecord) WatchSendRecord {
-	out := WatchSendRecord{}
-	if in.Pending == nil {
-		return out
-	}
-	out.Pending = make(map[WatchSendKey]*WatchSendState, len(in.Pending))
+	out := WatchSendRecord{Pending: make(map[WatchSendKey]*WatchSendState, len(in.Pending))}
 	for k, v := range in.Pending {
 		out.Pending[k] = cloneWatchSend(v)
 	}

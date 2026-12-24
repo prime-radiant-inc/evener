@@ -516,16 +516,17 @@ func classifyStopOutcome(previous jobstore.Status, rec *jobstore.JobRecord) stri
 }
 
 func findJobRecord(jm *jobManager, jobID string) (*jobstore.JobRecord, error) {
-	recs, _, err := jm.listWithError(listFilter{IncludeNested: true})
+	if rec := jm.liveJobRecords()[jobID]; rec != nil {
+		return rec, nil
+	}
+	rec, err := jm.store.LoadJob(jobID)
 	if err != nil {
 		return nil, err
 	}
-	for _, rec := range recs {
-		if rec.JobID == jobID {
-			return rec, nil
-		}
+	if rec == nil {
+		return nil, errJobNotFound(jobID)
 	}
-	return nil, errJobNotFound(jobID)
+	return rec, nil
 }
 
 func waitForJobDone(ctx context.Context, jm *jobManager, jobID string, timeout time.Duration) bool {
