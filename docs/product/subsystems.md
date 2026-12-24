@@ -540,12 +540,12 @@ say to end the turn so the completion wakes the agent. The session keeps no
 wait primitive. See [job control](../internals/job-control.md).
 
 S06 requires local `hub_state_root` storage with best-effort OS classification,
-not an exhaustive filesystem allowlist. Hub startup, session construction and
-session restore keep the state root owner-only: a missing root is created
+not an exhaustive filesystem allowlist. Hub startup, session construction, session
+restore and ACP harness serving keep the state root owner-only: a missing root is created
 `0700`, a looser root the user owns is tightened to `0700` without touching its
 contents, and a root another account owns is refused with one error. Unpersisted
 sessions keep their work dirs in a per-process private temp directory that each
-session clears when it closes. Endpoint observation is non-owning,
+session clears when it closes, unless a delegate lane it kept still holds work. Endpoint observation is non-owning,
 Linux owners retain flock plus an OFD marker, and hub/inspector upgrades must be
 coordinated. S06 keeps session search in a rebuildable sibling of `past_index_db`.
 Startup reclaims the legacy mirror in the durable index once, preserving hub

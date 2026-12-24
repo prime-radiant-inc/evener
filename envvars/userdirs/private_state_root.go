@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // ErrStateRootNotOwned reports a state root that belongs to another account.
@@ -34,4 +35,19 @@ func EnsurePrivateStateRoot(root string) error {
 		return fmt.Errorf("make state root %s owner-only: %w", root, err)
 	}
 	return nil
+}
+
+// EnsurePrivateSessionStateRoot makes the state root a session's state dir
+// belongs to owner-only: <stateHome>/evener for a project bucket, or the state
+// dir itself when it was chosen explicitly. An empty state dir is an
+// unpersisted session, which has no state root.
+func EnsurePrivateSessionStateRoot(stateDir string) error {
+	if stateDir == "" {
+		return nil
+	}
+	root := stateDir
+	if home := StateHomeForBucketDir(stateDir); home != "" {
+		root = filepath.Join(home, "evener")
+	}
+	return EnsurePrivateStateRoot(root)
 }

@@ -83,20 +83,6 @@ func resolveInstallationID(cfg SessionConfig, stateDir string) string {
 	return installid.LoadOrCreateInstallationID(stateDir)
 }
 
-// ensureSessionStateRoot makes the state root a session's state dir belongs to
-// owner-only: <stateHome>/evener for a project bucket, or the state dir itself
-// when it was chosen explicitly. An unpersisted session has no state root.
-func ensureSessionStateRoot(stateDir string) error {
-	if stateDir == "" {
-		return nil
-	}
-	root := stateDir
-	if home := userdirs.StateHomeForBucketDir(stateDir); home != "" {
-		root = filepath.Join(home, "evener")
-	}
-	return userdirs.EnsurePrivateStateRoot(root)
-}
-
 // canonicalStateDir anchors a relative --state-dir to the process working
 // directory at session construction and resolves it to its physical path: a
 // state dir reached through a symlink keeps that component in an Abs-only
@@ -550,7 +536,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
-	if err := ensureSessionStateRoot(cfg.StateDir); err != nil {
+	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
 		return nil, err
 	}
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
@@ -1287,7 +1273,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}()
 	// After the transcript is accepted, so a resume refused for a damaged
 	// transcript leaves the state dir exactly as it found it.
-	if err := ensureSessionStateRoot(cfg.StateDir); err != nil {
+	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
 		return nil, err
 	}
 
