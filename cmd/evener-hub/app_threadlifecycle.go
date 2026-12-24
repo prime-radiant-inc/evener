@@ -946,6 +946,13 @@ func hubThreadAutoResumeWithModel(ctx context.Context, cfg hubcore.WebConfig, so
 
 func resumeThread(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadResumeParams, reason resumeReason, modelOverride string) (response appwire.ThreadResumeResponse, resumeErr error) {
 	automatic := reason == automaticResume
+	// Runs after every other defer, so a client's re-read finds the session's
+	// ownership released and its recovery fence cleared.
+	defer func() {
+		if resumeErr == nil {
+			sources.AnnounceSessionResumed(response.Thread)
+		}
+	}()
 	callerCtx := ctx
 	var cleanupErr error
 	var activeResume *hubcore.ActiveResume
