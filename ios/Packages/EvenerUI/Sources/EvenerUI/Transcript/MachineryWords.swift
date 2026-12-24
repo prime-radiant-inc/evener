@@ -197,9 +197,9 @@ enum MachineryWords {
     }
 
     /// A length of time in the narrowest units that say it: 12s, 3m, 1h 4m.
-    /// None for a length no whole count of seconds holds.
+    /// None for a negative length or one no whole count of seconds holds.
     static func duration(_ interval: TimeInterval) -> String? {
-        guard let seconds = Int64(exactly: interval.rounded()) else { return nil }
+        guard let seconds = Int64(exactly: interval.rounded()), seconds >= 0 else { return nil }
         let duration = Duration.seconds(seconds)
         if seconds < 60 {
             return duration.formatted(.units(allowed: [.seconds], width: .narrow))

@@ -3,7 +3,7 @@ import Testing
 @testable import EvenerUI
 
 struct DurationWordsTests {
-    @Test(arguments: [.nan, .infinity, -.infinity, Double(Int.max)] as [TimeInterval])
+    @Test(arguments: [.nan, .infinity, -.infinity, Double(Int.max), Double(Int.min)] as [TimeInterval])
     func anUnreadableLengthOfTimeHasNoWords(seconds: TimeInterval) {
         #expect(elapsed(seconds) == nil)
         #expect(MachineryWords.duration(seconds) == nil)

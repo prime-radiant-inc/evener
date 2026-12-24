@@ -30,6 +30,18 @@ extension ThreadStoreTests {
         #expect(wire.calls(to: historyRead.name).count == 2)
     }
 
+    @Test func aQueuePushReadsAnAttachmentCountPastTheWireBoundAsUnknown() async throws {
+        let handle = stores.open(K.ref)
+        defer { handle.release() }
+        await eventually { handle.store.model != nil && !handle.store.isReading }
+        let queue = QueueState(depth: 2, revision: 2, ids: ["q1", "q2"], imageCounts: [.max, .min], fileCounts: [.max, 1])
+        stores.receive(.notification(.queueChanged(ThreadQueueChangedParams(threadId: K.threadId, ref: K.ref, queue: queue))))
+        // The second entry's one file still has no name, so its owning read is issued.
+        #expect(handle.store.isReading)
+        await eventually { !handle.store.isReading }
+        #expect(wire.calls(to: historyRead.name).count == 2)
+    }
+
     @Test func aSlimReconnectRetainsProvenReportDestinationsOnlyForTheSameSession() async throws {
         let owner = "local:parent"
         let notice = try notificationWire().item("delegate-reported")

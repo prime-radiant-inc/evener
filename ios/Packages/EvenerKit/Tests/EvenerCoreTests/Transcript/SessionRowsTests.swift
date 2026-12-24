@@ -420,10 +420,11 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(rows.moreQueued == maxWireCount + 1 - shownQueuedLimit)
     }
 
-    @Test func attachmentCountsTooLargeToAddAreMissing() {
+    @Test func anAttachmentCountPastTheWireBoundIsMissing() {
         let rows = PendingRows(
-            queue: QueueState(depth: 1, ids: ["a"], imageCounts: [.max], fileCounts: [1]), statusType: "active", pending: [])
-        #expect(rows.shown.map(\.attachmentCount) == [0])
+            queue: QueueState(depth: 2, ids: ["a", "b"], imageCounts: [.max, .min], fileCounts: [1, 2]), statusType: "active",
+            pending: [])
+        #expect(rows.shown.map(\.attachmentCount) == [1, 2])
     }
 
     /// Every message that waits is drawn by the dock or by the transcript,

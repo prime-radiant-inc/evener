@@ -63,6 +63,20 @@ extension InputItem {
     }
 }
 
+extension QueueState {
+    /// An entry's image count, or none past the wire bound, so a sum or
+    /// difference of a few such counts never overflows.
+    func imageCount(at index: Int) -> Int { wireCount(imageCounts[safe: index]) }
+
+    /// An entry's file count, or none past the wire bound.
+    func fileCount(at index: Int) -> Int { wireCount(fileCounts[safe: index]) }
+
+    private func wireCount(_ value: Int?) -> Int {
+        guard let value, (0...maxWireCount).contains(value) else { return 0 }
+        return value
+    }
+}
+
 extension PendingMutation {
     /// A daemon-projected promotion with files keeps its pending row after the
     /// queue entry leaves the queue, so the phone can still open its files.
@@ -167,14 +181,13 @@ public struct PendingRows: Hashable, Sendable {
             if promoted.contains(entryId) { continue }
             let items = content.attachments(entry: entryId, mutation: mutationId)
             let text = queue?.texts[safe: index]?.nonEmpty ?? queue?.preview[safe: index] ?? ""
-            let (attachments, overflow) = (queue?.imageCounts[safe: index] ?? 0)
-                .addingReportingOverflow(queue?.fileCounts[safe: index] ?? 0)
+            let attachments = queue.map { $0.imageCount(at: index) + $0.fileCount(at: index) } ?? 0
             rows.append(
                 PendingRow(
                     id: "queue:\(entryId.isEmpty ? "index-\(index)" : entryId)",
                     state: held ? .held : .queued,
                     text: text,
-                    attachmentCount: max(overflow ? 0 : attachments, items.count), attachmentItems: items,
+                    attachmentCount: max(attachments, items.count), attachmentItems: items,
                     origin: .queue(index: index, entryId: entryId),
                     clientMutationId: mutationId
                 ))
