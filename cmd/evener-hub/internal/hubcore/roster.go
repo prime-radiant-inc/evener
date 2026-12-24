@@ -154,6 +154,10 @@ type LiveEntry struct {
 	// leaves that behind. A row names it, so rosterFingerprint hashes it: a
 	// switch moves nothing else a row shows.
 	CurrentModel string
+	// CurrentWorkingDir is where the session works now, from its probe; the
+	// embedded Entry's WorkingDir is where it started, and a worktree move
+	// leaves that behind. Only a peer listing reads it.
+	CurrentWorkingDir string
 }
 
 // ProbeResult is the dynamic session state returned by a daemon liveness probe.
@@ -222,6 +226,8 @@ type ProbeResult struct {
 	// CurrentModel mirrors LiveEntry.CurrentModel: the listed root's model as
 	// its daemon reports it now (S17).
 	CurrentModel string
+	// CurrentWorkingDir mirrors LiveEntry.CurrentWorkingDir.
+	CurrentWorkingDir string
 	// ProtocolMismatch: the endpoint answered, but as a daemon this hub cannot
 	// talk to (restart required). Such an answer names no session of its own,
 	// so it does not vouch for the entry's PID the way a bound answer does.

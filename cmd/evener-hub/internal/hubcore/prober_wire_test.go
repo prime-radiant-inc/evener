@@ -447,3 +447,13 @@ func TestStatusProberCarriesWhiteboardToLiveEntry(t *testing.T) {
 		t.Fatalf("live entry whiteboard = %q, want %q", live.AgentNote, note)
 	}
 }
+
+// A session can move to another worktree after launch; its rendezvous entry
+// keeps the directory it started in.
+func TestThreadFactsCarryTheCurrentDirectory(t *testing.T) {
+	started := LiveEntry{Entry: rendezvous.Entry{WorkingDir: "/work/started"}}
+	live := LiveEntryThreadFacts(started, ProbeResultFromThread(appwire.Thread{CWD: "/work/moved"}))
+	if live.CurrentWorkingDir != "/work/moved" || live.WorkingDir != "/work/started" {
+		t.Fatalf("directories = current %q, started %q", live.CurrentWorkingDir, live.WorkingDir)
+	}
+}

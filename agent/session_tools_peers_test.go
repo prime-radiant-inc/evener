@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -87,7 +89,7 @@ func TestJobListPeersReachesHub(t *testing.T) {
 	if call.IsError {
 		t.Fatalf("job_list peers: %s", call.Output)
 	}
-	if len(hub.requests) != 1 || hub.requests[0] != (appwire.SessionPeersRequest{Search: "scroll", Cursor: "c1"}) {
+	if len(hub.requests) != 1 || hub.requests[0].Search != "scroll" || hub.requests[0].Cursor != "c1" {
 		t.Fatalf("hub requests = %+v", hub.requests)
 	}
 	var got appwire.SessionPeersResponse
@@ -109,12 +111,31 @@ func TestJobListPeersReachesHub(t *testing.T) {
 // The hub installs its binding after the session starts, so a first-turn
 // call can arrive before it.
 func TestJobListPeersWaitsForHubBinding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := peerMessagingSession(t, nil)
+		done := make(chan tool.ExecResult, 1)
+		go func() { done <- callJobList(s, `{"peers":{}}`) }()
+		// Parked on the binding, not already refused: the binding then lands.
+		synctest.Wait()
+		s.SetHubClient(&peersHubClient{})
+		if call := <-done; call.IsError {
+			t.Fatalf("job_list peers before the binding: %s", call.Output)
+		}
+	})
+}
+
+// The hub sizes pages, so it has to know a configured job_list limit.
+func TestJobListPeersSendsItsResultLimit(t *testing.T) {
 	t.Parallel()
-	s := peerMessagingSession(t, nil)
-	done := make(chan tool.ExecResult, 1)
-	go func() { done <- callJobList(s, `{"peers":{}}`) }()
-	s.SetHubClient(&peersHubClient{})
-	if call := <-done; call.IsError {
-		t.Fatalf("job_list peers before the binding: %s", call.Output)
+	s := peerMessagingSession(t, func(cfg *SessionConfig) {
+		cfg.ToolOutputLimits = map[string]schema.ToolOutputLimit{"job_list": {MaxChars: 3000}}
+	})
+	hub := &peersHubClient{}
+	s.SetHubClient(hub)
+	if call := callJobList(s, `{"peers":{}}`); call.IsError {
+		t.Fatalf("job_list peers: %s", call.Output)
+	}
+	if got := hub.requests[0].MaxBytes; got <= 0 || got >= 3000 {
+		t.Fatalf("page limit = %d, want room for the note inside 3000", got)
 	}
 }

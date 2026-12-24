@@ -5191,6 +5191,7 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `search` | string | yes |  |
 | `cursor` | string | yes |  |
+| `maxBytes` | int | yes |  |
 
 
 ### `SessionPeersResponse`

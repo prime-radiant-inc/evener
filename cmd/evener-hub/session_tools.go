@@ -492,7 +492,7 @@ func (o *sessionOperations) Invoke(ctx context.Context, caller appwire.ManagerVi
 		return response, err
 	}
 	if request.Peers != nil {
-		peers, err := o.peers(caller, *request.Peers)
+		peers, err := o.peers(ctx, caller, *request.Peers)
 		if err != nil {
 			return response, err
 		}

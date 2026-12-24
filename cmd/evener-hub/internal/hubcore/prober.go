@@ -406,6 +406,7 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 		Profile:           root.Evener.Profile,
 		LastMessage:       root.Evener.LastMessage,
 		CurrentModel:      root.ModelProvider,
+		CurrentWorkingDir: root.CWD,
 	}
 }
 
@@ -438,6 +439,7 @@ func LiveEntryThreadFacts(in LiveEntry, r ProbeResult) LiveEntry {
 	in.Profile = r.Profile
 	in.LastMessage = r.LastMessage
 	in.CurrentModel = r.CurrentModel
+	in.CurrentWorkingDir = r.CurrentWorkingDir
 	return CloneLiveEntry(in)
 }
 
