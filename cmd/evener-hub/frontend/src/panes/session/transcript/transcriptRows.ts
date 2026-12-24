@@ -389,10 +389,6 @@ function displayedTurn(turn: ProjectedTurn): TurnModel {
   return allVisible ? source : { ...source, items: [...visible] };
 }
 
-function entryKey(turnIndex: number, entry: ProjectedEntry): string {
-  return `${turnIndex}\0${entry.id}`;
-}
-
 interface IntentSegment {
   readonly id: string;
   readonly entries: readonly ProjectedEntry[];
@@ -400,7 +396,6 @@ interface IntentSegment {
   readonly sourceTurnIndexes: readonly number[];
   readonly sourceTurnIds: readonly string[];
   readonly firstTurnIndex: number;
-  readonly firstEntryId: string;
   readonly lastTurnIndex: number;
 }
 
@@ -440,12 +435,13 @@ function intentSegments(
   boundaryIndex: number,
   coalescedQuietTurns: ReadonlySet<number>,
 ): {
-  segmentByEntry: ReadonlyMap<string, IntentSegment>;
+  segmentByEntry: ReadonlyMap<ProjectedEntry, IntentSegment>;
   spannedTurnIndexes: ReadonlySet<number>;
   segmentEnds: ReadonlySet<number>;
 } {
   const flat = projection.turns.flatMap((turn, turnIndex) => turn.entries.map((entry) => ({ entry, turnIndex, turn })));
-  const segmentByEntry = new Map<string, IntentSegment>();
+  // Tool folding and quiet-wake grouping retain the projection's entry objects.
+  const segmentByEntry = new Map<ProjectedEntry, IntentSegment>();
   const spannedTurnIndexes = new Set<number>();
   const segmentEnds = new Set<number>();
   const displayedFor = (item: (typeof flat)[number]) => displayedTurns[item.turnIndex] ?? displayedTurn(item.turn);
@@ -517,7 +513,6 @@ function intentSegments(
         sourceTurnIndexes,
         sourceTurnIds: sourceTurnIndexes.map((turnIndex) => projection.turns[turnIndex]?.id ?? ""),
         firstTurnIndex: firstMember.turnIndex,
-        firstEntryId: firstMember.entry.id,
         lastTurnIndex: lastMember?.turnIndex ?? firstMember.turnIndex,
       };
       for (let span = segment.firstTurnIndex + 1; span < segment.lastTurnIndex; span += 1) {
@@ -527,7 +522,7 @@ function intentSegments(
         segmentEnds.add(segment.firstTurnIndex);
         segmentEnds.add(segment.lastTurnIndex);
       }
-      for (const item of run) segmentByEntry.set(entryKey(item.turnIndex, item.entry), segment);
+      for (const entry of entries) segmentByEntry.set(entry, segment);
     };
     for (let index = cursor; index < end; index += 1) {
       const current = flat[index];
@@ -562,7 +557,7 @@ function planTurn(
   turnIndex: number,
   displayed: TurnModel,
   quiet: QuietBlock | undefined,
-  segmentByEntry: ReadonlyMap<string, IntentSegment>,
+  segmentByEntry: ReadonlyMap<ProjectedEntry, IntentSegment>,
   spannedTurnIndexes: ReadonlySet<number>,
 ): TurnBlockPlan {
   const laidOut = foldTurnEntries(turn);
@@ -588,9 +583,9 @@ function planTurn(
       });
       continue;
     }
-    const segment = isActionStretchEntry(laid) ? segmentByEntry.get(entryKey(turnIndex, laid)) : undefined;
+    const segment = segmentByEntry.get(laid);
     if (segment !== undefined) {
-      if (segment.firstTurnIndex === turnIndex && segment.firstEntryId === laid.id) {
+      if (segment.entries[0] === laid) {
         content.push({
           kind: "intentGroup",
           id: segment.id,
@@ -637,10 +632,7 @@ function planTurn(
     last = candidate;
     break;
   }
-  const lastSegment =
-    last !== undefined && last.kind !== "run" && isActionStretchEntry(last)
-      ? segmentByEntry.get(entryKey(turnIndex, last))
-      : undefined;
+  const lastSegment = last !== undefined && last.kind !== "run" ? segmentByEntry.get(last) : undefined;
   const spansIgnoredTurn = content.length === 0 && spannedTurnIndexes.has(turnIndex);
   // A turn whose entire content continues into a later turn's intent run keeps
   // no separator of its own: the run's last turn carries it once, at the end.
@@ -694,7 +686,7 @@ function quietGroupRow(
   blocks: readonly TurnBlockPlan[],
   skipped: readonly TurnBlockPlan[],
   trailing: boolean,
-  segmentByEntry: ReadonlyMap<string, IntentSegment>,
+  segmentByEntry: ReadonlyMap<ProjectedEntry, IntentSegment>,
 ): TranscriptQuietYieldGroupRow {
   const firstBlock = blocks[0];
   if (firstBlock === undefined) throw new Error("quiet-yield group built with no turns");
@@ -702,7 +694,7 @@ function quietGroupRow(
   const turns: ProjectedTurn[] = [];
   for (const block of blocks) {
     for (const entry of block.quiet?.entries ?? []) {
-      if (isActionStretchThought(entry) && segmentByEntry.has(entryKey(block.turnIndex, entry))) continue;
+      if (isActionStretchThought(entry) && segmentByEntry.has(entry)) continue;
       entries.push(entry);
       turns.push(block.turn);
     }
