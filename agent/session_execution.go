@@ -111,7 +111,8 @@ func (s *Session) beginExecution(name string) {
 // run makes it failed. With no execution running, or one that recorded
 // nothing, there is nothing to complete and nothing is written. It announces
 // the end of the execution's last round, then, after the completion entry,
-// the end of the execution with the status recorded (status when nothing was).
+// the end of the execution with the status recorded, or owed to a transcript
+// that stopped the session (status when neither).
 func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 	s.mu.Lock()
 	execution := s.execution
@@ -133,11 +134,8 @@ func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 			completion.AcceptedCommunicateCallID = execution.acceptedCommunicateCallID
 			completion.ReplacementReply = execution.replacementReply
 		}
-		rec, err := s.recordTranscriptOnlyThrough(schema.Turn{
-			Kind:       schema.TurnCompletion,
-			Timestamp:  now,
-			Completion: completion,
-		}, transcript.DoorSynced, transcript.PlaceCompletion)
+		entry := schema.Turn{Kind: schema.TurnCompletion, Timestamp: now, Completion: completion}
+		rec, err := s.recordTranscriptOnlyThrough(entry, transcript.DoorSynced, transcript.PlaceCompletion)
 		if rec.Recorded {
 			ended = status
 		}
@@ -145,6 +143,10 @@ func (s *Session) completeExecution(status schema.TurnCompletionStatus) {
 		if retained := retainedUnsyncedError(err); retained != nil {
 			s.settleRetainedUnsynced(retained, "a turn completion")
 		} else if s.failClosedUnlessRecorded(rec, err, "a turn completion") != nil {
+			ended = status
+			s.attentionMu.Lock()
+			s.failedClosed.owedCompletion = &entry
+			s.attentionMu.Unlock()
 			s.announceFailClosed()
 		}
 	}
