@@ -35,7 +35,7 @@ packages and test files do not count.
 | `EVENER_HUB_LISTEN_ADDR` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `scripts/ops/deploy-hub-endpoint-test.sh` |
 | `EVENER_HUB_SPAWNED` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `EVENER_HUB_STATE_ROOT` | internal | [../internal/bundled/skills/operating-evener/references/configuration.md](../../internal/bundled/skills/operating-evener/references/configuration.md) | `agent/sandbox` |
-| `EVENER_HUB_TOKEN` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
+| `EVENER_HUB_TOKEN` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `internal/launchconfig` |
 | `EVENER_HUB_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `cmd/evener-hub/frontend/vite.config.ts` |
 | `EVENER_LAUNCH_CONFIG_ROOT` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub` |
 | `EVENER_LOGIN_HEADLESS` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |

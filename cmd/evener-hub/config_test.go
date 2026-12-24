@@ -720,7 +720,7 @@ exit 2
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 2 * time.Second
 	cfg.DaemonIdleTimeout = 7 * time.Minute
-	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir}
 
 	if _, err := spawner.Spawn(context.Background(), hubcore.SpawnRequest{
 		Resolved:   launchconfig.Resolved{Effective: launchconfig.Layer{Model: "ollama/test"}},

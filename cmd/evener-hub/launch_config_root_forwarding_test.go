@@ -112,7 +112,6 @@ func envCaptureRuntime(t *testing.T, harnessBody string) (*hubRuntime, string) {
 	r.cfg = DefaultConfig()
 	r.cfg.SpawnTimeout = 2 * time.Second
 	r.runDir = filepath.Join(root, "run")
-	r.hubToken = "hub-token"
 	if err := r.loadProviders(); err != nil {
 		t.Fatalf("loadProviders: %v", err)
 	}

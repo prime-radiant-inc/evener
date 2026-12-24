@@ -161,7 +161,6 @@ type hubRuntime struct {
 	mcpOAuthStoreRoot string
 	stateDir          string
 	authToken         string
-	hubToken          string
 	sessionToolsHubID string
 	boundAddr         string
 	pluginRoot        string
@@ -377,7 +376,7 @@ func (r *hubRuntime) acquireProcessLock() (func(), error) {
 }
 
 // openStores resolves the runtime paths and opens the roster, the past index
-// and the stores that sit beside it, the hub's tokens, and the message search
+// and the stores that sit beside it, the hub's auth token, and the message search
 // index. The returned cleanup closes the search index and the index.db stores'
 // shared handles.
 func (r *hubRuntime) openStores() (func(), error) {
@@ -445,12 +444,6 @@ func (r *hubRuntime) openStores() (func(), error) {
 		r.logf("legacy session search cleanup deferred: %v", err)
 	}
 
-	hubToken, err := r.deps.newToken()
-	if err != nil {
-		r.logf("%v", err)
-		return nil, err
-	}
-	r.hubToken = hubToken
 	r.authToken, err = r.deps.loadAuthToken(r.hubStateRoot)
 	if err != nil {
 		r.logf("auth token: %v", err)
@@ -526,7 +519,6 @@ func (r *hubRuntime) loadProviders() error {
 		Cfg:                     r.cfg,
 		EvenerBinary:            resolvedEvenerBinary,
 		RunDir:                  r.runDir,
-		HubToken:                r.hubToken,
 		Registry:                r.hubReg,
 		ProvidersConfigPath:     r.providersConfigPath,
 		CredentialsPath:         r.credentialsPath,

@@ -387,7 +387,6 @@ func TestEndpointActualHubLifecycle(t *testing.T) {
 	deps := defaultMainDeps()
 	deps.ensureDirs = func() error { return nil }
 	deps.loadRegistry = hermeticRegistryLoader
-	deps.newToken = func() (string, error) { return "spawn-sentinel", nil }
 	deps.loadAuthToken = func(string) (string, error) { return "auth-sentinel", nil }
 	deps.loadCredentials = func(string) (*credentials.Store, error) { return &credentials.Store{}, nil }
 	deps.startLivePrefetch = func(context.Context, *hubcore.ProviderRegistry, *hubAuthController, func(func()), func()) {}
@@ -461,7 +460,6 @@ func TestEndpointBindFailureAndConcurrentStarter(t *testing.T) {
 	deps := defaultMainDeps()
 	deps.ensureDirs = func() error { return nil }
 	deps.loadRegistry = hermeticRegistryLoader
-	deps.newToken = func() (string, error) { return "spawn-sentinel", nil }
 	deps.loadAuthToken = func(string) (string, error) { return "auth-sentinel", nil }
 	deps.loadCredentials = func(string) (*credentials.Store, error) { return &credentials.Store{}, nil }
 	if err := runMain([]string{"--config", path}, io.Discard, deps); err == nil {

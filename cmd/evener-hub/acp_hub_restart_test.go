@@ -62,7 +62,7 @@ func TestACPSpawnTimeoutEndsStalledHarness(t *testing.T) {
 	}
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 3 * time.Second
-	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: filepath.Join(state, "run"), HubToken: "token"}
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: filepath.Join(state, "run")}
 	if _, err := spawner.Spawn(t.Context(), hubcore.SpawnRequest{ACPHarness: "probe", StateDir: state, WorkingDir: home}); err == nil {
 		t.Fatal("stalled harness start succeeded")
 	}

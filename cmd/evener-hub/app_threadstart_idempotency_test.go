@@ -360,7 +360,6 @@ func TestThreadStartIdempotencyFastCheapMissingCredentialPreflightRetry(t *testi
 		Cfg:                 DefaultConfig(),
 		EvenerBinary:        binary,
 		RunDir:              runDir,
-		HubToken:            "generated-token",
 		Registry:            reg,
 		ProvidersConfigPath: providersPath,
 		CredentialsPath:     credsPath,

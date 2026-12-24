@@ -14,7 +14,7 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
-func checkToEnv_BaselineSetsRunStateAndToken(t *testing.T) {
+func checkToEnv_BaselineSetsRunAndStateControls(t *testing.T) {
 	parent := []string{"PATH=/usr/bin"}
 	r := Resolved{Effective: Layer{Model: "anthropic/claude-1", Env: map[string]string{"FOO": "bar"}}}
 	got := ToEnv(EnvInputs{
@@ -24,7 +24,6 @@ func checkToEnv_BaselineSetsRunStateAndToken(t *testing.T) {
 		StateDir:          "/state",
 		HubStateRoot:      "/hub-state",
 		MCPOAuthStoreRoot: "/oauth-store",
-		HubToken:          "tok",
 	})
 	want := map[string]string{
 		"PATH":                        "/usr/bin",
@@ -34,7 +33,6 @@ func checkToEnv_BaselineSetsRunStateAndToken(t *testing.T) {
 		"EVENER_STATE_DIR":            "/state",
 		"EVENER_HUB_STATE_ROOT":       "/hub-state",
 		"EVENER_MCP_OAUTH_STORE_ROOT": "/oauth-store",
-		"EVENER_HUB_TOKEN":            "tok",
 	}
 	gotMap := envSliceToMap(got)
 	for k, v := range want {
@@ -64,6 +62,29 @@ func checkToEnv_HubStateRootWinsOverLaunchAndParent(t *testing.T) {
 	}
 	if len(hubRoots) != 1 || hubRoots[0] != "EVENER_HUB_STATE_ROOT=/hub" {
 		t.Errorf("hub state root entries = %q, want only the hub-selected value", hubRoots)
+	}
+	if !slices.Contains(got, "UNRELATED=kept") {
+		t.Errorf("unrelated launch env override was not preserved: %q", got)
+	}
+}
+
+// A hub-spawned daemon mints its own bearer token, so no token from the hub's
+// environment or a launch layer may reach it.
+func TestToEnvLeavesTheDaemonToMintItsOwnToken(t *testing.T) {
+	got := ToEnv(EnvInputs{
+		Resolved: Resolved{Effective: Layer{Env: map[string]string{
+			"EVENER_HUB_TOKEN": "launch-token",
+			"UNRELATED":        "kept",
+		}}},
+		ParentEnv: []string{
+			"EVENER_HUB_TOKEN=parent-a",
+			"EVENER_HUB_TOKEN=parent-b",
+		},
+	})
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "EVENER_HUB_TOKEN=") {
+			t.Errorf("child env carries %q; the daemon must mint its own token", kv)
+		}
 	}
 	if !slices.Contains(got, "UNRELATED=kept") {
 		t.Errorf("unrelated launch env override was not preserved: %q", got)
@@ -179,15 +200,14 @@ func checkToEnv_AddsOnlyItsOwnControls(t *testing.T) {
 		ParentEnv:           parent,
 		RunDir:              "/run",
 		StateDir:            "/state",
-		HubToken:            "tok",
 		ProvidersConfigPath: "/cfg/providers.toml",
 		CredentialsPath:     "/cfg/credentials.toml",
 	}))
 	allowed := map[string]bool{
 		"PATH": true, "FOO": true,
 		"EVENER_HUB_SPAWNED": true, "EVENER_RUN_DIR": true, "EVENER_STATE_DIR": true,
-		"EVENER_HUB_STATE_ROOT": true,
-		"EVENER_HUB_TOKEN":      true, "EVENER_PROVIDERS_CONFIG": true, "EVENER_CREDENTIALS_CONFIG": true,
+		"EVENER_HUB_STATE_ROOT":   true,
+		"EVENER_PROVIDERS_CONFIG": true, "EVENER_CREDENTIALS_CONFIG": true,
 		"EVENER_LAUNCH_CONFIG_ROOT": true,
 	}
 	for k := range got {

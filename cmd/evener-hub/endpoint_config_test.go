@@ -241,7 +241,6 @@ func TestEndpointConfigValidationBeforeEffects(t *testing.T) {
 		deps := defaultMainDeps()
 		deps.ensureDirs = func() error { effects = append(effects, "dirs"); return nil }
 		deps.acquireLock = func(string) (func(), error) { effects = append(effects, "lock"); return func() {}, nil }
-		deps.newToken = func() (string, error) { effects = append(effects, "token"); return "", nil }
 		deps.listen = func(context.Context, string, string) (net.Listener, error) {
 			effects = append(effects, "bind")
 			return nil, errors.New("unexpected bind")
@@ -277,7 +276,6 @@ func TestEndpointConfigValidationBeforeEffects(t *testing.T) {
 			deps := defaultMainDeps()
 			deps.ensureDirs = func() error { effects = append(effects, "dirs"); return nil }
 			deps.acquireLock = func(string) (func(), error) { effects = append(effects, "lock"); return func() {}, nil }
-			deps.newToken = func() (string, error) { effects = append(effects, "token"); return "", nil }
 			deps.listen = func(context.Context, string, string) (net.Listener, error) {
 				effects = append(effects, "bind")
 				return nil, errors.New("unexpected bind")

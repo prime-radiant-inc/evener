@@ -70,7 +70,6 @@ func TestFreshSpawnSkillAvailabilityDerivesFromLaunchMemory(t *testing.T) {
 	env := launchconfig.ToEnv(launchconfig.EnvInputs{
 		RunDir:   "/run",
 		StateDir: "/state",
-		HubToken: "token",
 	})
 	for _, entry := range env {
 		if strings.Contains(strings.ToLower(entry), "memory") {

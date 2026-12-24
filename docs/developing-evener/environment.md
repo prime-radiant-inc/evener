@@ -48,7 +48,7 @@ set them by hand.
 |---|---|
 | `EVENER_ACP_DIAGNOSTIC_FILE` | Set by `evener hub` on a fresh ACP harness start: the file where the worker saves the diagnostic of a failed launch for the hub to record. It is not an `evener serve` flag, so an older worker ignores it, and it never reaches the harness. |
 | `EVENER_HUB_SPAWNED` | Set by `evener hub` for spawned `evener serve` daemons. |
-| `EVENER_HUB_TOKEN` | Per-hub bearer token passed to spawned `evener serve` daemons. |
+| `EVENER_HUB_TOKEN` | Bearer token a manually started `evener serve` requires; without it, serve mints one and publishes it in its rendezvous entry. |
 | `EVENER_MCP_OAUTH_STORE_ROOT` | Hub-resolved host-local MCP OAuth credential store root, passed to spawned and resumed sessions and pinned outside the launch environment overlay so a launch layer's `XDG_STATE_HOME` cannot redirect it. `evener mcp --state-dir` resolves its own store and wins over a carried root. Sandboxes mask this root and `<state root>/mcp-oauth` in every sandbox mode. |
 | `EVENER_RUN_DIR` | Rendezvous directory passed by `evener hub` to spawned daemons. |
 | `EVENER_APPS_DIR` | Project-bound sessions export their private, persistent HTML authoring directory. It follows the conversation across workspace changes and restore. Relative tool paths still refer to the workspace. |

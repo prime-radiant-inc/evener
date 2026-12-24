@@ -25,7 +25,6 @@ func newStoreRuntime(durable string) *hubRuntime {
 		hubStateRoot: filepath.Join(root, "hub"),
 		stderr:       io.Discard,
 		deps: mainDeps{
-			newToken:      func() (string, error) { return "hub-token", nil },
 			loadAuthToken: func(string) (string, error) { return "auth-token", nil },
 		},
 	}

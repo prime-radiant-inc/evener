@@ -54,7 +54,6 @@ func TestRunMainHubLockDerivesFromConfiguredHubStateRoot(t *testing.T) {
 			gotLockPath = path
 			return func() {}, nil
 		},
-		newToken:        func() (string, error) { return "hub-token", nil },
 		loadAuthToken:   func(string) (string, error) { return "auth-token", nil },
 		loadCredentials: func(string) (*credentials.Store, error) { return &credentials.Store{}, nil },
 		startLivePrefetch: func(context.Context, *hubcore.ProviderRegistry, *hubAuthController, func(func()), func()) {
@@ -118,7 +117,6 @@ func TestRunMainFixesThePluginRegistryRootBeforeLaunchingChildren(t *testing.T) 
 		loadConfig:      func(string, bool) (Config, error) { return cfg, nil },
 		ensureDirs:      func() error { return nil },
 		acquireLock:     func(string) (func(), error) { return func() {}, nil },
-		newToken:        func() (string, error) { return "hub-token", nil },
 		loadAuthToken:   func(string) (string, error) { return "auth-token", nil },
 		loadCredentials: func(string) (*credentials.Store, error) { return &credentials.Store{}, nil },
 		startLivePrefetch: func(context.Context, *hubcore.ProviderRegistry, *hubAuthController, func(func()), func()) {
@@ -185,7 +183,6 @@ func TestRunMainReportsDefaultPathsWithoutStateHome(t *testing.T) {
 			deps.ensureDirs = func() error { return nil }
 			deps.acquireLock = func(string) (func(), error) { return func() {}, nil }
 			deps.loadRegistry = hermeticRegistryLoader
-			deps.newToken = func() (string, error) { return "hub-token", nil }
 			deps.loadAuthToken = func(string) (string, error) { return "auth-token", nil }
 			deps.loadCredentials = func(string) (*credentials.Store, error) { return &credentials.Store{}, nil }
 

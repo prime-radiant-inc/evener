@@ -241,11 +241,11 @@ func TestACPSpawnSkipsNativeChecksAndUsesOnlyHostEnvironment(t *testing.T) {
 	}
 	req := spawnRequestForPlan(cfg, params, plan)
 	bin := filepath.Join(t.TempDir(), "observer")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" \"$HOME\" \"$XDG_STATE_HOME\" \"$EVENER_HUB_TOKEN\" \"$EVENER_ACP_DIAGNOSTIC_FILE\" >\"$OWNER_OUTPUT\"\nexit 7\n"), 0700); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" \"$HOME\" \"$XDG_STATE_HOME\" \"token=$EVENER_HUB_TOKEN\" \"$EVENER_ACP_DIAGNOSTIC_FILE\" >\"$OWNER_OUTPUT\"\nexit 7\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	run := t.TempDir()
-	h := HubSpawner{EvenerBinary: bin, RunDir: run, HubToken: "test-owner-token"}
+	h := HubSpawner{EvenerBinary: bin, RunDir: run}
 	_, err = h.Spawn(t.Context(), req)
 	if err == nil {
 		t.Fatal("observer exited without rendezvous")
@@ -260,8 +260,9 @@ func TestACPSpawnSkipsNativeChecksAndUsesOnlyHostEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The hub names a per-launch diagnostic file beside the daemon log; its
-	// generated name is not part of the contract this test pins.
-	got, file, _ := strings.Cut(strings.TrimSuffix(string(b), "\n"), "test-owner-token\n")
+	// generated name is not part of the contract this test pins. The owner
+	// receives no bearer token: it mints its own.
+	got, file, _ := strings.Cut(strings.TrimSuffix(string(b), "\n"), "token=\n")
 	if filepath.Dir(file) != filepath.Join(run, daemonLogDirName) {
 		t.Fatalf("diagnostic file %q is not beside the daemon log", file)
 	}

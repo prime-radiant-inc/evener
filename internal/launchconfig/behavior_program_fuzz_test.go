@@ -7,7 +7,7 @@ import "testing"
 // ordering and repetition without relying on network, wall clock, or host state.
 func FuzzLaunchConfigBehaviorProgram(f *testing.F) {
 	checks := []func(*testing.T){
-		checkToEnv_BaselineSetsRunStateAndToken,
+		checkToEnv_BaselineSetsRunAndStateControls,
 		checkToEnv_HubStateRootWinsOverLaunchAndParent,
 		checkToEnv_PerLaunchEnvBeatsParentEnv,
 		checkToEnv_AddsOnlyItsOwnControls,
