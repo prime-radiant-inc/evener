@@ -386,6 +386,33 @@ func TestEmbeddedGoSourceRunsTheEmbeddingPackagesLanes(t *testing.T) {
 	}
 }
 
+// Go accepts an embed pattern bare, in double quotes or in back quotes, with
+// all: inside the quotes, and a quoted pattern may hold spaces.
+func TestQuotedEmbedPatternRunsTheEmbeddingPackagesLanes(t *testing.T) {
+	const file = "cmd/evener-hub/frontend/icon set/logo.svg"
+	for _, pattern := range []string{
+		`"frontend/icon set"`,
+		"`frontend/icon set`",
+		`"all:frontend/icon set"`,
+		"`all:frontend/icon set/*.svg`",
+		`embed.go "frontend/icon set/logo.svg"`,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			got := planFixtureWith(t, map[string]string{
+				"cmd/evener-hub/embed.go": "package hub\n\nimport \"embed\"\n\n//go:embed " + pattern + "\nvar icons embed.FS\n",
+				file:                      "<svg/>\n",
+			}, file)
+			if !got.runs("race-root-parts/hub") {
+				t.Errorf("an embedded file skips the lanes of the package embedding it: %v", got.why)
+			}
+		})
+	}
+	unembedded := planFixtureWith(t, map[string]string{file: "<svg/>\n"}, file)
+	if unembedded.runs("race-root-parts/hub") {
+		t.Fatalf("the hub's lanes run without an embed: %v", unembedded.why)
+	}
+}
+
 // llm's test reads ../mobile-native/app.json, resolved from its own directory.
 func TestPackageRelativeReadRunsTheReadersLanes(t *testing.T) {
 	requireRuns(t, planFixture(t, "mobile-native/app.json"), append([]string{

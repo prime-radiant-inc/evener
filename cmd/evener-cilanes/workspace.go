@@ -1,6 +1,7 @@
 package cilanes
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -307,14 +308,16 @@ func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
 	})
 	for _, group := range f.Comments {
 		for _, comment := range group.List {
-			if patterns, ok := strings.CutPrefix(comment.Text, "//go:embed "); ok {
-				for pattern := range strings.FieldsSeq(patterns) {
-					pattern = strings.TrimPrefix(pattern, "all:")
-					if quoted, err := strconv.Unquote(pattern); err == nil {
-						pattern = quoted
-					}
-					parsed.embeds = append(parsed.embeds, pattern)
-				}
+			directive, ok := ast.ParseDirective(comment.Slash, comment.Text)
+			if !ok || directive.Tool != "go" || directive.Name != "embed" {
+				continue
+			}
+			patterns, err := directive.ParseArgs()
+			if err != nil {
+				return parsed, fmt.Errorf("%s: %w", file, err)
+			}
+			for _, pattern := range patterns {
+				parsed.embeds = append(parsed.embeds, strings.TrimPrefix(pattern.Arg, "all:"))
 			}
 		}
 	}
