@@ -3,7 +3,6 @@ package agent
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -1774,6 +1773,9 @@ func delegateDisplayIntent(live, folded string) string {
 	return folded
 }
 
+// captureDelegateSnapshot projects one aggregate. The store replaces an
+// aggregate an event reaches and never edits one in place, so the snapshot
+// shares its terminal packet, which is read-only to every holder.
 func captureDelegateSnapshot(aggregate *delegatestore.Aggregate) delegateSnapshot {
 	lifecycle := delegateLifecycleRunning
 	if aggregate.Phase == delegatestore.PhaseIdle || aggregate.Phase == delegatestore.PhaseClosed {
@@ -1807,23 +1809,7 @@ func captureDelegateSnapshot(aggregate *delegatestore.Aggregate) delegateSnapsho
 		pendingStopSeq:             aggregate.PendingStopSeq,
 		pendingStopAt:              aggregate.PendingStopAt,
 		lastOutcome:                outcome,
-		latestPacket:               cloneStableTerminalPacket(aggregate.LatestPacket),
+		latestPacket:               aggregate.LatestPacket,
 		latestIntent:               aggregate.LatestIntent,
 	}
-}
-
-func cloneStableTerminalPacket(packet *delegatestore.TerminalPacket) *delegatestore.TerminalPacket {
-	if packet == nil {
-		return nil
-	}
-	clone := *packet
-	clone.Message = append(json.RawMessage(nil), packet.Message...)
-	clone.StructuredResult = append(json.RawMessage(nil), packet.StructuredResult...)
-	clone.Warnings = append([]string(nil), packet.Warnings...)
-	clone.Metadata = append(json.RawMessage(nil), packet.Metadata...)
-	if packet.StructuredResultValid != nil {
-		valid := *packet.StructuredResultValid
-		clone.StructuredResultValid = &valid
-	}
-	return &clone
 }

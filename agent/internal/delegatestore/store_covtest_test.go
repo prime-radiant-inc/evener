@@ -560,8 +560,9 @@ func TestStoreLoadDecodeFailure(t *testing.T) {
 	}
 }
 
-// TestStoreLoadFoldFailure covers the Fold error in Load (line 63-64).
-func TestStoreLoadFoldFailure(t *testing.T) {
+// A log whose events decode but do not reconstruct must never pass the
+// retirement check, which is the last strict read before a store is let go.
+func TestStoreRetirementRefusesALogThatDoesNotFold(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delegates.jsonl")
 	store, err := Open(path)
 	if err != nil {
@@ -580,9 +581,12 @@ func TestStoreLoadFoldFailure(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	_, err = store.Load()
-	if err == nil || !strings.Contains(err.Error(), "fold") {
-		t.Fatalf("Load = %v, want fold error", err)
+	events, err := store.Load()
+	if err != nil || len(events) != 1 {
+		t.Fatalf("Load = %d events, %v; want the one decodable event", len(events), err)
+	}
+	if err := store.CheckRetirementReady(); err == nil {
+		t.Fatal("a log that does not fold passed the retirement check")
 	}
 }
 

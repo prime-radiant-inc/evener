@@ -54,14 +54,17 @@ func Open(path string) (*Store, error) {
 	return store, nil
 }
 
+// Load strictly decodes the whole log. It does not fold it: a caller folds the
+// events for the state it needs, and that fold is what finds a decodable log
+// that does not reconstruct.
 func (s *Store) Load() ([]Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.loadLocked()
 }
 
-// loadLocked is the shared, mutex-held primary-log validation body. Store.Load
-// and Store.CheckRetirementReady both call it, so readiness never recursively
+// loadLocked is the shared, mutex-held strict decode. Store.Load and
+// Store.CheckRetirementReady both call it, so readiness never recursively
 // acquires the mutex and never observes a different view than a strict load.
 func (s *Store) loadLocked() ([]Event, error) {
 	if err := s.ensureUsableLocked(); err != nil {
@@ -71,14 +74,7 @@ func (s *Store) loadLocked() ([]Event, error) {
 	if err != nil {
 		return nil, fmt.Errorf("delegatestore: read %s: %w", s.path, err)
 	}
-	events, err := decodeLog(raw, false)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := Fold(events); err != nil {
-		return nil, fmt.Errorf("delegatestore: fold: %w", err)
-	}
-	return cloneEvents(events), nil
+	return decodeLog(raw, false)
 }
 
 // CheckRetirementReady validates that the primary log is strictly readable and
@@ -93,8 +89,14 @@ func (s *Store) CheckRetirementReady() error {
 	if err := s.ensureUsableLocked(); err != nil {
 		return err
 	}
-	_, err := s.loadLocked()
-	return err
+	events, err := s.loadLocked()
+	if err != nil {
+		return err
+	}
+	if _, err := Fold(events); err != nil {
+		return fmt.Errorf("delegatestore: fold: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) Append(state State, event Event) (Event, State, error) {
