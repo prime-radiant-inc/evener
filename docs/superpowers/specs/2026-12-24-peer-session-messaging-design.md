@@ -212,7 +212,7 @@ The existing instruction to keep the whiteboard current gains a reason: other se
 ## What Jesse sees
 
 - **Received:** a "From session" row with the sender's name, linked to that session, and the message text. It uses the existing notification card on web and phone, so no new widget is needed.
-- **Sent:** the ordinary `delegate_send` tool row, with the target's name linked.
+- **Sent:** the ordinary `delegate_send` tool row, naming the target by ref, with a control that opens it.
 - **Older clients:** a generic "System steered" row containing the text. The wire actor type is unchanged, because current clients reject unknown actor fields.
 
 ## The hub switch
