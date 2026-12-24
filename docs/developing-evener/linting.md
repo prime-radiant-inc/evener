@@ -228,7 +228,7 @@ hatch when a caller needs a particular cache. Reclaim only the current
 worktree's cache with `make lint-cache-clean`; this does not clean the user's
 global golangci-lint cache or sibling worktrees.
 
-## One golangci-lint at a time
+## Serializing golangci-lint
 
 Several sessions linting at once starve each other, so every Make-run
 golangci-lint goes through `scripts/lib/golangci-lint-serial.sh`, which waits
@@ -236,7 +236,7 @@ for any other to finish. The lock is golangci-lint's own
 (`--allow-serial-runners`), a file in its `TMPDIR`; the script points that
 process alone at `${XDG_CACHE_HOME:-$HOME/.cache}/evener/golangci-lint-lock`,
 so sessions with different `TMPDIR`s share it. A killed run releases it. Each
-run says on stderr whether it is waiting or may have to; the wait has no
+run says on stderr that it may be waiting, or may have to; the wait has no
 deadline. golangci-lint deletes the file just after unlocking it, so in a rare
 handoff two runs can overlap, which costs CPU and nothing else. Each run holds the lock only while it lints and starts no other, so
 `make -j` cannot deadlock. A `golangci-lint` started by hand does not take part.
