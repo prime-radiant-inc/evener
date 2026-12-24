@@ -113,7 +113,7 @@ EOF
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 2 * time.Second
 	cfg.DaemonNice = daemonNice
-	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir}
 
 	spawned, err := spawner.Spawn(context.Background(), hubcore.SpawnRequest{
 		Resolved:   launchconfig.Resolved{Effective: launchconfig.Layer{Model: "ollama/test"}},

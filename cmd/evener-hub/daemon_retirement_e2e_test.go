@@ -627,7 +627,6 @@ func (f *daemonRetirementProcessFixture) newSpawner() *HubSpawner {
 		Cfg:                 f.cfg,
 		EvenerBinary:        f.hubBinary,
 		RunDir:              f.runDir,
-		HubToken:            "daemon-retirement-fixture-hub-token",
 		ProvidersConfigPath: f.providers,
 	}
 }
@@ -2154,7 +2153,6 @@ func TestDaemonRetirementHubLaunchHelper(t *testing.T) {
 		Cfg:                 cfg,
 		EvenerBinary:        req.HubBinary,
 		RunDir:              req.RunDir,
-		HubToken:            "daemon-retirement-fixture-hub-token",
 		ProvidersConfigPath: req.Providers,
 	}
 	// This re-executed helper has no fixture and so no observed reaction to

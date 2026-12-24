@@ -103,7 +103,7 @@ exit 2
 			cfg := DefaultConfig()
 			cfg.SpawnTimeout = 2 * time.Second
 			cfg.APILog = tc.hubOn
-			spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+			spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir}
 
 			if _, err := spawner.Spawn(context.Background(), hubcore.SpawnRequest{
 				Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
@@ -172,7 +172,7 @@ exit 2
 			cfg := DefaultConfig()
 			cfg.SpawnTimeout = 2 * time.Second
 			cfg.APILog = tc.hubOn
-			spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+			spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir}
 
 			if _, err := spawner.Resume(context.Background(), hubcore.ResumeRequest{
 				SessionID: hubtest.SessionID(t),
@@ -218,7 +218,7 @@ exit 2
 
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 2 * time.Second
-	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir}
 
 	_, err := spawner.Spawn(context.Background(), hubcore.SpawnRequest{
 		Resolved:   launchconfig.Resolved{Effective: launchconfig.Layer{Model: "ollama/test"}},

@@ -3,7 +3,6 @@ package hub
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -29,7 +28,7 @@ func FuzzSpawnMainHelpers(f *testing.F) {
 		{0, ""}, {0, "addr = 'localhost:1'\nplugin_auto_upgrade_interval = '1s'\n"},
 		{0, "["}, {1, "xdg"}, {1, "home"}, {1, "nohome"}, {2, "body"},
 		{2, strings.Repeat("x", httpRecorderMaxBodyBytes+1)}, {3, "dev"}, {3, "embed"},
-		{4, "args"}, {4, "empty"}, {5, "tail"}, {5, "token"},
+		{4, "args"}, {4, "empty"}, {5, "tail"},
 	} {
 		f.Add(seed.op, seed.data)
 	}
@@ -160,14 +159,6 @@ func FuzzSpawnMainHelpers(f *testing.F) {
 			if redactEnvSecrets("long-secret", []string{"API_KEY=long-secret"}) == "long-secret" || !isSensitiveEnvKey("AUTH_TOKEN") || isSensitiveEnvKey("HOME") {
 				t.Fatal("secret redaction mismatch")
 			}
-			if data == "token" {
-				tok, err := newHubToken()
-				b, decErr := base64.RawURLEncoding.DecodeString(tok)
-				if err != nil || decErr != nil || len(b) != 32 {
-					t.Fatalf("bad token: %v %v", err, decErr)
-				}
-				return
-			}
 			if launchFailureError("launch", nil, "") == nil || launchFailureError("launch", errors.New("exit"), "stderr") == nil {
 				t.Fatal("missing launch error")
 			}
@@ -176,23 +167,17 @@ func FuzzSpawnMainHelpers(f *testing.F) {
 }
 
 func TestSpawnMainFaultSeams(t *testing.T) {
-	originalRead := hubTokenRead
 	originalOpen := httpRecorderOpenFile
 	originalMarshal := httpRecorderMarshal
 	originalExecutable := hubExecutable
 	originalArgs := hubProcessArgs
 	t.Cleanup(func() {
-		hubTokenRead = originalRead
 		httpRecorderOpenFile = originalOpen
 		httpRecorderMarshal = originalMarshal
 		hubExecutable = originalExecutable
 		hubProcessArgs = originalArgs
 	})
 
-	hubTokenRead = func([]byte) (int, error) { return 0, errors.New("entropy") }
-	if _, err := newHubToken(); err == nil || !strings.Contains(err.Error(), "entropy") {
-		t.Fatalf("newHubToken error = %v", err)
-	}
 	hubExecutable = func() (string, error) { return "", errors.New("executable") }
 	hubProcessArgs = func() []string { return []string{"relative-hub"} }
 	if got := currentExecutable(); got != "relative-hub" {

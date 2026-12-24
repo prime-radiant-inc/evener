@@ -116,7 +116,6 @@ type HubSpawner struct {
 	Cfg                 Config
 	EvenerBinary        string // path to the evener binary; "" → "evener" on PATH
 	RunDir              string
-	HubToken            string
 	Registry            *hubcore.ProviderRegistry // live registry the credential gate reads
 	ProvidersConfigPath string                    // providers.toml the child reads as its user layer
 	CredentialsPath     string                    // credentials.toml the child resolves keys from
@@ -184,7 +183,6 @@ func (h *HubSpawner) ListLaunchModelContract(ctx context.Context) (appwire.Model
 		StateDir:                stateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
 		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
-		HubToken:                h.HubToken,
 		ParentEnv:               parentEnv,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
@@ -227,7 +225,6 @@ func (h *HubSpawner) ListLaunchModelContractForWorkingDir(ctx context.Context, w
 		StateDir:                stateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
 		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
-		HubToken:                h.HubToken,
 		ParentEnv:               parentEnv,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
@@ -368,7 +365,6 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		StateDir:                req.StateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
 		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
-		HubToken:                h.HubToken,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
 		CredentialsPath:         h.CredentialsPath,
@@ -392,9 +388,8 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 }
 
 // acpOwnerEnvironment is the environment of the evener serve owner of an ACP
-// session. Only that owner receives the hub token; the vendor process receives
-// the profile's filtered environment plus the declared env of the allowlisted
-// child harnesses from it.
+// session. The vendor process receives the profile's filtered environment plus
+// the declared env of the allowlisted child harnesses from it.
 func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, children []acpprofile.Profile, stateDir string) []string {
 	return launchconfig.ToEnv(launchconfig.EnvInputs{
 		ParentEnv:               acpprofile.OwnerEnvironment(os.Environ(), profile, children),
@@ -402,7 +397,6 @@ func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, children []
 		StateDir:                stateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
 		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
-		HubToken:                h.HubToken,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
@@ -515,7 +509,6 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		StateDir:                req.StateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
 		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
-		HubToken:                h.HubToken,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
 		CredentialsPath:         h.CredentialsPath,

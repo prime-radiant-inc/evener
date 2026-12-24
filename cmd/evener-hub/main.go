@@ -177,7 +177,6 @@ type mainDeps struct {
 	loadConfig      func(string, bool) (Config, error)
 	ensureDirs      func() error
 	acquireLock     func(string) (func(), error)
-	newToken        func() (string, error)
 	loadAuthToken   func(string) (string, error)
 	loadCredentials func(string) (*credentials.Store, error)
 	loadRegistry    hubcore.RegistryLoader
@@ -219,7 +218,6 @@ func defaultMainDeps() mainDeps {
 		loadConfig:          loadConfigForCommandLine,
 		ensureDirs:          cmdutil.EnsureUserConfigDirs,
 		acquireLock:         hostlock.AcquireLock,
-		newToken:            newHubToken,
 		loadAuthToken:       hubedge.LoadOrCreateAuthToken,
 		loadCredentials:     credentials.LoadStore,
 		loadRegistry:        cmdutil.LoadRegistry,

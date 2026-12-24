@@ -68,7 +68,7 @@ var (
 	EVENERHubListenAddr               = Var{Name: "EVENER_HUB_LISTEN_ADDR", Summary: "Hub server listener as host:port; overrides hub.toml addr.", Visibility: Public}
 	EVENERHubSpawned                  = Var{Name: "EVENER_HUB_SPAWNED", Summary: "Set by evener-hub for spawned evener serve daemons.", Visibility: Internal}
 	EVENERHubStateRoot                = Var{Name: "EVENER_HUB_STATE_ROOT", Summary: "Hub's resolved state root, passed to spawned sessions so their sandbox masks it.", Visibility: Internal}
-	EVENERHubToken                    = Var{Name: "EVENER_HUB_TOKEN", Summary: "Per-hub bearer token passed to spawned evener serve daemons.", Secret: true, Visibility: Internal}
+	EVENERHubToken                    = Var{Name: "EVENER_HUB_TOKEN", Summary: "Bearer token a manually started evener serve requires; without it, serve mints one and publishes it in its rendezvous entry.", Secret: true, Visibility: Internal}
 	EVENERHubURL                      = Var{Name: "EVENER_HUB_URL", Summary: "Hub client HTTP(S) origin for development tooling.", Visibility: Public}
 	EVENERLaunchConfigRoot            = Var{Name: "EVENER_LAUNCH_CONFIG_ROOT", Summary: "Root of the user launch configuration (launch.toml and per-project launch settings). Unset means the default config root; set and empty means no user layer; a relative value is refused. evener-hub forwards the resolved root to the sessions it spawns.", Visibility: Public}
 	EVENERLoginHeadless               = Var{Name: "EVENER_LOGIN_HEADLESS", Summary: "Overrides OpenAI login flow detection: 1 for device-code, 0 for browser.", Visibility: Public}

@@ -246,7 +246,6 @@ func startPublicationHubWithWeb(t *testing.T, path, state string, stderr io.Writ
 	deps := defaultMainDeps()
 	deps.ensureDirs = func() error { return nil }
 	deps.loadRegistry = hermeticRegistryLoader
-	deps.newToken = func() (string, error) { return "spawn-only-sentinel", nil }
 	deps.loadAuthToken = func(root string) (string, error) {
 		if root != state {
 			return "", errors.New("wrong state root")

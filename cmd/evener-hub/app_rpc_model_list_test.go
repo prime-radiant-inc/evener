@@ -204,7 +204,7 @@ exit 2
 
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
 		RunDir:  t.TempDir(),
-		Spawner: &HubSpawner{Cfg: DefaultConfig(), EvenerBinary: bin, RunDir: t.TempDir(), HubToken: "generated-token"},
+		Spawner: &HubSpawner{Cfg: DefaultConfig(), EvenerBinary: bin, RunDir: t.TempDir()},
 	}))
 	defer hub.Close()
 	client := dialHubRPCInitialized(t, hub)

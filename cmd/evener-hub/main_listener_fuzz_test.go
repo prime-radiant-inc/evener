@@ -164,7 +164,7 @@ func FuzzRunMainEarlyBootstrap(f *testing.F) {
 				}
 				return func() { released = true }, nil
 			},
-			newToken: func() (string, error) { return "", stop },
+			loadAuthToken: func(string) (string, error) { return "", stop },
 		}
 		args := []string(nil)
 		if mode == 0 {

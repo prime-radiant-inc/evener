@@ -198,7 +198,7 @@ exit 2
 
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 2 * time.Second
-	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir}
 	_, err := spawner.Resume(context.Background(), hubcore.ResumeRequest{
 		SessionID: "01JRESUME",
 		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
@@ -247,7 +247,7 @@ fi
 exit 2
 `
 	writeFakeEvener(t, refusingBin, refusingScript)
-	refusingSpawner := HubSpawner{Cfg: cfg, EvenerBinary: refusingBin, RunDir: filepath.Join(dir, "run-refused"), HubToken: "generated-token"}
+	refusingSpawner := HubSpawner{Cfg: cfg, EvenerBinary: refusingBin, RunDir: filepath.Join(dir, "run-refused")}
 	if _, err := refusingSpawner.Resume(context.Background(), hubcore.ResumeRequest{
 		SessionID:     "01JRESUME",
 		ModelOverride: "openai/not-listed",
@@ -298,7 +298,7 @@ EOF
 
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 100 * time.Millisecond
-	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir}
 	entry, err := spawner.Resume(context.Background(), hubcore.ResumeRequest{
 		SessionID:  "01JRESUME",
 		Resolved:   launchconfig.Resolved{Effective: launchconfig.Layer{Model: "openai/gpt-5"}},
@@ -331,7 +331,7 @@ func TestHubSpawnerAutomaticResumeBoundByResumeBudget(t *testing.T) {
 	// The spawn budget is only a stale threshold now: Resume no longer reads
 	// it, and settling before it proves the wait ran on the resume budget.
 	const staleSpawnBudget = 10 * time.Second
-	spawner := HubSpawner{Cfg: DefaultConfig(), EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+	spawner := HubSpawner{Cfg: DefaultConfig(), EvenerBinary: bin, RunDir: runDir}
 	started := time.Now()
 	_, err := spawner.Resume(context.Background(), hubcore.ResumeRequest{
 		SessionID:  "01JRESUME",
@@ -823,7 +823,6 @@ func TestToEnvUsesExplicitConfigBeforeInheritedEnv(t *testing.T) {
 		}},
 		RunDir:    "/tmp/run",
 		StateDir:  "/tmp/state",
-		HubToken:  "generated-token",
 		ParentEnv: os.Environ(),
 	})
 	got := envMap(env)
@@ -837,9 +836,6 @@ func TestToEnvUsesExplicitConfigBeforeInheritedEnv(t *testing.T) {
 	if got["EVENER_STATE_DIR"] != "/tmp/state" {
 		t.Fatalf("EVENER_STATE_DIR=%q, want /tmp/state", got["EVENER_STATE_DIR"])
 	}
-	if got["EVENER_HUB_TOKEN"] != "generated-token" {
-		t.Fatalf("EVENER_HUB_TOKEN=%q, want generated-token", got["EVENER_HUB_TOKEN"])
-	}
 	if got["OPENROUTER_API_KEY"] != "configured-secret" {
 		t.Fatalf("OPENROUTER_API_KEY=%q, want configured-secret", got["OPENROUTER_API_KEY"])
 	}
@@ -848,31 +844,15 @@ func TestToEnvUsesExplicitConfigBeforeInheritedEnv(t *testing.T) {
 	}
 }
 
-func TestToEnvPerLaunchEnvWinsOverHubToken(t *testing.T) {
-	// Per-launch Env (Effective.Env) is applied last in ToEnv, so it wins
-	// over the HubToken. In practice, Spawn never puts EVENER_HUB_TOKEN in
-	// Effective.Env, so the generated token always reaches the child.
-	env := launchconfig.ToEnv(launchconfig.EnvInputs{
-		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
-			Env: map[string]string{"EVENER_HUB_TOKEN": "per-launch-override"},
-		}},
-		RunDir:    "/tmp/run",
-		StateDir:  "/tmp/state",
-		HubToken:  "generated-token",
-		ParentEnv: os.Environ(),
-	})
-	got := envMap(env)
-
-	if got["EVENER_HUB_TOKEN"] != "per-launch-override" {
-		t.Fatalf("EVENER_HUB_TOKEN=%q, want per-launch-override (per-launch env wins)", got["EVENER_HUB_TOKEN"])
-	}
-}
-
-func TestHubSpawnerSpawnPassesHubTokenToDaemon(t *testing.T) {
+// TestHubSpawnerSpawnAdoptsTheTokenTheDaemonPublishes pins the spawn contract:
+// the child receives no bearer token, even one in the Hub's own environment,
+// and the Hub dials with the token the child publishes in its rendezvous entry.
+func TestHubSpawnerSpawnAdoptsTheTokenTheDaemonPublishes(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	tokenOut := filepath.Join(dir, "token.txt")
 	t.Setenv("TOKEN_OUT", tokenOut)
+	t.Setenv("EVENER_HUB_TOKEN", "hub-environment-token")
 	bin := filepath.Join(dir, "fake-evener")
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
@@ -880,10 +860,10 @@ if [ "$1" = "launch-check" ]; then
   exit 0
 fi
 if [ "$1" = "serve" ]; then
-  printf '%s' "$EVENER_HUB_TOKEN" > "$TOKEN_OUT"
+  printf 'token=%s' "$EVENER_HUB_TOKEN" > "$TOKEN_OUT"
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
-{"pid":$$,"address":"127.0.0.1:1","hub_token":"$EVENER_HUB_TOKEN","started_at":"2999-01-01T00:00:00Z"}
+{"pid":$$,"address":"127.0.0.1:1","hub_token":"daemon-minted-token","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
@@ -894,7 +874,7 @@ exit 2
 
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 2 * time.Second
-	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir}
 
 	entry, err := spawner.Spawn(context.Background(), hubcore.SpawnRequest{
 		Resolved:   launchconfig.Resolved{Effective: launchconfig.Layer{Model: "ollama/test"}},
@@ -904,15 +884,15 @@ exit 2
 	if err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
-	if entry.HubToken != "generated-token" {
-		t.Fatalf("rendezvous hub token=%q, want generated-token", entry.HubToken)
+	if entry.HubToken != "daemon-minted-token" {
+		t.Fatalf("rendezvous hub token=%q, want the token the daemon published", entry.HubToken)
 	}
 	data, err := os.ReadFile(tokenOut)
 	if err != nil {
 		t.Fatalf("read token output: %v", err)
 	}
-	if string(data) != "generated-token" {
-		t.Fatalf("child EVENER_HUB_TOKEN=%q, want generated-token", data)
+	if string(data) != "token=" {
+		t.Fatalf("child saw EVENER_HUB_TOKEN %q, want none", data)
 	}
 }
 
@@ -969,7 +949,7 @@ exit 2
 	pinned := filepath.Join(dir, "host-state", "mcp-oauth")
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 2 * time.Second
-	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token", MCPOAuthStoreRoot: pinned}
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, MCPOAuthStoreRoot: pinned}
 
 	if _, err := spawner.Spawn(context.Background(), hubcore.SpawnRequest{
 		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
@@ -1055,7 +1035,7 @@ exit 2
 	cfg.StateGlob = filepath.Join(stateHome, "evener", "projects", "*")
 	hubStateRoot := filepath.Join(dir, "hub-state")
 	cfg.HubStateRoot = hubStateRoot
-	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir}
 
 	if _, err := spawner.Spawn(context.Background(), hubcore.SpawnRequest{
 		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
@@ -1115,7 +1095,7 @@ exit 2
 `
 	writeFakeEvener(t, bin, script)
 
-	spawner := HubSpawner{Cfg: DefaultConfig(), EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
+	spawner := HubSpawner{Cfg: DefaultConfig(), EvenerBinary: bin, RunDir: runDir}
 
 	models, err := spawner.ListLaunchModels(context.Background())
 	if err != nil {
@@ -1864,7 +1844,6 @@ exit 2
 		Cfg:                 DefaultConfig(),
 		EvenerBinary:        bin,
 		RunDir:              runDir,
-		HubToken:            "generated-token",
 		Registry:            reg,
 		ProvidersConfigPath: filepath.Join(dir, "providers.toml"),
 		CredentialsPath:     filepath.Join(dir, "credentials.toml"),
@@ -1928,7 +1907,6 @@ exit 2
 		Cfg:                 DefaultConfig(),
 		EvenerBinary:        bin,
 		RunDir:              runDir,
-		HubToken:            "generated-token",
 		Registry:            reg,
 		ProvidersConfigPath: filepath.Join(dir, "providers.toml"),
 		CredentialsPath:     filepath.Join(dir, "credentials.toml"),
