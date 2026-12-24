@@ -16,6 +16,7 @@ import {
   type SendQueueRecovery,
   sendQueueGate,
 } from "./sendQueueGate";
+import type { PendingSend } from "./state/mutation/pendingEntries";
 import type { ThreadCapabilities } from "./types.gen";
 
 type SendQueueCapabilities = Pick<ThreadCapabilities, "send" | "queue">;
@@ -24,7 +25,7 @@ function gate(
   statusType: string,
   send: boolean,
   queue: boolean,
-  hasPendingSend: boolean,
+  hasPendingSend: PendingSend,
   connected: boolean,
   recovery: SendQueueRecovery,
   policy: SendQueuePolicy,
@@ -898,7 +899,7 @@ interface TransitionRow {
   readonly statusType: string;
   readonly send: boolean;
   readonly queue: boolean;
-  readonly pending: boolean;
+  readonly pending: PendingSend;
   readonly connected: boolean;
   readonly recovery: SendQueueRecovery;
   readonly policy: SendQueuePolicy;
@@ -1112,6 +1113,41 @@ const TRANSITIONS: readonly TransitionRow[] = [
     connected: false,
     recovery: { kind: "explicit-resume" },
     policy: NATIVE_SEND_QUEUE_POLICY,
+    expected: { action: "queue", reason: "queue" },
+  },
+  // A send the session accepted before it shut down drives no resume, so it
+  // refuses none. Where the queue is open the message waits behind it.
+  {
+    name: "folded-resume sends past a send the stopped session holds",
+    statusType: "notLoaded",
+    send: true,
+    queue: true,
+    pending: "held",
+    connected: true,
+    recovery: { kind: "folded-resume" },
+    policy: BROWSER_SEND_QUEUE_POLICY,
+    expected: { action: "send", reason: "resume-folded" },
+  },
+  {
+    name: "explicit-resume resumes past a send the stopped session holds",
+    statusType: "notLoaded",
+    send: true,
+    queue: true,
+    pending: "held",
+    connected: true,
+    recovery: { kind: "explicit-resume" },
+    policy: NATIVE_SEND_QUEUE_POLICY,
+    expected: { action: "resume", reason: "resume" },
+  },
+  {
+    name: "a message to a shut-down session queues behind the send it holds",
+    statusType: "notLoaded",
+    send: true,
+    queue: true,
+    pending: "held",
+    connected: true,
+    recovery: { kind: "none" },
+    policy: BROWSER_SEND_QUEUE_POLICY,
     expected: { action: "queue", reason: "queue" },
   },
   // offline shut-down first message: resume only with the send capability.

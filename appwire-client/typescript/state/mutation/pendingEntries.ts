@@ -1,5 +1,6 @@
 import { canonicalSkillNames } from "../../composerInput";
 import type { ThreadModel, TurnModel } from "../../model";
+import { SHUT_DOWN_STATUSES } from "../../submitRouting";
 import { clip } from "../../toolCallText";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import { type ComposerVerb, composerVerb } from "./composerMethods";
@@ -15,8 +16,9 @@ export type PendingMethod = ComposerVerb;
 export type { ConsumedQueueEntry } from "./pendingMessages";
 // "canceled" is the durable Stop cancellation state surfaced as-is: the entry
 // stays visible (with its Retry affordance) until the user retries it or the
-// thread goes away.
-export type PendingTurnState = "submitting" | "blockedUnknown" | "canceled" | "accepted" | "claimed";
+// thread goes away. "held" is input a session accepted and shut down before
+// running: nothing carries it anywhere until the session resumes.
+export type PendingTurnState = "submitting" | "blockedUnknown" | "canceled" | "accepted" | "claimed" | "held";
 
 export interface PendingTurnEntry {
   id: string;
@@ -190,8 +192,16 @@ export function queueEntryAt(
 // response was lost, so its turn may already be running. A canceled row does
 // not count: Stop wrote its cancellation before dispatch, so no turn can be
 // running because of it.
-export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | undefined): boolean {
-  return ownUnsettledInput(entries, ["send"]);
+//
+// The answer is "held" when every such send waits in a session that shut down
+// before running it. It still comes first, so a message behind it queues; but
+// it is not on its way, so it is not the send that resumes the session.
+export type PendingSend = boolean | "held";
+
+export function ownPendingSend(entries: readonly PendingTurnEntry[] | null | undefined): PendingSend {
+  const sends = (entries ?? []).filter((entry) => entry.method === "send" && isOwnUnsettledEntry(entry));
+  if (sends.length === 0) return false;
+  return sends.every((entry) => entry.state === "held") ? "held" : true;
 }
 
 // The provenance/state half of "this client has input the session has not
@@ -214,14 +224,9 @@ function isOwnUnsettledEntry(entry: PendingTurnEntry): boolean {
 // the caller loads that state from its owner. ownPendingSend above keeps its
 // narrower send-only meaning for ordinary composer routing.
 export function ownPendingTurnInput(entries: readonly PendingTurnEntry[] | null | undefined): boolean {
-  return ownUnsettledInput(entries, ["send", "queue"]);
-}
-
-function ownUnsettledInput(
-  entries: readonly PendingTurnEntry[] | null | undefined,
-  methods: readonly PendingTurnEntry["method"][],
-): boolean {
-  return (entries ?? []).some((entry) => methods.includes(entry.method) && isOwnUnsettledEntry(entry));
+  return (entries ?? []).some(
+    (entry) => (entry.method === "send" || entry.method === "queue") && isOwnUnsettledEntry(entry),
+  );
 }
 
 const DEFAULT_MAX_DISPLAY_LENGTH = 140;
@@ -447,6 +452,7 @@ function authoritativeEntry(
   fromThisClient: boolean,
   submittedHere: ReadonlyMap<string, number>,
   durableCreatedAt: number | undefined,
+  shutDown: boolean,
 ): PendingTurnEntry | undefined {
   const method = composerVerb(mutation.method);
   if (!method) return undefined;
@@ -459,7 +465,7 @@ function authoritativeEntry(
     // page-session carrier after settle; while a matching durable record
     // exists, its timestamp is known regardless of which client submitted it.
     createdAt: submittedHere.get(mutation.clientMutationId) ?? durableCreatedAt,
-    state: mutation.executionState === "claimed" ? "claimed" : "accepted",
+    state: shutDown ? "held" : mutation.executionState === "claimed" ? "claimed" : "accepted",
     source: "authoritative",
     fromThisClient,
   };
@@ -546,6 +552,7 @@ export function reconcilePendingEntries(
     });
   }
 
+  const shutDown = SHUT_DOWN_STATUSES.has(model?.status.type ?? "");
   for (const mutation of model?.pendingMutations ?? []) {
     if (reflected.has(mutation.clientMutationId)) continue;
     // An entry already placed came from a durable record - which may be
@@ -555,7 +562,7 @@ export function reconcilePendingEntries(
     // submittedHere is the only provenance and timestamp carrier for the id.
     const existing = entries.get(mutation.clientMutationId);
     const fromThisClient = existing ? existing.fromThisClient : submittedHere.has(mutation.clientMutationId);
-    const entry = authoritativeEntry(ref, mutation, fromThisClient, submittedHere, existing?.createdAt);
+    const entry = authoritativeEntry(ref, mutation, fromThisClient, submittedHere, existing?.createdAt, shutDown);
     if (entry) entries.set(entry.id, entry);
   }
 

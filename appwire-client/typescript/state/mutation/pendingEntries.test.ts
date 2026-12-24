@@ -2,6 +2,7 @@
 
 import { loneSurrogateUnits } from "@evener/appwire-client/testing/loneSurrogates";
 import { expect, test } from "vitest";
+import { SHUT_DOWN_STATUSES } from "../../submitRouting";
 import type { InputItem, PendingMutation } from "../../types.gen";
 import type { PendingTurnEntry } from "./pendingEntries";
 import {
@@ -602,6 +603,39 @@ test("the map carrier hands an authoritative entry its createdAt after the settl
       UNATTRIBUTED_ONLY,
     ),
   ).toEqual([expect.objectContaining({ id: "mutation_1", createdAt: 42, fromThisClient: true })]);
+});
+
+// A saved read reports the input a stopped session accepted and never ran.
+// Nothing carries it anywhere until the session resumes, which a status that
+// still has a daemon never means.
+test("input a shut-down session accepted is held until it resumes", () => {
+  const pending: PendingMutation = {
+    clientMutationId: "mutation_1",
+    method: "turn/start",
+    input: [{ type: "text", text: "hello" }],
+    executionState: "accepted",
+    projectionState: "pending",
+  };
+  const read = (type: string) =>
+    reconcilePendingEntries(
+      "ref_a",
+      [],
+      model({ status: { type }, pendingMutations: [pending] }),
+      new Map([["mutation_1", 42]]),
+      UNATTRIBUTED_ONLY,
+    );
+  for (const type of SHUT_DOWN_STATUSES) {
+    expect(read(type)).toMatchObject([{ id: "mutation_1", state: "held" }]);
+    expect(ownPendingSend(read(type))).toBe("held");
+    // Retrying it would run it twice.
+    expect(ownPendingTurnInput(read(type))).toBe(true);
+  }
+  expect(read("active")).toMatchObject([{ id: "mutation_1", state: "accepted" }]);
+  expect(ownPendingSend(read("active"))).toBe(true);
+});
+
+test("ownPendingSend reads a send on its way over one a stopped session holds", () => {
+  expect(ownPendingSend([entry({ state: "held" }), entry({ id: "cmid-2" })])).toBe(true);
 });
 
 function entry(over: Partial<PendingTurnEntry> = {}): PendingTurnEntry {
