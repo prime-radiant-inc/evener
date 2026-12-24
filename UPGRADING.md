@@ -31,7 +31,7 @@ Before you upgrade the phone:
 
 Evener no longer installs Claude, Codex, Pi or Node for you. Install the ones you use on the `PATH` of the user running the hub. Old bundled copies can be removed with **Remove** under **Settings → Agent setup → External harnesses**.
 
-If your Pi connector is from `pi-acp` 0.0.35 or an old bundle, stop your Pi sessions, choose **Remove** on the Pi row, then **Install connector**. Pi sessions won't start until you do. See [External harnesses](docs/external-harnesses.md).
+If your Pi connector is from `pi-acp` 0.0.35 or an old bundle, stop your Pi sessions, open Pi under **Settings → Agent setup → External harnesses**, choose **Remove**, then **Install connector**. Pi sessions won't start until you do. See [External harnesses](docs/external-harnesses.md).
 
 ## Tool argument names
 
