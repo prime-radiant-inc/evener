@@ -530,28 +530,35 @@ func snapshotLengths(updates []appwire.HistoryUpdatedParams) []int64 {
 }
 
 // A delegate's entries recorded just before its closing SESSION_END reach
-// clients as history/updated: the release publishes them before it stops.
+// clients as history/updated: the release publishes them before it stops. The
+// child's producer owns its publication boundary, as every delegate's does.
 func TestAClosingDelegatePublishesItsLastEntries(t *testing.T) {
 	root := newServedTranscript(t, NewServer(ServerConfig{}), "root")
 	srv := root.srv
 	childPath := writeDelegateTranscript(t, "child", "child history")
 	srv.SetDescendantTranscriptPathFunc(func(string) string { return childPath })
-	srv.RecordDescendantAppEvent("root", threadEvent("child", events.SessionStartData{}))
 	child, _, err := transcript.OpenWriterForSession(childPath, "child")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = child.Close() })
-	child.OnRecorded(func(rec transcript.Record) { srv.recordTranscriptEntry("child", rec) })
+	hooks := srv.TranscriptHistoryHooks("child")
+	child.OnRecorded(hooks.Recorded)
+	hooks.Published(child.RecordedLength(), nil)
+	srv.RecordDescendantAppEvent("root", threadEvent("child", events.SessionStartData{}))
+	record := func(text string) {
+		t.Helper()
+		rec, err := child.Record(schema.NewTurn(schema.TurnUserInput, llm.User(text)), transcript.RecordOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hooks.Published(rec.Offset+rec.Length, nil)
+	}
 	park := parkPublish(t, 1, nil)
 	cursor := srv.appNotifier.CurrentSequence()
-	if _, err := child.Record(schema.NewTurn(schema.TurnUserInput, llm.User("parked")), transcript.RecordOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	record("parked")
 	awaitClosed(t, park.parked, "the delegate's publish to park")
-	if _, err := child.Record(schema.NewTurn(schema.TurnUserInput, llm.User("last words")), transcript.RecordOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	record("last words")
 	history := srv.appHistories.get("child")
 	go func() {
 		<-history.stop

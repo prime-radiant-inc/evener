@@ -187,6 +187,18 @@ func (r *threadHistories) get(threadID string) *threadHistory {
 	return nil
 }
 
+// ownsThread reports whether publication's history still speaks for threadID:
+// it is the registered history, or it was detached and no later producer has
+// taken the thread over. It takes only leaf state, so a projection commit may
+// call it.
+func (r *threadHistories) ownsThread(threadID string, publication *historyPublication) bool {
+	if h := r.get(threadID); h != nil && h.historyPublication == publication {
+		return true
+	}
+	producer, replaced := r.publications.Load(threadID)
+	return !replaced || producer == publication
+}
+
 // detach removes threadID's history from the registry and returns it
 // unclosed, or nil if none is registered (see detachExcept on why).
 func (r *threadHistories) detach(threadID string) *threadHistory {

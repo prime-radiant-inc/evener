@@ -168,7 +168,8 @@ func (s *Server) descendantBootGenerationLocked() string {
 // commitHistoryNotification commits one notification from threadID's history
 // projection, if the thread is still served: a history detached by an
 // identity replacement may still be finishing a projection, and what it
-// publishes describes a thread nobody reads any more.
+// publishes describes a thread nobody reads any more. A released delegate is
+// still served, so the last projection its closing history publishes commits.
 func (s *Server) commitHistoryNotification(threadID string, publication *historyPublication, method string, params any) {
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
 		s.mu.Lock()
@@ -179,11 +180,10 @@ func (s *Server) commitHistoryNotification(threadID string, publication *history
 		}
 		var notifications []appserver.SequencedNotification
 		if publication != nil {
-			h := s.appHistories.get(threadID)
-			if h == nil || h.historyPublication != publication {
+			if !s.appHistories.ownsThread(threadID, publication) {
 				return nil
 			}
-			next := h.conversationProvenance()
+			next := publication.conversationProvenance()
 			old := s.appEnvelope.ConversationProvenance
 			if threadID == s.appThreadID && next != nil && (old == nil || old.InstanceID != next.InstanceID || old.Revision < next.Revision) {
 				s.appEnvelope.ConversationProvenance = next
