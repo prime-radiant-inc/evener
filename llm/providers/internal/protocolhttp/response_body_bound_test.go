@@ -27,6 +27,11 @@ func skipProductionSizeUnderRace(t *testing.T) {
 	}
 }
 
+// boundTestCall is a completion call to path on srv.
+func boundTestCall(srv *httptest.Server, path string) *Call {
+	return &Call{Operation: "responses.create", Method: http.MethodPost, URL: srv.URL + path, Body: map[string]any{}, Req: llm.Request{Model: "m"}, Res: testRes(srv.URL, registry.AuthBearer), Client: srv.Client()}
+}
+
 // A buffered 2xx body is bounded after decompression. A large real body, a
 // completion carrying a generated image, decodes whole; a longer one is a
 // retryable stream error, like any other reply cut off mid-body.
@@ -48,13 +53,9 @@ func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	res := testRes(srv.URL, registry.AuthBearer)
-	call := func(path string) *Call {
-		return &Call{Operation: "responses.create", Method: http.MethodPost, URL: srv.URL + path, Body: map[string]any{}, Req: llm.Request{Model: "m"}, Res: res, Client: srv.Client()}
-	}
 
 	var gotImage int
-	err := Do(context.Background(), call("/large"), func(r *Result) (*llm.Response, error) {
+	err := Do(context.Background(), boundTestCall(srv, "/large"), func(r *Result) (*llm.Response, error) {
 		s, _ := r.Raw["image"].(string)
 		gotImage = len(s)
 		return &llm.Response{}, nil
@@ -63,7 +64,7 @@ func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 		t.Fatalf("large body: image = %d bytes, err = %v; want %d bytes decoded", gotImage, err, len(image))
 	}
 
-	err = Do(context.Background(), call("/oversized"), func(*Result) (*llm.Response, error) {
+	err = Do(context.Background(), boundTestCall(srv, "/oversized"), func(*Result) (*llm.Response, error) {
 		t.Error("an oversized body must not reach the decoder")
 		return nil, nil
 	})
@@ -73,8 +74,9 @@ func TestBufferedReplyBodiesAreBounded(t *testing.T) {
 	if llm.Classify(err) != llm.ErrorClassRetryable {
 		t.Fatalf("oversized body error = %v classifies as %v, want retryable", err, llm.Classify(err))
 	}
-	if typed, ok := errors.AsType[llm.Error](err); !ok || typed.Provider() != res.Instance {
-		t.Fatalf("oversized body error = %T (%v), want an llm.Error attributed to %q", err, err, res.Instance)
+	want := testRes(srv.URL, registry.AuthBearer).Instance
+	if typed, ok := errors.AsType[llm.Error](err); !ok || typed.Provider() != want {
+		t.Fatalf("oversized body error = %T (%v), want an llm.Error attributed to %q", err, err, want)
 	}
 }
 
@@ -126,7 +128,7 @@ func TestErrorBodiesEchoingALargeRequestClassifyByCode(t *testing.T) {
 	}))
 	defer srv.Close()
 	for path, tc := range cases {
-		c := &Call{Operation: "responses.create", Method: http.MethodPost, URL: srv.URL + path, Body: map[string]any{}, Req: llm.Request{Model: "m"}, Res: testRes(srv.URL, registry.AuthBearer), Client: srv.Client()}
+		c := boundTestCall(srv, path)
 		if _, err := Stream(context.Background(), c, nil); llm.Kind(err) != tc.want {
 			t.Errorf("%s: stream error kind = %v, want %v", path, llm.Kind(err), tc.want)
 		}
@@ -164,20 +166,16 @@ func TestBufferedErrorBodiesAreBounded(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	res := testRes(srv.URL, registry.AuthBearer)
-	call := func(path string) *Call {
-		return &Call{Operation: "responses.create", Method: http.MethodPost, URL: srv.URL + path, Body: map[string]any{}, Req: llm.Request{Model: "m"}, Res: res, Client: srv.Client()}
-	}
 
 	// An unbounded read of the inflating body runs until this deadline and
 	// then fails as a timeout, never as a rate limit.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for _, path := range []string{"/large-rate-limit", "/inflating-rate-limit"} {
-		if _, err := Stream(ctx, call(path), nil); llm.Kind(err) != llm.KindRateLimit {
+		if _, err := Stream(ctx, boundTestCall(srv, path), nil); llm.Kind(err) != llm.KindRateLimit {
 			t.Fatalf("%s: stream error = %v (kind %v), want a rate limit", path, err, llm.Kind(err))
 		}
-		if err := Do(ctx, call(path), nil); llm.Kind(err) != llm.KindRateLimit {
+		if err := Do(ctx, boundTestCall(srv, path), nil); llm.Kind(err) != llm.KindRateLimit {
 			t.Fatalf("%s: error = %v (kind %v), want a rate limit", path, err, llm.Kind(err))
 		}
 	}

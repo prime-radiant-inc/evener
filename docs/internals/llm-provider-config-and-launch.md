@@ -103,8 +103,7 @@ A successful response that outgrows a bound is a retryable stream error, so it
 follows the same retry path as a reply cut off mid-stream. The one exception is
 a streamed, stored Google interaction whose ID has arrived, which may still be
 running at Google: it stays a permanent pending-interaction error carrying that
-ID. A non-2xx
-body cut short at its bound is still classified by its status.
+ID. A non-2xx body cut short at its bound is still classified by its status.
 
 ## Request-path recovery guarantees
 

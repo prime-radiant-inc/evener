@@ -6,8 +6,8 @@ import (
 	"io"
 )
 
-// ErrResponseTooLarge identifies a provider response body that outgrew its
-// byte bound.
+// ErrResponseTooLarge identifies a provider response that outgrew one of its
+// size bounds.
 var ErrResponseTooLarge = errors.New("provider response too large")
 
 // maxStreamResponseBytes bounds the wire bytes of one streamed response, after

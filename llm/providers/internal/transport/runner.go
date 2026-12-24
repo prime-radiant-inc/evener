@@ -115,9 +115,7 @@ func (r *StreamRunner) adapterTimeoutSource(ctx context.Context) llm.APITimeoutS
 // the stream like any other failed read.
 func (r *StreamRunner) Run(ctx context.Context) {
 	body := BoundResponseBody(r.Resp.Body, maxStreamResponseBytes)
-	parseErr := llm.ParseSSE(ctx, body, func(ev llm.SSEEvent) error {
-		return r.OnEvent(ev)
-	})
+	parseErr := llm.ParseSSE(ctx, body, r.OnEvent)
 
 	terminalEvent := r.final
 	ctxErr := ctx.Err()
