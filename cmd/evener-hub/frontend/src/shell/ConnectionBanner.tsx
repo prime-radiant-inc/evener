@@ -42,6 +42,9 @@ export interface ConnectionBannerProps {
 // enough that a genuinely stuck connection tells the user promptly.
 const DEFAULT_DELAY_MS = 10_000;
 
+// How often a page that keeps redialing asks whether the hub refuses it.
+const REPROBE_DELAY_MS = 10_000;
+
 const RECONNECTING_MESSAGE = "Reconnecting to the server…";
 const CLOSED_MESSAGE = "Connection closed.";
 // A protocol close cannot be retried away: Retry builds a fresh client from
@@ -159,6 +162,8 @@ export function ConnectionBanner({
   // since the string can stay "closed" across the swap). `client` is
   // deliberately a trigger-only dependency here - never read inside the
   // effect body, purely so a client swap re-runs the probe.
+  // While reconnecting it also repeats: the hub may be unreachable at first and
+  // refuse this browser later, and redials report no state change in between.
   // biome-ignore lint/correctness/useExhaustiveDependencies: client is a deliberate trigger-only dep, see above
   useEffect(() => {
     if (!probing) {
@@ -173,15 +178,19 @@ export function ConnectionBanner({
       return;
     }
     let cancelled = false;
-    void (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const probe = async () => {
       const [auth, notBuilt] = await Promise.all([checkAuthStatus(), checkWebNotBuilt()]);
       if (cancelled) return;
       if (auth === "unauthenticated") setClosedReason("auth");
       else if (notBuilt === "not-built") setClosedReason("not-built");
       else setClosedReason(null);
-    })();
+      if (state === "reconnecting") timer = setTimeout(() => void probe(), REPROBE_DELAY_MS);
+    };
+    void probe();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [probing, state, client]);
 

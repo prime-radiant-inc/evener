@@ -208,6 +208,20 @@ test('state "reconnecting" on a hub that refuses this browser says so, and can s
   expect(fake.retryNowCalls).toBe(1);
 });
 
+// The hub was stopped when the banner appeared, and refuses this browser once
+// it is back. The client reports no state change between its redials.
+test('state "reconnecting" notices when an unreachable hub comes back refusing this browser', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("unreachable")));
+  render(<ConnectionBanner state="reconnecting" delayMs={0} />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByRole("status").getAttribute("data-reason")).not.toBe("auth");
+
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(screen.getByRole("status").getAttribute("data-reason")).toBe("auth");
+});
+
 describe('state "closed" - unauthenticated (401)', () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
