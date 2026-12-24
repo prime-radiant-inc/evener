@@ -17,13 +17,13 @@ import (
 // Two owners of the same state root must never run simultaneously. Separate
 // roots also need independently selected rendezvous directories and listeners.
 func AcquireLock(path string) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir lock parent: %w", err)
 	}
 	if err := CheckStorage(filepath.Dir(path), nil); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open lock: %w", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -536,6 +537,9 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
+	if err := ensurePrivateSessionStateRoots(&cfg, sessionID); err != nil {
+		return nil, err
+	}
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("load client mutation state: %w", err)
@@ -1268,6 +1272,11 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			_ = resumeTranscript.Close()
 		}
 	}()
+	// After the transcript is accepted, so a resume refused for a damaged
+	// transcript leaves the state dir exactly as it found it.
+	if err := ensurePrivateSessionStateRoots(&cfg, meta.ID); err != nil {
+		return nil, err
+	}
 
 	// Engage enforcement for the RESUMED session from its PERSISTED mode. The flag
 	// layer governs only a fresh session; on resume the persisted request is
@@ -3625,5 +3634,24 @@ func PickFreshSessionID(env execenv.ExecutionEnvironment, cfg *SessionConfig) er
 		cfg.SessionID = id
 	}
 	nameRootScratch(env, cfg.SessionID, cfg.SessionID)
+	return nil
+}
+
+// ensurePrivateSessionStateRoots makes every state root the session writes
+// under owner-only: the root its state dir belongs to and, when memory is on,
+// the root native memory lives under, which is the default state root even
+// when the state dir was chosen explicitly. A memory root that cannot be made
+// owner-only leaves memory unavailable rather than failing the session.
+func ensurePrivateSessionStateRoots(cfg *SessionConfig, sessionID string) error {
+	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
+		return err
+	}
+	if memoryNamespaceUnavailable(*cfg) {
+		return nil
+	}
+	if err := userdirs.EnsurePrivateStateRoot(cfg.MemoryStateRoot); err != nil {
+		slog.Warn("memory unavailable", "session", sessionID, "error", err)
+		cfg.MemoryStateRoot = ""
+	}
 	return nil
 }

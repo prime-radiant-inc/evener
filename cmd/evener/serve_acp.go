@@ -121,6 +121,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if err := validateLaunchConfigRoot(); err != nil {
 		return err
 	}
+	if err := userdirs.EnsurePrivateSessionStateRoot(stateDir); err != nil {
+		return err
+	}
 	cwd, err = filepath.Abs(cwd)
 	if err != nil {
 		return err

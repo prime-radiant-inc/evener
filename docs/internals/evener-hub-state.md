@@ -14,6 +14,16 @@ symlinks without creating missing directories during inspection. Absolute values
 keep their existing meaning. Inspect a relative configuration from the service's
 working directory to select the same owner.
 
+## Owner-only state root
+
+Startup makes the default state root and `hub_state_root` owner-only before it
+takes `hub.lock`. A missing root is created `0700`. A root the hub's user owns
+with group or other access is tightened to `0700`; its files and subdirectories
+keep their modes, since the root alone decides who reaches them. A root owned by
+another account stops startup with an error naming it. `hub.lock` is created
+`0600`, and every SQLite index is created `0600` before its first connection, so
+its WAL and shared-memory files share that mode.
+
 ## Detection and lock limits
 
 Linux rejects recognized NFS, CIFS, SMB, SMB2, AFS, AFS_FS, CODA, CEPH and NCP

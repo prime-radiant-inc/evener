@@ -592,7 +592,7 @@ func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, e
 	header.Kind = "header"
 	header.FormatVersion = FormatVersion
 
-	if err := fs.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create transcript dir: %w", err)
 	}
 

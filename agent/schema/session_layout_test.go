@@ -25,11 +25,6 @@ func TestSessionLayoutPaths(t *testing.T) {
 			filepath.Join(sessions, "sess_a", "delegates.jsonl"),
 		},
 		{"session work dir", SessionWorkDir(state, "sess_a"), filepath.Join(sessions, "sess_a")},
-		{
-			"unpersisted session work dir",
-			SessionWorkDir("", "sess_a"),
-			filepath.Join(os.TempDir(), "evener-jobs", "sess_a"),
-		},
 	}
 	for _, tc := range tests {
 		if tc.got != tc.want {
@@ -82,5 +77,31 @@ func TestSessionArtifactsDirResolvesStateDir(t *testing.T) {
 		if got != want {
 			t.Fatalf("SessionArtifactsDir(%q) = %q, want %q", stateDir, got, want)
 		}
+	}
+}
+
+// A session without a durable state directory keeps its work dir under this
+// process's private stand-in root: owner-only, unpredictable, and shared by
+// every unpersisted session in the process.
+func TestUnpersistedSessionWorkDirIsUnderPrivateProcessRoot(t *testing.T) {
+	root, err := unpersistedStateRoot()
+	if err != nil {
+		t.Fatalf("unpersistedStateRoot: %v", err)
+	}
+	if got, want := SessionWorkDir("", "sess_a"), filepath.Join(root, SessionsSubdir, "sess_a"); got != want {
+		t.Fatalf("SessionWorkDir(\"\") = %q, want %q", got, want)
+	}
+	if got, want := SessionWorkDir("  ", "sess_b"), filepath.Join(root, SessionsSubdir, "sess_b"); got != want {
+		t.Fatalf("SessionWorkDir(blank) = %q, want %q", got, want)
+	}
+	if filepath.Dir(root) != filepath.Clean(os.TempDir()) || filepath.Base(root) == "evener-jobs" {
+		t.Fatalf("unpersisted root %q is not a fresh directory in the temp dir", root)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Fatalf("unpersisted root mode = %#o, want 0700", got)
 	}
 }

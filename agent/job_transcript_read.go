@@ -7,10 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -22,22 +22,6 @@ type localJobLocation struct {
 	Record         *jobstore.JobRecord
 }
 
-// localJobTrustedRoot bounds the symlink check for a local job's paths. A
-// session with a state dir roots the check at that dir. A session with no state
-// dir stores its jobs under the evener-owned "evener-jobs" base in os.TempDir();
-// rooting at the temp dir keeps that base and the session dir inside the checked
-// range, leaving the temp dir itself as the trusted ancestor — the flat-layout
-// analogue of trusting a state dir's ancestors. Without it, an empty state dir
-// roots the check at "" and the walk ascends to the filesystem root, refusing
-// the read on a host whose temp dir sits behind a symlink (macOS /var →
-// /private/var).
-func localJobTrustedRoot(stateDir string) string {
-	if strings.TrimSpace(stateDir) == "" {
-		return os.TempDir()
-	}
-	return stateDir
-}
-
 // validateLocalJobJournal rejects journals reached through an unsafe layout,
 // symlink, or non-regular leaf before a caller lets jobstore open the path.
 // The returned bool is false for an invalid prefix or missing journal, which
@@ -46,7 +30,7 @@ func validateLocalJobJournal(stateDir, path string) (os.FileInfo, bool, error) {
 	if validateLayoutPrefix(stateDir) != nil {
 		return nil, false, nil //nolint:nilerr // symlinked prefix is skip-worthy, not an error
 	}
-	if err := symlinkErrorDeep(path, localJobTrustedRoot(stateDir)); err != nil {
+	if err := symlinkErrorDeep(path, schema.SessionStateRoot(stateDir)); err != nil {
 		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
 			return nil, false, nil //nolint:nilerr // journal gone through the symlink → not found
 		}
@@ -336,7 +320,7 @@ func locateLocalJobRetainedTarget(currentStateDir, jobID string) (localJobRetain
 	outputPath := filepath.Join(jobsDir(location.StateDir, location.OwnerSessionID), "jobs", jobID+".log")
 	// Reject symlinked job output paths before reading — a symlinked
 	// sessions/ dir could expose output from outside the state root.
-	if err := symlinkErrorDeep(outputPath, localJobTrustedRoot(location.StateDir)); err != nil {
+	if err := symlinkErrorDeep(outputPath, schema.SessionStateRoot(location.StateDir)); err != nil {
 		return localJobRetainedTarget{}, fmt.Errorf("read local job %q: %w", jobID, err)
 	}
 	// Require a regular file: a FIFO or other non-regular non-symlink entry
