@@ -322,7 +322,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 			return rendezvous.Entry{}, err
 		}
 	}
-	if err := validateEvenerLaunchContract(ctx, h.EvenerBinary, req.Resolved.Effective.Model, req.Env); err != nil {
+	if err := validateEvenerLaunchContract(ctx, h.EvenerBinary, req.Resolved.Effective.Model, req.Env, optionalLaunchFlags(req.Resolved)...); err != nil {
 		return rendezvous.Entry{}, err
 	}
 	preExec = false
@@ -478,7 +478,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	if req.ModelOverride != "" {
 		launchCheckModel = req.ModelOverride
 	}
-	if err := validateEvenerLaunchContract(ctx, h.EvenerBinary, launchCheckModel, req.Env); err != nil {
+	if err := validateEvenerLaunchContract(ctx, h.EvenerBinary, launchCheckModel, req.Env, optionalLaunchFlags(req.Resolved)...); err != nil {
 		return rendezvous.Entry{}, err
 	}
 	return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, childConfig)
@@ -1460,8 +1460,17 @@ func runLaunchCheck(cmd *exec.Cmd) ([]byte, error) {
 const requiredLaunchFlag = "api-log"
 
 // errLaunchFlagUnadvertised refuses a child binary whose launch-check does not
-// advertise requiredLaunchFlag.
-var errLaunchFlagUnadvertised = errors.New("evener launch-check did not advertise the --" + requiredLaunchFlag + " flag")
+// advertise a flag this launch passes.
+var errLaunchFlagUnadvertised = errors.New("evener launch-check did not advertise a required flag")
+
+// optionalLaunchFlags are the flags this launch passes beyond
+// requiredLaunchFlag, which its child must advertise too.
+func optionalLaunchFlags(resolved launchconfig.Resolved) []string {
+	if resolved.PeerMessaging {
+		return []string{appwire.PeerMessagingLaunchFlag}
+	}
+	return nil
+}
 
 // runEvenerLaunchCheck runs `evener launch-check` under the launch-check
 // budget and returns its output. Any way the check ends without answering is
@@ -1490,7 +1499,7 @@ func runEvenerLaunchCheck(ctx context.Context, evenerBinary string, env []string
 	return out, nil
 }
 
-func validateEvenerLaunchContract(ctx context.Context, evenerBinary, model string, env []string) error {
+func validateEvenerLaunchContract(ctx context.Context, evenerBinary, model string, env []string, extraFlags ...string) error {
 	var extraArgs []string
 	if strings.TrimSpace(model) != "" {
 		extraArgs = []string{"--model", model}
@@ -1509,8 +1518,10 @@ func validateEvenerLaunchContract(ctx context.Context, evenerBinary, model strin
 	if resp.Protocol != appwire.ProtocolVersion {
 		return appwire.HubLaunchError(fmt.Sprintf("evener launch-check protocol %q does not match Hub protocol %q", resp.Protocol, appwire.ProtocolVersion))
 	}
-	if !slices.Contains(resp.LaunchFlags, requiredLaunchFlag) {
-		return launchRefusal(fmt.Errorf("%w: upgrade the evener binary the hub spawns", errLaunchFlagUnadvertised))
+	for _, flag := range append([]string{requiredLaunchFlag}, extraFlags...) {
+		if !slices.Contains(resp.LaunchFlags, flag) {
+			return launchRefusal(fmt.Errorf("%w (--%s): upgrade the evener binary the hub spawns", errLaunchFlagUnadvertised, flag))
+		}
 	}
 	return nil
 }

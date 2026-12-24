@@ -33,6 +33,10 @@ const ProtocolVersion = "evener-appwire-v7"
 // flag, not a protocol change.
 const ProviderAvailabilityLaunchFlag = "provider-availability"
 
+// PeerMessagingLaunchFlag is the serve flag that offers a session the tools for
+// its hub's other sessions. A hub passes it only to a binary advertising it.
+const PeerMessagingLaunchFlag = "peer-messaging"
+
 // ProtocolVersionNumber returns the N in "evener-appwire-vN". Only the
 // canonical decimal spelling is a protocol version, so "v05" and "v5-rc1" are
 // not.

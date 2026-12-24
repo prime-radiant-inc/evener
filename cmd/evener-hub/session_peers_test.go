@@ -195,6 +195,7 @@ func TestPeersPagesFitTheCallersLimit(t *testing.T) {
 	}{
 		"huge row":       {entries: entries, limit: peersPageMaxJSONBytes},
 		"smaller caller": {entries: entries[:3], maxBytes: 2000, limit: 2000},
+		"smallest limit": {entries: entries, maxBytes: 640, limit: 640},
 	} {
 		page := listPeers(t, peerOperations(t, tc.entries...), appwire.SessionPeersRequest{MaxBytes: tc.maxBytes})
 		raw, err := json.Marshal(page)

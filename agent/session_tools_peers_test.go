@@ -14,6 +14,7 @@ import (
 
 type peersHubClient struct {
 	requests []appwire.SessionPeersRequest
+	peers    []appwire.SessionPeer
 }
 
 func (c *peersHubClient) State(context.Context) (appwire.ManagerView, error) {
@@ -29,6 +30,9 @@ func (c *peersHubClient) Invoke(_ context.Context, request appwire.SessionOperat
 		return appwire.SessionOperationResponse{}, appwire.InvalidRequest("unexpected operation")
 	}
 	c.requests = append(c.requests, *request.Peers)
+	if c.peers != nil {
+		return appwire.SessionOperationResponse{Peers: &appwire.SessionPeersResponse{Peers: c.peers}}, nil
+	}
 	return appwire.SessionOperationResponse{Peers: &appwire.SessionPeersResponse{
 		Peers:      []appwire.SessionPeer{{Ref: "local:other", Name: "Other"}},
 		NextCursor: "next",
@@ -125,17 +129,46 @@ func TestJobListPeersWaitsForHubBinding(t *testing.T) {
 }
 
 // The hub sizes pages, so it has to know a configured job_list limit.
+// A page within that limit then reaches the model whole.
 func TestJobListPeersSendsItsResultLimit(t *testing.T) {
 	t.Parallel()
 	s := peerMessagingSession(t, func(cfg *SessionConfig) {
-		cfg.ToolOutputLimits = map[string]schema.ToolOutputLimit{"job_list": {MaxChars: 3000}}
+		cfg.ToolOutputLimits = map[string]schema.ToolOutputLimit{"job_list": {MaxChars: 3000, MaxLines: 5}}
 	})
 	hub := &peersHubClient{}
+	for size := 0; size < 2600; {
+		peer := appwire.SessionPeer{Ref: "local:other", Name: "Other", Status: "idle"}
+		raw, err := json.Marshal(peer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size += len(raw) + 1
+		hub.peers = append(hub.peers, peer)
+	}
 	s.SetHubClient(hub)
-	if call := callJobList(s, `{"peers":{}}`); call.IsError {
+	call := callJobList(s, `{"peers":{}}`)
+	if call.IsError {
 		t.Fatalf("job_list peers: %s", call.Output)
 	}
 	if got := hub.requests[0].MaxBytes; got <= 0 || got >= 3000 {
 		t.Fatalf("page limit = %d, want room for the note inside 3000", got)
+	}
+	var got appwire.SessionPeersResponse
+	if err := json.Unmarshal([]byte(call.Output), &got); err != nil {
+		t.Fatalf("a page within the limit was cut: %v", err)
+	}
+	if len(got.Peers) != len(hub.peers) {
+		t.Fatalf("peers = %d, want %d", len(got.Peers), len(hub.peers))
+	}
+}
+
+// Argument repair drops properties a schema lacks, which would answer a peers
+// call with the caller's own jobs.
+func TestJobListRefusesPeersWhenUnavailable(t *testing.T) {
+	t.Parallel()
+	s := peerMessagingSession(t, func(cfg *SessionConfig) { cfg.PeerMessaging = false })
+	call := llm.ToolCallData{ID: "list", Name: "job_list", Arguments: json.RawMessage(`{"peers":{},"intent":"Looking around"}`)}
+	if got := prepareToolCall(call, s.reg.Get("job_list"), []string{"job_list"}, "job_list", "communicate", ""); got.Err == nil && got.PrevalErr == "" {
+		t.Fatalf("the call was repaired to %s", got.Call.Arguments)
 	}
 }

@@ -89,7 +89,8 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 	}
 	if err := register(tool.RegisteredTool{
 		Definition: jobList, ReadOnly: true,
-		Limit: schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
+		PreValidate: s.rejectUnavailablePeersArg,
+		Limit:       schema.ToolOutputLimit{MaxChars: jobToolResultDefaultMaxChar, Strategy: schema.TruncTail},
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if _, hub := args["hub"]; hub {
 				return s.invokeHubRead(ctx, "job_list", args)

@@ -181,7 +181,7 @@ func TestHubSpawnerResumeLaunchCheckOmitsAmbientModel(t *testing.T) {
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
   printf '%s\n' "$@" > "$ARGS_OUT"
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -232,7 +232,7 @@ if [ "$1" = "launch-check" ]; then
     printf 'model openai/not-listed is not available from provider openai\n' >&2
     exit 1
   fi
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -270,7 +270,7 @@ func writeResumeFakeEvener(t *testing.T, path, serveScript string) {
 	t.Helper()
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -856,7 +856,7 @@ func TestHubSpawnerSpawnAdoptsTheTokenTheDaemonPublishes(t *testing.T) {
 	bin := filepath.Join(dir, "fake-evener")
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -930,7 +930,7 @@ func TestSpawnPinsMCPOAuthStoreRootOverOverlay(t *testing.T) {
 	bin := filepath.Join(dir, "fake-evener")
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -1013,7 +1013,7 @@ func TestHubSpawnerSpawnUsesConfiguredXDGStateHomeForStateDir(t *testing.T) {
 	bin := filepath.Join(dir, "fake-evener")
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -1822,7 +1822,7 @@ func TestHubSpawnerResumeAcceptsCredentiallessOllamaConfig(t *testing.T) {
 	bin := filepath.Join(dir, "fake-evener")
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -1869,7 +1869,7 @@ func TestHubSpawnerResumeJudgesThePersistedModel(t *testing.T) {
 	bin := filepath.Join(dir, "fake-evener")
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
   exit 0
 fi
 if [ "$1" = "serve" ]; then
@@ -2124,7 +2124,7 @@ func TestHubSpawnerFastCheapCredentialPreflight(t *testing.T) {
 		script := "#!/bin/sh\n" +
 			": > \"" + execMarker + "\"\n" +
 			"if [ \"$1\" = \"launch-check\" ]; then\n" +
-			"  printf '{\"protocol\":\"" + appwire.ProtocolVersion + "\",\"launch_flags\":[\"api-log\"]}\\n'\n" +
+			"  printf '{\"protocol\":\"" + appwire.ProtocolVersion + "\",\"launch_flags\":[\"api-log\",\"peer-messaging\"]}\\n'\n" +
 			"  exit 0\n" +
 			"fi\n" +
 			"if [ \"$1\" = \"serve\" ]; then\n" +

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/appwire"
@@ -17,10 +18,13 @@ const (
 	// peersPageMaxJSONBytes keeps a page below job_list's result cap, which
 	// cuts text without regard for JSON. A page sheds whole rows instead.
 	peersPageMaxJSONBytes = 16 << 10
-	// These bound one row's free text, so a single row always fits a page.
+	// These bound one row's free text, so a single row fits a full-size page.
 	peerNameMaxRunes       = 200
 	peerTaskMaxRunes       = 300
 	peerWhiteboardMaxRunes = 1000
+	// peerShortWhiteboardMaxRunes is what is left of a row's whiteboard when the
+	// caller's own limit is smaller than the row.
+	peerShortWhiteboardMaxRunes = 40
 )
 
 // peers answers from the roster alone: only a running session has a row. Rows
@@ -32,21 +36,14 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 		return response, appwire.InvalidRequest("peer messaging is off on this hub (peer_messaging in hub.toml)")
 	}
 	var rows []appwire.Thread
-	peers := map[string]appwire.SessionPeer{}
-	search := strings.ToLower(strings.TrimSpace(p.Search))
+	entries := map[string]hubcore.LiveEntry{}
 	for _, entry := range o.cfg.Roster.Listing() {
-		if entry.Crashed || peerRef(entry) == caller.Ref {
+		ref := peerRef(entry)
+		if entry.Crashed || ref == caller.Ref {
 			continue
 		}
-		peer := o.peerFromEntry(entry)
-		if search != "" {
-			peer.Branch = o.peerBranch(ctx, peer)
-		}
-		if !peerMatches(peer, search) {
-			continue
-		}
-		peers[peer.Ref] = peer
-		rows = append(rows, appwire.Thread{CreatedAt: entry.StartedAt.UnixMilli(), Evener: appwire.EvenerThread{Ref: peer.Ref}})
+		entries[ref] = entry
+		rows = append(rows, appwire.Thread{CreatedAt: entry.StartedAt.UnixMilli(), Evener: appwire.EvenerThread{Ref: ref}})
 	}
 	rows = sortDiscoveryThreads(rows)
 	if p.Cursor != "" {
@@ -56,33 +53,59 @@ func (o *sessionOperations) peers(ctx context.Context, caller appwire.ManagerVie
 		}
 		rows = discoveryRowsAfter(rows, key)
 	}
-	// The envelope and its cursor are small and bounded; the rows are not.
-	size := 512
 	maxBytes := peersPageMaxJSONBytes
 	if p.MaxBytes > 0 {
 		maxBytes = min(maxBytes, p.MaxBytes)
 	}
-	for i, row := range rows {
-		if i == peersPageLimit {
-			response.NextCursor = encodeDiscoveryCursor(rows[i-1])
+	search := strings.ToLower(strings.TrimSpace(p.Search))
+	branches := map[string]string{}
+	// resume continues after the last row on the page.
+	resume := ""
+	for _, row := range rows {
+		peer := o.peerFromEntry(entries[row.Evener.Ref])
+		branch, known := branches[peer.CWD]
+		if !known {
+			branch = o.peerBranch(ctx, peer)
+			branches[peer.CWD] = branch
+		}
+		peer.Branch = branch
+		if !peerMatches(peer, search) {
+			continue
+		}
+		if len(response.Peers) == peersPageLimit {
+			response.NextCursor = resume
 			break
 		}
-		peer := peers[row.Evener.Ref]
-		if search == "" {
-			peer.Branch = o.peerBranch(ctx, peer)
-		}
-		raw, err := json.Marshal(peer)
+		cursor := encodeDiscoveryCursor(row)
+		fits, err := peersPageFits(response.Peers, peer, cursor, maxBytes)
 		if err != nil {
 			return response, err
 		}
-		size += len(raw) + 1
-		if i > 0 && size > maxBytes {
-			response.NextCursor = encodeDiscoveryCursor(rows[i-1])
+		if !fits && len(response.Peers) > 0 {
+			response.NextCursor = resume
 			break
 		}
+		if !fits {
+			peer.Whiteboard = truncateNavigationRunes(peer.Whiteboard, peerShortWhiteboardMaxRunes)
+			peer.Tasks = nil
+			if fits, err = peersPageFits(nil, peer, cursor, maxBytes); err != nil {
+				return response, err
+			}
+			if !fits {
+				return response, appwire.InvalidParams("this session's job_list output limit is too small to describe a peer")
+			}
+		}
 		response.Peers = append(response.Peers, peer)
+		resume = cursor
 	}
 	return response, nil
+}
+
+// peersPageFits reports whether a page of rows, then peer, then a cursor stays
+// within maxBytes of JSON.
+func peersPageFits(rows []appwire.SessionPeer, peer appwire.SessionPeer, cursor string, maxBytes int) (bool, error) {
+	raw, err := json.Marshal(appwire.SessionPeersResponse{Peers: append(slices.Clone(rows), peer), NextCursor: cursor})
+	return len(raw) <= maxBytes, err
 }
 
 func peerRef(entry hubcore.LiveEntry) string {
