@@ -35,4 +35,28 @@ test.describe("browser sign-in", () => {
     expect(refused.status()).toBe(401);
     await stranger.close();
   });
+
+  test("an installed app with its own cookies shares the session of the browser that installed it", async ({
+    page,
+    context,
+    browser,
+  }) => {
+    const info = await authenticate(page);
+    const token = decodeURIComponent(new URL(info.auth_url).pathname.slice("/auth/".length));
+    const startURL = await page.evaluate(async () => {
+      const href = document.querySelector<HTMLLinkElement>("link[rel=manifest]")?.href ?? "";
+      const manifest = (await (await fetch(href)).json()) as { start_url: string };
+      return manifest.start_url;
+    });
+    expect(startURL.includes(token), "the page can read the hub token from the manifest").toBe(false);
+
+    const installed = await browser.newContext({ baseURL: info.base_url });
+    const app = await installed.newPage();
+    for (let launch = 0; launch < 2; launch++) {
+      expect((await app.goto(startURL))?.status()).toBe(200);
+      expect(new URL(app.url()).pathname).toBe("/");
+      expect((await hubCookie(installed)).value === (await hubCookie(context)).value).toBe(true);
+    }
+    await installed.close();
+  });
 });

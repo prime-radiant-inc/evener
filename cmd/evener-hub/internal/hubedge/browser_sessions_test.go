@@ -96,6 +96,47 @@ func TestBrowserSessions_SignInLinkKeepsTheBrowsersSession(t *testing.T) {
 	}
 }
 
+// An installed app's saved link carries the installing browser's secret, which
+// may expire before the browser that shares its cookies signs in again.
+func TestBrowserSessions_BrowserLink(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sessions := newTestBrowserSessions("secret")
+		open := func(link string, cookies ...*http.Cookie) (int, string) {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, "/auth/"+link, nil)
+			for _, c := range cookies {
+				req.AddCookie(c)
+			}
+			rec := httptest.NewRecorder()
+			HandleAuth("secret", sessions)(rec, req)
+			for _, c := range rec.Result().Cookies() {
+				return rec.Code, c.Value
+			}
+			return rec.Code, ""
+		}
+		installer := signInForTest(t, sessions, "secret", "Browser/1")
+		if code, value := open(installer.Value); code != http.StatusFound || value != installer.Value {
+			t.Fatalf("link with a browser's secret: status %d, joined %v; want 302 and joined", code, value == installer.Value)
+		}
+		other := signInForTest(t, sessions, "secret", "Browser/2")
+		if code, value := open(installer.Value, other); code != http.StatusFound || value != other.Value {
+			t.Errorf("signed-in browser opening another's link: status %d, kept its session %v; want 302 and kept", code, value == other.Value)
+		}
+		if code, value := open(hashBrowserSecret(installer.Value)); code != http.StatusUnauthorized || value != "" {
+			t.Errorf("link with a stored hash: status %d, signed in %v; want 401", code, value != "")
+		}
+
+		time.Sleep(browserSessionLifetime)
+		if code, value := open(installer.Value); code != http.StatusUnauthorized || value != "" {
+			t.Errorf("expired link: status %d, signed in %v; want 401", code, value != "")
+		}
+		current := signInForTest(t, sessions, "secret", "Browser/1")
+		if code, value := open(installer.Value, current); code != http.StatusFound || value != current.Value {
+			t.Errorf("expired link in a signed-in browser: status %d, kept its session %v; want 302 and kept", code, value == current.Value)
+		}
+	})
+}
+
 // A sign-in link that carries the token upgrades the old cookie too.
 func TestBrowserSessions_SignInLinkReplacesTokenCookie(t *testing.T) {
 	sessions := newTestBrowserSessions("secret")
@@ -238,6 +279,46 @@ func TestBrowserSessions_DamagedStoreAllowsNewSignIn(t *testing.T) {
 	}
 }
 
+// A store that cannot be read for a moment is neither lost nor overwritten:
+// its browsers are signed in again as soon as it can be read.
+func TestBrowserSessions_UnreadableStoreIsKeptUntilItCanBeRead(t *testing.T) {
+	root := t.TempDir()
+	earlier := signInForTest(t, loadTestBrowserSessions(root, "secret"), "secret", "Browser/1")
+	path := filepath.Join(root, browserSessionsFileName)
+	aside := path + ".aside"
+	if err := os.Rename(path, aside); err != nil {
+		t.Fatal(err)
+	}
+	// Reading a directory fails for every user, including root.
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	sessions := LoadBrowserSessions(root, "secret", slog.New(slog.NewTextHandler(&logs, nil)))
+	if logs.Len() == 0 {
+		t.Error("the unreadable store was not reported")
+	}
+	during := signInForTest(t, sessions, "secret", "Browser/2")
+	if code, set := requestWithCookie(sessions, "secret", "secret", "192.0.2.1:1", "Browser/3"); code != http.StatusOK || set != nil {
+		t.Errorf("old cookie: status %d, replaced %v; want 200 and kept", code, set != nil)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(aside, path); err != nil {
+		t.Fatal(err)
+	}
+
+	after := signInForTest(t, sessions, "secret", "Browser/4")
+	for _, reader := range []*BrowserSessions{sessions, loadTestBrowserSessions(root, "secret")} {
+		for name, cookie := range map[string]*http.Cookie{"earlier": earlier, "during": during, "after": after} {
+			if code, _ := requestWithCookie(reader, "secret", cookie.Value, "192.0.2.1:1", "Browser/1"); code != http.StatusOK {
+				t.Errorf("browser signed in %s the failure: status %d, want 200", name, code)
+			}
+		}
+	}
+}
+
 // A store that cannot be written must not lock anyone out: sign-in works for
 // this process, and a browser keeps an old cookie that still outlives it.
 func TestBrowserSessions_UnwritableStoreKeepsBrowsersSignedIn(t *testing.T) {
@@ -247,6 +328,11 @@ func TestBrowserSessions_UnwritableStoreKeepsBrowsersSignedIn(t *testing.T) {
 	code, set := requestWithCookie(sessions, "secret", "secret", "192.0.2.1:1", "Browser/1")
 	if code != http.StatusOK || set != nil {
 		t.Fatalf("old cookie: status %d, replaced %v; want 200 and kept", code, set != nil)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
+	req.AddCookie(&http.Cookie{Name: cookieName("secret"), Value: "secret"})
+	if path := sessions.SignInPath(req, "secret"); strings.Contains(path, "secret") {
+		t.Fatal("a browser that kept its old cookie is handed the hub token")
 	}
 	cookie := signInForTest(t, sessions, "secret", "Browser/1")
 	if code, _ := requestWithCookie(sessions, "secret", cookie.Value, "192.0.2.1:1", "Browser/1"); code != http.StatusOK {

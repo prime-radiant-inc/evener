@@ -332,10 +332,9 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("/popout.html", servePopoutShell)
 
 	// PWA manifest — served dynamically (not as a static asset) so start_url can
-	// carry the auth token. A home-screen launch on iOS gets its own cookie jar,
-	// separate from the browser that authorized the hub, so it must re-auth via
-	// the token in start_url or it lands on the 401 wall. Auth-gated, so only an
-	// already authorized browser can read the token.
+	// carry the requesting browser's own secret. A home-screen launch on iOS gets
+	// its own cookie jar, separate from the browser that installed it, so it
+	// joins that browser's session through start_url or it lands on the 401 wall.
 	mux.HandleFunc("/manifest.webmanifest", s.handleManifest)
 
 	// App-wire RPC. The edge stamps the cooperative bridge-origin marker onto
@@ -411,11 +410,11 @@ func (s *WebServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	serveSPAIndex(w, r, distFS())
 }
 
-// handleManifest serves the PWA manifest with the auth token injected into
-// start_url. The manifest file on disk is the template; we only rewrite
+// handleManifest serves the PWA manifest with the requester's own sign-in link
+// as start_url. The manifest file on disk is the template; we only rewrite
 // start_url so a standalone (home-screen) launch self-authenticates into its
-// own cookie jar instead of hitting the auth wall. When the guard is disabled
-// (no token) start_url stays "/".
+// own cookie jar instead of hitting the auth wall. When the requester has no
+// link (the guard is disabled, say) start_url stays "/".
 func (s *WebServer) handleManifest(w http.ResponseWriter, r *http.Request) {
 	manifestFS := s.manifestFS
 	if manifestFS == nil {
@@ -431,8 +430,8 @@ func (s *WebServer) handleManifest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "manifest malformed", http.StatusInternalServerError)
 		return
 	}
-	if token := s.cfg.AuthToken; token != "" {
-		manifest["start_url"] = hubedge.AuthURLFor("", token) + "?next=" + url.QueryEscape("/")
+	if link := s.browserSessions.SignInPath(r, s.cfg.AuthToken); link != "" {
+		manifest["start_url"] = link + "?next=" + url.QueryEscape("/")
 	}
 	out, err := manifestMarshal(manifest)
 	if err != nil {
@@ -440,7 +439,7 @@ func (s *WebServer) handleManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-	// The token is per-browser-jar; never let a shared cache hold this response.
+	// The link signs its holder in; never let a shared cache hold this response.
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(out)
 }

@@ -62,6 +62,7 @@ type BrowserSessions struct {
 	log        *slog.Logger
 
 	mu       sync.Mutex
+	loaded   bool // the stored sessions are in sessions, so a save cannot lose any
 	sessions map[string]browserSession
 	upgrades map[string]browserUpgrade
 }
@@ -72,9 +73,9 @@ type browserUpgrade struct {
 }
 
 // LoadBrowserSessions reads the browsers signed in with token from
-// hubStateRoot, beside the token itself. An unreadable file costs those
-// browsers a new sign-in and never stops the hub. Without a state root, or
-// without a token to guard anything, sessions live in memory.
+// hubStateRoot, beside the token itself. A file it cannot read never stops the
+// hub. Without a state root, or without a token to guard anything, sessions
+// live in memory.
 func LoadBrowserSessions(hubStateRoot, token string, log *slog.Logger) *BrowserSessions {
 	b := &BrowserSessions{
 		cookieName: cookieName(token),
@@ -83,25 +84,41 @@ func LoadBrowserSessions(hubStateRoot, token string, log *slog.Logger) *BrowserS
 		upgrades:   map[string]browserUpgrade{},
 	}
 	if hubStateRoot == "" || token == "" {
+		b.loaded = true
 		return b
 	}
 	b.path = filepath.Join(hubStateRoot, browserSessionsFileName)
-	data, err := os.ReadFile(b.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return b
-	}
-	var file browserSessionsFile
-	if err == nil {
-		err = json.Unmarshal(data, &file)
-	}
-	if err != nil {
-		log.Warn("signed-in browsers could not be read and must sign in again", "path", b.path, "error", err)
-		return b
-	}
-	if file.CookieName == b.cookieName && file.Sessions != nil {
-		b.sessions = file.Sessions
+	if err := b.load(); err != nil {
+		log.Warn("signed-in browsers could not be read yet and will be tried again", "path", b.path, "error", err)
 	}
 	return b
+}
+
+// load adds the stored sessions once. A failed read leaves the file for a later
+// call to read; a damaged file costs its browsers a new sign-in. The caller
+// holds b.mu, except while constructing b.
+func (b *BrowserSessions) load() error {
+	if b.loaded {
+		return nil
+	}
+	data, err := os.ReadFile(b.path)
+	if errors.Is(err, os.ErrNotExist) {
+		b.loaded = true
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	b.loaded = true
+	var file browserSessionsFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		b.log.Warn("signed-in browsers could not be read and must sign in again", "path", b.path, "error", err)
+		return nil
+	}
+	if file.CookieName == b.cookieName {
+		maps.Copy(b.sessions, file.Sessions)
+	}
+	return nil
 }
 
 // fromCookie reports whether the request's cookie signs it in, and the secret
@@ -121,11 +138,32 @@ func (b *BrowserSessions) fromCookie(r *http.Request, token string) (secret stri
 	return "", false
 }
 
-// signIn gives the requesting browser a session, keeping the one it already
-// has: an installed app reopens its sign-in link on every launch.
-func (b *BrowserSessions) signIn(w http.ResponseWriter, r *http.Request, token string) {
+// SignInPath returns a sign-in link, relative to the hub, that carries only
+// what the request already holds: a browser's own secret, so whoever opens the
+// link joins its session, or a bearer client's token. It returns "" when there
+// is neither, or when a browser's cookie still has to hold the hub token.
+func (b *BrowserSessions) SignInPath(r *http.Request, token string) string {
+	credential, signedIn := b.fromCookie(r, token)
+	if !signedIn && tokensEqual(bearerToken(r), token) {
+		credential = token
+	}
+	if credential == "" {
+		return ""
+	}
+	return AuthURLFor("", credential)
+}
+
+// signIn signs in the browser that opened a link carrying credential, and
+// reports whether it is signed in. A browser keeps the session it already has:
+// an installed app reopens its link on every launch, and one that shares its
+// cookies with a signed-in browser works even after its own link expires.
+// Otherwise the hub token starts a session, and another browser's secret joins
+// that browser's session.
+func (b *BrowserSessions) signIn(w http.ResponseWriter, r *http.Request, token, credential string) bool {
 	secret, _ := b.fromCookie(r, token)
-	if secret == "" {
+	switch {
+	case secret != "":
+	case tokensEqual(credential, token):
 		b.mu.Lock()
 		var err error
 		secret, err = b.create(r, time.Now())
@@ -133,8 +171,13 @@ func (b *BrowserSessions) signIn(w http.ResponseWriter, r *http.Request, token s
 		if err != nil {
 			b.log.Warn("browser signed in only until the hub restarts", "path", b.path, "error", err)
 		}
+	case b.use(credential):
+		secret = credential
+	default:
+		return false
 	}
 	setAuthCookie(w, token, secret)
+	return true
 }
 
 // upgrade replaces a cookie that holds the hub token with a secret of the
@@ -174,6 +217,7 @@ func (b *BrowserSessions) use(secret string) bool {
 	key := hashBrowserSecret(secret)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	_ = b.load() // a failure was reported at startup, and save reports the next one
 	session, ok := b.sessions[key]
 	now := time.Now()
 	if !ok || session.expired(now) {
@@ -208,6 +252,9 @@ func (b *BrowserSessions) save(now time.Time) error {
 	maps.DeleteFunc(b.sessions, func(_ string, s browserSession) bool { return s.expired(now) })
 	if b.path == "" {
 		return nil
+	}
+	if err := b.load(); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(browserSessionsFile{CookieName: b.cookieName, Sessions: b.sessions}, "", "  ")
 	if err != nil {

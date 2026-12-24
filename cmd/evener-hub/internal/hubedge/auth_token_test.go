@@ -124,12 +124,12 @@ func checkAuthGuard_AllowsExemptRoutes(t *testing.T) {
 			t.Errorf("%s: code = %d, want 200", path, rec.Code)
 		}
 	}
-	// The manifest must stay gated — it carries the capability token in start_url.
+	// The manifest must stay gated — it carries a sign-in link in start_url.
 	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("manifest should require auth (it carries the token), got %d", rec.Code)
+		t.Errorf("manifest should require auth (it carries a sign-in link), got %d", rec.Code)
 	}
 }
 
