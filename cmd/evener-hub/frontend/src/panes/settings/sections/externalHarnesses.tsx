@@ -1,9 +1,17 @@
 import { type AppwireClientLike, HOST_POLL_MS, hostRequest, type MethodTypes, WireError } from "@evener/appwire-client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useConnectionStore } from "../../../stores/connection";
 import { OPERATION_POLL_MS } from "../../../stores/hostOps";
 import { useHostAttachEpoch } from "../../../stores/hosts";
-import { Button, ConfirmDialog, InlineNotice, isWebHref, Loader, PropertyList } from "../../../widgets";
+import {
+  Button,
+  ConfirmDialog,
+  InlineNotice,
+  isWebHref,
+  Loader,
+  PropertyList,
+  SegmentedControl,
+} from "../../../widgets";
 import styles from "./externalHarnesses.module.css";
 import { HarnessLastFailure } from "./harnessLastFailure";
 import { HostScopedSurface } from "./hostScopedSurface";
@@ -12,6 +20,16 @@ import { useSettingsPoll } from "./useSettingsPoll";
 type Inventory = MethodTypes["evener/harness/list"]["result"];
 type Entry = Inventory["entries"][number];
 type Action = keyof typeof verbs;
+type MCPMode = "traditional" | "full";
+
+const modeOptions = [
+  { value: "traditional" as const, label: "Traditional" },
+  { value: "full" as const, label: "Full (Evener tools)" },
+];
+
+function entryMode(entry: Entry): MCPMode {
+  return entry.mcpMode === "full" ? "full" : "traditional";
+}
 
 // A recorded failure is display-only, so it never dismisses an open confirm.
 const withoutFailure = ({ lastFailure: _, ...rest }: Entry) => rest;
@@ -109,6 +127,7 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
     action: "install" | "disable" | "remove";
   } | null>(null);
   const [instructions, setInstructions] = useState("");
+  const modeErrorPrefix = useId();
   const seq = useRef(0);
   const request = useRef(false);
   const reading = useRef(false);
@@ -163,6 +182,26 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
     if (ticket !== seq.current) return;
     // Even a lost reply may have started the operation. Read the host before
     // offering another action; never replay a mutation to recover its result.
+    await refresh();
+    request.current = false;
+    setBusy(false);
+  }
+  async function setMode(entry: Entry, mode: MCPMode) {
+    if (request.current || !entry.fullModeSupported || active(entry) || mode === entryMode(entry)) return;
+    request.current = true;
+    reading.current = false;
+    setBusy(true);
+    setConfirm(null);
+    setRefusal(null);
+    const ticket = ++seq.current;
+    try {
+      await hostRequest(client, host, "evener/harness/setMode", { id: entry.id, mode });
+    } catch {
+      if (ticket === seq.current) setRefusal("uncertain");
+    }
+    if (ticket !== seq.current) return;
+    // Even a lost reply may have updated the registry. Read the host before
+    // offering another change; never replay a mutation to recover its result.
     await refresh();
     request.current = false;
     setBusy(false);
@@ -281,6 +320,26 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                   )}
                   {entry.registered && entry.installed && !entry.launchBlocked && (
                     <div data-launch-available>Available in New Session</div>
+                  )}
+                  {entry.fullModeSupported && (
+                    <div className={styles.modeControl} data-mode-control data-mcp-mode={entryMode(entry)}>
+                      <SegmentedControl
+                        label={`${entry.label} tool mode`}
+                        size="sm"
+                        value={entryMode(entry)}
+                        options={modeOptions}
+                        disabled={busy || active(entry)}
+                        aria-describedby={entry.fullModeError ? `${modeErrorPrefix}-${entry.id}` : undefined}
+                        onChange={(next) => void setMode(entry, next)}
+                      />
+                    </div>
+                  )}
+                  {entry.fullModeError && (
+                    <div className={styles.modeWarning} data-full-mode-error>
+                      <InlineNotice id={`${modeErrorPrefix}-${entry.id}`} tone="danger">
+                        {entry.fullModeError}
+                      </InlineNotice>
+                    </div>
                   )}
                   {entry.inspecting && <div role="status">Verifying installed components…</div>}
                   {entry.configPath && <code>{entry.configPath}</code>}

@@ -1409,6 +1409,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodEvenerHarnessList,
 		appwire.MethodEvenerHarnessOptions,
 		appwire.MethodEvenerHarnessAction,
+		appwire.MethodEvenerHarnessSetMode,
 		appwire.MethodEvenerHarnessDiagnostic,
 		appwire.MethodEvenerCommandList,
 		appwire.MethodEvenerSpawnSlashCatalog,

@@ -4,3 +4,11 @@
   max-inline-size: min-content;
   gap: var(--space-1);
 }
+
+.modeControl {
+  margin-block-start: var(--space-2);
+}
+
+.modeWarning {
+  margin-block-start: var(--space-1);
+}

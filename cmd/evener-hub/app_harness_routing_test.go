@@ -86,4 +86,23 @@ func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 		}
 		return false
 	})
+
+	// Forwarded evener/harness/setMode persists full mode on the selected remote host.
+	var modeRes appwire.HarnessSetModeResponse
+	if err := forward(appwire.MethodEvenerHarnessSetMode, `{"id":"claude","mode":"full"}`, &modeRes); err != nil || modeRes.ID != "claude" || modeRes.MCPMode != "full" {
+		t.Fatalf("remote setMode = %+v, %v", modeRes, err)
+	}
+	var after appwire.HarnessInventoryResponse
+	if err := local.Request(t.Context(), appwire.MethodEvenerHarnessList, appwire.EmptyParams{}, &after); err != nil {
+		t.Fatal(err)
+	}
+	foundClaudeFull := false
+	for _, e := range after.Entries {
+		if e.ID == "claude" && e.MCPMode == "full" && e.FullModeSupported {
+			foundClaudeFull = true
+		}
+	}
+	if !foundClaudeFull {
+		t.Fatalf("remote receiver did not persist forwarded setMode: %+v", after.Entries)
+	}
 }

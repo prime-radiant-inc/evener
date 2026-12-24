@@ -866,3 +866,227 @@ test("a reply for an earlier failure that lands after a newer failure never show
   expect(document.body.textContent).not.toContain("TEXT-A-SENTINEL");
   expect(calls).toHaveLength(2);
 });
+
+test("supported rows toggle MCP tool mode via evener/harness/setMode and unsupported rows omit it", async () => {
+  const fake = start(false);
+  let mode: "traditional" | "full" = "traditional";
+  const mutations: unknown[] = [];
+  let releaseSetMode: (() => void) | null = null;
+  fake.on("evener/host/request", (p) => {
+    if (p.host !== "beta") throw new Error("unexpected target");
+    if (p.method === "evener/harness/setMode") {
+      mutations.push(p.params);
+      const next = (p.params as { mode: "traditional" | "full" }).mode;
+      mode = next;
+      if (mutations.length === 1) {
+        return new Promise<never>((resolve) => {
+          releaseSetMode = () => resolve({ id: "claude", mcpMode: next } as never);
+        });
+      }
+      return { id: "claude", mcpMode: next } as never;
+    }
+    return {
+      host: "beta",
+      account,
+      entries: [
+        {
+          ...pi,
+          id: "claude",
+          label: "Claude fixture",
+          installed: true,
+          registered: true,
+          mcpMode: mode,
+          fullModeSupported: true,
+        },
+        {
+          ...pi,
+          id: "pi",
+          label: "Pi fixture",
+          installed: true,
+          registered: true,
+          mcpMode: "traditional",
+          fullModeSupported: true,
+        },
+        {
+          ...pi,
+          id: "codex",
+          label: "Codex fixture",
+          installed: true,
+          registered: true,
+          mcpMode: "traditional",
+          fullModeSupported: false,
+        },
+      ],
+    } as never;
+  });
+  mount();
+  await screen.findByText("Claude fixture");
+
+  expect(row("codex").querySelector("[data-mode-control]")).toBeNull();
+
+  // Each supported row exposes a distinct accessible radiogroup name.
+  const claudeGroup = within(row("claude")).getByRole("radiogroup");
+  const piGroup = within(row("pi")).getByRole("radiogroup");
+  const accessibleName = (el: HTMLElement) => {
+    const labelledBy = el.getAttribute("aria-labelledby");
+    return labelledBy ? document.getElementById(labelledBy)?.textContent : el.getAttribute("aria-label");
+  };
+  expect(accessibleName(claudeGroup)).toBeTruthy();
+  expect(accessibleName(piGroup)).toBeTruthy();
+  expect(accessibleName(claudeGroup)).not.toBe(accessibleName(piGroup));
+
+  const claudeControl = row("claude").querySelector<HTMLElement>("[data-mode-control]")!;
+  expect(claudeControl).toBeTruthy();
+  expect(claudeControl.getAttribute("data-mcp-mode")).toBe("traditional");
+
+  const radios = within(claudeControl).getAllByRole("radio");
+  expect(radios).toHaveLength(2);
+  expect(radios[0]!.getAttribute("aria-checked")).toBe("true");
+  expect(radios[1]!.getAttribute("aria-checked")).toBe("false");
+
+  // While setMode is in flight, mode radios stay disabled until reconciliation completes.
+  fireEvent.click(radios[1]!);
+  await waitFor(() => expect((radios[0] as HTMLButtonElement).disabled).toBe(true));
+  expect((radios[1] as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => releaseSetMode?.());
+
+  await waitFor(() => expect(claudeControl.getAttribute("data-mcp-mode")).toBe("full"));
+  expect(radios[1]!.getAttribute("aria-checked")).toBe("true");
+  expect(mutations).toEqual([{ id: "claude", mode: "full" }]);
+
+  // Switching back sends traditional.
+  fireEvent.click(radios[0]!);
+  await waitFor(() => expect(claudeControl.getAttribute("data-mcp-mode")).toBe("traditional"));
+  expect(mutations).toEqual([
+    { id: "claude", mode: "full" },
+    { id: "claude", mode: "traditional" },
+  ]);
+});
+
+test("a row with fullModeError links an alert notice via aria-describedby and disables switching while active or inspecting", async () => {
+  const fullModeError = "FULL-MODE-VERSION-SENTINEL";
+  serve([
+    {
+      ...pi,
+      id: "pi",
+      label: "Pi fixture",
+      installed: true,
+      registered: true,
+      mcpMode: "full",
+      fullModeSupported: true,
+      fullModeError,
+    },
+    {
+      ...pi,
+      id: "busy-pi",
+      label: "Busy Pi fixture",
+      installed: true,
+      registered: true,
+      mcpMode: "traditional",
+      fullModeSupported: true,
+      operation: { id: "op-1", action: "check", stage: "checking" },
+    },
+    {
+      ...pi,
+      id: "inspecting-pi",
+      label: "Inspecting Pi fixture",
+      installed: true,
+      registered: true,
+      mcpMode: "traditional",
+      fullModeSupported: true,
+      inspecting: true,
+    },
+  ]);
+  mount();
+  await screen.findByText("Pi fixture");
+
+  const warning = row("pi").querySelector<HTMLElement>("[data-full-mode-error]")!;
+  const alert = within(warning).getByRole("alert");
+  expect(alert.textContent).toContain(fullModeError);
+  expect(alert.id).toBeTruthy();
+  expect(within(row("pi")).getByRole("radiogroup").getAttribute("aria-describedby")).toBe(alert.id);
+
+  for (const disabledId of ["busy-pi", "inspecting-pi"]) {
+    const radios = within(row(disabledId).querySelector<HTMLElement>("[data-mode-control]")!).getAllByRole("radio");
+    expect(radios.every((radio) => (radio as HTMLButtonElement).disabled)).toBe(true);
+  }
+});
+
+test("a lost setMode reply shows uncertain refusal and reconciles from refresh without replay", async () => {
+  const fake = start(false);
+  let mode: "traditional" | "full" = "traditional";
+  const mutations: unknown[] = [];
+  fake.on("evener/host/request", (p) => {
+    if (p.host !== "beta") throw new Error("unexpected target");
+    if (p.method === "evener/harness/setMode") {
+      mutations.push(p.params);
+      // Host applied the change before the response was lost.
+      mode = (p.params as { mode: "traditional" | "full" }).mode;
+      throw new Error(secret);
+    }
+    return {
+      host: "beta",
+      account,
+      entries: [
+        {
+          ...pi,
+          id: "claude",
+          label: "Claude fixture",
+          installed: true,
+          registered: true,
+          mcpMode: mode,
+          fullModeSupported: true,
+        },
+      ],
+    } as never;
+  });
+  mount();
+  await screen.findByText("Claude fixture");
+
+  const claudeControl = row("claude").querySelector<HTMLElement>("[data-mode-control]")!;
+  const radios = within(claudeControl).getAllByRole("radio");
+  fireEvent.click(radios[1]!);
+
+  await waitFor(() => expect(claudeControl.getAttribute("data-mcp-mode")).toBe("full"));
+  expect(document.querySelector('[data-reason="uncertain"]')).toBeTruthy();
+  expect(mutations).toEqual([{ id: "claude", mode: "full" }]);
+  expect(document.body.textContent).not.toContain(secret);
+});
+
+test("switching host while setMode is in flight fences the stale rejection", async () => {
+  const fake = start(false);
+  let failBeta!: (err: Error) => void;
+  fake.on("evener/host/request", (p) => {
+    if (p.host === "beta" && p.method === "evener/harness/setMode") {
+      return new Promise<never>((_, reject) => {
+        failBeta = reject;
+      });
+    }
+    if (p.host === "alpha") {
+      return {
+        host: "alpha",
+        account,
+        entries: [{ ...pi, id: "claude", label: "Alpha Claude", mcpMode: "traditional", fullModeSupported: true }],
+      } as never;
+    }
+    return {
+      host: "beta",
+      account,
+      entries: [{ ...pi, id: "claude", label: "Beta Claude", mcpMode: "traditional", fullModeSupported: true }],
+    } as never;
+  });
+  mount();
+  await screen.findByText("Beta Claude");
+
+  const radios = within(row("claude").querySelector<HTMLElement>("[data-mode-control]")!).getAllByRole("radio");
+  fireEvent.click(radios[1]!);
+  await waitFor(() => expect(failBeta).toBeTypeOf("function"));
+
+  act(() => setSettingsHost("alpha"));
+  await screen.findByText("Alpha Claude");
+
+  await act(async () => failBeta(new Error(secret)));
+  expect(document.querySelector('[data-reason="uncertain"]')).toBeNull();
+  expect(screen.getByText("Alpha Claude")).toBeTruthy();
+  expect(document.body.textContent).not.toContain(secret);
+});

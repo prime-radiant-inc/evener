@@ -484,6 +484,7 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/harnesses/list":        true, // discovery: the host's own harnesses
 		"evener/harness/list":          true,
 		"evener/harness/action":        true,
+		"evener/harness/setMode":       true,
 		"evener/harness/diagnostic":    true,
 		"evener/harness/options":       true, // discovery: one harness's advertised config options
 		"evener/host/request":          false,
@@ -787,6 +788,7 @@ func TestHostAdminAllowListNamesEverySettingsPaneMethod(t *testing.T) {
 		appwire.MethodEvenerHarnessesList,
 		appwire.MethodEvenerHarnessList,
 		appwire.MethodEvenerHarnessAction,
+		appwire.MethodEvenerHarnessSetMode,
 		appwire.MethodEvenerHarnessDiagnostic,
 		appwire.MethodEvenerSpawnSlashCatalog,
 		appwire.MethodEvenerGitHead,

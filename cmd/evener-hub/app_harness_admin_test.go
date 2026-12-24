@@ -915,3 +915,190 @@ func TestHarnessDiagnosticRequestUnreadableRecordIsUnavailable(t *testing.T) {
 		t.Fatalf("error echoes the record: %v", err)
 	}
 }
+
+func TestHarnessSetModeRoundTripAndValidation(t *testing.T) {
+	acpTestHost(t)
+	h := new(harnessAdmin)
+	row := func(id string) appwire.HarnessEntry {
+		t.Helper()
+		return harnessRow(t, h, id)()
+	}
+
+	if e := row("claude"); e.MCPMode != acpprofile.MCPModeTraditional || !e.FullModeSupported {
+		t.Fatalf("initial claude row = %+v", e)
+	}
+	if e := row("codex"); e.MCPMode != acpprofile.MCPModeTraditional || e.FullModeSupported {
+		t.Fatalf("initial codex row = %+v", e)
+	}
+
+	res, err := h.setMode(t.Context(), appwire.HarnessSetModeParams{ID: "claude", Mode: acpprofile.MCPModeFull})
+	if err != nil {
+		t.Fatalf("setMode full: %v", err)
+	}
+	if res.ID != "claude" || res.MCPMode != acpprofile.MCPModeFull {
+		t.Fatalf("setMode response = %+v", res)
+	}
+	if e := row("claude"); e.MCPMode != acpprofile.MCPModeFull {
+		t.Fatalf("claude row after full = %+v", e)
+	}
+
+	res, err = h.setMode(t.Context(), appwire.HarnessSetModeParams{ID: "claude", Mode: acpprofile.MCPModeTraditional})
+	if err != nil {
+		t.Fatalf("setMode traditional: %v", err)
+	}
+	if res.ID != "claude" || res.MCPMode != acpprofile.MCPModeTraditional {
+		t.Fatalf("setMode response = %+v", res)
+	}
+	if e := row("claude"); e.MCPMode != acpprofile.MCPModeTraditional {
+		t.Fatalf("claude row after traditional = %+v", e)
+	}
+
+	// Unsupported harness, unknown harness, invalid id, and invalid mode all return InvalidParams.
+	for _, tc := range []appwire.HarnessSetModeParams{
+		{ID: "codex", Mode: acpprofile.MCPModeFull},
+		{ID: "missing", Mode: acpprofile.MCPModeFull},
+		{ID: "../bad", Mode: acpprofile.MCPModeFull},
+		{ID: "claude", Mode: "invalid"},
+	} {
+		_, err := h.setMode(t.Context(), tc)
+		assertWireCode(t, err, appwire.CodeInvalidParams)
+	}
+
+	// Active operation on the same harness blocks mode changes with Conflict.
+	h.mu.Lock()
+	h.operations = map[string]appwire.HarnessOperation{"claude": {ID: "op-1", Action: "install", Stage: "installing"}}
+	h.mu.Unlock()
+	_, err = h.setMode(t.Context(), appwire.HarnessSetModeParams{ID: "claude", Mode: acpprofile.MCPModeFull})
+	assertWireCode(t, err, appwire.CodeConflict)
+}
+
+func TestHarnessListReportsAndCachesPiFullModeVersionError(t *testing.T) {
+	acpTestHost(t)
+	bin := stageOperatorPATH(t, "node")
+	probeLog := filepath.Join(t.TempDir(), "pi-probes")
+	piPath := filepath.Join(bin, "pi")
+	writePi := func(version string) {
+		t.Helper()
+		script := fmt.Sprintf("#!/bin/sh\necho x >> %q\necho %s\n", probeLog, version)
+		if err := os.WriteFile(piPath, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		// Advance mtime explicitly so back-to-back writes within a coarse
+		// filesystem timestamp tick still register as a changed binary.
+		now := time.Now().Add(2 * time.Second)
+		if err := os.Chtimes(piPath, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePi("0.9.5")
+
+	h := new(harnessAdmin)
+	row := harnessRow(t, h, "pi")
+
+	// Traditional mode must not probe pi --version or report FullModeError.
+	if e := row(); e.FullModeError != "" {
+		t.Fatalf("traditional mode reported FullModeError: %q", e.FullModeError)
+	}
+	if _, err := os.Stat(probeLog); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("traditional mode probed pi binary: %v", err)
+	}
+
+	// Switching to full mode surfaces the version-floor error and caches it across polls.
+	if _, err := h.setMode(t.Context(), appwire.HarnessSetModeParams{ID: "pi", Mode: acpprofile.MCPModeFull}); err != nil {
+		t.Fatalf("setMode pi full: %v", err)
+	}
+	if e := row(); e.MCPMode != acpprofile.MCPModeFull || e.FullModeError == "" {
+		t.Fatalf("pi row below version floor = %+v", e)
+	}
+	if e := row(); e.FullModeError == "" {
+		t.Fatalf("cached pi row lost FullModeError: %+v", e)
+	}
+	probes, err := os.ReadFile(probeLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(probes), "\n"); n != 1 {
+		t.Fatalf("steady-state polls probed pi %d times, want 1", n)
+	}
+
+	// Upgrading pi on disk invalidates the stat cache and clears FullModeError.
+	writePi("1.10.0")
+	if e := row(); e.FullModeError != "" {
+		t.Fatalf("upgraded pi still reported FullModeError: %q", e.FullModeError)
+	}
+	probes, err = os.ReadFile(probeLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(probes), "\n"); n != 2 {
+		t.Fatalf("upgrade re-probed pi %d times total, want 2", n)
+	}
+
+	// Swapping a symlink target invalidates the cache immediately even if
+	// the symlink path stays identical.
+	oldBin := filepath.Join(t.TempDir(), "pi-old")
+	if err := os.WriteFile(oldBin, []byte(fmt.Sprintf("#!/bin/sh\necho x >> %q\necho 0.8.0\n", probeLog)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(piPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(oldBin, piPath); err != nil {
+		t.Fatal(err)
+	}
+	if e := row(); e.FullModeError == "" {
+		t.Fatalf("symlink downgrade did not invalidate cache: %+v", e)
+	}
+}
+
+func TestHarnessListDoesNotCacheCanceledOrMissingNodePiProbe(t *testing.T) {
+	acpTestHost(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	probeLog := filepath.Join(t.TempDir(), "pi-probes")
+	piPath := filepath.Join(bin, "pi")
+	if err := os.WriteFile(piPath, []byte(fmt.Sprintf("#!/bin/sh\necho x >> %q\necho 0.9.0\n", probeLog)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := new(harnessAdmin)
+	if _, err := h.setMode(t.Context(), appwire.HarnessSetModeParams{ID: "pi", Mode: acpprofile.MCPModeFull}); err != nil {
+		t.Fatalf("setMode pi full: %v", err)
+	}
+
+	// Without node on PATH, entry.Missing is non-nil so pi is not probed or cached.
+	rowWithCtx := func(ctx context.Context) appwire.HarnessEntry {
+		t.Helper()
+		resp, err := h.list(ctx, appwire.EmptyParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range resp.Entries {
+			if e.ID == "pi" {
+				return e
+			}
+		}
+		t.Fatal("missing pi row")
+		return appwire.HarnessEntry{}
+	}
+	if e := rowWithCtx(t.Context()); e.FullModeError != "" {
+		t.Fatalf("probed pi while node missing: %+v", e)
+	}
+	if _, err := os.Stat(probeLog); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pi executed while node missing: %v", err)
+	}
+
+	// Install node on PATH, then call list with an already-canceled context:
+	// it must not poison the cache with an empty error.
+	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if e := rowWithCtx(canceled); e.FullModeError != "" {
+		t.Fatalf("canceled poll unexpectedly reported error: %+v", e)
+	}
+	// A subsequent live poll must still detect pi < 1.10.0.
+	if e := rowWithCtx(t.Context()); e.FullModeError == "" {
+		t.Fatalf("canceled poll poisoned pi version cache: %+v", e)
+	}
+}

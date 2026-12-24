@@ -17,6 +17,16 @@ type HarnessActionResponse struct {
 	Operation HarnessOperation `json:"operation"`
 }
 
+type HarnessSetModeParams struct {
+	ID   string `json:"id"`
+	Mode string `json:"mode"`
+}
+
+type HarnessSetModeResponse struct {
+	ID      string `json:"id"`
+	MCPMode string `json:"mcpMode"`
+}
+
 type HarnessEntry struct {
 	ID                string             `json:"id"`
 	Label             string             `json:"label"`
@@ -45,6 +55,9 @@ type HarnessEntry struct {
 	Leftover          bool               `json:"leftover,omitempty"`
 	Shadowed          []HarnessCandidate `json:"shadowed,omitempty"`
 	LastFailure       *HarnessDiagnostic `json:"lastFailure,omitempty"`
+	MCPMode           string             `json:"mcpMode,omitempty"`
+	FullModeSupported bool               `json:"fullModeSupported,omitempty"`
+	FullModeError     string             `json:"fullModeError,omitempty"`
 }
 
 // HarnessMissing names a program a harness needs and the vendor source that

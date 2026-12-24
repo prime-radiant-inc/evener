@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -356,4 +357,203 @@ func setEnabled(root, id string, enable bool) error {
 		return err
 	}
 	return fsatomic.Write(filepath.Join(root, managedFile), data, 0600)
+}
+
+// ErrUnknownProfile is returned by SetMCPMode when no built-in or manual
+// profile matches the requested id.
+var ErrUnknownProfile = errors.New("unknown ACP profile")
+
+// ErrFullModeUnsupported is returned by SetMCPMode when the named harness does
+// not have a full-tools mode adapter.
+var ErrFullModeUnsupported = errors.New("harness does not support full-tools mode")
+
+// SetMCPMode updates [mcp.<id>] mode in acp-harnesses.toml under root while
+// preserving all existing [[harness]] entries, sibling [mcp.*] tables, and
+// other keys (tools, children) inside [mcp.<id>].
+func SetMCPMode(root, id, mode string) error {
+	if !filepath.IsAbs(root) {
+		return errors.New("ACP profile registry requires an absolute host state directory")
+	}
+	if !ValidID(id) {
+		return fmt.Errorf("invalid ACP profile id %q", id)
+	}
+	if mode != MCPModeTraditional && mode != MCPModeFull {
+		return fmt.Errorf("invalid ACP MCP mode %q", mode)
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	manualPath := filepath.Join(root, "acp-harnesses.toml")
+	lock, err := os.OpenFile(manualPath+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if err := lockRegistry(lock); err != nil {
+		return err
+	}
+	entry, found, err := Inspect(root, id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w %q", ErrUnknownProfile, id)
+	}
+	if !entry.FullModeSupported {
+		return fmt.Errorf("ACP profile %q: %w", id, ErrFullModeUnsupported)
+	}
+
+	raw, err := os.ReadFile(manualPath)
+	fileExists := true
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return registryFileError(manualPath, err)
+		}
+		fileExists = false
+	}
+	doc := map[string]any{}
+	if fileExists {
+		if _, err := toml.Decode(string(raw), &doc); err != nil {
+			return registryFileError(manualPath, err)
+		}
+	}
+	var mcpTable map[string]any
+	if existing, ok := doc["mcp"]; ok {
+		typed, ok := existing.(map[string]any)
+		if !ok {
+			return registryFileError(manualPath, errors.New("mcp section is not a table"))
+		}
+		mcpTable = typed
+	} else {
+		mcpTable = map[string]any{}
+	}
+	var block map[string]any
+	hadBlock := false
+	if existing, ok := mcpTable[id]; ok {
+		typed, ok := existing.(map[string]any)
+		if !ok {
+			return registryFileError(manualPath, fmt.Errorf("[mcp.%s] is not a table", id))
+		}
+		for key := range typed {
+			if key != "tools" && key != "mode" && key != "children" {
+				return registryFileError(manualPath, fmt.Errorf("unknown [mcp.%s] key %q", id, key))
+			}
+		}
+		block = typed
+		hadBlock = true
+	}
+	if block == nil {
+		block = map[string]any{}
+	}
+	existingMode, hasModeKey := block["mode"]
+	if mode == MCPModeFull {
+		if hadBlock && existingMode == MCPModeFull {
+			return nil
+		}
+	} else {
+		if !hadBlock || !hasModeKey {
+			return nil
+		}
+	}
+
+	// Prefer a surgical text edit so operator comments, commented-out entries,
+	// key order, and formatting survive every toggle byte-for-byte. Verify the
+	// resulting TOML decodes with the requested mode before writing; fall back
+	// to structured re-encoding only for non-standard table forms (such as an
+	// inline table under [mcp]).
+	var data []byte
+	patched, ok := patchMCPModeTOML(raw, id, mode, hadBlock)
+	if ok && verifyPatchedMCPMode(patched, id, mode) {
+		data = patched
+	} else {
+		if mode == MCPModeFull {
+			block["mode"] = MCPModeFull
+			mcpTable[id] = block
+			doc["mcp"] = mcpTable
+		} else {
+			delete(block, "mode")
+			if len(block) == 0 {
+				delete(mcpTable, id)
+			} else {
+				mcpTable[id] = block
+			}
+			if len(mcpTable) == 0 {
+				delete(doc, "mcp")
+			} else {
+				doc["mcp"] = mcpTable
+			}
+		}
+		if len(doc) > 0 {
+			encoded, err := toml.Marshal(doc)
+			if err != nil {
+				return err
+			}
+			data = encoded
+		}
+		if !verifyPatchedMCPMode(data, id, mode) {
+			return registryFileError(manualPath, fmt.Errorf("updated [mcp.%s] mode did not verify", id))
+		}
+	}
+
+	// Follow symlinks (e.g., dotfiles-managed acp-harnesses.toml) so atomic
+	// rename lands on the managed target instead of replacing the symlink.
+	target := manualPath
+	resolved, err := filepath.EvalSymlinks(manualPath)
+	switch {
+	case err == nil:
+		target = resolved
+	case !errors.Is(err, fs.ErrNotExist):
+		return registryFileError(manualPath, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	perm := os.FileMode(0o600)
+	if info, statErr := os.Stat(target); statErr == nil && info.Mode().Perm() != 0 {
+		perm = info.Mode().Perm()
+	}
+	if err := fsatomic.Write(target, data, perm); err != nil && !errors.Is(err, fsatomic.ErrPublished) {
+		return err
+	}
+	return nil
+}
+
+// verifyPatchedMCPMode decodes candidate acp-harnesses.toml bytes through the
+// same parser rules as manualProfiles and confirms that id's effective MCP mode
+// equals wantMode.
+func verifyPatchedMCPMode(data []byte, id, wantMode string) bool {
+	var config struct {
+		MCP     toml.Primitive `toml:"mcp"`
+		Harness []struct {
+			ID, Label, Command string
+			Args, Env          []string
+		}
+	}
+	md, err := toml.Decode(string(data), &config)
+	if err != nil {
+		return false
+	}
+	keys := slices.DeleteFunc(md.Undecoded(), func(key toml.Key) bool {
+		return len(key) > 0 && key[0] == "mcp"
+	})
+	if len(keys) > 0 {
+		return false
+	}
+	gotMode := MCPModeTraditional
+	if md.IsDefined("mcp") {
+		var blocks map[string]toml.Primitive
+		if err := md.PrimitiveDecode(config.MCP, &blocks); err != nil {
+			return false
+		}
+		if block, ok := blocks[id]; ok {
+			policy, valid := decodeMCPBlock(&md, block)
+			if !valid {
+				return false
+			}
+			if policy.mode == MCPModeFull {
+				gotMode = MCPModeFull
+			}
+		}
+	}
+	return gotMode == wantMode
 }
