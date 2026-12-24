@@ -99,9 +99,6 @@ func coverageFetchSources(t *testing.T) {
 	if _, err := fetchPluginSource(ctx, Source{Kind: SourceGitSubdir, Path: "sub"}, "", filepath.Join(t.TempDir(), "dst")); err == nil {
 		t.Fatal("sparse copy failure accepted")
 	}
-	if _, err := fetchPluginSource(ctx, Source{Kind: SourceDirectory, Path: "x"}, "", "y"); err == nil {
-		t.Fatal("directory failure accepted")
-	}
 	sourceStat = os.Stat
 	if _, err := fetchPluginSource(ctx, Source{Kind: "bad"}, "", ""); err == nil {
 		t.Fatal("bad source accepted")

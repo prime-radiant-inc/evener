@@ -1,0 +1,247 @@
+package plugins
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const containmentSentinel = "nonsecret-outside-the-repository-sentinel"
+
+// writeOutsideSentinel creates a file and a directory outside every
+// repository under test, both carrying containmentSentinel.
+func writeOutsideSentinel(t *testing.T) (file, dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	file = filepath.Join(dir, "secret.txt")
+	writeTestFile(t, file, containmentSentinel)
+	return file, dir
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertNoEntry(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("%s was published: %v", path, err)
+	}
+}
+
+// TestInstallDropsLinksLeavingTheRepository runs the real marketplace clone,
+// copy and publication path over a relative source whose plugin carries links
+// that leave the marketplace repository, by absolute path, by relative path,
+// to a file and to a directory, and into the clone's Git metadata. Each such
+// link is dropped with an install note, and the rest of the plugin installs.
+func TestInstallDropsLinksLeavingTheRepository(t *testing.T) {
+	skipWithoutGit(t)
+	outsideFile, outsideDir := writeOutsideSentinel(t)
+	marketRepo := filepath.Join(t.TempDir(), "market")
+	pluginDir := filepath.Join(marketRepo, "plugins", "widget")
+	writePlugin(t, pluginDir, "widget", map[string]string{
+		"skills/kept/SKILL.md": "---\nname: kept\ndescription: Stays.\n---\nKept.\n",
+	})
+	relativeOut, err := filepath.Rel(filepath.Join(pluginDir, "skills"), outsideFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	escaping := []string{
+		"skills/absolute/SKILL.md",
+		"skills/relative.md",
+		"skills/outside-dir",
+		"companion.txt",
+	}
+	mustSymlink(t, outsideFile, filepath.Join(pluginDir, escaping[0]))
+	mustSymlink(t, relativeOut, filepath.Join(pluginDir, escaping[1]))
+	mustSymlink(t, outsideDir, filepath.Join(pluginDir, escaping[2]))
+	mustSymlink(t, "../../.git/config", filepath.Join(pluginDir, escaping[3]))
+	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+	gitConfig := filepath.Join(m.marketplacesDir(), "acme", ".git", "config")
+	if err := os.WriteFile(gitConfig, []byte("# "+containmentSentinel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	entry, err := m.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatalf("a plugin carrying escaping links failed to install: %v", err)
+	}
+	for _, rel := range escaping {
+		assertNoEntry(t, filepath.Join(entry.InstallPath, rel))
+	}
+	if cacheContains(t, m.cacheDir(), containmentSentinel) {
+		t.Fatal("content from outside the repository reached the store")
+	}
+	if entry.Note == "" {
+		t.Fatal("dropped links were not reported in the install note")
+	}
+	if _, err := os.Stat(filepath.Join(entry.InstallPath, "skills", "kept", "SKILL.md")); err != nil {
+		t.Fatalf("the rest of the plugin was not installed: %v", err)
+	}
+}
+
+// TestInstallKeepsLinksInsideTheRepository pins the layouts real marketplaces
+// use: a tool-specific view of a skill as a directory link inside the plugin,
+// and a plugin file linked to a shared file elsewhere in the marketplace
+// repository. Both install as they did, with no install note.
+func TestInstallKeepsLinksInsideTheRepository(t *testing.T) {
+	skipWithoutGit(t)
+	marketRepo := filepath.Join(t.TempDir(), "market")
+	pluginDir := filepath.Join(marketRepo, "plugins", "widget")
+	writePlugin(t, pluginDir, "widget", map[string]string{
+		"skills/gmail/SKILL.md": "---\nname: gmail\ndescription: Reads mail.\n---\nRead the inbox.\n",
+	})
+	writeTestFile(t, filepath.Join(marketRepo, "shared", "common.md"), "shared guidance")
+	mustSymlink(t, "../../skills/gmail", filepath.Join(pluginDir, ".agents", "skills", "gmail"))
+	mustSymlink(t, "../../../shared/common.md", filepath.Join(pluginDir, "docs", "common.md"))
+	writeSourceCatalog(t, marketRepo, "widget", `"./plugins/widget"`)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+
+	entry, err := m.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatalf("a plugin with contained links failed to install: %v", err)
+	}
+	if entry.Note != "" {
+		t.Fatalf("contained links produced an install note: %q", entry.Note)
+	}
+	linked, err := os.ReadFile(filepath.Join(entry.InstallPath, ".agents", "skills", "gmail", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("reading through the published directory link: %v", err)
+	}
+	direct, err := os.ReadFile(filepath.Join(entry.InstallPath, "skills", "gmail", "SKILL.md"))
+	if err != nil || string(linked) != string(direct) {
+		t.Fatalf("the directory link does not name the published skill: %q vs %q, %v", linked, direct, err)
+	}
+	shared, err := os.ReadFile(filepath.Join(entry.InstallPath, "docs", "common.md"))
+	if err != nil || string(shared) != "shared guidance" {
+		t.Fatalf("shared repository file = %q, %v", shared, err)
+	}
+}
+
+// TestInstallDropsClonedLinksLeavingThePlugin covers a plugin fetched as its
+// own repository: a committed link that leaves the clone is dropped with an
+// install note, and a link inside it is kept.
+func TestInstallDropsClonedLinksLeavingThePlugin(t *testing.T) {
+	skipWithoutGit(t)
+	outsideFile, _ := writeOutsideSentinel(t)
+	root := t.TempDir()
+	pluginRepo := filepath.Join(root, "plugin")
+	writePlugin(t, pluginRepo, "widget", map[string]string{"docs/guide.md": "guide"})
+	mustSymlink(t, outsideFile, filepath.Join(pluginRepo, "skills", "leak", "SKILL.md"))
+	mustSymlink(t, "docs/guide.md", filepath.Join(pluginRepo, "guide-link"))
+	makeGitRepo(t, pluginRepo, "README.md", "plugin")
+	marketRepo := filepath.Join(root, "market")
+	writeURLCatalog(t, marketRepo, "widget", pluginRepo, "")
+	makeGitRepo(t, marketRepo, "README.md", "market")
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+
+	entry, err := m.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatalf("a cloned plugin carrying an escaping link failed to install: %v", err)
+	}
+	assertNoEntry(t, filepath.Join(entry.InstallPath, "skills", "leak", "SKILL.md"))
+	if entry.Note == "" {
+		t.Fatal("the dropped link was not reported in the install note")
+	}
+	if got, err := os.ReadFile(filepath.Join(entry.InstallPath, "guide-link")); err != nil || string(got) != "guide" {
+		t.Fatalf("contained link in the clone = %q, %v", got, err)
+	}
+}
+
+// TestInstallRefusesCatalogSourcesOutsideTheirRepository pins that a catalog
+// entry cannot select plugin content outside the marketplace that declared
+// it. The entry is refused, nothing is published or registered, and the
+// marketplace stays usable for its other plugins.
+func TestInstallRefusesCatalogSourcesOutsideTheirRepository(t *testing.T) {
+	skipWithoutGit(t)
+	_, outsideDir := writeOutsideSentinel(t)
+	writePlugin(t, outsideDir, "widget", nil)
+	for _, tc := range []struct {
+		name   string
+		source func(marketRepo string) string
+	}{
+		{"relative path above the marketplace", func(marketRepo string) string {
+			rel, err := filepath.Rel(marketRepo, outsideDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return `"./` + filepath.ToSlash(rel) + `"`
+		}},
+		{"absolute relative-form path", func(string) string {
+			return `{"source":"directory","path":"` + outsideDir + `","rel":true}`
+		}},
+		{"directory from a remote marketplace", func(string) string {
+			return `{"source":"directory","path":"` + outsideDir + `"}`
+		}},
+		{"git-subdir path above its clone", func(marketRepo string) string {
+			return `{"source":"git-subdir","url":"` + marketRepo + `","path":"../outside"}`
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marketRepo := filepath.Join(t.TempDir(), "market")
+			writePlugin(t, filepath.Join(marketRepo, "plugins", "good"), "good", nil)
+			if err := os.MkdirAll(filepath.Join(marketRepo, ".claude-plugin"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			body := `{"name":"acme","owner":{"name":"o"},"plugins":[` +
+				`{"name":"widget","source":` + tc.source(marketRepo) + `},` +
+				`{"name":"good","source":"./plugins/good"}]}`
+			writeTestFile(t, filepath.Join(marketRepo, ".claude-plugin", "marketplace.json"), body)
+			makeGitRepo(t, marketRepo, "README.md", "market")
+			writeTestFile(t, filepath.Join(outsideDir, "skills", "x", "SKILL.md"), containmentSentinel)
+			m, ctx := newManagerCtx(t)
+			mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceURL, URL: marketRepo})
+
+			if entry, err := m.Install(ctx, "widget", "acme"); err == nil {
+				t.Fatalf("a source outside the marketplace installed: %+v", entry)
+			}
+			if cacheContains(t, m.cacheDir(), containmentSentinel) {
+				t.Fatal("content outside the marketplace reached the store")
+			}
+			if _, err := m.Install(ctx, "good", "acme"); err != nil {
+				t.Fatalf("the marketplace's contained plugin failed to install: %v", err)
+			}
+		})
+	}
+}
+
+// TestDirectoryMarketplaceRelativeSourceStaysInside pins the same rule for a
+// marketplace read in place: a relative entry that climbs out of the
+// marketplace directory is refused, and an absolute directory entry, which
+// the user's own local catalog may name, is still served in place.
+func TestDirectoryMarketplaceRelativeSourceStaysInside(t *testing.T) {
+	_, outsideDir := writeOutsideSentinel(t)
+	writePlugin(t, outsideDir, "widget", nil)
+	dir := filepath.Join(t.TempDir(), "local")
+	rel, err := filepath.Rel(dir, outsideDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"name":"local","owner":{"name":"o"},"plugins":[` +
+		`{"name":"widget","source":"./` + filepath.ToSlash(rel) + `"},` +
+		`{"name":"elsewhere","source":{"source":"directory","path":"` + outsideDir + `"}}]}`
+	writeTestFile(t, filepath.Join(dir, ".claude-plugin", "marketplace.json"), body)
+	m, ctx := newManagerCtx(t)
+	mustAddMarketplace(ctx, t, m, "", Source{Kind: SourceDirectory, Path: dir})
+
+	if entry, err := m.Install(ctx, "widget", "local"); err == nil {
+		t.Fatalf("a relative entry above the directory marketplace installed: %+v", entry)
+	}
+	entry, err := m.Install(ctx, "elsewhere", "local")
+	if err != nil {
+		t.Fatalf("an absolute directory entry of a directory marketplace was refused: %v", err)
+	}
+	if entry.InstallPath != outsideDir {
+		t.Fatalf("absolute directory entry served from %q, want %q in place", entry.InstallPath, outsideDir)
+	}
+}

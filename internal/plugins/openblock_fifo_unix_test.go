@@ -104,7 +104,7 @@ func TestCopyTreeRefusesFIFOWithoutBlocking(t *testing.T) {
 	mkfifoAt(t, filepath.Join(src, "pipe"))
 	dst := filepath.Join(t.TempDir(), "copied")
 
-	err := withinFIFODeadline(t, "copyTree(FIFO)", func() error { return copyTree(src, dst) })
+	err := withinFIFODeadline(t, "copyTree(FIFO)", func() error { return copyTree(src, src, dst) })
 	if err == nil {
 		t.Fatal("a plugin source FIFO was copied as content")
 	}
@@ -122,7 +122,7 @@ func TestCopyTreeRefusesSymlinkToFIFOWithoutBlocking(t *testing.T) {
 	}
 	dst := filepath.Join(t.TempDir(), "copied")
 
-	err := withinFIFODeadline(t, "copyTree(linked FIFO)", func() error { return copyTree(src, dst) })
+	err := withinFIFODeadline(t, "copyTree(linked FIFO)", func() error { return copyTree(src, src, dst) })
 	if err == nil {
 		t.Fatal("a companion link resolving to a FIFO was copied as content")
 	}
