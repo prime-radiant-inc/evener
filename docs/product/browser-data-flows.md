@@ -25,8 +25,21 @@ flowchart LR
 - **Address and authorization.** The page origin selects the controller hub.
   Its [HTTP handler](../../cmd/evener-hub/web.go) serves the app at deep links
   as well as `/`. With authentication enabled, [the `/auth/<token>` link](../../cmd/evener-hub/internal/hubedge/auth_token.go)
-  sets an HttpOnly cookie and redirects. The browser supplies it on protected
-  HTTP requests and the WebSocket upgrade. Host pickers route work through that same controller.
+  sets an HttpOnly cookie and redirects. The cookie holds a random secret of
+  that browser's own, never the hub token, and lasts a year from its last
+  request. The hub keeps [each signed-in browser](../../cmd/evener-hub/internal/hubedge/browser_sessions.go)'s
+  secret as a hash in `browser-sessions.json` beside `auth-token`, so sign-in
+  survives hub restarts and upgrades. Replacing the hub token signs every
+  browser out. A cookie that still holds the hub token is swapped for a
+  secret of the browser's own on its next request. A browser that opens a
+  sign-in link while signed in keeps its session.
+  `/manifest.webmanifest` gives an installed app a `start_url` link holding the
+  installing browser's own secret, so the app shares that browser's session
+  even with a cookie jar of its own. The manifest's fixed `id` keeps it the
+  same installed app when that link changes. Installed apps whose saved link holds the
+  hub token still sign in with it and get their own session. The
+  browser supplies the cookie on protected HTTP requests and the WebSocket
+  upgrade. Host pickers route work through that same controller.
 - **Placement.** [AppShell](../../cmd/evener-hub/frontend/src/shell/AppShell.tsx)
   initializes display preferences and notifications. Routes, browser history
   and pane actions update the [workspace](../../cmd/evener-hub/frontend/src/shell/workspace.ts):
@@ -372,5 +385,7 @@ for the background queue.
   harness's output reads `evener/harness/diagnostic` from the selected host on
   demand. Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
   poll pending exchanges. Device invitations travel by QR code or sound. The
-  Clients section reads `/manifest.webmanifest`. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
+  Clients section requests the hub-token link with `evener/mobile/pairing`.
+  When that is unavailable it shows the link from `/manifest.webmanifest`,
+  which shares this browser's session. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.

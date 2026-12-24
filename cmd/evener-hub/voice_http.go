@@ -129,7 +129,7 @@ func (v *voiceService) close() {
 }
 
 func (v *voiceService) handler() http.Handler {
-	foreground := hubedge.AuthGuard(v.web.cfg.AuthToken)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	foreground := hubedge.AuthGuard(v.web.browserSessions)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
 			voiceHTTPError(w, http.StatusMethodNotAllowed, "method_not_allowed")

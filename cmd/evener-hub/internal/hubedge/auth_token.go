@@ -27,9 +27,10 @@ import (
 // prints an auth URL with the token as a path segment. A user visits
 // the URL once per browser; the /auth/<token> handler validates the token
 // and sets a httpOnly + SameSite=Lax cookie, named per-hub (cookieName) so
-// hubs sharing a host don't clobber each other's cookie. Every subsequent
-// request must carry the cookie (or an "Authorization: Bearer" header for
-// scripted clients).
+// hubs sharing a host don't clobber each other's cookie. The cookie holds a
+// random secret of that browser's own (BrowserSessions), never the token.
+// Every subsequent request must carry the cookie, or the token itself in an
+// "Authorization: Bearer" header for scripted and native clients.
 //
 // The token rides in the path, not a query parameter, because the iOS
 // system QR-code scanner truncates a scanned URL's query string before
@@ -56,20 +57,17 @@ const (
 	// TokenFileName is the basename inside hub_state_root for the token.
 	TokenFileName = "auth-token"
 
-	// authCookieMaxAgeSeconds is one year — the token is the secret, not
-	// the cookie, so long expiry is fine.
+	// authCookieMaxAgeSeconds is one year from the browser's last request.
 	authCookieMaxAgeSeconds = 365 * 24 * 60 * 60
 )
 
 // cookieName is the auth cookie's per-hub name: authCookiePrefix plus a short
 // hash of the hub's token. Distinct tokens yield distinct names, so hubs on
 // the same host never clobber each other's cookie. The name is only a jar-slot
-// key, never an authentication input — the guard still compares the cookie
-// *value* against the expected token in constant time (tokensEqual). So a
-// fast non-cryptographic hash (fnv, as hubcore/roster.go and past.go already
-// use for namespacing) is right-sized here; the suffix is a hash, never the
-// token itself, and reveals no more than the token value it sits beside in
-// the Cookie header.
+// key, never an authentication input — the guard authenticates the cookie's
+// *value*. So a fast non-cryptographic hash (fnv, as hubcore/roster.go and
+// past.go already use for namespacing) is right-sized here; the suffix is a
+// 64-bit hash of a 256-bit random token, which cannot be turned back into it.
 func cookieName(token string) string {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(token))
@@ -111,14 +109,9 @@ func loadOrCreateAuthToken(hubStateRoot string, random io.Reader) (string, error
 	return tok, nil
 }
 
-// tokenFromRequest extracts the presented token for the hub whose token is
-// `expected`, from that hub's own cookie (cookieName) or an Authorization:
-// Bearer header. Empty string means "not presented." The cookie name is
-// per-hub so a co-located hub's cookie is never mistaken for this one's.
-func tokenFromRequest(r *http.Request, expected string) string {
-	if c, err := r.Cookie(cookieName(expected)); err == nil {
-		return c.Value
-	}
+// bearerToken returns the request's Authorization: Bearer credential, or ""
+// when it presents none.
+func bearerToken(r *http.Request) string {
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
 	}
@@ -139,7 +132,7 @@ func tokensEqual(presented, expected string) bool {
 // the request through unchecked to reach it; /api/health is for liveness
 // checks; the PWA icons are a non-sensitive logo that the OS may fetch
 // without credentials when installing to the home screen (the manifest
-// stays gated — it carries the capability token).
+// stays gated — it carries the requester's own credential).
 func isAuthExempt(path string) bool {
 	if strings.HasPrefix(path, "/auth/") {
 		return true
@@ -153,13 +146,14 @@ func isAuthExempt(path string) bool {
 	return false
 }
 
-// AuthGuard returns middleware that requires a valid token (via cookie
-// or bearer header) for every route except /auth/<token> and /api/health.
+// AuthGuard returns middleware that requires a signed-in browser's cookie or
+// the hub token as a bearer header for every route isAuthExempt does not name.
 //
 // An empty token disables the guard entirely. This is a testing-only
 // escape hatch — main.go always calls LoadOrCreateAuthToken before
 // constructing the WebConfig, so a live hub never sees an empty token.
-func AuthGuard(token string) func(http.Handler) http.Handler {
+func AuthGuard(sessions *BrowserSessions) func(http.Handler) http.Handler {
+	token := sessions.token
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if token == "" {
@@ -170,7 +164,8 @@ func AuthGuard(token string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if !tokensEqual(tokenFromRequest(r, token), token) {
+			secret, signedIn := sessions.fromCookie(r)
+			if !signedIn && !tokensEqual(bearerToken(r), token) {
 				// Self-heal: accept the capability token in the query string on
 				// any GET other than /auth itself, set the cookie, and redirect
 				// with the token stripped. An iOS standalone (home-screen)
@@ -182,7 +177,7 @@ func AuthGuard(token string) func(http.Handler) http.Handler {
 				// backward compatibility — accepting ?token= here for /auth
 				// would resurrect exactly the form that was removed.
 				if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/auth") && tokensEqual(r.URL.Query().Get("token"), token) {
-					setAuthCookie(w, token)
+					sessions.signIn(w, r, token)
 					q := r.URL.Query()
 					q.Del("token")
 					clean := *r.URL
@@ -212,23 +207,24 @@ func AuthGuard(token string) func(http.Handler) http.Handler {
 			// Slide the cookie's expiry forward on every cookie-authed
 			// request so an installed PWA's jar never ages out while the
 			// app is in use. Bearer (scripted) clients get no cookie.
-			if c, err := r.Cookie(cookieName(token)); err == nil && tokensEqual(c.Value, token) {
-				setAuthCookie(w, token)
+			if secret != "" {
+				setAuthCookie(w, token, secret)
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
 }
 
-// setAuthCookie writes the long-lived auth cookie. SameSite=Lax, not Strict:
+// setAuthCookie writes the long-lived auth cookie holding a browser's own
+// secret, under the name derived from the hub's token. SameSite=Lax, not Strict:
 // iOS treats a standalone (home-screen) web-app launch as an externally
 // initiated top-level navigation and omits Strict cookies on it, which sent
 // every PWA relaunch to the 401 wall. Lax still withholds the cookie from
 // cross-site subresource and POST requests.
-func setAuthCookie(w http.ResponseWriter, token string) {
+func setAuthCookie(w http.ResponseWriter, token, secret string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName(token),
-		Value:    token,
+		Value:    secret,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
@@ -240,21 +236,22 @@ func setAuthCookie(w http.ResponseWriter, token string) {
 	})
 }
 
-// HandleAuth implements GET /auth/<t>: validates the token carried in the
+// HandleAuth implements GET /auth/<t>: validates the credential carried in the
 // path (mounted as a subtree, e.g. "/auth/", so the full remainder of the
-// path after the prefix is the token — matching the existing /s/ and
-// /thread/ prefix-route convention), sets the auth cookie, and redirects
-// to /. The token lives in the path, not a query parameter, because the
-// iOS system QR-code scanner truncates a scanned URL's query string before
-// handoff to Safari, silently dropping a query-string token.
-func HandleAuth(token string) http.HandlerFunc {
+// path after the prefix is the credential — matching the existing /s/ and
+// /thread/ prefix-route convention), signs the browser in, and redirects
+// to /. The credential is the hub token, or the secret of a signed-in browser
+// whose session an installed app shares (SignInPath). It lives in the path, not
+// a query parameter, because the iOS system QR-code scanner truncates a scanned
+// URL's query string before handoff to Safari, silently dropping a query-string
+// credential.
+func HandleAuth(sessions *BrowserSessions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		presented := strings.TrimPrefix(r.URL.Path, "/auth/")
-		if !tokensEqual(presented, token) {
+		if !sessions.signIn(w, r, presented) {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
 		}
-		setAuthCookie(w, token)
 		next := r.URL.Query().Get("next")
 		if !isLocalNextPath(next) {
 			next = "/"
